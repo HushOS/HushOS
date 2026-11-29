@@ -1,0 +1,53 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ArchiveSessions.kt
+  s_c60e24772e04af::t_7b0c5c9b418a23 426-451
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Extract.kt
+  s_c60e24772e04af::t_30f71197c7adfc 54-55,124,126-129,131-136,212-217,219,223-224,228-231,234-237,241-247,249,251,253,256-257,297,304-306,321-322,366-368,373-374,401-402,415-416,426
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_c60e24772e04af::t_761230f863310d 371-372,2309,2756,2763,2766,2787,2802,2805
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/ExtractTest.kt
+  s_c60e24772e04af::t_300ac89c24ab10 144-147
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ArchiveSessions.swift
+  s_c60e24772e04af::t_e8b9a096daec08 781-804
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Extract.swift
+  s_c60e24772e04af::t_d788fd686e3dea 33-34,116,121-135,139,144-147,151-152,166-167,235-238,246,287-289,299-300,322-323,342-343
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ExtractTests.swift
+  s_c60e24772e04af::t_369faa1fe01aa3 132,134-136
+apps/web/src/components/drive/home-view.tsx
+  s_c60e24772e04af::t_54915a2c1dae7c 67,419-423
+apps/web/src/lib/extract/entry.ts
+  s_c60e24772e04af::t_9428e7dc885c17 15-26
+apps/web/src/lib/extract/make.test.ts
+  s_c60e24772e04af::t_1c1d8de9988590 78,80,139-193
+apps/web/src/lib/extract/make.ts
+  s_c60e24772e04af::t_5f87efb6365b28 9,11,13,145-146,149-151,218-224,326
+apps/web/src/lib/extract/plan.test.ts
+  s_c60e24772e04af::t_a64f52e50ec0a3 2-4,272-326
+apps/web/src/lib/extract/plan.ts
+  s_c60e24772e04af::t_88c55d8e6ac6ce 170-172,174-177,181-184
+apps/web/src/lib/extract/words.ts
+  s_c60e24772e04af::t_54b65df403ab53 94-95
+apps/web/src/lib/tools/budget.ts
+  s_c60e24772e04af::t_f685dd65b1eca7 30-34,41-62
+crates/hushos-core/src/tools/extract.rs
+  s_c60e24772e04af::t_0b04efd54b90e8 201-203,205,208,212-215
+crates/hushos-core/src/tools/extract/tests.rs
+  s_c60e24772e04af::t_a6753ddc9e144d 298-323
+docs/file-tools-design.md
+  s_c60e24772e04af::t_14914355b48a7d 679-683
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b9d9c591b3350a02073c688a45e3cb26cfc8a662",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
