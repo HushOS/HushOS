@@ -80,6 +80,8 @@ public enum ManageWords {
 
     static func keepsChanging(_ family: String) -> String { "\(family) keeps changing. Try again in a moment." }
     static func couldntCheck(_ family: String) -> String { "Couldn’t check \(family). Try again." }
+    /* A new family folder kept on this phone that another manager's change overtook: nothing of it was made. */
+    public static func folderNotMade(_ family: String) -> String { "A new folder wasn’t made because \(family) changed meanwhile. Make it again." }
     /* The gate's words (Android #281's): an earlier change of this phone's is still unresolved. */
     public static func earlierWaiting(_ family: String) -> String { "An earlier change to \(family) hasn’t reached the server yet. Try again once it has." }
     /* The core's and the web's words (roster_calls.rs). */
@@ -113,6 +115,8 @@ public enum ManageWords {
         case (.stale, .admit(let userId)?): return "An earlier admission of \(name(userId) ?? "someone waiting to join") wasn’t sent; let them in again."
         // A role change another change overtook: nothing of it was made (Android #276's words, the web's `stale`).
         case (.stale, .member?): return "\(family) changed while you were working on it. Try again."
+        // A new folder kept here that another manager's change overtook: it wasn't made (Android's words).
+        case (.stale, .areas?): return ManageWords.folderNotMade(family)
         default: return nil
         }
     }

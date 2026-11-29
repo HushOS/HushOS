@@ -491,7 +491,17 @@ pub fn metadata_sign(
     statement: MetadataStatement,
     metadata_envelope: Vec<u8>,
 ) -> CoreResult<Vec<u8>> {
-    sign(&signing_seed, &metadata_message(&statement, &metadata_envelope)?)
+    let signing_seed = zeroize::Zeroizing::new(signing_seed);
+    metadata_sign_with(&signing_seed, &statement, &metadata_envelope)
+}
+
+/* `metadata_sign` over a borrowed seed: the core's own callers keep no copy of it to free unwiped. */
+pub(crate) fn metadata_sign_with(
+    signing_seed: &[u8],
+    statement: &MetadataStatement,
+    metadata_envelope: &[u8],
+) -> CoreResult<Vec<u8>> {
+    sign(signing_seed, &metadata_message(statement, metadata_envelope)?)
 }
 
 /// Whether `signature` is `signing_public_key`'s over this metadata envelope at this node.

@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.hushos.app.data.families.FamilyRemovedNow
+import com.hushos.app.data.families.createFolder
 import com.hushos.app.data.families.deleteFolder
 import com.hushos.app.data.families.removeMember
 import com.hushos.app.data.families.runDue
@@ -194,6 +195,9 @@ sealed interface RemovalPhase {
 /* Delete family folder's confirmation on screen: which folder, and the request under way or what it was refused with. */
 data class FolderAsk(val groupId: String, val workspaceId: String, val name: String, val busy: Boolean = false, val error: String? = null)
 
+/* New family folder on screen: the name as typed, while it is made, and its refusal. */
+data class NewFolderAsk(val groupId: String, val name: String = "", val busy: Boolean = false, val error: String? = null)
+
 data class LeaveAsk(val groupId: String, val busy: Boolean = false, val plans: List<com.hushos.app.data.families.FamilyLapsedPlan> = emptyList(), val error: String? = null)
 
 /* A family folder's key change as its family's page shows it: how many items this phone re-keyed, and why it stopped. */
@@ -331,6 +335,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             end == com.hushos.app.data.families.CallEnd.Stale && (route is com.hushos.core.ChainRoute.Member || route is com.hushos.core.ChainRoute.Remove ||
                 route is com.hushos.core.ChainRoute.Delete) ->
                 model.notice("${summary.name} changed while you were working on it. Try again.", untilRead = true)
+            // A new folder kept here that another manager's change overtook: it wasn't made.
+            end == com.hushos.app.data.families.CallEnd.Stale && route is com.hushos.core.ChainRoute.Areas ->
+                model.notice("A new folder wasn’t made because ${summary.name} changed meanwhile. Make it again.", untilRead = true)
         }
     }
 
@@ -658,6 +665,54 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 is com.hushos.app.data.families.FolderEnd.Pending -> { deletingFolder = null; model.notice("Saved on this device. ${end.words}", untilRead = false) }
                 is com.hushos.app.data.families.FolderEnd.Refused -> deletingFolder = ask.copy(busy = false, error = end.words)
                 com.hushos.app.data.families.FolderEnd.Wiped -> { deletingFolder = null; refreshFamilies(force = true, session = s) }
+            }
+        }
+    }
+
+    /* New family folder, for a manager: the dialog's state, in the model as Delete family folder's is. */
+    var creatingFolder by mutableStateOf<NewFolderAsk?>(null)
+        private set
+
+    fun askNewFolder(groupId: String) { if (creatingFolder?.busy != true) creatingFolder = NewFolderAsk(groupId) }
+    fun dismissNewFolder() { if (creatingFolder?.busy != true) creatingFolder = null }
+    /* The name as typed (never while it is made), clearing the last refusal. */
+    fun typeNewFolder(name: String) { creatingFolder = creatingFolder?.takeIf { !it.busy }?.copy(name = name, error = null) ?: creatingFolder }
+
+    /* The folder made, in the families' scope: said once it lands, its refusal kept on the dialog, kept here when no answer came. */
+    fun confirmNewFolder() {
+        val ask = creatingFolder ?: return
+        if (ask.busy || ask.name.isBlank()) return
+        val name = runCatching { com.hushos.app.data.drive.typedName(ask.name.trim()) }.getOrElse { error ->
+            creatingFolder = ask.copy(error = FamilyWords.error(error))
+            return
+        }
+        val summary = list?.firstOrNull { it.id == ask.groupId } ?: return
+        val s = begin() ?: return
+        creatingFolder = ask.copy(busy = true, error = null)
+        model.familyScope.launch {
+            val result = gate.run(s) { s.owner.families.createFolder(summary, name) } ?: return@launch
+            if (!gate.current(s)) return@launch
+            // What earlier kept calls the gate sent first came to, before this one's own words.
+            sayCleared(s)
+            val end = result.getOrElse { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) { creatingFolder = null; model.lostSession(); return@launch }
+                creatingFolder = ask.copy(busy = false, error = FamilyWords.error(error))
+                return@launch
+            }
+            when (end) {
+                com.hushos.app.data.families.FolderEnd.Landed -> {
+                    creatingFolder = null
+                    model.notice("“$name” is ready. Everyone in ${summary.name} can open it.", untilRead = false)
+                    refreshFamily(summary, session = s)
+                }
+                // Kept and sent again by itself: never "retry", which would make a second folder.
+                is com.hushos.app.data.families.FolderEnd.Pending -> {
+                    creatingFolder = null
+                    model.notice("“$name” is saved on this phone, and HushOS sends it again by itself. You don’t need to create it again.", untilRead = false)
+                }
+                is com.hushos.app.data.families.FolderEnd.Refused -> creatingFolder = ask.copy(busy = false, error = end.words)
+                com.hushos.app.data.families.FolderEnd.Wiped -> { creatingFolder = null; refreshFamilies(force = true, session = s) }
             }
         }
     }
@@ -1337,7 +1392,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         waiting.clear(); invitations.clear(); managedErrors.clear(); managedLoads.clear(); waitingRows.clear(); inviting = null; turningDown = null; cancelling = null
         roleAsk = null; checkFirst = null; roleBusy = null
         // A removal or deletion under way belongs to the session that ended: never left running, or asked, into the next one.
-        removal = null; deletingFolder = null; dueRunning.clear()
+        removal = null; deletingFolder = null; creatingFolder = null; dueRunning.clear()
     }
 
     /*

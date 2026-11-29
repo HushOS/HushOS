@@ -2297,6 +2297,20 @@ async function removalCallKind(value: Doc): Promise<Verdict | undefined> {
             clean.area = at;
             break;
         }
+        // A new folder (route 21) under a plain name: letters, digits and inner spaces, 1 to 40.
+        // Its folders are always open (no `noArea`): what the fixtures prove of it.
+        case 'create': {
+            const folder = text(op, 'folder');
+            if (
+                folder === undefined ||
+                !/^[A-Za-z0-9 ]{1,40}$/.test(folder) ||
+                folder.trim() !== folder ||
+                (op.noArea !== undefined && op.noArea !== null)
+            )
+                return undefined;
+            clean.folder = folder;
+            break;
+        }
         default:
             return undefined;
     }

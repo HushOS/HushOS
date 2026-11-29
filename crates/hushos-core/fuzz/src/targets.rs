@@ -1824,6 +1824,19 @@ fn removal_call_kind(value: &Value) -> Option<Value> {
         "rotate" | "retire" => {
             clean.insert("area".into(), json!(area(op.get("area")?)?));
         }
+        // A new folder (route 21) under a plain name: letters, digits and inner spaces, 1 to 40.
+        // Its folders are always open (no `noArea`): what the fixtures prove of it.
+        "create" => {
+            let folder = op.get("folder")?.as_str()?;
+            let plain = folder.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ');
+            if !plain || folder.is_empty() || folder.len() > 40 || folder.trim() != folder {
+                return None;
+            }
+            if op.get("noArea").is_some_and(|no| !no.is_null()) {
+                return None;
+            }
+            clean.insert("folder".into(), json!(folder));
+        }
         _ => return None,
     }
     if let Some(rotate) = op.get("rotate").filter(|r| !r.is_null()) {

@@ -350,6 +350,7 @@ final class DriveStore {
     var familyInvitations: [String: [FamilyInvitation]] = [:]
     var waitingRows: [String: WaitingRow] = [:]
     var inviting: InviteAsk?
+    var creatingFolder: NewFolderAsk?
     var turningDown: TurnDownAsk?
     var cancellingInvitation: CancelInvitationAsk?
     var managedErrors: [String: String] = [:]

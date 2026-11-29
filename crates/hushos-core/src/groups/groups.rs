@@ -1252,6 +1252,8 @@ pub fn area_grant_seal(
     grantee_kem_public_key: Vec<u8>,
     granter: IdentityKeys,
 ) -> CoreResult<Vec<u8>> {
+    // The caller's copy of the key is wiped as this returns, however it returns.
+    let workspace_key = zeroize::Zeroizing::new(workspace_key);
     crate::primitives::bytes::expect_len("workspace key", &workspace_key, 32)?;
     same_group(&chain, &ctx.group_id)?;
     sealed_at_latest(&chain, ctx.roster_version, &ctx.roster_digest)?;

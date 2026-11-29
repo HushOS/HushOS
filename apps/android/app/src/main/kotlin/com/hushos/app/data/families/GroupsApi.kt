@@ -418,7 +418,7 @@ class GroupsApi(private val session: Shared.Session) {
 
     /*
      * A roster call sent as it was signed, byte for byte (17, admit; 18, member; 19, remove; 7, rosters: the departed
-     * marked left; 24, a folder's key replacement; the deletion of a family folder), answered for the outbox: never thrown
+     * marked left; 21, a new family folder; 24, a folder's key replacement; the deletion of a family folder), answered for the outbox: never thrown
      * for a refusal or no answer (the outbox decides), only for a lost session.
      */
     fun sendCall(groupId: String, route: com.hushos.core.ChainRoute, body: String): CallAnswer {
@@ -428,6 +428,7 @@ class GroupsApi(private val session: Shared.Session) {
             is com.hushos.core.ChainRoute.Member -> "/groups/${id(groupId)}/members/${id(route.userId.lowercase())}" to "PATCH"
             is com.hushos.core.ChainRoute.Remove -> "/groups/${id(groupId)}/members/${id(route.userId.lowercase())}/remove" to "POST"
             com.hushos.core.ChainRoute.Rosters -> "/groups/${id(groupId)}/rosters" to "POST"
+            com.hushos.core.ChainRoute.Areas -> "/groups/${id(groupId)}/areas" to "POST"
             is com.hushos.core.ChainRoute.Rotation -> "/groups/${id(groupId)}/areas/${area(route.workspaceId) ?: return CallAnswer(400, "invalid", null, "Please try again.")}/rotations" to "POST"
             is com.hushos.core.ChainRoute.Delete -> "/groups/${id(groupId)}/areas/${area(route.workspaceId) ?: return CallAnswer(400, "invalid", null, "Please try again.")}/delete" to "POST"
             else -> return CallAnswer(400, "unsupported", null, "Update HushOS to do this.")

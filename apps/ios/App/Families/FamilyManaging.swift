@@ -24,6 +24,14 @@ struct InviteAsk: Equatable {
     var error: String?
 }
 
+/* New family folder on screen: the name as typed, while it is made, and its refusal. */
+struct NewFolderAsk: Equatable {
+    let groupId: String
+    var name = ""
+    var busy = false
+    var error: String?
+}
+
 struct TurnDownAsk: Identifiable, Equatable {
     let groupId: String
     let family: String
@@ -380,6 +388,73 @@ extension DriveStore {
         }
     }
 
+    func askNewFolder(_ groupId: String) {
+        guard creatingFolder?.busy != true else { return }
+        creatingFolder = NewFolderAsk(groupId: groupId)
+    }
+
+    func dismissNewFolder() {
+        guard creatingFolder?.busy != true else { return }
+        creatingFolder = nil
+    }
+
+    func typeNewFolder(_ text: String) {
+        guard creatingFolder?.busy == false else { return }
+        creatingFolder?.name = text
+        creatingFolder?.error = nil
+    }
+
+    /*
+     * New family folder, as the session's own work: said once it lands, its refusal kept on the
+     * sheet, kept on this phone when no answer came; an ended session's answer lands nothing.
+     */
+    func createFamilyFolder() {
+        guard var ask = creatingFolder, !ask.busy else { return }
+        // Checked by HushOSKit before anything is read or signed (the core's check_name); its refusal lands below.
+        let name = ask.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let summary = familyList?.first(where: { $0.id == ask.groupId }), let session = beginSession() else { return }
+        ask.busy = true
+        ask.error = nil
+        creatingFolder = ask
+        Task {
+            do {
+                let answer = try await familyAnswer(session, { try await $0.createFolder(summary, name: name) })
+                // What the gate's kept calls came to, before this one's own words.
+                await sayKeptEnds(session)
+                guard current(session), case .answered(let end) = answer else {
+                    if current(session) { creatingFolder?.busy = false }
+                    return
+                }
+                switch end {
+                case .landed:
+                    creatingFolder = nil
+                    notify("“\(name)” is ready. Everyone in \(summary.name) can open it.")
+                    await refreshFamily(summary, session: session)
+                case .pending:
+                    // Kept and sent again by itself: never "retry", which would make a second folder.
+                    creatingFolder = nil
+                    notify("“\(name)” is saved on this phone, and HushOS sends it again by itself. You don’t need to create it again.")
+                case .refused(let words):
+                    creatingFolder?.busy = false
+                    creatingFolder?.error = words
+                case .wiped:
+                    creatingFolder = nil
+                    await refreshFamilies(force: true, session: session)
+                }
+            } catch {
+                await sayKeptEnds(session)
+                guard current(session) else { return }
+                if endsSession(error) {
+                    creatingFolder = nil
+                    report(error)
+                    return
+                }
+                creatingFolder?.busy = false
+                creatingFolder?.error = FamilyWords.error(error)
+            }
+        }
+    }
+
     func askInvite(_ groupId: String) {
         guard inviting?.busy != true else { return }
         inviting = InviteAsk(groupId: groupId)
@@ -577,6 +652,70 @@ struct InviteSheet: View {
     }
 }
 
+/*
+ * New family folder (the web's NewFamilyFolderDialog): a name, made for everyone in the family; its
+ * refusal stays on it. Laid out as Drive's New folder prompt (TextPrompt): a short sheet, the title
+ * in the bar, Cancel and the action beside it, one field; unlike it, it stays open while the
+ * family's member list is signed and sent.
+ */
+struct NewFamilyFolderSheet: View {
+    @Environment(DriveStore.self) private var store
+    let family: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let ask = store.creatingFolder
+        let busy = ask?.busy == true
+        let empty = ask?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+        let error = ask?.error
+        NavigationStack {
+            VStack(alignment: .leading, spacing: Alpine.Space.s2) {
+                Text("Everyone in \(family) can open it, and anyone who joins later.")
+                    .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).padding(.horizontal, Alpine.Space.s1)
+                    .fixedSize(horizontal: false, vertical: true)
+                TextField("Photos", text: Binding(get: { store.creatingFolder?.name ?? "" }, set: { store.typeNewFolder($0) }))
+                    .textInputAutocapitalization(.sentences).autocorrectionDisabled()
+                    .submitLabel(.done).onSubmit { if !empty { store.createFamilyFolder() } }
+                    .focused($focused)
+                    .frame(height: Theme.control)
+                    .padding(.horizontal, Alpine.Space.s3)
+                    .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Alpine.Radius.control, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Alpine.Radius.control, style: .continuous)
+                        .strokeBorder(error != nil ? Alpine.danger : Alpine.field.opacity(0.5), lineWidth: error != nil ? 2 : 1))
+                    .accessibilityLabel("Name")
+                    .disabled(busy)
+                if let error {
+                    Label(error, systemImage: "exclamationmark.circle").font(Theme.Text.footnote).foregroundStyle(Alpine.danger)
+                        .padding(.horizontal, Alpine.Space.s1)
+                        .accessibilityLabel("Error: \(error)")
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s1)
+            .background(Alpine.ground.ignoresSafeArea())
+            .navigationTitle("New family folder")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { store.dismissNewFolder() }.disabled(busy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy {
+                        ProgressView().accessibilityLabel("Creating")
+                    } else {
+                        Button("Create") { store.createFamilyFolder() }.disabled(empty)
+                    }
+                }
+            }
+        }
+        .tint(Alpine.primary)
+        // Short as Drive's prompt; it pulls up to full height where larger text needs the room.
+        .presentationDetents([.height(error == nil ? 236 : 268), .large])
+        .interactiveDismissDisabled(busy)
+        .onAppear { focused = true }
+        // Return ends editing; a refusal hands the field back, so the name can be fixed by typing.
+        .onChange(of: error) { _, now in if now != nil { focused = true } }
+    }
+}
+
 /* What the family page adds for its managers: the dialogs, the changed-account steps and the notices to read. */
 struct FamilyManageDialogs: ViewModifier {
     @Environment(DriveStore.self) private var store
@@ -585,6 +724,9 @@ struct FamilyManageDialogs: ViewModifier {
         content
             .sheet(isPresented: Binding(get: { store.inviting?.groupId == groupId }, set: { if !$0 { store.dismissInvite() } })) {
                 InviteSheet().environment(store)
+            }
+            .sheet(isPresented: Binding(get: { store.creatingFolder?.groupId == groupId }, set: { if !$0 { store.dismissNewFolder() } })) {
+                NewFamilyFolderSheet(family: store.familyList?.first(where: { $0.id == groupId })?.name ?? "the family").environment(store)
             }
             .alert(store.turningDown.map { "Turn \(firstName($0.person.name)) down?" } ?? "",
                    isPresented: Binding(get: { store.turningDown?.groupId == groupId }, set: { if !$0 { store.turningDown = nil } }),

@@ -103,7 +103,7 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 | `groups/join.rs`                 | The worker's join (`session-groups.ts`), `packages/crypto/src/groups/join-session.ts`                                      | Joining a family, pair codes, first use                                      |
 | `account/consent.rs`             | `consent-due.ts`, the worker's `identityConsent`                                                                           | Successor consent                                                            |
 | `groups/roster_calls.rs`         | The worker's `groupStage`, `groupOpenSeal`, `groupGrants`, `groupJoinCode`; `packages/crypto/src/groups/outbox.ts`         | Staged roster calls and the outbox                                           |
-| `groups/roster_calls/removal.rs` | `groupStage` kinds `remove`, `markLeft`, `rotate`, `retire`; `groupRestage`; `groupPreviousRoot`                           | Calls that rotate folders                                                    |
+| `groups/roster_calls/removal.rs` | `groupStage` kinds `remove`, `markLeft`, `rotate`, `retire`, `area`; `groupRestage`; `groupPreviousRoot`                   | Calls that rotate, retire or make folders                                    |
 | `groups/ledger_settings.rs`      | `settingsOpenFor` in `packages/crypto/src/trust/settings-marks.ts`                                                         | Settings and family checks in the ledger                                     |
 | `groups/area_open.rs`            | The worker's `groupOpenArea`, `grantAreaKey`/`openAreaSelfGrant`, `rewrapAreaSelfGrant`                                    | Opening a family folder, self-grants                                         |
 | `tools/images_pdf.rs`            | `apps/web/src/lib/images-pdf/jpeg.ts`, `geometry.ts` (held to `e2e/fixtures/images`)                                       | The JPEG segment cutter, page geometry, `ImagesPdfWriter` for the phones     |
@@ -1264,7 +1264,7 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 #### Removal fixtures
 
 - The roster-call documents carry:
-    - `removalCalls`: 12 calls on person 1's device, account key 2 and identity 1. Remove a member, remove a manager, mark left, replace A3's keys, delete A1, and 7 refused alike.
+    - `removalCalls`: 13 calls on person 1's device, account key 2 and identity 1. Remove a member, remove a manager, mark left, replace A3's keys, delete A1, make a new folder (route 21; its fresh id named `new` in the verdict, its grants, root, signed name and self-grant opened), and 7 refused alike. `server.test.ts` posts the new folder on route 21 and checks its rows.
     - `previousRoots`: 6 route 25 envelopes.
     - `removalRoots`: the roots and documents the calls were built from.
 - Built by `tests/common/removal_calls.rs` and `removal-calls-testkit.ts` over the roster-call family.

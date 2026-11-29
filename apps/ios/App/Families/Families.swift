@@ -93,6 +93,7 @@ extension DriveStore {
         familyInvitations = [:]
         waitingRows = [:]
         inviting = nil
+        creatingFolder = nil
         turningDown = nil
         cancellingInvitation = nil
         managedErrors = [:]
@@ -1058,7 +1059,10 @@ struct FamilyPage: View {
             if view.areas.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("No family folders yet").foregroundStyle(Alpine.ink)
-                    Text("Someone who manages the family can make one.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    // A manager makes one from the row below, so the line names only who can.
+                    if !store.manages(groupId) {
+                        Text("Someone who manages the family can make one.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    }
                 }
                 .frame(minHeight: Theme.row - 12, alignment: .leading)
                 .alpineRow()
@@ -1070,6 +1074,11 @@ struct FamilyPage: View {
                 } else {
                     folderRow(area).itemRow()
                 }
+            }
+            // A manager's: New family folder, last in the list (the web's header button, Android's row).
+            if store.manages(groupId) {
+                Button { store.askNewFolder(groupId) } label: { Label("New family folder", systemImage: "folder.badge.plus") }
+                    .foregroundStyle(Alpine.primary).alpineRow()
             }
         } header: {
             SectionTitle("Family folders")

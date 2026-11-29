@@ -599,6 +599,41 @@ fun FamilySync.deleteFolder(summary: GroupSummary, workspaceId: String): FolderE
     }
 }
 
+/*
+ * New family folder (route 21, the web's createFamilyFolder): a member list change of its own listing the folder's key, the key
+ * granted to everyone in the family, and the folder's top folder named and sealed on this phone, kept and sent. An earlier
+ * change kept unanswered is said first, never sent in its place; another manager's change (`stale`) is built over.
+ */
+fun FamilySync.createFolder(summary: GroupSummary, name: String): FolderEnd = exclusive(summary.id) {
+    notMemberLetsGo(summary.id, { FolderEnd.Wiped }) {
+        repeat(3) {
+            val staged = stageCall(summary) { _, revision, kems ->
+                ledger.areaCreateBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), summary.id, revision, name,
+                    vault.accountKeyVersion(), kems)
+            }
+            val sent = when (staged) {
+                // Staged means its entry is on disk: whatever goes wrong after (the server may even have taken it), the same
+                // call is settled at the next open, never a second folder made over it. A lost session, a family this
+                // account is no longer in and a cancelled turn go on as they would anywhere.
+                is Staged.Call -> try {
+                    sendKept(summary, staged.kept)
+                } catch (failed: Exception) {
+                    if (failed is NotAuthenticated || failed is kotlinx.coroutines.CancellationException ||
+                        (failed is GroupsApiError && failed.isNotMember)) throw failed
+                    return@notMemberLetsGo FolderEnd.Pending(GroupsApiError.NO_ANSWER)
+                }
+                is Staged.Refused -> return@notMemberLetsGo FolderEnd.Refused(staged.words)
+                Staged.Wiped -> return@notMemberLetsGo FolderEnd.Wiped
+                Staged.CheckFirst -> return@notMemberLetsGo FolderEnd.Refused(CHECK_MANAGER_FIRST)
+                Staged.Unchanged -> return@notMemberLetsGo FolderEnd.Refused(UNCHANGED)
+                Staged.Waiting -> return@notMemberLetsGo FolderEnd.Refused(earlierWaiting(summary.name))
+            }
+            if (sent != CallEnd.Stale) return@notMemberLetsGo folderEnd(sent, summary.name) ?: FolderEnd.Landed
+        }
+        FolderEnd.Refused("${summary.name} keeps changing. Try again in a moment.")
+    }
+}
+
 /* A sent call's end as a folder change says it; null for landed. */
 private fun folderEnd(end: CallEnd, family: String): FolderEnd? = when (end) {
     CallEnd.Landed -> null
