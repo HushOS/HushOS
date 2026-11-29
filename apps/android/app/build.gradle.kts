@@ -16,7 +16,7 @@ fun serves(type: com.android.build.api.dsl.ApplicationBuildType, fallback: Strin
     val origin = ((project.findProperty("defaultOrigin") as String?) ?: fallback).trimEnd('/')
     val uri = URI(origin)
     type.buildConfigField("String", "DEFAULT_ORIGIN", "\"$origin\"")
-    // The host the app's links are verified for: the only one it can use a passkey or security key for (data/Passkeys.kt).
+    // The host the app's links are verified for: the only one it can use a passkey or security key for (data/account/Passkeys.kt).
     type.buildConfigField("String", "LINK_HOST", "\"${uri.host}\"")
     type.manifestPlaceholders["appLinkScheme"] = uri.scheme
     type.manifestPlaceholders["appLinkHost"] = uri.host
