@@ -129,8 +129,11 @@ import Testing
         #expect(Extract.folderName(for: "Photos.zip") == "Photos")
         #expect(Extract.folderName(for: "site.tar.gz") == "site")
         #expect(Extract.folderName(for: "README.ZIP") == "README")
-        // Nothing left of the name: it keeps its own.
+        // Nothing left of the name, or only a name no folder can have: it keeps its own.
         #expect(Extract.folderName(for: ".zip") == ".zip")
+        #expect(Extract.folderName(for: "..zip") == "..zip")
+        #expect(Extract.folderName(for: "...zip") == "...zip")
+        #expect(Extract.folderName(for: "....zip") == "...")
     }
 
     @Test func whatWasLeftOutIsNamedUpToThreeWithWhy() {

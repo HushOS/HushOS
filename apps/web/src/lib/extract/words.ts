@@ -91,5 +91,6 @@ export function leftWords(left: readonly { path: string; reason: LeftReason }[])
 /* The new folder's name: the archive's without its extension ("Photos.zip" is "Photos"). */
 export function folderNameFor(archive: string) {
     const stripped = archive.replace(/\.(zip|tar\.gz|tgz|tar)$/i, '');
-    return stripped.trim() ? stripped : archive;
+    // Nothing left, or only "." or "..", which no folder may be named: the archive's own name.
+    return stripped.trim() && stripped !== '.' && stripped !== '..' ? stripped : archive;
 }

@@ -296,6 +296,32 @@ fn ten_thousand_files_of_one_name_are_numbered_once_each() {
 }
 
 #[test]
+fn a_dotfile_is_numbered_after_its_leading_dots_into_a_name_the_path_function_makes() {
+    let names =
+        ["..hidden", "..hidden", "...", "...", ".gitignore", ".gitignore", ".env.local", ".env.local"];
+    let entries: Vec<PlanEntry> = names.iter().enumerate().map(|(i, name)| entry(i as u32, name)).collect();
+    let plan = plan_extraction(&entries, EXTRACT_MAX_ENTRY_BYTES).unwrap();
+    let mut made: Vec<String> = plan.files.iter().map(|file| file.name.clone()).collect();
+    made.sort();
+    let mut wanted = vec![
+        "..hidden",
+        "..hidden (2)",
+        "...",
+        "...(2)",
+        ".env (2).local",
+        ".env.local",
+        ".gitignore",
+        ".gitignore (2)",
+    ];
+    wanted.sort();
+    assert_eq!(made, wanted);
+    // What the web's page holds a plan to: every name is one the path function makes from itself.
+    for name in &made {
+        assert_eq!(entry_path(name).unwrap(), std::slice::from_ref(name), "{name}");
+    }
+}
+
+#[test]
 fn the_phones_limits_follow_memory() {
     let gib = GIB;
     assert_eq!(

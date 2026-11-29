@@ -75,8 +75,9 @@ vi.mock('@/lib/tools/run', () => {
 });
 
 const { extractArchive } = await import('./make');
+const { toolBudget } = await import('@/lib/tools/budget');
 
-const archive = { id: 'zip', name: 'Photos.zip', workspaceId: 'w1' } as DriveNode;
+const archive = { id: 'zip', name: 'Photos.zip', parentId: 'top', workspaceId: 'w1' } as DriveNode;
 const folder = { id: 'top', name: 'My files', workspaceId: 'w1' } as DriveNode;
 const plan = new TextEncoder().encode(
     JSON.stringify({
@@ -134,4 +135,59 @@ test('an upload that fails stops the worker at once and is said in its own words
     await running;
     expect(rows.lines.at(-1)).toBe('The server refused this file.');
     expect(save.run.cancel).toHaveBeenCalled();
+});
+
+test('a folder that is not the archive’s own, in its own workspace, is never written into', async () => {
+    // The same folder id answered for another mounted workspace.
+    const elsewhere = { ...folder, workspaceId: 'w2' } as DriveNode;
+    await extractArchive(new QueryClient(), { archive, folder: elsewhere, password: null });
+    expect(worker.onOutput).toBeNull();
+    expect(save.started).toBeNull();
+    expect(rows.lines.at(-1)).toMatch(/isn’t in that folder any more/);
+    // Nor a folder the archive isn't in.
+    await extractArchive(new QueryClient(), {
+        archive,
+        folder: { ...folder, id: 'other' } as DriveNode,
+        password: null,
+    });
+    expect(worker.onOutput).toBeNull();
+});
+
+test('the next file is asked for only once it fits beside what waits for upload, not merely under the limit', async () => {
+    const big = new TextEncoder().encode(
+        JSON.stringify({
+            folders: [],
+            files: [
+                { folder: 0, name: 'a.bin', size: 4, modified: null },
+                { folder: 0, name: 'b.bin', size: 200 * 1024 * 1024, modified: null },
+            ],
+            left: [],
+            mac: 0,
+            depth: 1,
+            total: 4 + 200 * 1024 * 1024,
+        }),
+    ).buffer;
+    // 412 MiB already waiting for upload: under 512, but the next file's 200 MiB doesn't fit beside it.
+    const waiting = 412 * 1024 * 1024;
+    toolBudget.take(waiting);
+    try {
+        const running = extractArchive(new QueryClient(), { archive, folder, password: null });
+        await vi.waitFor(() => expect(worker.onOutput).not.toBeNull());
+        const planning = worker.onOutput!(output(MANIFEST, 'application/json', big));
+        await vi.waitFor(() => expect(save.started).not.toBeNull());
+        save.started!(save.run);
+        await planning;
+        let asked = false;
+        const accepted = worker.onOutput!(output('0', null, new ArrayBuffer(4)));
+        void accepted?.then(() => (asked = true));
+        await settle();
+        expect(asked).toBe(false);
+        // The uploads drain: now it fits.
+        toolBudget.release(waiting);
+        await vi.waitFor(() => expect(asked).toBe(true));
+        rows.cancel!();
+        await running;
+    } finally {
+        toolBudget.release(waiting);
+    }
 });

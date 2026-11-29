@@ -27,10 +27,37 @@ export class PlaintextBudget {
 
     release(bytes: number) {
         this.#waiting = Math.max(0, this.#waiting - bytes);
+        for (const waiter of this.#fitting)
+            if (this.fits(waiter.bytes)) {
+                this.#fitting.delete(waiter);
+                waiter.go();
+            }
         if (this.full) return;
         const waiters = [...this.#waiters];
         this.#waiters.clear();
         for (const waiter of waiters) waiter();
+    }
+
+    #fitting = new Set<{ bytes: number; go: () => void }>();
+
+    /* Whether `bytes` more fit under the limit; anything fits when nothing waits. */
+    fits(bytes: number) {
+        return this.#waiting === 0 || this.#waiting + bytes <= this.limit;
+    }
+
+    /*
+     * Calls `onRoom` once `bytes` more fit (at once if they do): a tool that knows the size of what it
+     * makes next (an extraction's plan) is held back until it fits, not merely until the total dips
+     * under the limit. Returns what stops waiting.
+     */
+    whenFits(bytes: number, onRoom: () => void): () => void {
+        if (this.fits(bytes)) {
+            onRoom();
+            return () => {};
+        }
+        const waiter = { bytes, go: onRoom };
+        this.#fitting.add(waiter);
+        return () => this.#fitting.delete(waiter);
     }
 
     /* Calls `onRoom` once there is room (at once if there is); returns what stops waiting. */

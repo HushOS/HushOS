@@ -51,7 +51,8 @@ object Extract {
         for (suffix in listOf(".tar.gz", ".tgz", ".tar", ".zip")) {
             if (lower.endsWith(suffix) && archive.length > suffix.length) {
                 val stripped = archive.dropLast(suffix.length)
-                if (stripped.isNotBlank()) return stripped
+                // Nothing left, or only "." or "..", which no folder may be named: the archive's own name.
+                if (stripped.isNotBlank() && stripped != "." && stripped != "..") return stripped
             }
         }
         return archive
@@ -120,11 +121,19 @@ object Extract {
     /* The refusal a run met, kept apart from ToolRuns, which turns a work's errors into ToolFailed; and a 401 under a read. */
     internal class Kept {
         val refused = AtomicReference<ExtractRefused?>(null)
-        val session = AtomicReference<NotAuthenticated?>(null)
+        val session = AtomicReference<Throwable?>(null)
         fun refuse(code: String, entryBytes: ULong) { refused.compareAndSet(null, ExtractRefused(words(code, entryBytes))) }
-        /* The save path's own refusal (no room, read-only) or stop, said as itself after the clean-up, never as ToolFailed. */
+        /*
+         * What says itself after the clean-up, never as ToolFailed: the save path's own refusal (no room, read-only) or
+         * stop, and the family's words when the archive's folder was let go of or proven a family's.
+         */
         val saved = AtomicReference<Throwable?>(null)
-        fun save(error: Throwable) { if (error is SaveRefused || error is SaveRunStopped) saved.compareAndSet(null, error) }
+        fun save(error: Throwable) {
+            when (error) {
+                is ArchiveSessionRefused, is NotAuthenticated -> session.compareAndSet(null, error)
+                is SaveRefused, is SaveRunStopped, is com.hushos.app.data.families.FamilyFailure -> saved.compareAndSet(null, error)
+            }
+        }
         fun thrown(error: Throwable): Throwable = session.get() ?: saved.get() ?: refused.get() ?: error
     }
 
@@ -200,58 +209,52 @@ object Extract {
         }
     }
 
-    /* `work` on the run's thread with the archive's source under `control`; a core refusal kept by its code. */
-    internal fun <T> reading(control: RunControl, current: CallControl, kept: Kept, entryBytes: ULong, work: () -> T): T {
-        current.set(control)
+    /*
+     * `work` on the run's thread over `open`'s session, under the run's `control` (OpenArchive.onRun): its reads under
+     * the run, its close by a family's forget or proof ending the run, the family's words once it no longer stands.
+     * A core refusal is kept by its code, the family's words and a 401 as themselves.
+     */
+    internal fun <T> reading(open: OpenArchive, control: RunControl, kept: Kept, entryBytes: ULong, work: (ZipArchiveSession) -> T): T =
         try {
-            return work()
+            open.onRun(control, work)
         } catch (refused: ArchiveException.Refused) {
             kept.refuse(refused.code, entryBytes)
             throw refused
-        } catch (error: NotAuthenticated) {
-            kept.session.compareAndSet(null, error)
+        } catch (error: Throwable) {
+            kept.save(error)
             throw error
-        } finally {
-            if (current.refusedHere()) kept.session.compareAndSet(null, NotAuthenticated())
-            current.set(null)
         }
+
+    /* The words if `open` no longer stands (its family let go of, its workspace proven a family's): what it made is then removed. */
+    private fun standing(open: OpenArchive) {
+        open.refusal()?.let { throw com.hushos.app.data.families.FamilyFailure(it) }
     }
 
-    /* The archive's version, read as the archive viewer reads it: the store's ranges under whichever run is reading. */
-    private fun source(vault: Vault, archive: Opened, current: CallControl, online: () -> Boolean, metered: () -> Boolean) =
-        vault.openVersion(archive).let { opened ->
-            archiveSourceOf(vault.api, opened.versionId, archive.node.workspaceId, current, online, metered) to opened.content
-        }
-
     /* The sheet's look: what the archive holds, and whether `password` opens it; throws ExtractRefused for a refusal. */
-    suspend fun inspect(vault: Vault, archive: Opened, password: String?, limits: ExtractLimits,
-                        online: () -> Boolean = { true }, metered: () -> Boolean = { false }): Inspection {
-        val current = CallControl()
-        val (source, content) = source(vault, archive, current, online, metered)
+    suspend fun inspect(vault: Vault, archive: Opened, password: String?, limits: ExtractLimits): Inspection {
+        // The archive's scope is taken before its key (Vault.openArchive), and it is registered: a family's forget or
+        // proof closes it, and with it this look.
+        val open = vault.openArchive(archive)
         val kept = Kept()
         return try {
             ToolRuns.shared.run("Reading ${archive.name}") { control ->
-                reading(control, current, kept, limits.entryBytes) {
-                    ZipArchiveSession.open(source, content, control).use { session ->
-                        try {
-                            val plan = session.extractionPlan(limits.entryBytes)
-                            val said = when {
-                                !plan.locked -> Password.NONE
-                                password.isNullOrEmpty() -> Password.NEEDED
-                                session.unlock(password, plan.lockedIndex, control) -> Password.OK
-                                else -> Password.WRONG
-                            }
-                            Inspection(plan.files.size, plan.folders.size, plan.total.toLong(), plan.depth, plan.left.size, said)
-                        } finally {
-                            session.closeArchive()
-                        }
+                reading(open, control, kept, limits.entryBytes) { session ->
+                    val plan = session.extractionPlan(limits.entryBytes)
+                    val said = when {
+                        !plan.locked -> Password.NONE
+                        password.isNullOrEmpty() -> Password.NEEDED
+                        session.unlock(password, plan.lockedIndex, control) -> Password.OK
+                        else -> Password.WRONG
                     }
+                    Inspection(plan.files.size, plan.folders.size, plan.total.toLong(), plan.depth, plan.left.size, said)
                 }
-            }
+            }.also { standing(open) }
         } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
+            throw kept.session.get() ?: kept.saved.get() ?: error
         } catch (error: Throwable) {
             throw kept.thrown(error)
+        } finally {
+            open.close()
         }
     }
 
@@ -291,16 +294,16 @@ object Extract {
      * the app's heap, a third of which the arrays waiting for upload may take together.
      */
     suspend fun run(writer: VaultSaveWriter, vault: Vault, journal: SaveRunJournal, archive: Opened, folder: Opened, password: String?,
-                    limits: ExtractLimits, heapBytes: Long, online: () -> Boolean = { true }, metered: () -> Boolean = { false },
-                    progress: (Progress) -> Unit = {}, stopped: (SaveRunStopped) -> Unit = {}): Extracted {
+                    limits: ExtractLimits, heapBytes: Long, progress: (Progress) -> Unit = {}, stopped: (SaveRunStopped) -> Unit = {}): Extracted {
         if (archive.node.parentId != folder.id || !archive.node.workspaceId.equals(folder.node.workspaceId, ignoreCase = true))
             throw ExtractRefused(toolFailedMessage())
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val stillOn = { job?.isActive != false }
         val destinationDepth = vault.api.children(folder.id, folder.node.workspaceId, null).ancestors.size
         val sources = writer.copySources(archive)
-        val current = CallControl()
-        val (source, content) = source(vault, archive, current, online, metered)
+        // The archive's scope is taken before its key, and it is registered (Vault.openArchive): a family's forget or
+        // proof closes it, ends the run, and what the run made is removed.
+        val open = vault.openArchive(archive)
         val kept = Kept()
         val entryBytes = limits.entryBytes
         val name = folderName(archive.name)
@@ -315,9 +318,8 @@ object Extract {
         val saving = java.util.Collections.synchronizedList(mutableListOf<Future<*>>())
         try {
             val left = ToolRuns.shared.run("Extracting ${archive.name}") { control ->
-                reading(control, current, kept, entryBytes) {
-                    ZipArchiveSession.open(source, content, control).use { session ->
-                        try {
+                reading(open, control, kept, entryBytes) { session ->
+                        run {
                             val plan = session.extractionPlan(entryBytes)
                             if (plan.locked) {
                                 if (password.isNullOrEmpty()) { kept.refuse("password", entryBytes); throw ExtractRefused(words("password")) }
@@ -361,12 +363,15 @@ object Extract {
                                 val held = Held(ImagesPdf.Lease(), allowance, file.size.toLong())
                                 outstanding.add(held)
                                 try {
+                                    // The declared size is charged before a byte is inflated: waits while the process holds 512 MB
+                                    // of results not yet uploaded, so a large file never sits in memory beside the ones waiting.
+                                    held.lease().take(file.size, ToolRuns.budget.produce(file.size, control))
                                     val bytes = session.extractFile(file.index, entryBytes, control)
-                                    // Waits while the process holds 512 MB of results not yet uploaded.
-                                    held.lease().take(bytes.size.toULong(), ToolRuns.budget.produce(bytes.size.toULong(), control))
                                     val into = tree[file.folder.toInt()]
                                     saving.add(uploads.submit {
                                         try {
+                                            // Its folder let go of or proven a family's: nothing more lands.
+                                            standing(open)
                                             started.file(bytes, file.name, null, sources, null, into)
                                             progress(Progress.Files(landed.incrementAndGet(), plan.files.size))
                                         } catch (error: Throwable) {
@@ -384,10 +389,7 @@ object Extract {
                                 }
                             }
                             plan.left
-                        } finally {
-                            session.closeArchive()
                         }
-                    }
                 }
             }
             // Every upload, waited for as a coroutine: a Stop meanwhile ends the wait at once.
@@ -396,6 +398,8 @@ object Extract {
             val started = holder.run ?: throw kotlinx.coroutines.CancellationException("Cancelled.")
             progress(Progress.Saving)
             if (!stillOn()) throw kotlinx.coroutines.CancellationException("Cancelled.")
+            // Revoked while it saved: what it made is removed, never kept.
+            standing(open)
             TextSave.end(started)
             return Extracted(folders.get().first(), left)
         } catch (error: Throwable) {
@@ -408,6 +412,8 @@ object Extract {
             outstanding.clear()
             if (how != null) stopped(how)
             kept.session.get()?.let { throw it }
+            // Its folder let go of or proven a family's: the family's words, what was made removed.
+            ((kept.saved.get() ?: error) as? com.hushos.app.data.families.FamilyFailure)?.let { throw it }
             if (how != null && (error is kotlinx.coroutines.CancellationException || !stillOn())) throw how
             kept.saved.get()?.let { throw it }
             val said = kept.thrown(error)
@@ -417,6 +423,7 @@ object Extract {
             throw said
         } finally {
             uploads.shutdown()
+            open.close()
         }
     }
 }

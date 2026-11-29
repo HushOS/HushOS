@@ -30,7 +30,8 @@ public enum Extract {
         let lower = archive.lowercased()
         for suffix in [".tar.gz", ".tgz", ".tar", ".zip"] where lower.hasSuffix(suffix) && lower.count > suffix.count {
             let stripped = String(archive.dropLast(suffix.count))
-            if !stripped.trimmingCharacters(in: .whitespaces).isEmpty { return stripped }
+            // Nothing left, or only "." or "..", which no folder may be named: the archive's own name.
+            if !stripped.trimmingCharacters(in: .whitespaces).isEmpty, stripped != ".", stripped != ".." { return stripped }
         }
         return archive
     }
@@ -112,40 +113,43 @@ public enum Extract {
         func refuse(_ code: String) { lock.withLock { if refusal == nil { refusal = ExtractRefused(words(code)) } } }
         func ended(_ error: Error?) { if let error { lock.withLock { if session == nil { session = error } } } }
         func save(_ error: Error) {
-            guard error is SaveRefused || error is SaveRunStopped else { return }
+            guard error is SaveRefused || error is SaveRunStopped || error is ArchiveFailure else { return }
             lock.withLock { if saveError == nil { saveError = error } }
         }
     }
 
-    /* `work` on the run's thread with the archive's source under its control; a core refusal kept by its code. */
-    static func reading<T>(_ control: RunControl, kept: Kept, _ work: () throws -> T) throws -> T {
-        let (result, refused) = underArchiveControl(control, work)
-        kept.ended(refused)
-        if case .failure(ArchiveError.Refused(let code)) = result { kept.refuse(code) }
-        return try result.get()
-    }
-
-    /* The archive's version, read as the archive viewer reads it: the store's ranges under whichever run is reading. */
-    static func source(_ vault: Vault, _ archive: Opened) async throws -> (ArchiveSource, Content) {
-        let opened = try await vault.openVersion(archive)
-        return (OpenArchive.archiveSource(api: vault.api, versionId: opened.versionId, workspaceId: archive.node.workspaceId), opened.content)
+    /*
+     * `work` on the run's thread over `open`'s session, under the run's `control` (OpenArchive.onRun): its reads under
+     * the run, its close by a family's forget or proof ending the run, the family's words once it no longer stands.
+     * A core refusal is kept by its code, the family's words and a 401 as themselves.
+     */
+    static func reading<T>(_ open: OpenArchive, _ control: RunControl, kept: Kept, _ work: (ZipArchiveSession) throws -> T) throws -> T {
+        do {
+            return try open.onRun(control, work)
+        } catch ArchiveError.Refused(let code) {
+            kept.refuse(code)
+            throw ArchiveError.Refused(code: code)
+        } catch {
+            if endsSession(error) { kept.ended(error) } else { kept.save(error) }
+            throw error
+        }
     }
 
     static func thrown(_ error: Error, _ kept: Kept) -> Error {
-        kept.sessionRefusal ?? kept.refused ?? error
+        kept.sessionRefusal ?? kept.saved ?? kept.refused ?? error
     }
 
     /* The sheet's look: what the archive holds, and whether `password` opens it; throws ExtractRefused for a refusal. */
     public static func inspect(vault: Vault, archive: Opened, password: String?) async throws -> Inspection {
-        try await vault.holdForCopy(archive)
-        let (source, content) = try await source(vault, archive)
+        // The archive's gate is taken before its key, and it is registered (OpenArchive.open): a family's forget or
+        // proof closes it, and with it this look.
+        let open = try await OpenArchive.open(archive, vault: vault)
+        defer { open.close() }
         let kept = Kept()
         let entryBytes = limits.entryBytes
         do {
-            return try await ToolRuns.shared.run("Reading \(archive.name)") { control in
-                try reading(control, kept: kept) {
-                    let session = try ZipArchiveSession.open(source: source, content: content, control: control)
-                    defer { session.closeArchive() }
+            let look = try await ToolRuns.shared.run("Reading \(archive.name)") { control in
+                try reading(open, control, kept: kept) { session in
                     let plan = try session.extractionPlan(entryBytes: entryBytes)
                     var said = Password.none
                     if plan.locked {
@@ -159,6 +163,8 @@ public enum Extract {
                                       left: plan.left.count, password: said)
                 }
             }
+            try open.stands()
+            return look
         } catch {
             throw thrown(error, kept)
         }
@@ -226,7 +232,10 @@ public enum Extract {
         try await vault.holdForCopy(archive)
         let destinationDepth = try await vault.listChildren(of: folder.id, in: folder.node.workspaceId).ancestors.count
         let sources = try await vault.copySources(of: archive)
-        let (source, content) = try await source(vault, archive)
+        // The archive's gate is taken before its key, and it is registered (OpenArchive.open): a family's forget or
+        // proof closes it, ends the run, and what the run made is removed.
+        let open = try await OpenArchive.open(archive, vault: vault)
+        defer { open.close() }
         let kept = Kept()
         let saving = Saving()
         let entryBytes = limits.entryBytes
@@ -234,9 +243,7 @@ public enum Extract {
         let holder = RunHolder()
         let job = Task<Extracted, Error> {
             let left = try await ToolRuns.shared.run("Extracting \(archive.name)") { control in
-                try reading(control, kept: kept) { () -> [ExtractLeft] in
-                    let session = try ZipArchiveSession.open(source: source, content: content, control: control)
-                    defer { session.closeArchive() }
+                try reading(open, control, kept: kept) { session -> [ExtractLeft] in
                     let plan = try session.extractionPlan(entryBytes: entryBytes)
                     if plan.locked {
                         guard let password, !password.isEmpty else { kept.refuse("password"); throw ExtractRefused(words("password")) }
@@ -277,9 +284,10 @@ public enum Extract {
                         try saving.slot(control)
                         let lease = ImagesPdf.Lease()
                         do {
+                            // The file's declared size is reserved before a byte is inflated: waits while the process holds
+                            // 512 MB of results not yet uploaded, so a third large file never sits in memory beside two.
+                            lease.take(file.size, try ToolRuns.budget.produce(bytes: file.size, control: control))
                             let bytes = try session.extractFile(index: file.index, entryBytes: entryBytes, control: control)
-                            // Waits while the process holds 512 MB of results not yet uploaded.
-                            lease.take(UInt64(bytes.count), try ToolRuns.budget.produce(bytes: UInt64(bytes.count), control: control))
                             let into = folders[Int(file.folder)]
                             let count = plan.files.count
                             saving.add(Task {
@@ -288,6 +296,8 @@ public enum Extract {
                                     saving.freeSlot()
                                 }
                                 do {
+                                    // Its folder let go of or proven a family's: nothing more lands.
+                                    try open.stands()
                                     _ = try await run.file(bytes, name: file.name, mime: nil, sources: sources, in: into)
                                     progress(.files(done: saving.landed(), of: count))
                                 } catch {
@@ -309,6 +319,8 @@ public enum Extract {
             guard let run = holder.run else { throw ToolCancelled() }
             progress(.saving)
             try Task.checkCancellation()
+            // Revoked while it saved: what it made is removed, never kept.
+            try open.stands()
             _ = await TextSave.end(run)
             return Extracted(folder: saving.folders[0], left: left)
         }
@@ -327,6 +339,8 @@ public enum Extract {
             for task in saving.all() { task.cancel() }
             for task in saving.all() { await task.value }
             if let refusal = kept.sessionRefusal { throw refusal }
+            // Its folder let go of or proven a family's: the family's words, what was made removed.
+            if let family = (kept.saved ?? error) as? ArchiveFailure { throw family }
             if let stopped, cancelled { throw stopped }
             if let saved = kept.saved { throw saved }
             // What could not be removed is said with the failure.

@@ -368,6 +368,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun signedIn(user: SessionUser) {
         // A step left waiting (answered now, or passed over by a sign-in from another screen) is done with.
         dropStep()
+        // An extraction (or its look) begun under the vault this sign-in replaces ends, and nothing of it is shown after.
+        endExtract()
         // So are new words still held, and this phone's own change: a sign-in by any road ends both.
         heldWords = null
         signingInAfterWords = false
@@ -2304,6 +2306,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         notices.clear()
         filesAppChanged()
         endArchive()
+        endExtract()
         endTextEdit()
         _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin, accountDeleted = true)
     }
@@ -2737,11 +2740,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return com.hushos.app.data.transfers.Extract.limits(memory, extractHeap())
     }
 
-    private val extractOnline = { com.hushos.app.data.transfers.Resumable.online(context) }
-    private val extractMetered = {
-        context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered ?: false
-    }
-
     /* The sheet's look at `archive` (with `password` once typed): what it holds, or why it is refused. */
     fun inspectArchive(archive: Opened, password: String?) {
         if (extractJob?.isActive == true && _extractRun.value.running) return
@@ -2755,16 +2753,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
                     val (folder, _) = writer.editTarget(archive)
-                    folder to com.hushos.app.data.transfers.Extract.inspect(opening, archive, password, extractLimits(),
-                        extractOnline, extractMetered)
+                    folder to com.hushos.app.data.transfers.Extract.inspect(opening, archive, password, extractLimits())
                 }
             }
             if (session != extractSession) return@launch
             result.onSuccess { (folder, look) -> _extractRun.value = ExtractRun(look = look, folder = folder) }
                 .onFailure { error ->
                     if (sessionGone(error, signedIn)) return@onFailure
+                    if (error is com.hushos.app.data.transfers.ArchiveSessionRefused) { archiveRefused(error.session); return@onFailure }
                     if (error is kotlinx.coroutines.CancellationException) return@onFailure
                     _extractRun.value = ExtractRun(failure = (error as? com.hushos.app.data.transfers.ExtractRefused)?.message
+                        ?: (error as? com.hushos.app.data.families.FamilyFailure)?.message
                         ?: (error as? com.hushos.app.data.transfers.ToolFailed)?.message ?: com.hushos.core.toolFailedMessage())
                 }
         }
@@ -2785,7 +2784,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
                     com.hushos.app.data.transfers.Extract.run(writer, opening, com.hushos.app.data.transfers.SaveRunJournal.of(context),
-                        archive, folder, password, extractLimits(), extractHeap(), extractOnline, extractMetered, progress = { progress ->
+                        archive, folder, password, extractLimits(), extractHeap(), progress = { progress ->
                             if (session == extractSession) _extractRun.update { it.copy(progress = progress) }
                         }, stopped = { stopped = it })
                 }
@@ -2800,8 +2799,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 _extractRun.value = ExtractRun(done = true)
             }.onFailure { error ->
                 if (sessionGone(error, signedIn)) return@onFailure
+                if (error is com.hushos.app.data.transfers.ArchiveSessionRefused) { archiveRefused(error.session); return@onFailure }
                 val said = if (error is kotlinx.coroutines.CancellationException) stopped?.message ?: com.hushos.app.data.transfers.SaveRuns.CANCELLED
                 else (error as? com.hushos.app.data.transfers.ExtractRefused)?.message
+                    ?: (error as? com.hushos.app.data.families.FamilyFailure)?.message
                     ?: com.hushos.app.data.transfers.SaveRuns.reason(error)
                     ?: (error as? com.hushos.app.data.transfers.ToolFailed)?.message
                     ?: com.hushos.core.toolFailedMessage()

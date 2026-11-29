@@ -6,9 +6,11 @@ import { folderQueryOptions } from '@/lib/drive/drive';
 import { RunStopped, SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
 import { transfers } from '@/lib/drive/transfers/transfers';
-import { TOOL_FAILED } from '@/lib/tools/protocol';
+import { OUTPUT_MIN_CHARGE, TOOL_FAILED } from '@/lib/tools/protocol';
 import { startToolRun, ToolCancelled, type ToolOutput } from '@/lib/tools/run';
+import { toolBudget } from '@/lib/tools/budget';
 import { driveSource } from '@/lib/tools/sources';
+import { DESTINATION_MISMATCH, isArchiveFolder } from './entry';
 import { EXTRACT_LIMITS } from './plan';
 import { ExtractLedger, ExtractMismatch, fitsBelow, readManifest } from './ledger';
 import {
@@ -140,8 +142,13 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
     let manifest: Manifest | null = null;
     // The plan's handling, which starts the save run: a stop waits for it, so a run it starts late is cancelled too.
     let planning: Promise<void> | null = null;
+    // A wait for the next file to fit: let go of when the run ends.
+    let stopFit = () => {};
     let top = '';
     try {
+        // The folder written into is the archive's own, in its own workspace: a listing answered for another
+        // (a folder id cached from another mounted workspace) is never written into.
+        if (!isArchiveFolder(job.archive, job.folder)) throw new Error(DESTINATION_MISMATCH);
         const listing = await queryClient.fetchQuery(
             folderQueryOptions(job.folder.id, job.folder.workspaceId),
         );
@@ -208,6 +215,13 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
                 // The first upload that fails stops the run at once, said in its own words.
                 saving_.catch((error: unknown) => stop(error));
                 saving.push(saving_);
+                // The next file is inflated only once it fits under the 512 MiB budget beside what waits for upload
+                // (anything fits when nothing waits), not merely once the total dips under it.
+                const next = manifest.files[index + 1];
+                if (!next) return;
+                return new Promise<void>((resolve) => {
+                    stopFit = toolBudget.whenFits(Math.max(next.size, OUTPUT_MIN_CHARGE), resolve);
+                });
             },
         });
         tool = run;
@@ -309,6 +323,7 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
             queryKey: folderQueryOptions(job.folder.id, job.folder.workspaceId).queryKey,
         });
     } finally {
+        stopFit();
         // Each upload this run queued leaves the panel with it: its files are in their folder, or gone.
         for (const id of claims)
             void Promise.resolve(transfers.cancel(id))

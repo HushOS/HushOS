@@ -779,6 +779,30 @@ public final class OpenArchive: @unchecked Sendable {
     }
 
     /*
+     * `work` on the calling thread (an extraction's tool run, Extract.swift) under that run's `control`,
+     * never a thread of its own: the archive's source reads under it, its close (a family let go of or
+     * proven, a sign-out) cancels the run at once, and the archive must stand before and after, the
+     * family's words thrown once it doesn't. A 401 under its reads is thrown as itself.
+     */
+    func onRun<T>(_ control: RunControl, _ work: (ZipArchiveSession) throws -> T) throws -> T {
+        try stands()
+        let call = UUID()
+        guard calls.add(call, control) else { throw ArchiveFailure.closed }
+        defer { calls.remove(call) }
+        let (result, refused) = underArchiveControl(control) { try work(session) }
+        if let refused { throw refused }
+        switch result {
+        case .success(let value):
+            try stands()
+            return value
+        case .failure(let error):
+            // Failed because the family went: said as that.
+            try stands()
+            throw error
+        }
+    }
+
+    /*
      * Throws, and closes the archive, once its session or its family folder was let go of since the
      * open began (`gate`), or, opened another way, once its workspace was proven a family's.
      */

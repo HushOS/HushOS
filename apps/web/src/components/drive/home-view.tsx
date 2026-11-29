@@ -64,6 +64,7 @@ import {
 } from '@/lib/drive/drive';
 import { usePaletteOpen } from '@/lib/drive/palette';
 import { cue } from '@/lib/platform/sounds';
+import { DESTINATION_MISMATCH, isArchiveFolder } from '@/lib/extract/entry';
 import { tagsQueryOptions } from '@/lib/drive/tags';
 
 /*
@@ -415,6 +416,11 @@ export function HomeView() {
             const listing = await queryClient.fetchQuery(
                 folderQueryOptions(node.parentId, node.workspaceId),
             );
+            // The listing must be of the archive's own folder, in its own workspace, or nothing is offered.
+            if (!isArchiveFolder(node, listing.folder)) {
+                toast.add({ type: 'error', title: DESTINATION_MISMATCH });
+                return;
+            }
             setExtractFor({ folder: listing.folder, archive: node });
         } catch (error) {
             toast.add({ type: 'error', title: driveError(error) });

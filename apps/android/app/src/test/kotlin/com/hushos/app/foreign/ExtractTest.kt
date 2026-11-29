@@ -141,6 +141,10 @@ class ExtractTest {
         assertEquals("Photos", Extract.folderName("Photos.zip"))
         assertEquals("site", Extract.folderName("site.tar.gz"))
         assertEquals(".zip", Extract.folderName(".zip"))
+        // Only a name no folder can have left: it keeps its own.
+        assertEquals("..zip", Extract.folderName("..zip"))
+        assertEquals("...zip", Extract.folderName("...zip"))
+        assertEquals("...", Extract.folderName("....zip"))
         val left = listOf(ExtractLeft("link", "link"), ExtractLeft("../evil.txt", "unsafe-path"), ExtractLeft("fifo", "special"), ExtractLeft("d", "too-deep"))
         assertEquals("Left out: “link” (a link) and “../evil.txt” (outside the folder).", Extract.leftWords(left.take(2)))
         assertEquals("Left out: “link” (a link), “../evil.txt” (outside the folder), “fifo” (a special file) and 1 more.", Extract.leftWords(left))

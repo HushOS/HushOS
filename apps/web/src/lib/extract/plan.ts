@@ -167,15 +167,21 @@ export function entryPath(
  * between whole characters so the whole stays within 255 bytes of UTF-8.
  */
 export function numbered(name: string, n: number) {
+    // A name's leading dots are part of its base, never where its extension starts: "..hidden" is
+    // "..hidden (2)", ".env.local" is ".env (2).local".
+    const lead = /^\.*/.exec(name)![0].length;
     const dot = name.lastIndexOf('.');
-    let base = dot > 0 ? name.slice(0, dot) : name;
-    let extension = dot > 0 ? name.slice(dot) : '';
-    let suffix = ` (${n})${extension}`;
-    if (utf8Length(suffix) > 200) {
+    const split = dot >= lead && dot > 0;
+    let base = split ? name.slice(0, dot) : name;
+    let extension = split ? name.slice(dot) : '';
+    if (utf8Length(` (${n})${extension}`) > 200) {
         base = name;
         extension = '';
-        suffix = ` (${n})`;
     }
+    // A base of dots alone takes the number without a space ("...(2)"): a space after leading dots
+    // is an edge a name's safe form drops, so "... (2)" would not be a name the path function makes.
+    const space = /^\.*$/.test(base) ? '' : ' ';
+    const suffix = `${space}(${n})${extension}`;
     const room = 255 - utf8Length(suffix);
     let kept = '';
     let bytes = 0;

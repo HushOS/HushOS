@@ -1,4 +1,7 @@
 import { checkName } from '@hushos/crypto/drive';
+import { readManifest } from './ledger';
+import { MANIFEST } from './protocol';
+import { folderNameFor } from './words';
 import { describe, expect, it } from 'vitest';
 import {
     EXTRACT_LIMITS,
@@ -263,6 +266,61 @@ describe('names in a folder', () => {
             file('x.txt', { offset: 100 }),
         ]);
         expect(plan.files.map((f) => f.name)).toEqual(['x (2).txt', 'x.txt']);
+    });
+});
+
+describe('names of dots', () => {
+    it('numbers a dotfile after its leading dots, never between them, and the page takes the plan', () => {
+        const entries = [
+            '..hidden',
+            '..hidden',
+            '...',
+            '...',
+            '.gitignore',
+            '.gitignore',
+            '.env.local',
+            '.env.local',
+        ].map((name) => file(name));
+        const plan = planExtraction(entries);
+        expect(
+            plan.files
+                .map((f) => f.name)
+                .slice()
+                .sort(),
+        ).toEqual(
+            [
+                '..hidden',
+                '..hidden (2)',
+                '...',
+                '...(2)',
+                '.env (2).local',
+                '.env.local',
+                '.gitignore',
+                '.gitignore (2)',
+            ].sort(),
+        );
+        // Every name is one the path function makes, so the page's own check of the plan takes it.
+        for (const { name } of plan.files) expect(entryPath(name)).toEqual({ parts: [name] });
+        const manifest = new TextEncoder().encode(
+            JSON.stringify({
+                ...plan,
+                files: plan.files.map(({ folder, name, size, modified }) => ({
+                    folder,
+                    name,
+                    size,
+                    modified,
+                })),
+            }),
+        ).buffer;
+        expect(() => readManifest(MANIFEST, 'application/json', manifest)).not.toThrow();
+    });
+
+    it('names the new folder after an archive of dots with a name a folder can have', () => {
+        expect(folderNameFor('Photos.zip')).toBe('Photos');
+        expect(folderNameFor('..zip')).toBe('..zip');
+        expect(folderNameFor('...zip')).toBe('...zip');
+        expect(folderNameFor('....zip')).toBe('...');
+        expect(folderNameFor('.zip')).toBe('.zip');
     });
 });
 

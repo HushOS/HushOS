@@ -424,6 +424,32 @@ class OpenArchive internal constructor(
     }
 
     /*
+     * `work` on the calling thread (an extraction's tool run, Extract.kt) under that run's `control`, never a thread of
+     * its own: the archive's source reads under it, its close (a family let go of or proven, a sign-out, Back) cancels
+     * the run at once, and the archive must stand before and after, the family's words thrown once it doesn't. A 401
+     * under its reads is thrown as ArchiveSessionRefused.
+     */
+    internal fun <T> onRun(control: RunControl, work: (ZipArchiveSession) -> T): T {
+        letGoIfFamilyMoved()
+        val end = { control.cancel(); Unit }
+        synchronized(life) {
+            if (closed) throw CancellationException("Closed.")
+            calls.add(end)
+        }
+        current.set(control)
+        try {
+            return runCatching { work(opened()) }.recoverCatching { error ->
+                letGoIfFamilyMoved()
+                if (current.refusedHere()) throw ArchiveSessionRefused(signedIn)
+                throw error
+            }.getOrThrow().also { letGoIfFamilyMoved() }
+        } finally {
+            calls.remove(end)
+            current.set(null)
+        }
+    }
+
+    /*
      * The family's words if it may no longer be shown (its family let go of, its workspace proven a
      * family's), or the plain close's (a sign-out, Back); null while it stands. A screen asks before
      * it shows what it built meanwhile.

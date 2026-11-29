@@ -198,16 +198,21 @@ pub(crate) fn entry_path(path: &str) -> Result<Vec<String>, &'static str> {
 /// `name` with the number `n`, as every client's next-name writes it ("a (2).txt"), its base cut
 /// between whole characters so the whole stays within 255 bytes of UTF-8.
 pub(crate) fn numbered(name: &str, n: u32) -> String {
+    // A name's leading dots are part of its base, never where its extension starts: "..hidden" is
+    // "..hidden (2)", ".env.local" is ".env (2).local".
+    let lead = name.len() - name.trim_start_matches('.').len();
     let (mut base, mut extension) = match name.rfind('.') {
-        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+        Some(dot) if dot >= lead && dot > 0 => (&name[..dot], &name[dot..]),
         _ => (name, ""),
     };
-    let mut suffix = format!(" ({n}){extension}");
-    if suffix.len() > 200 {
+    if format!(" ({n}){extension}").len() > 200 {
         base = name;
         extension = "";
-        suffix = format!(" ({n}){extension}");
     }
+    // A base of dots alone takes the number without a space ("...(2)"): a space after leading dots
+    // is an edge a name's safe form drops, so "... (2)" would not be a name the path function makes.
+    let space = if base.chars().all(|c| c == '.') { "" } else { " " };
+    let suffix = format!("{space}({n}){extension}");
     let room = 255 - suffix.len();
     let mut kept = String::new();
     for c in base.chars() {
