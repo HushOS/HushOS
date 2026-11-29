@@ -1,0 +1,61 @@
+.env.example
+  s_566b8e0c4467a4::t_b5f8dd0449cc5c 91
+.env.production.example
+  s_566b8e0c4467a4::t_fe2cae0e19147b 123
+.github/workflows/ci.yml
+  s_566b8e0c4467a4::t_a9e4c5c80ad3e7 498-500
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/TwoStep.kt
+  s_566b8e0c4467a4::t_e149228b3bf9ab 1003-1004
+apps/android/app/src/test/kotlin/com/hushos/app/ui/account/ApprovalInboxTest.kt
+  s_566b8e0c4467a4::t_f3d175d853a9f4 83
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/TwoStep.swift
+  s_566b8e0c4467a4::t_7425c04cc9ec23 1058-1059
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/DeviceApprovalTests.swift
+  s_566b8e0c4467a4::t_9626e8be4b00b4 1322
+apps/web/src/components/account/account-two-step.tsx
+  s_566b8e0c4467a4::t_76b1d9fd32ee12 43,85
+apps/web/src/content/blog/two-step-sign-in.mdx
+  s_566b8e0c4467a4::t_eb2cedf5d4ecf1 137
+apps/web/src/lib/api/auth.server.ts
+  s_566b8e0c4467a4::t_7eaa133deda0c9 381
+apps/web/src/lib/api/two-step-off.db.test.ts
+  s_566b8e0c4467a4::t_9e425586e6d799 14-18,127,133-143,223,225-226
+apps/web/src/lib/api/two-step-setup.db.test.ts
+  s_566b8e0c4467a4::t_214ab32af8facc 16
+apps/web/src/lib/api/two-step.db.test.ts
+  s_566b8e0c4467a4::t_cbe79e113df24f 17,32
+apps/web/src/lib/auth/two-step.ts
+  s_566b8e0c4467a4::t_cda8003184aa2c 11,132,190-192,196
+docs/self-hosting.md
+  s_566b8e0c4467a4::t_2b86ac490bac74 876
+docs/two-step-design.md
+  s_566b8e0c4467a4::t_52095bb67bd8ee 581
+e2e/screenshots-two-step.spec.ts
+  s_566b8e0c4467a4::t_de434def292736 10
+e2e/two-step-device.spec.ts
+  s_566b8e0c4467a4::t_eedf77e7af0e6b 17
+e2e/two-step.spec.ts
+  s_566b8e0c4467a4::t_eb33d8a6b98786 15,153,156-158,160,162,178-184
+packages/env/src/two-step.ts
+  s_566b8e0c4467a4::t_45a14cc5acab63 6-7
+packages/jobs/src/worker.ts
+  s_566b8e0c4467a4::t_2dd67439b244aa 98
+scripts/e2e-shard.ts
+  s_566b8e0c4467a4::t_3e351064d35616 52-61,63-64,66-68,89-92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1db0c06305cb834ccdf124b03e80c39dd7df0d63",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
