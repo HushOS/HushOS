@@ -25,6 +25,7 @@ const KNOWN = [
     /\/json\.worker-/,
     /\/thumbnail\.worker-/,
     /\/archive\.tool-worker-/,
+    /\/extract\.tool-worker-/,
     /\/images-pdf\.tool-worker-/,
     /\/pdf-tools\.tool-worker-/,
     /\/pdf-render\.tool-worker-/,

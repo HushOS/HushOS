@@ -1,0 +1,676 @@
+{
+    "about": "What extracting each fixture in this folder makes (docs/file-tools-design.md, feature (d)), on the web (apps/web/src/lib/extract/fixtures.test.ts) and in the core (crates/hushos-core/src/tools/extract/tests.rs). `ok`: the folders and files made inside the new folder (paths joined by /), each file's size and SHA-256 from the bytes make.ts wrote, the entries left out with why (their paths as the summary shows them), the Mac resource files left out quietly, and the deepest path's parts. Any other outcome is the run's refusal: before anything is made (the caps, the paths, the password) or while inflating (the entry's damage). `ok-but-no-room` plans, and is refused by the room check alone. `password`: extracted with the table's password; `withoutPassword` and `wrongPassword`: what the run says without one and with another. Written by make.ts; never edit by hand.",
+    "password": "correct horse battery",
+    "fixtures": {
+        "basic.zip": {
+            "outcome": "ok",
+            "folders": ["docs", "docs/notes", "empty"],
+            "files": [
+                {
+                    "path": "docs/readme.txt",
+                    "size": 58,
+                    "sha256": "c8eead4bb1a2cb1a2c6fb1943e3a013692f453c235cd4cc117f21ab9ffb7ba97"
+                },
+                {
+                    "path": "docs/notes/todo.md",
+                    "size": 2186,
+                    "sha256": "1c7abfdaf71a9faf354b3975079995db8a45670ed17835a86929111130716009"
+                },
+                {
+                    "path": "docs/stored.txt",
+                    "size": 47,
+                    "sha256": "ef43e886e472f66747bb1744096a59be0de7478f638eb705a6bdc17a6bd608da"
+                },
+                {
+                    "path": "pixel.png",
+                    "size": 70,
+                    "sha256": "bc09c2590d2502c8ffaf1a3c09aa89df222e03d186a8daa0c7fce6321fb6e928"
+                },
+                {
+                    "path": "streamed.txt",
+                    "size": 57,
+                    "sha256": "77031f04439075d4465ca0897694596910116125375642d7251f6c83b55b9eea"
+                },
+                {
+                    "path": "deflate64.txt",
+                    "size": 2404,
+                    "sha256": "af9f2c112aa970059ee853369b34dd038f9eba8ef0511fd60b8cf5d9c0b7e53d"
+                }
+            ],
+            "depth": 3,
+            "left": [],
+            "mac": 0
+        },
+        "names.zip": {
+            "outcome": "ok",
+            "folders": ["a", "same"],
+            "files": [
+                {
+                    "path": "a (2)",
+                    "size": 4,
+                    "sha256": "6fcbc8870b6503395d8640e4bf511a63605c27c9e420fb4ba13b800c262269bb"
+                },
+                {
+                    "path": "a/b",
+                    "size": 5,
+                    "sha256": "c2f8e5577834ddc74ffbee478840f64a7868dc0a72c481e7937c23cea8a1ca8e"
+                },
+                {
+                    "path": "é.txt",
+                    "size": 7,
+                    "sha256": "6b08fa469115f21e9d5d3a98e93e2938d35a601784c6a8ffdfd3026fecfd4a9c"
+                },
+                {
+                    "path": "é (2).txt",
+                    "size": 8,
+                    "sha256": "911298f38793dfe92c86068cfb08f82eec9654955bbc0c76c56691e553e76c90"
+                },
+                {
+                    "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt",
+                    "size": 305,
+                    "sha256": "22197e374d05cb754dd19b0f9f7a31eda26c4408f1f337739c97781ac7067c71"
+                },
+                {
+                    "path": "nul_name.txt",
+                    "size": 13,
+                    "sha256": "c953f633c523c4df800e9aac5c57083d01df4a19c86f28dda74b6039502279e3"
+                },
+                {
+                    "path": "rtl_txt.exe",
+                    "size": 14,
+                    "sha256": "55d27d36624e1089cb946f5496f572d0b9992ff1e73e746cc31f06a126071ea7"
+                },
+                {
+                    "path": "_CON",
+                    "size": 4,
+                    "sha256": "43a9565ac998eb144f44f08911e652d81ff8714ced97735b16800abb69361842"
+                },
+                {
+                    "path": "_aux.txt",
+                    "size": 8,
+                    "sha256": "f2947eb6e94aa9153d2865ea1df0fc05e354623faacb291452a9f9277f5e66e5"
+                },
+                {
+                    "path": "same (2)",
+                    "size": 5,
+                    "sha256": "a6328afc76e9db71da297ebff4b0d3e7a7eb3b01d917c05a6573fef121b6ecb6"
+                },
+                {
+                    "path": "same/inner.txt",
+                    "size": 15,
+                    "sha256": "18fa687a483a64cca8a285dff91a23e4af47fcf1551fa0cd208a23cbd2245a52"
+                }
+            ],
+            "left": [
+                ["../evil.txt", "unsafe-path"],
+                ["../../etc/passwd", "unsafe-path"],
+                ["a/../../b", "unsafe-path"],
+                ["a\\..\\..\\b", "unsafe-path"],
+                ["/abs.txt", "unsafe-path"],
+                ["\\abs.txt", "unsafe-path"],
+                ["C:\\win.txt", "unsafe-path"],
+                ["C:evil.txt", "unsafe-path"],
+                ["\\\\server\\share\\x", "unsafe-path"],
+                [
+                    "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/d16/d17/d18/d19/d20/d21/d22/d23/d24/d25/d26/d27/d28/d29/d30/d31/d32/d33/d34/d35/d36/d37/d38/d39/deep.txt",
+                    "too-deep"
+                ]
+            ],
+            "depth": 2,
+            "mac": 0
+        },
+        "cp437.zip": {
+            "outcome": "ok",
+            "folders": [],
+            "files": [
+                {
+                    "path": "café-ö.txt",
+                    "size": 6,
+                    "sha256": "3ea71547f8935df546daeb1bb045df0590c3f306eaa0395d45b3fe968e389f57"
+                },
+                {
+                    "path": "Ünïcødé.txt",
+                    "size": 13,
+                    "sha256": "6d599d7293e0dd1b021978a8329a6079707eae9efdbf88919097eefe8c3daca3"
+                },
+                {
+                    "path": "oldé.txt",
+                    "size": 19,
+                    "sha256": "c7f9c36ef27806570af6a372fa6d9a5522c9177c3f7d32e753a97acad928b042"
+                },
+                {
+                    "path": "naïve-utf8.txt",
+                    "size": 15,
+                    "sha256": "c57ffa88e46ad7ab4fc139156f75df4ee9c9625f35c6bc25e3c3d47c05affa6e"
+                },
+                {
+                    "path": "日本語.txt",
+                    "size": 14,
+                    "sha256": "ef874db01e32518471e5322f43e572eaa1b3d1debce7466e19b6ef5ac443dead"
+                }
+            ],
+            "depth": 1,
+            "left": [],
+            "mac": 0
+        },
+        "mac.zip": {
+            "outcome": "ok",
+            "folders": ["folder"],
+            "files": [
+                {
+                    "path": "photo.jpg",
+                    "size": 70,
+                    "sha256": "bc09c2590d2502c8ffaf1a3c09aa89df222e03d186a8daa0c7fce6321fb6e928"
+                },
+                {
+                    "path": "folder/file.txt",
+                    "size": 5,
+                    "sha256": "8b911a8716b94442f9ca3dff20584048536e4c2f47b8b5bb9096cbd43c3432d5"
+                },
+                {
+                    "path": "folder/._orphan",
+                    "size": 12,
+                    "sha256": "dfeeed8c326d452956032bf9a277fa8272878a91ca3fcff5689954cd3181361d"
+                }
+            ],
+            "mac": 2,
+            "depth": 2,
+            "left": []
+        },
+        "nested.zip": {
+            "outcome": "ok",
+            "folders": [],
+            "files": [
+                {
+                    "path": "inner.zip",
+                    "size": 150,
+                    "sha256": "836d1867b92ebcfaa03a4579b9e68ba17993fe73a111cc063840f63d1b3239dd"
+                },
+                {
+                    "path": "outer.txt",
+                    "size": 33,
+                    "sha256": "b0179b1a4aa9da4920dc339f4497de5f2c350fddfddde0611335f83461e9af59"
+                }
+            ],
+            "depth": 1,
+            "left": [],
+            "mac": 0
+        },
+        "symlink.zip": {
+            "outcome": "ok",
+            "folders": ["link"],
+            "files": [
+                {
+                    "path": "link/evil",
+                    "size": 17,
+                    "sha256": "3a5b81914a618ad73e706cfdb561b0921aac7dbfe30a15a1d6d299b92a84da8b"
+                }
+            ],
+            "left": [["link", "link"]],
+            "depth": 2,
+            "mac": 0
+        },
+        "duplicate.zip": {
+            "outcome": "ok",
+            "folders": [],
+            "files": [
+                {
+                    "path": "same.txt",
+                    "size": 11,
+                    "sha256": "290be41511ae958c53ba7009d34b9666bf7ffa72198e73dfe0d390e9117a1c7c"
+                },
+                {
+                    "path": "same (2).txt",
+                    "size": 12,
+                    "sha256": "83260694f4619a55ad1e5e2130f4f36b16c7ae0b22c70706f22a253208876217"
+                },
+                {
+                    "path": "other.txt",
+                    "size": 6,
+                    "sha256": "7e4fa2eb8c7ac089739d5defc4489fad68a100d92082ca35c6b40a4524821f87"
+                }
+            ],
+            "depth": 1,
+            "left": [],
+            "mac": 0
+        },
+        "aes.zip": {
+            "outcome": "ok",
+            "password": true,
+            "withoutPassword": "password",
+            "wrongPassword": "wrong-password",
+            "folders": [],
+            "files": [
+                {
+                    "path": "secret.txt",
+                    "size": 40,
+                    "sha256": "3213de3443da2b19dc58fc10d3da057dd5d01fb69457778044ada13870406f74"
+                },
+                {
+                    "path": "secret-ae1.txt",
+                    "size": 40,
+                    "sha256": "a0e3461a783c3b538cb439a6713588dec0f3e6c9f5f20a0bceeecbd5699706d9"
+                },
+                {
+                    "path": "plain.txt",
+                    "size": 14,
+                    "sha256": "339e68c03939156177c6ab119aadc80a5a1bf72f64345978a004e7574fd9cec1"
+                }
+            ],
+            "depth": 1,
+            "left": [],
+            "mac": 0
+        },
+        "zipcrypto.zip": {
+            "outcome": "ok",
+            "password": true,
+            "withoutPassword": "password",
+            "wrongPassword": "wrong-password",
+            "folders": [],
+            "files": [
+                {
+                    "path": "secret.txt",
+                    "size": 36,
+                    "sha256": "e2bdf2a03db826443564af227be27f61016ad8da53a63fff55393d2f2bf51dc0"
+                },
+                {
+                    "path": "stored-secret.txt",
+                    "size": 44,
+                    "sha256": "01768ab5e6eb1dd1205f94eeebb174d401972645cb92901c045db05967cedfce"
+                }
+            ],
+            "depth": 1,
+            "left": [],
+            "mac": 0
+        },
+        "two-passwords.zip": {
+            "outcome": "wrong-password",
+            "password": true
+        },
+        "aes-flipped.zip": {
+            "outcome": "wrong-password",
+            "password": true
+        },
+        "declares-1k.zip": {
+            "outcome": "size"
+        },
+        "short.zip": {
+            "outcome": "short"
+        },
+        "bad-crc.zip": {
+            "outcome": "crc"
+        },
+        "stored-bad-crc.zip": {
+            "outcome": "crc"
+        },
+        "local-mismatch.zip": {
+            "outcome": "local"
+        },
+        "local-overrun.zip": {
+            "outcome": "overlap"
+        },
+        "overlap.zip": {
+            "outcome": "overlap"
+        },
+        "ratio.zip": {
+            "outcome": "ratio"
+        },
+        "methods.zip": {
+            "outcome": "method"
+        },
+        "strong.zip": {
+            "outcome": "encrypted-directory"
+        },
+        "deep.zip": {
+            "outcome": "empty"
+        },
+        "extract-tree.zip": {
+            "outcome": "ok",
+            "folders": [
+                "Photos",
+                "Ελληνικά",
+                "日本",
+                "日本/空",
+                "notes",
+                "dosdir",
+                "later",
+                "later/deep"
+            ],
+            "files": [
+                {
+                    "path": "Photos/beach.txt",
+                    "size": 31,
+                    "sha256": "1883ccae0396a2850fe5b0f60cc7daaeb0c91fb6c7a94a8c0b7cb1aef9236523"
+                },
+                {
+                    "path": "Photos/sunset.txt",
+                    "size": 32,
+                    "sha256": "7f6675d74816da9a0f6510e401c2e7765db9256527960722ed006ca93c317f17"
+                },
+                {
+                    "path": "Readme.txt",
+                    "size": 39,
+                    "sha256": "4cef0b2d9c9b96b404ca5b93affc57de64092a3f6a7022ae0d7da07145e4f9eb"
+                },
+                {
+                    "path": "README (2).TXT",
+                    "size": 40,
+                    "sha256": "cee62f4fc8b44146abe3cf7d39d4915360caa61bd579468933a273bc9f4d5ea4"
+                },
+                {
+                    "path": "Ελληνικά/σημειώσεις.txt",
+                    "size": 31,
+                    "sha256": "e2b522b55029b80938fb67c51ba84512e890ef12dedee14144e56c63cab45312"
+                },
+                {
+                    "path": "🙂.txt",
+                    "size": 31,
+                    "sha256": "015123b77ae35fde95648e9bf0f14f892bf1e27db3b298ae7de5d7323b5c41e2"
+                },
+                {
+                    "path": "empty-file.txt",
+                    "size": 0,
+                    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                },
+                {
+                    "path": "stored.txt",
+                    "size": 46,
+                    "sha256": "fa53d635df8e8c25ab9e724e22a98c8058b6a194b9d0c4bc751786de15eb2603"
+                },
+                {
+                    "path": "inner.zip",
+                    "size": 169,
+                    "sha256": "e6f583e96abfd925b976453397134f7e31d51fe97588019dcf587f1b40521dd6"
+                },
+                {
+                    "path": "notes (2)",
+                    "size": 45,
+                    "sha256": "dccde589278f31dcd260f00efddb491124a06ad2478a8636d86d9c026dcae671"
+                },
+                {
+                    "path": "notes/today.txt",
+                    "size": 31,
+                    "sha256": "e739162405398c4f6908730ca3de515292771332a44384d1b65cb0e3cad68cfc"
+                },
+                {
+                    "path": "trailing",
+                    "size": 48,
+                    "sha256": "ac1499d9b0cfb6dd149f65a1dd80df991bfd958f962444f2c7e6d74c23006a72"
+                },
+                {
+                    "path": "note_1.txt",
+                    "size": 46,
+                    "sha256": "086513d2a38748a8adf8b9b30aab2967f9dfce7f6364f508152cdd1af2827af9"
+                },
+                {
+                    "path": "later/deep/file.txt",
+                    "size": 43,
+                    "sha256": "cb64297e6ec5ab41153da7367062609ac45b8d871a0362bc127b214e6266b142"
+                }
+            ],
+            "depth": 3,
+            "left": [],
+            "mac": 0
+        },
+        "extract-paths.zip": {
+            "outcome": "ok",
+            "folders": [
+                "dir",
+                "dir/sub",
+                "dot",
+                "twice",
+                "q0",
+                "q0/q1",
+                "q0/q1/q2",
+                "q0/q1/q2/q3",
+                "q0/q1/q2/q3/q4",
+                "q0/q1/q2/q3/q4/q5",
+                "q0/q1/q2/q3/q4/q5/q6",
+                "q0/q1/q2/q3/q4/q5/q6/q7",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26/q27",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26/q27/q28",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26/q27/q28/q29",
+                "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26/q27/q28/q29/q30"
+            ],
+            "files": [
+                {
+                    "path": "dir/sub/back.txt",
+                    "size": 42,
+                    "sha256": "daa9935f9fa95e5d8ad2a7e78cb3ef33e1d5332eef127c8852ce40b0819b7ffe"
+                },
+                {
+                    "path": "dot/file.txt",
+                    "size": 42,
+                    "sha256": "b102d6491f56f1a081c242cce7cd7a0326b799eef2b0536235ee1a049080ea13"
+                },
+                {
+                    "path": "twice/slashes.txt",
+                    "size": 44,
+                    "sha256": "81fea9481818c829f69c5c20e39ee2c722e223fb03b5be6b4311293163ba17a9"
+                },
+                {
+                    "path": "_CON.txt",
+                    "size": 33,
+                    "sha256": "fb68661ac1d6e7d29bcdcdac311d0cb02420b9c2ba6ca2d50fa16cbca18714dd"
+                },
+                {
+                    "path": "_lpt1",
+                    "size": 30,
+                    "sha256": "263d40dd625953bfd5a07c7e3aa1540dc0ae41f7c491e570cd04f52da76f3d4f"
+                },
+                {
+                    "path": "_com9.log",
+                    "size": 34,
+                    "sha256": "f0b65cbe0812f8d2fa54aeee07854f56376a74118d6411254d92c5ed9dfd1f89"
+                },
+                {
+                    "path": "_PRN",
+                    "size": 29,
+                    "sha256": "038acdd4ee856533ab379a42c120939b3605edd3a987c2680b786a885eb569ac"
+                },
+                {
+                    "path": "bidi_gnp.exe",
+                    "size": 40,
+                    "sha256": "b2b3eaf8330fc27ea6f70ed5463deecd84763cf3a3cc75535ad9129ae872ff90"
+                },
+                {
+                    "path": "iso_late.txt",
+                    "size": 40,
+                    "sha256": "f5903d5316ee1d054275bf2e067b7058a99a78a13e228a22a925aece37cbd3c1"
+                },
+                {
+                    "path": "tab_here.txt",
+                    "size": 38,
+                    "sha256": "d3c2e832727018b6e411072a87b0c368ba0b587e3bff27db01d92ca5d48d8b86"
+                },
+                {
+                    "path": "spaced .txt",
+                    "size": 39,
+                    "sha256": "7efb62cd0ed46cef25dc4271bcc1408c408f15d3f98452fad9fa168d675fd75c"
+                },
+                {
+                    "path": ".hidden",
+                    "size": 33,
+                    "sha256": "e996fe89fa46d7c7123c9280b10c92d7e446e4e7a9003a5ee1c6cf5162979a9e"
+                },
+                {
+                    "path": "é-nfd.txt",
+                    "size": 37,
+                    "sha256": "d86db1485d2ec6a7e6aab0135161ad35f187355c8f40b78ca839d0e600659cc3"
+                },
+                {
+                    "path": "é-nfd (2).txt",
+                    "size": 36,
+                    "sha256": "ce6131ca0b1c1fcc88cf8a8ec33e8c5af9ffa1e2755973cc1beb32a307378543"
+                },
+                {
+                    "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt",
+                    "size": 330,
+                    "sha256": "bdfbf3af3ce683337bbc430c5f3fdd18308bde22b1de079f12d3c18b0f46b2ba"
+                },
+                {
+                    "path": "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26/q27/q28/q29/q30/ok.txt",
+                    "size": 146,
+                    "sha256": "2bf1fbabe5624d129a2b7447e8df2c2c3dcb087c438c792555d2718875ea52ca"
+                },
+                {
+                    "path": "question_.txt",
+                    "size": 39,
+                    "sha256": "8777133cdecc50474ff3383bc457628696bd2dd991ecf35bca5ded99b2dabe06"
+                },
+                {
+                    "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (2).txt",
+                    "size": 330,
+                    "sha256": "bdfbf3af3ce683337bbc430c5f3fdd18308bde22b1de079f12d3c18b0f46b2ba"
+                }
+            ],
+            "left": [
+                ["../evil.txt", "unsafe-path"],
+                ["ok/../../escape.txt", "unsafe-path"],
+                ["..\\win-escape.txt", "unsafe-path"],
+                ["/etc/passwd", "unsafe-path"],
+                ["\\rooted.txt", "unsafe-path"],
+                ["C:\\Windows\\win.ini", "unsafe-path"],
+                ["d:relative.txt", "unsafe-path"],
+                ["\\\\server\\share\\unc.txt", "unsafe-path"],
+                ["//server/share/unc2.txt", "unsafe-path"],
+                [
+                    "p0/p1/p2/p3/p4/p5/p6/p7/p8/p9/p10/p11/p12/p13/p14/p15/p16/p17/p18/p19/p20/p21/p22/p23/p24/p25/p26/p27/p28/p29/p30/p31/deep.txt",
+                    "too-deep"
+                ]
+            ],
+            "depth": 32,
+            "mac": 0
+        },
+        "extract-links.zip": {
+            "outcome": "ok",
+            "folders": ["link"],
+            "files": [
+                {
+                    "path": "link/evil.txt",
+                    "size": 42,
+                    "sha256": "e34fd1a79baf08a80f0b7cf877d990a75fdc562dce5c7c19d00b9266548c8a28"
+                },
+                {
+                    "path": "regular.txt",
+                    "size": 33,
+                    "sha256": "6115bb0a0665e3b2fbaf673588c6f12365e40fd1ec17f56d2436702ac5a4dfbc"
+                },
+                {
+                    "path": "run.sh",
+                    "size": 43,
+                    "sha256": "4d90e191b1607f35342380d4882877ed7ee295daf2560b1e9a42d3fd037669ab"
+                },
+                {
+                    "path": "setuid",
+                    "size": 36,
+                    "sha256": "a2ba0cacc9c00082dbfa05f41df200b6693eb5aec602c83d6ab9270e7659b135"
+                }
+            ],
+            "left": [
+                ["link", "link"],
+                ["dirlink/", "link"],
+                ["fifo", "special"],
+                ["chardev", "special"],
+                ["blockdev", "special"],
+                ["socket", "special"]
+            ],
+            "depth": 2,
+            "mac": 0
+        },
+        "extract-dotfiles.zip": {
+            "outcome": "ok",
+            "folders": [".git", "a"],
+            "files": [
+                {
+                    "path": ".gitignore",
+                    "size": 39,
+                    "sha256": "b08e65e9e8f05d7c07f1b5cce50836e892d3ad2e99c59927aa45896044a1f40a"
+                },
+                {
+                    "path": ".git/config",
+                    "size": 32,
+                    "sha256": "b33ce9fe2f4f4a5b2b6445a5ea6ca46d3db522632b0b011e679e76d79748b1f4"
+                },
+                {
+                    "path": "..hidden",
+                    "size": 34,
+                    "sha256": "dfb086423302fe9a33f127905d0fd4f76521f1aac96a6f7ee62a44ec69a9fb37"
+                },
+                {
+                    "path": "...",
+                    "size": 36,
+                    "sha256": "eb778e91a3a38f948d3cd2b234c7286ead75fb9570cd6a63304ab9cc7c0de0cc"
+                },
+                {
+                    "path": "a/.env",
+                    "size": 35,
+                    "sha256": "e9f1fd0c87c605a24ac662fe2d56037741e18d9bde59c26e557abebd3a884bf8"
+                }
+            ],
+            "depth": 2,
+            "left": [],
+            "mac": 0
+        },
+        "extract-mac-password.zip": {
+            "outcome": "ok",
+            "password": true,
+            "withoutPassword": "password",
+            "wrongPassword": "wrong-password",
+            "folders": [],
+            "files": [
+                {
+                    "path": "secret.txt",
+                    "size": 846,
+                    "sha256": "7ab73bb52f968ed18a0b971e617f0f6d24b52e906caed6538b46475b007803cd"
+                }
+            ],
+            "mac": 1,
+            "depth": 1,
+            "left": []
+        },
+        "extract-late-crc.zip": {
+            "outcome": "crc"
+        },
+        "extract-folders.zip": {
+            "outcome": "too-many-folders"
+        },
+        "extract-entries.zip": {
+            "outcome": "too-many-entries"
+        },
+        "extract-total.zip": {
+            "outcome": "too-large"
+        },
+        "extract-roomy.zip": {
+            "outcome": "ok-but-no-room"
+        },
+        "zeros-1g.zip": {
+            "outcome": "entry-too-large"
+        },
+        "entries-100001.zip": {
+            "outcome": "too-many-entries"
+        },
+        "zip64-5g.zip": {
+            "outcome": "entry-too-large"
+        }
+    }
+}

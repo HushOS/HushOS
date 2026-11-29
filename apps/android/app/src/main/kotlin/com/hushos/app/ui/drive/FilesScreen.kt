@@ -2,6 +2,7 @@ package com.hushos.app.ui.drive
 
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.Transform
 import androidx.compose.runtime.retain.retain
 import androidx.activity.compose.BackHandler
@@ -346,6 +347,10 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 if (owner != Owner.VIEW) DropdownMenuItem(text = { Text("Edit pages") }, leadingIcon = { Icon(Icons.Outlined.Layers, null) },
                                     enabled = shown.isNotEmpty() && shown.all { com.hushos.app.data.transfers.PdfPages.takes(it) && mayEditText(model, state, it) },
                                     onClick = { selectMenu = false; pagesMany = shown; clearSelection() })
+                                // Extract: one zip, into a new folder beside it.
+                                if (owner != Owner.VIEW) DropdownMenuItem(text = { Text("Extract") }, leadingIcon = { Icon(Icons.Outlined.Unarchive, null) },
+                                    enabled = one != null && com.hushos.app.data.transfers.Extract.takes(one) && mayEditText(model, state, one),
+                                    onClick = { selectMenu = false; one?.let { sheetSelects = false; sheetFor = it to ItemSheet.EXTRACT }; clearSelection() })
                                 if (owner != Owner.VIEW) DropdownMenuItem(text = { Text("Colour") }, leadingIcon = { Icon(Icons.Outlined.Palette, null) }, enabled = chosen.isNotEmpty() && chosen.all { it.isFolder },
                                     onClick = { selectMenu = false; colouringMany = chosen; clearSelection() })
                                 if (owner != Owner.ME && !family) DropdownMenuItem(text = { Text("Save a copy to my files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty(),

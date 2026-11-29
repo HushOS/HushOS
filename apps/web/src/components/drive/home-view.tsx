@@ -64,6 +64,7 @@ import {
 } from '@/lib/drive/drive';
 import { usePaletteOpen } from '@/lib/drive/palette';
 import { cue } from '@/lib/platform/sounds';
+import { DESTINATION_MISMATCH, isArchiveFolder } from '@/lib/extract/entry';
 import { tagsQueryOptions } from '@/lib/drive/tags';
 
 /*
@@ -82,6 +83,11 @@ function folderLink(rootId: string, folderId: string) {
 }
 
 // One PDF's dialog arrives when it is first asked for, not with Home.
+const ExtractDialog = lazy(() =>
+    import('@/components/drive/dialogs/extract-dialog').then((m) => ({
+        default: m.ExtractDialog,
+    })),
+);
 const PdfPagesDialog = lazy(() =>
     import('@/components/drive/dialogs/pdf-pages-dialog').then((m) => ({
         default: m.PdfPagesDialog,
@@ -152,6 +158,9 @@ export function HomeView() {
         name: string;
         files: DriveNode[];
     } | null>(null);
+    const [extractFor, setExtractFor] = useState<{ folder: DriveNode; archive: DriveNode } | null>(
+        null,
+    );
     const [moving, setMoving] = useState<DriveNode[] | null>(null);
     const [copying, setCopying] = useState<DriveNode[] | null>(null);
     const [versionsOf, setVersionsOf] = useState<DriveNode | null>(null);
@@ -187,7 +196,8 @@ export function HomeView() {
         previewing !== null ||
         // One PDF's and Edit pages' dialogs: Delete or Enter there acts on their controls, never the files behind.
         pdfFor !== null ||
-        pagesFor !== null
+        pagesFor !== null ||
+        extractFor !== null
     );
 
     const access = useAccessIndex(true);
@@ -397,7 +407,25 @@ export function HomeView() {
         onTrash: (nodes) => void trash(nodes),
         onImagesPdf: (nodes) => void onePdf(nodes),
         onPdfPages: (nodes) => void editPages(nodes),
+        onExtract: (node) => void extract(node),
     };
+    /* Extract from Home: into the folder the archive is in (the catalogue holds only one's own). */
+    async function extract(node: DriveNode) {
+        if (!node.parentId) return;
+        try {
+            const listing = await queryClient.fetchQuery(
+                folderQueryOptions(node.parentId, node.workspaceId),
+            );
+            // The listing must be of the archive's own folder, in its own workspace, or nothing is offered.
+            if (!isArchiveFolder(node, listing.folder)) {
+                toast.add({ type: 'error', title: DESTINATION_MISMATCH });
+                return;
+            }
+            setExtractFor({ folder: listing.folder, archive: node });
+        } catch (error) {
+            toast.add({ type: 'error', title: driveError(error) });
+        }
+    }
     /*
      * Convert, then One PDF, from Home: into the folder the images are in (the catalogue holds only one's own),
      * the same folder for all of them, or the same refusal as everywhere else, never a PDF of some of them.
@@ -766,7 +794,31 @@ export function HomeView() {
                     onClear={clear}
                     onImagesPdf={(nodes) => void onePdf(nodes)}
                     onPdfPages={(nodes) => void editPages(nodes)}
+                    onExtract={(node) => void extract(node)}
                 />
+            )}
+            {extractFor && (
+                <Suspense fallback={null}>
+                    <ExtractDialog
+                        folder={extractFor.folder}
+                        archive={extractFor.archive}
+                        onOpenChange={(open) => !open && setExtractFor(null)}
+                        onExtract={(password) => {
+                            const { folder: into, archive } = extractFor;
+                            clear();
+                            // A lock while the engine loads drops this start before it names anything.
+                            const from = toolRunRows.epoch();
+                            void import('@/lib/extract/make').then(({ extractArchive }) => {
+                                if (toolRunRows.epoch() !== from) return;
+                                void extractArchive(queryClient, {
+                                    archive,
+                                    folder: into,
+                                    password,
+                                });
+                            });
+                        }}
+                    />
+                </Suspense>
             )}
             {pagesFor && (
                 <Suspense fallback={null}>

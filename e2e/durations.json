@@ -13,6 +13,7 @@
         "editing-conflicts.spec.ts": 55,
         "editing-files.spec.ts": 45,
         "editing-preview.spec.ts": 74,
+        "extract.spec.ts": 55,
         "families.spec.ts › a manager role asked for at Invite someone": 1,
         "families.spec.ts › a member’s account changes": 1,
         "families.spec.ts › an invitation to someone already in a family, and the family folders’ Trash": 1,

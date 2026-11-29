@@ -546,6 +546,8 @@ export type RunPlan = {
     /* Where the run writes: folders new files go into, files new versions go onto; one workspace. */
     targets: DriveNode[];
     results: PlannedResult[];
+    /* What the run is, for the next open's question when it is interrupted (RunRow's `tool`). */
+    tool?: 'extract';
 };
 
 export type ProducedFile = {
@@ -718,6 +720,7 @@ export async function startRun(deps: SaveRunDeps, plan: RunPlan): Promise<SaveRu
             uploadIds: [],
             at: now(),
             destinations: plan.targets.map((target) => target.id),
+            ...(plan.tool && { tool: plan.tool }),
         };
         await deps.runs.put(row);
         // Signed out while the row was written: it goes too (only this row, wherever it landed).

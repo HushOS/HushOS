@@ -343,6 +343,21 @@ private let controlKey = "com.hushos.archive.control"
 private let refusedKey = "com.hushos.archive.refused"
 
 /*
+ * `work` on the current thread (a tool run's own) with `control` as the archive source's control:
+ * a fetch it makes is given up the moment that run ends. Extraction (Extract.swift) reads its zip
+ * this way inside a ToolRuns run. A 401 a read met there is handed back beside the result.
+ */
+func underArchiveControl<T>(_ control: RunControl, _ work: () throws -> T) -> (Result<T, Error>, refused: Error?) {
+    Thread.current.threadDictionary[controlKey] = control
+    defer {
+        Thread.current.threadDictionary[controlKey] = nil
+        Thread.current.threadDictionary[refusedKey] = nil
+    }
+    let result = Result { try work() }
+    return (result, Thread.current.threadDictionary[refusedKey] as? Error)
+}
+
+/*
  * The object store for an open archive. The core calls `fetch` on the thread of whichever call is
  * reading (each sets its control in the thread's dictionary first), so a fetch is given up the
  * moment that call ends. Padding a call still owed when it ended goes to PaddingDrains.
@@ -764,6 +779,30 @@ public final class OpenArchive: @unchecked Sendable {
     }
 
     /*
+     * `work` on the calling thread (an extraction's tool run, Extract.swift) under that run's `control`,
+     * never a thread of its own: the archive's source reads under it, its close (a family let go of or
+     * proven, a sign-out) cancels the run at once, and the archive must stand before and after, the
+     * family's words thrown once it doesn't. A 401 under its reads is thrown as itself.
+     */
+    func onRun<T>(_ control: RunControl, _ work: (ZipArchiveSession) throws -> T) throws -> T {
+        try stands()
+        let call = UUID()
+        guard calls.add(call, control) else { throw ArchiveFailure.closed }
+        defer { calls.remove(call) }
+        let (result, refused) = underArchiveControl(control) { try work(session) }
+        if let refused { throw refused }
+        switch result {
+        case .success(let value):
+            try stands()
+            return value
+        case .failure(let error):
+            // Failed because the family went: said as that.
+            try stands()
+            throw error
+        }
+    }
+
+    /*
      * Throws, and closes the archive, once its session or its family folder was let go of since the
      * open began (`gate`), or, opened another way, once its workspace was proven a family's.
      */
@@ -832,7 +871,7 @@ public final class OpenArchive: @unchecked Sendable {
     }
 
     /* The store's ranges for one version, as ToolReaders gives a run's reader them, for the archive's life. */
-    private static func archiveSource(api: DriveAPI, versionId: String, workspaceId: String) -> ArchiveSource {
+    static func archiveSource(api: DriveAPI, versionId: String, workspaceId: String) -> ArchiveSource {
         let drains = PaddingDrains.shared
         let born = drains.generation
         let address = ArchiveAddress {

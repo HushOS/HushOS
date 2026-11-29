@@ -38,6 +38,7 @@ import {
 import { transfers, useTransfers } from '@/lib/drive/transfers/transfers';
 import {
     ended,
+    claimedBy,
     toolRunRows,
     useToolRunRows,
     type RunRow as ToolRunRow,
@@ -462,8 +463,8 @@ function RunRowView({
                                 icon={XIcon}
                                 onClick={() => {
                                     toolRunRows.remove(row.id);
-                                    // Its upload goes with it, or it would come back as a row of its own.
-                                    if (row.uploadId) transfers.remove(row.uploadId);
+                                    // Its uploads go with it, or they would come back as rows of their own.
+                                    for (const id of claimedBy(row)) transfers.remove(id);
                                 }}
                             />
                         ) : row.phase !== 'stopping' ? (
@@ -510,7 +511,7 @@ export function TransfersPanel() {
     const { batch, timeLeft } = useBatchProgress();
     const offline = useOffline();
     // A run's result uploads under the run's own row, not a second one of its own.
-    const claimed = new Set(runs.flatMap((row) => (row.uploadId ? [row.uploadId] : [])));
+    const claimed = new Set(runs.flatMap(claimedBy));
     const state = claimed.size
         ? { ...all, uploads: all.uploads.filter((item) => !claimed.has(item.id)) }
         : all;
@@ -539,9 +540,11 @@ export function TransfersPanel() {
     const onlyEnded = !run && endedRuns.length > 0 && counted === 0;
     const unmade = endedRuns.filter((row) => row.phase === 'failed').length;
     const title = onlyEnded
-        ? unmade > 0
-            ? `${unmade === 1 ? '1 file' : `${unmade} files`} not made`
-            : `${endedRuns.length === 1 ? '1 file' : `${endedRuns.length} files`} made`
+        ? endedRuns.length === 1 && endedRuns[0]!.outcome
+            ? endedRuns[0]!.outcome
+            : unmade > 0
+              ? `${unmade === 1 ? '1 file' : `${unmade} files`} not made`
+              : `${endedRuns.length === 1 ? '1 file' : `${endedRuns.length} files`} made`
         : run && headline.moving === 0
           ? run.title
           : headline.title;
@@ -598,7 +601,7 @@ export function TransfersPanel() {
         for (const item of down.downloads) downloads.remove(item.id);
         // Finished runs' uploads, which the rows above leave out, go with their runs.
         for (const row of runs)
-            if (ended(row.phase) && row.uploadId) transfers.remove(row.uploadId);
+            if (ended(row.phase)) for (const id of claimedBy(row)) transfers.remove(id);
         toolRunRows.clearFinished();
     }
     async function cancelEverything() {

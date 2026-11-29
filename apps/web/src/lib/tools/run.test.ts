@@ -204,6 +204,41 @@ describe('the watchdog', () => {
     });
 });
 
+describe('a save path that answers later', () => {
+    test('holds the worker back until it settles, past the watchdog, and lets the next in after', async () => {
+        let settle!: () => void;
+        const { handle, worker } = run({
+            onOutput: (o) =>
+                new Promise<void>((resolve) => {
+                    settle = () => {
+                        o.release();
+                        resolve();
+                    };
+                }),
+        });
+        worker.send(output(0, 10));
+        // Folders being made for a minute: no next result asked for, and no stall.
+        vi.advanceTimersByTime(60_000);
+        expect(worker.accepted()).toEqual([]);
+        expect(handle.getState().status).toBe('running');
+        settle();
+        await until(() => worker.accepted().length === 1);
+        expect(worker.accepted()).toEqual([0]);
+        // The clock runs again from where it stopped.
+        vi.advanceTimersByTime(30_000);
+        expect(handle.getState()).toEqual({ status: 'failed', message: TOOL_FAILED });
+    });
+
+    test('fails the run when it rejects, and accepts nothing more', async () => {
+        const { handle, worker } = run({ onOutput: () => Promise.reject(new Error('no room')) });
+        const failed = expect(handle.result).rejects.toThrow(TOOL_FAILED);
+        worker.send(output(0, 10));
+        await failed;
+        expect(worker.accepted()).toEqual([]);
+        expect(worker.terminated).toBe(true);
+    });
+});
+
 describe('the produced-plaintext budget', () => {
     test('holds the next result back until uploads drain below the limit, without the watchdog firing', () => {
         const taken: ToolOutput[] = [];

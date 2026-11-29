@@ -22,17 +22,17 @@ fn table() -> serde_json::Value {
 // A minimal writer for the large fixtures (the same bytes make.ts lays out)
 // ---------------------------------------------------------------------------
 
-struct Spec {
-    name: String,
-    method: u16,
-    packed: Vec<u8>,
-    size: u64,
-    crc: u32,
-    zip64: bool,
-    comment: Vec<u8>,
+pub(crate) struct Spec {
+    pub(crate) name: String,
+    pub(crate) method: u16,
+    pub(crate) packed: Vec<u8>,
+    pub(crate) size: u64,
+    pub(crate) crc: u32,
+    pub(crate) zip64: bool,
+    pub(crate) comment: Vec<u8>,
 }
 
-fn stored(name: &str) -> Spec {
+pub(crate) fn stored(name: &str) -> Spec {
     Spec {
         name: name.into(),
         method: 0,
@@ -44,7 +44,7 @@ fn stored(name: &str) -> Spec {
     }
 }
 
-fn deflated_text(name: &str, text: &str) -> Spec {
+pub(crate) fn deflated_text(name: &str, text: &str) -> Spec {
     let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
     encoder.write_all(text.as_bytes()).unwrap();
     Spec {
@@ -59,7 +59,7 @@ fn deflated_text(name: &str, text: &str) -> Spec {
 }
 
 /* Raw deflate of `mib` MiB of zeros: one full-flushed block of 1 MiB, repeated, then an empty final block. */
-fn deflated_zeros(mib: u64) -> (Vec<u8>, u32) {
+pub(crate) fn deflated_zeros(mib: u64) -> (Vec<u8>, u32) {
     let mut compressor = flate2::Compress::new(flate2::Compression::best(), false);
     let mut block = Vec::with_capacity(4096);
     compressor.compress_vec(&vec![0u8; MIB as usize], &mut block, flate2::FlushCompress::Full).unwrap();
@@ -84,7 +84,7 @@ fn deflated_zeros(mib: u64) -> (Vec<u8>, u32) {
     (out, total.finalize())
 }
 
-fn write_zip(specs: &[Spec], zip64_directory: bool) -> Vec<u8> {
+pub(crate) fn write_zip(specs: &[Spec], zip64_directory: bool) -> Vec<u8> {
     let mut out = Vec::new();
     let mut offsets = Vec::new();
     let put16 = |out: &mut Vec<u8>, n: u64| out.extend_from_slice(&(n as u16).to_le_bytes());
@@ -171,7 +171,7 @@ fn write_zip(specs: &[Spec], zip64_directory: bool) -> Vec<u8> {
     out
 }
 
-fn large(name: &str) -> Vec<u8> {
+pub(crate) fn large(name: &str) -> Vec<u8> {
     match name {
         "zeros-1g.zip" => {
             let (packed, crc) = deflated_zeros(1024);

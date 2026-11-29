@@ -368,6 +368,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun signedIn(user: SessionUser) {
         // A step left waiting (answered now, or passed over by a sign-in from another screen) is done with.
         dropStep()
+        // An extraction (or its look) begun under the vault this sign-in replaces ends, and nothing of it is shown after.
+        endExtract()
         // So are new words still held, and this phone's own change: a sign-in by any road ends both.
         heldWords = null
         signingInAfterWords = false
@@ -648,6 +650,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (state.value.gate != Gate.SIGNED_IN) return
         endImagesPdf()
         endPdfPages()
+        endExtract()
         approvals.clear()
         showingOwnWords = false
         contactStep = null
@@ -978,6 +981,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endTwoStepFlow()
         endImagesPdf()
         endPdfPages()
+        endExtract()
         approvals.clear()
         showingOwnWords = false
         contactStep = null
@@ -1019,6 +1023,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endTwoStepFlow()
         endImagesPdf()
         endPdfPages()
+        endExtract()
         approvals.clear()
         showingOwnWords = false
         contactStep = null
@@ -2301,6 +2306,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         notices.clear()
         filesAppChanged()
         endArchive()
+        endExtract()
         endTextEdit()
         _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin, accountDeleted = true)
     }
@@ -2691,6 +2697,129 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             ?: com.hushos.app.data.transfers.SaveRuns.reason(error)
             ?: (error as? com.hushos.app.data.transfers.ToolFailed)?.message
             ?: com.hushos.core.toolFailedMessage()
+    }
+
+    /*
+     * Extract's look and run (data/transfers/Extract.kt), held here and not by its sheet, so a rotation or a fold
+     * keeps them: what the archive holds and whether the password opens it, then the run's progress, what to say
+     * when it failed or stopped, and done. A session's end stops the run (its clean-up removes what was made) and
+     * drops all of it.
+     */
+    data class ExtractRun(
+        val checking: Boolean = false,
+        val look: com.hushos.app.data.transfers.Extract.Inspection? = null,
+        val folder: Opened? = null,
+        val running: Boolean = false,
+        val progress: com.hushos.app.data.transfers.Extract.Progress? = null,
+        val failure: String? = null,
+        val done: Boolean = false,
+    )
+    private val _extractRun = kotlinx.coroutines.flow.MutableStateFlow(ExtractRun())
+    val extractRun: kotlinx.coroutines.flow.StateFlow<ExtractRun> = _extractRun
+    private var extractJob: kotlinx.coroutines.Job? = null
+    private var extractSession = 0
+
+    private fun endExtract() {
+        extractSession++
+        extractJob?.cancel()
+        extractJob = null
+        _extractRun.value = ExtractRun()
+    }
+
+    /* The app's own heap, which the arrays an extraction holds must fit in: the large one when the app asks for it. */
+    private fun extractHeap(): Long {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val large = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP != 0
+        return (if (large) manager.largeMemoryClass else manager.memoryClass).toLong() shl 20
+    }
+
+    /* This phone's caps for extraction: its memory, and one entry as one array on the app's heap. */
+    fun extractLimits(): com.hushos.core.ExtractLimits {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val memory = android.app.ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }.totalMem
+        return com.hushos.app.data.transfers.Extract.limits(memory, extractHeap())
+    }
+
+    /* The sheet's look at `archive` (with `password` once typed): what it holds, or why it is refused. */
+    fun inspectArchive(archive: Opened, password: String?) {
+        if (extractJob?.isActive == true && _extractRun.value.running) return
+        val opening = vault ?: return
+        val session = extractSession
+        val signedIn = Shared.session(context)
+        extractJob?.cancel()
+        _extractRun.update { it.copy(checking = true, failure = null) }
+        extractJob = viewModelScope.launch {
+            val result = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                    val (folder, _) = writer.editTarget(archive)
+                    folder to com.hushos.app.data.transfers.Extract.inspect(opening, archive, password, extractLimits())
+                }
+            }
+            if (session != extractSession) return@launch
+            result.onSuccess { (folder, look) -> _extractRun.value = ExtractRun(look = look, folder = folder) }
+                .onFailure { error ->
+                    if (sessionGone(error, signedIn)) return@onFailure
+                    if (error is com.hushos.app.data.transfers.ArchiveSessionRefused) { archiveRefused(error.session); return@onFailure }
+                    if (error is kotlinx.coroutines.CancellationException) return@onFailure
+                    _extractRun.value = ExtractRun(failure = (error as? com.hushos.app.data.transfers.ExtractRefused)?.message
+                        ?: (error as? com.hushos.app.data.families.FamilyFailure)?.message
+                        ?: (error as? com.hushos.app.data.transfers.ToolFailed)?.message ?: com.hushos.core.toolFailedMessage())
+                }
+        }
+    }
+
+    /* Extracts `archive` into a new folder beside it; the run cleans up after a Stop or a failure, and says how it ended. */
+    fun startExtract(archive: Opened, password: String?) {
+        val now = _extractRun.value
+        val folder = now.folder ?: return
+        if (extractJob?.isActive == true) return
+        val opening = vault ?: return
+        val session = extractSession
+        val signedIn = Shared.session(context)
+        _extractRun.value = now.copy(running = true, progress = null, failure = null)
+        extractJob = viewModelScope.launch {
+            var stopped: com.hushos.app.data.transfers.SaveRunStopped? = null
+            val result = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                    com.hushos.app.data.transfers.Extract.run(writer, opening, com.hushos.app.data.transfers.SaveRunJournal.of(context),
+                        archive, folder, password, extractLimits(), extractHeap(), progress = { progress ->
+                            if (session == extractSession) _extractRun.update { it.copy(progress = progress) }
+                        }, stopped = { stopped = it })
+                }
+            }
+            if (session != extractSession) return@launch
+            result.onSuccess { made ->
+                refresh(folder.id)
+                val left = com.hushos.app.data.transfers.Extract.leftWords(made.left)
+                // What was left out stays until read: it is a list, too long for a few seconds.
+                if (left.isEmpty()) notify("Extracted into “${made.folder.name}”.")
+                else notifyUntilRead("Extracted into “${made.folder.name}”. $left")
+                _extractRun.value = ExtractRun(done = true)
+            }.onFailure { error ->
+                if (sessionGone(error, signedIn)) return@onFailure
+                if (error is com.hushos.app.data.transfers.ArchiveSessionRefused) { archiveRefused(error.session); return@onFailure }
+                val said = if (error is kotlinx.coroutines.CancellationException) stopped?.message ?: com.hushos.app.data.transfers.SaveRuns.CANCELLED
+                else (error as? com.hushos.app.data.transfers.ExtractRefused)?.message
+                    ?: (error as? com.hushos.app.data.families.FamilyFailure)?.message
+                    ?: com.hushos.app.data.transfers.SaveRuns.reason(error)
+                    ?: (error as? com.hushos.app.data.transfers.ToolFailed)?.message
+                    ?: com.hushos.core.toolFailedMessage()
+                _extractRun.update { it.copy(running = false, progress = null, failure = said) }
+            }
+        }
+    }
+
+    fun stopExtract() {
+        if (_extractRun.value.running) extractJob?.cancel()
+    }
+
+    /* The sheet went: a look is stopped and forgotten; a run still going keeps going until it ends or is stopped. */
+    fun forgetExtract() {
+        if (_extractRun.value.running && extractJob?.isActive == true) return
+        extractJob?.cancel()
+        _extractRun.value = ExtractRun()
     }
 
     /*

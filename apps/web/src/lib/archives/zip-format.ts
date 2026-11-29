@@ -98,6 +98,8 @@ export type ZipEntry = {
     lock: Lock;
     aes: { strength: number; version: number; method: number } | null;
     link: boolean;
+    /* A Unix device, FIFO or socket (external attributes): never extracted, like a link. */
+    special: boolean;
 };
 
 export type Directory = { offset: number; size: number; count: number; zip64: boolean };
@@ -401,6 +403,12 @@ export function readDirectory(bytes: Uint8Array, directory: Directory): ZipEntry
             lock,
             aes,
             link: (host === 3 || host === 19) && kind === 0o120000,
+            special:
+                (host === 3 || host === 19) &&
+                kind !== 0 &&
+                kind !== 0o100000 &&
+                kind !== 0o040000 &&
+                kind !== 0o120000,
         });
         at = next;
     }

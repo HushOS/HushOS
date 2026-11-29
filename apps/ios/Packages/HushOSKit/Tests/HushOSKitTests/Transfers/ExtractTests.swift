@@ -1,0 +1,216 @@
+import CryptoKit
+import Foundation
+import HushOSCore
+import Testing
+@testable import HushOSKit
+
+/*
+ * Extraction on the iPhone, held to e2e/fixtures/archives/extract.json, the table the web and the
+ * core are held to: every fixture through the core's session as the phone's run reads it (the plan
+ * across the FFI, the password, each file whole), the same folders, files and bytes by SHA-256, the
+ * same entries left out, or the same refusal in the web's words. Then the run's own rules: the depth
+ * under the destination, a wait on the save path that the watchdog doesn't take for a stall, and the
+ * words of what was left out.
+ */
+@Suite(.serialized) struct ExtractTests {
+    static let fixtures = Checkout.file("e2e/fixtures/archives")
+
+    final class Bytes: LocalSource, @unchecked Sendable {
+        let bytes: Data
+        init(_ bytes: Data) { self.bytes = bytes }
+        func size() -> UInt64 { UInt64(bytes.count) }
+        func readAt(offset: UInt64, length: UInt64) throws -> Data {
+            bytes.subdata(in: Int(offset) ..< Int(min(offset + length, UInt64(bytes.count))))
+        }
+    }
+
+    struct Made { let plan: ExtractPlan; let files: [String: String] }
+
+    /* Each folder's and file's path inside the new folder. */
+    static func paths(_ plan: ExtractPlan) -> (folders: [String], files: [String]) {
+        var paths = [""]
+        for folder in plan.folders { paths.append(folder.parent == 0 ? folder.name : "\(paths[Int(folder.parent)])/\(folder.name)") }
+        let files = plan.files.map { $0.folder == 0 ? $0.name : "\(paths[Int($0.folder)])/\($0.name)" }
+        return (Array(paths.dropFirst()), files)
+    }
+
+    /* The run's steps over a fixture: the plan, the password, each file; or the code it stops with. */
+    static func extract(_ name: String, password: String?) throws -> Result<Made, ExtractRefusedCode> {
+        let control = RunControl(watchdogMillis: 60_000, clock: nil)
+        let session: ZipArchiveSession
+        do {
+            session = try ZipArchiveSession.openLocal(source: Bytes(try Data(contentsOf: fixtures.appendingPathComponent(name))), control: control)
+        } catch ArchiveError.Refused(let code) { return .failure(ExtractRefusedCode(code: code)) }
+        defer { session.closeArchive() }
+        do {
+            let plan = try session.extractionPlan(entryBytes: Extract.limits.entryBytes)
+            if plan.locked {
+                guard let password else { return .failure(ExtractRefusedCode(code: "password")) }
+                guard try session.unlock(password: password, index: plan.lockedIndex, control: control) else { return .failure(ExtractRefusedCode(code: "wrong-password")) }
+            }
+            var files: [String: String] = [:]
+            for (file, path) in zip(plan.files, paths(plan).files) {
+                let bytes = try session.extractFile(index: file.index, entryBytes: Extract.limits.entryBytes, control: control)
+                files[path] = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            }
+            return .success(Made(plan: plan, files: files))
+        } catch ArchiveError.Refused(let code) {
+            return .failure(ExtractRefusedCode(code: code))
+        }
+    }
+
+    struct ExtractRefusedCode: Error, Equatable { let code: String }
+
+    struct Table: Decodable {
+        struct File: Decodable { let path: String; let sha256: String }
+        struct Case: Decodable {
+            let outcome: String
+            let password: Bool?
+            let folders: [String]?
+            let files: [File]?
+            let left: [[String]]?
+            let mac: UInt32?
+            let depth: UInt32?
+            let withoutPassword: String?
+            let wrongPassword: String?
+        }
+        let password: String
+        let fixtures: [String: Case]
+    }
+
+    @Test func everyCommittedFixtureExtractsAsTheSharedTableSays() throws {
+        let table = try JSONDecoder().decode(Table.self, from: Data(contentsOf: Self.fixtures.appendingPathComponent("extract.json")))
+        var checked = 0
+        for (name, expected) in table.fixtures.sorted(by: { $0.key < $1.key }) {
+            // The large ones are written by the web's and the core's suites; this suite reads what is committed.
+            guard FileManager.default.fileExists(atPath: Self.fixtures.appendingPathComponent(name).path) else { continue }
+            checked += 1
+            let result = try Self.extract(name, password: expected.password == true ? table.password : nil)
+            switch result {
+            case .failure(let refused):
+                #expect(refused.code == expected.outcome, "\(name)")
+                // Said in the web's words: a damaged entry the archive's sentence, the caps their own.
+                #expect(!Extract.words(refused.code).isEmpty)
+            case .success(let made):
+                #expect(expected.outcome == "ok", "\(name)")
+                let paths = Self.paths(made.plan)
+                #expect(paths.folders == expected.folders, "\(name)")
+                #expect(made.files == Dictionary(uniqueKeysWithValues: (expected.files ?? []).map { ($0.path, $0.sha256) }), "\(name)")
+                #expect(made.plan.left.map { [$0.path, $0.reason] } == expected.left, "\(name)")
+                #expect(made.plan.mac == expected.mac && made.plan.depth == expected.depth, "\(name)")
+                if let without = expected.withoutPassword {
+                    if case .failure(let refused) = try Self.extract(name, password: nil) {
+                        #expect(refused.code == without, "\(name)")
+                    } else {
+                        Issue.record("\(name) opened without its password")
+                    }
+                }
+                if let wrong = expected.wrongPassword {
+                    if case .failure(let refused) = try Self.extract(name, password: "not the password") {
+                        #expect(refused.code == wrong, "\(name)")
+                    } else {
+                        Issue.record("\(name) opened with a wrong password")
+                    }
+                }
+            }
+        }
+        #expect(checked >= 25)
+    }
+
+    @Test func aCodeTheWebPutsIntoWordsIsSaidTheSame() {
+        #expect(Extract.words("crc") == "This archive is damaged, or isn’t something HushOS can read.")
+        #expect(Extract.words("size") == Extract.words("crc"))
+        #expect(Extract.words("empty") == "Nothing in this archive can be extracted.")
+        #expect(Extract.words("ratio") == "An item in this archive expands far more than ordinary files do, which is how some zip bombs work. HushOS won’t extract it.")
+        #expect(Extract.words("too-many-folders").hasPrefix("This archive makes more than 10,000 folders"))
+    }
+
+    @Test func theNewFolderIsNamedAfterTheArchive() {
+        #expect(Extract.folderName(for: "Photos.zip") == "Photos")
+        #expect(Extract.folderName(for: "site.tar.gz") == "site")
+        #expect(Extract.folderName(for: "README.ZIP") == "README")
+        // Nothing left of the name, or only a name no folder can have: it keeps its own.
+        #expect(Extract.folderName(for: ".zip") == ".zip")
+        #expect(Extract.folderName(for: "..zip") == "..zip")
+        #expect(Extract.folderName(for: "...zip") == "...zip")
+        #expect(Extract.folderName(for: "....zip") == "...")
+    }
+
+    @Test func whatWasLeftOutIsNamedUpToThreeWithWhy() {
+        let left = [
+            ExtractLeft(path: "link", reason: "link"),
+            ExtractLeft(path: "../evil.txt", reason: "unsafe-path"),
+            ExtractLeft(path: "fifo", reason: "special"),
+            ExtractLeft(path: "deep", reason: "too-deep"),
+        ]
+        #expect(Extract.leftWords(Array(left.prefix(2))) == "Left out: “link” (a link) and “../evil.txt” (outside the folder).")
+        #expect(Extract.leftWords(left) == "Left out: “link” (a link), “../evil.txt” (outside the folder), “fifo” (a special file) and 1 more.")
+        #expect(Extract.leftWords([]) == "")
+    }
+
+    @Test func drivesHeightBoundHoldsTheNewFolderAndTheArchive() {
+        #expect(Extract.fits(destinationDepth: 31, depth: 32))
+        #expect(!Extract.fits(destinationDepth: 32, depth: 32))
+        #expect(Extract.fits(destinationDepth: 0, depth: 32))
+    }
+
+    @Test func thePhonesCapsFollowItsMemory() {
+        #expect(extractLimits(memoryBytes: 2 << 30).entryBytes == 128 << 20)
+        #expect(extractLimits(memoryBytes: 8 << 30).entryBytes == 256 << 20)
+        #expect(Extract.limits.entryBytes <= 256 << 20 && Extract.limits.entryBytes >= 64 << 20)
+    }
+
+    final class Run: Sendable {}
+
+    @Test func aSaveRunThatStartsAfterAStopIsRefusedSoItCancelsItselfBeforeItsFirstWrite() {
+        // Stopped while the run was still starting: its late registration is refused.
+        let late = Extract.LateHolder<Run>()
+        #expect(late.stop() == nil)
+        #expect(!late.set(Run()))
+        #expect(late.run == nil)
+        // Registered first: the stop hands it to the clean-up.
+        let early = Extract.LateHolder<Run>()
+        let run = Run()
+        #expect(early.set(run))
+        #expect(early.stop() === run)
+    }
+
+    @Test func atMostFourUploadsAtOnceAndAWaitForOneEndsWithTheRun() async throws {
+        let saving = Extract.Saving()
+        let control = RunControl(watchdogMillis: 60_000, clock: nil)
+        for _ in 0 ..< Extract.Saving.uploadsAtOnce { try saving.slot(control) }
+        // The fifth waits until an upload ends.
+        let fifth = Task.detached { try saving.slot(control); return true }
+        try await Task.sleep(for: .milliseconds(300))
+        saving.freeSlot()
+        #expect(try await fifth.value)
+        // A wait while every slot is taken ends, failing, when the run does.
+        let sixth = Task.detached { () -> Bool in
+            do { try saving.slot(control); return true } catch { return false }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        control.cancel()
+        #expect(await sixth.value == false)
+    }
+
+    @Test func aWaitOnTheSavePathIsNoStallAndEndsWithTheRun() async throws {
+        // Folders taking three seconds under a watchdog of two: the run goes on.
+        let waited = try await ToolRuns.shared.run("Extracting", watchdog: .seconds(2), poll: .milliseconds(200)) { control in
+            try Extract.waiting(control) { try await Task.sleep(for: .seconds(3)) }
+            return true
+        }
+        #expect(waited)
+        // Cancelled while it waits: the wait ends, and so does the run.
+        let task = Task {
+            try await ToolRuns.shared.run("Extracting", watchdog: .seconds(30)) { control in
+                try Extract.waiting(control) { try await Task.sleep(for: .seconds(60)) }
+                return true
+            }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        task.cancel()
+        let started = Date()
+        await #expect(throws: ToolCancelled.self) { try await task.value }
+        #expect(Date().timeIntervalSince(started) < 5)
+    }
+}

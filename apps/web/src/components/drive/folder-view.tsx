@@ -155,6 +155,11 @@ const PdfPagesDialog = lazy(() =>
         default: m.PdfPagesDialog,
     })),
 );
+const ExtractDialog = lazy(() =>
+    import('@/components/drive/dialogs/extract-dialog').then((m) => ({
+        default: m.ExtractDialog,
+    })),
+);
 const ImagesPdfDialog = lazy(() =>
     import('@/components/drive/dialogs/images-pdf-dialog').then((m) => ({
         default: m.ImagesPdfDialog,
@@ -558,6 +563,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     // Convert, then One PDF: the images, in the order they were selected in the list.
     const [pdfImages, setPdfImages] = useState<DriveNode[] | null>(null);
     const [pdfPages, setPdfPages] = useState<DriveNode[] | null>(null);
+    const [extracting, setExtracting] = useState<DriveNode | null>(null);
     // Tag colours are this workspace's; a shared item's tags read by name alone.
     const registry = useQuery({ ...tagsQueryOptions, enabled: !area }).data ?? null;
     const [trashing, setTrashing] = useState(false);
@@ -611,7 +617,8 @@ export function FolderView({ folderId }: { folderId: string }) {
         previewing !== null ||
         // One PDF's and Edit pages' dialogs: Delete or Enter there acts on their controls, never the files behind.
         pdfImages !== null ||
-        pdfPages !== null;
+        pdfPages !== null ||
+        extracting !== null;
     const enabled = !dialogOpen;
     const page = folderLink(here, folderId);
     function showPreview(node: DriveNode | null, replace = false) {
@@ -1384,6 +1391,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         onTrash: (nodes) => void trash(nodes),
         onImagesPdf: setPdfImages,
         onPdfPages: setPdfPages,
+        onExtract: setExtracting,
     };
     /*
      * A node's menu: its own actions, or the selection's when it is part of one. A family
@@ -1407,6 +1415,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             // A result is a new file here: only where files may be added.
             onImagesPdf: canAdd && !waiting ? actions.onImagesPdf : null,
             onPdfPages: canAdd && !waiting ? actions.onPdfPages : null,
+            onExtract: canAdd && !waiting ? actions.onExtract : null,
         });
     }
 
@@ -1812,10 +1821,30 @@ export function FolderView({ folderId }: { folderId: string }) {
                     onColour={writable ? () => setColouring(selection) : null}
                     onImagesPdf={canAdd && !waiting ? setPdfImages : null}
                     onPdfPages={canAdd && !waiting ? setPdfPages : null}
+                    onExtract={canAdd && !waiting ? setExtracting : null}
                 />
             )}
             {folder && (
                 <CreateFolderDialog parent={folder} open={creating} onOpenChange={setCreating} />
+            )}
+            {folder && extracting && (
+                <Suspense fallback={null}>
+                    <ExtractDialog
+                        folder={folder}
+                        archive={extracting}
+                        onOpenChange={(open) => !open && setExtracting(null)}
+                        onExtract={(password) => {
+                            const archive = extracting;
+                            clear();
+                            // A lock while the engine loads drops this start before it names anything.
+                            const from = toolRunRows.epoch();
+                            void import('@/lib/extract/make').then(({ extractArchive }) => {
+                                if (toolRunRows.epoch() !== from) return;
+                                void extractArchive(queryClient, { archive, folder, password });
+                            });
+                        }}
+                    />
+                </Suspense>
             )}
             {folder && pdfPages && (
                 <Suspense fallback={null}>

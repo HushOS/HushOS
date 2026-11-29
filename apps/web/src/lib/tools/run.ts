@@ -69,8 +69,12 @@ export type ToolRunOptions<I> = {
      */
     modules?: Record<string, WebAssembly.Module>;
     files?: Record<string, ArrayBuffer>;
-    /* The save path. Without one, each result is dropped as it arrives. */
-    onOutput?: (output: ToolOutput) => void;
+    /*
+     * The save path. Without one, each result is dropped as it arrives. One that returns a promise
+     * holds the worker back until it settles (the watchdog's clock stopped meanwhile): extraction
+     * makes its folders from the plan before the first file is inflated. A rejection fails the run.
+     */
+    onOutput?: (output: ToolOutput) => void | Promise<void>;
     /* The tab's budget unless a test brings its own. */
     budget?: PlaintextBudget;
     watchdogMs?: number;
@@ -259,7 +263,7 @@ export function startToolRun<I, R>(options: ToolRunOptions<I>): ToolRun<R> {
         input: I;
         modules: Record<string, WebAssembly.Module>;
         files: Record<string, ArrayBuffer>;
-        onOutput: ((output: ToolOutput) => void) | undefined;
+        onOutput: ((output: ToolOutput) => void | Promise<void>) | undefined;
     } | null = {
         worker: options.worker,
         input: options.input,
@@ -456,12 +460,28 @@ export function startToolRun<I, R>(options: ToolRunOptions<I>): ToolRun<R> {
                     else if (belowCap && outputs.size < OUTPUTS_UNRELEASED_MAX) belowCap();
                 },
             };
+            let after: void | Promise<void> = undefined;
             try {
                 const onOutput = launch?.onOutput;
-                if (onOutput) onOutput(output);
+                if (onOutput) after = onOutput(output);
                 else output.release();
             } catch {
                 failed();
+                return;
+            }
+            if (after instanceof Promise) {
+                // Waiting on the page is no stall: the clock stops until it settles.
+                const release = watchdog.hold();
+                after.then(
+                    () => {
+                        release();
+                        if (!ended) accept(id);
+                    },
+                    () => {
+                        release();
+                        failed();
+                    },
+                );
                 return;
             }
             accept(id);

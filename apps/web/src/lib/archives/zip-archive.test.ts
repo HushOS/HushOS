@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import table from '../../../../../e2e/fixtures/archives/expected.json';
+import extractTable from '../../../../../e2e/fixtures/archives/extract.json';
 import { crc32, FIXTURE_DIR, FIXTURES, writeZip } from '../../../../../e2e/fixtures/archives/make';
 import { ZipArchive } from './zip-archive';
 import { readListing } from './session';
@@ -135,7 +136,17 @@ function expectListedWhereItsPathSays(listed: Listed[], table: FolderTable, name
 
 describe('every fixture, as expected.json says', () => {
     it('covers every fixture make.ts writes, and nothing else', () => {
-        expect(Object.keys(fixtures).sort()).toEqual(FIXTURES.map((item) => item.name).sort());
+        // The fixtures made for extraction alone are extract.json's (lib/extract/fixtures.test.ts).
+        const extractOnly = new Set(
+            Object.keys(extractTable.fixtures).filter((name) => name.startsWith('extract-')),
+        );
+        expect(Object.keys(fixtures).sort()).toEqual(
+            FIXTURES.map((item) => item.name)
+                .filter((name) => !extractOnly.has(name))
+                .sort(),
+        );
+        for (const name of Object.keys(extractTable.fixtures))
+            expect(FIXTURES.map((item) => item.name)).toContain(name);
     });
 
     for (const [name, expected] of Object.entries(fixtures))

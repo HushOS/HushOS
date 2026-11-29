@@ -642,6 +642,9 @@ private struct SelectBar: View {
                 // Edit pages: every one a PDF (several are merged), in a folder this person may add to.
                 Button("Edit pages", systemImage: "square.stack") { action = .editPages(items); done() }
                     .disabled(items.isEmpty || !items.allSatisfy { PdfPages.takes($0) && store.mayEdit($0) })
+                // Extract: one zip, in a folder this person may add to.
+                Button("Extract", systemImage: "archivebox") { if let one { action = .extract(one) }; done() }
+                    .disabled(one == nil || one.map { !Extract.takes($0) || !store.mayEdit($0) } ?? true)
             } label: {
                 label("More", "ellipsis")
             }
