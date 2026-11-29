@@ -1,0 +1,21 @@
+apps/web/src/lib/extract/make.test.ts
+  s_c60e24772e04af::t_c94019461f7f09 56,67,80-83,146-171
+apps/web/src/lib/extract/make.ts
+  s_c60e24772e04af::t_50b6c788c3d4ec 310-312,321
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "06458b35224fdd20db2fcc014c54cd49c7c90998",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
