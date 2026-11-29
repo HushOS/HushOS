@@ -249,7 +249,9 @@ tasks.withType<Test>().configureEach {
  * table per process, set by whichever class loader loaded the bindings last, and Robolectric loads
  * them again in its sandbox: in the shared test JVM a callback could reach the other loader's
  * objects (seen as garbled answers and a watchdog that never fired). `testDebugUnitTest` runs
- * everything else and then `testDebugForeignTraits`, which can also run alone.
+ * everything else and then `testDebugForeignTraits`, which can also run alone. That task forks a
+ * JVM per test class: a Robolectric class there (FamilyArchivesTest) loads the bindings in its
+ * sandbox, and beside a plain JUnit class in one JVM it would take the callbacks from it.
  */
 afterEvaluate {
     val foreign = "com.hushos.app.foreign.*"
@@ -260,6 +262,7 @@ afterEvaluate {
         testClassesDirs = unit.get().testClassesDirs
         classpath = unit.get().classpath
         filter.includeTestsMatching(foreign)
+        forkEvery = 1
     }
     unit.configure {
         filter.excludeTestsMatching(foreign)
