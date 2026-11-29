@@ -27,7 +27,6 @@ let edge: Edge;
 
 beforeAll(async () => {
     edge = await loadEdge({
-        TWO_STEP_ENABLED: 'true',
         NOTIFICATIONS_ENABLED: 'true',
         // The headers this server's proxy is said to put a visitor's place in.
         TRUSTED_COUNTRY_HEADER: 'cf-ipcountry',

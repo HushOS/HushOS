@@ -49,10 +49,23 @@ for (const unit of Object.keys(times))
         );
 
 const units = new Map(Object.entries(times));
-// The families job names its own files; the other suites run every spec file.
+/*
+ * Run by the families job alone, whose server has the place headers they read: two-step sign-in
+ * is on on every server, so they no longer skip anywhere else, and would run twice.
+ */
+const FAMILIES_JOB_ONLY = [
+    'two-step.spec.ts',
+    'two-step-passkeys.spec.ts',
+    'two-step-device.spec.ts',
+];
+// The families job names its own files; the other suites run every other spec file.
 if (suite !== 'families') {
+    for (const unit of units.keys())
+        if (FAMILIES_JOB_ONLY.includes(fileOf(unit))) units.delete(unit);
     const listed = new Set([...units.keys()].map(fileOf));
-    for (const file of specs) if (!listed.has(file)) units.set(file, DEFAULT_SECONDS);
+    for (const file of specs)
+        if (!listed.has(file) && !FAMILIES_JOB_ONLY.includes(file))
+            units.set(file, DEFAULT_SECONDS);
 }
 
 const shards = Array.from({ length: total }, () => ({ time: 0, units: [] as string[] }));
@@ -73,7 +86,10 @@ for (const [index, { time, units }] of shards.entries())
 const list = join(mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), 'e2e-shard-')), 'tests');
 const mine = shards[shard - 1]!;
 if (mine === catchAll) {
-    writeFileSync(list, shards.flatMap((other) => (other === mine ? [] : other.units)).join('\n'));
+    // Everything no other shard lists, except the families job's own files.
+    const elsewhere = shards.flatMap((other) => (other === mine ? [] : other.units));
+    const skipped = suite === 'families' ? [] : FAMILIES_JOB_ONLY;
+    writeFileSync(list, [...elsewhere, ...skipped].join('\n'));
     console.log(`--test-list-invert=${list}`);
 } else {
     writeFileSync(list, mine.units.join('\n'));

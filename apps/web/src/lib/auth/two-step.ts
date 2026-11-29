@@ -1,8 +1,6 @@
 import type { StepChallenge, StepInput, StepMethod, StepPurpose } from '@hushos/auth/api';
 import { stepFailure, stepRefused, type StepAnswer } from '@hushos/auth/client';
-import { twoStepEnv } from '@hushos/env/two-step';
 import { queryOptions, useQuery } from '@tanstack/react-query';
-import { createServerFn } from '@tanstack/react-start';
 import { useCallback, useEffect, useState } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { authError } from '@/lib/platform/form';
@@ -10,23 +8,9 @@ import { whenPageLeaves } from '@/lib/account/new-phrase';
 import { whenBrowserLocks } from '@/lib/account/show-new-phrase';
 
 /*
- * Two-step sign-in in the web app (docs/two-step-design.md): whether this server offers it,
- * what the account's settings show, and what a person types to answer a step, wherever a
+ * Two-step sign-in in the web app (docs/two-step-design.md): what the account's settings show, and what a person types to answer a step, wherever a
  * step is asked (signing in, unlocking, and before a security change).
  */
-
-/* Whether this server lets accounts turn the step on (TWO_STEP_ENABLED): asked once and kept. */
-const getTwoStepEnabledServerFn = createServerFn().handler(() => twoStepEnv.TWO_STEP_ENABLED);
-const twoStepEnabledQueryOptions = queryOptions({
-    queryKey: ['two-step', 'enabled'],
-    queryFn: () => getTwoStepEnabledServerFn(),
-    staleTime: Number.POSITIVE_INFINITY,
-    gcTime: Number.POSITIVE_INFINITY,
-});
-/* False until the server has answered: nothing about the step shows on a server that has it off. */
-export function useTwoStepEnabled() {
-    return useQuery(twoStepEnabledQueryOptions).data === true;
-}
 
 export const twoStepQueryOptions = queryOptions({
     queryKey: ['account', 'two-step'],
@@ -145,8 +129,7 @@ export function afterRefusal(draft: StepDraft, reason: string): StepDraft {
  * says whether an error was the step's, and puts its words beside the fields.
  */
 export function useStepUp(purpose: StepPurpose) {
-    const enabled = useTwoStepEnabled();
-    const status = useQuery({ ...twoStepQueryOptions, enabled });
+    const status = useQuery(twoStepQueryOptions);
     const [challenge, setChallenge] = useState<StepChallenge | null>(null);
     const [methods, setMethods] = useState<StepMethod[]>([]);
     const [draft, setDraft] = useState<StepDraft>(emptyDraft([]));
@@ -204,13 +187,13 @@ export function useStepUp(purpose: StepPurpose) {
         },
         /*
          * Before the change: true when a step must be answered first and was not asked yet,
-         * so the form shows its fields and waits. On a server with the step off the answer
-         * is no without asking: if an account there has the step, the change's own refusal
-         * (`failed`) brings the fields up.
+         * so the form shows its fields and waits. An account known to have the step off is
+         * not asked; if it turns out to have it, the change's own refusal (`failed`) brings
+         * the fields up.
          */
         ask: async () => {
             if (challenge) return false;
-            if (!enabled || status.data?.on === false) return false;
+            if (status.data?.on === false) return false;
             return (await start()) !== null;
         },
         /* What the change carries, or null when what was typed cannot be sent yet. */

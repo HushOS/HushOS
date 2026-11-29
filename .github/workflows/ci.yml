@@ -456,7 +456,6 @@ jobs:
               run: |
                   bun run setup
                   echo 'GROUPS_ENABLED=true' >> .env
-                  echo 'TWO_STEP_ENABLED=true' >> .env
                   bun run infra:up
             - name: Apply migrations
               run: bun run db:migrate
@@ -496,9 +495,9 @@ jobs:
                   TRUSTED_PROXY_HEADER: x-forwarded-for
                   TURBO_LOG_ORDER: stream
             # GROUPS_ENABLED reaches the spec from .env too: with it on, a server that says
-            # families are off fails the run instead of skipping it. TWO_STEP_ENABLED the same,
-            # for two-step.spec.ts, two-step-passkeys.spec.ts and two-step-device.spec.ts: this is
-            # the job whose server has two-step sign-in on. The passkey spec registers and uses a
+            # families are off fails the run instead of skipping it. This job alone also runs
+            # two-step.spec.ts, two-step-passkeys.spec.ts and two-step-device.spec.ts
+            # (scripts/e2e-shard.ts leaves them out of the other suites). The passkey spec registers and uses a
             # key through the built server, which is the only place a server dependency the bundler
             # mis-orders shows. The device spec has two browsers approve each other through it.
             - name: Run the families and two-step suites against the production build

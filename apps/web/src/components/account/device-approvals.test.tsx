@@ -39,12 +39,6 @@ const api = {
 vi.mock('@/lib/auth/auth-client', () => ({ authClient: api }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: vi.fn() }));
 vi.mock('@/components/ui/toast', () => ({ toast: { add: vi.fn() } }));
-// This server does not let accounts turn the step on (TWO_STEP_ENABLED is off).
-const enabled = vi.fn(() => false);
-vi.mock('@/lib/auth/two-step', async (original) => ({
-    ...(await original<Record<string, unknown>>()),
-    useTwoStepEnabled: () => enabled(),
-}));
 const { ApprovalBanner } = await import('./device-approvals');
 
 const view = () =>

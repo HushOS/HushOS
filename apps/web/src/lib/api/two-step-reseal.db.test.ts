@@ -30,7 +30,6 @@ let job: () => Promise<Run>;
 
 beforeAll(async () => {
     edge = await loadEdge({
-        TWO_STEP_ENABLED: 'true',
         TWO_STEP_KEY: encoded(CURRENT),
         TWO_STEP_PREVIOUS_KEY: encoded(PREVIOUS),
     });

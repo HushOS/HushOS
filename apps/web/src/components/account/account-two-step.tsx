@@ -40,12 +40,7 @@ import { whenBrowserLocks } from '@/lib/account/show-new-phrase';
 import { authError } from '@/lib/platform/form';
 import { saveBlob } from '@/lib/platform/save-file';
 import { cue } from '@/lib/platform/sounds';
-import {
-    securityEventsQueryOptions,
-    twoStepQueryOptions,
-    useStepUp,
-    useTwoStepEnabled,
-} from '@/lib/auth/two-step';
+import { securityEventsQueryOptions, twoStepQueryOptions, useStepUp } from '@/lib/auth/two-step';
 
 /*
  * Two-step sign-in in Account (docs/two-step-design.md 2, 3, 4, 7, 12): passkeys and security
@@ -86,13 +81,11 @@ type Approver = NonNullable<TwoStepStatus['approvers']>[number];
 const approverName = (device: Approver) => device.name?.trim() || 'Unknown device';
 
 export function AccountTwoStep({ user }: { user: SessionUser }) {
-    const enabled = useTwoStepEnabled();
     const queryClient = useQueryClient();
-    const status = useQuery({ ...twoStepQueryOptions, enabled });
+    const status = useQuery(twoStepQueryOptions);
     const [open, setOpen] = useState<Open>(null);
     const [problem, setProblem] = useState('');
     const [moving, setMoving] = useState(false);
-    if (!enabled) return null;
     const refresh = () =>
         Promise.all([
             queryClient.invalidateQueries({ queryKey: twoStepQueryOptions.queryKey }),

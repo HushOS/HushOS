@@ -13,7 +13,7 @@ import { appCode, fromBase32, loadEdge, type Edge } from '@/test/auth-edge.serve
 let edge: Edge;
 
 beforeAll(async () => {
-    edge = await loadEdge({ TWO_STEP_ENABLED: 'true' }, { setup: 'database' });
+    edge = await loadEdge({}, { setup: 'database' });
 });
 beforeEach(async () => {
     vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });

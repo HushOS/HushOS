@@ -14,7 +14,7 @@ import {
 } from '@/test/auth-edge.server';
 
 /*
- * Two-step sign-in through the HTTP edge, real OPAQUE and Postgres, with TWO_STEP_ENABLED on
+ * Two-step sign-in through the HTTP edge, real OPAQUE and Postgres
  * (docs/two-step-design.md 2, 4, 5, 7). What must hold whatever a client sends: an account
  * with the step gets no session, no cookie and no envelope for the password alone; no
  * security change, deletion or change to the step happens without it; a code or a token is
@@ -29,7 +29,7 @@ let edge: Edge;
 const b64 = (bytes: number) => randomBytes(bytes).toString('base64url');
 
 beforeAll(async () => {
-    edge = await loadEdge({ TWO_STEP_ENABLED: 'true' });
+    edge = await loadEdge();
 });
 beforeEach(async () => {
     vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });

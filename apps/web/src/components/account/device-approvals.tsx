@@ -45,8 +45,6 @@ const ANSWERING_MS = 2_000;
 
 /*
  * The requests this browser may answer, asked for again every so often while the page is seen.
- * Not only where TWO_STEP_ENABLED is on: that setting decides who can turn the step on, and an
- * account that already has it is still asked for it, so its requests are still answered.
  */
 function useApprovals(every: number) {
     return useQuery({

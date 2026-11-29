@@ -25,7 +25,6 @@ import type {
 } from '@hushos/db/schema';
 import { sendSecurityNotice, type SecurityNoticeKind } from '@hushos/emails/server';
 import { authEnv } from '@hushos/env/auth';
-import { twoStepEnv } from '@hushos/env/two-step';
 import { log as serverLog } from '@hushos/logging';
 import { hash, noticeWhen, randomToken, serverSetup, supportedEnvelope } from './internal';
 import { requestLocation } from './location';
@@ -56,19 +55,7 @@ import {
  * the repository's order: a slot is taken, a code's 15-minute budget is charged, the answer
  * is checked, a wrong one is counted once, and a right one is handed to the function that
  * spends it with the action.
- *
- * TWO_STEP_ENABLED decides only who can turn the step on. Off, the routes that set the step
- * up or manage it answer 501; an account that already has the step is still asked for it.
  */
-
-export function twoStepEnabled() {
-    return twoStepEnv.TWO_STEP_ENABLED;
-}
-
-function requireEnabled() {
-    if (!twoStepEnabled())
-        throw new AuthError('Two-step sign-in isn’t available on this server.', 501);
-}
 
 /* What a client sends as its answer to a step. `response` is a key's assertion, as WebAuthn's JSON has it. */
 export type StepAnswer =
@@ -1049,7 +1036,6 @@ const encodeMethod = (method: Method) => ({
  * remove a method it does not know about. Only a client that names kinds is told the default.
  */
 export async function getTwoStep(sessionToken: string | null, names?: ClientMethods) {
-    requireEnabled();
     const { user, token } = await requireSession(sessionToken, 'Sign in to see two-step sign-in.');
     const { defaultKind, ...status } = await twoStepRepository.getTwoStep(user.id);
     const named = new Set(names ?? []);
@@ -1088,7 +1074,6 @@ async function deviceApprovers(userId: string, sessionToken: string) {
 
 /* Changing the step asks for the password again: the first half of that OPAQUE exchange. */
 export async function startTwoStepReauth(sessionToken: string | null, startLoginRequest: string) {
-    requireEnabled();
     const { user, token } = await requireSession(
         sessionToken,
         'Sign in to change two-step sign-in.',
@@ -1107,7 +1092,6 @@ export type TwoStepChange = {
 };
 
 async function requireChange(sessionToken: string | null, input: TwoStepChange) {
-    requireEnabled();
     const { user, token } = await requireSession(
         sessionToken,
         'Sign in to change two-step sign-in.',
@@ -1207,7 +1191,6 @@ export async function confirmTotpEnrolment(
     factorId: string,
     code: string,
 ) {
-    requireEnabled();
     const { user, token } = await requireSession(
         sessionToken,
         'Sign in to change two-step sign-in.',
@@ -1398,7 +1381,6 @@ export async function finishKeyEnrolment(
     sessionToken: string | null,
     input: { registrationToken: string; name?: string; response: unknown },
 ) {
-    requireEnabled();
     const { user, token } = await requireSession(
         sessionToken,
         'Sign in to change two-step sign-in.',
@@ -1503,7 +1485,6 @@ export async function renameTwoStepMethod(
     factorId: string,
     input: { name: string },
 ) {
-    requireEnabled();
     const { user } = await requireSession(sessionToken, 'Sign in to change two-step sign-in.');
     await limitSettings(user.id);
     const method = await twoStepRepository.renameFactor({
@@ -1522,7 +1503,6 @@ export async function renameTwoStepMethod(
  * itself may, and the change is a line in the log.
  */
 export async function setTwoStepDefault(sessionToken: string | null, kind: TwoStepDefaultKind) {
-    requireEnabled();
     const { user, token } = await requireSession(
         sessionToken,
         'Sign in to change two-step sign-in.',
@@ -1580,7 +1560,6 @@ export async function makeBackupCodes(sessionToken: string | null, input: TwoSte
 
 /* Recent security activity: the last 90 days, newest first, for every session of the account. */
 export async function listSecurityEvents(sessionToken: string | null) {
-    requireEnabled();
     const { user } = await requireSession(sessionToken, 'Sign in to see your security activity.');
     const events = await twoStepRepository.listSecurityEvents(user.id);
     return {
@@ -2043,7 +2022,6 @@ export async function confirmDeviceEnrolment(
     factorId: string,
     input: { token: string; requestId: string; code: string },
 ) {
-    requireEnabled();
     const { user, token } = await requireSession(
         sessionToken,
         'Sign in to change two-step sign-in.',
