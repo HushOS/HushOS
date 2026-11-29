@@ -307,6 +307,9 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
             progress: null,
         });
     } catch (error) {
+        // What stopped the run, taken before the clean-up: cancelling the save run rejects the uploads
+        // still pending, and their stop() would otherwise put "cancelled" in place of, say, the damage.
+        const cause = failure ?? error;
         tool?.cancel();
         // A save run the plan is still starting is waited for, then cancelled with the rest.
         await (planning as Promise<void> | null)?.catch(() => {});
@@ -315,7 +318,7 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
             openStorageFull();
         row.update({
             phase: 'failed',
-            line: failureWords(failure ?? error, stopped, cancelled),
+            line: failureWords(cause, stopped, cancelled),
             outcome: extractWords.notExtracted(job.archive.name),
             progress: null,
         });

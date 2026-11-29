@@ -53,6 +53,7 @@ vi.mock('@/lib/tools/sources', () => ({ driveSource: () => ({}) }));
 const worker = vi.hoisted(() => ({
     cancelled: vi.fn(),
     onOutput: null as ((output: unknown) => void | Promise<void>) | null,
+    fail: null as ((error: Error) => void) | null,
 }));
 vi.mock('@/lib/tools/run', () => {
     class ToolCancelled extends Error {}
@@ -63,6 +64,7 @@ vi.mock('@/lib/tools/run', () => {
             let fail!: (error: Error) => void;
             const result = new Promise((_resolve, reject) => (fail = reject));
             result.catch(() => {});
+            worker.fail = fail;
             return {
                 result,
                 cancel: () => {
@@ -75,6 +77,10 @@ vi.mock('@/lib/tools/run', () => {
 });
 
 const { extractArchive } = await import('./make');
+// The mocked class above, which takes a message alone.
+const RunStopped = (await import('@/lib/drive/runs/save-runs')).RunStopped as unknown as new (
+    message: string,
+) => Error;
 const { toolBudget } = await import('@/lib/tools/budget');
 
 const archive = { id: 'zip', name: 'Photos.zip', parentId: 'top', workspaceId: 'w1' } as DriveNode;
@@ -135,6 +141,32 @@ test('an upload that fails stops the worker at once and is said in its own words
     await running;
     expect(rows.lines.at(-1)).toBe('The server refused this file.');
     expect(save.run.cancel).toHaveBeenCalled();
+});
+
+test('damage found while an upload is pending is said as the damage, not as the cancel that cleans up', async () => {
+    const damaged = 'This archive is damaged, or isn’t something HushOS can read.';
+    // The file's upload is still on its way when the worker finds the damage; cancelling the save run rejects it.
+    let pending!: (error: Error) => void;
+    save.run.file.mockImplementationOnce(
+        () => new Promise((_resolve, reject) => (pending = reject)),
+    );
+    save.run.cancel.mockImplementationOnce(async () => {
+        pending(new RunStopped('Cancelled. Nothing was saved.'));
+        await settle();
+        return { message: 'Cancelled. Nothing was saved.', cleanup: 'deleted' };
+    });
+    const running = extractArchive(new QueryClient(), { archive, folder, password: null });
+    await vi.waitFor(() => expect(worker.onOutput).not.toBeNull());
+    const planning = worker.onOutput!(output(MANIFEST, 'application/json', plan));
+    await vi.waitFor(() => expect(save.started).not.toBeNull());
+    save.started!(save.run);
+    await planning;
+    void worker.onOutput!(output('0', null, new ArrayBuffer(4)));
+    await vi.waitFor(() => expect(save.run.file).toHaveBeenCalled());
+    worker.fail!(new Error(damaged));
+    await running;
+    expect(save.run.cancel).toHaveBeenCalled();
+    expect(rows.lines.at(-1)).toBe(damaged);
 });
 
 test('a folder that is not the archive’s own, in its own workspace, is never written into', async () => {
