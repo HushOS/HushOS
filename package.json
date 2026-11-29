@@ -12,7 +12,7 @@
         "dev": "bun --env-file=.env run turbo run dev",
         "build": "bun --env-file=.env run turbo run build",
         "start": "bun --env-file=.env run turbo run start",
-        "typecheck": "bun --bun tsc --noEmit && turbo run typecheck",
+        "typecheck": "bun --bun tsc --noEmit && bun --bun turbo run typecheck",
         "lint": "bun --bun oxlint --deny-warnings .",
         "lint:fix": "bun --bun oxlint --fix .",
         "format": "bun --bun oxfmt --write .",
