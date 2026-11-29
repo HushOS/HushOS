@@ -20,6 +20,8 @@ final class NoticeCenter {
         var actionLabel = "Undo"
         /* Something changed that the person didn't do: it stays longer and has an OK. */
         var important = false
+        /* Too long to read in a few seconds (what an extraction left out): every line shown, until its OK. */
+        var untilRead = false
     }
 
     private(set) var current: Notice?
@@ -31,9 +33,10 @@ final class NoticeCenter {
     /* Where the notice is on screen, in the window's coordinates, while one shows: the only place the window takes touches. */
     var frame: CGRect?
 
-    func show(_ text: String, undo: (() -> Void)? = nil, actionLabel: String = "Undo", important: Bool = false) {
-        let notice = Notice(text: text, undo: undo, actionLabel: actionLabel, important: important)
+    func show(_ text: String, undo: (() -> Void)? = nil, actionLabel: String = "Undo", important: Bool = false, untilRead: Bool = false) {
+        let notice = Notice(text: text, undo: undo, actionLabel: actionLabel, important: important, untilRead: untilRead)
         withAnimation(.snappy) { current = notice }
+        if untilRead { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(important ? 8 : undo == nil ? 4 : 6))
             if current?.id == notice.id { withAnimation(.snappy) { current = nil } }
@@ -104,13 +107,13 @@ struct NoticeBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(notice.text).font(Theme.Text.callout).foregroundStyle(Alpine.onSnackbar).lineLimit(3)
+            Text(notice.text).font(Theme.Text.callout).foregroundStyle(Alpine.onSnackbar).lineLimit(notice.untilRead ? nil : 3)
             Spacer(minLength: 8)
             if let undo = notice.undo {
                 Button(notice.actionLabel) { dismiss(); undo() }
                     .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.snackbarAction)
                     .buttonStyle(.plain).frame(minHeight: 36)
-            } else if notice.important {
+            } else if notice.important || notice.untilRead {
                 Button("OK") { dismiss() }
                     .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.snackbarAction)
                     .buttonStyle(.plain).frame(minHeight: 36)

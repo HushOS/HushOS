@@ -84,6 +84,9 @@ pub struct ExtractPlan {
     pub depth: u32,
     pub total: u64,
     pub locked: bool,
+    /// The kept locked file a password is tried on first (the lowest in the directory): a Mac resource
+    /// entry left out, under another password, never decides whether the right one opens the archive.
+    pub locked_index: Option<u32>,
 }
 
 /// The caps for extraction on a phone, by its memory. An entry is held whole while it uploads, so
@@ -137,32 +140,26 @@ fn plan_refused<T>(code: &str) -> Result<T, ArchiveError> {
     Err(ArchiveError::Refused { code: code.into() })
 }
 
-/// Whether a part's leading dots go, as section 3 has it (a download's safe name drops them), so
-/// ".gitignore" is extracted as "gitignore". Drive's own names may start with a dot; the owner may
-/// keep them instead, which is this one line (the web's STRIP_LEADING_DOTS with it). Both ways are
-/// held by extract-dotfiles.zip in the shared table.
-pub const STRIP_LEADING_DOTS: bool = true;
-
-/// A part as Drive keeps it: `save_name`'s rules, its leading dots kept unless `strip`.
-pub(crate) fn extract_name(part: &str, strip: bool) -> String {
-    if strip {
-        return save_name(part);
-    }
+/// A part as Drive keeps it: `save_name`'s rules (NFC, forbidden and invisible characters as `_`, no
+/// dots or spaces at its end, a leading `_` for a Windows device name, at most 255 bytes), except that
+/// its leading dots stay (owner, 2026-11-29): ".gitignore" stays ".gitignore". `.` and `..` never get
+/// here; a part of dots alone ("...") is kept as it is, at most 255 of them. The web's `extractName`.
+pub(crate) fn extract_name(part: &str) -> String {
     let dots = part.len() - part.trim_start_matches('.').len();
-    // Only dots ("..." and more: "." and ".." never get here): a name Drive takes as it is.
     if dots == part.len() {
-        return part.to_owned();
+        return part[..dots.min(255)].to_owned();
     }
+    let lead = &part[..dots.min(200)];
     let rest = save_name(&part[dots..]);
-    if dots == 0 || dots + rest.len() <= 255 {
-        return format!("{}{rest}", &part[..dots]);
+    if lead.is_empty() || lead.len() + rest.len() <= 255 {
+        return format!("{lead}{rest}");
     }
     // Too long with its dots: the rest cut between whole characters before its extension.
     let (stem, extension) = match rest.rfind('.') {
         Some(dot) if dot > 0 && rest.len() - dot <= 32 => (&rest[..dot], &rest[dot..]),
         _ => (&rest[..], ""),
     };
-    let room = 255 - dots - extension.len();
+    let room = 255 - lead.len() - extension.len();
     let mut kept = String::new();
     for c in stem.chars() {
         if kept.len() + c.len_utf8() > room {
@@ -170,12 +167,12 @@ pub(crate) fn extract_name(part: &str, strip: bool) -> String {
         }
         kept.push(c);
     }
-    format!("{}{kept}{extension}", &part[..dots])
+    format!("{lead}{kept}{extension}")
 }
 
 /// The parts an entry is extracted to, or why it is refused ("unsafe-path", "too-deep"). No parts
 /// at all is an empty list (the caller decides).
-pub(crate) fn entry_path(path: &str, strip: bool) -> Result<Vec<String>, &'static str> {
+pub(crate) fn entry_path(path: &str) -> Result<Vec<String>, &'static str> {
     let slashed = path.replace('\\', "/");
     if slashed.starts_with('/') {
         return Err("unsafe-path");
@@ -195,7 +192,7 @@ pub(crate) fn entry_path(path: &str, strip: bool) -> Result<Vec<String>, &'stati
     if kept.len() > EXTRACT_MAX_DEPTH as usize {
         return Err("too-deep");
     }
-    Ok(kept.into_iter().map(|part| extract_name(part, strip)).collect())
+    Ok(kept.into_iter().map(extract_name).collect())
 }
 
 /// `name` with the number `n`, as every client's next-name writes it ("a (2).txt"), its base cut
@@ -257,11 +254,7 @@ pub(crate) fn shown_path(path: &str) -> String {
 
 /// The plan, or the run's refusal. The caps are weighed in the web's order: the count, then each
 /// kept file's method and encryption, its size, the total, its declared ratio; then the folders.
-pub(crate) fn plan_extraction(
-    entries: &[PlanEntry],
-    entry_max: u64,
-    strip_leading_dots: bool,
-) -> Result<ExtractPlan, ArchiveError> {
+pub(crate) fn plan_extraction(entries: &[PlanEntry], entry_max: u64) -> Result<ExtractPlan, ArchiveError> {
     if entries.len() as u64 > EXTRACT_MAX_ENTRIES {
         return plan_refused("too-many-entries");
     }
@@ -286,7 +279,7 @@ pub(crate) fn plan_extraction(
             leave("special");
             continue;
         }
-        match entry_path(&entry.path, strip_leading_dots) {
+        match entry_path(&entry.path) {
             Err(reason) => leave(reason),
             Ok(parts) if parts.is_empty() => {
                 if !entry.directory {
@@ -354,15 +347,23 @@ pub(crate) fn plan_extraction(
         depth = depth.max(parts.len() as u32);
     }
     let mut named: Vec<(u64, ExtractFile)> = Vec::new();
+    // The next number to try for a name in a folder, once it has been numbered.
+    let mut next: HashMap<(u32, String), u32> = HashMap::new();
     for (entry, parts) in files() {
         let folder = folder_of(&parts[..parts.len() - 1], &mut folders, &mut taken)?;
         let names = taken.entry(folder).or_default();
         let wanted = &parts[parts.len() - 1];
         let mut name = wanted.clone();
-        let mut n = 2;
+        // Numbering goes on from where this name's last stopped (every number below it is taken),
+        // so 10,000 files of one name cost 10,000 tries, not 50 million.
+        let counter = (folder, name_key(wanted));
+        let mut n = next.get(&counter).copied().unwrap_or(2);
         while names.contains(&name_key(&name)) {
             name = numbered(wanted, n);
             n += 1;
+        }
+        if &name != wanted {
+            next.insert(counter, n);
         }
         names.insert(name_key(&name));
         named.push((
@@ -382,6 +383,7 @@ pub(crate) fn plan_extraction(
     }
     named.sort_by_key(|(offset, file)| (*offset, file.index));
     let locked = files().any(|(entry, _)| entry.locked);
+    let locked_index = files().filter(|(entry, _)| entry.locked).map(|(entry, _)| entry.index).min();
     Ok(ExtractPlan {
         folders,
         files: named.into_iter().map(|(_, file)| file).collect(),
@@ -390,6 +392,7 @@ pub(crate) fn plan_extraction(
         depth,
         total,
         locked,
+        locked_index,
     })
 }
 
@@ -425,7 +428,7 @@ impl Zip {
     /// The plan for extracting this archive, under an entry cap of `entry_max` bytes.
     pub(crate) fn extraction_plan(&self, entry_max: u64) -> Result<ExtractPlan, ArchiveError> {
         let listing = self.listing()?;
-        plan_extraction(&plan_entries(&listing), entry_max, STRIP_LEADING_DOTS)
+        plan_extraction(&plan_entries(&listing), entry_max)
     }
 }
 

@@ -21,6 +21,8 @@ struct ExtractSheet: View {
     @State private var phase = Phase.choosing
     @State private var work: Task<Void, Never>?
     @State private var askingStop = false
+    /* The look in flight: a new one, or the sheet going, cancels it, so its reads and the tool slot go with it. */
+    @State private var looking: Task<Void, Never>?
 
     enum Phase: Equatable {
         case choosing
@@ -91,6 +93,7 @@ struct ExtractSheet: View {
             }
         }
         .interactiveDismissDisabled(busy)
+        .onDisappear { looking?.cancel() }
         .task {
             do {
                 folder = try await store.vault.editTarget(archive).folder
@@ -138,10 +141,12 @@ struct ExtractSheet: View {
     private func check(_ tried: String?) {
         checking = true
         let vault = store.vault, archive = archive
-        Task {
+        looking?.cancel()
+        looking = Task {
             do {
                 look = try await Extract.inspect(vault: vault, archive: archive, password: tried)
             } catch {
+                if Task.isCancelled { return }
                 if sessionRefused(error) { dismiss(); return }
                 problem = (error as? ToolFailed)?.message ?? ErrorWords.say(error) ?? toolFailedMessage()
             }
@@ -161,7 +166,10 @@ struct ExtractSheet: View {
                 }
                 await store.refresh(folder: folder.id)
                 let left = Extract.leftWords(made.left)
-                store.notify(left.isEmpty ? "Extracted into “\(made.folder.name)”." : "Extracted into “\(made.folder.name)”. \(left)")
+                // What was left out stays until read: it is a list, too long for a few seconds.
+                if left.isEmpty { store.notify("Extracted into “\(made.folder.name)”.") } else {
+                    store.notify("Extracted into “\(made.folder.name)”. \(left)", untilRead: true)
+                }
                 dismiss()
             } catch {
                 if sessionRefused(error) { work = nil; dismiss(); return }

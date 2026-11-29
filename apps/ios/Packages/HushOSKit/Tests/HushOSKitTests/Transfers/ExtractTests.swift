@@ -46,7 +46,7 @@ import Testing
             let plan = try session.extractionPlan(entryBytes: Extract.limits.entryBytes)
             if plan.locked {
                 guard let password else { return .failure(ExtractRefusedCode(code: "password")) }
-                guard try session.unlock(password: password, index: nil, control: control) else { return .failure(ExtractRefusedCode(code: "wrong-password")) }
+                guard try session.unlock(password: password, index: plan.lockedIndex, control: control) else { return .failure(ExtractRefusedCode(code: "wrong-password")) }
             }
             var files: [String: String] = [:]
             for (file, path) in zip(plan.files, paths(plan).files) {
@@ -155,6 +155,39 @@ import Testing
         #expect(extractLimits(memoryBytes: 2 << 30).entryBytes == 128 << 20)
         #expect(extractLimits(memoryBytes: 8 << 30).entryBytes == 256 << 20)
         #expect(Extract.limits.entryBytes <= 256 << 20 && Extract.limits.entryBytes >= 64 << 20)
+    }
+
+    final class Run: Sendable {}
+
+    @Test func aSaveRunThatStartsAfterAStopIsRefusedSoItCancelsItselfBeforeItsFirstWrite() {
+        // Stopped while the run was still starting: its late registration is refused.
+        let late = Extract.LateHolder<Run>()
+        #expect(late.stop() == nil)
+        #expect(!late.set(Run()))
+        #expect(late.run == nil)
+        // Registered first: the stop hands it to the clean-up.
+        let early = Extract.LateHolder<Run>()
+        let run = Run()
+        #expect(early.set(run))
+        #expect(early.stop() === run)
+    }
+
+    @Test func atMostFourUploadsAtOnceAndAWaitForOneEndsWithTheRun() async throws {
+        let saving = Extract.Saving()
+        let control = RunControl(watchdogMillis: 60_000, clock: nil)
+        for _ in 0 ..< Extract.Saving.uploadsAtOnce { try saving.slot(control) }
+        // The fifth waits until an upload ends.
+        let fifth = Task.detached { try saving.slot(control); return true }
+        try await Task.sleep(for: .milliseconds(300))
+        saving.freeSlot()
+        #expect(try await fifth.value)
+        // A wait while every slot is taken ends, failing, when the run does.
+        let sixth = Task.detached { () -> Bool in
+            do { try saving.slot(control); return true } catch { return false }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        control.cancel()
+        #expect(await sixth.value == false)
     }
 
     @Test func aWaitOnTheSavePathIsNoStallAndEndsWithTheRun() async throws {

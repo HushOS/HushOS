@@ -106,8 +106,15 @@ public enum Extract {
         private var session: Error?
         var refused: ExtractRefused? { lock.withLock { refusal } }
         var sessionRefusal: Error? { lock.withLock { session } }
+        private var saveError: Error?
+        /* The save path's own refusal (no room, read-only) or stop, said as itself after the clean-up, never as ToolFailed. */
+        var saved: Error? { lock.withLock { saveError } }
         func refuse(_ code: String) { lock.withLock { if refusal == nil { refusal = ExtractRefused(words(code)) } } }
         func ended(_ error: Error?) { if let error { lock.withLock { if session == nil { session = error } } } }
+        func save(_ error: Error) {
+            guard error is SaveRefused || error is SaveRunStopped else { return }
+            lock.withLock { if saveError == nil { saveError = error } }
+        }
     }
 
     /* `work` on the run's thread with the archive's source under its control; a core refusal kept by its code. */
@@ -143,7 +150,7 @@ public enum Extract {
                     var said = Password.none
                     if plan.locked {
                         if let password, !password.isEmpty {
-                            said = try session.unlock(password: password, index: nil, control: control) ? .ok : .wrong
+                            said = try session.unlock(password: password, index: plan.lockedIndex, control: control) ? .ok : .wrong
                         } else {
                             said = .needed
                         }
@@ -182,6 +189,28 @@ public enum Extract {
         func fail(_ error: Error) { lock.withLock { if first == nil { first = error } } }
         func landed() -> Int { lock.withLock { done += 1; return done } }
         func all() -> [Task<Void, Never>] { lock.withLock { tasks } }
+
+        /* At most this many uploads at once, however small the files: thousands of tiny ones never all start. */
+        static let uploadsAtOnce = 4
+        /* A count under a condition, not a semaphore: one dropped with slots still taken (a run that failed) never traps. */
+        private let gate = NSCondition()
+        private var active = 0
+        /* A free upload slot, waited for on the run's thread (the watchdog told it waits); fails when the run ends. */
+        func slot(_ control: RunControl) throws {
+            gate.lock()
+            defer { gate.unlock() }
+            while active >= Saving.uploadsAtOnce {
+                _ = gate.wait(until: Date().addingTimeInterval(0.5))
+                try control.progress()
+            }
+            active += 1
+        }
+        func freeSlot() {
+            gate.lock()
+            active -= 1
+            gate.signal()
+            gate.unlock()
+        }
     }
 
     /*
@@ -211,7 +240,7 @@ public enum Extract {
                     let plan = try session.extractionPlan(entryBytes: entryBytes)
                     if plan.locked {
                         guard let password, !password.isEmpty else { kept.refuse("password"); throw ExtractRefused(words("password")) }
-                        guard try session.unlock(password: password, index: nil, control: control) else {
+                        guard try session.unlock(password: password, index: plan.lockedIndex, control: control) else {
                             kept.refuse("wrong-password")
                             throw ExtractRefused(words("wrong-password"))
                         }
@@ -222,35 +251,55 @@ public enum Extract {
                     }
                     // The room, the record and the whole tree, before the first file is inflated.
                     try waiting(control) {
-                        let run = try await SaveRun.start(writer: vault, targets: [folder],
-                                                          results: plan.files.map { .known(size: $0.size, thumbnail: false) })
-                        holder.set(run)
-                        var made = [try await run.folder(name, in: folder, sources: sources)]
-                        for (index, each) in plan.folders.enumerated() {
-                            made.append(try await run.folder(each.name, in: made[Int(each.parent)], sources: sources))
-                            progress(.folders(done: index + 1, of: plan.folders.count))
+                        do {
+                            let run = try await SaveRun.start(writer: vault, targets: [folder],
+                                                              results: plan.files.map { .known(size: $0.size, thumbnail: false) })
+                            // Stopped while it started: it is cancelled here, before its first write.
+                            guard holder.set(run) else {
+                                _ = await run.cancel()
+                                throw ToolCancelled()
+                            }
+                            var made = [try await run.folder(name, in: folder, sources: sources)]
+                            for (index, each) in plan.folders.enumerated() {
+                                made.append(try await run.folder(each.name, in: made[Int(each.parent)], sources: sources))
+                                progress(.folders(done: index + 1, of: plan.folders.count))
+                            }
+                            saving.set(folders: made)
+                        } catch {
+                            kept.save(error)
+                            throw error
                         }
-                        saving.set(folders: made)
                     }
                     guard let run = holder.run else { throw ToolCancelled() }
                     let folders = saving.folders
                     for file in plan.files {
                         if let failure = saving.failure { throw failure }
-                        let bytes = try session.extractFile(index: file.index, entryBytes: entryBytes, control: control)
+                        try saving.slot(control)
                         let lease = ImagesPdf.Lease()
-                        // Waits while the process holds 512 MB of results not yet uploaded.
-                        lease.take(UInt64(bytes.count), try ToolRuns.budget.produce(bytes: UInt64(bytes.count), control: control))
-                        let into = folders[Int(file.folder)]
-                        let count = plan.files.count
-                        saving.add(Task {
-                            defer { lease.release() }
-                            do {
-                                _ = try await run.file(bytes, name: file.name, mime: nil, sources: sources, in: into)
-                                progress(.files(done: saving.landed(), of: count))
-                            } catch {
-                                saving.fail(error)
-                            }
-                        })
+                        do {
+                            let bytes = try session.extractFile(index: file.index, entryBytes: entryBytes, control: control)
+                            // Waits while the process holds 512 MB of results not yet uploaded.
+                            lease.take(UInt64(bytes.count), try ToolRuns.budget.produce(bytes: UInt64(bytes.count), control: control))
+                            let into = folders[Int(file.folder)]
+                            let count = plan.files.count
+                            saving.add(Task {
+                                defer {
+                                    lease.release()
+                                    saving.freeSlot()
+                                }
+                                do {
+                                    _ = try await run.file(bytes, name: file.name, mime: nil, sources: sources, in: into)
+                                    progress(.files(done: saving.landed(), of: count))
+                                } catch {
+                                    kept.save(error)
+                                    saving.fail(error)
+                                }
+                            })
+                        } catch {
+                            lease.release()
+                            saving.freeSlot()
+                            throw error
+                        }
                     }
                     return plan.left
                 }
@@ -264,18 +313,24 @@ public enum Extract {
             return Extracted(folder: saving.folders[0], left: left)
         }
         do {
-            return try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
-        } catch {
-            job.cancel()
-            for task in saving.all() { task.cancel(); await task.value }
-            if let run = holder.run {
-                let stopped = await run.cancel()
-                if error is ToolCancelled || error is CancellationError { throw stopped }
-                if let refusal = kept.sessionRefusal { throw refusal }
-                if error is SaveRefused || error is SaveRunStopped { throw error }
-                // What could not be removed is said with the failure.
-                if stopped.cleanup == .left { throw ExtractRefused("\(message(of: kept.refused ?? error)) \(stopped.message)") }
+            return try await withTaskCancellationHandler { try await job.value } onCancel: {
+                // Stop: the save run stops first (its uploads end), so nothing waits on them.
+                job.cancel()
+                if let run = holder.stop() { Task { _ = await run.cancel() } }
             }
+        } catch {
+            let cancelled = Task.isCancelled || error is ToolCancelled || error is CancellationError
+            job.cancel()
+            // From here a run registered late cancels itself before its first write.
+            let run = holder.stop()
+            let stopped = await run?.cancel()
+            for task in saving.all() { task.cancel() }
+            for task in saving.all() { await task.value }
+            if let refusal = kept.sessionRefusal { throw refusal }
+            if let stopped, cancelled { throw stopped }
+            if let saved = kept.saved { throw saved }
+            // What could not be removed is said with the failure.
+            if let stopped, stopped.cleanup == .left { throw ExtractRefused("\(message(of: kept.refused ?? error)) \(stopped.message)") }
             throw thrown(error, kept)
         }
     }
@@ -284,12 +339,27 @@ public enum Extract {
         (error as? ToolFailed)?.message ?? (error as? WordedError)?.errorDescription ?? ErrorWords.say(error) ?? toolFailedMessage()
     }
 
-    /* The save run once it has started, for the clean-up wherever the run stops. */
-    final class RunHolder: @unchecked Sendable {
+    /*
+     * The save run once it has started, for the clean-up wherever the run stops. Once stopped, a run
+     * registered late (its start answered after the Stop) is refused, and cancels itself before its first write.
+     */
+    typealias RunHolder = LateHolder<SaveRun>
+
+    final class LateHolder<Held: AnyObject & Sendable>: @unchecked Sendable {
         private let lock = NSLock()
-        private var held: SaveRun?
-        var run: SaveRun? { lock.withLock { held } }
-        func set(_ run: SaveRun) { lock.withLock { held = run } }
+        private var held: Held?
+        private var stopped = false
+        var run: Held? { lock.withLock { held } }
+        /* False when the run was stopped first: the caller cancels it. */
+        func set(_ run: Held) -> Bool {
+            lock.withLock {
+                if stopped { return false }
+                held = run
+                return true
+            }
+        }
+        /* Stops it: the run held now, for its clean-up. */
+        func stop() -> Held? { lock.withLock { stopped = true; return held } }
     }
 
     /*

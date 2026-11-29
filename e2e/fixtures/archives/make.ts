@@ -1884,10 +1884,7 @@ function extractFoldersFixture() {
     );
 }
 
-/*
- * Names that start with dots: section 3 drops leading dots (extract.json's `ok`), and the table
- * also says what keeping them makes (`keptDots`), so either way is a one-line change held here.
- */
+/* Names that start with dots: kept as they are, `..hidden` and `...` too (never `.` or `..`). */
 function extractDotfilesFixture() {
     return writeZip([
         { name: '.gitignore', data: text('node_modules/') },
@@ -1895,6 +1892,26 @@ function extractDotfilesFixture() {
         { name: '..hidden', data: text('two dots') },
         { name: '...', data: text('three dots') },
         { name: 'a/.env', data: text('KEY=value') },
+    ]);
+}
+
+/*
+ * The right password on the file kept, another on a smaller Mac resource entry beside it: the
+ * password is tried on the kept file first, so the entry left out never makes it look wrong.
+ */
+function extractMacPasswordFixture() {
+    return writeZip([
+        {
+            name: '__MACOSX/._secret.txt',
+            data: utf8('apple double'),
+            method: 0,
+            encrypt: { kind: 'aes', version: 2, password: 'another password' },
+        },
+        {
+            name: 'secret.txt',
+            data: text('The file kept, under the right password. '.repeat(20)),
+            encrypt: { kind: 'aes', version: 2 },
+        },
     ]);
 }
 
@@ -1959,8 +1976,6 @@ export type ExtractCase =
           left?: [path: string, reason: string][];
           mac?: number;
           depth: number;
-          /* What the plan makes with leading dots kept (STRIP_LEADING_DOTS false): its folders and files. */
-          keptDots?: { folders: string[]; files: [path: string, from: number][] };
       }
     | { outcome: string; password?: true };
 
@@ -2028,8 +2043,8 @@ export const EXTRACTS: Record<string, ExtractCase> = {
         files: [
             ['photo.jpg', 0],
             ['folder/file.txt', 3],
-            // No original beside it: kept, its leading dot gone as every name's is.
-            ['folder/_orphan', 5],
+            // No original beside it: kept, its leading dot with it.
+            ['folder/._orphan', 5],
         ],
         mac: 2,
         depth: 2,
@@ -2153,7 +2168,7 @@ export const EXTRACTS: Record<string, ExtractCase> = {
             ['iso_late.txt', 17],
             ['tab_here.txt', 18],
             ['spaced .txt', 19],
-            ['hidden', 20],
+            ['.hidden', 20],
             ['é-nfd.txt', 21],
             ['é-nfd (2).txt', 22],
             [`${'x'.repeat(251)}.txt`, 23],
@@ -2194,27 +2209,29 @@ export const EXTRACTS: Record<string, ExtractCase> = {
         ],
         depth: 2,
     },
+    // Leading dots are kept (owner, 2026-11-29): Drive's names may start with one.
     'extract-dotfiles.zip': {
         outcome: 'ok',
-        folders: ['git', 'a'],
+        folders: ['.git', 'a'],
         files: [
-            ['gitignore', 0],
-            ['git/config', 1],
-            ['hidden', 2],
-            ['Untitled', 3],
-            ['a/env', 4],
+            ['.gitignore', 0],
+            ['.git/config', 1],
+            ['..hidden', 2],
+            ['...', 3],
+            ['a/.env', 4],
         ],
         depth: 2,
-        keptDots: {
-            folders: ['.git', 'a'],
-            files: [
-                ['.gitignore', 0],
-                ['.git/config', 1],
-                ['..hidden', 2],
-                ['...', 3],
-                ['a/.env', 4],
-            ],
-        },
+    },
+    // A Mac resource entry under another password, smaller, so an unlock over the whole list tries it first.
+    'extract-mac-password.zip': {
+        outcome: 'ok',
+        password: true,
+        withoutPassword: 'password',
+        wrongPassword: 'wrong-password',
+        folders: [],
+        files: [['secret.txt', 1]],
+        mac: 1,
+        depth: 1,
     },
     'extract-late-crc.zip': { outcome: 'crc' },
     'extract-folders.zip': { outcome: 'too-many-folders' },
@@ -2240,24 +2257,10 @@ export function extractTable() {
         fixture.build();
         const data = recording;
         recording = null;
-        const hashed = ([path, from]: [string, number]) => {
-            const own = data[from] ?? new Uint8Array(0);
-            return {
-                path,
-                size: own.length,
-                sha256: createHash('sha256').update(own).digest('hex'),
-            };
-        };
         fixtures[name] = {
             ...expected,
             left: expected.left ?? [],
             mac: expected.mac ?? 0,
-            ...(expected.keptDots && {
-                keptDots: {
-                    folders: expected.keptDots.folders,
-                    files: expected.keptDots.files.map(hashed),
-                },
-            }),
             files: expected.files.map(([path, from]) => {
                 const bytes = data[from];
                 if (!bytes && bytes !== null) throw new Error(`${name}: no entry ${from}.`);
@@ -2271,7 +2274,7 @@ export function extractTable() {
         };
     }
     return {
-        about: "What extracting each fixture in this folder makes (docs/file-tools-design.md, feature (d)), on the web (apps/web/src/lib/extract/fixtures.test.ts) and in the core (crates/hushos-core/src/tools/extract/tests.rs). `ok`: the folders and files made inside the new folder (paths joined by /), each file's size and SHA-256 from the bytes make.ts wrote, the entries left out with why (their paths as the summary shows them), the Mac resource files left out quietly, and the deepest path's parts. Any other outcome is the run's refusal: before anything is made (the caps, the paths, the password) or while inflating (the entry's damage). `ok-but-no-room` plans, and is refused by the room check alone. `keptDots`: what the plan makes with leading dots kept (STRIP_LEADING_DOTS false on every client). `password`: extracted with the table's password; `withoutPassword` and `wrongPassword`: what the run says without one and with another. Written by make.ts; never edit by hand.",
+        about: "What extracting each fixture in this folder makes (docs/file-tools-design.md, feature (d)), on the web (apps/web/src/lib/extract/fixtures.test.ts) and in the core (crates/hushos-core/src/tools/extract/tests.rs). `ok`: the folders and files made inside the new folder (paths joined by /), each file's size and SHA-256 from the bytes make.ts wrote, the entries left out with why (their paths as the summary shows them), the Mac resource files left out quietly, and the deepest path's parts. Any other outcome is the run's refusal: before anything is made (the caps, the paths, the password) or while inflating (the entry's damage). `ok-but-no-room` plans, and is refused by the room check alone. `password`: extracted with the table's password; `withoutPassword` and `wrongPassword`: what the run says without one and with another. Written by make.ts; never edit by hand.",
         password: PASSWORD,
         fixtures,
     };
@@ -2332,6 +2335,7 @@ export const FIXTURES: Fixture[] = [
     { name: 'extract-links.zip', large: false, build: extractLinksFixture },
     { name: 'extract-late-crc.zip', large: false, build: extractLateCrcFixture },
     { name: 'extract-dotfiles.zip', large: false, build: extractDotfilesFixture },
+    { name: 'extract-mac-password.zip', large: false, build: extractMacPasswordFixture },
     { name: 'extract-folders.zip', large: false, build: extractFoldersFixture },
     { name: 'extract-entries.zip', large: true, build: extractEntriesFixture },
     { name: 'extract-total.zip', large: true, build: extractTotalFixture },

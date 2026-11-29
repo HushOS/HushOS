@@ -1,3 +1,4 @@
+import { checkName } from '@hushos/crypto/drive';
 import { describe, expect, it } from 'vitest';
 import {
     EXTRACT_LIMITS,
@@ -39,8 +40,14 @@ describe('entryPath', () => {
         ['a//b', ['a', 'b']],
         ['a\\b\\c.txt', ['a', 'b', 'c.txt']],
         ['a/./b/', ['a', 'b']],
-        // Three dots are a name, not a step up: no edges left, so Untitled.
-        ['.../x', ['Untitled', 'x']],
+        // Three dots are a name, not a step up: kept as they are.
+        ['.../x', ['...', 'x']],
+        // Leading dots stay (owner, 2026-11-29); trailing dots and spaces still go.
+        ['.gitignore', ['.gitignore']],
+        ['.git/config', ['.git', 'config']],
+        ['..hidden', ['..hidden']],
+        ['.env. ', ['.env']],
+        ['.con', ['._con']],
         ['é.txt'.normalize('NFD'), ['é.txt'.normalize('NFC')]],
         ['nul\u0000name.txt', ['nul_name.txt']],
         ['rtl\u202Etxt.exe', ['rtl_txt.exe']],
@@ -61,7 +68,27 @@ describe('entryPath', () => {
             expect('refused' in result ? result.refused : result.parts).toEqual(expected);
         });
 
-    it('every part it keeps is a name Drive takes: 1 to 255 code points, no slash, no control, not . or ..', () => {
+    it('every part it keeps is a name Drive takes (its own checkName), leading dots and all', () => {
+        for (const [path] of table) {
+            const kept = entryPath(path);
+            if (!('refused' in kept))
+                for (const part of kept.parts) expect(() => checkName(part)).not.toThrow();
+        }
+        for (const name of [
+            '.gitignore',
+            '..hidden',
+            '...',
+            '.'.repeat(300),
+            `.${'x'.repeat(300)}.txt`,
+        ]) {
+            const kept = entryPath(name);
+            if ('refused' in kept) throw new Error(name);
+            expect(() => checkName(kept.parts[0]!)).not.toThrow();
+            expect(new TextEncoder().encode(kept.parts[0]!).length).toBeLessThanOrEqual(255);
+        }
+    });
+
+    it('every part it keeps has no slash or control, and is not . or ..', () => {
         for (const [path] of table) {
             const result = entryPath(path);
             if ('refused' in result) continue;
@@ -210,6 +237,19 @@ describe('names in a folder', () => {
             'Docs/b.txt',
             'a (2).txt',
         ]);
+    });
+
+    it('numbers 10,000 files of one name up to 10,000, past a number an earlier file took as its own', () => {
+        const entries = [file('a (3).txt'), ...Array.from({ length: 9_999 }, () => file('a.txt'))];
+        const names = planExtraction(entries).files.map((f) => f.name);
+        expect(new Set(names.map((name) => name.toLowerCase())).size).toBe(10_000);
+        expect(names).toContain('a (3).txt');
+        expect(names.filter((name) => name === 'a (3).txt')).toHaveLength(1);
+        expect(names).toContain('a (2).txt');
+        expect(names).toContain('a (4).txt');
+        // One plain, 9,998 numbered from 2 to 10,000 with 3 skipped.
+        expect(names).toContain('a (10000).txt');
+        expect(names).not.toContain('a (10001).txt');
     });
 
     it('numbers past a name an earlier file took by numbering', () => {

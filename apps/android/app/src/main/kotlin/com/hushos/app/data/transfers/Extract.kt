@@ -122,7 +122,82 @@ object Extract {
         val refused = AtomicReference<ExtractRefused?>(null)
         val session = AtomicReference<NotAuthenticated?>(null)
         fun refuse(code: String, entryBytes: ULong) { refused.compareAndSet(null, ExtractRefused(words(code, entryBytes))) }
-        fun thrown(error: Throwable): Throwable = session.get() ?: refused.get() ?: error
+        /* The save path's own refusal (no room, read-only) or stop, said as itself after the clean-up, never as ToolFailed. */
+        val saved = AtomicReference<Throwable?>(null)
+        fun save(error: Throwable) { if (error is SaveRefused || error is SaveRunStopped) saved.compareAndSet(null, error) }
+        fun thrown(error: Throwable): Throwable = session.get() ?: saved.get() ?: refused.get() ?: error
+    }
+
+    /*
+     * The save run once it has started, for the clean-up wherever the run stops. Once stopped, a run
+     * registered late (its start answered after the Stop) is refused, and cancels itself before its first write.
+     */
+    internal class LateHolder<T : Any> {
+        private val lock = Any()
+        private var held: T? = null
+        private var stopped = false
+        val run: T? get() = synchronized(lock) { held }
+        /* False when the run was stopped first: the caller cancels it. */
+        fun set(run: T): Boolean = synchronized(lock) {
+            if (stopped) return false
+            held = run
+            true
+        }
+        /* Stops it: the run held now, for its clean-up. */
+        fun stop(): T? = synchronized(lock) { stopped = true; held }
+    }
+
+    /*
+     * The arrays waiting for upload, held to the app's heap: each file's declared size is reserved
+     * before it is inflated and given back when its upload lets the array go, so several files of a
+     * sixty-fourth of memory never fill a heap the budget's 512 MB knows nothing of. One file always
+     * fits when nothing else is held (the entry cap is at most a third of the heap already). At most
+     * `uploads` uploads at once, however small the files.
+     */
+    internal class Allowance(private val bytes: Long, uploads: Int = UPLOADS_AT_ONCE) {
+        private val lock = Object()
+        private var held = 0L
+        private val slots = java.util.concurrent.Semaphore(uploads)
+
+        val holding: Long get() = synchronized(lock) { held }
+
+        /* Waits, the watchdog told it is waiting, for room and a slot; fails when the run ends. */
+        fun take(size: Long, control: RunControl) {
+            while (!slots.tryAcquire(500, TimeUnit.MILLISECONDS)) control.progress()
+            try {
+                synchronized(lock) {
+                    while (held > 0 && held + size > bytes) {
+                        lock.wait(500)
+                        control.progress()
+                    }
+                    held += size
+                }
+            } catch (error: Throwable) {
+                slots.release()
+                throw error
+            }
+        }
+
+        fun give(size: Long) {
+            synchronized(lock) {
+                held = (held - size).coerceAtLeast(0)
+                lock.notifyAll()
+            }
+            slots.release()
+        }
+    }
+
+    const val UPLOADS_AT_ONCE = 4
+
+    /* One file's hold on the budget's lease and the heap's allowance: given back exactly once, by its upload or by the clean-up. */
+    internal class Held(private val lease: ImagesPdf.Lease, private val allowance: Allowance, private val size: Long) {
+        private val given = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun lease() = lease
+        fun release() {
+            if (!given.compareAndSet(false, true)) return
+            lease.release()
+            allowance.give(size)
+        }
     }
 
     /* `work` on the run's thread with the archive's source under `control`; a core refusal kept by its code. */
@@ -163,7 +238,7 @@ object Extract {
                             val said = when {
                                 !plan.locked -> Password.NONE
                                 password.isNullOrEmpty() -> Password.NEEDED
-                                session.unlock(password, null, control) -> Password.OK
+                                session.unlock(password, plan.lockedIndex, control) -> Password.OK
                                 else -> Password.WRONG
                             }
                             Inspection(plan.files.size, plan.folders.size, plan.total.toLong(), plan.depth, plan.left.size, said)
@@ -212,13 +287,16 @@ object Extract {
      * Extracts `archive` into a new folder in `folder` (the folder it is in), with `password` when a file
      * needs one. Blocking but for the run, which suspends; call it from a coroutine on Dispatchers.IO.
      * Throws SaveRefused (nothing was started), ExtractRefused, NotAuthenticated, CancellationException
-     * (after the clean-up), ToolFailed or SaveRunStopped; whatever was made is gone by then.
+     * (after the clean-up), ToolFailed or SaveRunStopped; whatever was made is gone by then. `heapBytes`:
+     * the app's heap, a third of which the arrays waiting for upload may take together.
      */
     suspend fun run(writer: VaultSaveWriter, vault: Vault, journal: SaveRunJournal, archive: Opened, folder: Opened, password: String?,
-                    limits: ExtractLimits, online: () -> Boolean = { true }, metered: () -> Boolean = { false },
+                    limits: ExtractLimits, heapBytes: Long, online: () -> Boolean = { true }, metered: () -> Boolean = { false },
                     progress: (Progress) -> Unit = {}, stopped: (SaveRunStopped) -> Unit = {}): Extracted {
         if (archive.node.parentId != folder.id || !archive.node.workspaceId.equals(folder.node.workspaceId, ignoreCase = true))
             throw ExtractRefused(toolFailedMessage())
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        val stillOn = { job?.isActive != false }
         val destinationDepth = vault.api.children(folder.id, folder.node.workspaceId, null).ancestors.size
         val sources = writer.copySources(archive)
         val current = CallControl()
@@ -226,12 +304,14 @@ object Extract {
         val kept = Kept()
         val entryBytes = limits.entryBytes
         val name = folderName(archive.name)
-        val run = AtomicReference<SaveRun?>(null)
+        val holder = LateHolder<SaveRun>()
         val folders = AtomicReference<List<Opened>>(emptyList())
         val failure = AtomicReference<Throwable?>(null)
         val landed = AtomicInteger(0)
-        // Two uploads at a time, the budget holding the reading back while 512 MB wait.
-        val uploads = Executors.newFixedThreadPool(2) { Thread(it, "extract-upload").apply { isDaemon = true } }
+        val allowance = Allowance((heapBytes / 3).coerceAtLeast(entryBytes.toLong()))
+        // Every file's hold not yet given back: the clean-up gives back what a dropped upload never ran to.
+        val outstanding = java.util.concurrent.ConcurrentHashMap.newKeySet<Held>()
+        val uploads = Executors.newFixedThreadPool(UPLOADS_AT_ONCE) { Thread(it, "extract-upload").apply { isDaemon = true } }
         val saving = java.util.Collections.synchronizedList(mutableListOf<Future<*>>())
         try {
             val left = ToolRuns.shared.run("Extracting ${archive.name}") { control ->
@@ -241,7 +321,7 @@ object Extract {
                             val plan = session.extractionPlan(entryBytes)
                             if (plan.locked) {
                                 if (password.isNullOrEmpty()) { kept.refuse("password", entryBytes); throw ExtractRefused(words("password")) }
-                                if (!session.unlock(password, null, control)) {
+                                if (!session.unlock(password, plan.lockedIndex, control)) {
                                     kept.refuse("wrong-password", entryBytes)
                                     throw ExtractRefused(words("wrong-password"))
                                 }
@@ -252,34 +332,56 @@ object Extract {
                             }
                             // The room, the record and the whole tree, before the first file is inflated.
                             waiting(control) {
-                                val started = SaveRun.start(writer, listOf(folder), plan.files.map { PlannedResult.Known(it.size, false) }, journal)
-                                run.set(started)
-                                val made = mutableListOf(started.folder(name, sources, folder))
-                                plan.folders.forEachIndexed { index, each ->
-                                    made.add(started.folder(each.name, sources, made[each.parent.toInt()]))
-                                    progress(Progress.Folders(index + 1, plan.folders.size))
+                                try {
+                                    val started = SaveRun.start(writer, listOf(folder), plan.files.map { PlannedResult.Known(it.size, false) }, journal)
+                                    // Stopped while it started: it is cancelled here, before its first write.
+                                    if (!holder.set(started)) {
+                                        started.cancel()
+                                        throw kotlinx.coroutines.CancellationException("Cancelled.")
+                                    }
+                                    // No upload completes once the person stopped: what landed first is removed by the clean-up.
+                                    started.holdTo(stillOn)
+                                    val made = mutableListOf(started.folder(name, sources, folder))
+                                    plan.folders.forEachIndexed { index, each ->
+                                        made.add(started.folder(each.name, sources, made[each.parent.toInt()]))
+                                        progress(Progress.Folders(index + 1, plan.folders.size))
+                                    }
+                                    folders.set(made)
+                                } catch (error: Throwable) {
+                                    kept.save(error)
+                                    throw error
                                 }
-                                folders.set(made)
                             }
-                            val started = run.get() ?: throw kotlinx.coroutines.CancellationException("Cancelled.")
+                            val started = holder.run ?: throw kotlinx.coroutines.CancellationException("Cancelled.")
                             val tree = folders.get()
                             for (file in plan.files) {
                                 failure.get()?.let { throw it }
-                                val bytes = session.extractFile(file.index, entryBytes, control)
-                                val lease = ImagesPdf.Lease()
-                                // Waits while the process holds 512 MB of results not yet uploaded.
-                                lease.take(bytes.size.toULong(), ToolRuns.budget.produce(bytes.size.toULong(), control))
-                                val into = tree[file.folder.toInt()]
-                                saving.add(uploads.submit {
-                                    try {
-                                        started.file(bytes, file.name, null, sources, null, into)
-                                        progress(Progress.Files(landed.incrementAndGet(), plan.files.size))
-                                    } catch (error: Throwable) {
-                                        failure.compareAndSet(null, error)
-                                    } finally {
-                                        lease.release()
-                                    }
-                                })
+                                // Room on the heap and an upload slot, before a byte is inflated.
+                                allowance.take(file.size.toLong(), control)
+                                val held = Held(ImagesPdf.Lease(), allowance, file.size.toLong())
+                                outstanding.add(held)
+                                try {
+                                    val bytes = session.extractFile(file.index, entryBytes, control)
+                                    // Waits while the process holds 512 MB of results not yet uploaded.
+                                    held.lease().take(bytes.size.toULong(), ToolRuns.budget.produce(bytes.size.toULong(), control))
+                                    val into = tree[file.folder.toInt()]
+                                    saving.add(uploads.submit {
+                                        try {
+                                            started.file(bytes, file.name, null, sources, null, into)
+                                            progress(Progress.Files(landed.incrementAndGet(), plan.files.size))
+                                        } catch (error: Throwable) {
+                                            kept.save(error)
+                                            failure.compareAndSet(null, error)
+                                        } finally {
+                                            held.release()
+                                            outstanding.remove(held)
+                                        }
+                                    })
+                                } catch (error: Throwable) {
+                                    held.release()
+                                    outstanding.remove(held)
+                                    throw error
+                                }
                             }
                             plan.left
                         } finally {
@@ -288,28 +390,31 @@ object Extract {
                     }
                 }
             }
-            for (each in saving.toList()) each.get()
+            // Every upload, waited for as a coroutine: a Stop meanwhile ends the wait at once.
+            for (each in saving.toList()) while (!each.isDone) kotlinx.coroutines.delay(50)
             failure.get()?.let { throw it }
-            val started = run.get() ?: throw kotlinx.coroutines.CancellationException("Cancelled.")
+            val started = holder.run ?: throw kotlinx.coroutines.CancellationException("Cancelled.")
             progress(Progress.Saving)
-            kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException("Cancelled.") }
+            if (!stillOn()) throw kotlinx.coroutines.CancellationException("Cancelled.")
             TextSave.end(started)
             return Extracted(folders.get().first(), left)
         } catch (error: Throwable) {
+            // From here a run registered late cancels itself before its first write.
+            val started = holder.stop()
+            val how = started?.cancel()
             uploads.shutdownNow()
-            val started = run.get()
-            if (started != null) {
-                val how = started.cancel()
-                stopped(how)
-                if (error is kotlinx.coroutines.CancellationException) throw how
-                if (error is SaveRefused || error is SaveRunStopped) throw error
-                val said = kept.thrown(error)
-                // What could not be removed is said with the failure.
-                if (how.cleanup == SaveCleanup.LEFT && said !is NotAuthenticated) throw ExtractRefused("${said.message ?: toolFailedMessage()} ${how.message}")
-                throw said
-            }
+            // Uploads dropped from the queue never ran their finally: their holds go back here, once each.
+            for (held in outstanding.toList()) held.release()
+            outstanding.clear()
+            if (how != null) stopped(how)
+            kept.session.get()?.let { throw it }
+            if (how != null && (error is kotlinx.coroutines.CancellationException || !stillOn())) throw how
+            kept.saved.get()?.let { throw it }
+            val said = kept.thrown(error)
+            // What could not be removed is said with the failure.
+            if (how != null && how.cleanup == SaveCleanup.LEFT) throw ExtractRefused("${said.message ?: toolFailedMessage()} ${how.message}")
             if (error is kotlinx.coroutines.CancellationException) throw error
-            throw kept.thrown(error)
+            throw said
         } finally {
             uploads.shutdown()
         }

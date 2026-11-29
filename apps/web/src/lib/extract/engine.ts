@@ -44,13 +44,15 @@ export async function openForExtraction(source: Source) {
 
 /*
  * The password checked as browsing checks it, before anything is made: none given where a kept file
- * is locked is `password`; one that opens nothing is `wrong-password`. An unlock inflates no entry
+ * is locked is `password`; one that opens nothing is `wrong-password`. It is tried on a kept locked
+ * file first (`lockedIndex`), so an entry left out under another password never decides it. An unlock inflates no entry
  * past 16 MiB or the declared ratio, so it never inflates a bomb to prove a password.
  */
 export async function checkPassword(archive: ZipArchive, plan: Plan, password: string | null) {
     if (!plan.locked) return;
     if (password === null || password === '') throw new ZipError('password');
-    if (!(await archive.unlock(password))) throw new ZipError('wrong-password');
+    if (!(await archive.unlock(password, plan.lockedIndex ?? undefined)))
+        throw new ZipError('wrong-password');
 }
 
 /*

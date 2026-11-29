@@ -27,7 +27,9 @@ serveTool<ExtractInput, InspectSummary | { files: number }>(async (input, contex
         if (input.kind === 'inspect') {
             let password: InspectSummary['password'] = plan.locked ? 'needed' : 'none';
             if (plan.locked && input.password) {
-                password = (await archive.unlock(input.password)) ? 'ok' : 'wrong';
+                password = (await archive.unlock(input.password, plan.lockedIndex ?? undefined))
+                    ? 'ok'
+                    : 'wrong';
             }
             source.close?.();
             return {

@@ -1804,8 +1804,8 @@ final class DriveStore {
     }
 
     /* A short line after an action, with a way to take it back; shown above any sheet (NoticeCenter). */
-    func notify(_ text: String, undo: (() -> Void)? = nil, actionLabel: String = "Undo", important: Bool = false) {
-        NoticeCenter.shared.show(text, undo: undo, actionLabel: actionLabel, important: important)
+    func notify(_ text: String, undo: (() -> Void)? = nil, actionLabel: String = "Undo", important: Bool = false, untilRead: Bool = false) {
+        NoticeCenter.shared.show(text, undo: undo, actionLabel: actionLabel, important: important, untilRead: untilRead)
     }
 
     /* Says what went to the trash and offers to bring exactly that straight back; no Undo when nothing moved. */

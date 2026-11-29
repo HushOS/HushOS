@@ -138,11 +138,15 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
         tool?.cancel();
     };
     let manifest: Manifest | null = null;
+    // The plan's handling, which starts the save run: a stop waits for it, so a run it starts late is cancelled too.
+    let planning: Promise<void> | null = null;
     let top = '';
     try {
         const listing = await queryClient.fetchQuery(
             folderQueryOptions(job.folder.id, job.folder.workspaceId),
         );
+        // Stopped while the folder was looked up: no worker starts.
+        if (cancelled) throw new ToolCancelled();
         const destinationDepth = listing.ancestors.length;
         const sources = [{ node: job.archive, source: 'drive' as const }];
         const saving: Promise<unknown>[] = [];
@@ -161,7 +165,7 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
             maxTotalBytes: EXTRACT_LIMITS.totalBytes + MANIFEST_MAX_BYTES,
             refusals: extractRefusals,
             onOutput: (output: ToolOutput) => {
-                if (!manifest) return planned(output);
+                if (!manifest) return (planning = planned(output));
                 let index: number;
                 try {
                     index = ledger!.take(output.name, output.mime, output.size);
@@ -201,7 +205,8 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
                             });
                     })
                     .finally(() => output.release());
-                saving_.catch(() => {});
+                // The first upload that fails stops the run at once, said in its own words.
+                saving_.catch((error: unknown) => stop(error));
                 saving.push(saving_);
             },
         });
@@ -215,13 +220,14 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
                 output.release();
                 if (!fitsBelow(destinationDepth, plan.depth))
                     throw new Error(extractRefusals['too-deep-here']);
-                save = await startSaveRun(queryClient, {
+                const run = await startSaveRun(queryClient, {
                     targets: [job.folder],
                     results: plan.files.map((file) => ({ size: file.size, thumbnail: false })),
                     tool: 'extract',
                 });
-                if (cancelled) throw new ToolCancelled();
-                const run = save;
+                save = run;
+                // Stopped while the run started: it is cancelled before anything is made (its row and lock go).
+                if (cancelled || failure) throw failure ?? new ToolCancelled();
                 const made = await run.folder(folderNameFor(job.archive.name), {
                     into: job.folder,
                     sources,
@@ -288,6 +294,8 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
         });
     } catch (error) {
         tool?.cancel();
+        // A save run the plan is still starting is waited for, then cancelled with the rest.
+        await (planning as Promise<void> | null)?.catch(() => {});
         const stopped = save ? await (save as SaveRun).cancel().catch(() => null) : null;
         if (error instanceof SaveRefused && error.reason === 'no-room' && error.room)
             openStorageFull();

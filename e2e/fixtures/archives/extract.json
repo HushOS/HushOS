@@ -1,5 +1,5 @@
 {
-    "about": "What extracting each fixture in this folder makes (docs/file-tools-design.md, feature (d)), on the web (apps/web/src/lib/extract/fixtures.test.ts) and in the core (crates/hushos-core/src/tools/extract/tests.rs). `ok`: the folders and files made inside the new folder (paths joined by /), each file's size and SHA-256 from the bytes make.ts wrote, the entries left out with why (their paths as the summary shows them), the Mac resource files left out quietly, and the deepest path's parts. Any other outcome is the run's refusal: before anything is made (the caps, the paths, the password) or while inflating (the entry's damage). `ok-but-no-room` plans, and is refused by the room check alone. `keptDots`: what the plan makes with leading dots kept (STRIP_LEADING_DOTS false on every client). `password`: extracted with the table's password; `withoutPassword` and `wrongPassword`: what the run says without one and with another. Written by make.ts; never edit by hand.",
+    "about": "What extracting each fixture in this folder makes (docs/file-tools-design.md, feature (d)), on the web (apps/web/src/lib/extract/fixtures.test.ts) and in the core (crates/hushos-core/src/tools/extract/tests.rs). `ok`: the folders and files made inside the new folder (paths joined by /), each file's size and SHA-256 from the bytes make.ts wrote, the entries left out with why (their paths as the summary shows them), the Mac resource files left out quietly, and the deepest path's parts. Any other outcome is the run's refusal: before anything is made (the caps, the paths, the password) or while inflating (the entry's damage). `ok-but-no-room` plans, and is refused by the room check alone. `password`: extracted with the table's password; `withoutPassword` and `wrongPassword`: what the run says without one and with another. Written by make.ts; never edit by hand.",
     "password": "correct horse battery",
     "fixtures": {
         "basic.zip": {
@@ -168,7 +168,7 @@
                     "sha256": "8b911a8716b94442f9ca3dff20584048536e4c2f47b8b5bb9096cbd43c3432d5"
                 },
                 {
-                    "path": "folder/_orphan",
+                    "path": "folder/._orphan",
                     "size": 12,
                     "sha256": "dfeeed8c326d452956032bf9a277fa8272878a91ca3fcff5689954cd3181361d"
                 }
@@ -508,7 +508,7 @@
                     "sha256": "7efb62cd0ed46cef25dc4271bcc1408c408f15d3f98452fad9fa168d675fd75c"
                 },
                 {
-                    "path": "hidden",
+                    "path": ".hidden",
                     "size": 33,
                     "sha256": "e996fe89fa46d7c7123c9280b10c92d7e446e4e7a9003a5ee1c6cf5162979a9e"
                 },
@@ -599,67 +599,54 @@
         },
         "extract-dotfiles.zip": {
             "outcome": "ok",
-            "folders": ["git", "a"],
+            "folders": [".git", "a"],
             "files": [
                 {
-                    "path": "gitignore",
+                    "path": ".gitignore",
                     "size": 39,
                     "sha256": "b08e65e9e8f05d7c07f1b5cce50836e892d3ad2e99c59927aa45896044a1f40a"
                 },
                 {
-                    "path": "git/config",
+                    "path": ".git/config",
                     "size": 32,
                     "sha256": "b33ce9fe2f4f4a5b2b6445a5ea6ca46d3db522632b0b011e679e76d79748b1f4"
                 },
                 {
-                    "path": "hidden",
+                    "path": "..hidden",
                     "size": 34,
                     "sha256": "dfb086423302fe9a33f127905d0fd4f76521f1aac96a6f7ee62a44ec69a9fb37"
                 },
                 {
-                    "path": "Untitled",
+                    "path": "...",
                     "size": 36,
                     "sha256": "eb778e91a3a38f948d3cd2b234c7286ead75fb9570cd6a63304ab9cc7c0de0cc"
                 },
                 {
-                    "path": "a/env",
+                    "path": "a/.env",
                     "size": 35,
                     "sha256": "e9f1fd0c87c605a24ac662fe2d56037741e18d9bde59c26e557abebd3a884bf8"
                 }
             ],
             "depth": 2,
-            "keptDots": {
-                "folders": [".git", "a"],
-                "files": [
-                    {
-                        "path": ".gitignore",
-                        "size": 39,
-                        "sha256": "b08e65e9e8f05d7c07f1b5cce50836e892d3ad2e99c59927aa45896044a1f40a"
-                    },
-                    {
-                        "path": ".git/config",
-                        "size": 32,
-                        "sha256": "b33ce9fe2f4f4a5b2b6445a5ea6ca46d3db522632b0b011e679e76d79748b1f4"
-                    },
-                    {
-                        "path": "..hidden",
-                        "size": 34,
-                        "sha256": "dfb086423302fe9a33f127905d0fd4f76521f1aac96a6f7ee62a44ec69a9fb37"
-                    },
-                    {
-                        "path": "...",
-                        "size": 36,
-                        "sha256": "eb778e91a3a38f948d3cd2b234c7286ead75fb9570cd6a63304ab9cc7c0de0cc"
-                    },
-                    {
-                        "path": "a/.env",
-                        "size": 35,
-                        "sha256": "e9f1fd0c87c605a24ac662fe2d56037741e18d9bde59c26e557abebd3a884bf8"
-                    }
-                ]
-            },
             "left": [],
             "mac": 0
+        },
+        "extract-mac-password.zip": {
+            "outcome": "ok",
+            "password": true,
+            "withoutPassword": "password",
+            "wrongPassword": "wrong-password",
+            "folders": [],
+            "files": [
+                {
+                    "path": "secret.txt",
+                    "size": 846,
+                    "sha256": "7ab73bb52f968ed18a0b971e617f0f6d24b52e906caed6538b46475b007803cd"
+                }
+            ],
+            "mac": 1,
+            "depth": 1,
+            "left": []
         },
         "extract-late-crc.zip": {
             "outcome": "crc"

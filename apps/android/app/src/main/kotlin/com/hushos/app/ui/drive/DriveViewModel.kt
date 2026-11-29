@@ -2723,13 +2723,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         _extractRun.value = ExtractRun()
     }
 
+    /* The app's own heap, which the arrays an extraction holds must fit in: the large one when the app asks for it. */
+    private fun extractHeap(): Long {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val large = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP != 0
+        return (if (large) manager.largeMemoryClass else manager.memoryClass).toLong() shl 20
+    }
+
     /* This phone's caps for extraction: its memory, and one entry as one array on the app's heap. */
     fun extractLimits(): com.hushos.core.ExtractLimits {
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
         val memory = android.app.ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }.totalMem
-        val large = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP != 0
-        val heap = (if (large) manager.largeMemoryClass else manager.memoryClass).toLong() shl 20
-        return com.hushos.app.data.transfers.Extract.limits(memory, heap)
+        return com.hushos.app.data.transfers.Extract.limits(memory, extractHeap())
     }
 
     private val extractOnline = { com.hushos.app.data.transfers.Resumable.online(context) }
@@ -2780,7 +2785,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
                     com.hushos.app.data.transfers.Extract.run(writer, opening, com.hushos.app.data.transfers.SaveRunJournal.of(context),
-                        archive, folder, password, extractLimits(), extractOnline, extractMetered, progress = { progress ->
+                        archive, folder, password, extractLimits(), extractHeap(), extractOnline, extractMetered, progress = { progress ->
                             if (session == extractSession) _extractRun.update { it.copy(progress = progress) }
                         }, stopped = { stopped = it })
                 }
@@ -2789,7 +2794,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             result.onSuccess { made ->
                 refresh(folder.id)
                 val left = com.hushos.app.data.transfers.Extract.leftWords(made.left)
-                notify(if (left.isEmpty()) "Extracted into “${made.folder.name}”." else "Extracted into “${made.folder.name}”. $left")
+                // What was left out stays until read: it is a list, too long for a few seconds.
+                if (left.isEmpty()) notify("Extracted into “${made.folder.name}”.")
+                else notifyUntilRead("Extracted into “${made.folder.name}”. $left")
                 _extractRun.value = ExtractRun(done = true)
             }.onFailure { error ->
                 if (sessionGone(error, signedIn)) return@onFailure

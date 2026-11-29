@@ -94,7 +94,7 @@ fn extract(bytes: &[u8], password: Option<&[u8]>) -> Result<Made, String> {
     let plan = zip.extraction_plan(EXTRACT_MAX_ENTRY_BYTES).map_err(code)?;
     if plan.locked {
         let Some(password) = password else { return Err("password".into()) };
-        if !zip.unlock(&source, password, None).map_err(code)? {
+        if !zip.unlock(&source, password, plan.locked_index).map_err(code)? {
             return Err("wrong-password".into());
         }
     }
@@ -164,26 +164,6 @@ fn every_fixture_extracts_as_extract_json_says() {
         assert_eq!(left, wanted, "{name}: left");
         assert_eq!(made.plan.mac as u64, expected["mac"].as_u64().unwrap(), "{name}: mac");
         assert_eq!(made.plan.depth as u64, expected["depth"].as_u64().unwrap(), "{name}: depth");
-        if let Some(kept) = expected.get("keptDots") {
-            // With leading dots kept (STRIP_LEADING_DOTS false), the same entries, these names.
-            let zip = Zip::open(&bytes).unwrap();
-            let plan =
-                plan_extraction(&plan_entries(&zip.listing().unwrap()), EXTRACT_MAX_ENTRY_BYTES, false)
-                    .unwrap();
-            let (folders, mut files) = plan_paths(&plan);
-            files.sort();
-            let wanted: Vec<String> =
-                kept["folders"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect();
-            assert_eq!(folders, wanted, "{name}: folders, dots kept");
-            let mut wanted: Vec<String> = kept["files"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|file| file["path"].as_str().unwrap().to_owned())
-                .collect();
-            wanted.sort();
-            assert_eq!(files, wanted, "{name}: files, dots kept");
-        }
         if let Some(without) = expected["withoutPassword"].as_str() {
             assert_eq!(extract(&bytes, None).err().as_deref(), Some(without), "{name}: no password");
         }
@@ -200,14 +180,19 @@ fn every_fixture_extracts_as_extract_json_says() {
 #[test]
 fn the_path_function_refuses_never_resolves() {
     for path in ["a/../b", "../x", "x/..", "/x", "\\x", "C:x", "c:", "\\\\s\\h\\x", "//s/h/x", "a\\..\\b"] {
-        assert_eq!(entry_path(path, true), Err("unsafe-path"), "{path}");
+        assert_eq!(entry_path(path), Err("unsafe-path"), "{path}");
     }
-    assert_eq!(entry_path("notes/C:x.txt", true).unwrap(), ["notes", "C_x.txt"]);
-    assert_eq!(entry_path("a\\b//./c", true).unwrap(), ["a", "b", "c"]);
-    assert_eq!(entry_path(".../x", true).unwrap(), ["Untitled", "x"]);
-    assert_eq!(entry_path(&format!("{}z", "a/".repeat(31)), true).unwrap().len(), 32);
-    assert_eq!(entry_path(&format!("{}z", "a/".repeat(32)), true), Err("too-deep"));
-    assert!(entry_path("./", true).unwrap().is_empty());
+    assert_eq!(entry_path("notes/C:x.txt").unwrap(), ["notes", "C_x.txt"]);
+    assert_eq!(entry_path("a\\b//./c").unwrap(), ["a", "b", "c"]);
+    assert_eq!(entry_path(".../x").unwrap(), ["...", "x"]);
+    // Leading dots stay (owner, 2026-11-29); trailing dots and spaces still go.
+    assert_eq!(entry_path(".git/config").unwrap(), [".git", "config"]);
+    assert_eq!(entry_path("..hidden").unwrap(), ["..hidden"]);
+    assert_eq!(entry_path(".env. ").unwrap(), [".env"]);
+    assert_eq!(entry_path(".con").unwrap(), ["._con"]);
+    assert_eq!(entry_path(&format!("{}z", "a/".repeat(31))).unwrap().len(), 32);
+    assert_eq!(entry_path(&format!("{}z", "a/".repeat(32))), Err("too-deep"));
+    assert!(entry_path("./").unwrap().is_empty());
 }
 
 #[test]
@@ -239,7 +224,7 @@ fn entry(index: u32, path: &str) -> PlanEntry {
 }
 
 fn refusal(entries: &[PlanEntry], entry_max: u64) -> String {
-    match plan_extraction(entries, entry_max, true) {
+    match plan_extraction(entries, entry_max) {
         Ok(_) => "planned".into(),
         Err(error) => code(error),
     }
@@ -280,7 +265,7 @@ fn the_caps_hold_at_their_boundaries() {
 #[test]
 fn names_in_a_folder_follow_the_web() {
     let paths =
-        |entries: &[PlanEntry]| plan_paths(&plan_extraction(entries, EXTRACT_MAX_ENTRY_BYTES, true).unwrap());
+        |entries: &[PlanEntry]| plan_paths(&plan_extraction(entries, EXTRACT_MAX_ENTRY_BYTES).unwrap());
     let (folders, mut files) = paths(&[entry(0, "same/inner.txt"), entry(1, "same")]);
     files.sort();
     assert_eq!(folders, ["same"]);
@@ -293,6 +278,21 @@ fn names_in_a_folder_follow_the_web() {
     let (_, mut files) = paths(&[entry(0, "a.txt"), entry(1, "a.txt"), entry(2, "a (2).txt")]);
     files.sort();
     assert_eq!(files, ["a (2) (2).txt", "a (2).txt", "a.txt"]);
+}
+
+#[test]
+fn ten_thousand_files_of_one_name_are_numbered_once_each() {
+    let mut entries = vec![entry(0, "a (3).txt")];
+    entries.extend((1..10_000).map(|i| entry(i, "a.txt")));
+    let plan = plan_extraction(&entries, EXTRACT_MAX_ENTRY_BYTES).unwrap();
+    let names: std::collections::HashSet<String> =
+        plan.files.iter().map(|file| file.name.to_lowercase()).collect();
+    assert_eq!(names.len(), 10_000);
+    // One plain, 9,998 numbered from 2 to 10,000 with 3, taken already, skipped.
+    for name in ["a.txt", "a (2).txt", "a (3).txt", "a (4).txt", "a (10000).txt"] {
+        assert!(names.contains(name), "{name}");
+    }
+    assert!(!names.contains("a (10001).txt"));
 }
 
 #[test]

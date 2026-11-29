@@ -59,7 +59,7 @@ class ExtractTest {
             val plan = session.extractionPlan(Extract.limits(8L shl 30, 512L shl 20).entryBytes)
             if (plan.locked) {
                 if (password == null) throw Refused("password")
-                if (!session.unlock(password, null, control)) throw Refused("wrong-password")
+                if (!session.unlock(password, plan.lockedIndex, control)) throw Refused("wrong-password")
             }
             val files = plan.files.zip(paths(plan).second).associate { (file, path) ->
                 path to hex(session.extractFile(file.index, 256uL shl 20, control))
@@ -146,6 +146,63 @@ class ExtractTest {
         assertEquals("Left out: “link” (a link), “../evil.txt” (outside the folder), “fifo” (a special file) and 1 more.", Extract.leftWords(left))
         assertTrue(Extract.fits(31, 32u))
         assertFalse(Extract.fits(32, 32u))
+    }
+
+    @Test
+    fun theArraysWaitingForUploadAreHeldToTheHeapAndFourUploadsAtOnce() {
+        val control = RunControl(60_000uL, null)
+        val allowance = Extract.Allowance(100L, uploads = 4)
+        // One file always fits when nothing else is held, even one past the allowance.
+        allowance.take(150L, control)
+        assertEquals(150L, allowance.holding)
+        allowance.give(150L)
+        allowance.take(60L, control)
+        // A second that would pass the heap's share waits until the first's array goes.
+        val second = Thread { allowance.take(60L, control) }.apply { start() }
+        Thread.sleep(300)
+        assertTrue(second.isAlive)
+        assertEquals(60L, allowance.holding)
+        allowance.give(60L)
+        second.join(5_000)
+        assertFalse(second.isAlive)
+        assertEquals(60L, allowance.holding)
+        // Four small files at once take every slot: a fifth waits, and a cancel ends its wait.
+        repeat(3) { allowance.take(1L, control) }
+        var ended: Throwable? = null
+        val fifth = Thread { try { allowance.take(1L, control) } catch (error: Throwable) { ended = error } }.apply { start() }
+        Thread.sleep(300)
+        assertTrue(fifth.isAlive)
+        control.cancel()
+        fifth.join(5_000)
+        assertFalse(fifth.isAlive)
+        assertTrue(ended != null)
+    }
+
+    @Test
+    fun aFilesHoldIsGivenBackExactlyOnceWhoeverGivesItBack() {
+        var givenBack = 0
+        val lease = com.hushos.app.data.transfers.ImagesPdf.Lease { _, _ -> givenBack++ }
+        lease.take(10uL, 0uL)
+        val allowance = Extract.Allowance(100L)
+        allowance.take(10L, RunControl(60_000uL, null))
+        val held = Extract.Held(lease, allowance, 10L)
+        // The upload's finally and the clean-up both give it back: once.
+        held.release()
+        held.release()
+        assertEquals(1, givenBack)
+        assertEquals(0L, allowance.holding)
+    }
+
+    @Test
+    fun aSaveRunThatStartsAfterAStopIsRefusedSoItCancelsItself() {
+        val late = Extract.LateHolder<Any>()
+        assertEquals(null, late.stop())
+        assertFalse(late.set(Any()))
+        assertEquals(null, late.run)
+        val early = Extract.LateHolder<Any>()
+        val run = Any()
+        assertTrue(early.set(run))
+        assertTrue(early.stop() === run)
     }
 
     @Test

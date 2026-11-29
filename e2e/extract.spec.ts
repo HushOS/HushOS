@@ -232,6 +232,17 @@ test('paths and links are cleaned as section 3 says, and what was left out is na
         for (const file of expected(name).files)
             expect(got.files[`${folder}/${file.path}`], file.path).toBe(file.sha256);
     }
+    // Leading dots are kept (owner, 2026-11-29): Drive takes `.gitignore` and `.git/` as they are.
+    await openExtract(page, 'extract-dotfiles.zip');
+    await dialog(page)
+        .getByRole('button', { name: 'Extract', exact: true })
+        .click({ timeout: 30_000 });
+    await expect(transfers(page)).toContainText('Extracted into “extract-dotfiles”', {
+        timeout: 120_000,
+    });
+    const dots = await downloaded(page, 'extract-dotfiles');
+    for (const file of expected('extract-dotfiles.zip').files)
+        expect(dots.files[`extract-dotfiles/${file.path}`], file.path).toBe(file.sha256);
     // Nothing escaped the new folders: the top holds only the fixtures and what was extracted.
     await page.reload();
     for (const escaped of ['evil.txt', 'escape.txt', 'passwd', 'win.ini', 'link'])

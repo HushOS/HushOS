@@ -7,9 +7,7 @@ import { describe, expect, it } from 'vitest';
 import table from '../../../../../e2e/fixtures/archives/extract.json';
 import { FIXTURE_DIR, FIXTURES } from '../../../../../e2e/fixtures/archives/make';
 import { checkPassword, codeOf, extractFiles, openForExtraction } from './engine';
-import { planExtraction, planPaths } from './plan';
-import { planEntries } from './engine';
-import { ZipArchive } from '@/lib/archives/zip-archive';
+import { planPaths } from './plan';
 
 /*
  * Extracting every fixture of e2e/fixtures/archives as its extract.json says, the table the Rust
@@ -29,7 +27,6 @@ type Case = {
     left?: [string, string][];
     mac?: number;
     depth?: number;
-    keptDots?: { folders: string[]; files: { path: string; size: number; sha256: string }[] };
 };
 
 const cases = table.fixtures as unknown as Record<string, Case>;
@@ -94,23 +91,6 @@ describe('extracting the shared fixtures', () => {
             expect(result.plan.depth).toBe(expected.depth);
             // Made in the order of their data in the archive, every planned file once.
             expect(result.made.map((file) => file.path)).toEqual(result.paths.files);
-            if (expected.keptDots) {
-                // With leading dots kept (STRIP_LEADING_DOTS false), the same entries, these names.
-                const bytes = bytesOf(name);
-                const archive = await ZipArchive.open({
-                    size: bytes.length,
-                    read: async (offset, length) => bytes.subarray(offset, offset + length),
-                });
-                const kept = planExtraction(planEntries(archive), { stripLeadingDots: false });
-                const paths = planPaths(kept);
-                expect(paths.folders).toEqual(expected.keptDots.folders);
-                expect(paths.files.slice().sort()).toEqual(
-                    expected.keptDots.files
-                        .map((file) => file.path)
-                        .slice()
-                        .sort(),
-                );
-            }
             if (expected.withoutPassword)
                 expect((await extract(name, null)).outcome).toBe(expected.withoutPassword);
             if (expected.wrongPassword)

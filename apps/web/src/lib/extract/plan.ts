@@ -13,8 +13,9 @@ import { saveName, type Lock, type Support } from '@/lib/archives/zip-format';
  *   hole in it is not what the archive holds.
  * - **One path function** (`entryPath`) for every entry: backslashes separate; an absolute path, a
  *   drive letter, a UNC path or any `..` is refused, never resolved; `.` and empty parts go; each
- *   part is made a safe name (zip-format.ts's `saveName`: NFC, forbidden and invisible characters as
- *   `_`, no dots or spaces at the edges, a leading `_` for a Windows device name, at most 255 bytes);
+ *   part is made a safe name (`extractName`: zip-format.ts's `saveName`, NFC, forbidden and invisible
+ *   characters as `_`, no trailing dots or spaces, a leading `_` for a Windows device name, at most
+ *   255 bytes, but its leading dots kept);
  *   more than 32 parts refuses the entry.
  * - **Names in a folder** compare as every client's next-name does (case aside, after NFC): folders
  *   of the same name are one folder, the first spelling kept; a file whose name a folder has takes
@@ -103,37 +104,39 @@ export type Plan = {
     total: number;
     /* Whether a kept file needs the password. */
     locked: boolean;
+    /*
+     * The kept locked file a password is tried on first (the lowest in the directory): a Mac resource
+     * entry left out, under another password, never decides whether the right one opens the archive.
+     */
+    lockedIndex: number | null;
 };
 
 const DRIVE = /^[A-Za-z]:/;
 const utf8Length = (text: string) => new TextEncoder().encode(text).length;
 
 /*
- * Whether a part's leading dots go, as section 3 has it (a download's safe name drops them), so
- * ".gitignore" is extracted as "gitignore". Drive's own names may start with a dot; the owner may
- * keep them instead, which is this one line (the core's STRIP_LEADING_DOTS with it). Both ways are
- * held by extract-dotfiles.zip in the shared table.
+ * A part as Drive keeps it: `saveName`'s rules (NFC, forbidden and invisible characters as `_`, no
+ * dots or spaces at its end, a leading `_` for a Windows device name, at most 255 bytes), except that
+ * its leading dots stay (owner, 2026-11-29): ".gitignore" is extracted as ".gitignore", ".git" as
+ * ".git". Drive's names may start with a dot; `.` and `..` never get here (the path function drops
+ * and refuses them). A part of dots alone ("...") is kept as it is, at most 255 of them.
  */
-export const STRIP_LEADING_DOTS = true;
-
-/* A part as Drive keeps it: `saveName`'s rules, its leading dots kept unless `strip`. */
-export function extractName(part: string, strip = STRIP_LEADING_DOTS) {
-    if (strip) return saveName(part);
+export function extractName(part: string) {
     const dots = /^\.*/.exec(part)![0];
-    // Only dots ("..." and more: "." and ".." never get here): a name Drive takes as it is.
-    if (dots.length === part.length) return part;
+    if (dots.length === part.length) return part.slice(0, 255);
+    const lead = dots.slice(0, 200);
     const rest = saveName(part.slice(dots.length));
-    if (!dots || utf8Length(dots) + utf8Length(rest) <= 255) return `${dots}${rest}`;
+    if (!lead || lead.length + utf8Length(rest) <= 255) return `${lead}${rest}`;
     // Too long with its dots: the rest cut between whole characters before its extension.
     const dot = rest.lastIndexOf('.');
     const extension = dot > 0 && utf8Length(rest.slice(dot)) <= 32 ? rest.slice(dot) : '';
-    const room = 255 - utf8Length(dots) - utf8Length(extension);
+    const room = 255 - lead.length - utf8Length(extension);
     let kept = '';
     for (const char of extension ? rest.slice(0, dot) : rest) {
         if (utf8Length(kept) + utf8Length(char) > room) break;
         kept += char;
     }
-    return `${dots}${kept}${extension}`;
+    return `${lead}${kept}${extension}`;
 }
 
 /*
@@ -144,7 +147,6 @@ export function extractName(part: string, strip = STRIP_LEADING_DOTS) {
  */
 export function entryPath(
     path: string,
-    strip = STRIP_LEADING_DOTS,
 ): { parts: string[] } | { refused: 'unsafe-path' | 'too-deep' } {
     const slashed = path.replaceAll('\\', '/');
     if (slashed.startsWith('/')) return { refused: 'unsafe-path' };
@@ -157,7 +159,7 @@ export function entryPath(
         kept.push(part);
     }
     if (kept.length > EXTRACT_LIMITS.depth) return { refused: 'too-deep' };
-    return { parts: kept.map((part) => extractName(part, strip)) };
+    return { parts: kept.map(extractName) };
 }
 
 /*
@@ -230,10 +232,7 @@ export function modifiedOf(entry: Pick<PlanEntry, 'dos' | 'mtime'>) {
  * weighs them: the count, then each kept file's method and encryption, its size, the total, its
  * declared ratio; then the folders made.
  */
-export function planExtraction(
-    entries: readonly PlanEntry[],
-    { stripLeadingDots = STRIP_LEADING_DOTS }: { stripLeadingDots?: boolean } = {},
-): Plan {
+export function planExtraction(entries: readonly PlanEntry[]): Plan {
     if (entries.length > EXTRACT_LIMITS.entries) throw new PlanError('too-many-entries');
     const left: Plan['left'] = [];
     let mac = 0;
@@ -253,7 +252,7 @@ export function planExtraction(
             left.push({ path: shownPath(entry.path), reason: 'special' });
             continue;
         }
-        const path = entryPath(entry.path, stripLeadingDots);
+        const path = entryPath(entry.path);
         if ('refused' in path) {
             left.push({ path: shownPath(entry.path), reason: path.refused });
             continue;
@@ -310,12 +309,19 @@ export function planExtraction(
     }
     // Then each file's name in its folder, in the directory's order.
     const named: (PlannedFile & { offset: number })[] = [];
+    // The next number to try for a name in a folder, once it has been numbered.
+    const next = new Map<string, number>();
     for (const { entry, parts } of files.sort((a, b) => a.entry.index - b.entry.index)) {
         const folder = folderOf(parts.slice(0, -1));
         const names = taken.get(folder)!;
         const wanted = parts.at(-1)!;
         let name = wanted;
-        for (let n = 2; names.has(nameKey(name)); n++) name = numbered(wanted, n);
+        // Numbering goes on from where this name's last stopped (every number below it is taken),
+        // so 10,000 files of one name cost 10,000 tries, not 50 million.
+        const counter = `${folder}/${nameKey(wanted)}`;
+        let n = next.get(counter) ?? 2;
+        while (names.has(nameKey(name))) name = numbered(wanted, n++);
+        if (name !== wanted) next.set(counter, n);
         names.add(nameKey(name));
         named.push({
             index: entry.index,
@@ -342,6 +348,12 @@ export function planExtraction(
         depth,
         total,
         locked: files.some(({ entry }) => entry.lock !== 'none'),
+        lockedIndex: files
+            .filter(({ entry }) => entry.lock !== 'none')
+            .reduce<number | null>(
+                (low, { entry }) => (low === null ? entry.index : Math.min(low, entry.index)),
+                null,
+            ),
     };
 }
 
