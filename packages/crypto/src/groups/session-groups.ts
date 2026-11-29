@@ -187,6 +187,9 @@ import { judgeWith, recordVerdicts } from './group-verdicts';
 /* Wire shapes: structurally the group routes' (packages/groups/src/api.ts)   */
 /* ------------------------------------------------------------------------- */
 
+/* Route 22's cap on grants in one call (MAX_GRANTS_PER_CALL in @hushos/groups/protocol; the core's twin). */
+const MAX_GRANTS_PER_CALL = 256;
+
 export type SignedStatementWire = {
     statement: string;
     signature: { ed25519: string; mlDsa: string };
@@ -3591,6 +3594,9 @@ export function createGroupSession(host: GroupHost) {
                 );
             }
         }
+        // Grants route 3 can never name again (a newcomer's, a folded-in member's new identity's):
+        // these, then this account's own, are never the ones a full call leaves out.
+        const kept = grants.length;
         // Each new key to every active member.
         for (const [workspaceId, key] of secrets.areaKeys) {
             const version = stagedChain.areaKeys[workspaceId]!.length;
@@ -3641,7 +3647,26 @@ export function createGroupSession(host: GroupHost) {
                 selfGrant: await selfGrantOf(chain.groupId, workspaceId, key, 1),
             };
         }
-        if (grants.length > 0) body.grants = grants;
+        // Route 22's cap holds for a roster call's grants too: owed more than fit, the call carries
+        // a full 256 and the device that sent it fills the rest on route 22 once it lands
+        // (docs/groups-server.md, grants owed); route 3 lists them as `due.grants`. Only grants
+        // route 22 can carry may be left out: those route 3 can't name again first (a fold-in
+        // never owes more than fit: foldIn sizes its calls so), then this account's
+        // own (route 22 refuses a grant to oneself), then the rest as built. The core's twin.
+        // Never cut: grants route 3 can't name again that don't fit refuse the call instead.
+        if (kept > MAX_GRANTS_PER_CALL)
+            throw new CryptoError('Too many people to fold in at once. Try again.');
+        if (grants.length > MAX_GRANTS_PER_CALL) {
+            const me = host.identity().userId.toLowerCase();
+            const newKeys = grants.slice(kept);
+            // Built as an array, never spread into one call's arguments (a large family's list
+            // would pass the engine's limit).
+            const ordered = grants
+                .slice(0, kept)
+                .concat(newKeys.filter((grant) => grant.granteeUserId === me))
+                .concat(newKeys.filter((grant) => grant.granteeUserId !== me));
+            body.grants = ordered.slice(0, MAX_GRANTS_PER_CALL);
+        } else if (grants.length > 0) body.grants = grants;
         return { body, replaced };
     }
     async function restage(

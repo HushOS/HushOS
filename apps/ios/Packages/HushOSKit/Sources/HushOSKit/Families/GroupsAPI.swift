@@ -104,8 +104,17 @@ public struct GroupDetail: Codable, Sendable, Equatable {
         public let used: Int
         public let limit: Int
     }
+    /* Route 3's due work, of which the phones read the grants owed: any member holding a folder's key fills them. */
+    public struct Due: Codable, Sendable, Equatable {
+        public struct Owed: Codable, Sendable, Equatable {
+            public let workspaceId: String
+            public let userId: String
+        }
+        public let grants: [Owed]?
+    }
     public let members: [Member]
     public let seats: Seats?
+    public let due: Due?
 }
 
 /* A signed roster or succession as route 5 serves it, base64url throughout. */

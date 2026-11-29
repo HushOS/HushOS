@@ -683,8 +683,8 @@ internal fun FamilySync.repairPreviousRoots(summary: GroupSummary, view: FamilyV
 data class DueDone(val markedLeft: Boolean = false, val rotated: Int = 0, val repaired: Int = 0, val said: List<String> = emptyList(), val deferred: Boolean = false)
 
 /*
- * What route 3 says is due, done by a manager's device at each open of the family (the web's runDue, its manager half):
- * the departed marked left, folders owed new keys given them, and a previous top-folder key repaired. Each step reads route
+ * What route 3 says is due, done by a manager's device at each open of the family (the web's runDue): grants owed filled,
+ * then the manager half: the departed marked left, folders owed new keys given them, and a previous top-folder key repaired. Each step reads route
  * 3 again, since the one before may have cleared it. A refusal is said; what was kept unanswered goes at the next open.
  */
 fun FamilySync.runDue(summary: GroupSummary, names: (String) -> String? = { null }): DueDone = exclusive(summary.id) {
@@ -692,6 +692,11 @@ fun FamilySync.runDue(summary: GroupSummary, names: (String) -> String? = { null
         // Nothing is staged over a change kept unresolved (the staging gate): due work then waits for the next open.
         val said = ArrayList<String>()
         var due = api.group(summary.id).due ?: return@notMemberLetsGo DueDone()
+        // Grants any member can fill first, as the web's runDue does: a call owing more than fit left the rest here.
+        if (due.grants.isNotEmpty()) {
+            if (fillDueGrants(summary, due.grants)) return@notMemberLetsGo DueDone()
+            due = api.group(summary.id).due ?: due
+        }
         var marked = false
         if (due.markLeft.isNotEmpty()) {
             when (val sent = markDepartedLeft(summary, due.markLeft, names)) {

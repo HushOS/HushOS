@@ -1240,6 +1240,17 @@ impl AreaLedger {
                 call.insert("endsLapsed".into(), json!(ends_lapsed));
             }
         }
+        // Route 22's cap holds for a roster call's grants too: owed more than fit, the call carries
+        // a full 256 and the device that sent it fills the rest on route 22 once it lands
+        // (docs/groups-server.md, grants owed); route 3 lists them as `due.grants`. Only grants
+        // route 22 can carry may be left out: this account's own (route 22 refuses a grant to
+        // oneself) go first, then the rest as built.
+        if let Some(Value::Array(grants)) = call.get_mut("grants") {
+            if grants.len() > MAX_GRANTS_PER_CALL {
+                grants.sort_by_key(|grant| grant["granteeUserId"].as_str() != Some(me_id.as_str()));
+                grants.truncate(MAX_GRANTS_PER_CALL);
+            }
+        }
         let body = Value::Object(call).to_string();
         // Tests only: a lock, another account, or a commit while the call was signed.
         #[cfg(test)]

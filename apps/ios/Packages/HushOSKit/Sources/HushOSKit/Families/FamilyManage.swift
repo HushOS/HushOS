@@ -262,6 +262,9 @@ extension FamilySync {
                 }
                 // A handover the app stopped in the middle of is finished.
                 if !out.values.contains(.wiped) { settled = try await self.finishHandover(groupId, names: names) }
+                // Grants a full call left owed and its fill didn't send (no answer, a kill between): this phone has no
+                // due pass, so they go at the next open.
+                if !out.values.contains(.wiped), let end = try await self.fillDueGrants(groupId) { out["wiped"] = end }
             } catch let error as GroupsAPIError where error.isNotMember {
                 _ = await self.removedInTurn(groupId)
                 out["wiped"] = .wiped
@@ -338,7 +341,8 @@ extension FamilySync {
             case .landed:
                 try await drop(.landed, route)
                 await syncInTurn(groupId)
-                return .landed
+                // Landed before (an answer lost): whatever it left owed goes now, as after a send.
+                return try await fillDueGrants(groupId) ?? .landed
             case .superseded:
                 try await drop(.stale, route)
                 return .stale
@@ -349,6 +353,8 @@ extension FamilySync {
                 case .landed:
                     try await drop(.landed, route)
                     await syncInTurn(groupId)
+                    // A call owing more grants than fit carried a full 256: the rest go now, on route 22.
+                    if Self.fullOfGrants(body), let end = try await fillDueGrants(groupId) { return end }
                     return .landed
                 case .resend, .rebuild:
                     if sends >= Self.sendsPerCall { return .pending(ManageWords.call(answer, family: familyName(groupId))) }
@@ -392,6 +398,44 @@ extension FamilySync {
      * A `grants-due` answer: the grants it names posted, all or none, before the same bytes are
      * sent again. Nil when they went; otherwise what the call came to.
      */
+    /* Route 22's cap, as the core cuts a roster call's grants to it (MAX_GRANTS_PER_CALL). */
+    static let maxGrantsPerCall = 256
+
+    /* Whether a call's body carried as many grants as fit: owed more, it left the rest for route 22. */
+    static func fullOfGrants(_ body: String) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+              let grants = object["grants"] as? [Any] else { return false }
+        return grants.count >= maxGrantsPerCall
+    }
+
+    /*
+     * The grants route 3 says are owed (`due.grants`), filled on route 22 as a grants-due answer's
+     * are (the web's fillGrants), after a call that carried a full 256 or landed unseen. `.wiped`
+     * when this account turned out not to be in the family any more (route 3, 6 or 22 said
+     * not-member: let go of as every removal is). Otherwise best effort, nil: what isn't filled now
+     * stays due, for the next call's grants-due. A lost session and a cancelled turn go on as they
+     * would anywhere.
+     */
+    func fillDueGrants(_ groupId: String) async throws -> CallEnd? {
+        do {
+            let owed = try await api.group(groupId).due?.grants ?? []
+            if owed.isEmpty { return nil }
+            let missing = owed.map { ["workspaceId": $0.workspaceId, "userId": $0.userId] }
+            let data = try JSONSerialization.data(withJSONObject: ["missing": missing])
+            let end = try await sendGrants(groupId, CallAnswer(status: 409, code: "grants-due", data: data))
+            return end == .wiped ? .wiped : nil
+        } catch {
+            if error is CancellationError { throw error }
+            if case DriveAPIError.notAuthenticated = error { throw error }
+            if case AuthError.sessionEnded = error { throw error }
+            if (error as? GroupsAPIError)?.isNotMember == true {
+                _ = await removedInTurn(groupId)
+                return .wiped
+            }
+            return nil
+        }
+    }
+
     private func sendGrants(_ groupId: String, _ answer: CallAnswer) async throws -> CallEnd? {
         guard let rows = answer.detail["missing"] as? [[String: Any]], !rows.isEmpty else { return .pending(ManageWords.grantsDue) }
         let identities = try await fetchIdentities(groupId)

@@ -260,6 +260,22 @@ class FamilyRemovalTest {
     }
 
     /*
+     * Route 3 says Sam is owed the family folder's key (a call owing more than 256 grants carried a full 256 and left his):
+     * this manager's phone (Maya's) fills it on route 22 at the next open, before any other due work, as a grant to Sam.
+     * Fails if a phone leaves owed grants for the web to fill, or posts one to anyone else.
+     */
+    @Test
+    fun grantsRouteThreeSaysAreOwedAreFilledAtTheNextOpen() {
+        val phone = phone()
+        family.dueGrants = listOf(family.workspaceId to samId)
+        phone.sync.runDue(summary)
+        val (workspace, body) = family.grantPosts.single()
+        assertEquals(family.workspaceId, workspace)
+        val grantees = org.json.JSONObject(body).getJSONArray("grants").let { list -> (0 until list.length()).map { list.getJSONObject(it).getString("granteeUserId").lowercase() } }
+        assertEquals(listOf(samId), grantees)
+    }
+
+    /*
      * Route 3 says the folder is owed new keys (a share or link stopped there): its key is replaced (route 24), granted to
      * every member. Fails if a folder owed new keys keeps the old one.
      */

@@ -1,0 +1,82 @@
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import type { GroupContext } from './context';
+import type * as Outbox from './outbox';
+import type * as Sync from './sync';
+
+const staged: string[][] = [];
+let answer: 'landed' | 'kept' = 'landed';
+
+vi.mock('./sync', async (original) => ({
+    ...(await original<typeof Sync>()),
+    fetchIdentities: async (_ctx: unknown, _groupId: string) =>
+        new Map(
+            Array.from({ length: 6 }, (_, at) => [
+                `user-${at}`,
+                { identity: { userId: `user-${at}` }, links: [] },
+            ]),
+        ),
+}));
+vi.mock('./outbox', async (original) => ({
+    ...(await original<typeof Outbox>()),
+    stageChange: async (_ctx: unknown, _groupId: string, op: { members: { userId: string }[] }) => {
+        staged.push(op.members.map((member) => member.userId));
+        return answer === 'landed'
+            ? { status: 'sent', needsCheck: [], outcome: { status: 'landed', sync: null } }
+            : { status: 'sent', needsCheck: [], outcome: { status: 'pending' } };
+    },
+}));
+
+const { foldIn, FOLD_IN_PER_CALL } = await import('./removal');
+const ctx = { userId: 'someone-else' } as unknown as GroupContext;
+
+/*
+ * A fold-in owes each person every live folder's key under their new identity, and route 3 never
+ * names those grants again, so they must all fit in one call's 256 beside the sender's own: at
+ * most four people a call (50 folders each). Fails if six people go in one call (their grants
+ * would be cut and lost), or if a second call is staged over one that didn't land.
+ */
+describe('folding in many people', () => {
+    beforeEach(() => {
+        staged.length = 0;
+        answer = 'landed';
+    });
+
+    test('six people go in calls of at most five, each once the one before landed', async () => {
+        const ids = Array.from({ length: 6 }, (_, at) => `user-${at}`);
+        expect(await foldIn(ctx, 'group', ids)).toEqual({ needsCheck: [], landed: true });
+        expect(staged).toEqual([ids.slice(0, 5), ids.slice(5)]);
+    });
+
+    test('a call that did not land stages nothing more over it', async () => {
+        answer = 'kept';
+        const ids = Array.from({ length: 6 }, (_, at) => `user-${at}`);
+        expect(await foldIn(ctx, 'group', ids)).toEqual({ needsCheck: [], landed: false });
+        expect(staged).toEqual([ids.slice(0, 5)]);
+    });
+
+    /*
+     * The manager signing goes in the first call, wherever route 3 lists them: a later call is
+     * signed with the keys their own fold-in names. Fails if their fold-in waits behind others
+     * (every retry would start with the same people, and none could be signed).
+     */
+    test('the manager signing is folded in first', async () => {
+        const ids = Array.from({ length: 6 }, (_, at) => `user-${at}`);
+        const signer = {
+            userId: 'user-5',
+            identities: async () => ({ history: [] }),
+        } as unknown as GroupContext;
+        await foldIn(signer, 'group', ids);
+        expect(staged[0]![0]).toBe('user-5');
+        expect(staged.flat().sort()).toEqual([...ids].sort());
+    });
+
+    /*
+     * Each person folded in is owed every live folder's key, at most 50 folders a family: the
+     * people a call carries never owe more than 256 grants, nor need more than route 9's 100
+     * seals, whatever the folder count was when the pass began. Fails if a call can owe more.
+     */
+    test('a call never owes more than fits at the most folders a family may have', () => {
+        expect(FOLD_IN_PER_CALL * 50).toBeLessThanOrEqual(256);
+        expect((FOLD_IN_PER_CALL + 1) * 50).toBeGreaterThan(256);
+    });
+});

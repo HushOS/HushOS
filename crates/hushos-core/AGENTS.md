@@ -1166,6 +1166,8 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 
 #### Grants, outbox and join codes
 
+- A roster call's grants are cut to route 22's cap (`MAX_GRANTS_PER_CALL`, 256) just before the body is kept: this account's own first (route 22 refuses a grant to oneself), then the rest as built. The worker also keeps a newcomer's and a folded-in member's grants first and never cuts them (it refuses a fold-in that owes more; the web's `foldIn` sends five people a call, 250 grants at 50 folders, the signer first). The server takes a full 256 when more are owed and lists the rest in route 3's `due.grants`; the device that sent the call fills them on route 22. Twin: the worker's `partsOf`. Tests: `a_call_owing_more_than_256_grants_carries_a_full_256_the_first_as_built` (a new folder for 256 and 257 people, a removal from 129 and 130), `a_full_call_never_leaves_out_its_senders_own_grant`, `packages/crypto/src/groups/grant-cap.test.ts`, `apps/web/src/lib/groups/fold-in.test.ts`.
+
 - `grants_body(me, identity, group, missing) -> GrantsCall`: what a `SendGrants` answer needs.
     - `Grants { requests }` per folder, 256 a request.
     - `SyncFirst`.

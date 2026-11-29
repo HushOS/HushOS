@@ -200,6 +200,8 @@ class FamilyFixture(val server: FakeDrive) {
     // Core 5b: removals, marking the departed left, key replacements and folder deletions.
     /* Route 3's due for a manager: the departed to mark left, folders owed new keys, and who holds whom. */
     @Volatile var dueMarkLeft: List<String> = emptyList()
+    /* Route 3's `due.grants`: (workspace id, user id) of members owed a folder's current key. */
+    @Volatile var dueGrants: List<Pair<String, String>> = emptyList()
     @Volatile var dueRotations: List<String> = emptyList()
     val holdRows = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
     /* Route 27: each hold asked, by whom it holds, and how it is answered while set (else placed). */
@@ -257,7 +259,7 @@ class FamilyFixture(val server: FakeDrive) {
                     .put("roles", JSONArray(listedRoles)).put("state", groupState).put("rosterVersion", chain.size).put("groupKeyVersion", 1)))
             }
             method == "GET" && path == "groups/$groupId" -> if (notMember) notMemberAnswer() else 200 to JSONObject()
-                .put("due", JSONObject().put("grants", JSONArray()).put("markLeft", JSONArray(dueMarkLeft)).put("rotations", JSONArray(dueRotations))
+                .put("due", JSONObject().put("grants", JSONArray(dueGrants.map { (workspace, user) -> JSONObject().put("workspaceId", workspace).put("userId", user) })).put("markLeft", JSONArray(dueMarkLeft)).put("rotations", JSONArray(dueRotations))
                     .put("holds", JSONArray(holdRows.toList())))
                 .put("head", JSONObject().put("version", chain.size).put("revision", revision)).put("members", JSONArray()
                 .put(JSONObject().put("userId", creator.id).put("name", "Sam Lindqvist").put("email", "sam@example.org").put("state", "active").put("roles", JSONArray().put("billing").put("members")))

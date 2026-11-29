@@ -1206,6 +1206,8 @@ final class FamilyServer: @unchecked Sendable {
     var rostersFailStatus = 503
     /* Route 3 answers not-member while route 5 still serves: removed between the two. */
     var detailNotMember = false
+    /* Route 3's `due.grants`: members owed a folder's current key. */
+    var dueGrants: [[String: String]] = []
     /* Route 25 lists the family's folder (false: it was deleted, and the family's space lists no folder). */
     var areaListed = true
     /* Route 25 (the account's spaces) answers with a 503: a family accepted but its folders not opened yet. */
@@ -1498,7 +1500,8 @@ final class FamilyServer: @unchecked Sendable {
         case ("GET", "/api/groups/\(f.groupId)"):
             if lock.withLock({ detailNotMember }) { return (404, ["code": "not-member", "message": "You are not in this group."]) }
             return (200, ["members": lock.withLock { members }, "seats": ["used": 2, "limit": 6],
-                          "head": lock.withLock { ["version": chain.count, "revision": chain.count] }])
+                          "head": lock.withLock { ["version": chain.count, "revision": chain.count] },
+                          "due": ["grants": lock.withLock { dueGrants }]])
         case ("GET", "/api/groups/\(f.groupId)/identities"):
             var creator = identity(f.creator)
             if lock.withLock({ granterGone }) { creator["identity"] = NSNull() }

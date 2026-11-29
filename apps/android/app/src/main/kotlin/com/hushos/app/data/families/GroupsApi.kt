@@ -149,8 +149,10 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
      * What route 3 says is due, as a manager's device does it (the web's runDue): the departed to mark left, the family
      * folders owed new keys, and who holds whom (route 27). A member's due lists none of them.
      */
-    data class Due(val markLeft: List<String>, val rotations: List<String>, val holds: List<Hold>) {
+    data class Due(val markLeft: List<String>, val rotations: List<String>, val holds: List<Hold>, val grants: List<Owed> = emptyList()) {
         data class Hold(val userId: String, val heldBy: String?)
+        /* A member without a grant of a folder's current key: any member holding it fills it on route 22. */
+        data class Owed(val workspaceId: String, val userId: String)
     }
 
     companion object {
@@ -165,6 +167,11 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
                     due.optJSONArray("holds").objects().mapNotNull { hold ->
                         val user = hold.optString("userId").lowercase().takeIf(FamilyRecords::valid) ?: return@mapNotNull null
                         Due.Hold(user, if (hold.isNull("heldBy")) null else hold.optString("heldBy").lowercase().takeIf(FamilyRecords::valid))
+                    },
+                    due.optJSONArray("grants").objects().mapNotNull { owed ->
+                        val workspace = owed.optString("workspaceId").lowercase().takeIf(FamilyRecords::valid) ?: return@mapNotNull null
+                        val user = owed.optString("userId").lowercase().takeIf(FamilyRecords::valid) ?: return@mapNotNull null
+                        Due.Owed(workspace, user)
                     })
             })
     }
