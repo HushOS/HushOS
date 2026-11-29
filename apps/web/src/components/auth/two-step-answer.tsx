@@ -1,9 +1,17 @@
 import type { StepMethod } from '@hushos/auth/api';
 import { cn } from 'cn';
-import { ChevronRightIcon } from 'lucide-react';
+import {
+    KeyRoundIcon,
+    type LucideIcon,
+    MonitorSmartphoneIcon,
+    RectangleEllipsisIcon,
+    ScrollTextIcon,
+    SmartphoneIcon,
+} from 'lucide-react';
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { DeviceAsk } from '@/components/auth/device-ask';
 import { SECRET_FIELD } from '@/components/auth/password-input';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { preloadPasskeys } from '@/lib/auth/passkeys';
@@ -31,6 +39,14 @@ const others: Record<StepMethod, string> = {
     device: 'Use another device',
     backup: 'Use a backup code',
     phrase: 'Use your recovery phrase',
+};
+/* Each other way's mark on its button: what it is at a glance, never a tile. */
+const marks: Record<StepMethod, LucideIcon> = {
+    webauthn: KeyRoundIcon,
+    totp: SmartphoneIcon,
+    device: MonitorSmartphoneIcon,
+    backup: RectangleEllipsisIcon,
+    phrase: ScrollTextIcon,
 };
 /* Another device has no field: the request's own panel says what to do. */
 const hints: Record<StepMethod, string> = {
@@ -278,33 +294,36 @@ export function StepFields({
             </div>
             {!open && actions}
             {open && (
-                <ul
-                    ref={list}
-                    aria-label="Other ways"
-                    className="divide-y divide-rule overflow-hidden rounded-lg border border-rule"
-                >
+                // One full-width outline button per other way, the size of the form's own button
+                // (on the sign-in page, the card-wide one).
+                <ul ref={list} aria-label="Other ways" className="flex flex-col gap-2">
                     {methods
                         .filter((other) => other !== method)
-                        .map((other) => (
-                            <li key={other}>
-                                <button
-                                    type="button"
-                                    disabled={disabled}
-                                    onClick={() => {
-                                        setChoosing(false);
-                                        setPressed(other === 'device');
-                                        onChange({ ...draft, method: other });
-                                    }}
-                                    className="flex h-11 w-full items-center justify-between gap-3 px-3.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:opacity-60"
-                                >
-                                    {others[other]}
-                                    <ChevronRightIcon
-                                        aria-hidden
-                                        className="size-4 text-muted-foreground"
-                                    />
-                                </button>
-                            </li>
-                        ))}
+                        .map((other) => {
+                            const Mark = marks[other];
+                            return (
+                                <li key={other}>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        disabled={disabled}
+                                        onClick={() => {
+                                            setChoosing(false);
+                                            setPressed(other === 'device');
+                                            onChange({ ...draft, method: other });
+                                        }}
+                                        // A long label wraps on a narrow card, inside its outline.
+                                        className={cn(
+                                            'h-auto min-h-9 w-full py-2 whitespace-normal pointer-coarse:min-h-11',
+                                            page && 'min-h-11 text-[15px]',
+                                        )}
+                                    >
+                                        <Mark aria-hidden />
+                                        {others[other]}
+                                    </Button>
+                                </li>
+                            );
+                        })}
                 </ul>
             )}
             {(methods.length > 1 || aside) && (
