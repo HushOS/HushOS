@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.DropdownMenu
@@ -201,6 +202,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
     // Remove from family and Delete family folder live in the model too: a removal runs on whatever the page shows.
     families.removal?.takeIf { it.groupId == groupId }?.let { RemoveDialog(model, it, name) }
     families.deletingFolder?.takeIf { it.groupId == groupId }?.let { DeleteFolderDialog(model, it, name) }
+    families.creatingFolder?.takeIf { it.groupId == groupId }?.let { NewFolderDialog(model, it, name) }
     // The leave dialog lives in the model: redrawn as it was after a rotation or a fold, whatever the page shows below it.
     families.leaving?.takeIf { it.groupId == groupId }?.let { LeaveDialog(model, it, name) }
     // A leave that landed: the page moves on, once, whichever composition is on screen when it lands.
@@ -227,7 +229,8 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
                                 else "HushOS finishes it on this device the next time it checks the family.")
                         }
                         KeyChanges(model, groupId, name, view)
-                        Folders(view, openFolder, delete = if (manages) { area -> families.askDeleteFolder(groupId, area.workspaceId, area.name ?: "Family folder") } else null)
+                        Folders(view, openFolder, delete = if (manages) { area -> families.askDeleteFolder(groupId, area.workspaceId, area.name ?: "Family folder") } else null,
+                            create = if (manages) { { families.askNewFolder(groupId) } } else null)
                         // A manager's: Invite someone, and who waits to be let in (6.8).
                         if (manages) { InviteRow(model, groupId); ManagedError(model, groupId); Waiting(model, groupId, name) }
                         // A handover left half done (billing given, not yet let go of here): the page offers its last step.
@@ -591,12 +594,14 @@ private fun MemberRow(name: String, email: String?, userId: String, roles: Strin
 
 /* The family's folders: each opens as the Files list, read only; one that didn't open says why, as the web's row. */
 @Composable
-private fun Folders(view: FamilyView, open: (com.hushos.app.data.drive.NodeView) -> Unit, delete: ((com.hushos.app.data.families.FamilyArea) -> Unit)? = null) {
+private fun Folders(view: FamilyView, open: (com.hushos.app.data.drive.NodeView) -> Unit, delete: ((com.hushos.app.data.families.FamilyArea) -> Unit)? = null,
+    create: (() -> Unit)? = null) {
     val alpine = Alpine.colors
     Subheader("Family folders")
+    // A manager makes one from the row below, so the empty line names only who can.
     if (view.areas.isEmpty()) Column(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
         Text("No family folders yet", style = MaterialTheme.typography.bodyLarge)
-        Text("Someone who manages the family can make one.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+        if (create == null) Text("Someone who manages the family can make one.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
     }
     for (area in view.areas.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name.orEmpty() })) {
         val root = area.root?.takeIf { area.openable }
@@ -617,6 +622,34 @@ private fun Folders(view: FamilyView, open: (com.hushos.app.data.drive.NodeView)
             } else if (root != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = alpine.inkMuted)
         }
     }
+    // A manager's: New family folder, last in the list (the web's header button; Invite someone stays the page's blue one).
+    if (create != null) Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClickLabel = "New family folder", onClick = create)
+        .padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.CreateNewFolder, null, tint = alpine.primary) }
+        Text("New family folder", style = MaterialTheme.typography.bodyLarge, color = alpine.primary, modifier = Modifier.padding(start = AlpineSpace.S4))
+    }
+}
+
+/* The web's NewFamilyFolderDialog: a name, made for everyone in the family; its refusal stays on it. */
+@Composable
+private fun NewFolderDialog(model: DriveViewModel, ask: NewFolderAsk, family: String) {
+    val alpine = Alpine.colors
+    val families = model.families
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { families.dismissNewFolder() },
+        title = { Text("New family folder") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
+                Text("Everyone in $family can open it, and anyone who joins later.")
+                androidx.compose.material3.OutlinedTextField(value = ask.name, onValueChange = { families.typeNewFolder(it) }, singleLine = true,
+                    label = { Text("Name") }, placeholder = { Text("Photos") }, isError = ask.error != null, enabled = !ask.busy,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
+                    supportingText = ask.error?.let { words -> { Text(words, color = alpine.danger) } })
+            }
+        },
+        confirmButton = { TextButton(onClick = { families.confirmNewFolder() }, enabled = !ask.busy && ask.name.isNotBlank()) { Text(if (ask.busy) "Creating" else "Create") } },
+        dismissButton = { TextButton(onClick = { families.dismissNewFolder() }, enabled = !ask.busy) { Text("Cancel") } },
+    )
 }
 
 /* Remove from family on a member's menu: why it can't be done yet (the web's removeBlocker), or what it does. */

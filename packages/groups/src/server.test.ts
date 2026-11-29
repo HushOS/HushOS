@@ -3880,7 +3880,10 @@ describe('roster calls the phones and the web build (Core 5a)', () => {
             .where(eq(accountKeys.userId, userId));
     }
 
-    /* A Core 5b call posted on its route: removals on 19, marking left on 7, key replacements on 24, deletions on 30. */
+    /*
+     * A Core 5b call posted on its route: removals on 19, marking left on 7, key replacements on 24,
+     * deletions on 30, a new folder on 21.
+     */
     function post5b(userId: string, groupId: string, call: Record<string, any>) {
         const route = call.expected.route as {
             kind: string;
@@ -3896,6 +3899,8 @@ describe('roster calls the phones and the web build (Core 5a)', () => {
                 return groups.rotateArea(userId, groupId, route.workspaceId!, call.body);
             case 'delete':
                 return groups.deleteArea(userId, groupId, route.workspaceId!, call.body);
+            case 'areas':
+                return groups.createArea(userId, groupId, call.body);
             default:
                 throw new Error(route.kind);
         }
@@ -3954,6 +3959,36 @@ describe('roster calls the phones and the web build (Core 5a)', () => {
                     expect(stored.map((at) => [at.kind, at.version])).toEqual(
                         rotation.documents.map((at: Record<string, any>) => [at.kind, at.version]),
                     );
+                }
+                // A new folder: stored at key version 1 with its root, every member granted it, and
+                // its maker's own copy under their account key's version.
+                if (call.expected.created) {
+                    const area = call.body.area as Record<string, any>;
+                    const [made] = await db
+                        .select()
+                        .from(workspaces)
+                        .where(eq(workspaces.id, area.workspaceId));
+                    expect(made!.workspaceKeyVersion).toBe(1);
+                    const [root] = await db
+                        .select()
+                        .from(driveNodes)
+                        .where(eq(driveNodes.id, area.root.id));
+                    expect(root).toMatchObject({ keyEpoch: 1, parentKeyEpoch: 1 });
+                    const [own] = await db
+                        .select()
+                        .from(workspaceKeys)
+                        .where(
+                            and(
+                                eq(workspaceKeys.workspaceId, area.workspaceId),
+                                eq(workspaceKeys.userId, p1.userId),
+                            ),
+                        );
+                    expect(own).toMatchObject({ keyVersion: 2, workspaceKeyVersion: 1 });
+                    const granted = await db
+                        .select()
+                        .from(areaGrants)
+                        .where(eq(areaGrants.workspaceId, area.workspaceId));
+                    expect(granted).toHaveLength(call.expected.grants.length);
                 }
             });
 

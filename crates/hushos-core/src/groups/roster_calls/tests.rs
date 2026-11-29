@@ -1,6 +1,7 @@
 use super::*;
 use crate::account::device_record::{FamilyGuard, ServedAcceptance, ServedChain};
 use crate::account::identity::identity_create;
+use crate::drive::drive::{metadata_open, node_open, WorkspaceGrant};
 use crate::groups::group_trust::{
     accept_rosters, pin_after, roster_check_next, GroupAnchor, GroupPin, RosterChain, VerifiedPin,
 };
@@ -1899,4 +1900,181 @@ fn a_repair_never_uses_a_served_previous_envelope_s_key() {
         ledger.previous_root_repair(GROUP.into(), AREA.into(), stale).unwrap(),
         PreviousRootRepair::None
     );
+}
+
+/* What a new folder's body carries, opened as each member and the server would: (folder id, its key, the root's key). */
+fn open_new_folder(f: &Family, body: &Value) -> (String, Vec<u8>, Vec<u8>) {
+    let area = &body["area"];
+    let workspace_id = area["workspaceId"].as_str().unwrap().to_string();
+    let id_seed = area["idSeed"].as_str().unwrap().to_string();
+    let after = after_body(f, body);
+    // Every member active on the roster that lists it gets its key at version 1, and only they do.
+    let active: Vec<&Person> =
+        f.p.iter().filter(|p| after.roster.entry(&p.user_id).is_some_and(|e| e.active_with(None))).collect();
+    let grants = body["grants"].as_array().unwrap();
+    assert_eq!(grants.len(), active.len());
+    let mut keys = vec![];
+    for p in &active {
+        let grant = grants.iter().find(|g| g["granteeUserId"] == json!(p.user_id)).unwrap();
+        assert_eq!(
+            (grant["workspaceId"].as_str().unwrap(), grant["workspaceKeyVersion"].as_u64()),
+            (workspace_id.as_str(), Some(1))
+        );
+        let key = area_grant_open(
+            decode("k", grant["envelope"].as_str().unwrap(), None).unwrap(),
+            AreaGrantContext {
+                group_id: GROUP.into(),
+                workspace_id: workspace_id.clone(),
+                workspace_key_version: 1,
+                grantee_user_id: p.user_id.clone(),
+                grantee_key_version: 1,
+                granter_user_id: f.p[0].user_id.clone(),
+                roster_version: grant["rosterVersion"].as_u64().unwrap(),
+                roster_digest: grant["rosterDigest"].as_str().unwrap().into(),
+            },
+            Arc::clone(&after),
+            id_seed.clone(),
+            f.p[0].ml_dsa(),
+            None,
+            p.user_id.clone(),
+            1,
+            p.keys.clone(),
+        )
+        .unwrap();
+        keys.push(key.to_vec());
+    }
+    assert!(keys.windows(2).all(|pair| pair[0] == pair[1]));
+    let key = keys.remove(0);
+    let root = &area["root"];
+    let node_id = root["id"].as_str().unwrap().to_string();
+    let root_key = node_open(
+        NodeKeyContext {
+            workspace_id: workspace_id.clone(),
+            node_id: node_id.clone(),
+            parent_id: workspace_id.clone(),
+            parent_key_epoch: 1,
+            key_epoch: 1,
+        },
+        key.clone(),
+        decode("k", root["keyEnvelope"].as_str().unwrap(), None).unwrap(),
+    )
+    .unwrap();
+    (workspace_id, key, root_key)
+}
+
+#[test]
+fn a_new_folder_lists_its_key_grants_it_to_every_member_and_lands_with_a_root_only_its_key_opens() {
+    let f = family();
+    let ledger = f.ledger(true, true);
+    let create = |name: &str| {
+        ledger.area_create_body(f.me(), f.p[0].envelope.clone(), GROUP.into(), 7, name.into(), 1, f.kems())
+    };
+    let call = staged(create("Trips")).unwrap();
+    assert_eq!(call.route, ChainRoute::Areas);
+    let body = body_of(&call);
+    let mut fields: Vec<&String> = body.as_object().unwrap().keys().collect();
+    fields.sort();
+    assert_eq!(fields, vec!["area", "expectedRevision", "grants", "roster"]);
+    let area = &body["area"];
+    let (workspace_id, key, root_key) = open_new_folder(&f, &body);
+    // Ids the server can derive from the seeds sent beside them (it refuses any other), never another family's.
+    assert_eq!(
+        derive_id(IdKind::Workspace, GROUP.into(), area["idSeed"].as_str().unwrap().into()).unwrap(),
+        workspace_id
+    );
+    let node_id = area["root"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        derive_id(IdKind::Node, workspace_id.clone(), area["root"]["idSeed"].as_str().unwrap().into())
+            .unwrap(),
+        node_id
+    );
+    // The roster every member accepts lists exactly this folder, at version 1, committed to the key and root key granted.
+    let roster = parse_roster(&signed_of(&body["roster"]).statement).unwrap();
+    assert_eq!(roster.areas.len(), 1);
+    assert_eq!(roster.areas[0], key_row(&workspace_id, 1, &key, &root_key));
+    assert_eq!(after_body(&f, &body).area_keys[&workspace_id].len(), 1);
+    // The root is named in a record its own key opens, signed by its creator.
+    let metadata = decode("k", area["root"]["metadataEnvelope"].as_str().unwrap(), None).unwrap();
+    let ctx =
+        MetadataContext { workspace_id: workspace_id.clone(), node_id: node_id.clone(), metadata_version: 1 };
+    assert_eq!(metadata_open(ctx.clone(), root_key.clone(), metadata.clone()).unwrap().name, "Trips");
+    assert!(metadata_open(ctx, key.clone(), metadata.clone()).is_err());
+    let statement = MetadataStatement {
+        workspace_id: workspace_id.clone(),
+        node_id,
+        kind: NodeKind::Folder,
+        metadata_version: 1,
+    };
+    let signature = decode("k", area["root"]["metadataSignature"].as_str().unwrap(), None).unwrap();
+    let signer = decode("k", &f.p[0].keys.signing_public_key, None).unwrap();
+    assert!(crate::primitives::signatures::metadata_verify(signer, statement, metadata, signature));
+    // The creator's own copy of the key, under this account's root and key version, opens to the same key.
+    let grant = &area["selfGrant"];
+    let opened = crate::groups::area_open::self_grant_open(
+        &f.p[0].root,
+        &f.p[0].user_id,
+        GROUP,
+        &WorkspaceGrant {
+            version: grant["version"].as_u64().unwrap() as u32,
+            workspace_id: grant["workspaceId"].as_str().unwrap().into(),
+            key_version: grant["keyVersion"].as_u64().unwrap(),
+            workspace_key_version: grant["workspaceKeyVersion"].as_u64().unwrap(),
+            wrapping_salt: grant["wrappingSalt"].as_str().unwrap().into(),
+            wrapping_nonce: grant["wrappingNonce"].as_str().unwrap().into(),
+            encrypted_key: grant["encryptedKey"].as_str().unwrap().into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (opened.to_vec(), grant["workspaceId"].as_str().unwrap()),
+        (key.clone(), workspace_id.as_str())
+    );
+    // A second folder is another folder: fresh ids and fresh keys.
+    let again = body_of(&staged(create("Trips")).unwrap());
+    let (other, other_key, other_root) = open_new_folder(&f, &again);
+    assert!(other != workspace_id && other_key != key && other_root != root_key);
+}
+
+#[test]
+fn a_new_folder_with_a_bad_name_or_a_member_whose_key_is_missing_is_refused_and_nothing_is_kept() {
+    let f = family();
+    let ledger = f.ledger(true, true);
+    let create = |name: &str, kems: HashMap<String, String>| {
+        ledger.area_create_body(f.me(), f.p[0].envelope.clone(), GROUP.into(), 7, name.into(), 1, kems)
+    };
+    assert_eq!(message(create("", f.kems())), "Use a name of 1 to 255 characters.");
+    assert_eq!(message(create("a/b", f.kems())), "A name cannot be . or .. or contain a slash.");
+    assert_eq!(message(create(&"x".repeat(256), f.kems())), "Use a name of 1 to 255 characters.");
+    // Every active member is granted it: one whose ML-KEM key wasn't served leaves the call unsigned, never short a grant.
+    let mut kems = f.kems();
+    kems.remove(&f.p[1].user_id);
+    assert_eq!(message(create("Trips", kems)), KEYS_MISSING);
+    // The account key's version names the self-grant: outside 1 to 2^53 - 1 it is refused.
+    let refused = ledger.area_create_body(
+        f.me(),
+        f.p[0].envelope.clone(),
+        GROUP.into(),
+        7,
+        "Trips".into(),
+        0,
+        f.kems(),
+    );
+    assert_eq!(message(refused), "Invalid account key version.");
+}
+
+#[test]
+fn only_someone_who_manages_the_family_makes_a_folder() {
+    let f = family();
+    // Person 2 is a member without `members`.
+    let ledger = f.ledger_of(2, HashMap::new(), false, true);
+    let refused = ledger.area_create_body(
+        f.me_of(2),
+        f.p[1].envelope.clone(),
+        GROUP.into(),
+        7,
+        "Trips".into(),
+        1,
+        f.kems(),
+    );
+    assert_eq!(message(refused), NOT_MANAGER);
 }

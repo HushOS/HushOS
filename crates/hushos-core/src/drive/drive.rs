@@ -575,7 +575,17 @@ pub fn check_name(name: String) -> CoreResult<String> {
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn metadata_seal(ctx: MetadataContext, node_key: Vec<u8>, metadata: NodeMetadata) -> CoreResult<Vec<u8>> {
-    expect_len("nodeKey", &node_key, KEY_BYTES)?;
+    let node_key = Zeroizing::new(node_key);
+    metadata_seal_with(&ctx, &node_key, metadata)
+}
+
+/* `metadata_seal` over a borrowed key: the core's own callers keep no copy of it to free unwiped. */
+pub(crate) fn metadata_seal_with(
+    ctx: &MetadataContext,
+    node_key: &[u8],
+    metadata: NodeMetadata,
+) -> CoreResult<Vec<u8>> {
+    expect_len("nodeKey", node_key, KEY_BYTES)?;
     if let Some(refusal) = attributes_refusal(&metadata.attributes) {
         return Err(input(refusal));
     }
@@ -596,7 +606,7 @@ pub fn metadata_seal(ctx: MetadataContext, node_key: Vec<u8>, metadata: NodeMeta
     }
     let target = plaintext.len().div_ceil(METADATA_PAD_STEP) * METADATA_PAD_STEP;
     plaintext.resize(target.min(METADATA_MAX_BYTES), b' ');
-    seal(&node_key, &plaintext, &metadata_context(&ctx)?)
+    seal(node_key, &plaintext, &metadata_context(ctx)?)
 }
 
 /// The inverse of [`metadata_seal`]; the version in the context must be the one the envelope was sealed for.

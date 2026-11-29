@@ -569,6 +569,55 @@ impl AreaLedger {
         self.stage(caller, &group_id, expected_revision, Change::Retire { workspace_id }, kems)
     }
 
+    /// A new family folder (route 21, New family folder), the worker's
+    /// `groupStage` kind `area`: the next roster lists the folder's key (and
+    /// its root's) at version 1, the call grants it to every member active on
+    /// that roster (their ML-KEM keys in `kems`, as route 6 serves them; this
+    /// account's from its open identity), carries this account's self-grant
+    /// (`account_key_version` as for [`AreaLedger::removal_body`]) and the
+    /// folder's root, named `name` in a record sealed and signed here. Its id
+    /// and its root's come from fresh seeds sent beside them. Refused for a
+    /// name [`check_name`] refuses, a member whose key is not in `kems`, and
+    /// as [`AreaLedger::roles_body`].
+    ///
+    /// ```
+    /// use hushos_core::*;
+    /// use std::collections::HashMap;
+    /// let ledger = AreaLedger::new();
+    /// let me = OwnIdentities { user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(), identities: vec![] };
+    /// let identity = identity_create(me.user_id.clone(), vec![7u8; 32], 1)?;
+    /// let refused = ledger
+    ///     .area_create_body(me.clone(), identity.clone(), "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5,
+    ///         "a/b".into(), 1, HashMap::new())
+    ///     .unwrap_err();
+    /// assert_eq!(refused.to_string(), "A name cannot be . or .. or contain a slash.");
+    /// let refused = ledger
+    ///     .area_create_body(me, identity, "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5,
+    ///         "Photos".into(), 1, HashMap::new())
+    ///     .unwrap_err();
+    /// assert_eq!(refused.to_string(), "Unlock your account first.");
+    /// # Ok::<(), hushos_core::CoreError>(())
+    /// ```
+    #[allow(clippy::too_many_arguments)]
+    pub fn area_create_body(
+        &self,
+        me: OwnIdentities,
+        identity: IdentityEnvelope,
+        group_id: String,
+        expected_revision: u64,
+        name: String,
+        account_key_version: u64,
+        kems: HashMap<String, String>,
+    ) -> CoreResult<RosterCall> {
+        let name = crate::drive::drive::check_name(name)?;
+        let account_key_version = account_key(account_key_version)?;
+        let caller = match self.caller(me, identity, &group_id, true)? {
+            Ok(caller) => caller,
+            Err(first) => return Ok(first),
+        };
+        self.stage(caller, &group_id, expected_revision, Change::Create { name, account_key_version }, kems)
+    }
+
     /// The previous-root check (route 28's repair), the worker's
     /// `groupPreviousRoot`: a family folder's root whose previous key
     /// envelope is under the area's current key is checked to open, to the

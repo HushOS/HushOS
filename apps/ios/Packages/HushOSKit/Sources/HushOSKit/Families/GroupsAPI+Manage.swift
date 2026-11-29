@@ -178,7 +178,7 @@ extension GroupsAPI {
 
     /*
      * A roster call as the core signed it: its body sent as it is, never serialized again, so a
-     * resend is the same bytes. Only the admit (17) and member routes; anything else is refused here.
+     * resend is the same bytes. Only the admit (17), member (18) and new family folder (21) routes; anything else is refused here.
      */
     func sendCall(_ groupId: String, route: ChainRoute, body: String) async throws -> CallAnswer {
         let path: String
@@ -190,6 +190,8 @@ extension GroupsAPI {
         case .member(let userId):
             guard FamilyRecords.valid(userId.lowercased()) else { return CallAnswer(status: 400, code: "unsupported") }
             (path, method) = (try groupPath(groupId) + "/members/\(userId.lowercased())", "PATCH")
+        case .areas:
+            (path, method) = (try groupPath(groupId) + "/areas", "POST")
         default:
             return CallAnswer(status: 400, code: "unsupported")
         }
@@ -364,7 +366,7 @@ extension FamilyRecords {
      */
     struct UnsaidEnd: Codable, Sendable, Equatable {
         let outboxId: String
-        /* "refused", "admit" (an overtaken admission) or "member" (an overtaken role change). */
+        /* "refused", "admit" (an overtaken admission), "member" (an overtaken role change) or "areas" (an overtaken new folder). */
         let kind: String
         let words: String?
         let userId: String?
@@ -375,6 +377,7 @@ extension FamilyRecords {
             case (.refused(let words), _): (kind, self.words, userId) = ("refused", words, nil)
             case (.stale, .admit(let userId)?): (kind, words, self.userId) = ("admit", nil, userId.lowercased())
             case (.stale, .member(let userId)?): (kind, words, self.userId) = ("member", nil, userId.lowercased())
+            case (.stale, .areas?): (kind, words, userId) = ("areas", nil, nil)
             default: return nil
             }
         }
@@ -385,6 +388,7 @@ extension FamilyRecords {
             case "refused": return words.map { (.refused($0), nil) }
             case "admit": return userId.map { (.stale, .admit(userId: $0)) }
             case "member": return userId.map { (.stale, .member(userId: $0)) }
+            case "areas": return (.stale, .areas)
             default: return nil
             }
         }

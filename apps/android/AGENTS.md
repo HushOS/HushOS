@@ -1358,6 +1358,7 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
 #### Other calls and due work
 
 - `deleteFolder` (route 30, `area_delete_body`).
+- `createFolder` (route 21, `area_create_body`, the web's createFamilyFolder): New family folder. The core names, seals and signs the top folder and grants the key to every active member (their ML-KEM keys from `stageCall`); nothing of the folder's keys crosses the FFI. It goes through the staging gate (an earlier change unanswered is said, never sent in its place) and is built again over another manager's change (`stale`), three times at most.
 - `replaceKeys` (route 24) and `markDepartedLeft`, for route 3's due. Route 3's `due` is `GroupDetail.Due`.
 - `runDue` runs on a manager's open, after `resumeOutbox`:
     1. `due.markLeft`;
@@ -1384,6 +1385,7 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
     - Disabled, with the web's removeBlocker words, for the only billing holder.
 - `RemoveDialog` is one dialog through confirm, the plan's confirm, the steps and the outcome (held, with Stop managing, then remove; changed; pending; failed).
 - A family folder row's menu has Delete family folder (`DeleteFolderDialog`, snackbar `“<name>” is deleted`).
+- A manager's Family folders section ends with a New family folder row (`NewFolderDialog`: Name, Create, as Drive's New folder; snackbar `“<name>” is ready. Everyone in <family> can open it.`). The name is trimmed and checked as a new folder's (`typedName`); a refusal stays on the dialog. Once staged (the outbox holds its entry), anything thrown while sending is said as kept (`FolderEnd.Pending`), never offered as a fresh Create; a kept one another manager's change overtakes is said until read (`sayEnd`, `ChainRoute.Areas`). Sign-out clears the dialog (`reset`).
 - The left-due notice (`due.markLeft`, names from route 3's members whatever their state) says the phone is finishing it (`dueRunning`), or will at the next check.
 
 ### The family outbox

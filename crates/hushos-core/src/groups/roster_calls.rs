@@ -25,13 +25,16 @@
 //!   (F7: [`outbox_step`]). [`AreaLedger::outbox_open`] reads it back after a
 //!   lock or a relaunch.
 //!
-//! Not here (Core 5b): removal, a folder's key replacement, a folder's
-//! deletion, the previous-root repair, and the staged chain they keep per
-//! call to judge their rotations.
+//! Removal, a folder's key replacement and deletion, the previous-root repair
+//! (Core 5b) and a new family folder ([`AreaLedger::area_create_body`]) are
+//! built in `removal.rs` over the same staging. Not here: a family's creation.
 
 use crate::account::consent::{served_keys_of, NOT_OWN_IDENTITY};
 use crate::account::device_record::{open_bytes, seal_bytes, OPEN_IDENTITY, RECORD_UNREADABLE};
 use crate::account::identity::{identity_open, IdentityEnvelope, IdentityKeys, PublicIdentity, ServedKeys};
+use crate::drive::drive::{
+    metadata_seal_with, node_wrap_checked, MetadataContext, NodeKeyContext, NodeMetadata,
+};
 use crate::groups::area_ledger::{
     area_write_version_of, AreaLedger, CallState, HeldArea, NOT_THIS_ACCOUNT, NO_ACCOUNT, NO_CHAIN,
 };
@@ -48,8 +51,11 @@ use crate::groups::ledger_settings::ContactPin;
 use crate::primitives::bytes::{decode, encode, random};
 use crate::primitives::canonical::uuid;
 use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::ids::{new_id, IdKind, NewId};
 use crate::primitives::signatures::digest as sha256_base64url;
+use crate::primitives::signatures::{metadata_sign_with, MetadataStatement};
 use crate::trust::contacts::same_key_digest;
+use crate::NodeKind;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -113,7 +119,7 @@ pub struct ServedKeySeal {
 
 /// Where a roster call goes (the web's `ChainRoute`): route 1 (`Create`), 7
 /// (`Rosters`), 17 (`Admit`), 18 (`Member`), 19 (`Remove`), 21 (`Areas`), 24
-/// (`Rotation`) and 30 (`Delete`). This core builds `Admit` and `Member`;
+/// (`Rotation`) and 30 (`Delete`). This core builds every one but `Create`;
 /// every route reads back from an outbox entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -661,6 +667,11 @@ enum Change {
     Retire {
         workspace_id: String,
     },
+    /* A new family folder named `name` (checked); `account_key_version` names its self-grant. */
+    Create {
+        name: String,
+        account_key_version: u64,
+    },
 }
 
 fn with_role(roles: &[GroupRole], role: GroupRole, on: bool) -> Vec<GroupRole> {
@@ -700,6 +711,65 @@ fn ml_dsa_keys_of(identities: &[ServedKeys]) -> HashMap<String, String> {
             Some((sha256_base64url(&key), keys.ml_dsa_public_key.clone()))
         })
         .collect()
+}
+
+/*
+ * A new family folder's root (the worker's newRoot): a folder at key epoch 1 under the area key at
+ * version 1, its id from a fresh seed in the folder, named in a sealed record, signed by its creator.
+ */
+fn new_area_root(
+    workspace_id: &str,
+    keys_at: &RotationKeys,
+    name: &str,
+    signing_seed: &[u8],
+) -> CoreResult<Value> {
+    let node = new_id(IdKind::Node, workspace_id.to_string())?;
+    // Every key and the seed borrowed, never copied: nothing of them is freed unwiped.
+    let key_envelope = node_wrap_checked(
+        &NodeKeyContext {
+            workspace_id: workspace_id.to_string(),
+            node_id: node.id.clone(),
+            parent_id: workspace_id.to_string(),
+            parent_key_epoch: 1,
+            key_epoch: 1,
+        },
+        &keys_at.area,
+        &keys_at.root,
+    )?;
+    let metadata_envelope = metadata_seal_with(
+        &MetadataContext {
+            workspace_id: workspace_id.to_string(),
+            node_id: node.id.clone(),
+            metadata_version: 1,
+        },
+        &keys_at.root,
+        NodeMetadata {
+            name: name.to_string(),
+            mime: None,
+            size: None,
+            modified: None,
+            attributes: HashMap::new(),
+        },
+    )?;
+    let signature = metadata_sign_with(
+        signing_seed,
+        &MetadataStatement {
+            workspace_id: workspace_id.to_string(),
+            node_id: node.id.clone(),
+            kind: NodeKind::Folder,
+            metadata_version: 1,
+        },
+        &metadata_envelope,
+    )?;
+    Ok(json!({
+        "id": node.id,
+        "idSeed": node.seed,
+        "keyEpoch": 1,
+        "parentKeyEpoch": 1,
+        "keyEnvelope": encode(&key_envelope),
+        "metadataEnvelope": encode(&metadata_envelope),
+        "metadataSignature": encode(&signature),
+    }))
 }
 
 fn new_outbox_id() -> String {
@@ -785,6 +855,8 @@ impl AreaLedger {
         let mut rotations: Vec<AreaRotation> = vec![];
         let mut rotate_one: Option<String> = None;
         let mut retire: Option<String> = None;
+        // A new family folder (route 21): its id from a fresh seed in the family, and its name.
+        let mut new_area: Option<(NewId, String)> = None;
         // The account key's version a rotation's self-grant names (the worker's unlocked().keyVersion):
         // never the identity's, which moves on its own (a succession) and the server refuses.
         let mut self_grant_version: Option<u64> = None;
@@ -826,6 +898,11 @@ impl AreaLedger {
                 }
                 retire = Some(workspace_id.clone());
                 (ChainRoute::Delete { workspace_id }, None)
+            }
+            Change::Create { name, account_key_version } => {
+                new_area = Some((new_id(IdKind::Workspace, chain.group_id.clone())?, name));
+                self_grant_version = Some(account_key_version);
+                (ChainRoute::Areas, None)
             }
             Change::Admit { user_id, served: newcomer, roles } => {
                 if chain.roster.entry(&user_id).is_some_and(|e| e.active_with(None)) {
@@ -917,9 +994,15 @@ impl AreaLedger {
                 )
             })
             .collect();
+        // A new folder's area key and its root's, listed after any rotation's, as the worker lists them.
+        let created: Option<(NewId, String, RotationKeys)> = new_area.map(|(made, name)| {
+            (made, name, RotationKeys { area: Zeroizing::new(random(32)), root: Zeroizing::new(random(32)) })
+        });
         // Format 2 (design 2.10): each new key commits to its root's key too.
         let area_keys: Vec<AreaKey> = fresh
             .iter()
+            .map(|(workspace_id, at)| (workspace_id, at))
+            .chain(created.iter().map(|(made, _, at)| (&made.id, at)))
             .map(|(workspace_id, at)| AreaKey {
                 workspace_id: workspace_id.clone(),
                 workspace_key: at.area.to_vec(),
@@ -1088,6 +1171,69 @@ impl AreaLedger {
             if !grants.is_empty() {
                 call.insert("grants".into(), Value::Array(grants));
             }
+        }
+        // A new family folder (the worker's partsOf `newArea`): its key at version 1 to every member
+        // active on the staged roster, this account's self-grant, and its root folder, named and
+        // sealed here under a fresh root key and signed by its creator.
+        if let Some((made, name, keys_at)) = &created {
+            let account = self.served_account().ok_or_else(|| input(NO_ACCOUNT))?;
+            let account_root = self.account_root().ok_or_else(|| input(NO_ACCOUNT))?;
+            let workspace_id = made.id.as_str();
+            if staged.area_keys.get(workspace_id).map(Vec::len) != Some(1) {
+                return Err(input(NOT_FOLLOWING));
+            }
+            let at = (staged.roster.roster_version, staged.roster_digest.clone());
+            let mut grants = vec![];
+            for member in staged.roster.members.iter().filter(|entry| entry.active_with(None)) {
+                let kem = if member.user_id == me_id {
+                    Some(&served.kem_public_key)
+                } else {
+                    kems.get(&member.user_id)
+                };
+                let kem = decode("kemPublicKey", kem.ok_or_else(|| input(KEYS_MISSING))?, None)?;
+                let ctx = AreaGrantContext {
+                    group_id: staged.group_id.clone(),
+                    workspace_id: workspace_id.to_string(),
+                    workspace_key_version: 1,
+                    grantee_user_id: member.user_id.clone(),
+                    grantee_key_version: member.key_version,
+                    granter_user_id: me_id.clone(),
+                    roster_version: at.0,
+                    roster_digest: at.1.clone(),
+                };
+                let envelope = area_grant_seal(
+                    keys_at.area.to_vec(),
+                    ctx,
+                    Arc::clone(&staged),
+                    made.seed.clone(),
+                    kem,
+                    keys.clone(),
+                )?;
+                grants.push(json!({
+                    "workspaceId": workspace_id,
+                    "workspaceKeyVersion": 1,
+                    "granteeUserId": member.user_id,
+                    "granteeKeyVersion": member.key_version,
+                    "rosterVersion": at.0,
+                    "rosterDigest": at.1,
+                    "envelope": encode(&envelope),
+                }));
+            }
+            let self_grant = self_grant_wire(
+                &keys_at.area,
+                &account_root,
+                &account.user_id,
+                &chain.group_id,
+                workspace_id,
+                self_grant_version.ok_or_else(|| input(NO_ACCOUNT))?,
+                1,
+            )?;
+            let root = new_area_root(workspace_id, keys_at, name, &keys.signing_seed)?;
+            call.insert(
+                "area".into(),
+                json!({ "workspaceId": workspace_id, "idSeed": made.seed, "root": root, "selfGrant": self_grant }),
+            );
+            call.insert("grants".into(), Value::Array(grants));
         }
         if let ChainRoute::Remove { ends_lapsed, .. } = &route {
             if !ends_lapsed.is_empty() {

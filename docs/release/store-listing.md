@@ -277,7 +277,7 @@ What the apps did, and the change each needed. All of them were made on 2026-10-
 - **Photos backup or automatic camera upload.** Not built and not planned.
 - **Home Screen widgets.** The widget extension holds only the transfer Live Activity, and that was never checked on a real phone.
 - **Team plans, invites by email, desktop apps.** Not built.
-- **Making a family, or a new family folder, on Android.** Both are web only; the Android app does everything else in a family since 0.14.0 (see **Proposed for families**). The screenshots show a family's folders and members as of 2026-11-05; the listing text in Play Console doesn't mention families until the proposal is uploaded. Neither ever says how a family is paid for.
+- **Making a family on Android.** It's web only, since a family starts by choosing a plan and the apps take no payment. A manager can make a new family folder on Android from the release after 1.9.0, and the app does everything else in a family since 0.14.0 (see **Proposed for families**). The screenshots show a family's folders and members as of 2026-11-05; the listing text in Play Console doesn't mention families until the proposal is uploaded. Neither ever says how a family is paid for.
 - **"Photo backup", "zero-knowledge", audits.** There is no automatic photo backup; "zero-knowledge" is a claim about a protocol nobody has reviewed independently, and no security audit has been done (privacy-answers.md says the same to Google).
 - **"Military-grade", "bank-grade", "unhackable".** DESIGN.md forbids assurance blurbs, and they aren't true claims.
 - **Offline editing, version restore, passkeys, Face ID lock.** Not verified in the apps.

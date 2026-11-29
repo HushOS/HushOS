@@ -1,9 +1,9 @@
-//! Removals, key replacements and folder deletions (groups 1d, Core 5b), for
+//! Removals, key replacements, folder deletions and new folders (groups 1d, Core 5b), for
 //! the shared fixtures: the twin of `packages/crypto/src/groups/removal-calls-testkit.ts`,
 //! over the family of `roster_calls.rs`. Each twin builds the same calls on
 //! person 1's device (here [`AreaLedger::removal_body`], `mark_left_body`,
-//! `area_rotation_body` and `area_delete_body`, there the worker's
-//! `groupStage` kinds remove, markLeft, rotate and retire) with the same
+//! `area_rotation_body`, `area_delete_body` and `area_create_body`, there the worker's
+//! `groupStage` kinds remove, markLeft, rotate, retire and area) with the same
 //! folders gathered (each live folder's root as the server serves it: an id
 //! derived from its seed, under its fixed keys, its name signed by person 1;
 //! A1's tags, one named by a lone surrogate, sealed under its key, and A3's
@@ -162,6 +162,7 @@ pub fn removal_specs() -> Vec<Value> {
     let left = |n: usize, roles: &[&str]| json!({ "userId": u(n), "status": "left", "roles": roles });
     let grant = |n: usize, index: usize, version: u64| json!({ "userId": u(n), "workspaceId": a(index), "version": version });
     let row = |index: usize, version: u64, retired: bool| json!({ "workspaceId": a(index), "version": version, "retired": retired });
+    let new_grant = |n: usize| json!({ "userId": u(n), "workspaceId": "new", "version": 1 });
     let rotated = |index: usize, documents: Value| {
         json!({
             "workspaceId": a(index),
@@ -208,6 +209,14 @@ pub fn removal_specs() -> Vec<Value> {
             "expected": { "route": { "kind": "delete", "workspaceId": a(0) }, "rosterVersion": 8, "groupKeyVersion": 1,
                 "changed": [], "keySeal": null, "seals": [], "grants": [],
                 "areas": [row(0, 2, true)], "rotations": [] } }),
+        // A new folder (route 21): its key at version 1 to every active member, one row, its root named and signed
+        // by its maker. Its id is fresh on every build, so the verdict names it "new".
+        json!({ "name": "new-folder", "op": { "kind": "create", "folder": "Trips" }, "replaced": [],
+            "expected": { "route": { "kind": "areas" }, "rosterVersion": 8, "groupKeyVersion": 1,
+                "changed": [], "keySeal": null, "seals": [],
+                "grants": sorted(vec![new_grant(1), new_grant(2), new_grant(3)]),
+                "areas": [{ "workspaceId": "new", "version": 1, "retired": false }], "rotations": [],
+                "created": { "name": "Trips", "signer": u(1), "selfGrantKeyVersion": ACCOUNT_KEY } } }),
         json!({ "name": "refused-a-folder-left-unrotated", "op": { "kind": "remove", "who": 2, "rotate": [0] },
             "refused": EVERY_FOLDER }),
         json!({ "name": "refused-a-folder-rotated-twice", "op": { "kind": "remove", "who": 2, "rotate": [0, 2, 2] },
@@ -238,6 +247,7 @@ fn route_of(op: &Value) -> Value {
         "retire" => {
             json!({ "kind": "delete", "workspaceId": f.areas[op["area"].as_u64().unwrap() as usize].0 })
         }
+        "create" => json!({ "kind": "areas" }),
         other => panic!("{other}"),
     }
 }
@@ -289,6 +299,7 @@ pub fn removal_run(op: &Value) -> Result<StagedCall, String> {
             f.areas[op["area"].as_u64().unwrap() as usize].0.clone(),
             kems,
         ),
+        "create" => ledger.area_create_body(me(1), envelope(1), group, 7, s(op, "folder"), ACCOUNT_KEY, kems),
         other => panic!("{other}"),
     };
     match result {
@@ -317,7 +328,14 @@ fn record_of(rotated: &Value) -> &'static str {
  */
 pub fn removal_verdict(doc: &Value, route: &Value, body: &Value) -> Value {
     let f = family();
-    let mut said = verdict(doc, route, body);
+    // A new folder's grants are of a folder the family's history never had: opened below, from the call's own seed.
+    let created = body.get("area").filter(|area| !area.is_null());
+    let new_id = created.map(|area| s(area, "workspaceId"));
+    let mut plain = body.clone();
+    if created.is_some() {
+        plain["grants"] = json!([]);
+    }
+    let mut said = verdict(doc, route, &plain);
     let group_id = s(&doc["family"], "groupId");
     let first = &doc["family"]["firstKeys"];
     let first_keys = GroupPublicKey {
@@ -333,12 +351,22 @@ pub fn removal_verdict(doc: &Value, route: &Value, body: &Value) -> Value {
     let rows = roster_parse(roster.statement).unwrap().areas;
     let areas = sorted(
         rows.iter()
-            .map(|row| json!({ "workspaceId": row.workspace_id, "version": row.workspace_key_version, "retired": row.retired }))
+            .map(|row| {
+                let named = if Some(&row.workspace_id) == new_id.as_ref() {
+                    "new".into()
+                } else {
+                    row.workspace_id.clone()
+                };
+                json!({ "workspaceId": named, "version": row.workspace_key_version, "retired": row.retired })
+            })
             .collect(),
     );
     // Every grantee of a folder's new key opens the same key: the one the roster commits to.
     let mut keys: HashMap<String, Vec<u8>> = HashMap::new();
     for grant in body["grants"].as_array().into_iter().flatten() {
+        if Some(s(grant, "workspaceId")) == new_id {
+            continue;
+        }
         let key = grant_key(doc, &after, grant, &f.p[0]);
         let slot = format!("{}:{}", s(grant, "workspaceId"), grant["workspaceKeyVersion"]);
         if let Some(known) = keys.get(&slot) {
@@ -444,7 +472,146 @@ pub fn removal_verdict(doc: &Value, route: &Value, body: &Value) -> Value {
     rotations.sort_by_key(|rotation| s(rotation, "workspaceId"));
     said["areas"] = Value::Array(areas);
     said["rotations"] = Value::Array(rotations);
+    if let (Some(area), Some(workspace_id)) = (created, new_id) {
+        let (grants, made) = created_verdict(doc, &after, &rows, area, &workspace_id, body);
+        said["grants"] = Value::Array(grants);
+        said["created"] = made;
+    }
     said
+}
+
+/*
+ * A new folder as every member and its maker take it: its id from its seed in the family, its key
+ * opened from each member's grant (one key, the one the roster commits to), its root's id from its
+ * seed in the folder, the root's key under the folder's key (committed to as well), its name under
+ * the root's key and signed by person 1, and person 1's self-grant of the same key.
+ */
+fn created_verdict(
+    doc: &Value,
+    after: &Arc<AcceptedRosters>,
+    rows: &[RosterArea],
+    area: &Value,
+    workspace_id: &str,
+    body: &Value,
+) -> (Vec<Value>, Value) {
+    let f = family();
+    let p1 = &f.p[0];
+    let group_id = s(&doc["family"], "groupId");
+    let id_seed = s(area, "idSeed");
+    assert_eq!(
+        derive_id(IdKind::Workspace, group_id.clone(), id_seed.clone()).unwrap(),
+        workspace_id,
+        "the new folder's id is its seed's in the family"
+    );
+    // A new folder's call grants that folder's key and no other.
+    assert!(
+        body["grants"].as_array().into_iter().flatten().all(|g| s(g, "workspaceId") == workspace_id),
+        "a new folder's call grants no other folder"
+    );
+    let mut key: Option<Vec<u8>> = None;
+    let mut grants = vec![];
+    for grant in body["grants"].as_array().into_iter().flatten() {
+        let grantee =
+            f.p.iter().find(|p| p.user_id == s(grant, "granteeUserId")).expect("a member of the family");
+        let opened = area_grant_open(
+            d(&grant["envelope"]),
+            AreaGrantContext {
+                group_id: group_id.clone(),
+                workspace_id: workspace_id.into(),
+                workspace_key_version: grant["workspaceKeyVersion"].as_u64().unwrap(),
+                grantee_user_id: grantee.user_id.clone(),
+                grantee_key_version: grant["granteeKeyVersion"].as_u64().unwrap(),
+                granter_user_id: p1.user_id.clone(),
+                roster_version: grant["rosterVersion"].as_u64().unwrap(),
+                roster_digest: s(grant, "rosterDigest"),
+            },
+            Arc::clone(after),
+            id_seed.clone(),
+            p1.ml_dsa(),
+            None,
+            grantee.user_id.clone(),
+            1,
+            grantee.keys.clone(),
+        )
+        .expect("the new folder's grant opens")
+        .to_vec();
+        if let Some(known) = &key {
+            assert_eq!(known, &opened, "two members of the new folder opened different keys");
+        }
+        key = Some(opened);
+        grants.push(json!({ "userId": grantee.user_id, "workspaceId": "new", "version": grant["workspaceKeyVersion"] }));
+    }
+    let key = key.expect("the new folder's key granted");
+    let row = rows.iter().find(|row| row.workspace_id == workspace_id).expect("the new folder listed");
+    assert_eq!(row.commitment, area_key_commitment(&key).unwrap(), "the roster commits to the granted key");
+    let top = &area["root"];
+    let node_id = s(top, "id");
+    assert_eq!(
+        derive_id(IdKind::Node, workspace_id.into(), s(top, "idSeed")).unwrap(),
+        node_id,
+        "the root's id is its seed's in the folder"
+    );
+    assert_eq!(
+        (top["keyEpoch"].as_u64(), top["parentKeyEpoch"].as_u64()),
+        (Some(1), Some(1)),
+        "the root at epoch 1"
+    );
+    let root_key = node_open(
+        NodeKeyContext {
+            workspace_id: workspace_id.into(),
+            node_id: node_id.clone(),
+            parent_id: workspace_id.into(),
+            parent_key_epoch: 1,
+            key_epoch: 1,
+        },
+        key.clone(),
+        d(&top["keyEnvelope"]),
+    )
+    .expect("the root's key under the folder's");
+    assert_eq!(
+        Some(area_root_commitment(&root_key).unwrap()),
+        row.root_commitment,
+        "the roster commits to the root's key"
+    );
+    let metadata = d(&top["metadataEnvelope"]);
+    let name = metadata_open(
+        MetadataContext { workspace_id: workspace_id.into(), node_id: node_id.clone(), metadata_version: 1 },
+        root_key,
+        metadata.clone(),
+    )
+    .expect("the root's name")
+    .name;
+    let statement = MetadataStatement {
+        workspace_id: workspace_id.into(),
+        node_id,
+        kind: NodeKind::Folder,
+        metadata_version: 1,
+    };
+    assert!(
+        metadata_verify(
+            base64url_decode(p1.served.signing_public_key.clone()).unwrap(),
+            statement,
+            metadata,
+            d(&top["metadataSignature"]),
+        ),
+        "the name signed by its maker"
+    );
+    let grant = &area["selfGrant"];
+    let self_grant = WorkspaceGrant {
+        version: grant["version"].as_u64().unwrap() as u32,
+        workspace_id: s(grant, "workspaceId"),
+        key_version: grant["keyVersion"].as_u64().unwrap(),
+        workspace_key_version: grant["workspaceKeyVersion"].as_u64().unwrap(),
+        wrapping_salt: s(grant, "wrappingSalt"),
+        wrapping_nonce: s(grant, "wrappingNonce"),
+        encrypted_key: s(grant, "encryptedKey"),
+    };
+    let own = area_self_grant_open(&root(), &p1.user_id, &group_id, &self_grant).expect("the self-grant");
+    assert!(own == key && self_grant.workspace_key_version == 1, "the self-grant is of the new folder's key");
+    (
+        sorted(grants),
+        json!({ "name": name, "signer": p1.user_id, "selfGrantKeyVersion": self_grant.key_version }),
+    )
 }
 
 pub fn replaced_json(replaced: &[ReplacedDocument]) -> Value {

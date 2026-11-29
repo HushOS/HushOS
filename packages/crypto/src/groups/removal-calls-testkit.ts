@@ -1,4 +1,4 @@
-import { areaRootCommitment } from './area-keys';
+import { areaKeyCommitment, areaRootCommitment } from './area-keys';
 import { ROOT } from '../account/device-record-testkit';
 import {
     openDocument,
@@ -11,7 +11,7 @@ import {
     wrapPreviousRootKey,
 } from '../drive/drive';
 import { pattern } from './group-testkit';
-import { parseRoster } from './groups';
+import { openAreaGrant, parseRoster } from './groups';
 import { deriveId } from '../primitives/ids';
 import { decode, encode } from '../primitives/keys';
 import {
@@ -32,15 +32,15 @@ import type {
     RotationWire,
     SignedStatementWire,
 } from './session-groups';
-import { metadataStatementAs, signStatement } from '../primitives/signatures';
+import { metadataStatementAs, signStatement, verifyStatement } from '../primitives/signatures';
 import { openAreaSelfGrant } from '../drive/workspace';
 
 /*
- * Removals, key replacements and folder deletions (groups 1d, Core 5b), for
+ * Removals, key replacements, folder deletions and new folders (groups 1d, Core 5b), for
  * the shared fixtures: the twin of crates/hushos-core/tests/common/removal_calls.rs,
  * over the family of roster-calls-testkit.ts. Each twin builds the same calls
  * on person 1's device (here the worker's groupStage kinds remove, markLeft,
- * rotate and retire, there the core's AreaLedger builders) with the same
+ * rotate, retire and area, there the core's AreaLedger builders) with the same
  * folders gathered (each live folder's root as the server serves it: an id
  * derived from its seed, under its fixed keys, its name signed by person 1;
  * A1's tags, one named by a lone surrogate, sealed under its key, and A3's junk
@@ -181,6 +181,7 @@ export async function removalSpecs(): Promise<Json[]> {
         version,
         retired,
     });
+    const newGrant = (n: number) => ({ userId: u(n), workspaceId: 'new', version: 1 });
     const roots = await Promise.all([0, 1, 2].map(rootId));
     const rotated = (index: number, documents: Json[]) => ({
         workspaceId: a(index),
@@ -285,6 +286,26 @@ export async function removalSpecs(): Promise<Json[]> {
             },
         },
         {
+            // A new folder (route 21): its key at version 1 to every active member, one row, its
+            // root named and signed by its maker. Its id is fresh on every build, so the verdict
+            // names it "new".
+            name: 'new-folder',
+            op: { kind: 'create', folder: 'Trips' },
+            replaced: [],
+            expected: {
+                route: { kind: 'areas' },
+                rosterVersion: 8,
+                groupKeyVersion: 1,
+                changed: [],
+                keySeal: null,
+                seals: [],
+                grants: sorted([newGrant(1), newGrant(2), newGrant(3)]),
+                areas: [{ workspaceId: 'new', version: 1, retired: false }],
+                rotations: [],
+                created: { name: 'Trips', signer: u(1), selfGrantKeyVersion: ACCOUNT_KEY },
+            },
+        },
+        {
             name: 'refused-a-folder-left-unrotated',
             op: { kind: 'remove', who: 2, rotate: [0] },
             refused: 'Every family folder must get new keys in this change.',
@@ -363,6 +384,10 @@ export async function removalRun(
             route = { kind: 'delete', workspaceId };
             break;
         }
+        case 'create':
+            stageOp = { kind: 'area', name: op.folder };
+            route = { kind: 'areas' };
+            break;
         default:
             throw new Error(String(op.kind));
     }
@@ -393,7 +418,11 @@ function recordOf(rotated: Json) {
  */
 export async function removalVerdict(doc: Json, route: Json, body: RosterCallBody) {
     const f = await family();
-    const base = await verdict(doc, route, body);
+    // A new folder's grants are of a folder the family's history never had: opened below, from the
+    // call's own seed.
+    const created = body.area ?? null;
+    const newId = created?.workspaceId ?? null;
+    const base = await verdict(doc, route, created ? { ...body, grants: [] } : body);
     const groupId: string = doc.family.groupId;
     const history = (doc.family.rosters as SignedStatementWire[]).map(unwire);
     const roster = unwire(body.roster);
@@ -406,7 +435,7 @@ export async function removalVerdict(doc: Json, route: Json, body: RosterCallBod
     const rows = parseRoster(roster.statement).areas ?? [];
     const areas = rows
         .map((row) => ({
-            workspaceId: row.workspaceId,
+            workspaceId: row.workspaceId === newId ? 'new' : row.workspaceId,
             version: row.workspaceKeyVersion,
             retired: row.retired === true,
         }))
@@ -414,6 +443,7 @@ export async function removalVerdict(doc: Json, route: Json, body: RosterCallBod
     // Every grantee of a folder's new key opens the same key: the one the roster commits to.
     const keys = new Map<string, Uint8Array>();
     for (const grant of (body.grants ?? []) as GrantWire[]) {
+        if (grant.workspaceId === newId) continue;
         const key = await grantKey(doc, after, grant, f.p[0]!);
         const slot = `${grant.workspaceId}:${grant.workspaceKeyVersion}`;
         const known = keys.get(slot);
@@ -490,7 +520,107 @@ export async function removalVerdict(doc: Json, route: Json, body: RosterCallBod
         });
     }
     rotations.sort((x, y) => (x.workspaceId < y.workspaceId ? -1 : 1));
-    return { ...base, areas, rotations };
+    if (!created) return { ...base, areas, rotations };
+    const made = await createdVerdict(doc, after, rows, created, body);
+    return { ...base, grants: made.grants, areas, rotations, created: made.created };
+}
+
+/*
+ * A new folder as every member and its maker take it: its id from its seed in the family, its key
+ * opened from each member's grant (one key, the one the roster commits to), its root's id from its
+ * seed in the folder, the root's key under the folder's key (committed to as well), its name under
+ * the root's key and signed by person 1, and person 1's self-grant of the same key.
+ */
+async function createdVerdict(
+    doc: Json,
+    after: Awaited<ReturnType<typeof chainOf>>,
+    rows: ReturnType<typeof parseRoster>['areas'] & object,
+    area: NonNullable<RosterCallBody['area']>,
+    body: RosterCallBody,
+) {
+    const f = await family();
+    const p1 = f.p[0]!;
+    const groupId: string = doc.family.groupId;
+    const { workspaceId, idSeed } = area;
+    if ((await deriveId('workspace', groupId, idSeed)) !== workspaceId)
+        throw new Error('the new folder’s id is not its seed’s in the family');
+    // A new folder's call grants that folder's key and no other.
+    const all = (body.grants ?? []) as GrantWire[];
+    if (all.some((at) => at.workspaceId !== workspaceId))
+        throw new Error('a new folder’s call grants another folder');
+    let key: Uint8Array | null = null;
+    const grants: Json[] = [];
+    for (const grant of all) {
+        const grantee = f.p.find((p) => p.userId === grant.granteeUserId);
+        if (!grantee) throw new Error('a grant to someone not in the family');
+        const opened = await openAreaGrant(
+            decode(grant.envelope),
+            {
+                groupId,
+                workspaceId,
+                workspaceKeyVersion: grant.workspaceKeyVersion,
+                granteeUserId: grantee.userId,
+                granteeKeyVersion: grant.granteeKeyVersion,
+                granterUserId: p1.userId,
+                rosterVersion: grant.rosterVersion,
+                rosterDigest: grant.rosterDigest,
+            },
+            {
+                chain: after,
+                areaIdSeed: idSeed,
+                granterMlDsaPublicKey: p1.mlDsaPublicKey,
+                reader: { userId: grantee.userId, keyVersion: 1 },
+                grantee: grantee.secrets,
+            },
+        );
+        if (key && encode(key) !== encode(opened))
+            throw new Error('two members of the new folder opened different keys');
+        key = opened;
+        grants.push({
+            userId: grantee.userId,
+            workspaceId: 'new',
+            version: grant.workspaceKeyVersion,
+        });
+    }
+    if (!key) throw new Error('the new folder’s key granted to nobody');
+    const row = rows.find((at) => at.workspaceId === workspaceId);
+    if (!row || row.commitment !== (await areaKeyCommitment(key)))
+        throw new Error('the roster does not commit to the granted key');
+    const top = area.root;
+    if ((await deriveId('node', workspaceId, top.idSeed)) !== top.id)
+        throw new Error('the root’s id is not its seed’s in the folder');
+    if (top.keyEpoch !== 1 || top.parentKeyEpoch !== 1)
+        throw new Error('the root is not at epoch 1');
+    const rootKey = await openNodeKey(decode(top.keyEnvelope, 72), key, {
+        workspaceId,
+        nodeId: top.id,
+        parentId: workspaceId,
+        parentKeyEpoch: 1,
+        keyEpoch: 1,
+    });
+    if ((await areaRootCommitment(rootKey)) !== row.rootCommitment)
+        throw new Error('the roster does not commit to the root’s key');
+    const metadata = decode(top.metadataEnvelope);
+    const name = (
+        await openMetadata(metadata, rootKey, { workspaceId, nodeId: top.id, metadataVersion: 1 })
+    ).name;
+    const signed = await verifyStatement(
+        await metadataStatementAs(
+            'ordinary',
+            { workspaceId, nodeId: top.id, kind: 'folder', metadataVersion: 1 },
+            metadata,
+        ),
+        decode(top.metadataSignature),
+        decode(p1.served.signingPublicKey),
+    );
+    if (!signed) throw new Error('the name is not signed by its maker');
+    const self = await openAreaSelfGrant(ROOT, p1.userId, groupId, area.selfGrant);
+    if (encode(self) !== encode(key) || area.selfGrant.workspaceKeyVersion !== 1)
+        throw new Error('the self-grant is not of the new folder’s key');
+    return {
+        grants: grants.sort((x, y) => (canonical(x) < canonical(y) ? -1 : 1)),
+        created: { name, signer: p1.userId, selfGrantKeyVersion: area.selfGrant.keyVersion },
+    };
 }
 
 /* Route 25's previous envelopes on person 1's device, in the order both twins build them. */
