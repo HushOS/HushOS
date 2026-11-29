@@ -171,18 +171,19 @@ test.afterAll(async () => {
 });
 
 test('the tree is recreated in a new folder, byte for byte, in a tools worker that names no source', async () => {
-    await openExtract(page, 'extract-tree.zip');
-    const form = dialog(page);
-    await expect(form).toContainText('Into a new folder, “extract-tree”', { timeout: 30_000 });
-    await expect(form).toContainText('14 files, 8 folders');
-    // The engine is a tools worker, served the policy that names no source.
+    // The engine is a tools worker, served the policy that names no source. Its first load is the
+    // dialog's look; WebKit serves the run's second load from memory, with no response to wait for.
     const script = page.waitForResponse((response) =>
         /\/assets\/extract\.tool-worker-[\w-]+\.js$/.test(new URL(response.url()).pathname),
     );
-    await form.getByRole('button', { name: 'Extract', exact: true }).click();
+    await openExtract(page, 'extract-tree.zip');
+    const form = dialog(page);
     expect((await script).headers()['content-security-policy']).toBe(
         "default-src 'none'; script-src 'wasm-unsafe-eval'; worker-src 'none'; base-uri 'none'; form-action 'none'",
     );
+    await expect(form).toContainText('Into a new folder, “extract-tree”', { timeout: 30_000 });
+    await expect(form).toContainText('14 files, 8 folders');
+    await form.getByRole('button', { name: 'Extract', exact: true }).click();
     await expect(form).toHaveCount(0);
     await expect(transfers(page)).toContainText('Extracting extract-tree.zip');
     await expect(transfers(page)).toContainText('Extracted into “extract-tree”', {
