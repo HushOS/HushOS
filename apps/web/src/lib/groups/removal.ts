@@ -353,14 +353,41 @@ export async function replaceKeys(ctx: GroupContext, groupId: string, workspaceI
  * (the worker opens them from the history envelopes for that roster only).
  * Members no chain reaches come back in `needsCheck`: their words need
  * comparing again.
+ *
+ * At most FOLD_IN_PER_CALL people a call: each is owed every live folder's
+ * key under their new identity, which route 3 never names again, so those
+ * grants must all fit in the call's 256 (the worker refuses a fold-in whose
+ * grants don't, rather than cut them). Five people at the most folders a
+ * family may have (GROUP_AREA_LIMIT_MAX, 50) is 250: sized for that ceiling,
+ * never for a folder count read before the worker syncs again. A fold-in
+ * rotates nothing, so this account is owed nothing beside them. This
+ * account goes in the first call: a later one is signed with the keys its
+ * fold-in names. The next call goes once one has landed.
  */
 export async function foldIn(ctx: GroupContext, groupId: string, userIds: readonly string[]) {
+    const own = userIds.filter((userId) => userId === ctx.userId);
+    const ordered = [...own, ...userIds.filter((userId) => userId !== ctx.userId)];
+    const needsCheck: string[] = [];
+    let landed = false;
+    for (let at = 0; at < ordered.length; at += FOLD_IN_PER_CALL) {
+        const some = await foldInSome(ctx, groupId, ordered.slice(at, at + FOLD_IN_PER_CALL));
+        needsCheck.push(...some.needsCheck);
+        landed ||= some.landed;
+        if (some.stop) break;
+    }
+    return { needsCheck, landed };
+}
+
+/* floor(256 grants a call / 50 folders at most): everyone's folded-in keys fit, and five seals do. */
+export const FOLD_IN_PER_CALL = 5;
+
+async function foldInSome(ctx: GroupContext, groupId: string, userIds: readonly string[]) {
     const identities = await fetchIdentities(ctx, groupId);
     const members = userIds.flatMap((userId) => {
         const member = identities.get(userId);
         return member?.identity ? [{ userId, served: member.identity, links: member.links }] : [];
     });
-    if (members.length === 0) return { needsCheck: [] as string[], landed: false };
+    if (members.length === 0) return { needsCheck: [] as string[], landed: false, stop: false };
     const history = members.some((member) => member.userId === ctx.userId)
         ? (await ctx.identities()).history
         : undefined;
@@ -369,11 +396,17 @@ export async function foldIn(ctx: GroupContext, groupId: string, userIds: readon
         members,
         ...(history ? { history } : {}),
     });
-    if (staged.status === 'nothing') return { needsCheck: staged.needsCheck, landed: false };
+    if (staged.status === 'nothing')
+        return { needsCheck: staged.needsCheck, landed: false, stop: false };
+    // Not landed (kept, refused, overtaken): nothing more is staged over it now.
     if (staged.status !== 'sent' || staged.outcome.status !== 'landed')
-        return { needsCheck: staged.status === 'sent' ? staged.needsCheck : [], landed: false };
+        return {
+            needsCheck: staged.status === 'sent' ? staged.needsCheck : [],
+            landed: false,
+            stop: true,
+        };
     await resealFolded(ctx, groupId, staged.outcome.sync, members, identities);
-    return { needsCheck: staged.needsCheck, landed: true };
+    return { needsCheck: staged.needsCheck, landed: true, stop: false };
 }
 
 /*

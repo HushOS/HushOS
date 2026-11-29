@@ -1427,6 +1427,7 @@ Code: `data/families/FamilyManage.kt`.
 | `wiped`                  | Run the not-member wipe                                           |
 
 - A member whose ML-KEM key route 6 doesn't serve makes `sendGrants` post nothing.
+- A call that carried a full 256 grants (the core's cap; more were owed) fills route 3's `due.grants` on route 22 once it lands, and so does a call found landed on reading it back (`fillDueGrants`, best effort; a not-member from routes 3, 6 or 22 lets go of the family as every removal does), and a manager's `runDue` fills them first at each open, as the web's does (`GroupDetail.Due.grants`). Test: `grantsRouteThreeSaysAreOwedAreFilledAtTheNextOpen`.
 - Route 22's not-member is a removal.
 - A settings read that fails sends nothing.
     - Why: the ledger would judge against the pin it read last, which another device may have replaced.

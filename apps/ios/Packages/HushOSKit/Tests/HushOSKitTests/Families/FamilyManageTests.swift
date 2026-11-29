@@ -732,6 +732,24 @@ extension OnFakeDrive {
             #expect(bodies.count == 2 && Set(bodies).count == 1, "the call was signed again after the grants")
         }
 
+        /*
+         * A full call's fill got no answer (or the app was killed between the landing and it):
+         * route 3 still says Sam is owed the family folder's key, and this phone has no due pass,
+         * so the next open sends it, as a grant to Sam. Fails if a reopen leaves owed grants
+         * unsent, or route 3's `due.grants` isn't read.
+         */
+        @Test func aReopenSendsGrantsStillOwed() async throws {
+            let m = try await Self.managed()
+            defer { m.phone.done() }
+            m.server.lock.withLock { m.server.dueGrants = [["workspaceId": m.family.workspaceId, "userId": m.family.creator.userId]] }
+            _ = try await Self.quickly { try await m.phone.sync.resumeOutbox(m.family.groupId) }
+            let posts = m.server.lock.withLock { m.server.manage.grantPosts }
+            #expect(posts.map(\.workspaceId) == [m.family.workspaceId])
+            let body = try JSONSerialization.jsonObject(with: posts.first?.body ?? Data()) as? [String: Any]
+            let grantees = (body?["grants"] as? [[String: Any]] ?? []).compactMap { ($0["granteeUserId"] as? String)?.lowercased() }
+            #expect(grantees == [m.family.creator.userId.lowercased()])
+        }
+
         /* Not-member while posting grants: a removal, published, the kept call gone. */
         @Test func notMemberWhilePostingGrantsIsARemoval() async throws {
             let m = try await Self.managed()
@@ -921,4 +939,24 @@ extension OnFakeDrive {
 private actor Heard {
     private(set) var ends: [(end: CallEnd, route: ChainRoute?, keptThen: Int)] = []
     func add(_ end: CallEnd, route: ChainRoute?, keptThen: Int) { ends.append((end, route, keptThen)) }
+}
+
+/*
+ * A call owing more grants than fit carries a full 256 (the core cuts it there) and the rest are
+ * filled on route 22 once it lands. Only a full call sends this phone to fill them: 255 grants
+ * were all that was owed. Fails on an off-by-one either way (grants left unfilled, or a fill
+ * after every call), and on a body that isn't a call's.
+ */
+@Suite struct FullCallTests {
+    private func body(_ grants: Int) -> String {
+        let list = (0 ..< grants).map { _ in ["workspaceId": "w", "granteeUserId": "u"] }
+        return String(decoding: try! JSONSerialization.data(withJSONObject: ["grants": list]), as: UTF8.self)
+    }
+
+    @Test func onlyACallCarryingAFull256LeavesGrantsToFill() {
+        #expect(!FamilySync.fullOfGrants(body(255)))
+        #expect(FamilySync.fullOfGrants(body(256)))
+        #expect(!FamilySync.fullOfGrants("{}"))
+        #expect(!FamilySync.fullOfGrants("not json"))
+    }
 }

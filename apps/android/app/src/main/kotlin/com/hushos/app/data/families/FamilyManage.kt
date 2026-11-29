@@ -571,7 +571,12 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
                     else -> finish(retired)
                 }
             }
-            is OutboxCall.Landed -> { finish(CallEnd.Landed); syncRevised(summary); return CallEnd.Landed }
+            is OutboxCall.Landed -> {
+                finish(CallEnd.Landed)
+                syncRevised(summary)
+                // Landed before (an answer lost): whatever it left owed goes now, as after a send.
+                return if (fillDueGrants(summary)) CallEnd.Wiped else CallEnd.Landed
+            }
             is OutboxCall.Superseded -> return finish(CallEnd.Stale)
         }
         val answer = api.sendCall(groupId, route, body)
@@ -579,6 +584,8 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
             OutboxStep.LANDED -> {
                 finish(CallEnd.Landed)
                 syncRevised(summary)
+                // A call owing more grants than fit carried a full 256: the rest go now, on route 22.
+                if (fullOfGrants(body) && fillDueGrants(summary)) return CallEnd.Wiped
                 return CallEnd.Landed
             }
             OutboxStep.RESEND -> {
@@ -711,6 +718,34 @@ private sealed interface Granted {
  * Route 22's grants a call was told it owes (`grants-due`'s `missing`), sealed by the core and posted in order. Every
  * owed grant or none: a row the answer doesn't name whole, or a member whose key route 6 doesn't serve, posts nothing.
  */
+/* Route 22's cap, as the core cuts a roster call's grants to it (MAX_GRANTS_PER_CALL). */
+private const val MAX_GRANTS_PER_CALL = 256
+
+/* Whether a call's body carried as many grants as fit: owed more, it left the rest for route 22. */
+private fun fullOfGrants(body: String): Boolean =
+    runCatching { (JSONObject(body).optJSONArray("grants")?.length() ?: 0) >= MAX_GRANTS_PER_CALL }.getOrDefault(false)
+
+/*
+ * The grants route 3 says are owed (`due.grants`), filled on route 22 as a grants-due answer's are (the web's fillGrants):
+ * after a call that carried a full 256 or landed unseen, and in the due pass. True when this account turned out not to be
+ * in the family any more (route 22's not-member, let go of as every removal is); a not-member from route 3 or 6 is thrown
+ * for the turn's notMemberLetsGo. Otherwise best effort: what isn't filled now stays due, for the next pass or the next
+ * call's grants-due. A lost session and a cancelled turn go on as they would anywhere.
+ */
+internal fun FamilySync.fillDueGrants(summary: GroupSummary, read: List<GroupDetail.Due.Owed>? = null): Boolean {
+    try {
+        // `read`: route 3's grants as the caller just read them; otherwise read here.
+        val owed = read ?: api.group(summary.id).due?.grants.orEmpty()
+        if (owed.isEmpty()) return false
+        val missing = org.json.JSONArray(owed.map { JSONObject().put("workspaceId", it.workspaceId).put("userId", it.userId) })
+        return sendGrants(summary, JSONObject().put("missing", missing)) == Granted.Wiped
+    } catch (failed: Exception) {
+        if (failed is com.hushos.app.data.drive.NotAuthenticated || failed is kotlinx.coroutines.CancellationException ||
+            (failed is GroupsApiError && failed.isNotMember)) throw failed
+        return false
+    }
+}
+
 private fun FamilySync.sendGrants(summary: GroupSummary, data: JSONObject?): Granted {
     val groupId = summary.id
     val missing = data?.optJSONArray("missing") ?: return Granted.Unsent(GRANTS_DUE)

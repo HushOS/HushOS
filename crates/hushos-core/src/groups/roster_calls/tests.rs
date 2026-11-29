@@ -95,6 +95,48 @@ fn family() -> Family {
     family_with(&[GroupRole::Members], &[])
 }
 
+/*
+ * A family of `n` people, all in: person 1 manages it, as `family()`'s roster 1 and 2 with
+ * everyone else let in as a plain member (with `last_manages`, person `n` manages it too). For
+ * the grant cap's boundaries.
+ */
+fn family_of(n: u32, last_manages: bool) -> Family {
+    let p: Vec<Person> = (1..=n).map(Person::new).collect();
+    let mut h = History { format: 2, ..History::new() };
+    let owner = p[0].entry(&[GroupRole::Billing, GroupRole::Members], 1, MemberStatus::Active);
+    h.roster_with(
+        &p[0],
+        vec![owner.clone()],
+        None,
+        Some(vec![
+            key_row(AREA, 1, &AREA_KEY, &[61; 32]),
+            key_row(SECOND, 1, &area_key_at(SECOND, 1), &[62; 32]),
+            key_row(&third(), 1, &third_key(1), &[63; 32]),
+        ]),
+    );
+    let mut everyone = vec![owner];
+    everyone.extend(p[1..].iter().enumerate().map(|(at, person)| {
+        let manages = last_manages && at + 2 == p.len();
+        person.entry(if manages { &[GroupRole::Members] } else { &[] }, 1, MemberStatus::Active)
+    }));
+    h.roster_with(
+        &p[0],
+        everyone,
+        None,
+        Some(vec![
+            RosterArea {
+                workspace_id: SECOND.into(),
+                workspace_key_version: 2,
+                commitment: String::new(),
+                root_commitment: None,
+                retired: true,
+            },
+            key_row(&third(), 2, &third_key(2), &[64; 32]),
+        ]),
+    );
+    Family { p, h }
+}
+
 impl Family {
     fn people(&self) -> Vec<&Person> {
         self.p.iter().collect()
@@ -2077,4 +2119,79 @@ fn only_someone_who_manages_the_family_makes_a_folder() {
         f.kems(),
     );
     assert_eq!(message(refused), NOT_MANAGER);
+}
+
+/*
+ * Route 22's cap of 256 grants holds for a roster call too. A new folder in a family of 256 owes
+ * 256 grants and carries them all; in a family of 257 it carries a full 256, the first as built
+ * (person 1 to 256, in roster order), and person 257's is left for route 22. A removal of one of
+ * 129 owes 2 folders x 128 = 256; of one of 130, 258, cut to 256 the same way.
+ */
+#[test]
+fn a_call_owing_more_than_256_grants_carries_a_full_256_the_first_as_built() {
+    for (n, carried) in [(256u32, 256usize), (257, 256)] {
+        let f = family_of(n, false);
+        let ledger = f.ledger(true, true);
+        let call = staged(ledger.area_create_body(
+            f.me(),
+            f.p[0].envelope.clone(),
+            GROUP.into(),
+            7,
+            "Trips".into(),
+            1,
+            f.kems(),
+        ))
+        .unwrap();
+        let body = body_of(&call);
+        let grants = body["grants"].as_array().unwrap();
+        assert_eq!(grants.len(), carried, "a family of {n}");
+        let to: Vec<String> =
+            grants.iter().map(|g| g["granteeUserId"].as_str().unwrap().to_string()).collect();
+        let first: Vec<String> = f.p[..carried].iter().map(|p| p.user_id.clone()).collect();
+        assert_eq!(to, first, "a family of {n}: the first {carried} as built");
+    }
+    for (n, carried) in [(129u32, 256usize), (130, 256)] {
+        let f = family_of(n, false);
+        let ledger = f.ledger(true, true);
+        let body = body_of(&staged(f.remove(&ledger, n as usize, rotations())).unwrap());
+        let grants = body["grants"].as_array().unwrap();
+        assert_eq!(grants.len(), carried, "a removal from a family of {n}");
+        // Every grant carried is of a folder the call rotates, to someone who stays.
+        let leaving = &f.p[n as usize - 1].user_id;
+        assert!(grants.iter().all(|g| g["granteeUserId"].as_str() != Some(leaving.as_str())));
+    }
+}
+
+/*
+ * The grants left out of a full call are filled on route 22 by the device that sent it, and
+ * route 22 refuses a grant to oneself: so this account's own grant is never the one left out.
+ * Person 257 manages the family and sorts last on its member list: making a folder, their grant
+ * is carried and person 256's (the last of the others) is left for route 22.
+ */
+#[test]
+fn a_full_call_never_leaves_out_its_senders_own_grant() {
+    let f = family_of(257, true);
+    let me = &f.p[256];
+    let contacts =
+        f.p.iter().filter(|p| p.user_id != me.user_id).map(|p| (p.user_id.clone(), pin_of(p))).collect();
+    let ledger = f.ledger_of(257, contacts, true, true);
+    let call = staged(ledger.area_create_body(
+        f.me_of(257),
+        me.envelope.clone(),
+        GROUP.into(),
+        7,
+        "Trips".into(),
+        1,
+        f.kems(),
+    ))
+    .unwrap();
+    let to: Vec<String> = body_of(&call)["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["granteeUserId"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(to.len(), 256);
+    assert_eq!(to[0], me.user_id, "this account's own grant first");
+    assert!(!to.contains(&f.p[255].user_id), "the last of the others is left for route 22");
 }

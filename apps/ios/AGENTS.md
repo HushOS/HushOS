@@ -1077,6 +1077,7 @@ Counterparts: Android's #265, the web's outbox.ts and stageLocked. Needs #265's 
 - It sends its body byte for byte (`GroupsAPI.sendCall`, HushOS-Client `ios/` on every send, so the server never buys a place).
 - On no answer it resends the same bytes.
 - On `grants-due` it posts owed grants, then the same bytes.
+- A call that carried a full 256 grants (the core's cap; more were owed) fills route 3's `due.grants` on route 22 once it lands, and so does a call found landed on reading it back (`fillDueGrants`, best effort; `GroupDetail.due`; a not-member from routes 3, 6 or 22 lets go of the family, `.wiped`). iOS has no due pass: `resumeOutbox` fills `due.grants` at every open too, so a fill that got no answer (or a kill between the landing and it) finishes then. Test: `FullCallTests`.
 - On `stale` it signs again over the winner.
 - It takes `not-member` as the removal (`removedInTurn`, published). The wipe deletes the family's kept calls.
 - Route 17's refusals say their own words (`ManageWords.call`).
