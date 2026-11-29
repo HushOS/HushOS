@@ -52,6 +52,11 @@ pub use tools::archive::{
     zip_entries_max, zip_entry_asks_first, zip_entry_preview_limits, ArchiveEntry, ArchiveError,
     ArchiveFolders, EntrySink, LocalSource, PreviewLimits, ZipArchiveSession,
 };
+pub use tools::extract::{
+    extract_limits, ExtractFile, ExtractFolder, ExtractLeft, ExtractLimits, ExtractPlan, EXTRACT_CARD_BYTES,
+    EXTRACT_DRIVE_DEPTH, EXTRACT_MAX_DEPTH, EXTRACT_MAX_ENTRIES, EXTRACT_MAX_ENTRY_BYTES,
+    EXTRACT_MAX_FOLDERS, EXTRACT_MAX_TOTAL_BYTES,
+};
 pub use tools::images_pdf::{
     cut_jpeg, images_pdf_limits, images_pdf_max_pixels, jpeg_icc_profile, page_layout, CutJpeg, ImageRefusal,
     ImagesPdfError, ImagesPdfLimits, ImagesPdfWriter, PageLayout, PageSize, IMAGES_PDF_CARD_BYTES,

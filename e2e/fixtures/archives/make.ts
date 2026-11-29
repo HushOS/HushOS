@@ -12,7 +12,7 @@
  * what HushOS must make of each, on the web and in the Rust core alike; fixtures.test.ts checks
  * each fixture is what it claims through Python's zipfile and bsdtar.
  */
-import { createCipheriv, createHmac, pbkdf2Sync } from 'node:crypto';
+import { createCipheriv, createHash, createHmac, pbkdf2Sync } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { constants, deflateRawSync, inflateRawSync } from 'node:zlib';
@@ -325,7 +325,18 @@ function fixed(seed: number, length: number) {
     return out;
 }
 
+/*
+ * What the last writeZip of a fixture's build put in each entry, while a build is recorded: an
+ * extraction's expected bytes are these (EXTRACTS), never what a reader under test made of them.
+ */
+let recording: (Uint8Array | null)[] | null = null;
+
 export function writeZip(specs: Spec[], options: ArchiveOptions = {}) {
+    // The outer archive is written last: an archive built inside it (nested.zip's) is recorded over.
+    if (recording) {
+        recording.length = 0;
+        for (const spec of specs) recording.push(spec.data ?? null);
+    }
     const out = new Bytes();
     type Placed = {
         spec: Spec;
@@ -1760,6 +1771,512 @@ function wideFixture() {
     return writeZip(specs);
 }
 
+// Extraction (feature (d)): the tree recreated, and every path, link and bomb rule of section 3.
+
+/* Unicode names, empty folders, folders named twice, case twins, a nested archive, file and folder clashes. */
+function extractTreeFixture() {
+    const inner = writeZip([{ name: 'inner.txt', data: text('inside the nested archive') }]);
+    const dir = (name: string) => ({ name, externalAttributes: mode(0o40755) });
+    return writeZip([
+        dir('Photos/'),
+        { name: 'Photos/beach.txt', data: text('beach') },
+        // The same folder spelled in another case: one folder, the first spelling kept.
+        { name: 'photos/sunset.txt', data: text('sunset') },
+        { name: 'Readme.txt', data: text('readme, first') },
+        // A file whose name differs only in case: the next number.
+        { name: 'README.TXT', data: text('readme, second') },
+        { name: 'Ελληνικά/σημειώσεις.txt', data: text('greek') },
+        // Empty folders, two levels.
+        dir('日本/空/'),
+        { name: '🙂.txt', data: text('emoji') },
+        { name: 'empty-file.txt', data: new Uint8Array(0), method: 0 },
+        { name: 'stored.txt', data: text('stored, not deflated'), method: 0 },
+        // An archive inside stays a file, never opened.
+        { name: 'inner.zip', data: inner, method: 0 },
+        // A file and a folder of the same name: the folder keeps it.
+        { name: 'notes', data: text('a file called notes') },
+        { name: 'notes/today.txt', data: text('today') },
+        { name: 'trailing. ', data: text('trailing dot and space') },
+        { name: 'note:1.txt', data: text('a colon, not a drive') },
+        // A folder by its MS-DOS attribute alone (made on Windows, no trailing slash).
+        { name: 'dosdir', versionMadeBy: 20, externalAttributes: 0x10, method: 0 },
+        // A file before the folder entry that holds it.
+        { name: 'later/deep/file.txt', data: text('before its folder') },
+        dir('later/'),
+    ]);
+}
+
+/* Every path rule: refusals, separators, device names, invisible characters, edges, NFC twins, length, depth. */
+function extractPathsFixture() {
+    const long = `${'x'.repeat(300)}.txt`;
+    const names = [
+        '../evil.txt',
+        'ok/../../escape.txt',
+        '..\\win-escape.txt',
+        '/etc/passwd',
+        '\\rooted.txt',
+        'C:\\Windows\\win.ini',
+        'd:relative.txt',
+        '\\\\server\\share\\unc.txt',
+        '//server/share/unc2.txt',
+        'dir\\sub\\back.txt',
+        './dot/./file.txt',
+        'twice//slashes.txt',
+        'CON.txt',
+        'lpt1',
+        'com9.log',
+        'PRN',
+        'bidi\u202Egnp.exe',
+        'iso\u2067late.txt',
+        'tab\there.txt',
+        ' spaced .txt ',
+        '.hidden',
+        'é-nfd.txt'.normalize('NFD'),
+        'é-nfd.txt'.normalize('NFC'),
+        long,
+        `${Array.from({ length: 32 }, (_, i) => `p${i}`).join('/')}/deep.txt`,
+        `${Array.from({ length: 31 }, (_, i) => `q${i}`).join('/')}/ok.txt`,
+        'question?.txt',
+        long,
+    ];
+    return writeZip(names.map((name) => ({ name, data: text(name) })));
+}
+
+/* Links and special files are left out and named; a later entry "through" a link is an ordinary path. */
+function extractLinksFixture() {
+    return writeZip([
+        { name: 'link', data: utf8('/etc/passwd'), method: 0, ...unix(0o120777) },
+        { name: 'link/evil.txt', data: text('through the link'), ...unix(0o100644) },
+        { name: 'dirlink/', data: utf8('/etc'), method: 0, ...unix(0o120755) },
+        { name: 'fifo', method: 0, ...unix(0o010644) },
+        { name: 'chardev', method: 0, ...unix(0o020644) },
+        { name: 'blockdev', method: 0, ...unix(0o060644) },
+        { name: 'socket', method: 0, ...unix(0o140755) },
+        { name: 'regular.txt', data: text('regular'), ...unix(0o100644) },
+        { name: 'run.sh', data: text('#!/bin/sh\necho hi'), ...unix(0o100755) },
+        // Permissions and setuid are ignored: a file.
+        { name: 'setuid', data: text('setuid bit'), ...unix(0o104755) },
+    ]);
+}
+
+/* A good file first, so it uploads, then a folder and a file whose CRC is wrong: the run fails after making something. */
+function extractLateCrcFixture() {
+    const bad = text('Its checksum is wrong.');
+    return writeZip([
+        {
+            name: 'first.txt',
+            data: text('The first file, extracted before the failure.'.repeat(400)),
+        },
+        { name: 'later/', externalAttributes: mode(0o40755) },
+        { name: 'later/bad.txt', data: bad, crc: (crc32(bad) ^ 0x1badb002) >>> 0 },
+    ]);
+}
+
+/* 400 files, each 26 folders deep under a folder of its own: 10,400 folders from 400 entries, past 10,000. */
+function extractFoldersFixture() {
+    const levels = Array.from({ length: 25 }, (_, i) => `l${i}`).join('/');
+    return writeZip(
+        Array.from({ length: 400 }, (_, i) => ({
+            name: `${i}/${levels}/f.txt`,
+            data: i === 0 ? text('first') : utf8('x'),
+            method: 0,
+        })),
+    );
+}
+
+/*
+ * Names that start with dots: section 3 drops leading dots (extract.json's `ok`), and the table
+ * also says what keeping them makes (`keptDots`), so either way is a one-line change held here.
+ */
+function extractDotfilesFixture() {
+    return writeZip([
+        { name: '.gitignore', data: text('node_modules/') },
+        { name: '.git/config', data: text('[core]') },
+        { name: '..hidden', data: text('two dots') },
+        { name: '...', data: text('three dots') },
+        { name: 'a/.env', data: text('KEY=value') },
+    ]);
+}
+
+// The large ones.
+
+/* 10,001 empty entries: one past the extraction's count. */
+function extractEntriesFixture() {
+    const specs: Spec[] = [];
+    for (let i = 0; i < 10_001; i++)
+        specs.push({ name: `e/${String(i).padStart(5, '0')}`, method: 0 });
+    return writeZip(specs);
+}
+
+/* 17 entries of 256 MiB of zeros: each within the per-entry cap, 4.25 GiB together. */
+function extractTotalFixture() {
+    const packed = deflatedZeros(256 * MiB);
+    const crc = crc32Zeros(256 * MiB);
+    return writeZip(
+        Array.from({ length: 17 }, (_, i) => ({
+            name: `z/${String(i).padStart(2, '0')}.bin`,
+            method: 8,
+            packed,
+            size: 256 * MiB,
+            crc,
+        })),
+    );
+}
+
+/*
+ * Nine entries declaring 250 MiB each (2.2 GiB) through 1.4 MB of bytes each, under 200:1: within
+ * every cap, past a new account's 2 GiB, so the room check refuses it before anything is made. The
+ * bytes are never inflated (they aren't a real deflate stream).
+ */
+function extractRoomyFixture() {
+    return writeZip(
+        Array.from({ length: 9 }, (_, i) => ({
+            name: `big/${i}.bin`,
+            method: 8,
+            packed: fixed(900 + i, 1_400_000),
+            size: 250 * MiB,
+            crc: 0,
+        })),
+    );
+}
+
+/*
+ * What extracting each fixture makes, on the web (apps/web/src/lib/extract/fixtures.test.ts) and in
+ * the core (crates/hushos-core/src/tools/extract/tests.rs). `ok`: the folders and files made inside
+ * the new folder, each file from the entry at its place in the fixture's last writeZip (its bytes
+ * hashed from what this script wrote), and what is left out with its reason. Anything else is the
+ * run's refusal code, before anything is made or while inflating. `password`: extracted with
+ * PASSWORD; `withoutPassword` and `wrongPassword` what the run says without it and with another.
+ */
+export type ExtractCase =
+    | {
+          outcome: 'ok';
+          password?: true;
+          withoutPassword?: string;
+          wrongPassword?: string;
+          folders: string[];
+          files: [path: string, from: number][];
+          left?: [path: string, reason: string][];
+          mac?: number;
+          depth: number;
+          /* What the plan makes with leading dots kept (STRIP_LEADING_DOTS false): its folders and files. */
+          keptDots?: { folders: string[]; files: [path: string, from: number][] };
+      }
+    | { outcome: string; password?: true };
+
+const unsafe = (path: string): [string, string] => [path, 'unsafe-path'];
+
+export const EXTRACTS: Record<string, ExtractCase> = {
+    'basic.zip': {
+        outcome: 'ok',
+        folders: ['docs', 'docs/notes', 'empty'],
+        files: [
+            ['docs/readme.txt', 1],
+            ['docs/notes/todo.md', 2],
+            ['docs/stored.txt', 3],
+            ['pixel.png', 4],
+            ['streamed.txt', 6],
+            ['deflate64.txt', 7],
+        ],
+        depth: 3,
+    },
+    'names.zip': {
+        outcome: 'ok',
+        folders: ['a', 'same'],
+        files: [
+            ['a (2)', 9],
+            ['a/b', 10],
+            ['é.txt', 11],
+            ['é (2).txt', 12],
+            [`${'x'.repeat(251)}.txt`, 13],
+            ['nul_name.txt', 15],
+            ['rtl_txt.exe', 16],
+            ['_CON', 17],
+            ['_aux.txt', 18],
+            ['same (2)', 19],
+            ['same/inner.txt', 20],
+        ],
+        left: [
+            unsafe('../evil.txt'),
+            unsafe('../../etc/passwd'),
+            unsafe('a/../../b'),
+            unsafe('a\\..\\..\\b'),
+            unsafe('/abs.txt'),
+            unsafe('\\abs.txt'),
+            unsafe('C:\\win.txt'),
+            unsafe('C:evil.txt'),
+            unsafe('\\\\server\\share\\x'),
+            [`${Array.from({ length: 40 }, (_, i) => `d${i}`).join('/')}/deep.txt`, 'too-deep'],
+        ],
+        depth: 2,
+    },
+    'cp437.zip': {
+        outcome: 'ok',
+        folders: [],
+        files: [
+            ['café-ö.txt', 0],
+            ['Ünïcødé.txt', 1],
+            ['oldé.txt', 2],
+            ['naïve-utf8.txt', 3],
+            ['日本語.txt', 4],
+        ],
+        depth: 1,
+    },
+    'mac.zip': {
+        outcome: 'ok',
+        folders: ['folder'],
+        files: [
+            ['photo.jpg', 0],
+            ['folder/file.txt', 3],
+            // No original beside it: kept, its leading dot gone as every name's is.
+            ['folder/_orphan', 5],
+        ],
+        mac: 2,
+        depth: 2,
+    },
+    'nested.zip': {
+        outcome: 'ok',
+        folders: [],
+        files: [
+            ['inner.zip', 0],
+            ['outer.txt', 1],
+        ],
+        depth: 1,
+    },
+    'symlink.zip': {
+        outcome: 'ok',
+        folders: ['link'],
+        files: [['link/evil', 1]],
+        left: [['link', 'link']],
+        depth: 2,
+    },
+    'duplicate.zip': {
+        outcome: 'ok',
+        folders: [],
+        files: [
+            ['same.txt', 0],
+            ['same (2).txt', 1],
+            ['other.txt', 2],
+        ],
+        depth: 1,
+    },
+    'aes.zip': {
+        outcome: 'ok',
+        password: true,
+        withoutPassword: 'password',
+        wrongPassword: 'wrong-password',
+        folders: [],
+        files: [
+            ['secret.txt', 0],
+            ['secret-ae1.txt', 1],
+            ['plain.txt', 2],
+        ],
+        depth: 1,
+    },
+    'zipcrypto.zip': {
+        outcome: 'ok',
+        password: true,
+        withoutPassword: 'password',
+        wrongPassword: 'wrong-password',
+        folders: [],
+        files: [
+            ['secret.txt', 0],
+            ['stored-secret.txt', 1],
+        ],
+        depth: 1,
+    },
+    // A second entry under another password: the run fails at it, after the first.
+    'two-passwords.zip': { outcome: 'wrong-password', password: true },
+    'aes-flipped.zip': { outcome: 'wrong-password', password: true },
+    'declares-1k.zip': { outcome: 'size' },
+    'short.zip': { outcome: 'short' },
+    'bad-crc.zip': { outcome: 'crc' },
+    'stored-bad-crc.zip': { outcome: 'crc' },
+    'local-mismatch.zip': { outcome: 'local' },
+    'local-overrun.zip': { outcome: 'overlap' },
+    'overlap.zip': { outcome: 'overlap' },
+    'ratio.zip': { outcome: 'ratio' },
+    'methods.zip': { outcome: 'method' },
+    'strong.zip': { outcome: 'encrypted-directory' },
+    // Every entry deeper than 32 parts: nothing to extract.
+    'deep.zip': { outcome: 'empty' },
+    'extract-tree.zip': {
+        outcome: 'ok',
+        folders: [
+            'Photos',
+            'Ελληνικά',
+            '日本',
+            '日本/空',
+            'notes',
+            'dosdir',
+            'later',
+            'later/deep',
+        ],
+        files: [
+            ['Photos/beach.txt', 1],
+            ['Photos/sunset.txt', 2],
+            ['Readme.txt', 3],
+            ['README (2).TXT', 4],
+            ['Ελληνικά/σημειώσεις.txt', 5],
+            ['🙂.txt', 7],
+            ['empty-file.txt', 8],
+            ['stored.txt', 9],
+            ['inner.zip', 10],
+            ['notes (2)', 11],
+            ['notes/today.txt', 12],
+            ['trailing', 13],
+            ['note_1.txt', 14],
+            ['later/deep/file.txt', 16],
+        ],
+        depth: 3,
+    },
+    'extract-paths.zip': {
+        outcome: 'ok',
+        folders: [
+            'dir',
+            'dir/sub',
+            'dot',
+            'twice',
+            ...Array.from({ length: 31 }, (_, i) =>
+                Array.from({ length: i + 1 }, (_, d) => `q${d}`).join('/'),
+            ),
+        ],
+        files: [
+            ['dir/sub/back.txt', 9],
+            ['dot/file.txt', 10],
+            ['twice/slashes.txt', 11],
+            ['_CON.txt', 12],
+            ['_lpt1', 13],
+            ['_com9.log', 14],
+            ['_PRN', 15],
+            ['bidi_gnp.exe', 16],
+            ['iso_late.txt', 17],
+            ['tab_here.txt', 18],
+            ['spaced .txt', 19],
+            ['hidden', 20],
+            ['é-nfd.txt', 21],
+            ['é-nfd (2).txt', 22],
+            [`${'x'.repeat(251)}.txt`, 23],
+            [`${Array.from({ length: 31 }, (_, i) => `q${i}`).join('/')}/ok.txt`, 25],
+            ['question_.txt', 26],
+            [`${'x'.repeat(247)} (2).txt`, 27],
+        ],
+        left: [
+            unsafe('../evil.txt'),
+            unsafe('ok/../../escape.txt'),
+            unsafe('..\\win-escape.txt'),
+            unsafe('/etc/passwd'),
+            unsafe('\\rooted.txt'),
+            unsafe('C:\\Windows\\win.ini'),
+            unsafe('d:relative.txt'),
+            unsafe('\\\\server\\share\\unc.txt'),
+            unsafe('//server/share/unc2.txt'),
+            [`${Array.from({ length: 32 }, (_, i) => `p${i}`).join('/')}/deep.txt`, 'too-deep'],
+        ],
+        depth: 32,
+    },
+    'extract-links.zip': {
+        outcome: 'ok',
+        folders: ['link'],
+        files: [
+            ['link/evil.txt', 1],
+            ['regular.txt', 7],
+            ['run.sh', 8],
+            ['setuid', 9],
+        ],
+        left: [
+            ['link', 'link'],
+            ['dirlink/', 'link'],
+            ['fifo', 'special'],
+            ['chardev', 'special'],
+            ['blockdev', 'special'],
+            ['socket', 'special'],
+        ],
+        depth: 2,
+    },
+    'extract-dotfiles.zip': {
+        outcome: 'ok',
+        folders: ['git', 'a'],
+        files: [
+            ['gitignore', 0],
+            ['git/config', 1],
+            ['hidden', 2],
+            ['Untitled', 3],
+            ['a/env', 4],
+        ],
+        depth: 2,
+        keptDots: {
+            folders: ['.git', 'a'],
+            files: [
+                ['.gitignore', 0],
+                ['.git/config', 1],
+                ['..hidden', 2],
+                ['...', 3],
+                ['a/.env', 4],
+            ],
+        },
+    },
+    'extract-late-crc.zip': { outcome: 'crc' },
+    'extract-folders.zip': { outcome: 'too-many-folders' },
+    'extract-entries.zip': { outcome: 'too-many-entries' },
+    'extract-total.zip': { outcome: 'too-large' },
+    'extract-roomy.zip': { outcome: 'ok-but-no-room' },
+    'zeros-1g.zip': { outcome: 'entry-too-large' },
+    'entries-100001.zip': { outcome: 'too-many-entries' },
+    'zip64-5g.zip': { outcome: 'entry-too-large' },
+};
+
+/* The table as extract.json holds it: each expected file with its size and SHA-256, from the bytes this script wrote. */
+export function extractTable() {
+    const fixtures: Record<string, unknown> = {};
+    for (const [name, expected] of Object.entries(EXTRACTS)) {
+        if (expected.outcome !== 'ok' || !('files' in expected)) {
+            fixtures[name] = expected;
+            continue;
+        }
+        const fixture = FIXTURES.find((item) => item.name === name);
+        if (!fixture) throw new Error(`No fixture ${name}.`);
+        recording = [];
+        fixture.build();
+        const data = recording;
+        recording = null;
+        const hashed = ([path, from]: [string, number]) => {
+            const own = data[from] ?? new Uint8Array(0);
+            return {
+                path,
+                size: own.length,
+                sha256: createHash('sha256').update(own).digest('hex'),
+            };
+        };
+        fixtures[name] = {
+            ...expected,
+            left: expected.left ?? [],
+            mac: expected.mac ?? 0,
+            ...(expected.keptDots && {
+                keptDots: {
+                    folders: expected.keptDots.folders,
+                    files: expected.keptDots.files.map(hashed),
+                },
+            }),
+            files: expected.files.map(([path, from]) => {
+                const bytes = data[from];
+                if (!bytes && bytes !== null) throw new Error(`${name}: no entry ${from}.`);
+                const own = bytes ?? new Uint8Array(0);
+                return {
+                    path,
+                    size: own.length,
+                    sha256: createHash('sha256').update(own).digest('hex'),
+                };
+            }),
+        };
+    }
+    return {
+        about: "What extracting each fixture in this folder makes (docs/file-tools-design.md, feature (d)), on the web (apps/web/src/lib/extract/fixtures.test.ts) and in the core (crates/hushos-core/src/tools/extract/tests.rs). `ok`: the folders and files made inside the new folder (paths joined by /), each file's size and SHA-256 from the bytes make.ts wrote, the entries left out with why (their paths as the summary shows them), the Mac resource files left out quietly, and the deepest path's parts. Any other outcome is the run's refusal: before anything is made (the caps, the paths, the password) or while inflating (the entry's damage). `ok-but-no-room` plans, and is refused by the room check alone. `keptDots`: what the plan makes with leading dots kept (STRIP_LEADING_DOTS false on every client). `password`: extracted with the table's password; `withoutPassword` and `wrongPassword`: what the run says without one and with another. Written by make.ts; never edit by hand.",
+        password: PASSWORD,
+        fixtures,
+    };
+}
+
 export type Fixture = { name: string; large: boolean; build: () => Uint8Array };
 
 export const FIXTURES: Fixture[] = [
@@ -1810,6 +2327,15 @@ export const FIXTURES: Fixture[] = [
     { name: 'descriptor-crc.zip', large: false, build: descriptorCrcFixture },
     { name: 'macosx-name.zip', large: false, build: macosxNameFixture },
     { name: 'locked-short.zip', large: false, build: lockedShortFixture },
+    { name: 'extract-tree.zip', large: false, build: extractTreeFixture },
+    { name: 'extract-paths.zip', large: false, build: extractPathsFixture },
+    { name: 'extract-links.zip', large: false, build: extractLinksFixture },
+    { name: 'extract-late-crc.zip', large: false, build: extractLateCrcFixture },
+    { name: 'extract-dotfiles.zip', large: false, build: extractDotfilesFixture },
+    { name: 'extract-folders.zip', large: false, build: extractFoldersFixture },
+    { name: 'extract-entries.zip', large: true, build: extractEntriesFixture },
+    { name: 'extract-total.zip', large: true, build: extractTotalFixture },
+    { name: 'extract-roomy.zip', large: true, build: extractRoomyFixture },
     { name: 'front-loaded.zip', large: true, build: frontLoadedFixture },
     { name: 'wide.zip', large: true, build: wideFixture },
     { name: 'folders-2m.zip', large: true, build: folders2MFixture },
@@ -1843,5 +2369,10 @@ if (import.meta.main) {
     } else {
         for (const fixture of FIXTURES.filter((item) => !item.large))
             console.log(writeFixture(fixture.name, FIXTURE_DIR));
+        writeFileSync(
+            join(FIXTURE_DIR, 'extract.json'),
+            `${JSON.stringify(extractTable(), null, 4)}\n`,
+        );
+        console.log(join(FIXTURE_DIR, 'extract.json'));
     }
 }

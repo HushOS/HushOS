@@ -16,7 +16,7 @@ import { answerInterrupted, useInterruptedRuns } from '@/lib/drive/runs/interrup
 /*
  * A run a closed tab left behind (lib/drive/runs/interrupted-runs.ts), one at a time: delete what it made,
  * or keep it. Asked once the drive is open; the row carries ids only, so the question names how
- * many items, not which.
+ * many items, not which (an extraction's says it was one, `tool`: its folder and everything in it).
  */
 export function InterruptedRuns() {
     const queryClient = useQueryClient();
@@ -59,11 +59,13 @@ export function InterruptedRuns() {
             <AlertDialogContent>
                 <AlertDialogHeader>
                     <AlertDialogTitle>
-                        {folder
-                            ? 'Making a folder was interrupted. Delete what was made?'
-                            : count === 1
-                              ? 'Saving a file was interrupted. Delete what was made?'
-                              : `Saving ${count} files was interrupted. Delete what was made?`}
+                        {row.tool === 'extract'
+                            ? 'Extracting into a folder was interrupted. Delete what was made?'
+                            : folder
+                              ? 'Making a folder was interrupted. Delete what was made?'
+                              : count === 1
+                                ? 'Saving a file was interrupted. Delete what was made?'
+                                : `Saving ${count} files was interrupted. Delete what was made?`}
                     </AlertDialogTitle>
                     {/* A folder found after it was asked about may hold more now: deleting it deletes that too. */}
                     {folder && (

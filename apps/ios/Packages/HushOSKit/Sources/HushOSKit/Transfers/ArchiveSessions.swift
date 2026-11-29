@@ -343,6 +343,21 @@ private let controlKey = "com.hushos.archive.control"
 private let refusedKey = "com.hushos.archive.refused"
 
 /*
+ * `work` on the current thread (a tool run's own) with `control` as the archive source's control:
+ * a fetch it makes is given up the moment that run ends. Extraction (Extract.swift) reads its zip
+ * this way inside a ToolRuns run. A 401 a read met there is handed back beside the result.
+ */
+func underArchiveControl<T>(_ control: RunControl, _ work: () throws -> T) -> (Result<T, Error>, refused: Error?) {
+    Thread.current.threadDictionary[controlKey] = control
+    defer {
+        Thread.current.threadDictionary[controlKey] = nil
+        Thread.current.threadDictionary[refusedKey] = nil
+    }
+    let result = Result { try work() }
+    return (result, Thread.current.threadDictionary[refusedKey] as? Error)
+}
+
+/*
  * The object store for an open archive. The core calls `fetch` on the thread of whichever call is
  * reading (each sets its control in the thread's dictionary first), so a fetch is given up the
  * moment that call ends. Padding a call still owed when it ended goes to PaddingDrains.
@@ -832,7 +847,7 @@ public final class OpenArchive: @unchecked Sendable {
     }
 
     /* The store's ranges for one version, as ToolReaders gives a run's reader them, for the archive's life. */
-    private static func archiveSource(api: DriveAPI, versionId: String, workspaceId: String) -> ArchiveSource {
+    static func archiveSource(api: DriveAPI, versionId: String, workspaceId: String) -> ArchiveSource {
         let drains = PaddingDrains.shared
         let born = drains.generation
         let address = ArchiveAddress {

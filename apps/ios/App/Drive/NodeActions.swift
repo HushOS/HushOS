@@ -22,6 +22,8 @@ enum NodeAction: Identifiable {
     case onePdf([Opened])
     /* Edit pages: one PDF, or several to merge, in the list's order. */
     case editPages([Opened])
+    /* Extract a zip into a new folder beside it. */
+    case extract(Opened)
 
     var id: String {
         switch self {
@@ -35,6 +37,7 @@ enum NodeAction: Identifiable {
         case .report(let item): return "report-\(item.id)"
         case .onePdf(let items): return "pdf-" + items.map(\.id).joined(separator: ",")
         case .editPages(let items): return "pages-" + items.map(\.id).joined(separator: ",")
+        case .extract(let item): return "extract-\(item.id)"
         }
     }
 }
@@ -103,6 +106,7 @@ private struct NodeActionSheets: ViewModifier {
                 case .colour(let items): FolderColourSheet(folders: items).environment(store)
                 case .onePdf(let items): ImagesPdfSheet(images: items).environment(store)
                 case .editPages(let items): PdfPagesSheet(files: items).environment(store)
+                case .extract(let item): ExtractSheet(archive: item).environment(store)
                 case .info(let item): InfoSheet(item: item, open: { next in action = next }).environment(store)
                 case .report(let item):
                     ReportSheet(item: item, from: store.mounts.first { $0.share.workspaceId == item.node.workspaceId }?.share.granter.name) { category, reason, email in
@@ -240,6 +244,10 @@ struct NodeMenu: View {
             }
             if PdfPages.takes(item) && store.mayEdit(item) {
                 Button("Edit pages", systemImage: "square.stack") { action = .editPages([item]) }
+            }
+            // A new folder beside it: only where this person may add one.
+            if Extract.takes(item) && store.mayEdit(item) {
+                Button("Extract", systemImage: "archivebox") { action = .extract(item) }
             }
         }
         Section {

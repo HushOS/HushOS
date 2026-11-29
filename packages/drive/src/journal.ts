@@ -152,6 +152,11 @@ export type RunRow = {
     uploadIds: string[];
     at: number;
     /*
+     * What made it, when the next open words its question by it: `extract`, a new folder and its
+     * tree ("Extracting into a folder was interrupted"). A word, never a name.
+     */
+    tool?: 'extract';
+    /*
      * The folders the run saves into (its targets), where every one of its `nodeIds` is made.
      * Someone who isn't a member of the space hears "not found" for an item they can no longer
      * reach as well as for one that isn't there: only while each of these is still found is such

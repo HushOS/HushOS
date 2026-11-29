@@ -174,6 +174,7 @@ const entry = (offset: number, packed: number, name = 'n', index = 0): ZipEntry 
     lock: 'none',
     aes: null,
     link: false,
+    special: false,
 });
 
 describe('overlapping entries', () => {

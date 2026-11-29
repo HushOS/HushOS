@@ -25,6 +25,10 @@ export type RunRow = {
     /* Making: images done of all; saving: the upload's own bytes (`uploadId`). */
     progress: { value: number; max: number } | null;
     uploadId: string | null;
+    /* What the panel's header says once this run alone has ended, when "1 file made" would be wrong (an extraction makes many). */
+    outcome?: string;
+    /* A run of many uploads (an extraction): each one still on its way, shown under this row, never as a row of its own. */
+    claims?: ReadonlySet<string>;
 };
 
 type Live = RunRow & { cancel: () => void };
@@ -77,7 +81,7 @@ export const toolRunRows = {
      */
     forget() {
         epoch++;
-        const claimed = rows.flatMap((row) => (row.uploadId ? [row.uploadId] : []));
+        const claimed = rows.flatMap(claimedBy);
         for (const row of rows) if (!ended(row.phase)) row.cancel();
         rows = [];
         changed();
@@ -94,6 +98,11 @@ export const toolRunRows = {
 };
 
 export const ended = (phase: RunPhase) => phase === 'done' || phase === 'failed';
+
+/* The uploads a run's row stands for: its one result's, and each of a run of many. */
+export function claimedBy(row: Pick<RunRow, 'uploadId' | 'claims'>) {
+    return [...(row.uploadId ? [row.uploadId] : []), ...(row.claims ?? [])];
+}
 
 const EMPTY: readonly Live[] = [];
 export function useToolRunRows() {

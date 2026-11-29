@@ -403,6 +403,8 @@ pub(crate) struct Entry {
     pub aes_strength: u8,
     pub aes_version: u16,
     pub link: bool,
+    /* A Unix device, FIFO or socket (external attributes): never extracted, like a link. */
+    pub special: bool,
 }
 
 /// Each extra field by id (the first of an id wins); a field that overruns the rest is where reading stops.
@@ -571,6 +573,7 @@ pub(crate) fn read_directory(bytes: &[u8], directory: &Directory) -> Result<Vec<
             aes_strength,
             aes_version,
             link: (host == 3 || host == 19) && kind == 0o120000,
+            special: (host == 3 || host == 19) && !matches!(kind, 0 | 0o100000 | 0o040000 | 0o120000),
         });
         at = next;
     }
@@ -824,7 +827,7 @@ fn extension_of(name: &str) -> String {
     }
 }
 
-fn support_of(entry: &Entry) -> &'static str {
+pub(crate) fn support_of(entry: &Entry) -> &'static str {
     if entry.lock == Lock::Other {
         return "encryption";
     }
@@ -1903,6 +1906,36 @@ impl Zip {
         Ok(out)
     }
 
+    /// For extraction: a planned file inflated whole, at most `entry_max` bytes declared (and never
+    /// past the extraction's own cap), held to its declared size at the byte past it and checked to
+    /// its end. No ratio here: the plan refused any entry past the declared ratio before anything
+    /// was made, and the declared size bounds the rest. An archive inside stays a file.
+    pub fn extract(
+        &self,
+        source: &dyn RangeRead,
+        index: u32,
+        entry_max: u64,
+        password: Option<&[u8]>,
+    ) -> Result<Vec<u8>> {
+        let listing = self.listing()?;
+        let entry = Self::entry(&listing, index)?;
+        if entry.special {
+            return Err(ArchiveError::Refused { code: "special".into() });
+        }
+        if entry.size > entry_max.min(super::extract::EXTRACT_MAX_ENTRY_BYTES) {
+            return Err(ArchiveError::Refused { code: "entry-too-large".into() });
+        }
+        let mut out = Vec::with_capacity(entry.size as usize);
+        self.inflate(source, entry, false, password, false, &mut |chunk| {
+            out.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        if out.len() as u64 != entry.size {
+            return refused(Refusal::Short);
+        }
+        Ok(out)
+    }
+
     /// The rules a preview meets without its size limit, the bytes thrown away (the shared table).
     #[cfg(test)]
     pub fn check(&self, source: &dyn RangeRead, index: u32, password: Option<&[u8]>) -> Result<()> {
@@ -2300,6 +2333,28 @@ impl ZipArchiveSession {
         Ok(())
     }
 
+    /// What extracting the archive into a new folder makes (`ExtractPlan`), from the listing alone,
+    /// with no entry over `entry_bytes` (`extract_limits`): refused with the run's code (the caps,
+    /// "method", "encryption", "empty") before anything is made.
+    pub fn extraction_plan(&self, entry_bytes: u64) -> Result<super::extract::ExtractPlan> {
+        self.after(self.zip.extraction_plan(entry_bytes))
+    }
+
+    /// One planned file of an extraction (`ExtractFile::index`), inflated whole under `control`, at
+    /// most `entry_bytes` declared, checked to its end (its size, CRC or AES code), with the
+    /// password held. Kept in memory by the app until uploaded, never written to a file.
+    pub fn extract_file(&self, index: u32, entry_bytes: u64, control: Arc<RunControl>) -> Result<Vec<u8>> {
+        let _turn = lock(&self.turn);
+        let password = self.zip.password();
+        let used = password.as_deref().map(Vec::as_slice);
+        let result = self
+            .reader(&control)
+            .and_then(|source| self.zip.extract(source.as_ref(), index, entry_bytes, used));
+        let bytes = self.judged(index, used, &control, result)?;
+        control.check()?;
+        Ok(bytes)
+    }
+
     /// The same archive, open a second time with the listing and the password it holds and a
     /// reader of its own, so a long call (a download) on one doesn't hold up the other's (a
     /// preview). Each is closed on its own, and sign-out must close both.
@@ -2330,4 +2385,4 @@ impl Drop for ZipArchiveSession {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

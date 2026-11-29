@@ -6,6 +6,7 @@ import {
     EyeIcon,
     FileImageIcon,
     FileStackIcon,
+    FolderOutputIcon,
     FileTextIcon,
     FlagIcon,
     FolderInputIcon,
@@ -48,6 +49,7 @@ import {
 import { formatBytes, nodeSize } from '@/lib/drive/drive';
 import { pdfable } from '@/lib/images-pdf/limits';
 import { isPdf } from '@/lib/pdf-tools/names';
+import { isExtractable } from '@/lib/extract/entry';
 import { Menu as MenuPrimitive } from '@base-ui/react/menu';
 import { useState, useSyncExternalStore } from 'react';
 
@@ -125,7 +127,19 @@ export type NodeActions = {
     onImagesPdf?: ((nodes: DriveNode[]) => void) | null;
     /* Edit pages on PDFs: where results may be saved into the folder these items are in. */
     onPdfPages?: ((nodes: DriveNode[]) => void) | null;
+    /* Extract a zip into a new folder beside it: where results may be saved into its folder. */
+    onExtract?: ((node: DriveNode) => void) | null;
 };
+
+/* Extract for one zip, or null. */
+export function extractEntry(
+    targets: DriveNode[],
+    onExtract: ((node: DriveNode) => void) | null | undefined,
+): MenuEntry | null {
+    const [only] = targets;
+    if (!onExtract || targets.length !== 1 || !only || !isExtractable(only)) return null;
+    return { label: 'Extract', icon: FolderOutputIcon, onSelect: () => onExtract(only) };
+}
 
 /* Edit pages for a selection that is all PDFs (one is edited, several are merged), or null. */
 export function pdfPagesEntry(
@@ -188,6 +202,8 @@ export function nodeEntries(
     if (convert) open.push(convert);
     const pages = pdfPagesEntry(targets, actions.onPdfPages);
     if (pages) open.push(pages);
+    const extract = extractEntry(targets, actions.onExtract);
+    if (extract) open.push(extract);
     const organise: MenuEntry[] = [];
     if (onRename && !many)
         organise.push({
@@ -451,6 +467,7 @@ export function NodeSelectionBar({
     onColour,
     onImagesPdf,
     onPdfPages,
+    onExtract,
 }: {
     selection: DriveNode[];
     own: boolean;
@@ -476,6 +493,8 @@ export function NodeSelectionBar({
     onImagesPdf?: ((nodes: DriveNode[]) => void) | null;
     /* Edit pages; absent where results may not be saved here. */
     onPdfPages?: ((nodes: DriveNode[]) => void) | null;
+    /* Extract; absent where results may not be saved here. */
+    onExtract?: ((node: DriveNode) => void) | null;
 }) {
     // Rows leave the list as each lands in the trash. The bar keeps what it was acting on until
     // the batch is done: its count and its actions (Share and Rename would appear for the last
@@ -489,9 +508,15 @@ export function NodeSelectionBar({
     const canColour = Boolean(onColour) && items.every((node) => node.kind === 'folder');
     const convert = convertEntry(items, onImagesPdf);
     const pages = pdfPagesEntry(items, onPdfPages);
+    const extract = extractEntry(items, onExtract);
     /* What More holds on a wide screen: Convert, Edit pages, Colour, Versions, Info, Select all. */
     const moreWide =
-        Boolean(convert) || Boolean(pages) || canColour || items.length === 1 || !allSelected;
+        Boolean(convert) ||
+        Boolean(pages) ||
+        Boolean(extract) ||
+        canColour ||
+        items.length === 1 ||
+        !allSelected;
     return (
         <SelectionBar label={`${items.length} selected`} onClear={onClear}>
             {single && own && (
@@ -600,6 +625,11 @@ export function NodeSelectionBar({
                     {pages && (
                         <DropdownMenuItem onClick={pages.onSelect}>
                             <FileStackIcon aria-hidden="true" /> {pages.label}
+                        </DropdownMenuItem>
+                    )}
+                    {extract && (
+                        <DropdownMenuItem onClick={extract.onSelect}>
+                            <FolderOutputIcon aria-hidden="true" /> {extract.label}
                         </DropdownMenuItem>
                     )}
                     {canColour && (
