@@ -13,10 +13,7 @@ import { mailSubjects, newPage, PASSWORD, registerAccount } from './helpers';
  * sign-in page's first load.
  */
 
-const twoStepOn = process.env.TWO_STEP_ENABLED === 'true';
-
 test.beforeEach(({ browserName }) => {
-    test.skip(!twoStepOn, 'Two-step sign-in is off (TWO_STEP_ENABLED).');
     // The virtual authenticator is the DevTools protocol's, which only Chromium speaks.
     test.skip(browserName !== 'chromium', 'The virtual authenticator needs Chromium.');
 });

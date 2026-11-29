@@ -80,7 +80,7 @@ class ApprovalInboxTest {
 
     @Test
     fun requestsAreListedAndAnsweredOnAServerThatHasTwoStepSwitchedOff(): Unit = runBlocking {
-        // TWO_STEP_ENABLED is off: the settings route answers 501, and the approvals routes answer as they always do.
+        // An older self-hosted server with TWO_STEP_ENABLED off: the settings route answers 501, and the approvals routes answer as they always do.
         val approvals = ApprovalServer()
         approvals.asked()
         val asked: MutableList<String> = Collections.synchronizedList(mutableListOf())

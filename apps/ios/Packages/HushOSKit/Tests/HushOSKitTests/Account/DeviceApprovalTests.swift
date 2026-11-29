@@ -1319,7 +1319,7 @@ private final class LimitBox: @unchecked Sendable {
     }
 
     @Test func aRequestIsListedAndAnsweredOnAServerThatHasTwoStepSetupOff() async throws {
-        // TWO_STEP_ENABLED off: the settings route answers 501, and an account that already has the step is still
+        // An older self-hosted server with TWO_STEP_ENABLED off: the settings route answers 501, and an account that already has the step is still
         // asked for it. The list is the approvals routes' alone.
         let server = ApprovalServer()
         _ = server.asked()

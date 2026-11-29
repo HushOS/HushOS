@@ -29,7 +29,6 @@ let edge: Edge;
 
 beforeAll(async () => {
     edge = await loadEdge({
-        TWO_STEP_ENABLED: 'true',
         WEBAUTHN_ANDROID_ORIGINS: ANDROID,
         ANDROID_APP_CERT_SHA256: VOUCHED,
     });

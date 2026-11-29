@@ -7,7 +7,7 @@ import { ZONE } from './morning-zone';
 /*
  * Not a test: the pictures of two-step sign-in for the blog post (two-step-sign-in.mdx), taken
  * from a fresh account, so they never show anyone's data. Run on demand, against a server with
- * TWO_STEP_ENABLED=true and TRUSTED_COUNTRY_HEADER=cf-ipcountry, TRUSTED_REGION_HEADER=cf-region,
+ * TRUSTED_COUNTRY_HEADER=cf-ipcountry, TRUSTED_REGION_HEADER=cf-region,
  * TRUSTED_CITY_HEADER=cf-ipcity (the place in the approval prompt comes from those headers):
  * `SCREENSHOTS=1 bunx playwright test e2e/screenshots-two-step.spec.ts --project=chromium`.
  * Output lands in apps/web/src/screenshots, as e2e/screenshots.spec.ts's does.
@@ -21,7 +21,6 @@ import { ZONE } from './morning-zone';
  */
 
 test.skip(!process.env.SCREENSHOTS, 'Screenshots are taken on demand.');
-test.skip(process.env.TWO_STEP_ENABLED !== 'true', 'Two-step sign-in is off (TWO_STEP_ENABLED).');
 
 // A press that finds nothing fails here, not at the end of the run.
 test.use({ actionTimeout: 30_000 });

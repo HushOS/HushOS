@@ -12,29 +12,11 @@ import {
 } from './helpers';
 
 /*
- * Two-step sign-in in the web app (docs/two-step-design.md), against a server that offers it
- * (TWO_STEP_ENABLED=true): turning it on with an authenticator app whose codes the test
+ * Two-step sign-in in the web app (docs/two-step-design.md): turning it on with an authenticator app whose codes the test
  * computes itself from the key the page shows, signing in with a code, a backup code and the
  * recovery phrase, a wrong code, the step inside Change password, a second browser, a reply
  * that never arrives, a browser signed in before the step was on, and turning it off again.
- *
- * Whether two-step sign-in is on is this run's TWO_STEP_ENABLED (from the environment or .env,
- * as the server reads it). The server must agree: one that says otherwise fails the file
- * rather than letting it skip. With it off, the one test left checks that nothing is offered.
  */
-
-// As the server reads it: off unless set to true.
-const twoStepOn = process.env.TWO_STEP_ENABLED === 'true';
-
-test.beforeAll(async ({ request }) => {
-    // Asked without a session: a server with two-step off answers 501 before it looks for
-    // one, and a server with it on answers that nobody is signed in.
-    const answer = await request.get('/api/auth/two-step');
-    expect(
-        answer.status() !== 501,
-        `TWO_STEP_ENABLED is ${twoStepOn ? 'on' : 'off'} here, and the server must say the same`,
-    ).toBe(twoStepOn);
-});
 
 const dialog = (p: Page) => p.locator('[data-slot=dialog-content]');
 const section = (p: Page) => p.getByRole('region', { name: 'Two-step sign-in' });
@@ -166,24 +148,18 @@ async function enterPassword(page: Page, email: string, password = PASSWORD) {
 const stepHeading = (p: Page) => p.getByRole('heading', { name: 'One more step' });
 const inApp = (p: Page) => expect(p).toHaveURL(/\/app/, { timeout: 60_000 });
 
-test('with two-step off, Account offers nothing about it', async ({ browser }) => {
-    test.skip(twoStepOn, 'Two-step sign-in is on (TWO_STEP_ENABLED).');
-    test.setTimeout(300_000);
-    const { page } = await account(browser);
-    await expect(section(page)).toHaveCount(0);
-    await expect(page.getByText('Two-step sign-in')).toHaveCount(0);
-    await page.context().close();
-});
-
 test('turning it on shows the codes once, and a code, a backup code or the phrase then signs in', async ({
     browser,
+    browserName,
 }) => {
-    test.skip(!twoStepOn, 'Two-step sign-in is off (TWO_STEP_ENABLED).');
     test.setTimeout(420_000);
+    // The copies are read back from the clipboard, which WebKit under Playwright cannot grant:
+    // there the rest of the flow runs without them.
+    const copies = browserName === 'chromium';
     const { page, email, phrase } = await account(browser);
-    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    if (copies) await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await expect(section(page).locator('[data-two-step=off]')).toBeVisible();
-    const { app, codes } = await turnOn(page, { copyKey: true });
+    const { app, codes } = await turnOn(page, { copyKey: copies });
 
     // Ten codes, shown once, to copy or to keep as a file made here.
     expect(codes).toHaveLength(10);
@@ -199,11 +175,13 @@ test('turning it on shows the codes once, and a code, a backup code or the phras
     expect(saved).toContain(email);
     await expect(dialog(page).getByRole('button', { name: 'Print' })).toHaveCount(0);
     // Copied, they are ten lines on the clipboard, cleared again like any other secret.
-    await dialog(page).getByRole('button', { name: 'Copy', exact: true }).click();
-    await expect(toasts(page).filter({ hasText: 'Backup codes copied' })).toContainText(
-        'Cleared from the clipboard in two minutes.',
-    );
-    expect((await clipboard(page)).split('\n')).toEqual(codes);
+    if (copies) {
+        await dialog(page).getByRole('button', { name: 'Copy', exact: true }).click();
+        await expect(toasts(page).filter({ hasText: 'Backup codes copied' })).toContainText(
+            'Cleared from the clipboard in two minutes.',
+        );
+        expect((await clipboard(page)).split('\n')).toEqual(codes);
+    }
     await dialog(page).getByRole('button', { name: 'Done' }).click();
     await expect(dialog(page)).toHaveCount(0);
 
@@ -275,7 +253,6 @@ test('turning it on shows the codes once, and a code, a backup code or the phras
 test('changing the password asks for the step in the same dialog, keeps this browser signed in, and a second browser is asked for it', async ({
     browser,
 }) => {
-    test.skip(!twoStepOn, 'Two-step sign-in is off (TWO_STEP_ENABLED).');
     test.setTimeout(420_000);
     const { page, email } = await account(browser);
     const { app } = await turnOn(page);
@@ -361,7 +338,6 @@ test('changing the password asks for the step in the same dialog, keeps this bro
 test('new backup codes replace the old ones, and turning it off needs the step and leaves the password alone', async ({
     browser,
 }) => {
-    test.skip(!twoStepOn, 'Two-step sign-in is off (TWO_STEP_ENABLED).');
     test.setTimeout(420_000);
     const { page, email } = await account(browser);
     const { app, codes } = await turnOn(page);
@@ -438,7 +414,6 @@ test('new backup codes replace the old ones, and turning it off needs the step a
 test('a browser signed in before the step was on is asked for it when it unlocks, and is removed when the person says so', async ({
     browser,
 }) => {
-    test.skip(!twoStepOn, 'Two-step sign-in is off (TWO_STEP_ENABLED).');
     test.setTimeout(480_000);
     const { page, email } = await account(browser);
     // A second browser signs in while the password alone is enough.
@@ -529,7 +504,6 @@ const wordsOn = async (p: Page) =>
 test('someone with only their recovery phrase resets the password and is not stranded: the new phrase passes the step and is shown', async ({
     browser,
 }) => {
-    test.skip(!twoStepOn, 'Two-step sign-in is off (TWO_STEP_ENABLED).');
     test.setTimeout(480_000);
     const { page, email, phrase } = await account(browser);
     await turnOn(page);
@@ -575,7 +549,6 @@ test('someone with only their recovery phrase resets the password and is not str
 test('when the sign-in after a reset does not happen, the new phrase is shown on the reset page, and it is what gets the person back in', async ({
     browser,
 }) => {
-    test.skip(!twoStepOn, 'Two-step sign-in is off (TWO_STEP_ENABLED).');
     test.setTimeout(480_000);
     const { page, email, phrase } = await account(browser);
     await turnOn(page);
@@ -621,7 +594,6 @@ test('when the sign-in after a reset does not happen, the new phrase is shown on
 test('a new recovery phrase whose reply is lost does not lock out someone with only their phrase: the new words are shown before the sign-in that needs them', async ({
     browser,
 }) => {
-    test.skip(!twoStepOn, 'Two-step sign-in is off (TWO_STEP_ENABLED).');
     test.setTimeout(480_000);
     const { page, email, phrase } = await account(browser);
     await turnOn(page);
@@ -689,7 +661,6 @@ test('a new recovery phrase whose reply is lost does not lock out someone with o
 test('a new recovery phrase is shown at once wherever the person lands, and is gone once saved: nothing of it is left for the signed-out screen', async ({
     browser,
 }) => {
-    test.skip(!twoStepOn, 'Two-step sign-in is off (TWO_STEP_ENABLED).');
     test.setTimeout(480_000);
     const { page, email, phrase } = await account(browser);
     const { app } = await turnOn(page);

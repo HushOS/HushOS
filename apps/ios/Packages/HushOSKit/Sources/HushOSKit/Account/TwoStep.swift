@@ -1055,9 +1055,8 @@ public enum TwoStep {
 
     /*
      * A step for a change this session makes. Nil when the account has no step (409): the change
-     * goes without one. The route does not look at TWO_STEP_ENABLED (only setting the step up and
-     * managing it answer 501 while that is off): an account that has the step is asked for it on
-     * every server.
+     * goes without one. An account that has the step is asked for it on every server, an older
+     * self-hosted one that answers 501 to setting the step up (its TWO_STEP_ENABLED off) included.
      */
     public static func challenge(
         _ purpose: StepPurpose, adverts: StepAdverts = .stored, linkHost: String? = Passkeys.linkHost, device: Bool? = nil

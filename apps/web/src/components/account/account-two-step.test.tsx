@@ -59,11 +59,6 @@ vi.mock('@/lib/platform/sounds', () => ({ cue: vi.fn() }));
 vi.mock('@/lib/drive/drive', () => ({ formatDay: () => '13 Nov', formatTime: () => '14:08' }));
 const toasts = vi.fn();
 vi.mock('@/components/ui/toast', () => ({ toast: { add: (toast: unknown) => toasts(toast) } }));
-// The server's flag, which this page asks a server function for: on.
-vi.mock('@/lib/auth/two-step', async (original) => ({
-    ...(await original<Record<string, unknown>>()),
-    useTwoStepEnabled: () => true,
-}));
 const { AccountTwoStep } = await import('./account-two-step');
 
 const user = { id: 'user-1', email: 'maya@example.com', name: 'Maya', credentialVersion: 1 };

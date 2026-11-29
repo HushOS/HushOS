@@ -378,8 +378,7 @@ export const authApi = new Elysia()
             return result;
         },
     )
-    // Two-step sign-in (docs/two-step-design.md). Setting it up and managing it answer 501 while
-    // TWO_STEP_ENABLED is off; an account that already has the step is asked for it regardless.
+    // Two-step sign-in (docs/two-step-design.md).
     .get(
         '/auth/two-step',
         {

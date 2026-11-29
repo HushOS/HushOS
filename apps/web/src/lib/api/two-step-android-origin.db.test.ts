@@ -20,7 +20,6 @@ const OTHER_APP = 'android:apk-key-hash:_-7d3Nva2djX1tXU09LR0M_OzczLysrJyMfGxcTD
 let edge: Edge;
 beforeAll(async () => {
     edge = await loadEdge({
-        TWO_STEP_ENABLED: 'true',
         WEBAUTHN_ANDROID_ORIGINS: '',
         ANDROID_APP_CERT_SHA256: FINGERPRINT,
     });

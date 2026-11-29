@@ -14,11 +14,7 @@ import { landedOnHome, mailSubjects, newPage, PASSWORD, registerAccount } from '
  * offered the method while the devices are newer than seven days.
  */
 
-const twoStepOn = process.env.TWO_STEP_ENABLED === 'true';
-
-test.beforeEach(() => {
-    test.skip(!twoStepOn, 'Two-step sign-in is off (TWO_STEP_ENABLED).');
-});
+test.beforeEach(() => {});
 
 const dialog = (p: Page) => p.locator('[data-slot=dialog-content]');
 const section = (p: Page) => p.getByRole('region', { name: 'Two-step sign-in' });

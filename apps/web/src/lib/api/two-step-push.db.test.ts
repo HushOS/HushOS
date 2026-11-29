@@ -37,7 +37,6 @@ const relay = { down: false };
 
 beforeAll(async () => {
     edge = await loadEdge({
-        TWO_STEP_ENABLED: 'true',
         NOTIFICATIONS_ENABLED: 'true',
         PUSH_RELAY_URL: RELAY,
     });

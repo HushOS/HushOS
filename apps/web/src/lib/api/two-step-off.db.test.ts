@@ -11,19 +11,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import { appCode, loadEdge, type Account, type Edge } from '@/test/auth-edge.server';
 
 /*
- * TWO_STEP_ENABLED off, which is how every instance runs until the apps that answer the step
- * are out (docs/two-step-design.md 6, 8), through the HTTP edge, real OPAQUE and Postgres.
- * Two things must hold. An account without the step meets exactly today's sign-in, password
- * change and deletion: the same replies, the same cookies, nothing new stored. And the flag
- * only decides who may turn the step on: an account that already has it is still asked.
+ * Accounts with the step off and on, through the HTTP edge, real OPAQUE and Postgres
+ * (docs/two-step-design.md 6, 8). Two things must hold. An account without the step meets
+ * exactly the sign-in, password change and deletion it always has: the same replies, the same
+ * cookies, nothing new stored. And an account that has it is asked for it, at sign-in and at a
+ * change, with a client that can't answer it told to update.
  */
 
 let edge: Edge;
 const b64 = (bytes: number) => randomBytes(bytes).toString('base64url');
 
 beforeAll(async () => {
-    // Nothing set: the default is what is under test.
-    vi.stubEnv('TWO_STEP_ENABLED', '');
     edge = await loadEdge();
 });
 beforeEach(async () => {
@@ -126,41 +124,23 @@ async function withStep(who: Account, cookie: string) {
     return { id, secret: base32(secret) };
 }
 
-describe('with TWO_STEP_ENABLED off', () => {
-    test('nobody can turn the step on or manage it: every such route answers 501', async () => {
-        const { cookie } = await signedIn();
-        const off = {
-            status: 501,
-            body: { message: 'Two-step sign-in isn’t available on this server.' },
-        };
-        const change = { attemptToken: b64(32), finishLoginRequest: b64(64) };
-        const id = randomUUID();
-        for (const [method, path, body] of [
-            ['GET', '/two-step', undefined],
-            ['POST', '/two-step/reauth', { startLoginRequest: b64(64) }],
-            ['POST', '/two-step/totp', change],
-            ['POST', `/two-step/totp/${id}/confirm`, { code: '123456' }],
-            ['DELETE', `/two-step/methods/${id}`, change],
-            ['POST', '/two-step/backup-codes', change],
-            ['GET', '/security-events', undefined],
-        ] as const)
-            expect(
-                await edge.call(method, path, body, { cookie }),
-                `${method} ${path}`,
-            ).toMatchObject(off);
-        expect(await twoStepRows()).toEqual(NOTHING);
-        // An account without the step has no step to be challenged for.
-        expect(
-            (await edge.call('POST', '/two-step/challenge', { purpose: 'password' }, { cookie }))
-                .status,
-        ).toBe(409);
-    }, 60_000);
-
+describe('an account with the step off, and one with it on', () => {
     test('an account without the step signs in, changes its password and is deleted exactly as before', async () => {
         const who = await edge.account();
         // Sign-in: the reply and the cookie, whether or not the client says it could answer a step.
         const first = await edge.signIn(who);
         expect(first.status).toBe(200);
+        // No step to be challenged for: 409, which a client takes as going ahead without one.
+        expect(
+            (
+                await edge.call(
+                    'POST',
+                    '/two-step/challenge',
+                    { purpose: 'password' },
+                    { cookie: first.session! },
+                )
+            ).status,
+        ).toBe(409);
         expect(Object.keys(first.body).sort()).toEqual(['device', 'envelope', 'user']);
         expect(first.body.device).toEqual({
             id: expect.any(String),
@@ -240,9 +220,9 @@ describe('with TWO_STEP_ENABLED off', () => {
         });
         expect(passed.status).toBe(200);
         expect(passed.session).toBeTruthy();
-        // But nothing about the step can be seen or changed while the flag is off.
+        // And its settings show the step on, where it can be managed.
         expect(
-            (await edge.call('GET', '/two-step', undefined, { cookie: passed.session })).status,
-        ).toBe(501);
+            await edge.call('GET', '/two-step', undefined, { cookie: passed.session }),
+        ).toMatchObject({ status: 200, body: { on: true } });
     }, 120_000);
 });
