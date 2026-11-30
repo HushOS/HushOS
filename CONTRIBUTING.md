@@ -194,7 +194,7 @@ Drive reserves an upload's ciphertext size against the allowance before any byte
 - A non-exportable Web Crypto device key in IndexedDB protects an encrypted account-key bundle in localStorage (Zustand persist).
 - A refresh or new tab restores that key only after checking a live server session and the credential revision.
 - Lock or sign-out removes saved device access in every tab.
-- The server session slides. It ends after seven days without a request, and never lasts beyond thirty days from sign-in.
+- The server session slides. It ends after thirty days without a request, and never lasts beyond ninety days from sign-in.
 
 Non-exportability does not stop XSS: a compromised origin can still misuse a saved device key.
 
