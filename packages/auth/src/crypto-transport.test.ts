@@ -67,3 +67,37 @@ test('with nothing to finish the worker ends at once; a request that never answe
     expect(stuck.terminated()).toBe(true);
     await expect(never).rejects.toThrow('locked');
 });
+
+test('a request waiting its turn behind a slow PUT is not timed out: its clock starts when the worker begins it', async () => {
+    vi.useFakeTimers();
+    const fake = fakeWorker();
+    const message = (data: Record<string, unknown>) =>
+        fake.worker.onmessage?.({ data } as MessageEvent);
+    const transport = createBrowserCryptoTransport(() => fake.worker as unknown as Worker);
+    // A part's PUT on a slow line: progress every 30 s for three minutes, each resetting its own clock.
+    const send = transport.request('driveUploadSend' as never, {} as never, {
+        idleTimeoutMs: 120_000,
+    });
+    // A streamed file's next piece, queued behind it in the worker, with the ordinary 60 s.
+    const append = transport.request('driveSourceAppend' as never, {} as never);
+    const [sendId, appendId] = fake.posted.map((posted) => posted.id);
+    for (let second = 30; second <= 180; second += 30) {
+        await vi.advanceTimersByTimeAsync(30_000);
+        message({ id: sendId, progress: { loaded: second } });
+    }
+    expect(fake.terminated()).toBe(false);
+    message({ id: sendId, result: { ok: true } });
+    await expect(send).resolves.toEqual({ ok: true });
+    // Its turn: from here it has its own 60 s, and answering in time keeps the worker.
+    message({ id: appendId, started: true });
+    await vi.advanceTimersByTimeAsync(59_000);
+    message({ id: appendId, result: { base: 0, end: 1 } });
+    await expect(append).resolves.toEqual({ base: 0, end: 1 });
+    expect(fake.terminated()).toBe(false);
+    // One that has begun and goes silent past its time still locks.
+    const stuck = transport.request('driveSourceAppend' as never, {} as never);
+    stuck.catch(() => {});
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fake.terminated()).toBe(true);
+    await expect(stuck).rejects.toThrow('locked');
+});

@@ -72,7 +72,7 @@ fn bytes_of(name: &str) -> Vec<u8> {
         ),
         // make.ts's: 300 MiB of one 4 KiB pattern, past what is held, and a small file beside it.
         "extract-stream.zip" => {
-            let (packed, crc) = deflated_blocks(&pattern(), 300);
+            let (packed, crc) = deflated_blocks(300);
             write_zip(
                 &[
                     Spec {
@@ -429,34 +429,32 @@ impl Pieces {
     }
 }
 
-/* `block` repeated `mib` times, deflated a MiB at a time (as deflated_zeros does), with its CRC. */
-fn deflated_blocks(block: &[u8], mib: u64) -> (Vec<u8>, u32) {
-    assert_eq!(block.len() as u64, MIB);
-    let mut compressor = flate2::Compress::new(flate2::Compression::best(), false);
-    let mut one = Vec::with_capacity(block.len());
-    compressor.compress_vec(block, &mut one, flate2::FlushCompress::Full).unwrap();
-    let mut out = Vec::with_capacity(one.len() * mib as usize + 2);
-    for _ in 0..mib {
+/* MiBs `0..mib` of make.ts's streamed file, each deflated on its own (as deflated_zeros does), with their CRC. */
+fn deflated_blocks(mib: u64) -> (Vec<u8>, u32) {
+    let mut out = Vec::new();
+    let mut crc = crc32fast::Hasher::new();
+    for n in 0..mib {
+        let block = streamed_block(n as u32);
+        let mut compressor = flate2::Compress::new(flate2::Compression::best(), false);
+        let mut one = Vec::with_capacity(block.len());
+        compressor.compress_vec(&block, &mut one, flate2::FlushCompress::Full).unwrap();
         out.extend_from_slice(&one);
+        crc.update(&block);
     }
     out.extend_from_slice(&[0x03, 0x00]);
-    let mut unit = crc32fast::Hasher::new();
-    unit.update(block);
-    let mut total = crc32fast::Hasher::new();
-    for _ in 0..mib {
-        total.combine(&unit);
-    }
-    (out, total.finalize())
+    (out, crc.finalize())
 }
 
 /*
- * make.ts's streamed MiB, deflating about 70:1: 4 KiB that look like nothing, over and over (under the
- * plan's 200:1), the fixtures' canary at its head.
+ * make.ts's streamed MiB `n`, deflating about 70:1: the fixtures' canary at its head, then `n` (four
+ * bytes, big-endian), so a piece out of order or twice shows; the rest 4 KiB that look like nothing,
+ * over and over (under the plan's 200:1).
  */
-fn pattern() -> Vec<u8> {
+fn streamed_block(n: u32) -> Vec<u8> {
     let mut block = fixed(77, 4096).repeat(256);
     let canary = b"HUSHOS-CANARY-ZIP-5b1e9c";
     block[..canary.len()].copy_from_slice(canary);
+    block[canary.len()..canary.len() + 4].copy_from_slice(&n.to_be_bytes());
     block
 }
 
@@ -469,9 +467,8 @@ fn deflated_entry(name: &str, packed: Vec<u8>, size: u64, crc: u32) -> Vec<u8> {
 
 #[test]
 fn an_entry_past_the_old_cap_streams_byte_exact_a_mib_at_a_time() {
-    let block = pattern();
     let mib = 300;
-    let (packed, crc) = deflated_blocks(&block, mib);
+    let (packed, crc) = deflated_blocks(mib);
     let size = mib * MIB;
     assert!(size > EXTRACT_HOLD_BYTES && size <= 200 * packed.len() as u64);
     let (session, control) = session_of(deflated_entry("big.bin", packed, size, crc));
@@ -479,30 +476,25 @@ fn an_entry_past_the_old_cap_streams_byte_exact_a_mib_at_a_time() {
     let plan = session.extraction_plan().unwrap();
     assert_eq!(plan.files.len(), 1);
     assert_eq!(plan.files[0].size, size);
-    // Held, it is refused; streamed, it comes whole, each byte where the archive has it.
+    // Held, it is refused; streamed, it comes whole, each MiB in its place (each carries its number).
     let held = session.extract_file(plan.files[0].index, EXTRACT_HOLD_BYTES, control.clone());
     assert_eq!(held.err().map(code).as_deref(), Some("entry-too-large"));
+    #[derive(Default)]
     struct Checked {
-        block: Vec<u8>,
-        at: std::sync::Mutex<(u64, usize)>,
+        pieces: std::sync::Mutex<u32>,
     }
     impl EntrySink for Checked {
         fn write(&self, chunk: Vec<u8>) -> std::result::Result<(), crate::FetchError> {
-            let mut at = self.at.lock().unwrap();
-            let start = (at.0 % MIB) as usize;
-            // A piece is never longer than a MiB, so it spans at most the end of one block and the start of the next.
-            let first = (self.block.len() - start).min(chunk.len());
-            assert_eq!(&chunk[..first], &self.block[start..start + first], "at {}", at.0);
-            assert_eq!(&chunk[first..], &self.block[..chunk.len() - first], "at {}", at.0);
-            at.0 += chunk.len() as u64;
-            at.1 += 1;
-            assert!(chunk.len() as u64 == MIB || at.0 == 300 * MIB, "a short piece before the end");
+            let mut n = self.pieces.lock().unwrap();
+            // A piece is exactly a MiB, so each is one of the file's MiBs, in order.
+            assert!(chunk == streamed_block(*n), "piece {} is not MiB {}", *n, *n);
+            *n += 1;
             Ok(())
         }
     }
-    let sink = Arc::new(Checked { block, at: std::sync::Mutex::new((0, 0)) });
+    let sink = Arc::new(Checked::default());
     session.extract_file_to(plan.files[0].index, sink.clone(), control).unwrap();
-    assert_eq!(*sink.at.lock().unwrap(), (size, 300));
+    assert_eq!(*sink.pieces.lock().unwrap(), 300);
 }
 
 #[test]

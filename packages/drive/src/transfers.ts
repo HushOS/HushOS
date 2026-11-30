@@ -395,12 +395,14 @@ type Internal = {
     /* A produced result (EnqueueInput.produced): never journaled, a version race is `stale`. */
     produced: Produced | null;
     /*
-     * A fed file's progress (MemoryFile.feed): bytes moved to the worker (`appended`), let go of
-     * there once stored (`trimmed`), and whether the producer ended with every byte (`complete`).
-     * `room` wakes the feed's pump when a trim makes room.
+     * A fed file's progress (MemoryFile.feed): bytes moved to the worker (`appended`), asked to be
+     * let go of there once stored (`trimming`) and confirmed let go of (`trimmed`, from the worker's
+     * answer), and whether the producer ended with every byte (`complete`). `room` wakes the feed's
+     * pump when a confirmed trim makes room.
      */
     stream: {
         appended: number;
+        trimming: number;
         trimmed: number;
         complete: boolean;
         room: (() => void) | null;
@@ -601,6 +603,23 @@ function onlyHere(origin: UploadOrigin) {
 function detached(file: MemoryFile) {
     if (file.feed) return file.feed.started;
     return file.parts.reduce((total, part) => total + part.byteLength, 0) !== file.size;
+}
+
+/*
+ * Buffers a feed's pieces already moved to the worker: a piece is moved whole (transferred), so one
+ * that is a view onto a larger buffer, or onto one an earlier piece moved, is copied first, as
+ * ownedParts does for the save path. Moving the whole would detach bytes another piece still holds.
+ */
+const fedBuffers = new WeakSet<ArrayBufferLike>();
+function ownedPiece(bytes: Uint8Array) {
+    const whole =
+        bytes.buffer instanceof ArrayBuffer &&
+        bytes.byteOffset === 0 &&
+        bytes.byteLength === bytes.buffer.byteLength &&
+        !fedBuffers.has(bytes.buffer);
+    const owned = whole ? bytes : bytes.slice();
+    fedBuffers.add(owned.buffer);
+    return owned;
 }
 
 /*
@@ -961,6 +980,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     async function pump(u: Internal, feed: UploadFeed, sourceId: string) {
         const stream: NonNullable<Internal['stream']> = {
             appended: 0,
+            trimming: 0,
             trimmed: 0,
             complete: false,
             room: null,
@@ -974,14 +994,15 @@ export function createTransferManager(options: TransferManagerOptions) {
                     await new Promise<void>((resolve) => (stream.room = resolve));
                     if (!current()) return;
                 }
-                const bytes = await feed.take();
+                const taken = await feed.take();
                 if (!current()) return;
-                if (bytes === null) {
+                if (taken === null) {
                     stream.complete = true;
                     void schedule();
                     return;
                 }
-                // Moved, never copied: its length is taken before the buffer is detached.
+                // Moved, never copied unless it shares its buffer: its length is taken before the buffer is detached.
+                const bytes = ownedPiece(taken);
                 const length = bytes.byteLength;
                 const transfer = bytes.buffer instanceof ArrayBuffer ? [bytes.buffer] : [];
                 await rpc('driveSourceAppend', { sourceId, bytes }, { transfer });
@@ -995,20 +1016,38 @@ export function createTransferManager(options: TransferManagerOptions) {
             fail(u, error instanceof Error ? error.message : 'The upload failed.');
         }
     }
-    /* The store has a fed file's parts up to the first missing one: what is below it goes, here and in the worker. */
+    /*
+     * The store has a fed file's parts up to the first missing one: the worker is asked to let go of
+     * what is below it, and only once it says what it let go of (its new base) are those pieces given
+     * back here (their room in the budget) and the pump woken. A trim the worker refused gives back
+     * nothing: the upload fails, as a source it can no longer read would.
+     */
     function trimStored(u: Internal) {
         const feed = u.file && inMemory(u.file) ? u.file.feed : undefined;
-        if (!u.stream || !feed || !u.sourceId) return;
+        const stream = u.stream;
+        const sourceId = u.sourceId;
+        if (!stream || !feed || !sourceId) return;
         let low = 1;
         while (u.parts.has(low)) low++;
         const before = Math.min((low - 1) * CHUNK_SIZE, u.item.size);
-        if (before <= u.stream.trimmed) return;
-        u.stream.trimmed = before;
-        void rpc('driveSourceTrim', { sourceId: u.sourceId, before }).catch(() => {});
-        feed.trim(before);
-        const room = u.stream.room;
-        u.stream.room = null;
-        room?.();
+        if (before <= stream.trimming) return;
+        stream.trimming = before;
+        const current = () => u.sourceId === sourceId && u.stream === stream;
+        rpc('driveSourceTrim', { sourceId, before }).then(
+            ({ base }) => {
+                if (!current() || base <= stream.trimmed) return;
+                stream.trimmed = base;
+                feed.trim(base);
+                const room = stream.room;
+                stream.room = null;
+                room?.();
+            },
+            (error: unknown) => {
+                if (!current() || u.item.status === 'cancelled') return;
+                if (isLockError(error)) return locked();
+                fail(u, error instanceof Error ? error.message : 'The upload failed.');
+            },
+        );
     }
     /*
      * The worker no longer holds an upload's in-memory bytes: a lock ended it
@@ -1618,6 +1657,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
         if (u.generation !== generation || u.item.status !== 'uploading') {
             unreserve();
+            // Its slot is free again (paused while its address was fetched): another upload may take it.
+            void schedule();
             return;
         }
         if (!entry) {
@@ -2248,7 +2289,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         await journalRemove(u);
         // A fed file whose first bytes were let go of can't be read again from its start: it
         // fails, its reservation let go of above, and its run cleans up (never a file sent partly).
-        if (u.stream && u.stream.trimmed > 0) {
+        if (u.stream && u.stream.trimming > 0) {
             u.generation++;
             u.uploadId = null;
             u.prepared = false;

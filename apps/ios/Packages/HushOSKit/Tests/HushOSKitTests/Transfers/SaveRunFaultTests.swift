@@ -6,8 +6,8 @@ import Testing
 /*
  * The save path's one rule, checked by breaking it everywhere (the web's save-runs.faults.test.ts): a run is driven
  * against a drive that records everything it publishes and every reservation, and each of the run's waits (a listing,
- * a folder's creation, a begin, a part, a completion, a journal write, an abort, a trash, a purge) is made to fail in
- * turn: no network, an answer lost after the server acted, a refusal, a full disk, or the process dying there. After
+ * a folder's creation, a begin, a part, a streamed file's read, a completion, a journal write, an abort, a trash, a
+ * purge) is made to fail in turn: no network, an answer lost after the server acted, a refusal, a full disk, or the process dying there. After
  * each:
  *
  * - everything the drive published is named by a row that survived (itself or a folder above it), or counted in what
@@ -21,7 +21,7 @@ import Testing
  */
 
 enum Point: String, CaseIterable, Sendable {
-    case listing, folder, begin, part, complete, journal, abort, trash, purge
+    case listing, folder, begin, part, read, complete, journal, abort, trash, purge
 }
 
 /*
@@ -39,6 +39,9 @@ extension Point {
         switch self {
         case .listing: return [.network, .refused, .death, .outage] + people
         case .part: return [.network, .death, .outage] + people
+        // A streamed file's read, after its reservation is recorded: the entry found damaged (refused), the process
+        // dying or the network going while it is read, or the person cancelling, signing out or locking then.
+        case .read: return [.refused, .death, .outage] + people
         case .journal: return [.refused, .full, .death, .crash] + people
         default: return [.network, .lost, .refused, .death, .crash, .outage] + people
         }
@@ -192,12 +195,6 @@ final class FaultWorld: @unchecked Sendable {
 
 /* The drive one process sees: its calls fail as planned; `world` nil-plans it for the next launch. */
 struct FaultyDrive: SaveRunWriter {
-    /* Never asked: nothing here streams. */
-    func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
-                        onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
-        throw DriveAPIError.transport("Not streamed here.")
-    }
     let world: FaultWorld
     let healthy: Bool
 
@@ -248,6 +245,30 @@ struct FaultyDrive: SaveRunWriter {
         let landed = try await call(.complete, { try world.complete(uploadId) }, refused: refuse)
         return opened(landed, parent: folder.id, version: version ? "v2" : "v1")
     }
+    /* As the vault streams one: begun and recorded, then read a piece at a time (each read a wait that may fail), then completed. */
+    func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
+                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
+        let nodeId = "node-\(UUID().uuidString.prefix(8))"
+        let uploadId = try await call(.begin, { world.begin(nodeId, version: false, parent: folder.id) }, refused: refuse)
+        do {
+            try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: uploadId, nodeId: nodeId))
+            var at: UInt64 = 0
+            while at < stream.size {
+                // Refused: the entry turned out damaged as it was read.
+                try await call(.read, {}, refused: { throw EntryStreamFailure.short })
+                at += UInt64(try await stream.read(at: at, length: min(5, stream.size - at)).count)
+            }
+            try onCompleting(uploadId)
+        } catch {
+            // As the vault does: a read that fails ends the upload, and its reservation goes.
+            stream.fail(error)
+            _ = await abortUpload(uploadId, in: "ws", while: { true })
+            throw error
+        }
+        let landed = try await call(.complete, { try world.complete(uploadId) }, refused: refuse)
+        return opened(landed, parent: folder.id)
+    }
     func fresh(_ file: Opened, in folder: Opened) async throws -> Opened? { file }
     func listed(_ id: String, in folder: Opened) async throws -> Opened? { nil }
     func lookFolder(_ id: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> FolderCount? {
@@ -284,7 +305,7 @@ final class RunBox: @unchecked Sendable {
     static let doc = opened("doc", parent: "f", version: "v1")
     static let f = opened("f")
 
-    /* Representative runs: several new files, a folder tree, a new version, and a mix. */
+    /* Representative runs: several new files, a folder tree, a new version, a streamed file, and a mix. */
     /* What a run was given: its new files and folders, and how many new versions were saved. */
     struct Made: Sendable { var nodes: [String] = []; var versions = 0 }
 
@@ -309,6 +330,18 @@ final class RunBox: @unchecked Sendable {
             let saved = try await run.version(Data([1]), of: doc, in: f, startedFrom: "v1", sources: own)
             if case .saved = saved { return Made(versions: 1) }
             return Made()
+        }),
+        ("a streamed file", { run in
+            let out = try await run.folder("Out", sources: own)
+            // Ten bytes in two pieces, written as the core would on a thread of its own; the stream holds both.
+            let stream = EntryStream(size: 10, capacity: 10)
+            Thread {
+                for piece in 0 ..< 2 { try? stream.write(chunk: Data(repeating: UInt8(piece), count: 5)) }
+                stream.finish()
+            }.start()
+            let big = try await run.file(streaming: stream, name: "big", mime: nil, sources: own, in: out)
+            let small = try await run.file(Data([1]), name: "small", mime: nil, sources: own, in: out)
+            return Made(nodes: [out.id, big.id, small.id])
         }),
         ("a mix", { run in
             let out = try await run.folder("Out", sources: own)
@@ -440,7 +473,7 @@ final class RunBox: @unchecked Sendable {
         return found
     }
 
-    @Test(arguments: 0 ..< 4)
+    @Test(arguments: 0 ..< 5)
     func whateverFailsNothingPublishedIsUnaccountedForAndNothingSavedIsOffered(_ index: Int) async throws {
         let (name, scenario) = Self.scenarios[index]
         // A clean run first: how often it reaches each wait, so each one is failed in turn.

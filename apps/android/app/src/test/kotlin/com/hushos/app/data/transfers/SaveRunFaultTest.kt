@@ -18,8 +18,8 @@ import java.util.concurrent.Executors
 /*
  * The save path's one rule, checked by breaking it everywhere (the web's save-runs.faults.test.ts, iOS's
  * SaveRunFaultTests): a run is driven against a drive that records everything it publishes and every reservation, and
- * each of the run's waits (a listing, a folder's creation, a begin, a part, a completion, a journal write, an abort, a
- * trash, a purge) is made to fail in turn: no network, an answer lost after the server acted, a refusal, a full disk, or
+ * each of the run's waits (a listing, a folder's creation, a begin, a part, a streamed file's read, a completion, a
+ * journal write, an abort, a trash, a purge) is made to fail in turn: no network, an answer lost after the server acted, a refusal, a full disk, or
  * the process dying there. After each:
  *
  * - everything the drive published is named by a row that survived (itself or a folder above it), or counted in what the
@@ -37,6 +37,9 @@ class SaveRunFaultTest {
         FOLDER(SERVER),
         BEGIN(SERVER),
         PART(listOf(Fault.NETWORK, Fault.DEATH, Fault.OUTAGE) + PEOPLE),
+        // A streamed file's read, after its reservation is recorded: the entry found damaged (refused), the process dying
+        // or the network going while it is read, or the person cancelling, signing out or locking then.
+        READ(listOf(Fault.REFUSED, Fault.DEATH, Fault.OUTAGE) + PEOPLE),
         COMPLETE(SERVER),
         JOURNAL(listOf(Fault.REFUSED, Fault.FULL, Fault.DEATH, Fault.CRASH) + PEOPLE),
         ABORT(SERVER),
@@ -202,6 +205,30 @@ class SaveRunFaultTest {
             }
             return opened(call(Point.COMPLETE, { world.complete(uploadId) }, ::refuse), folder.id)
         }
+        /* As the vault streams one: begun and recorded, then read a piece at a time (each read a wait that may fail), then completed. */
+        override fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?,
+                                    onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened {
+            val nodeId = "node-${UUID.randomUUID().toString().take(8)}"
+            val uploadId = call(Point.BEGIN, { world.begin(nodeId, false, folder.id) }, ::refuse)
+            try {
+                onBegun(Vault.BegunIds("ws", uploadId, nodeId))
+                var at = 0L
+                while (at < stream.size) {
+                    // Refused: the entry turned out damaged as it was read.
+                    call(Point.READ, {}, { throw EntryStreamFailure.TooShort() })
+                    val piece = ByteArray(minOf(5L, stream.size - at).toInt())
+                    stream.read(at, piece)
+                    at += piece.size
+                }
+                onCompleting(uploadId)
+            } catch (error: Exception) {
+                // As the vault does: a read that fails ends the upload, and its reservation goes.
+                stream.fail(error)
+                abortUpload(uploadId, "ws")
+                throw error
+            }
+            return opened(call(Point.COMPLETE, { world.complete(uploadId) }, ::refuse), folder.id)
+        }
         override fun fresh(file: Opened, folder: Opened): Opened? = file
         override fun lookFolder(id: String, workspaceId: String): FolderCount? =
             call(Point.LISTING, { world.holds(id)?.let { FolderCount.Items(it) } }, ::refuse)
@@ -233,7 +260,7 @@ class SaveRunFaultTest {
     data class Made(val nodes: List<String> = emptyList(), val versions: Int = 0)
     private fun saved(result: VersionSaved) = if (result is VersionSaved.Saved) 1 else 0
 
-    /* Representative runs: several new files, a folder tree, a new version, and a mix. */
+    /* Representative runs: several new files, a folder tree, a new version, a streamed file, and a mix. */
     private val scenarios: List<Pair<String, (SaveRun) -> Made>> = listOf(
         "several new files" to { run ->
             Made(together({ run.file(byteArrayOf(1), "a", null, own) }, { run.file(byteArrayOf(1), "b", null, own) }, { run.file(byteArrayOf(1), "c", null, own) }).map { it.id })
@@ -246,6 +273,18 @@ class SaveRunFaultTest {
             Made(listOf(out.id, inner.id, a.id, b.id))
         },
         "a new version" to { run -> Made(versions = saved(run.version(byteArrayOf(1), doc, f, "v1", own))) },
+        "a streamed file" to { run ->
+            val out = run.folder("Out", own)
+            // Ten bytes in two pieces, written as the core would on a thread of its own; the stream holds both.
+            val stream = EntryStream(10, capacity = 10)
+            Thread {
+                repeat(2) { piece -> runCatching { stream.write(ByteArray(5) { piece.toByte() }) } }
+                stream.finish()
+            }.start()
+            val big = run.file(stream, "big", null, own, folder = out)
+            val small = run.file(byteArrayOf(1), "small", null, own, folder = out)
+            Made(listOf(out.id, big.id, small.id))
+        },
         "a mix" to { run ->
             val out = run.folder("Out", own)
             val version = together({ saved(run.version(byteArrayOf(1), doc, f, "v1", own)) }).single()

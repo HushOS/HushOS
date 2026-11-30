@@ -1945,42 +1945,55 @@ function extractTotalFixture() {
 
 /*
  * One file of 300 MiB, past what an extraction holds whole (256 MiB), so it streams: 4 KiB that look
- * like nothing, over and over, the canary at the head of each MiB, deflated a MiB at a time to about
- * 4 MiB (some 70:1, under 200:1).
+ * like nothing, over and over, the canary and the MiB's own number at the head of each MiB, deflated
+ * a MiB at a time to about 4 MiB (some 70:1, under 200:1).
  * Written when the test runs, never committed. `streamedFile` is what extracting it must make.
  */
 const STREAMED_MIB = 300;
-function streamedBlock() {
+/*
+ * MiB `n` of the streamed file: the canary at its head, then `n` (four bytes, big-endian), so a part
+ * sent twice, dropped or out of order changes the file's SHA-256; the rest 4 KiB that look like
+ * nothing, over and over.
+ */
+function streamedBlock(n: number) {
     const block = new Uint8Array(MiB);
     const seed = fixed(77, 4096);
     for (let at = 0; at < MiB; at += seed.length) block.set(seed, at);
     // The canary at the head of every MiB: the plaintext checks look for it in what was streamed too.
-    block.set(utf8(CANARY), 0);
+    const canary = utf8(CANARY);
+    block.set(canary, 0);
+    new DataView(block.buffer).setUint32(canary.length, n, false);
     return block;
 }
 let streamedDigest: string | null = null;
 export function streamedFile() {
     if (!streamedDigest) {
-        const block = streamedBlock();
         const hash = createHash('sha256');
-        for (let i = 0; i < STREAMED_MIB; i++) hash.update(block);
+        for (let i = 0; i < STREAMED_MIB; i++) hash.update(streamedBlock(i));
         streamedDigest = hash.digest('hex');
     }
     return { path: 'big/stream.bin', size: STREAMED_MIB * MiB, sha256: streamedDigest };
 }
 function extractStreamFixture() {
-    const block = streamedBlock();
-    const one = new Uint8Array(
-        deflateRawSync(block, { level: 9, finishFlush: constants.Z_FULL_FLUSH }),
-    );
-    const packed = new Uint8Array(one.length * STREAMED_MIB + 2);
+    const pieces: Uint8Array[] = [];
     let crc = 0;
     for (let i = 0; i < STREAMED_MIB; i++) {
-        packed.set(one, i * one.length);
+        const block = streamedBlock(i);
+        pieces.push(
+            new Uint8Array(
+                deflateRawSync(block, { level: 9, finishFlush: constants.Z_FULL_FLUSH }),
+            ),
+        );
         crc = crc32(block, crc);
     }
     // A final fixed-Huffman block holding only its end, as deflatedZeros ends.
-    packed.set([0x03, 0x00], one.length * STREAMED_MIB);
+    pieces.push(Uint8Array.from([0x03, 0x00]));
+    const packed = new Uint8Array(pieces.reduce((total, piece) => total + piece.length, 0));
+    let at = 0;
+    for (const piece of pieces) {
+        packed.set(piece, at);
+        at += piece.length;
+    }
     return writeZip([
         {
             name: 'big/stream.bin',

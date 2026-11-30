@@ -23,6 +23,8 @@ self.onmessage = async (event: MessageEvent<Message>) => {
     try {
         const result = await session.handle(event.data, {
             progress: (value) => self.postMessage({ id, progress: value }),
+            // Its turn came: the page's timer for it starts now, never while it waited.
+            started: () => self.postMessage({ id, started: true }),
         });
         self.postMessage({ id, result });
     } catch (error) {

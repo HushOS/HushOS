@@ -969,6 +969,11 @@ export type UploadPartProgress = { objectId: string; index: number; loaded: numb
 /* Hooks a host may pass to `handle`; only transfers use them. */
 export type SessionHooks = {
     progress?: (value: UploadPartProgress | DownloadChunkProgress) => void;
+    /*
+     * The request's turn came: operations run one at a time, so one may wait behind another for
+     * as long as that one takes (a part's PUT on a slow line). The transport starts its timer here.
+     */
+    started?: () => void;
 };
 /* A personal workspace chosen by the client: its id and the creator's grant. */
 export type WorkspaceSetup = { id: string; grant: WorkspaceKeyEnvelope };
@@ -3503,6 +3508,7 @@ export function createCryptoSession() {
             // Reset rejects callers immediately; later generations cannot share its state.
             queue = queue.then(async () => {
                 try {
+                    hooks.started?.();
                     checkGeneration(expected);
                     if (locking && message.operation !== 'driveDraftSeal')
                         throw new CryptoError('Your account was locked. Please try again.');

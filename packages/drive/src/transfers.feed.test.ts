@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { FEED_RESTART, FEED_WINDOW_BYTES, type MemoryFile } from './transfers';
-import { CHUNK, harness, node, settle } from './transfers.harness';
+import { CHUNK, fakeFile, harness, node, settle } from './transfers.harness';
 import { UploadFeed } from './upload-feed';
 
 /*
@@ -215,5 +215,95 @@ describe('a fed upload', () => {
             [2, 1],
         ]);
         expect(h.server.completed[0]!.parts).toEqual([1, 2, 3]);
+    });
+
+    test('a part let go of because its upload paused while its address was fetched frees its slot for another upload', async () => {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        const sent: string[] = [];
+        // No address comes with a begin: every part looks one up, and the look waits.
+        const h = harness({
+            firstUrls: 0,
+            urlsHold: () => held,
+            send: async (objectId, index) => {
+                sent.push(`${objectId}:${index}`);
+                return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+            },
+        });
+        const [a] = h.manager.enqueue([
+            { file: fakeFile(3 * CHUNK, 'a.bin'), parent: node('root', null) },
+        ]);
+        await settle(1_000);
+        const [b] = h.manager.enqueue([
+            { file: fakeFile(CHUNK, 'b.bin'), parent: node('root', null) },
+        ]);
+        await settle(1_000);
+        // A holds every part slot, each part waiting for its address; B is ready and waits for a slot.
+        expect(h.item(a!).status).toBe('uploading');
+        expect(h.item(b!).status).toBe('uploading');
+        await h.manager.pause(a!);
+        release();
+        for (let i = 0; i < 10 && h.item(b!).status !== 'done'; i++) await settle(1_000);
+        expect(h.item(b!).status).toBe('done');
+        expect(h.item(a!).status).toBe('paused');
+    });
+
+    test('a stored piece is given back only once the worker says it let go of it, and a refused trim gives back nothing', async () => {
+        for (const answer of ['confirmed', 'refused'] as const) {
+            let settleTrim!: (ok: boolean) => void;
+            const h = harness({
+                trimAnswer: () =>
+                    new Promise<void>((resolve, reject) => {
+                        settleTrim = (ok) =>
+                            ok ? resolve() : reject(new Error('No such source.'));
+                    }),
+            });
+            const size = 6 * CHUNK;
+            const { feed, file, count, push } = fed(size);
+            const [id] = h.manager.enqueue([
+                { file, parent: node('root', null), origin: 'result', produced: {} },
+            ]);
+            void produce(push, content(size)).then(
+                () => feed.end(),
+                () => {},
+            );
+            await settle(2_000);
+            // Parts landed, their trim asked for and not answered: nothing given back yet.
+            expect(h.item(id!).partsDone, answer).toBeGreaterThan(0);
+            expect(count.released, answer).toBe(0);
+            if (answer === 'confirmed') {
+                settleTrim(true);
+                await settle(100);
+                expect(count.released).toBeGreaterThanOrEqual(CHUNK);
+                await h.manager.cancel(id!);
+                continue;
+            }
+            settleTrim(false);
+            await settle(100);
+            // Refused: the upload fails, and no piece the worker may still hold was given back.
+            expect(h.item(id!).status).toBe('failed');
+            expect(h.item(id!).error).toBe('No such source.');
+            expect(count.released).toBe(count.pushed - feed.holding);
+            expect(feed.holding).toBeGreaterThan(0);
+            await h.manager.cancel(id!);
+        }
+    });
+
+    test('pieces that are views onto one buffer each arrive whole: the second is not detached by the first', async () => {
+        const h = harness();
+        const size = 2 * CHUNK;
+        const bytes = content(size);
+        const { feed, file, push } = fed(size);
+        const [id] = h.manager.enqueue([
+            { file, parent: node('root', null), origin: 'result', produced: {} },
+        ]);
+        // Two views of one allocation, as a producer cutting one buffer into pieces makes.
+        const producing = push(bytes.subarray(0, CHUNK))
+            .then(() => push(bytes.subarray(CHUNK)))
+            .then(() => feed.end());
+        for (let i = 0; i < 10 && h.item(id!).status !== 'done'; i++) await settle(1_000);
+        await producing;
+        expect(h.item(id!).status).toBe('done');
+        expect(Buffer.compare(sentBytes(h, size), content(size))).toBe(0);
     });
 });

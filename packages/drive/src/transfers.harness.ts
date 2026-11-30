@@ -148,6 +148,8 @@ export function harness(
         /* How many part addresses a begin hands back (all by default), and a lookup of more held until it resolves. */
         firstUrls?: number;
         urlsHold?: () => Promise<void>;
+        /* A streamed source's trim, held until it resolves (a worker busy behind a send), or refused when it rejects. */
+        trimAnswer?: (before: number) => Promise<void>;
     } = {},
 ) {
     const journal = options.journal ?? createMemoryJournal();
@@ -249,6 +251,7 @@ export function harness(
             }
             case 'driveSourceTrim': {
                 const { sourceId, before } = input as CryptoRequests['driveSourceTrim'];
+                await options.trimAnswer?.(before);
                 const stream = streams.get(sourceId);
                 if (!stream) throw new Error('This upload’s bytes are no longer on this device.');
                 while (stream.parts.length && stream.base + stream.parts[0]!.byteLength <= before)
