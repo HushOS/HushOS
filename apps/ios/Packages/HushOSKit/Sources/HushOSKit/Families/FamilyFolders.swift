@@ -1,7 +1,7 @@
 import Foundation
 import HushOSCore
 
-/* What New family folder came to. */
+/* What New family folder, or Delete family folder, came to. */
 public enum FolderEnd: Sendable, Equatable {
     case landed
     /* No definite answer yet: kept on this phone, sent again at the next open. */
@@ -51,6 +51,60 @@ extension FamilySync {
                     // Kept on this phone once staged: whatever went wrong after (the server may even have taken it), the
                     // same call is settled at the next open, never a second folder made over it. A lost session, a family
                     // this account is no longer in and a cancelled turn go on as they would anywhere.
+                    if error is CancellationError || (error as? GroupsAPIError)?.isNotMember == true { throw error }
+                    if case DriveAPIError.notAuthenticated = error { throw error }
+                    if case AuthError.sessionEnded = error { throw error }
+                    return .pending(GroupsAPIError.noAnswer)
+                }
+                switch end {
+                case .landed: return .landed
+                case .pending(let words): return .pending(words)
+                case .refused(let words): return .refused(words)
+                case .wiped: return .wiped
+                case .otherKeys, .other: return .refused("Nothing was changed.")
+                // Dropped and synced by the outbox: signed again over the new head.
+                case .stale: continue
+                }
+            }
+        }
+        return .refused(ManageWords.keepsChanging(summary.name))
+    }
+
+    /*
+     * Delete family folder (route 21's tombstone, the web's deleteFamilyFolder, Android's deleteFolder): a member list
+     * change of its own that retires the folder (the core's `area_delete_body`), kept and sent through the one staging
+     * gate. The server stops serving it to everyone and deletes its files after 30 days, as the trash does; nothing
+     * brings it back. An earlier change kept unanswered is said first, never sent in its place; another manager's change
+     * (`stale`) is built over.
+     */
+    public func deleteFolder(_ summary: GroupSummary, workspaceId: String) async throws -> FolderEnd {
+        try await exclusive(summary.id) {
+            do {
+                return try await self.deleteFolderInTurn(summary, workspaceId: workspaceId.lowercased())
+            } catch let error as GroupsAPIError where error.isNotMember {
+                _ = await self.removedInTurn(summary.id)
+                return .wiped
+            }
+        }
+    }
+
+    private func deleteFolderInTurn(_ summary: GroupSummary, workspaceId: String) async throws -> FolderEnd {
+        for _ in 0 ..< 3 {
+            let staged = try await stageCall(summary) { _, revision, kems in
+                try self.ledger.areaDeleteBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
+                                               groupId: summary.id, expectedRevision: revision, workspaceId: workspaceId, kems: kems)
+            }
+            switch staged {
+            case .refused(let words): return .refused(words)
+            case .wiped: return .wiped
+            case .waiting: return .refused(ManageWords.earlierWaiting(summary.name))
+            case .checkFirst, .unchanged: return .refused("Nothing was changed.")
+            case .call(let call):
+                let end: CallEnd
+                do {
+                    end = try await sendKept(summary.id, outboxId: call.outboxId, entry: call.entry, only: nil)
+                } catch {
+                    // Kept on this phone once staged: settled at the next open, as New family folder's is.
                     if error is CancellationError || (error as? GroupsAPIError)?.isNotMember == true { throw error }
                     if case DriveAPIError.notAuthenticated = error { throw error }
                     if case AuthError.sessionEnded = error { throw error }

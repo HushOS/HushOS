@@ -27,6 +27,8 @@ final class ManageStub: @unchecked Sendable {
     /* Every route 18 call: whose roles it changes. */
     var memberCalls: [String] = []
     var callBodies: [Data] = []
+    /* Folder deletions sent (route 21's delete), by the folder's id. */
+    var deletions: [(workspaceId: String, body: Data)] = []
     var callClients: [String] = []
     var grantPosts: [(workspaceId: String, body: Data)] = []
     var grantsAnswer: (Int, Any)?
@@ -161,6 +163,7 @@ extension FamilyServer {
     }
 
     var callBodies: [Data] { lock.withLock { manage.callBodies } }
+    var deletions: [(workspaceId: String, body: Data)] { lock.withLock { manage.deletions } }
     var callClients: [String] { lock.withLock { manage.callClients } }
 
     /* The manager routes; nil for anything else. */
@@ -214,6 +217,14 @@ extension FamilyServer {
                 if let answer = manage.manageAnswer { return answer }
                 manage.pendingRows.removeAll { $0["userId"] as? String == p[1] }
                 return (200, ["declined": true])
+            }
+        case ("POST", let p) where p.count == 3 && p[0] == "areas" && p[2] == "delete":
+            return lock.withLock {
+                manage.deletions.append((p[1], body ?? Data()))
+                let answer = apply(sent, userId: "")
+                // Landed: the server stops serving the folder to everyone (route 25 no longer lists it).
+                if answer.0 == 200, p[1] == f.workspaceId.lowercased() { areaListed = false }
+                return answer
             }
         case ("POST", let p) where p.count == 3 && p[0] == "areas" && p[2] == "grants":
             return lock.withLock {

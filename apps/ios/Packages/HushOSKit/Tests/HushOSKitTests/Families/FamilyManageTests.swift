@@ -70,6 +70,28 @@ extension OnFakeDrive {
         }
 
         /*
+         * Delete family folder: one call to the folder's delete route, carrying the member list's tombstone and nothing
+         * else (no key, grant or rotation), the chain one longer, nothing kept, and the folder gone from the family as the
+         * next sync reads it. Android's aDeletionCarriesOneTombstoneAndNothingElse. Fails if a deletion lists a key,
+         * rotates or grants anything, is refused as a route this app can't send, or leaves the folder in the family.
+         */
+        @Test func aDeletionCarriesOneTombstoneAndNothingElse() async throws {
+            let m = try await Self.managed()
+            defer { m.phone.done() }
+            let end = try await Self.quickly { try await m.phone.sync.deleteFolder(m.summary, workspaceId: m.family.workspaceId) }
+            #expect(end == .landed)
+            let sent = m.server.deletions
+            #expect(sent.count == 1)
+            #expect(sent.first?.workspaceId == m.family.workspaceId.lowercased())
+            let body = try #require(sent.first.flatMap { try? JSONSerialization.jsonObject(with: $0.body) as? [String: Any] })
+            #expect(body["grants"] == nil && body["rotation"] == nil && body["rotations"] == nil && body["area"] == nil)
+            #expect(m.server.lock.withLock { m.server.chain.count } == 4)
+            #expect(try m.kept.isEmpty, "a landed deletion stayed kept")
+            guard case .accepted(let view) = await m.phone.sync.sync(m.summary) else { Issue.record("not accepted"); return }
+            #expect(!view.areas.contains { $0.workspaceId.lowercased() == m.family.workspaceId.lowercased() }, "the folder is still in the family")
+        }
+
+        /*
          * Let them in lands: one call, the chain one longer, nothing left kept, Grace no longer
          * waiting and pinned first-seen (never verified), every call sent as this app (ios/), and a
          * fresh sync accepts the new member list. Fails if a landed call is kept or sent twice.
