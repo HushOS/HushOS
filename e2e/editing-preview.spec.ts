@@ -396,9 +396,14 @@ const scrollTo = (scroller: ReturnType<Page['locator']>, top: number) =>
  * measuring with heights estimated for the old width: each pass moves its viewport, and after six
  * it gives up ("Measure loop restarted more than 5 times", in a Linux CI trace) until the next
  * event. Its gutter then keeps the estimated heights, no line number lines up with its text, and
- * sourceTop reads nothing for as long as the page stays still. A person's scroll goes on and
- * CodeMirror measures again; here a pixel's scroll does the same, and the read after it counts.
+ * sourceTop reads nothing for as long as the page stays still. A small scroll doesn't help: lines
+ * that stay drawn are not measured again (a CI trace kept a pixel's nudge up for 20 s). Lines are
+ * measured as they are drawn, so once it has read nothing for a few seconds (never on the moment
+ * after a jump, when the numbers are still catching up with the text, and where the trip would move
+ * the preview too), the source goes a few screens on, out of its drawn range, and back to the same
+ * place, as a person scrolling around would; the read after that counts.
  */
+let unreadSince: number | null = null;
 async function sourceSettled(p: Page) {
     const read = async () => {
         const top = await sourceTop(p);
@@ -407,11 +412,21 @@ async function sourceSettled(p: Page) {
     };
     const first = await read();
     if (first === null) {
-        await sourceScroller(p).evaluate((element) => {
-            element.scrollTop += 1;
+        unreadSince ??= Date.now();
+        if (Date.now() - unreadSince < 3_000) return false;
+        unreadSince = null;
+        await sourceScroller(p).evaluate(async (element) => {
+            const frames = () =>
+                new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+            const at = element.scrollTop;
+            element.scrollTop = at + element.clientHeight * 4;
+            await frames();
+            element.scrollTop = at;
+            await frames();
         });
         return false;
     }
+    unreadSince = null;
     await p.waitForTimeout(200);
     return first === (await read());
 }
