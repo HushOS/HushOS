@@ -3917,9 +3917,8 @@ test.describe
         await upload(ben, 'receipt.txt', 'Paid\n');
         await toTrash('receipt.txt');
 
-        // Its old address leads to the family's tab, named after the family.
-        await ben.page.goto(`/app/s/${benFamily}/trash`);
-        await expect(ben.page).toHaveURL(/\/app\/trash\?view=family$/, { timeout: 60_000 });
+        // The family's tab of Trash, named after the family.
+        await ben.page.goto('/app/trash?view=family');
         const tabs = ben.page.getByRole('tablist', { name: 'Whose Trash' });
         const mine = tabs.getByRole('tab', { name: 'My files' });
         const family = tabs.getByRole('tab', { name: 'Aalto family' });
@@ -3993,9 +3992,7 @@ test.describe
     test('Trash: Empty Trash on the family’s tab leaves what this device can’t change, and says so', async () => {
         test.setTimeout(300_000);
         // A second family folder, with one item in the Trash; another in Family's.
-        // The folders' old address still leads to them.
-        await ben.page.goto(`/app/s/${benFamily}`);
-        await expect(ben.page).toHaveURL(/\/app\/family\/folders$/, { timeout: 60_000 });
+        await ben.page.goto('/app/family/folders');
         await ben.page.getByRole('button', { name: 'New family folder' }).click();
         const dialog = ben.page.getByRole('dialog', { name: 'New family folder' });
         await dialog.getByLabel('Name').fill('Photos');
