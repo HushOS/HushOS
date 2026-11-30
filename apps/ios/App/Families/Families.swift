@@ -1086,15 +1086,10 @@ struct FamilyPage: View {
                 if area.openable, let root = area.root {
                     NavigationLink(value: FamilyRoute.folder(root.id, area.name ?? "Family folder")) { folderRow(area) }
                         .itemRow()
-                        // A manager's: Rename, on a press and hold (only one whose top folder opened, and that can be
-                        // written here, has a name to change).
-                        .contextMenu {
-                            if store.mayRenameFolder(groupId, workspace: area.workspaceId), let name = area.name {
-                                Button("Rename", systemImage: "pencil") { renameFolder(area.workspaceId, root.id, name) }
-                            }
-                        }
+                        .contextMenu { folderMenu(area, rootId: root.id) }
                 } else {
                     folderRow(area).itemRow()
+                        .contextMenu { folderMenu(area, rootId: nil) }
                 }
             }
             // A manager's: New family folder, last in the list (the web's header button, Android's row).
@@ -1116,6 +1111,21 @@ struct FamilyPage: View {
             let clean = renamed.trimmingCharacters(in: .whitespaces)
             guard clean != name else { return }
             store.renameFamily(groupId, to: clean)
+        }
+    }
+
+    /*
+     * A manager's folder menu, on a press and hold: Rename (only one whose top folder opened, and that can be written here,
+     * has a name to change) and Delete family folder (any, as on the web: deleting adds no storage).
+     */
+    @ViewBuilder private func folderMenu(_ area: FamilyArea, rootId: String?) -> some View {
+        if let rootId, store.mayRenameFolder(groupId, workspace: area.workspaceId), let name = area.name {
+            Button("Rename", systemImage: "pencil") { renameFolder(area.workspaceId, rootId, name) }
+        }
+        if store.manages(groupId) {
+            Button("Delete family folder", systemImage: "trash", role: .destructive) {
+                store.deletingFolder = DeleteFolderAsk(groupId: groupId, workspaceId: area.workspaceId, name: area.name ?? "Family folder", family: name)
+            }
         }
     }
 
