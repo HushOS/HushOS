@@ -176,7 +176,8 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         let user = UUID().uuidString.lowercased()
         let made = try recoveryCreate(userId: user, accountKey: try randomBytes(length: 32), recoveryVersion: 1, keyVersion: 1)
         var words = made.phrase.split(separator: " ").map(String.init)
-        words[3] = words[3] == "zoo" ? "abandon" : "zoo"
+        // A typo that is no word of the list: another valid word would pass the 8-bit checksum one time in 256.
+        words[3] += "x"
         var draft = StepDraft(methods: [.phrase])
         draft.phrase = words.joined(separator: " ")
         let signing = StepPhrase(userId: user, recoveryVersion: 1, wrappingSalt: made.envelope.wrappingSalt)

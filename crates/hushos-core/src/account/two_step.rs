@@ -1998,8 +1998,10 @@ mod tests {
         let short = made.phrase.split(' ').take(23).collect::<Vec<_>>().join(" ");
         let error = two_step_phrase_sign(short, salt.clone(), USER.into(), token('a')).unwrap_err();
         assert_eq!(error.to_string(), "Enter your 24-word recovery phrase.");
-        let mut words: Vec<&str> = made.phrase.split(' ').collect();
-        words[0] = if words[0] == "zoo" { "abandon" } else { "zoo" };
+        // A typo that is no word of the list: another valid word in its place would pass the 8-bit checksum
+        // one time in 256, and the phrase would be a valid (other) one.
+        let mut words: Vec<String> = made.phrase.split(' ').map(str::to_string).collect();
+        words[0] = format!("{}x", words[0]);
         let error = two_step_phrase_sign(words.join(" "), salt.clone(), USER.into(), token('a')).unwrap_err();
         assert_eq!(error.to_string(), "That is not a valid recovery phrase. Check each word and try again.");
         // Case and spacing as a person types them make no difference.
