@@ -1,6 +1,6 @@
 {
     "type": "diff",
-    "version": "9",
+    "version": "10",
     "dialect": "postgres",
     "id": "160043d2-490c-4236-b289-3b36a81663bd",
     "prevIds": ["b9563c62-15c7-4af4-bb93-0bad92b032e4"],
@@ -218,7 +218,6 @@
                 "where": "status in ('open', 'completing', 'conflicted') and move_node_id is not null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },

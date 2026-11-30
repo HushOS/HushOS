@@ -31,15 +31,15 @@
         "@hushos/env": "workspace:*",
         "@hushos/logging": "workspace:*",
         "@noble/post-quantum": "0.7.1",
-        "drizzle-orm": "1.0.0-rc.5",
+        "drizzle-orm": "1.0.0-rc.6",
         "pg": "^8.23.1"
     },
     "devDependencies": {
         "@hushos/config": "workspace:*",
-        "@types/bun": "1.4.4",
+        "@types/bun": "1.4.5",
         "@types/pg": "^8.23.1",
-        "drizzle-kit": "1.0.0-rc.5",
+        "drizzle-kit": "1.0.0-rc.6",
         "typescript": "7.0.2",
-        "vitest": "^5.1.1"
+        "vitest": "^5.1.2"
     }
 }

@@ -1,6 +1,6 @@
 # Contributing
 
-This guide covers local setup, the commands, how the code is laid out, tests and releases. Bun 1.4.4 runs everything, the browser suite included.
+This guide covers local setup, the commands, how the code is laid out, tests and releases. Bun 1.4.5 runs everything, the browser suite included.
 
 - [Set up](#set-up)
 - [Commands](#commands)
@@ -26,7 +26,7 @@ This guide covers local setup, the commands, how the code is laid out, tests and
 
 ### What you need
 
-- Bun 1.4.4.
+- Bun 1.4.5.
 - Docker with Compose 2.24.4 or newer.
 - Your editor opened at the **repository root**, so workspace settings and aliases resolve.
 

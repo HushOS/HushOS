@@ -2634,3 +2634,29 @@ psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/db/drizzle/2026111
 - **It leaves the keys.** The previous release does not offer them, so an account whose only method is a key signs in there with a backup code or its recovery phrase; the session guard still counts the key, so the password alone never signs it in. Rolled forward again, the keys work as before, and the migration makes the app the default again for accounts that have one.
 - `packages/db/src/two-step.migration.test.ts` runs the migration and the script against a migrated database and checks that the schema is exactly what it was before.
 - Run it before the undo scripts of the two migrations above it, if those are being taken back too.
+
+#### pg-boss 12.40 release (no application migration)
+
+- This release moves the job queue library, pg-boss, from 12.38 to 12.40. Its own schema, `pgboss`, goes from version 46 to 48 by adding two nullable columns, `schedule.sent_on` and `queue.paused_on`. The worker adds them when it starts.
+- A web container never migrates `pgboss`. The first time it queues a job it checks that the version is exactly its own, and keeps that client for the life of the process. Until this release's worker has started, a new web container cannot queue: each attempt fails, and the next one checks again. Billing queues its cut retries, a pooled member's plan ending and a dissolved family's plan ending this way, and a plan ending that fails to queue waits for the daily reconcile. So start this release's worker first, and roll the web containers only once its log says `Worker started`: that line follows the migration. The web's readiness check does not wait for it.
+- Containers of the previous release: a previous worker runs against version 48 unchanged. A previous web container that has already queued a job since it started keeps queueing; one that has not refuses until `pgboss` is back at 46.
+
+To roll back to the previous release, stop every container of this release, web and worker: the worker would migrate again, and a web container that has queued since it started keeps using the columns the script drops. Then run this as the worker's role, which owns `pgboss`:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+DO $$ BEGIN
+    IF (SELECT version::int FROM pgboss.version) IS DISTINCT FROM 48 THEN
+        RAISE EXCEPTION 'pgboss is not at version 48: nothing to roll back';
+    END IF;
+END $$;
+ALTER TABLE pgboss.queue DROP COLUMN paused_on;
+ALTER TABLE pgboss.schedule DROP COLUMN sent_on;
+UPDATE pgboss.version SET version = '46';
+COMMIT;
+SQL
+```
+
+- It is one transaction, and it refuses to run unless `pgboss` records version 48. Jobs, queues and schedules stay; only the two columns go.
+- Then start the previous release's containers. Rolled forward again, this release's worker adds the columns back.

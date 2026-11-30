@@ -15,7 +15,7 @@ runs:
               java-version: 21
         - uses: oven-sh/setup-bun@v2
           with:
-              bun-version: 1.4.4
+              bun-version: 1.4.5
         # The runner points ANDROID_NDK_HOME (and its aliases) at its own default NDK: the pinned
         # one is installed and named here instead (build-core.sh reads the same ndkVersion), or
         # the core would be built with one NDK and stripped by AGP with another.
@@ -24,14 +24,14 @@ runs:
           run: |
               ndk=$(sed -n 's/^[[:space:]]*ndkVersion = "\([0-9.]*\)".*/\1/p' apps/android/app/build.gradle.kts)
               [[ -n "$ndk" ]] || { echo "::error::No ndkVersion in apps/android/app/build.gradle.kts"; exit 1; }
-              "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" "build-tools;37.0.0" > /dev/null
+              "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" "build-tools;37.0.0" "platforms;android-37.2" > /dev/null
               [[ -d "$ANDROID_HOME/ndk/$ndk" ]] || { echo "::error::sdkmanager did not install ndk;$ndk"; exit 1; }
               {
                   echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk"
                   echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk"
                   echo "ANDROID_NDK=$ANDROID_HOME/ndk/$ndk"
               } >> "$GITHUB_ENV"
-              echo "NDK $ndk, build-tools 37.0.0"
+              echo "NDK $ndk, build-tools 37.0.0, platform 37.2"
         # No build cache on purpose: what these jobs build is signed and shipped.
         - name: Rust Android targets and cargo-ndk
           shell: bash

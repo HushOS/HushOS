@@ -28,8 +28,8 @@
         "check:evidence": "bun scripts/check-evidence.ts"
     },
     "dependencies": {
-        "@aws-sdk/client-s3": "3.1172.0",
-        "@aws-sdk/s3-request-presigner": "3.1172.0",
+        "@aws-sdk/client-s3": "3.1181.0",
+        "@aws-sdk/s3-request-presigner": "3.1181.0",
         "@hushos/crypto": "workspace:*",
         "@hushos/db": "workspace:*",
         "@hushos/env": "workspace:*",
@@ -38,9 +38,9 @@
     },
     "devDependencies": {
         "@hushos/config": "workspace:*",
-        "@types/bun": "1.4.4",
+        "@types/bun": "1.4.5",
         "fake-indexeddb": "6.2.8",
         "typescript": "7.0.2",
-        "vitest": "^5.1.1"
+        "vitest": "^5.1.2"
     }
 }

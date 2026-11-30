@@ -17,7 +17,7 @@ runs:
     steps:
         - uses: oven-sh/setup-bun@v2
           with:
-              bun-version: 1.4.4
+              bun-version: 1.4.5
         # The newest installed Xcode of the major version the project is made for: the SDK it
         # builds against and the toolchain App Store Connect checks uploads against.
         - name: Xcode

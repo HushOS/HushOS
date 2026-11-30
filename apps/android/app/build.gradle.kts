@@ -97,7 +97,8 @@ val buildNumber: Int = (project.findProperty("buildNumber") as String?)?.toInt()
 
 android {
     namespace = "com.hushos.app"
-    compileSdk = 37
+    // 37.2: Compose 1.13 compiles only against Android 37.1 or later. targetSdk is what changes behaviour.
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     // The NDK the Rust core is built with (scripts/build-core.sh and CI read this line): AGP strips the packaged native
     // libraries and extracts their symbols with it. Without one it packages them unstripped and extracts nothing.
     ndkVersion = "30.0.16248370"

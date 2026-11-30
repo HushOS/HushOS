@@ -1,6 +1,6 @@
 {
     "type": "diff",
-    "version": "9",
+    "version": "10",
     "dialect": "postgres",
     "id": "d68663d1-1593-4b1a-8883-8e95308aa63a",
     "prevIds": ["58381054-5bee-4739-8317-972b676abefb"],
@@ -468,7 +468,6 @@
                 "where": "\"approved_by_device_id\" is not null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -492,7 +491,6 @@
                 "where": "\"revoked_at\" is null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -523,7 +521,6 @@
                 "where": "\"signing_public_key\" is not null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -547,7 +544,6 @@
                 "where": null,
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -571,7 +567,6 @@
                 "where": null,
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },

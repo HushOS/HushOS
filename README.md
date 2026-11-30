@@ -94,7 +94,7 @@ docker compose up -d --build
 
 ## Develop
 
-You need Bun 1.4.4 and Docker with Compose 2.24.4 or newer.
+You need Bun 1.4.5 and Docker with Compose 2.24.4 or newer.
 
 ```sh
 bun install --frozen-lockfile

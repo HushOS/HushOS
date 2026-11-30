@@ -22,12 +22,12 @@
         "@hushos/emails": "workspace:*",
         "@hushos/env": "workspace:*",
         "@hushos/logging": "workspace:*",
-        "pg-boss": "^12.38.2"
+        "pg-boss": "^12.40.0"
     },
     "devDependencies": {
         "@hushos/config": "workspace:*",
-        "@types/bun": "1.4.4",
+        "@types/bun": "1.4.5",
         "typescript": "7.0.2",
-        "vitest": "^5.1.1"
+        "vitest": "^5.1.2"
     }
 }

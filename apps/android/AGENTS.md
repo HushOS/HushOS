@@ -22,7 +22,7 @@ Toolchain on this Mac:
 
 | Tool   | Where or which                                           |
 | ------ | -------------------------------------------------------- |
-| SDK    | `~/Library/Android/sdk` (platform 37, build-tools 37)    |
+| SDK    | `~/Library/Android/sdk` (platform 37.2, build-tools 37)  |
 | NDK    | 30, the `ndkVersion` in `app/build.gradle.kts`           |
 | JDK    | 21 at `/opt/homebrew/opt/openjdk@21`                     |
 | Gradle | 9.9 through the wrapper                                  |

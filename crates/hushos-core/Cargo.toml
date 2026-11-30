@@ -37,7 +37,11 @@ hkdf = "0.12"
 blake2 = "0.10"
 digest = "0.10"
 thiserror = "2"
-uniffi = { version = "0.32", optional = true, default-features = false }
+# macro-scaffolding: from 0.33 a default feature; without it the export macros generate nothing,
+# so the library has no FFI functions and the bindings come out empty.
+uniffi = { version = "0.33", optional = true, default-features = false, features = [
+    "macro-scaffolding",
+] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 ml-kem = { version = "0.3", features = ["zeroize"] }
 # Exactly this release: the FIPS 204 ACVP vectors in fixtures/ml-dsa-65-acvp.json must pass again before any other.

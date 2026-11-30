@@ -1,10 +1,17 @@
 import { dbEnv } from '@hushos/env/db';
 import { log } from '@hushos/logging';
-import { drizzle } from 'drizzle-orm/node-postgres';
+import { drizzle, nodePgRawTextTypes } from 'drizzle-orm/node-postgres';
 import type { Pool } from 'pg';
 import { relations } from './schema';
 
-export const db = drizzle(dbEnv.DATABASE_URL, { relations });
+// Raw queries (db.execute) decode with the pool's parsers, the query builder with Drizzle's
+// per-query ones. Giving the pool Drizzle's keeps the two alike: dates, timestamps, intervals
+// and numeric arrays come back as Postgres's text, never as Dates read in the server's time
+// zone with the microseconds dropped.
+export const db = drizzle({
+    connection: { connectionString: dbEnv.DATABASE_URL, types: nodePgRawTextTypes },
+    relations,
+});
 
 // An idle pooled connection can die (Postgres restart, pooler timeout, network blip).
 // Without a listener the pool's 'error' event is unhandled and exits the process.

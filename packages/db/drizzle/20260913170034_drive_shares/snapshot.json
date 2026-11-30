@@ -1,6 +1,6 @@
 {
     "type": "diff",
-    "version": "9",
+    "version": "10",
     "dialect": "postgres",
     "id": "b1651912-35ed-4b49-97fc-3a29daa4aa87",
     "prevIds": ["9df4fc65-8836-4572-9750-9f0048746d44"],
@@ -387,7 +387,6 @@
                 "where": "revoked_at is null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -411,7 +410,6 @@
                 "where": "revoked_at is null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -442,7 +440,6 @@
                 "where": null,
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
