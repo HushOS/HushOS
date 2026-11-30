@@ -21,6 +21,9 @@ data class KeptEnd(val outboxId: String, val kind: String, val words: String? = 
         else -> null
     }
 
+    /* The end it was kept from, as `sendKept` finishes an entry with it: a refusal, or a call another change overtook. */
+    fun end(): CallEnd = if (kind == REFUSED) CallEnd.Refused(words.orEmpty()) else CallEnd.Stale
+
     fun json(): JSONObject = JSONObject().put("outboxId", outboxId).put("kind", kind).also { json ->
         words?.let { json.put("words", it) }
         userId?.let { json.put("userId", it) }

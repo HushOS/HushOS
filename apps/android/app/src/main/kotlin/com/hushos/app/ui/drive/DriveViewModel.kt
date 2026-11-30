@@ -3024,7 +3024,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* A notice that stays until it is read: something left the phone without being asked to. OK closes it; the next waits. */
     fun notifyUntilRead(text: String, read: (() -> Unit)? = null) = notices.untilRead(Notice(System.nanoTime(), text, {}, "OK", read))
 
-    fun dismissNotice() = notices.dismiss()
+    fun dismissNotice(id: Long? = null) = notices.dismiss(id)
 
     /*
      * Move to…: within a drive the item's key is wrapped again under its new folder.

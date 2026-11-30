@@ -352,30 +352,29 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      * Documents landed rotations carried on empty (FamilySync.takeCleared), and what kept calls the staging gate sent first came
      * to (takeKeptEnds), each said until read.
      */
-    private suspend fun sayCleared(s: FamilySession) {
+    private fun sayCleared(s: FamilySession) {
         if (!gate.current(s)) return
-        val families = list.orEmpty()
-        // Read off the main thread; said on it, if the session still holds.
-        val kept = withContext(Dispatchers.IO) { families.map { family -> family to s.owner.families.keptEnds(family.id) } }
-        if (!gate.current(s)) return
-        for ((family, ends) in kept) {
-            // Each kept end stays on disk until its notice is closed: said once a process, again after a relaunch.
-            for (end in ends) {
+        for (family in list.orEmpty()) {
+            // Each kept end stays on disk until its notice is closed: said once a session, again after a relaunch.
+            for (end in s.owner.families.keptEnds(family.id)) {
                 if (!saidEnds.add(family.id.lowercase() to end.outboxId)) continue
                 val words = end.notice(family.name, ::memberName) ?: continue
                 model.noticeUntilRead(words) {
-                    model.familyScope.launch(Dispatchers.IO) { s.owner.families.dropKeptEnd(family.id, end.outboxId) }
+                    model.familyScope.launch(Dispatchers.IO) {
+                        // One that can't be dropped (storage full) stays, and is said again by the next session.
+                        try { s.owner.families.dropKeptEnd(family.id, end.outboxId) } catch (_: Exception) {}
+                    }
                 }
             }
             s.owner.families.takeCleared(family.id).forEach { model.notice(it, untilRead = true) }
         }
     }
 
-    /* The kept ends said in this process (family, outbox id): each is said once until its notice is closed and dropped. */
+    /* The kept ends said in this session (family, outbox id): each is said once until its notice is closed and dropped. */
     private val saidEnds = java.util.Collections.synchronizedSet(HashSet<Pair<String, String>>())
 
     /* What the outbox kept to say, said on any family page: a manager demoted since still hears what their calls came to. */
-    suspend fun sayKept(s: FamilySession) = sayCleared(s)
+    fun sayKept(s: FamilySession) = sayCleared(s)
 
     /* Families whose due work (the departed marked left, folders given new keys) runs on this phone now. */
     val dueRunning = mutableStateMapOf<String, Boolean>()
@@ -1398,6 +1397,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         walks.clear(); walking.clear(); walkEnded.clear(); leaving = null; leftFamily = null
         waiting.clear(); invitations.clear(); managedErrors.clear(); managedLoads.clear(); waitingRows.clear(); inviting = null; turningDown = null; cancelling = null
         roleAsk = null; checkFirst = null; roleBusy = null
+        // The notices went with the session: what is still kept on disk is said again by the next one.
+        saidEnds.clear()
         // A removal or deletion under way belongs to the session that ended: never left running, or asked, into the next one.
         removal = null; deletingFolder = null; creatingFolder = null; dueRunning.clear()
     }

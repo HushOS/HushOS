@@ -326,8 +326,10 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
         readEnds(file).orEmpty()
     }
 
-    /* Whether an end of this entry is kept already (said from there: a resume after a crash never says it twice). */
-    fun hasEnd(userId: String, groupId: String, outboxId: String): Boolean = ends(userId, groupId).any { it.outboxId == outboxId.lowercase() }
+    /* The end kept for this entry, if any (said from there: a resume after a crash never sends it again, nor says it twice). */
+    fun endOf(userId: String, groupId: String, outboxId: String): KeptEnd? = ends(userId, groupId).firstOrNull { it.outboxId == outboxId.lowercase() }
+
+    fun hasEnd(userId: String, groupId: String, outboxId: String): Boolean = endOf(userId, groupId, outboxId) != null
 
     fun dropEnd(userId: String, groupId: String, outboxId: String) = synchronized(FamilyCopies.LOCK) {
         if (!open()) return@synchronized
@@ -621,6 +623,9 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
         }
         on = read.route()
         if (only != null && !sameRoute(read.route(), only)) return CallEnd.Other
+        // Its end was recorded already (the process died before the entry was deleted): that end is final, never sent
+        // again (a refusal resent could land, and the person would be told it was refused).
+        outbox.endOf(userId, groupId, current.outboxId)?.let { return finish(it.end()) }
         val first = personOf(read.route())?.let(names)
         // Documents still to be read again: done first (read, rebuilt, noted), and the entry read again before anything is sent.
         if (read is OutboxCall.Send) {

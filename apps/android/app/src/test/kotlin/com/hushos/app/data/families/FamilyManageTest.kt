@@ -303,6 +303,27 @@ class FamilyManageTest {
     }
 
     /*
+     * Codex #485 round 2: the process died after an admission's end (a refusal) was recorded but before its entry was
+     * deleted. The next open never sends that entry again: a resend could land, and the person would be told it was refused.
+     * The entry goes with the recorded end, kept once to be said. Fails if a recorded end is sent again, or said twice.
+     */
+    @Test
+    fun aCallWhoseEndWasRecordedIsNeverSentAgain() {
+        val phone = phone()
+        answer(3, 503)
+        assertTrue(phone.sync.letIn(summary, grace) is LetIn.Pending)
+        val entry = kept(phone).single()
+        val refused = "No places are left in ${summary.name}."
+        phone.sync.outbox.keepEnd(family.member.id, family.groupId, KeptEnd(entry.outboxId.lowercase(), KeptEnd.REFUSED, words = refused))
+        val sends = family.callBodies.size
+        val next = phone(phone.folder)
+        assertEquals(listOf<CallEnd>(CallEnd.Refused(refused)), next.sync.resumeOutbox(summary).values.toList())
+        assertEquals("nothing sent again", sends, family.callBodies.size)
+        assertTrue(kept(next).isEmpty())
+        assertEquals(listOf(refused), next.sync.keptEnds(family.groupId).mapNotNull { it.notice(summary.name) { null } })
+    }
+
+    /*
      * Codex #281 round 5: an admission held for Grace's old keys while Maya herself is removed from the family meanwhile.
      * Route 16 answers not-member when the held entry is checked: that is Maya's removal, so the family is let go of
      * (keys, records, the outbox) and the screens are told, never `KeptOther` with everything left on the phone.

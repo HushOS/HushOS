@@ -652,7 +652,7 @@ fun NoticeBar(notice: Notice, model: DriveViewModel, modifier: Modifier = Modifi
         modifier = modifier,
         shape = MaterialTheme.shapes.extraSmall,
         containerColor = alpine.snackbar, contentColor = alpine.onSnackbar,
-        action = notice.undo?.let { undo -> { TextButton(onClick = { model.dismissNotice(); undo() }, colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = alpine.snackbarAction)) { Text(notice.action) } } },
+        action = notice.undo?.let { undo -> { TextButton(onClick = { model.dismissNotice(notice.id); undo() }, colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = alpine.snackbarAction)) { Text(notice.action) } } },
     ) { Text(notice.text, maxLines = 3) }
 }
 

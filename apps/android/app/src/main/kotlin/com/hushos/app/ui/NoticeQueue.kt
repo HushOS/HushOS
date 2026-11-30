@@ -27,9 +27,13 @@ class NoticeQueue(private val show: (Notice?) -> Unit) {
         if (shownUntilRead) waiting.addLast(notice) else put(notice, untilRead = true)
     }
 
-    /* The shown notice closed (OK, Undo, a swipe): it was read (`Notice.read`), and the next waiting one, if any, shows. */
+    /*
+     * The shown notice closed (OK, Undo, a swipe): it was read (`Notice.read`), and the next waiting one, if any, shows.
+     * `id`: the notice the person closed; a close of one no longer shown (another took its place first) changes nothing.
+     */
     @Synchronized
-    fun dismiss() {
+    fun dismiss(id: Long? = null) {
+        if (id != null && shown?.id != id) return
         shown?.read?.invoke()
         next()
     }
