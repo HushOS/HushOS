@@ -401,7 +401,7 @@ function FamilyItem({ userId, pathname }: { userId: string; pathname: string }) 
     if (!family) return null;
     const name = waiting > 0 ? `${family.name}, ${waiting} waiting for you` : family.name;
     return (
-        <SidebarMenuItem data-family-item>
+        <SidebarMenuItem data-family-item data-family-id={family.id}>
             <SidebarMenuButton
                 render={<Link to="/app/family/folders" />}
                 isActive={familyItemActive(pathname)}

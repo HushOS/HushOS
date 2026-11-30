@@ -138,6 +138,13 @@ export function familyItem(page: Page) {
     return page.locator('[data-family-item]').getByRole('link');
 }
 
+/* The family's id, from its item in the sidebar (the item's link is /app/family/folders, no id in it). */
+export async function familyIdFromSidebar(page: Page) {
+    const id = await page.locator('[data-family-item]').getAttribute('data-family-id');
+    if (!id) throw new Error('No family in the sidebar.');
+    return id;
+}
+
 /*
  * Opens a folder from the list and waits until it is the one on screen. The URL changes
  * before the folder draws, and until then the page, file inputs included, still belongs

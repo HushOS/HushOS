@@ -15,6 +15,7 @@ import {
 import { SQL } from 'bun';
 import {
     e2eDatabase,
+    familyIdFromSidebar,
     familyItem,
     hydrated,
     newContext,
@@ -1658,9 +1659,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         test.setTimeout(300_000);
         maya = await person(browser, 'Maya Ekström');
         await createFamily(maya, family);
-        // The family's id, from its item in the sidebar (its page is /app/family).
-        const folders = await familyItem(maya.page).getAttribute('href');
-        groupId = folders!.split('/').at(-1)!;
+        groupId = await familyIdFromSidebar(maya.page);
         await maya.page.route(
             (url) => url.pathname === `/api/billing/groups/${groupId}`,
             (route: Route) =>
@@ -3083,7 +3082,7 @@ test.describe.serial('moving between My files and a family folder', () => {
         // The family's plan goes live as billing writes it, until next month, with a pool of
         // 1 GB: her file fills it (each part counts in whole GB), so the move must go as one,
         // charged nothing. A copy charged in full would be refused for room.
-        const groupId = (await familyItem(ada.page).getAttribute('href'))!.split('/').at(-1)!;
+        const groupId = await familyIdFromSidebar(ada.page);
         const database = new SQL(e2eDatabase().url);
         try {
             await database`
@@ -3152,8 +3151,7 @@ async function sellsPlans(request: APIRequestContext) {
 
 /* The family's id, from its item in the sidebar, which opens its folders (its page is /app/family). */
 async function familyIdOf(who: Person) {
-    const href = await familyItem(who.page).getAttribute('href');
-    return href!.split('/').at(-1)!;
+    return familyIdFromSidebar(who.page);
 }
 
 /*
