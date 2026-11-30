@@ -2125,13 +2125,15 @@ fn only_someone_who_manages_the_family_makes_a_folder() {
  * Route 22's cap of 256 grants holds for a roster call too. A new folder in a family of 256 owes
  * 256 grants and carries them all; in a family of 257 it carries a full 256, the first as built
  * (person 1 to 256, in roster order), and person 257's is left for route 22. A removal of one of
- * 129 owes 2 folders x 128 = 256; of one of 130, 258, cut to 256 the same way.
+ * 129 owes 2 folders x 128 = 256; of one of 130, 258, cut to 256 the same way. Only the grants carried are sealed:
+ * those left out are sealed when route 22 sends them, never twice.
  */
 #[test]
 fn a_call_owing_more_than_256_grants_carries_a_full_256_the_first_as_built() {
     for (n, carried) in [(256u32, 256usize), (257, 256)] {
         let f = family_of(n, false);
         let ledger = f.ledger(true, true);
+        GRANTS_SEALED.with(|sealed| sealed.set(0));
         let call = staged(ledger.area_create_body(
             f.me(),
             f.p[0].envelope.clone(),
@@ -2149,17 +2151,45 @@ fn a_call_owing_more_than_256_grants_carries_a_full_256_the_first_as_built() {
             grants.iter().map(|g| g["granteeUserId"].as_str().unwrap().to_string()).collect();
         let first: Vec<String> = f.p[..carried].iter().map(|p| p.user_id.clone()).collect();
         assert_eq!(to, first, "a family of {n}: the first {carried} as built");
+        assert_eq!(
+            GRANTS_SEALED.with(|sealed| sealed.get()),
+            carried,
+            "a family of {n}: sealed only what is carried"
+        );
     }
     for (n, carried) in [(129u32, 256usize), (130, 256)] {
         let f = family_of(n, false);
         let ledger = f.ledger(true, true);
+        GRANTS_SEALED.with(|sealed| sealed.set(0));
         let body = body_of(&staged(f.remove(&ledger, n as usize, rotations())).unwrap());
         let grants = body["grants"].as_array().unwrap();
         assert_eq!(grants.len(), carried, "a removal from a family of {n}");
+        assert_eq!(
+            GRANTS_SEALED.with(|sealed| sealed.get()),
+            carried,
+            "a removal from {n}: sealed only what is carried"
+        );
         // Every grant carried is of a folder the call rotates, to someone who stays.
         let leaving = &f.p[n as usize - 1].user_id;
         assert!(grants.iter().all(|g| g["granteeUserId"].as_str() != Some(leaving.as_str())));
     }
+}
+
+/*
+ * The member a full call leaves for route 22 still has their key checked against the roster before anything is sent:
+ * route 22 fills a grant only to the key the roster lists, so a call that landed owing one to a changed identity would
+ * leave that member without the folder for good. In a family of 257, person 257 (left out of a new folder's call) is
+ * served someone else's KEM key: the call is refused, nothing staged.
+ */
+#[test]
+fn a_full_call_refuses_a_left_out_member_whose_key_isnt_the_listed_one() {
+    let f = family_of(257, false);
+    let ledger = f.ledger(true, true);
+    let mut kems = f.kems();
+    kems.insert(f.p[256].user_id.clone(), f.p[1].keys.kem_public_key.clone().unwrap());
+    let refused =
+        ledger.area_create_body(f.me(), f.p[0].envelope.clone(), GROUP.into(), 7, "Trips".into(), 1, kems);
+    assert_eq!(message(refused), "This person’s keys are not the ones on the group’s member list.");
 }
 
 /*

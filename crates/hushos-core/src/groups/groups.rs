@@ -869,7 +869,7 @@ pub fn roster_member_verify(
 }
 
 /* What a seal is sealed to: the entry's X25519 key, and the served ML-KEM key only if the entry names it. */
-fn member_recipient(entry: &RosterMember, kem_public_key: &[u8]) -> CoreResult<Vec<u8>> {
+pub(crate) fn member_recipient(entry: &RosterMember, kem_public_key: &[u8]) -> CoreResult<Vec<u8>> {
     if kem_public_key.len() != KEM_PUBLIC_KEY_BYTES || digest(kem_public_key) != entry.kem_public_key_digest {
         return Err(input(NOT_LISTED));
     }

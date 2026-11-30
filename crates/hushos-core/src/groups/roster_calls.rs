@@ -42,9 +42,10 @@ use crate::groups::group_trust::{
     accept_rosters, roster_entry_new, roster_next, AcceptedRosters, OwnIdentities, RosterChain,
 };
 use crate::groups::groups::{
-    area_grant_seal, group_key_open, group_key_seal, group_public_key, group_succession_sign, parse_roster,
-    roster_digest, roster_sign, AreaGrantContext, AreaKey, GroupKeySealContext, GroupKeySuccession,
-    GroupRole, MemberStatus, RosterMember, SignedGroupStatement, SignerHistory,
+    area_grant_seal, group_key_open, group_key_seal, group_public_key, group_succession_sign,
+    member_recipient, parse_roster, roster_digest, roster_sign, AreaGrantContext, AreaKey,
+    GroupKeySealContext, GroupKeySuccession, GroupRole, MemberStatus, RosterMember, SignedGroupStatement,
+    SignerHistory,
 };
 use crate::groups::join::{admitted_at, code_at};
 use crate::groups::ledger_settings::ContactPin;
@@ -102,6 +103,23 @@ const ROSTER_FORMAT: u8 = 2;
 const OUTBOX: &str = "outbox";
 /* Route 22's cap on grants in one call (MAX_GRANTS_PER_CALL in @hushos/groups/protocol). */
 const MAX_GRANTS_PER_CALL: usize = 256;
+
+/*
+ * The grants of a roster call's new keys it carries, chosen before any is sealed. Route 22's cap holds for a roster
+ * call too: owed more than fit, the call carries a full 256 and the device that sent it fills the rest on route 22 once
+ * it lands (docs/groups-server.md, grants owed); route 3 lists them as `due.grants`. This account's own go first
+ * (route 22 refuses a grant to oneself), then the rest as built; a call that fits keeps the order built. The worker's
+ * twin is partsOf.
+ */
+fn carried<T>(owed: Vec<T>, mine: impl Fn(&T) -> bool) -> Vec<T> {
+    if owed.len() <= MAX_GRANTS_PER_CALL {
+        return owed;
+    }
+    let (mut first, rest): (Vec<T>, Vec<T>) = owed.into_iter().partition(|grant| mine(grant));
+    first.extend(rest);
+    first.truncate(MAX_GRANTS_PER_CALL);
+    first
+}
 
 /* Types ------------------------------------------------------------------- */
 
@@ -1098,39 +1116,51 @@ impl AreaLedger {
             };
             let version_of =
                 |workspace_id: &str| staged.area_keys.get(workspace_id).map(Vec::len).unwrap_or(0) as u64;
-            let mut grants = vec![];
+            let mut owed = vec![];
             for (workspace_id, keys_at) in &fresh {
                 let (_, _, id_seed) = held(workspace_id).ok_or_else(|| input(NOT_OPENED))?;
-                let version = version_of(workspace_id);
                 for member in staged.roster.members.iter().filter(|entry| entry.active_with(None)) {
-                    let ctx = AreaGrantContext {
-                        group_id: staged.group_id.clone(),
-                        workspace_id: workspace_id.clone(),
-                        workspace_key_version: version,
-                        grantee_user_id: member.user_id.clone(),
-                        grantee_key_version: member.key_version,
-                        granter_user_id: me_id.clone(),
-                        roster_version: at.0,
-                        roster_digest: at.1.clone(),
-                    };
-                    let envelope = area_grant_seal(
-                        keys_at.area.to_vec(),
-                        ctx,
-                        Arc::clone(&staged),
-                        id_seed.clone(),
-                        kem_for(&member.user_id)?,
-                        keys.clone(),
-                    )?;
-                    grants.push(json!({
-                        "workspaceId": workspace_id,
-                        "workspaceKeyVersion": version,
-                        "granteeUserId": member.user_id,
-                        "granteeKeyVersion": member.key_version,
-                        "rosterVersion": at.0,
-                        "rosterDigest": at.1,
-                        "envelope": encode(&envelope),
-                    }));
+                    owed.push((workspace_id, keys_at, id_seed.clone(), member));
                 }
+            }
+            // Everyone owed a grant has the key the staged roster lists, those left for route 22 too: checked here as
+            // sealing checks it, since route 22 fills a grant only to that key, and a call that lands owing one it can
+            // never fill would leave that member without the folder.
+            for member in staged.roster.members.iter().filter(|entry| entry.active_with(None)) {
+                member_recipient(member, &kem_for(&member.user_id)?)?;
+            }
+            let mut grants = vec![];
+            for (workspace_id, keys_at, id_seed, member) in carried(owed, |owed| owed.3.user_id == me_id) {
+                let version = version_of(workspace_id);
+                let ctx = AreaGrantContext {
+                    group_id: staged.group_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    workspace_key_version: version,
+                    grantee_user_id: member.user_id.clone(),
+                    grantee_key_version: member.key_version,
+                    granter_user_id: me_id.clone(),
+                    roster_version: at.0,
+                    roster_digest: at.1.clone(),
+                };
+                let envelope = area_grant_seal(
+                    keys_at.area.to_vec(),
+                    ctx,
+                    Arc::clone(&staged),
+                    id_seed,
+                    kem_for(&member.user_id)?,
+                    keys.clone(),
+                )?;
+                #[cfg(test)]
+                GRANTS_SEALED.with(|sealed| sealed.set(sealed.get() + 1));
+                grants.push(json!({
+                    "workspaceId": workspace_id,
+                    "workspaceKeyVersion": version,
+                    "granteeUserId": member.user_id,
+                    "granteeKeyVersion": member.key_version,
+                    "rosterVersion": at.0,
+                    "rosterDigest": at.1,
+                    "envelope": encode(&envelope),
+                }));
             }
             let mut wires = vec![];
             for rotation in &rotations {
@@ -1183,14 +1213,19 @@ impl AreaLedger {
                 return Err(input(NOT_FOLLOWING));
             }
             let at = (staged.roster.roster_version, staged.roster_digest.clone());
+            let kem_for = |user_id: &str| -> CoreResult<Vec<u8>> {
+                let value = if user_id == me_id { Some(&served.kem_public_key) } else { kems.get(user_id) };
+                decode("kemPublicKey", value.ok_or_else(|| input(KEYS_MISSING))?, None)
+            };
+            let owed: Vec<&RosterMember> =
+                staged.roster.members.iter().filter(|entry| entry.active_with(None)).collect();
+            // Every member's key checked against the staged roster first, those left for route 22 too (as above).
+            for member in &owed {
+                member_recipient(member, &kem_for(&member.user_id)?)?;
+            }
             let mut grants = vec![];
-            for member in staged.roster.members.iter().filter(|entry| entry.active_with(None)) {
-                let kem = if member.user_id == me_id {
-                    Some(&served.kem_public_key)
-                } else {
-                    kems.get(&member.user_id)
-                };
-                let kem = decode("kemPublicKey", kem.ok_or_else(|| input(KEYS_MISSING))?, None)?;
+            for member in carried(owed, |member| member.user_id == me_id) {
+                let kem = kem_for(&member.user_id)?;
                 let ctx = AreaGrantContext {
                     group_id: staged.group_id.clone(),
                     workspace_id: workspace_id.to_string(),
@@ -1209,6 +1244,8 @@ impl AreaLedger {
                     kem,
                     keys.clone(),
                 )?;
+                #[cfg(test)]
+                GRANTS_SEALED.with(|sealed| sealed.set(sealed.get() + 1));
                 grants.push(json!({
                     "workspaceId": workspace_id,
                     "workspaceKeyVersion": 1,
@@ -1240,11 +1277,8 @@ impl AreaLedger {
                 call.insert("endsLapsed".into(), json!(ends_lapsed));
             }
         }
-        // Route 22's cap holds for a roster call's grants too: owed more than fit, the call carries
-        // a full 256 and the device that sent it fills the rest on route 22 once it lands
-        // (docs/groups-server.md, grants owed); route 3 lists them as `due.grants`. Only grants
-        // route 22 can carry may be left out: this account's own (route 22 refuses a grant to
-        // oneself) go first, then the rest as built.
+        // The grants of a new key are cut to fit as they are chosen (`carried`); any others (an admission's, in a family
+        // with more folders than fit) are cut the same way: this account's own first, then the rest as built.
         if let Some(Value::Array(grants)) = call.get_mut("grants") {
             if grants.len() > MAX_GRANTS_PER_CALL {
                 grants.sort_by_key(|grant| grant["granteeUserId"].as_str() != Some(me_id.as_str()));
@@ -1890,6 +1924,8 @@ type LedgerHook = Option<Box<dyn Fn(&AreaLedger)>>;
 thread_local! {
     static AFTER_SIGNING: std::cell::RefCell<LedgerHook> = const { std::cell::RefCell::new(None) };
     static AFTER_OPENING: std::cell::RefCell<LedgerHook> = const { std::cell::RefCell::new(None) };
+    /* Area grants this thread has sealed for a roster call's new keys: a full call seals only what it carries. */
+    static GRANTS_SEALED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 mod removal;

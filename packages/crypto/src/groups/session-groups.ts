@@ -86,6 +86,7 @@ import {
     areasToRotate,
     groupKeyPair,
     groupWords,
+    memberRecipient,
     newGroupSeed,
     openAreaGrant,
     openGroupKey,
@@ -3597,17 +3598,49 @@ export function createGroupSession(host: GroupHost) {
         // Grants route 3 can never name again (a newcomer's, a folded-in member's new identity's):
         // these, then this account's own, are never the ones a full call leaves out.
         const kept = grants.length;
-        // Each new key to every active member.
-        for (const [workspaceId, key] of secrets.areaKeys) {
-            const version = stagedChain.areaKeys[workspaceId]!.length;
+        // Never cut: grants route 3 can't name again that don't fit refuse the call instead.
+        if (kept > MAX_GRANTS_PER_CALL)
+            throw new CryptoError('Too many people to fold in at once. Try again.');
+        // Each new key to every active member. Route 22's cap holds for a roster call's grants too:
+        // owed more than fit, the call carries a full 256 and the device that sent it fills the
+        // rest on route 22 once it lands (docs/groups-server.md, grants owed); route 3 lists them
+        // as `due.grants`. Only these may be left out: this account's own first (route 22 refuses
+        // a grant to oneself), then the rest as built. They are chosen before any is sealed, so a
+        // large family seals only what the call carries. The core's twin.
+        const me = host.identity().userId.toLowerCase();
+        const owed: { workspaceId: string; member: RosterMember }[] = [];
+        const idSeeds = new Map<string, string>();
+        for (const workspaceId of secrets.areaKeys.keys()) {
             const idSeed =
                 secrets.areaSeeds.get(workspaceId) ??
                 areasOf(chain.groupId).get(workspaceId)?.idSeed;
             if (!idSeed) throw new CryptoError(NOT_OPENED);
+            idSeeds.set(workspaceId, idSeed);
+            for (const member of activeAfter) owed.push({ workspaceId, member });
+        }
+        // Everyone owed a grant has the key the staged roster lists, those left for route 22 too:
+        // checked here as sealing checks it, since route 22 fills a grant only to that key, and
+        // a call that lands owing one it can never fill would leave that member without the
+        // folder.
+        if (owed.length > 0)
             for (const member of activeAfter)
-                grants.push(
-                    await grantTo(stagedChain, workspaceId, version, key, idSeed, member, kems),
-                );
+                await memberRecipient(member, kemFor(member.userId, kems));
+        // Built as arrays, never spread into one call's arguments (a large family's list would
+        // pass the engine's limit).
+        const carried =
+            kept + owed.length <= MAX_GRANTS_PER_CALL
+                ? owed
+                : owed
+                      .filter((grant) => grant.member.userId.toLowerCase() === me)
+                      .concat(owed.filter((grant) => grant.member.userId.toLowerCase() !== me))
+                      .slice(0, MAX_GRANTS_PER_CALL - kept);
+        for (const { workspaceId, member } of carried) {
+            const key = secrets.areaKeys.get(workspaceId)!;
+            const version = stagedChain.areaKeys[workspaceId]!.length;
+            const idSeed = idSeeds.get(workspaceId)!;
+            grants.push(
+                await grantTo(stagedChain, workspaceId, version, key, idSeed, member, kems),
+            );
         }
         // Rotations keep every writer's record (re-keyed): nobody's record is judged, or re-signed.
         const rotations: RotationWire[] = [];
@@ -3647,26 +3680,7 @@ export function createGroupSession(host: GroupHost) {
                 selfGrant: await selfGrantOf(chain.groupId, workspaceId, key, 1),
             };
         }
-        // Route 22's cap holds for a roster call's grants too: owed more than fit, the call carries
-        // a full 256 and the device that sent it fills the rest on route 22 once it lands
-        // (docs/groups-server.md, grants owed); route 3 lists them as `due.grants`. Only grants
-        // route 22 can carry may be left out: those route 3 can't name again first (a fold-in
-        // never owes more than fit: foldIn sizes its calls so), then this account's
-        // own (route 22 refuses a grant to oneself), then the rest as built. The core's twin.
-        // Never cut: grants route 3 can't name again that don't fit refuse the call instead.
-        if (kept > MAX_GRANTS_PER_CALL)
-            throw new CryptoError('Too many people to fold in at once. Try again.');
-        if (grants.length > MAX_GRANTS_PER_CALL) {
-            const me = host.identity().userId.toLowerCase();
-            const newKeys = grants.slice(kept);
-            // Built as an array, never spread into one call's arguments (a large family's list
-            // would pass the engine's limit).
-            const ordered = grants
-                .slice(0, kept)
-                .concat(newKeys.filter((grant) => grant.granteeUserId === me))
-                .concat(newKeys.filter((grant) => grant.granteeUserId !== me));
-            body.grants = ordered.slice(0, MAX_GRANTS_PER_CALL);
-        } else if (grants.length > 0) body.grants = grants;
+        if (grants.length > 0) body.grants = grants;
         return { body, replaced };
     }
     async function restage(
