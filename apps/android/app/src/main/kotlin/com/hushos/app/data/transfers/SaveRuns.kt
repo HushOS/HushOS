@@ -358,6 +358,9 @@ interface SaveRunWriter {
     fun makeFolder(folder: Opened, name: String, copy: Prior?, minted: (String) -> Unit): Opened
     fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
                      thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened
+    /* A new file streamed as it is made (Vault.uploadStreamed): read once, in order, never held whole. Only the vault streams. */
+    fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?, onBegun: (Vault.BegunIds) -> Unit,
+                       onCompleting: (String) -> Unit): Opened = throw UnsupportedOperationException("This writer doesn’t stream.")
     /* `file` as the server lists its folder now (its keys after a key change), or null when it is no longer there. */
     fun fresh(file: Opened, folder: Opened): Opened?
     /*
@@ -1234,7 +1237,22 @@ class SaveRun private constructor(
         val given = try { claim(name, into) } catch (error: Exception) { throw failed(error) }
         open()
         val tracked = synchronized(lock) { into.id !in madeFolders }
-        upload(bytes, given, mime, into, null, null, copy, thumb, tracked, minted)
+        upload(Body.Bytes(bytes), given, mime, into, null, null, copy, thumb, tracked, minted)
+    }
+
+    /*
+     * A new file streamed into its upload as it is made (an extracted file too large to hold), under the next free name in its
+     * folder. Read once: a key change that would have it sealed afresh after its first bytes went stops the run.
+     */
+    fun file(stream: EntryStream, name: String, mime: String?, sources: SaveSources, folder: Opened? = null): Opened = onItsWay {
+        val into = folder ?: first
+        inRun(into)
+        open()
+        val copy = SaveRuns.signing(sources)
+        val given = try { claim(name, into) } catch (error: Exception) { throw failed(error) }
+        open()
+        val tracked = synchronized(lock) { into.id !in madeFolders }
+        upload(Body.Stream(stream), given, mime, into, null, null, copy, null, tracked)
     }
 
     /* A new version of `file` (in `folder`), unless someone else saved since the work started from `startedFrom`. */
@@ -1246,7 +1264,7 @@ class SaveRun private constructor(
         val thumb = takeThumbnail(thumbnail)
         try {
             val minted = java.util.concurrent.atomic.AtomicReference<String?>(null)
-            val landed = upload(bytes, file.name, mime ?: file.metadata.mime, folder, file, startedFrom, copy, thumb, tracked = false, minted = minted)
+            val landed = upload(Body.Bytes(bytes), file.name, mime ?: file.metadata.mime, folder, file, startedFrom, copy, thumb, tracked = false, minted = minted)
             VersionSaved.Saved(landed, minted.get())
         } catch (stale: SaveStale) {
             // Nothing was published: its thumbnail's room is the next try's (Save on top, Save as a copy).
@@ -1255,7 +1273,13 @@ class SaveRun private constructor(
         }
     }
 
-    private fun upload(bytes: ByteArray, name: String, mime: String?, folder: Opened, given: Opened?, startedFrom: String?, copy: Prior?,
+    /* What an upload sends: bytes held whole, or a stream read once as it comes. */
+    private sealed interface Body {
+        class Bytes(val bytes: ByteArray) : Body
+        class Stream(val stream: EntryStream) : Body
+    }
+
+    private fun upload(body: Body, name: String, mime: String?, folder: Opened, given: Opened?, startedFrom: String?, copy: Prior?,
                        thumbnail: ByteArray?, tracked: Boolean, minted: java.util.concurrent.atomic.AtomicReference<String?>? = null): Opened {
         // On its way as its file() or version() call (onItsWay).
         var replacing = given
@@ -1268,12 +1292,20 @@ class SaveRun private constructor(
             val version = replacing != null
             try {
                 // The begin's ids are on disk before a part is sent (a refused write aborts the upload there).
-                val landed = writer.uploadResult(bytes, name, mime, folderNow, replacing, startedFrom, copy, thumbnail,
-                    onBegun = { ids ->
-                        started = ids
-                        noteBegun(ids, tracked, version)
-                    },
-                    onCompleting = { uploadId -> completingNow(uploadId) })
+                val onBegun: (Vault.BegunIds) -> Unit = { ids ->
+                    started = ids
+                    noteBegun(ids, tracked, version)
+                }
+                val onCompleting: (String) -> Unit = { uploadId -> completingNow(uploadId) }
+                val landed = when (body) {
+                    is Body.Bytes -> writer.uploadResult(body.bytes, name, mime, folderNow, replacing, startedFrom, copy, thumbnail,
+                        onBegun = onBegun, onCompleting = onCompleting)
+                    is Body.Stream -> {
+                        // Read once: sealed afresh after its first bytes went (a key change), it can't be sent again.
+                        if (body.stream.started) throw stop(SaveRunStopped.Reason.FAILED, EntryStreamFailure.Again().message)
+                        writer.uploadStreamed(body.stream, name, mime, folderNow, copy, onBegun = onBegun, onCompleting = onCompleting)
+                    }
+                }
                 val recorded = runCatching { settled(started, landed.id, tracked, kept = version) }.isSuccess
                 val waiting = synchronized(lock) { stopping }
                 if (waiting != null) {
@@ -1526,6 +1558,13 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
         // The folder checked, passed through to the key wrap and the begin: never resolved again by its id.
         return vault.uploadResult(bytes, name, mime, folder.id, replacing, startedFrom, copy, thumbnail = thumbnail, onBegun = onBegun, onCompleting = onCompleting,
             held = folder)
+    }
+
+    override fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?,
+                                onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened {
+        heldExactly(folder)
+        // The folder checked, passed through to the key wrap and the begin: never resolved again by its id.
+        return vault.uploadStreamed(stream, name, mime, folder.id, copy, onBegun = onBegun, onCompleting = onCompleting, held = folder)
     }
 
     /* A row as the server serves it now, opened afresh (through the family's ledger in a family folder). */

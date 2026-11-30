@@ -670,12 +670,14 @@ extension Vault {
     }
 
     /*
-     * Where an upload's bytes are read from: a file on disk, or a result held in memory (the save
-     * path, SaveRuns.swift), which never touches the disk as plaintext.
+     * Where an upload's bytes are read from: a file on disk, a result held in memory (the save
+     * path, SaveRuns.swift), or an extracted file too large to hold, streamed as it is inflated
+     * (EntryStream). The last two never touch the disk as plaintext.
      */
     enum PlainSource {
         case file(URL)
         case memory(Data, modified: Date)
+        case stream(EntryStream, modified: Date)
 
         func facts() throws -> (size: UInt64, modified: Date) {
             switch self {
@@ -684,23 +686,31 @@ extension Vault {
                 return ((onDisk[.size] as? NSNumber)?.uint64Value ?? 0, (onDisk[.modificationDate] as? Date) ?? Date())
             case .memory(let data, let modified):
                 return (UInt64(data.count), modified)
+            case .stream(let stream, let modified):
+                return (stream.size, modified)
             }
         }
     }
 
-    /* Reads a source's chunks: a file through one handle, kept open while the upload runs. */
-    final class PlainReader {
+    /*
+     * Reads a source's chunks: a file through one handle, kept open while the upload runs; a stream in order, as it comes.
+     * One upload's own, read by it alone, one chunk at a time.
+     */
+    final class PlainReader: @unchecked Sendable {
         private let handle: FileHandle?
         private let data: Data?
+        private let stream: EntryStream?
 
         init(_ source: PlainSource) throws {
             switch source {
-            case .file(let url): handle = try FileHandle(forReadingFrom: url); data = nil
-            case .memory(let bytes, _): handle = nil; data = bytes
+            case .file(let url): handle = try FileHandle(forReadingFrom: url); data = nil; stream = nil
+            case .memory(let bytes, _): handle = nil; data = bytes; stream = nil
+            case .stream(let entry, _): handle = nil; data = nil; stream = entry
             }
         }
 
-        func read(at offset: UInt64, length: UInt64) throws -> Data {
+        func read(at offset: UInt64, length: UInt64) async throws -> Data {
+            if let stream { return try await stream.read(at: offset, length: length) }
             if let data {
                 let start = Int(min(offset, UInt64(data.count)))
                 let end = Int(min(offset + length, UInt64(data.count)))
@@ -848,9 +858,9 @@ extension Vault {
     }
 
     /* One part's sealed bytes: the chunk's ciphertext, and on the last the thumbnail trailer. */
-    private func sealPart(_ begun: Begun, index: UInt64, from reader: PlainReader, thumbnail: Data?) throws -> Data {
+    private func sealPart(_ begun: Begun, index: UInt64, from reader: PlainReader, thumbnail: Data?) async throws -> Data {
         let length = chunkLength(plaintextSize: begun.plaintextSize, index: index)
-        let plaintext = try reader.read(at: index * begun.chunkBytes, length: length)
+        let plaintext = try await reader.read(at: index * begun.chunkBytes, length: length)
         if UInt64(plaintext.count) != length { throw DriveAPIError.server(500, "The file changed while uploading.") }
         var sealed = try chunkEncrypt(content: begun.content, index: index, plaintext: plaintext)
         if index == begun.chunkCount - 1, let thumbnail, begun.content.thumbnailBytes > 0 {
@@ -989,7 +999,7 @@ extension Vault {
                     guard let part = urls[partNumber], let url = URL(string: part.url) else {
                         throw DriveAPIError.server(500, "No URL for part \(partNumber)")
                     }
-                    let sealed = try sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
+                    let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
                     // A part the network dropped is sent again; an expired address is fetched fresh first.
                     var partURL = url
                     let etag = try await Resumable.run(onExpired: {
@@ -1056,12 +1066,38 @@ extension Vault {
         onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in }, onCompleting: @escaping @Sendable (String) throws -> Void = { _ in },
         progress: @Sendable (Double) -> Void = { _ in }, held: NodeRef? = nil
     ) async throws -> Opened {
+        try await uploadProduced(.memory(bytes, modified: modified), name: name, mime: mime, in: parentId, replacing: replacing, startedFrom: startedFrom,
+                                 thumbnail: thumbnail, signing: signing, onBegun: onBegun, onCompleting: onCompleting, progress: progress, held: held)
+    }
+
+    /*
+     * A new file a tool streams as it makes it (an extracted file too large to hold, EntryStream), uploaded as a result is:
+     * sealed and sent a chunk at a time as it comes, never held whole, never written to disk. Its begin declares the stream's
+     * size; a stream that fails or ends short fails the upload, which is aborted (its reservation released) and never
+     * completed. It can't be sealed afresh once read: a key change that would need that fails it (EntryStreamFailure.again).
+     */
+    public func uploadStreamed(
+        _ stream: EntryStream, name: String, mime: String?, in parentId: String, signing: (metadata: Signing, version: Signing),
+        modified: Date = Date(), onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in },
+        onCompleting: @escaping @Sendable (String) throws -> Void = { _ in }, progress: @Sendable (Double) -> Void = { _ in }, held: NodeRef? = nil
+    ) async throws -> Opened {
+        if stream.started { throw EntryStreamFailure.again }
+        return try await uploadProduced(.stream(stream, modified: modified), name: name, mime: mime, in: parentId, replacing: nil, startedFrom: nil,
+                                        thumbnail: nil, signing: signing, onBegun: onBegun, onCompleting: onCompleting, progress: progress, held: held)
+    }
+
+    private func uploadProduced(
+        _ source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?, startedFrom: String?,
+        thumbnail: Data?, signing: (metadata: Signing, version: Signing),
+        onBegun: @escaping @Sendable (BegunIds) throws -> Void, onCompleting: @escaping @Sendable (String) throws -> Void,
+        progress: @Sendable (Double) -> Void, held: NodeRef?
+    ) async throws -> Opened {
         if let replacing, replacing.node.currentVersion?.id != startedFrom {
             throw SaveStale(currentVersionId: replacing.node.currentVersion?.id)
         }
         let begun = BegunBox()
         do {
-            return try await upload(source: .memory(bytes, modified: modified), name: name, mime: mime, in: parentId, replacing: replacing,
+            return try await upload(source: source, name: name, mime: mime, in: parentId, replacing: replacing,
                                     thumbnail: thumbnail, signing: signing, attributes: [:], moveOf: nil,
                                     expected: replacing == nil ? nil : .some(startedFrom), keepName: true,
                                     onBegun: { ids in begun.ids = ids; try onBegun(ids) }, onCompleting: onCompleting, progress: progress,
@@ -1183,7 +1219,7 @@ extension Vault {
             defer { handle.close() }
             for index in 0 ..< begun.chunkCount {
                 try Task.checkCancellation()
-                let sealed = try sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
+                let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
                 try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
             }
             var urls = begun.urls

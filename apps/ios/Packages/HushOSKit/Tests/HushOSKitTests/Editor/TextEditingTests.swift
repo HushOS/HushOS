@@ -265,6 +265,12 @@ private func word(_ ending: LineEnding) -> String {
 
 /* A folder the way the server keeps it for a save: each file's versions in order, a version refused stale when the file moved on. */
 actor TextBench: SaveRunWriter {
+    /* Never asked: nothing here streams. */
+    func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
+                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
+        throw DriveAPIError.transport("Not streamed here.")
+    }
     var versions: [String: [(id: String, bytes: Data)]] = [:]
     var names: [String: String] = [:]
     var signed: [(metadata: Signing, version: Signing)] = []

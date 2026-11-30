@@ -628,7 +628,15 @@ type BaseRequests = {
      * read from a Blob: they stay in this worker under `sourceId` until
      * released or the session resets, and `{ source }` names them in reads.
      */
-    driveSourceAttach: { sourceId: string; parts: Uint8Array[] };
+    /*
+     * With `size`, a streamed source (a result made as it uploads, an extracted file too large
+     * to hold): `parts` are its first bytes, `driveSourceAppend` adds the rest in order up to
+     * `size`, and `driveSourceTrim` lets go of what the store has. A chunk is read only while
+     * its bytes are here: one let go of, or not come yet, is refused.
+     */
+    driveSourceAttach: { sourceId: string; parts: Uint8Array[]; size?: number };
+    driveSourceAppend: { sourceId: string; bytes: Uint8Array };
+    driveSourceTrim: { sourceId: string; before: number };
     driveSourceRelease: { sourceId: string };
     /* PUTs a chunk encrypted earlier; progress is posted as it goes. */
     driveUploadSend: { objectId: string; index: number; url: string };
@@ -909,6 +917,9 @@ type BaseResults = {
     driveUploadDigest: { digest: string };
     driveUploadEncrypt: { digest: string; bytes: number };
     driveSourceAttach: { size: number };
+    /* The bytes it holds now: from `base` (let go of below it) to `end`. */
+    driveSourceAppend: { base: number; end: number };
+    driveSourceTrim: { base: number; end: number };
     driveSourceRelease: { released: boolean };
     driveUploadSend: UploadPartResult;
     driveUploadCancel: { cancelled: number };
@@ -958,6 +969,11 @@ export type UploadPartProgress = { objectId: string; index: number; loaded: numb
 /* Hooks a host may pass to `handle`; only transfers use them. */
 export type SessionHooks = {
     progress?: (value: UploadPartProgress | DownloadChunkProgress) => void;
+    /*
+     * The request's turn came: operations run one at a time, so one may wait behind another for
+     * as long as that one takes (a part's PUT on a slow line). The transport starts its timer here.
+     */
+    started?: () => void;
 };
 /* A personal workspace chosen by the client: its id and the creator's grant. */
 export type WorkspaceSetup = { id: string; grant: WorkspaceKeyEnvelope };
@@ -1288,35 +1304,48 @@ export function createCryptoSession() {
         uploads.delete(objectId);
         return true;
     }
-    /* Chunk `index` of the upload: the file's bytes, then zeros where suite 3 pads past its end. */
-    /* In-memory upload bytes by source id: moved in once, zeroed when released or on lock. */
-    const sources = new Map<string, Uint8Array[]>();
+    /*
+     * In-memory upload bytes by source id: moved in once (or, streamed, appended in order and let
+     * go of from the front as the store takes them), zeroed when released or on lock. `base` is
+     * where `parts` start in the file; `size` is the whole file's.
+     */
+    type HeldSource = { parts: Uint8Array[]; base: number; size: number };
+    const sources = new Map<string, HeldSource>();
     function releaseSource(sourceId: string) {
-        const parts = sources.get(sourceId);
-        for (const part of parts ?? []) part.fill(0);
+        const source = sources.get(sourceId);
+        for (const part of source?.parts ?? []) part.fill(0);
         return sources.delete(sourceId);
     }
     function sourceSize(parts: Uint8Array[]) {
         return parts.reduce((total, part) => total + part.byteLength, 0);
     }
+    function heldOf(source: HeldSource) {
+        return { base: source.base, end: source.base + sourceSize(source.parts) };
+    }
+    /* Chunk `index` of the upload: the file's bytes, then zeros where suite 3 pads past its end. */
     async function readChunk(upload: Upload, file: UploadBytes, index: number) {
-        const parts = file instanceof Blob ? null : sources.get(file.source);
-        if (!(file instanceof Blob) && !parts)
+        const held = file instanceof Blob ? null : sources.get(file.source);
+        if (!(file instanceof Blob) && !held)
             throw new CryptoError('This upload’s bytes are no longer on this device.');
-        const size = parts ? sourceSize(parts) : (file as Blob).size;
+        const size = held ? held.size : (file as Blob).size;
         if (size !== upload.plaintextSize)
             throw new CryptoError('The file changed since the upload started.');
         const start = index * CHUNK_SIZE;
         const chunk = new Uint8Array(chunkPlaintextLength(upload.contentLength, index));
         const end = Math.min(upload.plaintextSize, start + chunk.length);
         if (end <= start) return chunk;
-        if (!parts) {
+        if (!held) {
             chunk.set(new Uint8Array(await (file as Blob).slice(start, end).arrayBuffer()));
             return chunk;
         }
+        // A streamed source holds only a window: bytes let go of are gone, bytes not come yet aren't read.
+        const { base, end: heldEnd } = heldOf(held);
+        if (start < base)
+            throw new CryptoError('This upload’s bytes are no longer on this device.');
+        if (end > heldEnd) throw new CryptoError('This upload’s bytes haven’t arrived yet.');
         // Copied out of the parts that cover [start, end), whatever their sizes.
-        let offset = 0;
-        for (const part of parts) {
+        let offset = base;
+        for (const part of held.parts) {
             const from = Math.max(start, offset);
             const to = Math.min(end, offset + part.byteLength);
             if (from < to) chunk.set(part.subarray(from - offset, to - offset), from - start);
@@ -3309,11 +3338,42 @@ export function createCryptoSession() {
                 return { nodeKey: encode(node.key), keyEpoch: node.epoch, content };
             }
             case 'driveSourceAttach': {
-                const { sourceId, parts } = message.input;
+                const { sourceId, parts, size } = message.input;
                 if (!accountKey) throw new CryptoError('Unlock your account first.');
                 releaseSource(sourceId);
-                sources.set(sourceId, parts);
-                return { size: sourceSize(parts) };
+                const held = sourceSize(parts);
+                if (size !== undefined && (!Number.isSafeInteger(size) || size < held))
+                    throw new CryptoError('This upload’s size is not its bytes’.');
+                sources.set(sourceId, { parts, base: 0, size: size ?? held });
+                return { size: size ?? held };
+            }
+            case 'driveSourceAppend': {
+                const { sourceId, bytes } = message.input;
+                const source = sources.get(sourceId);
+                if (!source) {
+                    bytes.fill(0);
+                    throw new CryptoError('This upload’s bytes are no longer on this device.');
+                }
+                // Never past the size it was attached with: the upload was begun for that many.
+                if (heldOf(source).end + bytes.byteLength > source.size) {
+                    bytes.fill(0);
+                    throw new CryptoError('More bytes came than this upload was begun for.');
+                }
+                if (bytes.byteLength) source.parts.push(bytes);
+                return heldOf(source);
+            }
+            case 'driveSourceTrim': {
+                const { sourceId, before } = message.input;
+                const source = sources.get(sourceId);
+                if (!source)
+                    throw new CryptoError('This upload’s bytes are no longer on this device.');
+                // Whole parts only, each wiped as it goes: a chunk not yet stored keeps its bytes.
+                while (source.parts.length && source.base + source.parts[0]!.byteLength <= before) {
+                    const part = source.parts.shift()!;
+                    source.base += part.byteLength;
+                    part.fill(0);
+                }
+                return heldOf(source);
             }
             case 'driveSourceRelease':
                 return { released: releaseSource(message.input.sourceId) };
@@ -3448,6 +3508,7 @@ export function createCryptoSession() {
             // Reset rejects callers immediately; later generations cannot share its state.
             queue = queue.then(async () => {
                 try {
+                    hooks.started?.();
                     checkGeneration(expected);
                     if (locking && message.operation !== 'driveDraftSeal')
                         throw new CryptoError('Your account was locked. Please try again.');

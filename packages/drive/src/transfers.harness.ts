@@ -145,6 +145,11 @@ export function harness(
         rewrapHold?: () => Promise<void>;
         /* The account's session (a sign-out closes it). */
         session?: TransferManagerOptions['session'];
+        /* How many part addresses a begin hands back (all by default), and a lookup of more held until it resolves. */
+        firstUrls?: number;
+        urlsHold?: () => Promise<void>;
+        /* A streamed source's trim, held until it resolves (a worker busy behind a send), or refused when it rejects. */
+        trimAnswer?: (before: number) => Promise<void>;
     } = {},
 ) {
     const journal = options.journal ?? createMemoryJournal();
@@ -165,7 +170,35 @@ export function harness(
     const readChunks = new Map<string, Uint8Array>();
     const released: string[] = [];
     const preparedThumbnails: (Uint8Array | null)[] = [];
+    /* Streamed sources (attached with a size): their bytes held from `base`, and the most held at once. */
+    const streams = new Map<string, { size: number; base: number; parts: Uint8Array[] }>();
+    let peakStreamed = 0;
+    const heldBy = (parts: Uint8Array[]) => parts.reduce((held, part) => held + part.byteLength, 0);
+    const streamedHeld = () => {
+        let held = 0;
+        for (const stream of streams.values()) held += heldBy(stream.parts);
+        return held;
+    };
     const readSource = (sourceId: string, index: number) => {
+        const stream = streams.get(sourceId);
+        if (stream) {
+            const start = index * CHUNK;
+            const end = Math.min(stream.size, start + CHUNK);
+            if (start < stream.base)
+                throw new Error('This upload’s bytes are no longer on this device.');
+            if (end - stream.base > heldBy(stream.parts))
+                throw new Error('This upload’s bytes haven’t arrived yet.');
+            // Copied out of the parts that cover [start, end), as the worker does.
+            const chunk = new Uint8Array(end - start);
+            let offset = stream.base;
+            for (const part of stream.parts) {
+                const from = Math.max(start, offset);
+                const to = Math.min(end, offset + part.byteLength);
+                if (from < to) chunk.set(part.subarray(from - offset, to - offset), from - start);
+                offset += part.byteLength;
+            }
+            return chunk;
+        }
         const parts = sources.get(sourceId);
         if (!parts) throw new Error('This upload’s bytes are no longer on this device.');
         const joined = new Uint8Array(parts.reduce((total, part) => total + part.byteLength, 0));
@@ -192,20 +225,44 @@ export function harness(
         calls.push(operation);
         switch (operation) {
             case 'driveSourceAttach': {
-                const { sourceId, parts } = input as CryptoRequests['driveSourceAttach'];
+                const { sourceId, parts, size } = input as CryptoRequests['driveSourceAttach'];
                 // As postMessage does: what is listed for transfer moves, and is detached here.
                 const moved = structuredClone(parts, { transfer: rpcOptions?.transfer ?? [] });
                 if (options.attachLocks)
                     throw new Error('Your account was locked. Please try again.');
                 sources.set(sourceId, moved);
+                if (size !== undefined) streams.set(sourceId, { size, base: 0, parts: moved });
                 await options.attachHold?.();
                 return {
                     size: moved.reduce((total, part) => total + part.byteLength, 0),
                 } as CryptoResults[K];
             }
+            case 'driveSourceAppend': {
+                const { sourceId, bytes } = input as CryptoRequests['driveSourceAppend'];
+                const moved = structuredClone(bytes, { transfer: rpcOptions?.transfer ?? [] });
+                const stream = streams.get(sourceId);
+                if (!stream) throw new Error('This upload’s bytes are no longer on this device.');
+                const end = stream.base + heldBy(stream.parts);
+                if (end + moved.byteLength > stream.size)
+                    throw new Error('More bytes came than this upload was begun for.');
+                stream.parts.push(moved);
+                peakStreamed = Math.max(peakStreamed, streamedHeld());
+                return { base: stream.base, end: end + moved.byteLength } as CryptoResults[K];
+            }
+            case 'driveSourceTrim': {
+                const { sourceId, before } = input as CryptoRequests['driveSourceTrim'];
+                await options.trimAnswer?.(before);
+                const stream = streams.get(sourceId);
+                if (!stream) throw new Error('This upload’s bytes are no longer on this device.');
+                while (stream.parts.length && stream.base + stream.parts[0]!.byteLength <= before)
+                    stream.base += stream.parts.shift()!.byteLength;
+                const end = stream.base + heldBy(stream.parts);
+                return { base: stream.base, end } as CryptoResults[K];
+            }
             case 'driveSourceRelease': {
                 const { sourceId } = input as CryptoRequests['driveSourceRelease'];
                 released.push(sourceId);
+                streams.delete(sourceId);
                 return { released: sources.delete(sourceId) } as CryptoResults[K];
             }
             case 'driveCreateNodes':
@@ -365,22 +422,28 @@ export function harness(
                     ciphertextSize: '0',
                     expiresAt,
                 },
-                parts: Array.from({ length: input.chunkCount }, (_, i) => ({
-                    partNumber: i + 1,
-                    length: CHUNK + 16,
-                    url: `https://store/${id}/${i + 1}`,
-                })),
+                parts: Array.from(
+                    { length: Math.min(input.chunkCount, options.firstUrls ?? Infinity) },
+                    (_, i) => ({
+                        partNumber: i + 1,
+                        length: CHUNK + 16,
+                        url: `https://store/${id}/${i + 1}`,
+                    }),
+                ),
                 urlExpiresAt: expiresAt,
             };
         },
-        uploadPartUrls: async (_ws: string, id: string, from: number, count = 64) => ({
-            parts: Array.from({ length: count }, (_, i) => ({
-                partNumber: from + i,
-                length: CHUNK + 16,
-                url: `https://store/${id}/${from + i}`,
-            })),
-            urlExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
-        }),
+        uploadPartUrls: async (_ws: string, id: string, from: number, count = 64) => {
+            await options.urlsHold?.();
+            return {
+                parts: Array.from({ length: count }, (_, i) => ({
+                    partNumber: from + i,
+                    length: CHUNK + 16,
+                    url: `https://store/${id}/${from + i}`,
+                })),
+                urlExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            };
+        },
         uploadState: async (_ws: string, id: string) => {
             const upload = server.uploads.get(id);
             if (!upload) throw new Error('not found');
@@ -513,11 +576,17 @@ export function harness(
         published,
         peak: () => peakInFlight,
         sources,
+        streams,
+        /* The most bytes streamed sources held in the worker at once. */
+        peakStreamed: () => peakStreamed,
         readChunks,
         released,
         preparedThumbnails,
         /* An explicit lock ends the worker: everything it held goes, unseen by the engine. */
-        lockWorker: () => sources.clear(),
+        lockWorker: () => {
+            sources.clear();
+            streams.clear();
+        },
         state: () => manager.getState(),
         item: (id: string) => manager.getState().uploads.find((u) => u.id === id)!,
     };

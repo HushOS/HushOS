@@ -663,14 +663,33 @@
         "extract-roomy.zip": {
             "outcome": "ok-but-no-room"
         },
+        "extract-stream.zip": {
+            "outcome": "ok",
+            "folders": ["big"],
+            "files": [
+                {
+                    "path": "big/stream.bin",
+                    "size": 314572800,
+                    "sha256": "e4b54aa2e6ae974dcee67fc22ccce177f84dc17f86693b2b515ce05491144dfa"
+                },
+                {
+                    "path": "small.txt",
+                    "size": 58,
+                    "sha256": "e4177c77fcbc71301afab7a3a4b9796810b1a1fea624ab58353ea50f0e31bacf"
+                }
+            ],
+            "depth": 2,
+            "left": [],
+            "mac": 0
+        },
         "zeros-1g.zip": {
-            "outcome": "entry-too-large"
+            "outcome": "ratio"
         },
         "entries-100001.zip": {
             "outcome": "too-many-entries"
         },
         "zip64-5g.zip": {
-            "outcome": "entry-too-large"
+            "outcome": "too-large"
         }
     }
 }

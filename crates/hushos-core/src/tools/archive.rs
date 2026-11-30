@@ -1906,15 +1906,16 @@ impl Zip {
         Ok(out)
     }
 
-    /// For extraction: a planned file inflated whole, at most `entry_max` bytes declared (and never
-    /// past the extraction's own cap), held to its declared size at the byte past it and checked to
-    /// its end. No ratio here: the plan refused any entry past the declared ratio before anything
-    /// was made, and the declared size bounds the rest. An archive inside stays a file.
+    /// For extraction: a planned file inflated whole, at most `hold_max` bytes declared (and never
+    /// past what an app may hold, `EXTRACT_HOLD_BYTES`), held to its declared size at the byte past
+    /// it and checked to its end. A larger one streams (`extract_to`). No ratio here: the plan
+    /// refused any entry past the declared ratio before anything was made, and the declared size
+    /// bounds the rest. An archive inside stays a file.
     pub fn extract(
         &self,
         source: &dyn RangeRead,
         index: u32,
-        entry_max: u64,
+        hold_max: u64,
         password: Option<&[u8]>,
     ) -> Result<Vec<u8>> {
         let listing = self.listing()?;
@@ -1922,7 +1923,7 @@ impl Zip {
         if entry.special {
             return Err(ArchiveError::Refused { code: "special".into() });
         }
-        if entry.size > entry_max.min(super::extract::EXTRACT_MAX_ENTRY_BYTES) {
+        if entry.size > hold_max.min(super::extract::EXTRACT_HOLD_BYTES) {
             return Err(ArchiveError::Refused { code: "entry-too-large".into() });
         }
         let mut out = Vec::with_capacity(entry.size as usize);
@@ -1934,6 +1935,51 @@ impl Zip {
             return refused(Refusal::Short);
         }
         Ok(out)
+    }
+
+    /// For extraction: a planned file of any size handed to `write` in pieces of exactly `piece`
+    /// bytes but the last, held to its declared size at the byte past it and checked to its end, as
+    /// `extract` is. The last piece is handed on only once the entry has passed every check (its
+    /// CRC or AES code, its size): an entry that ends short, runs long or fails its check never
+    /// reaches `write` whole, so the app never holds its declared bytes to complete an upload with.
+    /// What `write` was handed of an entry that fails is the app's to throw away.
+    pub fn extract_to(
+        &self,
+        source: &dyn RangeRead,
+        index: u32,
+        password: Option<&[u8]>,
+        piece: usize,
+        write: &mut dyn FnMut(Vec<u8>) -> Result<()>,
+    ) -> Result<()> {
+        let listing = self.listing()?;
+        let entry = Self::entry(&listing, index)?;
+        if entry.special {
+            return Err(ArchiveError::Refused { code: "special".into() });
+        }
+        let piece = piece.max(1);
+        let mut pending: Vec<u8> = Vec::with_capacity(piece.min(entry.size as usize));
+        let mut handed = 0u64;
+        self.inflate(source, entry, false, password, false, &mut |chunk| {
+            let mut rest = chunk;
+            while !rest.is_empty() {
+                // A full piece goes only once a byte after it has come: the entry's last is kept back.
+                if pending.len() == piece {
+                    handed += piece as u64;
+                    write(std::mem::replace(&mut pending, Vec::with_capacity(piece)))?;
+                }
+                let take = (piece - pending.len()).min(rest.len());
+                pending.extend_from_slice(&rest[..take]);
+                rest = &rest[take..];
+            }
+            Ok(())
+        })?;
+        if handed + pending.len() as u64 != entry.size {
+            return refused(Refusal::Short);
+        }
+        if !pending.is_empty() {
+            write(pending)?;
+        }
+        Ok(())
     }
 
     /// The rules a preview meets without its size limit, the bytes thrown away (the shared table).
@@ -2333,26 +2379,60 @@ impl ZipArchiveSession {
         Ok(())
     }
 
-    /// What extracting the archive into a new folder makes (`ExtractPlan`), from the listing alone,
-    /// with no entry over `entry_bytes` (`extract_limits`): refused with the run's code (the caps,
-    /// "method", "encryption", "empty") before anything is made.
-    pub fn extraction_plan(&self, entry_bytes: u64) -> Result<super::extract::ExtractPlan> {
-        self.after(self.zip.extraction_plan(entry_bytes))
+    /// What extracting the archive into a new folder makes (`ExtractPlan`), from the listing alone:
+    /// refused with the run's code (the caps, "method", "encryption", "empty") before anything is made.
+    pub fn extraction_plan(&self) -> Result<super::extract::ExtractPlan> {
+        self.after(self.zip.extraction_plan())
     }
 
     /// One planned file of an extraction (`ExtractFile::index`), inflated whole under `control`, at
-    /// most `entry_bytes` declared, checked to its end (its size, CRC or AES code), with the
-    /// password held. Kept in memory by the app until uploaded, never written to a file.
-    pub fn extract_file(&self, index: u32, entry_bytes: u64, control: Arc<RunControl>) -> Result<Vec<u8>> {
+    /// most `hold_bytes` declared (`extract_limits`), checked to its end (its size, CRC or AES code),
+    /// with the password held. Kept in memory by the app until uploaded, never written to a file.
+    /// A larger one streams (`extract_file_to`).
+    pub fn extract_file(&self, index: u32, hold_bytes: u64, control: Arc<RunControl>) -> Result<Vec<u8>> {
         let _turn = lock(&self.turn);
         let password = self.zip.password();
         let used = password.as_deref().map(Vec::as_slice);
         let result = self
             .reader(&control)
-            .and_then(|source| self.zip.extract(source.as_ref(), index, entry_bytes, used));
+            .and_then(|source| self.zip.extract(source.as_ref(), index, hold_bytes, used));
         let bytes = self.judged(index, used, &control, result)?;
         control.check()?;
         Ok(bytes)
+    }
+
+    /// One planned file of an extraction streamed into `sink` under `control`, a MiB at a time, with
+    /// the password held: what an app uploads as it comes, never holding the entry whole. The
+    /// last piece reaches `sink` only once the entry has passed its checks (its CRC or AES code, its
+    /// declared size): an entry that is damaged, short or long fails here with its code and never
+    /// hands over its declared bytes in full, so an upload of it can't complete. A wait on `sink`
+    /// (an upload with no room yet) stops the watchdog's clock; a cancel ends the call when the
+    /// write returns. The app throws away what it was handed when this fails.
+    pub fn extract_file_to(
+        &self,
+        index: u32,
+        sink: Arc<dyn EntrySink>,
+        control: Arc<RunControl>,
+    ) -> Result<()> {
+        let _turn = lock(&self.turn);
+        let password = self.zip.password();
+        let used = password.as_deref().map(Vec::as_slice);
+        let piece = super::extract::EXTRACT_PIECE_BYTES;
+        let result = self.reader(&control).and_then(|source| {
+            self.zip.extract_to(source.as_ref(), index, used, piece, &mut |bytes| {
+                control.progress()?;
+                let written = {
+                    let _waiting = control.hold();
+                    sink.write(bytes)
+                };
+                written.map_err(|FetchError::Failed { reason }| ArchiveError::Failed { reason })?;
+                control.progress()?;
+                Ok(())
+            })
+        });
+        self.judged(index, used, &control, result)?;
+        control.check()?;
+        Ok(())
     }
 
     /// The same archive, open a second time with the listing and the password it holds and a

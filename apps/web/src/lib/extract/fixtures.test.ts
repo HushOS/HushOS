@@ -36,8 +36,15 @@ function bytesOf(name: string) {
     return fixture.large ? fixture.build() : new Uint8Array(readFileSync(join(FIXTURE_DIR, name)));
 }
 
-/* What extracting `name` makes, or the code it stops with: the worker's steps, in its order. */
-async function extract(name: string, password: string | null) {
+/*
+ * What extracting `name` makes, or the code it stops with: the worker's steps, in its order. With
+ * `sizes`, files past `hold` stream in pieces, as one past 256 MiB does.
+ */
+async function extract(
+    name: string,
+    password: string | null,
+    sizes?: { hold: number; piece: number },
+) {
     const bytes = bytesOf(name);
     const made: { path: string; size: number; sha256: string }[] = [];
     try {
@@ -47,13 +54,28 @@ async function extract(name: string, password: string | null) {
         });
         await checkPassword(archive, plan, password);
         const paths = planPaths(plan);
-        await extractFiles(archive, plan, password, async (file, out) => {
-            made.push({
-                path: paths.files[file]!,
-                size: out.length,
-                sha256: createHash('sha256').update(out).digest('hex'),
-            });
-        });
+        // A streamed file's pieces hashed as they come; each file's record once its last is in.
+        let current: { file: number; size: number; hash: ReturnType<typeof createHash> } | null =
+            null;
+        await extractFiles(
+            archive,
+            plan,
+            password,
+            async (file, out) => {
+                if (current?.file !== file) current = { file, size: 0, hash: createHash('sha256') };
+                current.size += out.length;
+                current.hash.update(out);
+                if (current.size < plan.files[file]!.size) return;
+                made.push({
+                    path: paths.files[file]!,
+                    size: current.size,
+                    sha256: current.hash.digest('hex'),
+                });
+                current = null;
+            },
+            () => {},
+            sizes,
+        );
         return { outcome: 'ok' as const, plan, paths, made };
     } catch (error) {
         const code = codeOf(error);
@@ -83,6 +105,13 @@ describe('extracting the shared fixtures', () => {
             }
             const result = await extract(name, password);
             expect(result.outcome).toBe(expected.outcome);
+            // Streamed in seven-byte pieces, the same files and the same refusal: the committed
+            // fixtures only (the large ones declare up to 300 MiB, tens of millions of pieces).
+            if (!FIXTURES.find((item) => item.name === name)!.large) {
+                const streamed = await extract(name, password, { hold: 0, piece: 7 });
+                expect(streamed.outcome).toBe(result.outcome);
+                if (result.outcome === 'ok') expect(streamed.made).toEqual(result.made);
+            }
             if (result.outcome !== 'ok') return;
             expect(result.paths.folders).toEqual(expected.folders);
             expect(byPath(result.made)).toEqual(byPath(expected.files!));

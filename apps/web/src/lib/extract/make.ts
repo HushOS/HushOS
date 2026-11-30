@@ -1,5 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { endRun, type SaveRun } from '@hushos/drive/save-runs';
+import { UploadFeed } from '@hushos/drive/upload-feed';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
 import { folderQueryOptions } from '@/lib/drive/drive';
@@ -31,7 +32,10 @@ import { extractRefusals, extractWords, folderNameFor, leftWords } from './words
  *   the depth below the destination, and the room for every file declared (a save run, refused
  *   before anything exists), then makes the new folder and its whole tree. Only then is the first
  *   file inflated; each is saved into its folder as it comes, and released as its upload lands, so
- *   at most 512 MiB wait for upload.
+ *   at most 512 MiB wait for upload. A file too large to hold whole comes in pieces, each fed to
+ *   its one upload (@hushos/drive/upload-feed) as the upload makes room and released once the
+ *   store has it: the budget counts the pieces held, never the file's size. Its last piece comes
+ *   only once the worker checked the entry, so a damaged one never completes its upload.
  * - **All or nothing**: a cancel, a refusal, a failure, a 402, a lock or a sign-out cancels the
  *   save run, which deletes the new folder forever with everything in it (or trashes it where the
  *   person may not delete forever). A closed tab leaves the run's row, which the next open offers
@@ -162,66 +166,130 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
         let saved = 0;
         let savedBytes = 0;
         const make = pool(4);
+        // The file being streamed now, if any, its upload, and how many of its bytes came.
+        let feed: UploadFeed | null = null;
+        let streaming: Promise<unknown> | null = null;
+        let streamed = 0;
+        /* Settles once `charge` more fits under the budget (at once if it does); let go of when the run ends. */
+        const fits = (charge: number) =>
+            new Promise<void>((resolve) => {
+                stopFit = toolBudget.whenFits(Math.max(charge, OUTPUT_MIN_CHARGE), resolve);
+            });
+        /*
+         * The next file is inflated only once it fits under the 512 MiB budget beside what waits for
+         * upload (anything fits when nothing waits), not merely once the total dips under it: a file
+         * held whole by its size, one that streams by a piece.
+         */
+        const fitNext = (index: number) => {
+            const next = manifest!.files[index + 1];
+            if (!next) return;
+            return fits(
+                ledger!.held(index + 1)
+                    ? next.size
+                    : Math.min(EXTRACT_LIMITS.pieceBytes, next.size),
+            );
+        };
         const run = startToolRun<ExtractInput, { files: number }>({
             label: extractWords.rowTitle(job.archive.name),
             worker: extractWorker,
             input: { kind: 'extract', password: job.password },
             sources: [driveSource(job.archive)],
-            // The plan, then every file: the page's own caps, whatever the worker says.
-            maxOutputs: EXTRACT_LIMITS.entries + 1,
+            // The plan, then every file (a streamed one in pieces): the page's own caps, whatever the worker says.
+            maxOutputs:
+                EXTRACT_LIMITS.entries +
+                1 +
+                Math.ceil(EXTRACT_LIMITS.totalBytes / EXTRACT_LIMITS.pieceBytes),
             maxTotalBytes: EXTRACT_LIMITS.totalBytes + MANIFEST_MAX_BYTES,
             refusals: extractRefusals,
             onOutput: (output: ToolOutput) => {
                 if (!manifest) return (planning = planned(output));
-                let index: number;
+                let taken: ReturnType<ExtractLedger['take']>;
                 try {
-                    index = ledger!.take(output.name, output.mime, output.size);
+                    taken = ledger!.take(output.name, output.mime, output.size);
                 } catch (error) {
                     output.release();
                     stop(error);
                     return;
                 }
+                const { index, first, last } = taken;
                 const file = manifest.files[index]!;
-                let queued: string | null = null;
-                const saving_ = save!
-                    .file({
-                        name: file.name,
-                        bytes: new Uint8Array(output.bytes),
-                        mime: null,
-                        sources,
-                        thumbnail: null,
-                        into: into[file.folder]!,
-                        ...(file.modified !== null && { modified: file.modified }),
-                        onQueued: (id) => {
-                            queued = id;
-                            claims.add(id);
-                        },
-                    })
-                    .then(() => {
-                        // Landed: its upload leaves the panel's list (thousands would otherwise wait there).
-                        if (queued) {
-                            claims.delete(queued);
-                            transfers.remove(queued);
-                        }
-                        saved++;
-                        savedBytes += file.size;
-                        if (!cancelled)
-                            row.update({
-                                line: extractWords.files(saved, manifest!.files.length),
-                                progress: { value: savedBytes, max: Math.max(1, manifest!.total) },
-                            });
-                    })
-                    .finally(() => output.release());
-                // The first upload that fails stops the run at once, said in its own words.
-                saving_.catch((error: unknown) => stop(error));
-                saving.push(saving_);
-                // The next file is inflated only once it fits under the 512 MiB budget beside what waits for upload
-                // (anything fits when nothing waits), not merely once the total dips under it.
-                const next = manifest.files[index + 1];
-                if (!next) return;
-                return new Promise<void>((resolve) => {
-                    stopFit = toolBudget.whenFits(Math.max(next.size, OUTPUT_MIN_CHARGE), resolve);
-                });
+                if (first) {
+                    // Held whole: its bytes, released once its upload lands. Too large: a feed of
+                    // its pieces, each released once the store has it (UploadFeed).
+                    const held = last;
+                    feed = held ? null : new UploadFeed(file.size);
+                    streamed = 0;
+                    let queued: string | null = null;
+                    const saving_ = save!
+                        .file({
+                            name: file.name,
+                            bytes: feed ?? new Uint8Array(output.bytes),
+                            mime: null,
+                            sources,
+                            thumbnail: null,
+                            into: into[file.folder]!,
+                            ...(file.modified !== null && { modified: file.modified }),
+                            onQueued: (id) => {
+                                queued = id;
+                                claims.add(id);
+                            },
+                        })
+                        .then(() => {
+                            // Landed: its upload leaves the panel's list (thousands would otherwise wait there).
+                            if (queued) {
+                                claims.delete(queued);
+                                transfers.remove(queued);
+                            }
+                            saved++;
+                            savedBytes += file.size;
+                            if (!cancelled)
+                                row.update({
+                                    line: extractWords.files(saved, manifest!.files.length),
+                                    progress: {
+                                        value: savedBytes,
+                                        max: Math.max(1, manifest!.total),
+                                    },
+                                });
+                        });
+                    if (held) void saving_.finally(() => output.release()).catch(() => {});
+                    else {
+                        // An upload that ends before its feed did (refused, stopped: its uploads cancelled
+                        // first, their bytes let go of in the worker) lets every piece go.
+                        const fed = feed!;
+                        void saving_.catch((error: unknown) => {
+                            fed.fail(error instanceof Error ? error : new Error(TOOL_FAILED));
+                            fed.close();
+                        });
+                    }
+                    // The first upload that fails stops the run at once, said in its own words.
+                    saving_.catch((error: unknown) => stop(error));
+                    saving.push(saving_);
+                    streaming = saving_;
+                }
+                if (!feed) return fitNext(index);
+                // A piece: the worker waits until the upload took it (its window has room). Its room
+                // in the budget goes back when the store has it, or the upload ends.
+                const fed = feed;
+                const upload = streaming!;
+                const pushed = fed.push(new Uint8Array(output.bytes), () => output.release());
+                streamed += output.size;
+                if (last) {
+                    // Every byte came, the entry checked out by the worker: its last parts may go.
+                    fed.end();
+                    feed = null;
+                }
+                // Taken by the upload is not let go of: the pieces it holds are still charged, so the next
+                // piece waits for its own room under the budget, as the next file does.
+                const rest = file.size - streamed;
+                return pushed.then(
+                    () => (last ? fitNext(index) : fits(Math.min(EXTRACT_LIMITS.pieceBytes, rest))),
+                    // Refused: the upload ended. Its own words stop the run (the save path's), else these.
+                    (error: unknown) =>
+                        upload.then(
+                            () => stop(error),
+                            (ended: unknown) => stop(ended),
+                        ),
+                );
             },
         });
         tool = run;

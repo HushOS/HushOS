@@ -159,10 +159,11 @@ describe('the caps, before anything is made', () => {
         expect(refusal(many(EXTRACT_LIMITS.entries + 1))).toBe('too-many-entries');
     });
 
-    it('takes an entry of 256 MiB and refuses one a byte larger', () => {
+    it('takes one entry past what is held whole (it streams), up to the 4 GiB total', () => {
         const sized = (size: number) => [file('a', { size, packed: size })];
-        expect(refusal(sized(256 * MiB))).toBe('planned');
-        expect(refusal(sized(256 * MiB + 1))).toBe('entry-too-large');
+        expect(refusal(sized(256 * MiB + 1))).toBe('planned');
+        expect(refusal(sized(4 * 1024 * MiB))).toBe('planned');
+        expect(refusal(sized(4 * 1024 * MiB + 1))).toBe('too-large');
     });
 
     it('takes 4 GiB in all and refuses a byte more', () => {

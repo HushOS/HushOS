@@ -5,7 +5,11 @@ import type { CryptoRequests, CryptoResults } from '@hushos/crypto';
 export type RequestOptions = {
     /* Called for every progress message the operation posts (transfers). */
     onProgress?: (progress: unknown) => void;
-    /* Lock the device if the worker is silent for this long. Progress resets it. */
+    /*
+     * Lock the device if the worker is silent for this long once it has begun the request. Progress
+     * resets it. The worker runs requests one at a time, so the time one waits behind another (a
+     * part's PUT on a slow line) is that other's to answer for, never this one's.
+     */
     idleTimeoutMs?: number;
     /* Buffers moved to the worker rather than copied: they are detached here once sent. */
     transfer?: Transferable[];
@@ -39,6 +43,8 @@ type WorkerMessage = {
     /* The saved unlock does not open with the device key it was given (SavedAccessError). */
     invalid?: boolean;
     progress?: unknown;
+    /* The worker began the request: its turn came. */
+    started?: boolean;
 };
 
 export function createBrowserCryptoTransport(createWorker: () => Worker): CryptoTransport {
@@ -53,9 +59,17 @@ export function createBrowserCryptoTransport(createWorker: () => Worker): Crypto
             onProgress?: (progress: unknown) => void;
             drain: boolean;
             arm: () => void;
-            timer: ReturnType<typeof setTimeout>;
+            /* Null while it waits its turn behind another request. */
+            timer: ReturnType<typeof setTimeout> | null;
         }
     >();
+    /* The oldest request still waiting is the worker's next: its timer starts if the worker hasn't said so yet. */
+    function armNext() {
+        for (const task of pending.values()) {
+            if (task.timer === null) task.arm();
+            return;
+        }
+    }
     const listeners = new Set<() => void>();
     /* The worker goes, once what may still finish (draining) has, or LOCK_DRAIN_MS has passed. */
     let terminated = false;
@@ -64,7 +78,7 @@ export function createBrowserCryptoTransport(createWorker: () => Worker): Crypto
         terminated = true;
         worker.terminate();
         for (const task of pending.values()) {
-            clearTimeout(task.timer);
+            if (task.timer !== null) clearTimeout(task.timer);
             task.reject(new Error('Your account was locked. Please try again.'));
         }
         pending.clear();
@@ -76,7 +90,7 @@ export function createBrowserCryptoTransport(createWorker: () => Worker): Crypto
         // answers those it already took in order, then goes.
         for (const [id, task] of pending)
             if (!task.drain) {
-                clearTimeout(task.timer);
+                if (task.timer !== null) clearTimeout(task.timer);
                 task.reject(new Error('Your account was locked. Please try again.'));
                 pending.delete(id);
             }
@@ -97,13 +111,19 @@ export function createBrowserCryptoTransport(createWorker: () => Worker): Crypto
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
         const task = pending.get(event.data.id);
         if (!task) return;
+        if (event.data.started === true && event.data.result === undefined && !event.data.error) {
+            task.arm();
+            return;
+        }
         if ('progress' in event.data && event.data.result === undefined && !event.data.error) {
             task.onProgress?.(event.data.progress);
             task.arm();
             return;
         }
         pending.delete(event.data.id);
-        clearTimeout(task.timer);
+        if (task.timer !== null) clearTimeout(task.timer);
+        // The worker takes the next now (its own word of it may come a moment later).
+        if (!closed) armNext();
         // Locked, and the last request it waited for has answered: the worker goes now.
         if (closed && pending.size === 0) queueMicrotask(terminate);
         if (event.data.error)
@@ -135,14 +155,19 @@ export function createBrowserCryptoTransport(createWorker: () => Worker): Crypto
             const id = ++sequence;
             const idle = options.idleTimeoutMs ?? 60_000;
             return new Promise<CryptoResults[K]>((resolve, reject) => {
+                // With nothing ahead of it the worker begins it at once; behind another, its timer
+                // waits for its turn (the worker's `started`, or the one ahead answering).
+                const first = pending.size === 0;
                 const task = {
                     resolve: (value: unknown) => resolve(value as CryptoResults[K]),
                     reject,
                     drain: options.drainOnLock === true,
                     onProgress: options.onProgress,
-                    timer: setTimeout(lock, idle),
+                    timer: (first ? setTimeout(lock, idle) : null) as ReturnType<
+                        typeof setTimeout
+                    > | null,
                     arm() {
-                        clearTimeout(task.timer);
+                        if (task.timer !== null) clearTimeout(task.timer);
                         task.timer = setTimeout(lock, idle);
                     },
                 };

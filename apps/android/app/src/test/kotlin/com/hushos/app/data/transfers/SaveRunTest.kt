@@ -189,6 +189,37 @@ class SaveRunTest {
             if (replacing == null) live += nodeId
             return Opened(NodeView(nodeId, "ws", folder.id, "file", 1uL, 1uL, "", 1uL, "", null, null, null, null), NodeMetadata(name, null, null, null, emptyMap()))
         }
+        /* What each streamed upload read, in full, once it landed. */
+        val streamed = ArrayList<ByteArray>()
+        /* As the vault streams one: begun, read a chunk at a time, aborted if the stream fails, completed only once it all came. */
+        override fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?,
+                                    onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened {
+            val n = ++count
+            uploads.add(Triple(name, null, copy))
+            val nodeId = "node-$n"
+            open += "up-$n"
+            val bytes = java.io.ByteArrayOutputStream()
+            try {
+                onBegun(Vault.BegunIds(beginWorkspace, "up-$n", nodeId))
+                var at = 0L
+                while (at < stream.size) {
+                    val piece = ByteArray(minOf(8L shl 20, stream.size - at).toInt())
+                    stream.read(at, piece)
+                    bytes.write(piece)
+                    at += piece.size
+                }
+                onCompleting("up-$n")
+            } catch (error: Exception) {
+                open -= "up-$n"
+                aborted += "up-$n"
+                throw error
+            }
+            open -= "up-$n"
+            finished += "up-$n"
+            live += nodeId
+            streamed += bytes.toByteArray()
+            return Opened(NodeView(nodeId, "ws", folder.id, "file", 1uL, 1uL, "", 1uL, "", null, null, null, null), NodeMetadata(name, null, null, null, emptyMap()))
+        }
         /* There, but out of this person's reach (a share that ended): answered not found. */
         val unreachable = HashSet<String>()
         /* Folders found whose items can't be counted (in the Trash). */
@@ -284,6 +315,36 @@ class SaveRunTest {
         // Refused before anything is sent: not a stop, nothing cleaned up, and the run goes on.
         assertThrows(SaveRunRefusal::class.java) { run.file(byteArrayOf(1), "a.png", "image/png", own, thumbnail = byteArrayOf(9)) }
         run.file(byteArrayOf(1), "b.png", "image/png", own)
+    }
+
+    @Test
+    fun aStreamedResultLandsAsItCameAndOneWhoseStreamFailsLandsNothing() {
+        val writer = FakeWriter()
+        val run = SaveRun.start(writer, listOf(opened("f")), listOf(PlannedResult.Known(10uL, false)), journal())
+        val bytes = ByteArray(10) { it.toByte() }
+        val stream = EntryStream(10, capacity = 4)
+        // Written a few bytes at a time as the core would, on a thread of its own.
+        Thread {
+            for (at in 0 until 10 step 3) runCatching { stream.write(bytes.copyOfRange(at, minOf(at + 3, 10))) }
+            stream.finish()
+        }.start()
+        run.file(stream, "big.bin", null, own)
+        assertTrue(bytes.contentEquals(writer.streamed.single()))
+        assertEquals(setOf("node-1"), writer.live)
+
+        // The entry turns out damaged after its first bytes: the upload is aborted, nothing lands, the run stops.
+        val failing = EntryStream(10, capacity = 4)
+        Thread {
+            runCatching { failing.write(bytes.copyOfRange(0, 6)) }
+            failing.abandon(com.hushos.core.ArchiveException.Refused("crc"))
+        }.start()
+        assertThrows(SaveRunStopped::class.java) { run.file(failing, "bad.bin", null, own) }
+        // Aborted (by the upload, and again by the stop's clean-up), never completed.
+        assertEquals(setOf("up-2"), writer.aborted.toSet())
+        assertTrue("up-2" !in writer.finished)
+        assertEquals(1, writer.streamed.size)
+        // All or nothing: the file that landed first goes with the stop.
+        assertTrue(writer.live.isEmpty())
     }
 
     @Test

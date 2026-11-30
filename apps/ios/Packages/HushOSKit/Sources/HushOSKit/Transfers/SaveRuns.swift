@@ -462,6 +462,10 @@ public protocol SaveRunWriter: Sendable {
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
                       signing: (metadata: Signing, version: Signing), onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                       onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened
+    /* A new file streamed as it is made (Vault.uploadStreamed): read once, in order, never held whole. */
+    func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
+                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened
     /* `file` as the server lists its folder now (its keys after a key change), or nil when it is no longer there. */
     func fresh(_ file: Opened, in folder: Opened) async throws -> Opened?
     /*
@@ -1531,8 +1535,26 @@ public actor SaveRun {
         let given: String
         do { given = try await claim(name, in: into) } catch { throw await failed(error) }
         try await open()
-        return try await upload(bytes, name: given, mime: mime, in: into, replacing: nil, startedFrom: nil, thumbnail: thumb,
+        return try await upload(.data(bytes), name: given, mime: mime, in: into, replacing: nil, startedFrom: nil, thumbnail: thumb,
                                 signing: signing, tracked: !madeFolders.contains(into.id), minted: minted)
+    }
+
+    /*
+     * A new file streamed into its upload as it is made (an extracted file too large to hold), under the next free name in
+     * its folder. Read once: a key change that would have it sealed afresh after its first bytes went stops the run.
+     */
+    public func file(streaming stream: EntryStream, name: String, mime: String?, sources: SaveSources, in folder: Opened? = nil) async throws -> Opened {
+        inFlight += 1
+        defer { inFlight -= 1 }
+        let into = folder ?? first
+        try inRun(into)
+        try await open()
+        let signing = try SaveRuns.signing(sources)
+        let given: String
+        do { given = try await claim(name, in: into) } catch { throw await failed(error) }
+        try await open()
+        return try await upload(.stream(stream), name: given, mime: mime, in: into, replacing: nil, startedFrom: nil, thumbnail: nil,
+                                signing: signing, tracked: !madeFolders.contains(into.id))
     }
 
     /* A new version of `file` (in `folder`), unless someone else saved since the work started from `startedFrom`. */
@@ -1547,7 +1569,7 @@ public actor SaveRun {
         let thumb = try takeThumbnail(thumbnail)
         do {
             let minted = MintedVersion()
-            let landed = try await upload(bytes, name: file.name, mime: mime ?? file.metadata.mime, in: folder, replacing: file,
+            let landed = try await upload(.data(bytes), name: file.name, mime: mime ?? file.metadata.mime, in: folder, replacing: file,
                                           startedFrom: startedFrom, thumbnail: thumb, signing: signing, tracked: false, minted: minted)
             return .saved(landed, versionId: minted.id)
         } catch let stale as SaveStale {
@@ -1557,7 +1579,13 @@ public actor SaveRun {
         }
     }
 
-    private func upload(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing given: Opened?, startedFrom: String?,
+    /* What an upload sends: bytes held whole, or a stream read once as it comes. */
+    private enum Body {
+        case data(Data)
+        case stream(EntryStream)
+    }
+
+    private func upload(_ body: Body, name: String, mime: String?, in folder: Opened, replacing given: Opened?, startedFrom: String?,
                         thumbnail: Data?, signing: (metadata: Signing, version: Signing), tracked: Bool,
                         minted: MintedVersion? = nil) async throws -> Opened {
         // On its way as its file() or version() call.
@@ -1572,10 +1600,19 @@ public actor SaveRun {
             let version = replacing != nil
             do {
                 // The begin's ids are on disk before a part is sent (a refused write aborts the upload there).
-                let landed = try await writer.uploadResult(bytes, name: name, mime: mime, in: folderNow, replacing: replacing, startedFrom: startedFrom,
-                                                           thumbnail: thumbnail, signing: signing,
-                                                           onBegun: { ids in begun.ids = ids; try state.begun(ids, tracked: tracked, version: version) },
-                                                           onCompleting: { try state.completing($0) })
+                let onBegun: @Sendable (Vault.BegunIds) throws -> Void = { ids in begun.ids = ids; try state.begun(ids, tracked: tracked, version: version) }
+                let onCompleting: @Sendable (String) throws -> Void = { try state.completing($0) }
+                let landed: Opened
+                switch body {
+                case .data(let bytes):
+                    landed = try await writer.uploadResult(bytes, name: name, mime: mime, in: folderNow, replacing: replacing, startedFrom: startedFrom,
+                                                           thumbnail: thumbnail, signing: signing, onBegun: onBegun, onCompleting: onCompleting)
+                case .stream(let stream):
+                    // Read once: sealed afresh after its first bytes went (a key change), it can't be sent again.
+                    if stream.started { throw await stop(.failed, EntryStreamFailure.again.message) }
+                    landed = try await writer.uploadStreamed(stream, name: name, mime: mime, in: folderNow, signing: signing,
+                                                             onBegun: onBegun, onCompleting: onCompleting)
+                }
                 // The reply must name what was written, in the run's workspace: anything else is no answer to file, and
                 // never a deletion target. The run stops; its row still names the id minted here.
                 if let ids = begun.ids,
@@ -1809,6 +1846,15 @@ extension Vault: SaveRunWriter {
         // The folder checked, passed through to the key wrap and the begin: never resolved again by its id.
         return try await uploadResult(bytes, name: name, mime: mime, in: folder.id, replacing: replacing, startedFrom: startedFrom, thumbnail: thumbnail,
                                       signing: signing, onBegun: onBegun, onCompleting: onCompleting, held: folder.ref)
+    }
+
+    public func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
+                               onBegun: @escaping @Sendable (BegunIds) throws -> Void,
+                               onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
+        try heldExactly(folder)
+        // The folder checked, passed through to the key wrap and the begin: never resolved again by its id.
+        return try await uploadStreamed(stream, name: name, mime: mime, in: folder.id, signing: signing, onBegun: onBegun, onCompleting: onCompleting,
+                                        held: folder.ref)
     }
 
     /* From the server itself, never the catalogue (which may not have heard of a key change or another device's save yet). */

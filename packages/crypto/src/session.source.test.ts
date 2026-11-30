@@ -108,4 +108,61 @@ describe('in-memory upload bytes', () => {
         session.reset();
         expect(locked.every((byte) => byte === 0)).toBe(true);
     });
+
+    test('a streamed source reads each chunk once its bytes came, as a File of the same bytes', async () => {
+        const size = 3 * CHUNK_SIZE + 9;
+        const content = Uint8Array.from({ length: size }, (_, i) => (i * 7 + 3) & 0xff);
+        const { call, digest } = await preparedUpload(size);
+        const file = new Blob([content]);
+        expect(await call('driveSourceAttach', { sourceId: 's-1', parts: [], size })).toEqual({
+            size,
+        });
+        // Not come yet: refused, never read as zeros.
+        await expect(digest({ source: 's-1' }, 0)).rejects.toThrow('haven’t arrived');
+        // Pieces off the chunk boundaries: the first chunk only once its last byte is here.
+        await call('driveSourceAppend', {
+            sourceId: 's-1',
+            bytes: content.slice(0, CHUNK_SIZE - 1),
+        });
+        await expect(digest({ source: 's-1' }, 0)).rejects.toThrow('haven’t arrived');
+        await call('driveSourceAppend', {
+            sourceId: 's-1',
+            bytes: content.slice(CHUNK_SIZE - 1, 2 * CHUNK_SIZE + 4),
+        });
+        expect(await digest({ source: 's-1' }, 0)).toBe(await digest(file, 0));
+        expect(await digest({ source: 's-1' }, 1)).toBe(await digest(file, 1));
+        await call('driveSourceAppend', {
+            sourceId: 's-1',
+            bytes: content.slice(2 * CHUNK_SIZE + 4),
+        });
+        expect(await digest({ source: 's-1' }, 3)).toBe(await digest(file, 3));
+    });
+
+    test('a streamed source lets go of stored chunks, wiped, and takes no byte past its size', async () => {
+        const size = 2 * CHUNK_SIZE;
+        const { call, digest } = await preparedUpload(size);
+        const first = new Uint8Array(CHUNK_SIZE).fill(5);
+        const second = new Uint8Array(CHUNK_SIZE).fill(6);
+        await call('driveSourceAttach', { sourceId: 's-1', parts: [], size });
+        await call('driveSourceAppend', { sourceId: 's-1', bytes: first });
+        await call('driveSourceAppend', { sourceId: 's-1', bytes: second });
+        // A trim inside a part keeps it: a chunk not yet stored keeps its bytes.
+        expect(await call('driveSourceTrim', { sourceId: 's-1', before: CHUNK_SIZE - 1 })).toEqual({
+            base: 0,
+            end: size,
+        });
+        expect(await call('driveSourceTrim', { sourceId: 's-1', before: CHUNK_SIZE })).toEqual({
+            base: CHUNK_SIZE,
+            end: size,
+        });
+        expect(first.every((byte) => byte === 0)).toBe(true);
+        await expect(digest({ source: 's-1' }, 0)).rejects.toThrow('no longer on this device');
+        await digest({ source: 's-1' }, 1);
+        // One byte more than the upload was begun for is refused, and wiped.
+        const extra = new Uint8Array(1).fill(9);
+        await expect(call('driveSourceAppend', { sourceId: 's-1', bytes: extra })).rejects.toThrow(
+            'More bytes came',
+        );
+        expect(extra[0]).toBe(0);
+    });
 });

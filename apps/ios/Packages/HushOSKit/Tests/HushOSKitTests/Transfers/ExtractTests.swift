@@ -43,14 +43,14 @@ import Testing
         } catch ArchiveError.Refused(let code) { return .failure(ExtractRefusedCode(code: code)) }
         defer { session.closeArchive() }
         do {
-            let plan = try session.extractionPlan(entryBytes: Extract.limits.entryBytes)
+            let plan = try session.extractionPlan()
             if plan.locked {
                 guard let password else { return .failure(ExtractRefusedCode(code: "password")) }
                 guard try session.unlock(password: password, index: plan.lockedIndex, control: control) else { return .failure(ExtractRefusedCode(code: "wrong-password")) }
             }
             var files: [String: String] = [:]
             for (file, path) in zip(plan.files, paths(plan).files) {
-                let bytes = try session.extractFile(index: file.index, entryBytes: Extract.limits.entryBytes, control: control)
+                let bytes = try session.extractFile(index: file.index, holdBytes: Extract.limits.holdBytes, control: control)
                 files[path] = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
             }
             return .success(Made(plan: plan, files: files))
@@ -154,10 +154,122 @@ import Testing
         #expect(Extract.fits(destinationDepth: 0, depth: 32))
     }
 
-    @Test func thePhonesCapsFollowItsMemory() {
-        #expect(extractLimits(memoryBytes: 2 << 30).entryBytes == 128 << 20)
-        #expect(extractLimits(memoryBytes: 8 << 30).entryBytes == 256 << 20)
-        #expect(Extract.limits.entryBytes <= 256 << 20 && Extract.limits.entryBytes >= 64 << 20)
+    @Test func whatThePhoneHoldsWholeFollowsItsMemory() {
+        #expect(extractLimits(memoryBytes: 2 << 30).holdBytes == 128 << 20)
+        #expect(extractLimits(memoryBytes: 8 << 30).holdBytes == 256 << 20)
+        #expect(Extract.limits.holdBytes <= 256 << 20 && Extract.limits.holdBytes >= 64 << 20)
+    }
+
+    /* The session over a committed fixture, and its plan. */
+    static func opened(_ name: String) throws -> (ZipArchiveSession, ExtractPlan, RunControl) {
+        let control = RunControl(watchdogMillis: 60_000, clock: nil)
+        let session = try ZipArchiveSession.openLocal(source: Bytes(try Data(contentsOf: fixtures.appendingPathComponent(name))), control: control)
+        return (session, try session.extractionPlan(), control)
+    }
+
+    /* `file` streamed through an EntryStream of `capacity`, its upload's reads on a task of their own, as Vault's are. */
+    static func streamed(_ session: ZipArchiveSession, _ file: ExtractFile, control: RunControl, capacity: Int = 7)
+        async -> (produced: Error?, read: Data, refused: Error?) {
+        let stream = EntryStream(size: file.size, capacity: capacity, control: control)
+        let reading = Task { () -> (Data, Error?) in
+            var read = Data()
+            do {
+                // Pieces of 5: never the core's pieces, never the stream's capacity.
+                while UInt64(read.count) < stream.size {
+                    let at = UInt64(read.count)
+                    read.append(try await stream.read(at: at, length: min(5, stream.size - at)))
+                }
+                return (read, nil)
+            } catch {
+                return (read, error)
+            }
+        }
+        // On a thread of its own, as the run's is: the core blocks it while the stream is full.
+        let produced = await withCheckedContinuation { (done: CheckedContinuation<Error?, Never>) in
+            Thread {
+                do {
+                    try session.extractFileTo(index: file.index, sink: stream, control: control)
+                    stream.finish()
+                    done.resume(returning: nil)
+                } catch {
+                    stream.abandon(error)
+                    done.resume(returning: error)
+                }
+            }.start()
+        }
+        let (read, refused) = await reading.value
+        return (produced, read, refused)
+    }
+
+    @Test func aFileTooLargeToHoldStreamsIntoItsUploadByteForByte() async throws {
+        let (session, plan, control) = try Self.opened("extract-tree.zip")
+        defer { session.closeArchive() }
+        for file in plan.files {
+            let whole = try session.extractFile(index: file.index, holdBytes: file.size, control: control)
+            let (produced, read, refused) = await Self.streamed(session, file, control: control)
+            #expect(produced == nil && refused == nil, "\(file.name)")
+            #expect(read == whole, "\(file.name)")
+        }
+    }
+
+    @Test func aStreamedEntryThatIsDamagedOrLiesAboutItsSizeNeverReachesItsUploadWhole() async throws {
+        // A late CRC, a size declared short of the stream, and a stream that ends short of its size.
+        for (name, code) in [("extract-late-crc.zip", "crc"), ("declares-1k.zip", "size"), ("short.zip", "short")] {
+            let (session, plan, control) = try Self.opened(name)
+            defer { session.closeArchive() }
+            var refusedOne = false
+            for file in plan.files where file.size > 0 {
+                let (produced, read, refused) = await Self.streamed(session, file, control: control)
+                guard case ArchiveError.Refused(let said)? = produced else { continue }
+                refusedOne = true
+                #expect(said == code, "\(name)")
+                // The upload's last read failed: it never had the declared bytes to complete with.
+                #expect(refused != nil, "\(name)")
+                #expect(UInt64(read.count) < file.size, "\(name)")
+            }
+            #expect(refusedOne, "\(name)")
+        }
+    }
+
+    @Test func aStreamLetsGoOfEachPieceOnceReadSoWhatItHoldsStaysBounded() async throws {
+        let mib = 1 << 20
+        // Three pieces written, a piece and a half read: the first is let go of, the second kept whole.
+        let small = EntryStream(size: UInt64(3 * mib), capacity: 3 * mib)
+        for n in 0 ..< 3 { try small.write(chunk: Data(repeating: UInt8(n), count: mib)) }
+        _ = try await small.read(at: 0, length: UInt64(mib + mib / 2))
+        #expect(small.retained == 2 * mib)
+        // 600 MiB through an 8 MiB stream, read a chunk at a time: never more than the stream and one piece held.
+        let size = UInt64(600 * mib)
+        let stream = EntryStream(size: size, capacity: 8 << 20)
+        Thread {
+            for n in 0 ..< 600 { try? stream.write(chunk: Data(repeating: UInt8(n & 0xff), count: mib)) }
+            stream.finish()
+        }.start()
+        var at: UInt64 = 0
+        var peak = 0
+        while at < size {
+            let chunk = try await stream.read(at: at, length: min(8 << 20, size - at))
+            #expect(chunk.first == UInt8((Int(at) / mib) & 0xff) && chunk.last == UInt8(((Int(at) + chunk.count - 1) / mib) & 0xff))
+            at += UInt64(chunk.count)
+            peak = max(peak, stream.retained)
+        }
+        #expect(peak <= (8 << 20) + mib)
+        #expect(stream.retained == 0)
+    }
+
+    @Test func aStreamTakesNoByteMoreThanItsSizeAndNoFewer() async throws {
+        let long = EntryStream(size: 4)
+        #expect(throws: (any Error).self) { try long.write(chunk: Data([1, 2, 3, 4, 5])) }
+        let short = EntryStream(size: 4)
+        try short.write(chunk: Data([1, 2, 3]))
+        short.finish()
+        await #expect(throws: EntryStreamFailure.short) { _ = try await short.read(at: 0, length: 3) }
+        // Read in order only: a read from its start again is refused.
+        let once = EntryStream(size: 4)
+        try once.write(chunk: Data([1, 2, 3, 4]))
+        once.finish()
+        _ = try await once.read(at: 0, length: 2)
+        await #expect(throws: EntryStreamFailure.again) { _ = try await once.read(at: 0, length: 2) }
     }
 
     final class Run: Sendable {}

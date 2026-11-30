@@ -2,7 +2,8 @@
  * The archive fixtures of docs/file-tools-design.md, section 7: real malicious zips, written byte
  * by byte with a writer of our own, never through a library that would clean a name or fix a
  * size. The small ones are committed beside this file; the large ones (a central directory of
- * 65 MiB, 100,001 entries, 1 GiB and 5 GiB of zeros) are written when a test needs them.
+ * 65 MiB, 100,001 entries, 1 GiB and 5 GiB of zeros, a 300 MiB file to stream) are written when a
+ * test needs them.
  *
  *     bun e2e/fixtures/archives/make.ts            # rewrite the committed fixtures here
  *     bun e2e/fixtures/archives/make.ts --large D  # write the large ones into D
@@ -200,6 +201,8 @@ export type Spec = {
     method?: number;
     /* The bytes stored for the entry as they are, instead of compressing `data`. */
     packed?: Uint8Array;
+    /* What `packed` inflates to, by size and SHA-256, when the script never holds it whole (the streamed file). */
+    plain?: { size: number; sha256: string };
     /* What the headers declare, when it is not the truth. */
     crc?: number;
     size?: number;
@@ -329,13 +332,13 @@ function fixed(seed: number, length: number) {
  * What the last writeZip of a fixture's build put in each entry, while a build is recorded: an
  * extraction's expected bytes are these (EXTRACTS), never what a reader under test made of them.
  */
-let recording: (Uint8Array | null)[] | null = null;
+let recording: (Uint8Array | { size: number; sha256: string } | null)[] | null = null;
 
 export function writeZip(specs: Spec[], options: ArchiveOptions = {}) {
     // The outer archive is written last: an archive built inside it (nested.zip's) is recorded over.
     if (recording) {
         recording.length = 0;
-        for (const spec of specs) recording.push(spec.data ?? null);
+        for (const spec of specs) recording.push(spec.data ?? spec.plain ?? null);
     }
     const out = new Bytes();
     type Placed = {
@@ -1925,7 +1928,7 @@ function extractEntriesFixture() {
     return writeZip(specs);
 }
 
-/* 17 entries of 256 MiB of zeros: each within the per-entry cap, 4.25 GiB together. */
+/* 17 entries of 256 MiB of zeros: 4.25 GiB together, past the total. */
 function extractTotalFixture() {
     const packed = deflatedZeros(256 * MiB);
     const crc = crc32Zeros(256 * MiB);
@@ -1938,6 +1941,70 @@ function extractTotalFixture() {
             crc,
         })),
     );
+}
+
+/*
+ * One file of 300 MiB, past what an extraction holds whole (256 MiB), so it streams: 4 KiB that look
+ * like nothing, over and over, the canary and the MiB's own number at the head of each MiB, deflated
+ * a MiB at a time to about 4 MiB (some 70:1, under 200:1).
+ * Written when the test runs, never committed. `streamedFile` is what extracting it must make.
+ */
+const STREAMED_MIB = 300;
+/*
+ * MiB `n` of the streamed file: the canary at its head, then `n` (four bytes, big-endian), so a part
+ * sent twice, dropped or out of order changes the file's SHA-256; the rest 4 KiB that look like
+ * nothing, over and over.
+ */
+function streamedBlock(n: number) {
+    const block = new Uint8Array(MiB);
+    const seed = fixed(77, 4096);
+    for (let at = 0; at < MiB; at += seed.length) block.set(seed, at);
+    // The canary at the head of every MiB: the plaintext checks look for it in what was streamed too.
+    const canary = utf8(CANARY);
+    block.set(canary, 0);
+    new DataView(block.buffer).setUint32(canary.length, n, false);
+    return block;
+}
+let streamedDigest: string | null = null;
+export function streamedFile() {
+    if (!streamedDigest) {
+        const hash = createHash('sha256');
+        for (let i = 0; i < STREAMED_MIB; i++) hash.update(streamedBlock(i));
+        streamedDigest = hash.digest('hex');
+    }
+    return { path: 'big/stream.bin', size: STREAMED_MIB * MiB, sha256: streamedDigest };
+}
+function extractStreamFixture() {
+    const pieces: Uint8Array[] = [];
+    let crc = 0;
+    for (let i = 0; i < STREAMED_MIB; i++) {
+        const block = streamedBlock(i);
+        pieces.push(
+            new Uint8Array(
+                deflateRawSync(block, { level: 9, finishFlush: constants.Z_FULL_FLUSH }),
+            ),
+        );
+        crc = crc32(block, crc);
+    }
+    // A final fixed-Huffman block holding only its end, as deflatedZeros ends.
+    pieces.push(Uint8Array.from([0x03, 0x00]));
+    const packed = new Uint8Array(pieces.reduce((total, piece) => total + piece.length, 0));
+    let at = 0;
+    for (const piece of pieces) {
+        packed.set(piece, at);
+        at += piece.length;
+    }
+    return writeZip([
+        {
+            name: 'big/stream.bin',
+            method: 8,
+            packed,
+            size: STREAMED_MIB * MiB,
+            crc,
+            plain: { size: STREAMED_MIB * MiB, sha256: streamedFile().sha256 },
+        },
+        { name: 'small.txt', data: text('Beside a file too large to hold.') },
+    ]);
 }
 
 /*
@@ -2238,9 +2305,20 @@ export const EXTRACTS: Record<string, ExtractCase> = {
     'extract-entries.zip': { outcome: 'too-many-entries' },
     'extract-total.zip': { outcome: 'too-large' },
     'extract-roomy.zip': { outcome: 'ok-but-no-room' },
-    'zeros-1g.zip': { outcome: 'entry-too-large' },
+    // Past what is held whole: the big file streams (written when a test runs, never committed).
+    'extract-stream.zip': {
+        outcome: 'ok',
+        folders: ['big'],
+        files: [
+            ['big/stream.bin', 0],
+            ['small.txt', 1],
+        ],
+        depth: 2,
+    },
+    // No cap on one entry (it streams): 1 GiB of zeros is refused for its declared ratio.
+    'zeros-1g.zip': { outcome: 'ratio' },
     'entries-100001.zip': { outcome: 'too-many-entries' },
-    'zip64-5g.zip': { outcome: 'entry-too-large' },
+    'zip64-5g.zip': { outcome: 'too-large' },
 };
 
 /* The table as extract.json holds it: each expected file with its size and SHA-256, from the bytes this script wrote. */
@@ -2264,6 +2342,7 @@ export function extractTable() {
             files: expected.files.map(([path, from]) => {
                 const bytes = data[from];
                 if (!bytes && bytes !== null) throw new Error(`${name}: no entry ${from}.`);
+                if (bytes && !(bytes instanceof Uint8Array)) return { path, ...bytes };
                 const own = bytes ?? new Uint8Array(0);
                 return {
                     path,
@@ -2340,6 +2419,7 @@ export const FIXTURES: Fixture[] = [
     { name: 'extract-entries.zip', large: true, build: extractEntriesFixture },
     { name: 'extract-total.zip', large: true, build: extractTotalFixture },
     { name: 'extract-roomy.zip', large: true, build: extractRoomyFixture },
+    { name: 'extract-stream.zip', large: true, build: extractStreamFixture },
     { name: 'front-loaded.zip', large: true, build: frontLoadedFixture },
     { name: 'wide.zip', large: true, build: wideFixture },
     { name: 'folders-2m.zip', large: true, build: folders2MFixture },

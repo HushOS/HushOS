@@ -162,6 +162,35 @@ actor FakeWriter: SaveRunWriter {
         if replacing == nil { live.insert(nodeId) }
         return opened(landedAs ?? nodeId, parent: folder.id)
     }
+    /* What each streamed upload read, in full, once it landed. */
+    var streamed: [Data] = []
+    /* As the vault streams one: begun, read a chunk at a time, aborted if the stream fails, completed only once it all came. */
+    func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
+                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
+        count += 1
+        let n = count
+        uploads.append((name, folder.id, nil, nil, nil, signing))
+        let nodeId = "node-\(n)"
+        open.insert("up-\(n)")
+        var bytes = Data()
+        do {
+            try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(n)", nodeId: nodeId))
+            while UInt64(bytes.count) < stream.size {
+                let at = UInt64(bytes.count)
+                bytes.append(try await stream.read(at: at, length: min(8 << 20, stream.size - at)))
+            }
+            try onCompleting("up-\(n)")
+        } catch {
+            open.remove("up-\(n)")
+            aborted.append("up-\(n)")
+            throw error
+        }
+        finish("up-\(n)")
+        live.insert(nodeId)
+        streamed.append(bytes)
+        return opened(nodeId, parent: folder.id)
+    }
     /* A re-listing that names another folder (a server answering a key change's look with some other one). */
     var refreshedAs: Opened?
     func set(refreshedAs: Opened?) { self.refreshedAs = refreshedAs }
@@ -326,6 +355,37 @@ let own = SaveSources.ownWriting
         let uploads = await writer.uploads
         #expect(uploads.map(\.name) == ["report (3).pdf", "REPORT (4).pdf"])
         #expect(uploads.allSatisfy { $0.replacing == nil })
+    }
+
+    @Test func aStreamedResultLandsAsItCameAndOneWhoseStreamFailsLandsNothing() async throws {
+        let writer = FakeWriter()
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [.known(size: 10, thumbnail: false)], journal: journal())
+        let bytes = Data((0 ..< 10).map { UInt8($0) })
+        let stream = EntryStream(size: 10, capacity: 4)
+        // Written a few bytes at a time as the core would, on a thread of its own.
+        Thread {
+            for at in stride(from: 0, to: 10, by: 3) { try? stream.write(chunk: bytes[at ..< min(at + 3, 10)]) }
+            stream.finish()
+        }.start()
+        _ = try await run.file(streaming: stream, name: "big.bin", mime: nil, sources: own)
+        #expect(await writer.streamed == [bytes])
+        #expect(await writer.live == ["node-1"])
+
+        // The entry turns out damaged after its first bytes: the upload is aborted, nothing lands, the run stops.
+        let failing = EntryStream(size: 10, capacity: 4)
+        Thread {
+            try? failing.write(chunk: bytes[0 ..< 6])
+            failing.abandon(ArchiveError.Refused(code: "crc"))
+        }.start()
+        await #expect(throws: SaveRunStopped.self) {
+            _ = try await run.file(streaming: failing, name: "bad.bin", mime: nil, sources: own)
+        }
+        // Aborted (by the upload, and again by the stop's clean-up), never completed.
+        #expect(Set(await writer.aborted) == ["up-2"])
+        #expect(await !writer.finished.contains("up-2"))
+        #expect(await writer.streamed.count == 1)
+        // All or nothing: the file that landed first goes with the stop.
+        #expect(await writer.live.isEmpty)
     }
 
     @Test func eachResultIsSignedByItsOwnSourcesTheWeakestOfThem() async throws {
