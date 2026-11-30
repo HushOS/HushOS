@@ -1184,6 +1184,29 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     }
 
     /*
+     * Renames the workspace's top folder: a family folder's name, which its members see as the
+     * folder's. `root` is the row as the latest sync served it (its version is the write's
+     * precondition), and is refused unless it is this workspace's top folder. Sealed again as
+     * rename seals any folder; the server lets only those who manage the family do it.
+     */
+    async function renameTop(root: NodeView, name: string) {
+        if (!workspace) throw new Error('This folder isn’t ready yet. Try again later.');
+        // As the phones' isAreaRoot: served with no parent, or with the workspace as its parent.
+        const ws = workspace.workspaceId.toLowerCase();
+        if (
+            root.workspaceId.toLowerCase() !== ws ||
+            root.kind !== 'folder' ||
+            (root.parentId !== null && root.parentId.toLowerCase() !== ws)
+        )
+            throw new Error('This isn’t the folder’s top folder.');
+        const [top] = await decorate([root]);
+        // A record this client couldn't open is never rebuilt over: its other attributes would go.
+        if (!top?.metadata)
+            throw new Error('This folder couldn’t be opened, so it can’t be renamed.');
+        return rename(top, name);
+    }
+
+    /*
      * Sets a folder's colour (see colour.ts), or with null takes it back to the plain
      * folder colour: the record is sealed again as a rename seals it, the name and every other attribute carried over, so it is checked and
      * signed by the same rules and the server sees only a new envelope.
@@ -2386,6 +2409,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         checkNow: (nodes: NodeView[]) => verify(nodes),
         createFolderPath,
         rename,
+        renameTop,
         recolour,
         move,
         copyFile,

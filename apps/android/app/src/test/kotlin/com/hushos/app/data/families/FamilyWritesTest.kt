@@ -165,6 +165,26 @@ class FamilyWritesTest {
     }
 
     /*
+     * Rename on a family folder's row, from the families page: the family synced, its top folder never opened as a Drive.
+     * The top folder's record is sealed again in the ledger's keys and lands, and another phone of the account, through
+     * its own ledger, reads the new name. Fails if the top folder can't be renamed before its folder was opened, or if
+     * its new record opens only on this phone.
+     */
+    @Test
+    fun aFamilyFoldersTopFolderIsRenamedFromTheFamiliesPage() {
+        val phone = family.phone()
+        accepted(phone)
+        val renamed = phone.vault.rename(family.rootId, "Holidays")
+        assertEquals("Holidays", renamed.name)
+        assertTrue(phone.vault.nodes.viaLedger(family.workspaceId, family.rootId))
+        assertEquals(2L, server.node(family.rootId).metadataVersion)
+        phone.vault.close()
+        val other = family.phone()
+        val view = accepted(other)
+        assertEquals("Holidays", view.areas.single { it.workspaceId.equals(family.workspaceId, ignoreCase = true) }.name)
+    }
+
+    /*
      * A new folder, a file uploaded into the top folder and moved into it, renamed, a new version of Sam's file, and a
      * trash put back: each lands, each row this phone keeps afterwards is the ledger's own, and another phone of the
      * account (a fresh session and ledger) opens all of it through its ledger and reads the bytes. Fails if a family

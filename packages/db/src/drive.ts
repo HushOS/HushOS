@@ -321,6 +321,32 @@ export async function mayStartRotation(userId: string, workspaceId: string) {
 }
 
 /*
+ * Whether the account may rename this workspace's top folder: anyone in a personal workspace
+ * (its owner, or an editor the server already let in); in a group area only an active
+ * `members` holder, as only they make and delete family folders.
+ */
+async function mayNameTop(tx: Tx, workspaceId: string, userId: string) {
+    const [row] = await tx
+        .select({
+            ownerKind: workspaces.ownerKind,
+            roles: groupMemberships.roles,
+            state: groupMemberships.state,
+        })
+        .from(workspaces)
+        .leftJoin(
+            groupMemberships,
+            and(
+                eq(groupMemberships.groupId, workspaces.groupId),
+                eq(groupMemberships.userId, userId),
+            ),
+        )
+        .where(eq(workspaces.id, workspaceId));
+    if (!row) return false;
+    if (row.ownerKind === 'personal') return true;
+    return row.state === 'active' && (row.roles ?? []).includes('members');
+}
+
+/*
  * Whether `nodeId` is the root of a group area (a family folder's top folder):
  * its key changes only with a roster rotation, which commits to it
  * (docs/groups-design.md 2.10), never with a Drive rotation started there.
@@ -1027,6 +1053,11 @@ export async function renameNode(input: {
         if (!chain || chain.node.workspace_id !== input.workspaceId || chain.purged)
             return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'trashed' as const };
+        // A family folder's top folder carries the folder's name, which those who manage the
+        // family give and change, as they make and delete family folders: anyone else renames
+        // what is inside, never the folder itself.
+        if (chain.depth === 0 && !(await mayNameTop(tx, input.workspaceId, input.userId)))
+            return { status: 'not-manager' as const };
         if (
             !(await signedBy(tx, input.userId, [
                 metadataSigned(
