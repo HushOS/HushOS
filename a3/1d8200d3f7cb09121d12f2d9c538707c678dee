@@ -1,0 +1,27 @@
+apps/web/src/lib/api/auth.server.ts
+  s_c60e24772e04af::t_f3ba48a7a7a2d6 790-792
+apps/web/src/lib/auth/session.ts
+  s_c60e24772e04af::t_99db881a4ce85d 31-39,41-52,55-56,58,63
+apps/web/src/routes/__root.tsx
+  s_c60e24772e04af::t_63ef50d70ed465 43,66-67,73
+e2e/devices.spec.ts
+  s_c60e24772e04af::t_54eb8cae325559 47-55,92-94,114-119
+packages/auth/src/server.ts
+  s_c60e24772e04af::t_4227c0cdf50d6e 67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a31d8200d3f7cb09121d12f2d9c538707c678dee",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
