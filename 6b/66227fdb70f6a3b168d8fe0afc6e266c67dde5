@@ -1,0 +1,33 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_566b8e0c4467a4::t_867e72f2ccfbd8 1391-1393
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_566b8e0c4467a4::t_d4dedceb465c9c 375-379
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_566b8e0c4467a4::t_d4fe4d6aa2214b 25,218-226,671-689
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_566b8e0c4467a4::t_cf4fc5bca31a44 36,205-207,685-717,1486
+apps/ios/App/Families/Families.swift
+  s_566b8e0c4467a4::t_12be959e726dbc 908-914,1110-1121
+apps/ios/App/Families/FamilyManaging.swift
+  s_566b8e0c4467a4::t_1f7d2f09e9b4ad 488-510
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_566b8e0c4467a4::t_269bc76c732a66 202-206
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI+Manage.swift
+  s_566b8e0c4467a4::t_904b3a1372be3f 152-157
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6b66227fdb70f6a3b168d8fe0afc6e266c67dde5",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
