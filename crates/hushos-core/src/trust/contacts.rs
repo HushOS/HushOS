@@ -1,6 +1,6 @@
 //! Contacts: the fingerprint two people compare before trusting a key
 //! (version 3, over all four public keys), and the account settings document
-//! that keeps the pins, exactly as `packages/crypto/contacts.ts` writes it. Version 2 is sealed under a random
+//! that keeps the pins, exactly as `packages/crypto/src/trust/contacts.ts` writes it. Version 2 is sealed under a random
 //! settings key wrapped under the account root. Version 1, under a key off the
 //! identity's X25519 private key (which a stolen identity key opened), is
 //! neither written nor read: it opens as no settings. The server stores the

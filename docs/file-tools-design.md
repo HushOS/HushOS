@@ -413,7 +413,7 @@ Each test fails on a defect a person, operator or attacker would notice (AGENTS.
 
 ### Fixtures are real malicious archives
 
-A generator script (`apps/web/e2e/fixtures/archives/make.ts`) writes every archive byte by byte with its own minimal zip and tar writers, never through a library that would clean names or fix sizes. Small fixtures are committed; large ones are generated when the tests run.
+A generator script (`e2e/fixtures/archives/make.ts`) writes every archive byte by byte with its own minimal zip and tar writers, never through a library that would clean names or fix sizes. Small fixtures are committed; large ones are generated when the tests run.
 
 A Vitest suite checks that each fixture is what it claims, through an independent reader (`python3 -I` with `zipfile` and `tarfile`, or `bsdtar -tv`): the traversal fixture really lists `../evil.txt`, the bomb really declares what it declares. A fixture that stopped being malicious would fail there, not pass quietly everywhere else.
 

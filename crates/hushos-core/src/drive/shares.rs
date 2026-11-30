@@ -1,4 +1,4 @@
-//! A share: one node's key sealed to one grantee, as `packages/crypto/shares.ts`
+//! A share: one node's key sealed to one grantee, as `packages/crypto/src/drive/shares.ts`
 //! writes it. Suite 4 (4565 bytes, docs/identity-pq-design.md 3) is the only
 //! one sealed or opened: a fresh X25519 key agreed with the grantee's identity
 //! key beside an ML-KEM-768 encapsulation, HKDF over both secrets salted with
@@ -128,7 +128,7 @@ fn hybrid_seal_key(
  * The suite 4 construction with the payload, HKDF `info`, associated data and
  * signed statement of the caller's choosing: what a share and the group seals
  * (docs/groups-design.md 2.3, 2.6, 2.9) are made with, as `sealHybrid` in
- * packages/crypto/shares.ts. The envelope is the ephemeral X25519 public key,
+ * packages/crypto/src/drive/shares.ts. The envelope is the ephemeral X25519 public key,
  * the KEM ciphertext, the nonce, the body and the sealer's hybrid signature
  * over `statement(everything before it)`. Each kind has its own `info` and
  * associated data, so an envelope of one kind opens as nothing as another.

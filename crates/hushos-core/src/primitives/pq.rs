@@ -1,5 +1,5 @@
 //! ML-DSA-65 (FIPS 204, the pure form, not HashML-DSA), the lattice half of a
-//! person's hybrid signature, as `packages/crypto/pq.ts` makes it with
+//! person's hybrid signature, as `packages/crypto/src/primitives/pq.ts` makes it with
 //! `@noble/post-quantum`. A key pair is expanded from the 32-byte key
 //! generation seed ξ, which the identity keeps wrapped under the account root
 //! beside the Ed25519 seed. Signing is hedged (FIPS 204 Algorithm 2 with fresh

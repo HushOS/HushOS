@@ -1,5 +1,5 @@
 //! The group core's cryptography (docs/groups-design.md 2), as
-//! `packages/crypto/groups.ts` makes it: the group key and its signatures,
+//! `packages/crypto/src/groups/groups.ts` makes it: the group key and its signatures,
 //! the group fingerprint, the roster and key succession statements, and the
 //! two seals of milestone 1 (the group key to its holders, an area's workspace
 //! key to a member; guardian seals come later). Every statement is version 1
