@@ -1,0 +1,21 @@
+packages/drive/src/transfers.test.ts
+  s_c60e24772e04af::t_221c0f7811c41a 259-325
+packages/drive/src/transfers.ts
+  s_c60e24772e04af::t_775db263310d13 1092-1095,2578-2587,2590-2596
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "eefeadf5344acc1b9b5173f81b190c8ffc198ea7",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
