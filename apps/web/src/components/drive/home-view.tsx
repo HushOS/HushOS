@@ -619,6 +619,7 @@ export function HomeView() {
                                         </tr>
                                     </thead>
                                     <tbody>
+                                        {/* oxlint-disable-next-line react/refs -- nodeEntries only wraps the actions into onSelect closures; the refs they touch are read when an entry is chosen */}
                                         {rows.map((node, index) => {
                                             const isSelected = selected.has(node.id);
                                             const entries = entriesFor(node);

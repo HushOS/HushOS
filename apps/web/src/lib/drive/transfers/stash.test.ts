@@ -218,7 +218,7 @@ describe('the sealed upload stash', () => {
         const sealer = await worker();
         const { stash } = setup(fs, sealer);
         // The wipe lands while the worker is still sealing.
-        sealer.seal.mockImplementationOnce(async (userId, name, bytes) => {
+        sealer.seal.mockImplementationOnce(async (_userId, name, bytes) => {
             const parts = await sealStash(
                 await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
                     'encrypt',
@@ -227,7 +227,6 @@ describe('the sealed upload stash', () => {
                 bytes,
             );
             await stash.forget();
-            void userId;
             return parts;
         });
         expect(await stash.put(canary)).toBeNull();

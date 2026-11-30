@@ -1899,7 +1899,6 @@ async function beginUploadOnce(input: UploadBegin) {
         await nextChangeSeq(tx, input.workspaceId, input.userId);
         let keyEpoch: number;
         let expectedVersionId: string | null = null;
-        let ancestors: Ancestor[] = [];
         if (input.node.existing) {
             const chain = await walk(tx, input.node.id);
             if (
@@ -1949,14 +1948,6 @@ async function beginUploadOnce(input: UploadBegin) {
             if (!(await epochWasAllocated(tx, input.workspaceId, input.node.envelopes.keyEpoch)))
                 return { status: 'stale' as const };
             keyEpoch = input.node.envelopes.keyEpoch;
-            ancestors = [
-                ...parent.ancestors,
-                {
-                    id: parent.node.id,
-                    parentId: parent.node.parent_id,
-                    keyEpoch: parent.node.key_epoch,
-                },
-            ];
         }
         const statements = [
             versionSigned({
@@ -2010,7 +2001,6 @@ async function beginUploadOnce(input: UploadBegin) {
                 .onConflictDoNothing()
                 .returning({ id: driveNodes.id });
             if (!node) return { status: 'conflict' as const };
-            void ancestors;
         }
         // Client-generated ids: one already taken, in this workspace or any other, is the
         // same refusal as a taken node id, and undoes the reservation above.

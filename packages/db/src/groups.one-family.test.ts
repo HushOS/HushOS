@@ -396,15 +396,11 @@ describe('letting someone in', () => {
         const berg = await created(ana, 'family', 'Berg family');
         const sam = await person();
         // Two accepts at once both stand: waiting to join is not being in a family.
+        const toOrtega = await invited(ortega.groupId, maya.userId, sam);
+        const toBerg = await invited(berg.groupId, ana.userId, sam);
         const accepts = await Promise.all([
-            groups.acceptInvitation({
-                tokenHash: await invited(ortega.groupId, maya.userId, sam),
-                userId: sam.userId,
-            }),
-            groups.acceptInvitation({
-                tokenHash: await invited(berg.groupId, ana.userId, sam),
-                userId: sam.userId,
-            }),
+            groups.acceptInvitation({ tokenHash: toOrtega, userId: sam.userId }),
+            groups.acceptInvitation({ tokenHash: toBerg, userId: sam.userId }),
         ]);
         expect(accepts.map((result) => result.status)).toEqual(['accepted', 'accepted']);
 

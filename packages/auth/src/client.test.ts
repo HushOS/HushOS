@@ -316,7 +316,9 @@ describe('a device store that does not answer at sign-in', () => {
                 return answer();
             },
             save: async () => {},
-            clear: async () => void cleared++,
+            clear: async () => {
+                cleared++;
+            },
         };
         const calls: string[] = [];
         const finished: { device?: { id: string } }[] = [];
@@ -633,12 +635,19 @@ describe('a device the server says was removed', () => {
                 seen.forgotten++;
                 return { forgotten: true };
             },
-            logout: async () => void seen.logouts++,
+            logout: async () => {
+                seen.logouts++;
+            },
         } as unknown as AuthApi;
         const store = keyStore([]).store;
         const auth = createAuthClient(
             () => transport,
-            { ...store, clear: async () => void seen.keys++ },
+            {
+                ...store,
+                clear: async () => {
+                    seen.keys++;
+                },
+            },
             removedApi,
             {
                 identities: {

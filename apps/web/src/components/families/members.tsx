@@ -948,7 +948,8 @@ export function MemberList({
     const checkedRoles = (id: string) => view?.members.find((entry) => entry.userId === id)?.roles;
     const held = settings.data?.settings;
     const tidied = held
-        ? tidiedPendingRoles(held, groupId, members, checkedRoles, new Date())
+        ? // oxlint-disable-next-line react/purity -- an invitation expires with time, not with any input: each render checks against now
+          tidiedPendingRoles(held, groupId, members, checkedRoles, new Date())
         : undefined;
     const tidy = tidied && tidied !== held ? JSON.stringify(tidied.pendingRoles ?? null) : '';
     useEffect(() => {

@@ -2543,7 +2543,10 @@ export function createTransferManager(options: TransferManagerOptions) {
             try {
                 if (!u.prepared) await reopen(u);
                 const state = await reconcile(u);
-                if (state !== 'ok') return void (await settleReconciled(u, state));
+                if (state !== 'ok') {
+                    await settleReconciled(u, state);
+                    return;
+                }
                 set(u, {
                     status: 'uploading',
                     error: null,

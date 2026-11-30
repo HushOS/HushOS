@@ -123,7 +123,9 @@ function heldReader() {
     const reader: RangeReader = {
         size: 1 << 30,
         read: () => new Promise<Uint8Array>((resolve) => answers.push(resolve)),
-        close: () => void closed++,
+        close: () => {
+            closed++;
+        },
     };
     return {
         reader,

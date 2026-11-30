@@ -305,12 +305,14 @@ function processOf(
                 refuse,
             );
             // Cancelled while it began: the engine aborts what it reserved.
-            if (h.over)
-                return void (await call(
+            if (h.over) {
+                await call(
                     'abort',
                     () => srv.abort(uploadId),
                     () => 'denied',
-                ).catch(() => {}));
+                ).catch(() => {});
+                return;
+            }
             h.uploadId = uploadId;
             produced.onBegun?.({ workspaceId: 'ws', uploadId, nodeId });
             for (let part = 1; part <= 2; part++) {

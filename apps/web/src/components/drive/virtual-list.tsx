@@ -196,6 +196,7 @@ export function useVirtualRows({
         [keepKey],
     );
     const estimateSize = useCallback(() => size, [size]);
+    // oxlint-disable-next-line react/incompatible-library -- its items and total are read on every render, and the memo below keys on them, never on the virtualizer alone
     const virtualizer = useVirtualizer<HTMLElement, HTMLElement>({
         count,
         getScrollElement: () => list,

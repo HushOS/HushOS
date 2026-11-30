@@ -356,6 +356,11 @@ const PREVIEW_CACHE_BYTES = 64 * 1024 * 1024;
 const remembered = new Map<string, RememberedPreview>();
 let rememberedBytes = 0;
 
+/* What the cache holds for a version, read without counting as a use (safe during render). */
+export function peekPreview(versionId: string) {
+    return remembered.get(versionId) ?? null;
+}
+
 export function recallPreview(versionId: string) {
     const entry = remembered.get(versionId);
     if (!entry) return null;
