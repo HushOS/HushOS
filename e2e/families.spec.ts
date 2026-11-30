@@ -1118,15 +1118,15 @@ test.describe.serial('removal, leaving and key changes', () => {
         );
         await fresh.page.context().close();
 
-        // Sam's family is gone from his device: no row under My files, and the space says so.
+        // Sam's family is gone from his device: no row under My files, and the family's folders lead
+        // to Account → Family, which says he is in none.
         await sam.page.goto('/app/drive');
         await expect(sam.page.getByRole('link', { name: family, exact: true })).toHaveCount(0, {
             timeout: 60_000,
         });
         await sam.page.goto(spacePath);
-        await expect(sam.page.getByText('You’re not in this family')).toBeVisible({
-            timeout: 60_000,
-        });
+        await expect(sam.page).toHaveURL(/\/app\/family$/, { timeout: 60_000 });
+        await expect(sam.page.locator('[data-no-family]')).toBeVisible({ timeout: 60_000 });
     });
 
     test('leaving: the member goes, and the manager’s device marks them left with every folder’s keys replaced', async () => {
