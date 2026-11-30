@@ -182,4 +182,38 @@ describe('a fed upload', () => {
         expect(h.server.begins).toHaveLength(1);
         expect(h.server.completed).toHaveLength(0);
     });
+
+    test('sends each part once, however many pieces come while its address is still being fetched', async () => {
+        // One address with the begin; the rest from a lookup that takes a while, as one past the first 64 does.
+        const sent = new Map<number, number>();
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        const h = harness({
+            firstUrls: 1,
+            urlsHold: () => held,
+            send: async (_objectId, index) => {
+                sent.set(index, (sent.get(index) ?? 0) + 1);
+                return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+            },
+        });
+        const size = 3 * CHUNK;
+        const bytes = content(size);
+        const { feed, file, push } = fed(size);
+        const [id] = h.manager.enqueue([
+            { file, parent: node('root', null), origin: 'result', produced: {} },
+        ]);
+        // Every piece comes, each scheduling again, while the lookup for parts 2 and 3 waits.
+        const producing = produce(push, bytes).then(() => feed.end());
+        await settle(2_000);
+        release();
+        await producing;
+        for (let i = 0; i < 10 && h.item(id!).status !== 'done'; i++) await settle(1_000);
+        expect(h.item(id!).status).toBe('done');
+        expect([...sent.entries()].sort(([a], [b]) => a - b)).toEqual([
+            [0, 1],
+            [1, 1],
+            [2, 1],
+        ]);
+        expect(h.server.completed[0]!.parts).toEqual([1, 2, 3]);
+    });
 });

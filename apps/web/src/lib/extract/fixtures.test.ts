@@ -105,8 +105,9 @@ describe('extracting the shared fixtures', () => {
             }
             const result = await extract(name, password);
             expect(result.outcome).toBe(expected.outcome);
-            // Streamed in seven-byte pieces, the same files and the same refusal.
-            if (bytesOf(name).length < 4 * 1024 * 1024) {
+            // Streamed in seven-byte pieces, the same files and the same refusal: the committed
+            // fixtures only (the large ones declare up to 300 MiB, tens of millions of pieces).
+            if (!FIXTURES.find((item) => item.name === name)!.large) {
                 const streamed = await extract(name, password, { hold: 0, piece: 7 });
                 expect(streamed.outcome).toBe(result.outcome);
                 if (result.outcome === 'ok') expect(streamed.made).toEqual(result.made);

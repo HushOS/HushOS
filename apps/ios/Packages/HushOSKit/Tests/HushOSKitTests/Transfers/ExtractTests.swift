@@ -231,6 +231,32 @@ import Testing
         }
     }
 
+    @Test func aStreamLetsGoOfEachPieceOnceReadSoWhatItHoldsStaysBounded() async throws {
+        let mib = 1 << 20
+        // Three pieces written, a piece and a half read: the first is let go of, the second kept whole.
+        let small = EntryStream(size: UInt64(3 * mib), capacity: 3 * mib)
+        for n in 0 ..< 3 { try small.write(chunk: Data(repeating: UInt8(n), count: mib)) }
+        _ = try await small.read(at: 0, length: UInt64(mib + mib / 2))
+        #expect(small.retained == 2 * mib)
+        // 600 MiB through an 8 MiB stream, read a chunk at a time: never more than the stream and one piece held.
+        let size = UInt64(600 * mib)
+        let stream = EntryStream(size: size, capacity: 8 << 20)
+        Thread {
+            for n in 0 ..< 600 { try? stream.write(chunk: Data(repeating: UInt8(n & 0xff), count: mib)) }
+            stream.finish()
+        }.start()
+        var at: UInt64 = 0
+        var peak = 0
+        while at < size {
+            let chunk = try await stream.read(at: at, length: min(8 << 20, size - at))
+            #expect(chunk.first == UInt8((Int(at) / mib) & 0xff) && chunk.last == UInt8(((Int(at) + chunk.count - 1) / mib) & 0xff))
+            at += UInt64(chunk.count)
+            peak = max(peak, stream.retained)
+        }
+        #expect(peak <= (8 << 20) + mib)
+        #expect(stream.retained == 0)
+    }
+
     @Test func aStreamTakesNoByteMoreThanItsSizeAndNoFewer() async throws {
         let long = EntryStream(size: 4)
         #expect(throws: (any Error).self) { try long.write(chunk: Data([1, 2, 3, 4, 5])) }

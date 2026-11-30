@@ -325,6 +325,40 @@ describe('a file too large to hold', () => {
         expect(toolBudget.waiting).toBe(0);
     });
 
+    test('the next piece is asked for only once it fits beside what waits, the pieces its upload holds included', async () => {
+        // 500 MiB of other results wait: one 8 MiB piece fits beside them, a second (516 MiB) doesn't.
+        const others = 500 * MiB;
+        toolBudget.take(others);
+        let taken = 0;
+        save.run.file.mockImplementationOnce(async (result: { bytes: unknown }) => {
+            const feed = result.bytes as UploadFeed;
+            // Takes what comes and holds it, as an upload whose parts are still on their way does.
+            for (;;) if (await feed.take()) taken++;
+        });
+        try {
+            const running = extractArchive(new QueryClient(), { archive, folder, password: null });
+            await vi.waitFor(() => expect(worker.onOutput).not.toBeNull());
+            const planning = worker.onOutput!(
+                output(MANIFEST, 'application/json', plan([{ name: 'big.bin', size }])),
+            );
+            await vi.waitFor(() => expect(save.started).not.toBeNull());
+            save.started!(save.run);
+            await planning;
+            let asked = false;
+            void worker.onOutput!(charged('0', pieceOf(0)))?.then(() => (asked = true));
+            await vi.waitFor(() => expect(taken).toBe(1));
+            await settle();
+            expect(asked).toBe(false);
+            // The other uploads drain: now the next piece fits.
+            toolBudget.release(others);
+            await vi.waitFor(() => expect(asked).toBe(true));
+            rows.cancel!();
+            await running;
+        } finally {
+            toolBudget.release(others);
+        }
+    });
+
     test('damage found part-way never ends its feed, so its upload can’t complete', async () => {
         const damaged = 'This archive is damaged, or isn’t something HushOS can read.';
         let finished: boolean | null = null;

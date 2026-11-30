@@ -1945,7 +1945,8 @@ function extractTotalFixture() {
 
 /*
  * One file of 300 MiB, past what an extraction holds whole (256 MiB), so it streams: 4 KiB that look
- * like nothing, over and over, deflated a MiB at a time to about 4 MiB (some 70:1, under 200:1).
+ * like nothing, over and over, the canary at the head of each MiB, deflated a MiB at a time to about
+ * 4 MiB (some 70:1, under 200:1).
  * Written when the test runs, never committed. `streamedFile` is what extracting it must make.
  */
 const STREAMED_MIB = 300;
@@ -1953,6 +1954,8 @@ function streamedBlock() {
     const block = new Uint8Array(MiB);
     const seed = fixed(77, 4096);
     for (let at = 0; at < MiB; at += seed.length) block.set(seed, at);
+    // The canary at the head of every MiB: the plaintext checks look for it in what was streamed too.
+    block.set(utf8(CANARY), 0);
     return block;
 }
 let streamedDigest: string | null = null;

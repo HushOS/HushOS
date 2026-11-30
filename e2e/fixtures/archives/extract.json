@@ -670,7 +670,7 @@
                 {
                     "path": "big/stream.bin",
                     "size": 314572800,
-                    "sha256": "91c28caf65b3568a42a3b3b0e00c27d4933eb0b35dae7e79ac552776e72707d7"
+                    "sha256": "fe6636ae4b7fe22bfc7adccd94ccb94864a233a096b9a2c2aff2d1fa8eb8b847"
                 },
                 {
                     "path": "small.txt",

@@ -167,8 +167,11 @@ fn every_fixture_extracts_as_extract_json_says() {
             assert!(plan.total > 2 * GIB && plan.total <= 4 * GIB, "{name}");
             continue;
         }
-        // Streamed (in seven-byte pieces) the same as held: the same files, the same refusal.
-        if bytes.len() < 4 * MIB as usize {
+        // Streamed (in seven-byte pieces) the same as held: the same files, the same refusal. Only
+        // where little is declared: the streamed fixture's 300 MiB would be 45 million pieces.
+        let declared =
+            Zip::open(&bytes).ok().and_then(|zip| zip.extraction_plan().ok()).map(|plan| plan.total);
+        if declared.is_none_or(|total| total <= 16 * MIB) {
             assert_eq!(
                 extract_holding(&bytes, password, 0, 7).map(|made| made.files),
                 extract(&bytes, password).map(|made| made.files),
@@ -446,9 +449,15 @@ fn deflated_blocks(block: &[u8], mib: u64) -> (Vec<u8>, u32) {
     (out, total.finalize())
 }
 
-/* A MiB that deflates about 70:1: 4 KiB that look like nothing, over and over (under the plan's 200:1). */
+/*
+ * make.ts's streamed MiB, deflating about 70:1: 4 KiB that look like nothing, over and over (under the
+ * plan's 200:1), the fixtures' canary at its head.
+ */
 fn pattern() -> Vec<u8> {
-    fixed(77, 4096).repeat(256)
+    let mut block = fixed(77, 4096).repeat(256);
+    let canary = b"HUSHOS-CANARY-ZIP-5b1e9c";
+    block[..canary.len()].copy_from_slice(canary);
+    block
 }
 
 fn deflated_entry(name: &str, packed: Vec<u8>, size: u64, crc: u32) -> Vec<u8> {

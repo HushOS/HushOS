@@ -166,9 +166,15 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
         let saved = 0;
         let savedBytes = 0;
         const make = pool(4);
-        // The file being streamed now, if any, and its upload.
+        // The file being streamed now, if any, its upload, and how many of its bytes came.
         let feed: UploadFeed | null = null;
         let streaming: Promise<unknown> | null = null;
+        let streamed = 0;
+        /* Settles once `charge` more fits under the budget (at once if it does); let go of when the run ends. */
+        const fits = (charge: number) =>
+            new Promise<void>((resolve) => {
+                stopFit = toolBudget.whenFits(Math.max(charge, OUTPUT_MIN_CHARGE), resolve);
+            });
         /*
          * The next file is inflated only once it fits under the 512 MiB budget beside what waits for
          * upload (anything fits when nothing waits), not merely once the total dips under it: a file
@@ -177,10 +183,11 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
         const fitNext = (index: number) => {
             const next = manifest!.files[index + 1];
             if (!next) return;
-            const charge = ledger!.held(index + 1) ? next.size : EXTRACT_LIMITS.pieceBytes;
-            return new Promise<void>((resolve) => {
-                stopFit = toolBudget.whenFits(Math.max(charge, OUTPUT_MIN_CHARGE), resolve);
-            });
+            return fits(
+                ledger!.held(index + 1)
+                    ? next.size
+                    : Math.min(EXTRACT_LIMITS.pieceBytes, next.size),
+            );
         };
         const run = startToolRun<ExtractInput, { files: number }>({
             label: extractWords.rowTitle(job.archive.name),
@@ -211,6 +218,7 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
                     // its pieces, each released once the store has it (UploadFeed).
                     const held = last;
                     feed = held ? null : new UploadFeed(file.size);
+                    streamed = 0;
                     let queued: string | null = null;
                     const saving_ = save!
                         .file({
@@ -264,13 +272,17 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
                 const fed = feed;
                 const upload = streaming!;
                 const pushed = fed.push(new Uint8Array(output.bytes), () => output.release());
+                streamed += output.size;
                 if (last) {
                     // Every byte came, the entry checked out by the worker: its last parts may go.
                     fed.end();
                     feed = null;
                 }
+                // Taken by the upload is not let go of: the pieces it holds are still charged, so the next
+                // piece waits for its own room under the budget, as the next file does.
+                const rest = file.size - streamed;
                 return pushed.then(
-                    () => (last ? fitNext(index) : undefined),
+                    () => (last ? fitNext(index) : fits(Math.min(EXTRACT_LIMITS.pieceBytes, rest))),
                     // Refused: the upload ended. Its own words stop the run (the save path's), else these.
                     (error: unknown) =>
                         upload.then(

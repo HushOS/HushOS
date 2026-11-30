@@ -1599,14 +1599,31 @@ export function createTransferManager(options: TransferManagerOptions) {
         const index = part - 1;
         const file = u.file;
         if (!file) return;
+        // Taken before anything is awaited: a schedule() while its address is fetched (a fed file
+        // schedules at every piece) must not hand the same part out again.
+        u.inFlight.set(part, { loaded: 0, total: 0 });
+        // Let go of only by its own attempt: a start over meanwhile cleared it, and a new attempt may hold it.
+        const unreserve = () => {
+            if (u.generation === generation) u.inFlight.delete(part);
+        };
         let entry = u.urls.get(part);
         if (!entry || entry.expiresAt - now() < 60_000) {
-            await ensureUrls(u, part);
+            try {
+                await ensureUrls(u, part);
+            } catch (error) {
+                unreserve();
+                throw error;
+            }
             entry = u.urls.get(part);
         }
-        if (u.generation !== generation || u.item.status !== 'uploading') return;
-        if (!entry) throw new Error('No upload URL for this part.');
-        u.inFlight.set(part, { loaded: 0, total: 0 });
+        if (u.generation !== generation || u.item.status !== 'uploading') {
+            unreserve();
+            return;
+        }
+        if (!entry) {
+            unreserve();
+            throw new Error('No upload URL for this part.');
+        }
         ensureTicker();
         let result: UploadPartResult;
         try {

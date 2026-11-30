@@ -145,6 +145,9 @@ export function harness(
         rewrapHold?: () => Promise<void>;
         /* The account's session (a sign-out closes it). */
         session?: TransferManagerOptions['session'];
+        /* How many part addresses a begin hands back (all by default), and a lookup of more held until it resolves. */
+        firstUrls?: number;
+        urlsHold?: () => Promise<void>;
     } = {},
 ) {
     const journal = options.journal ?? createMemoryJournal();
@@ -416,22 +419,28 @@ export function harness(
                     ciphertextSize: '0',
                     expiresAt,
                 },
-                parts: Array.from({ length: input.chunkCount }, (_, i) => ({
-                    partNumber: i + 1,
-                    length: CHUNK + 16,
-                    url: `https://store/${id}/${i + 1}`,
-                })),
+                parts: Array.from(
+                    { length: Math.min(input.chunkCount, options.firstUrls ?? Infinity) },
+                    (_, i) => ({
+                        partNumber: i + 1,
+                        length: CHUNK + 16,
+                        url: `https://store/${id}/${i + 1}`,
+                    }),
+                ),
                 urlExpiresAt: expiresAt,
             };
         },
-        uploadPartUrls: async (_ws: string, id: string, from: number, count = 64) => ({
-            parts: Array.from({ length: count }, (_, i) => ({
-                partNumber: from + i,
-                length: CHUNK + 16,
-                url: `https://store/${id}/${from + i}`,
-            })),
-            urlExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
-        }),
+        uploadPartUrls: async (_ws: string, id: string, from: number, count = 64) => {
+            await options.urlsHold?.();
+            return {
+                parts: Array.from({ length: count }, (_, i) => ({
+                    partNumber: from + i,
+                    length: CHUNK + 16,
+                    url: `https://store/${id}/${from + i}`,
+                })),
+                urlExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            };
+        },
         uploadState: async (_ws: string, id: string) => {
             const upload = server.uploads.get(id);
             if (!upload) throw new Error('not found');

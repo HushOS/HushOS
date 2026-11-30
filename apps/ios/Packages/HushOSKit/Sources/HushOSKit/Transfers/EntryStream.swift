@@ -20,7 +20,14 @@ public final class EntryStream: EntrySink, @unchecked Sendable {
     /* The writer's run: a wait for room ends when the run does. */
     private let control: RunControl?
     private let lock = NSCondition()
-    private var buffer = Data()
+    /*
+     * The bytes waiting, as the pieces the core wrote, each let go of whole once read: never one growing
+     * Data, whose removeFirst moves its start but keeps what was read allocated until the whole is freed.
+     * `head` is where the first piece's unread bytes start; `buffered` counts the unread bytes.
+     */
+    private var pieces: [Data] = []
+    private var head = 0
+    private var buffered = 0
     private var written: UInt64 = 0
     private var taken: UInt64 = 0
     private var finished = false
@@ -42,6 +49,9 @@ public final class EntryStream: EntrySink, @unchecked Sendable {
     /* Whether the writer gave it up (the entry was refused, the run stopped): the run says why, not the upload. */
     public var abandoned: Bool { lock.withLock { gaveUp } }
 
+    /* The storage it holds now, read bytes of a piece not yet let go of included: what bounds its memory. */
+    var retained: Int { lock.withLock { pieces.reduce(0) { $0 + $1.count } } }
+
     /* The core's side, on the run's thread: waits while `capacity` bytes wait for the upload. */
     public func write(chunk: Data) throws {
         lock.lock()
@@ -51,12 +61,15 @@ public final class EntryStream: EntrySink, @unchecked Sendable {
             fail(locked: EntryStreamFailure.long)
             throw FetchError.Failed(reason: EntryStreamFailure.long.message)
         }
-        while !buffer.isEmpty, buffer.count + chunk.count > capacity, buffer.count >= wanted, failure == nil {
+        while buffered > 0, buffered + chunk.count > capacity, buffered >= wanted, failure == nil {
             _ = lock.wait(until: Date().addingTimeInterval(0.5))
             if control?.isEnded() == true { throw FetchError.Failed(reason: "Cancelled.") }
         }
         if let failure { throw FetchError.Failed(reason: ErrorWords.say(failure) ?? "Cancelled.") }
-        buffer.append(chunk)
+        if !chunk.isEmpty {
+            pieces.append(chunk)
+            buffered += chunk.count
+        }
         written += UInt64(chunk.count)
         wakeReader()
     }
@@ -117,24 +130,38 @@ public final class EntryStream: EntrySink, @unchecked Sendable {
         if offset >= size, length == 0 { return finished ? Data() : nil }
         guard offset == taken else { throw EntryStreamFailure.again }
         guard ready(at: offset, length: length) else { return nil }
-        let out = buffer.prefix(Int(length))
-        buffer.removeFirst(Int(length))
+        // Copied out of the pieces it spans; each piece read to its end goes at once.
+        var out = Data(capacity: Int(length))
+        while out.count < Int(length) {
+            let first = pieces[0]
+            let count = min(first.count - head, Int(length) - out.count)
+            let from = first.startIndex + head
+            out.append(first[from ..< from + count])
+            head += count
+            if head == first.count {
+                pieces.removeFirst()
+                head = 0
+            }
+        }
+        buffered -= Int(length)
         taken += length
         wanted = 0
         // Room for the writer.
         lock.broadcast()
-        return Data(out)
+        return out
     }
 
     /* Under the lock: the bytes are here, and the read reaching the end has the writer's word. */
     private func ready(at offset: UInt64, length: UInt64) -> Bool {
         if offset >= size, length == 0 { return finished }
-        return UInt64(buffer.count) >= length && (offset + length < size || finished)
+        return UInt64(buffered) >= length && (offset + length < size || finished)
     }
 
     private func fail(locked error: Error) {
         if failure == nil { failure = error }
-        buffer = Data()
+        pieces = []
+        head = 0
+        buffered = 0
         lock.broadcast()
         wakeReader()
     }
