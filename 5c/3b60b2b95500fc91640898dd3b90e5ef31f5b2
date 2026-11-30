@@ -1,0 +1,33 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/PlainChunkTest.kt
+  s_c60e24772e04af::t_34e09888da058c 1-60
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_c60e24772e04af::t_a83d15756f77a2 2434,2557-2567
+apps/web/src/lib/extract/make.test.ts
+  s_c60e24772e04af::t_9fc0ecea31fce4 362-410
+apps/web/src/lib/extract/make.ts
+  s_c60e24772e04af::t_cb1eaa0e478054 184,206-212
+packages/crypto/src/session.drive.test.ts
+  s_c60e24772e04af::t_9710d3c578a2af 955-1055
+packages/crypto/src/session.ts
+  s_c60e24772e04af::t_d66f3f6902fb41 1296-1324,1326-1327,1395,3208-3210,3517-3518,3530-3536,3547-3560
+packages/drive/src/transfers.feed.test.ts
+  s_c60e24772e04af::t_0c185ffb71e562 170-174,177,296-315
+packages/drive/src/upload-feed.ts
+  s_c60e24772e04af::t_fd180f0a5a48aa 15-16,67,69,71-78,153-177
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5c3b60b2b95500fc91640898dd3b90e5ef31f5b2",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
