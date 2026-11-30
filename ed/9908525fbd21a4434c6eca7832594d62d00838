@@ -1,0 +1,29 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_566b8e0c4467a4::t_a3e83172964730 1066-1068,1075-1079
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_566b8e0c4467a4::t_47513e3ad2d60a 952-954
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_566b8e0c4467a4::t_82150cc22dd343 652-655,660-661
+apps/web/src/lib/groups/delete-folder.test.ts
+  s_566b8e0c4467a4::t_16468f259b6f2f 86-105
+apps/web/src/lib/groups/outbox.ts
+  s_566b8e0c4467a4::t_4b7057a9e2ff58 809-814,817-818
+apps/web/src/lib/groups/sync.ts
+  s_566b8e0c4467a4::t_75ae2bd4436fa8 642-653
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ed9908525fbd21a4434c6eca7832594d62d00838",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
