@@ -13,6 +13,7 @@ import * as auth from './auth';
 import * as billingRepository from './billing';
 import { db } from './client';
 import {
+    accountDevices,
     accountEnrollments,
     accountIdentities,
     accountRecoveryKeys,
@@ -386,6 +387,52 @@ describe('sessions', () => {
             .set({ createdAt: new Date(Date.now() - (LIFETIME.maxSeconds + 1) * 1000) })
             .where(eq(sessions.tokenHash, fresh));
         expect(await auth.getSessionUser(fresh, LIFETIME)).toBeNull();
+    });
+
+    test('a read that does not touch the session leaves its deadline and last-seen times where they were', async () => {
+        const user = await registered();
+        const token = await signedIn(user.id);
+        // Last used ten minutes ago: past the five-minute throttle, so an ordinary read moves it.
+        const earlier = new Date(Date.now() - 10 * 60 * 1000);
+        await db.update(sessions).set({ lastSeenAt: earlier }).where(eq(sessions.tokenHash, token));
+        const [row] = await db.select().from(sessions).where(eq(sessions.tokenHash, token));
+        await db
+            .update(accountDevices)
+            .set({ lastSeenAt: earlier })
+            .where(eq(accountDevices.id, row!.deviceId!));
+        const state = async () => {
+            const [session] = await db.select().from(sessions).where(eq(sessions.tokenHash, token));
+            const [device] = await db
+                .select()
+                .from(accountDevices)
+                .where(eq(accountDevices.id, row!.deviceId!));
+            return {
+                expiresAt: session!.expiresAt,
+                seen: session!.lastSeenAt,
+                device: device!.lastSeenAt,
+            };
+        };
+        const before = await state();
+
+        expect((await auth.getSession(token, LIFETIME, { touch: false }))?.user.id).toBe(user.id);
+        expect(await state()).toEqual(before);
+
+        // The same read that touches moves all three.
+        expect((await auth.getSession(token, LIFETIME))?.user.id).toBe(user.id);
+        const after = await state();
+        expect(after.expiresAt.getTime()).toBeGreaterThan(before.expiresAt.getTime());
+        expect(after.seen!.getTime()).toBeGreaterThan(earlier.getTime());
+        expect(after.device!.getTime()).toBeGreaterThan(earlier.getTime());
+    });
+
+    test('a read that does not touch the session still refuses one that has ended', async () => {
+        const user = await registered();
+        const token = await signedIn(user.id);
+        await db
+            .update(sessions)
+            .set({ expiresAt: new Date(Date.now() - 1) })
+            .where(eq(sessions.tokenHash, token));
+        expect(await auth.getSession(token, LIFETIME, { touch: false })).toBeNull();
     });
 });
 

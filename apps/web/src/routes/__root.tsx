@@ -63,14 +63,14 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
             ),
         ],
     },
-    // Public pages only need to know whether a session cookie exists; no lookup here.
-    // The protected layout validates for real when the user goes in.
+    // Public pages learn from the server whether the cookie still opens a session (sessionHint);
+    // the protected layout validates for real when the user goes in.
     beforeLoad: async ({ context, location }) => {
         // Into a private page from one that loaded analytics: a full load leaves the script behind.
         if (leaveAnalytics(location.pathname))
             throw redirect({ href: location.href, reloadDocument: true });
         return {
-            hasSession: sessionHint(context.queryClient),
+            hasSession: await sessionHint(context.queryClient, location.pathname),
             billingEnabled: await billingHint(context.queryClient),
             freeQuotaBytes: await freeQuotaHint(context.queryClient),
             operatorName: await operatorHint(context.queryClient),

@@ -44,6 +44,18 @@ async function signIn(page: Page, email: string, password = PASSWORD) {
     await landedOnHome(page);
 }
 
+/*
+ * The header the server draws on the home page for this browser's cookie: the page as served,
+ * before any script, so a header put right later by the page does not count.
+ */
+async function servedHeader(page: Page) {
+    const response = await page.request.get('/', { maxRedirects: 0 });
+    expect(response.status()).toBe(200);
+    const html = await response.text();
+    if (html.includes('Go to Drive')) return 'signed in';
+    return html.includes('Sign in') ? 'signed out' : 'neither';
+}
+
 async function count(email: string, subject: RegExp) {
     return (await mailSubjects(email)).filter((value) => subject.test(value)).length;
 }
@@ -80,6 +92,11 @@ test('two browsers on one account list, rename and remove each other', async ({ 
     await expect(rename).toHaveCount(0);
     await expect(bRow).toContainText('Work laptop');
 
+    // B's cookie opens a session: the server draws the signed-in header. Then B leaves the app,
+    // whose session check would see the removal and clear the cookie this is about.
+    expect(await servedHeader(b)).toBe('signed in');
+    await b.goto('about:blank');
+
     // A removes B: B is signed out at once, and its own key and saved unlock go.
     await bRow.getByRole('button', { name: 'Remove Work laptop' }).click();
     const confirm = a.getByRole('alertdialog');
@@ -99,6 +116,12 @@ test('two browsers on one account list, rename and remove each other', async ({ 
     await remove.click();
     await expect(bRow).toHaveCount(0);
     await expect.poll(() => count(email, REMOVED), { timeout: 30_000 }).toBe(1);
+    // B still holds its cookie, but it opens nothing: the server draws the signed-out header,
+    // not Go to Drive from the cookie's presence.
+    expect(
+        (await b.context().cookies()).some((cookie) => cookie.name.endsWith('hushos-session')),
+    ).toBe(true);
+    expect(await servedHeader(b)).toBe('signed out');
 
     await b.goto('/app', { waitUntil: 'networkidle' });
     await expect(b).toHaveURL(/\/login/, { timeout: 60_000 });

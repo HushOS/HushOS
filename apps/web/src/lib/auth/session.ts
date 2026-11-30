@@ -1,5 +1,5 @@
 import { hasSessionCookie, readSessionToken } from '@hushos/auth/http';
-import { getSessionUser } from '@hushos/auth/server';
+import { getSessionUser, peekSessionUser } from '@hushos/auth/server';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { createIsomorphicFn } from '@tanstack/react-start';
 import { useRequest } from 'nitro/context';
@@ -28,21 +28,43 @@ export const sessionQueryOptions = queryOptions({
     retry: 1,
 });
 
-/* On the server the cookie's presence is enough for a header; the browser cannot see it. */
+/*
+ * On the server, whether the cookie still opens a session: a cookie outlives a session that
+ * ended unused, and drawing "Go to Drive" from its presence alone sent people to sign in from a
+ * page that said they were in. The lookup only reads (drawing a header is not using the
+ * account), and the browser cannot see the cookie, so it asks nothing here.
+ * - A route that looks the session up itself (/app, /setup, /login, /register) keeps presence
+ *   until it does, rather than wait for two lookups.
+ * - A shared link says nothing to the server of who opens it (docs/self-hosting.md, /security):
+ *   presence only, as before, and no lookup.
+ * - A lookup that fails falls back to presence rather than drawing a signed-out header.
+ */
+const GUARDED = new Set(['app', 'setup', 'login', 'register', 's']);
+
 const readSessionHint = createIsomorphicFn()
-    .server((): boolean | undefined => hasSessionCookie(useRequest()))
-    .client((): boolean | undefined => undefined);
+    .server(async (pathname: string): Promise<boolean | undefined> => {
+        const request = useRequest();
+        if (!hasSessionCookie(request)) return false;
+        const first = pathname.split('/')[1]?.toLowerCase();
+        if (first && GUARDED.has(first)) return true;
+        try {
+            return (await peekSessionUser(readSessionToken(request))) !== null;
+        } catch {
+            return true;
+        }
+    })
+    .client(async (_pathname: string): Promise<boolean | undefined> => undefined);
 
 /*
- * Whether to draw the signed-in header on a public page. Never a database lookup:
- * a stale cookie shows "Go to Drive" and the protected layout sorts it out on the click.
+ * Whether to draw the signed-in header on a public page: the server's lookup, once per
+ * document, then what the session queries learn. Never a lookup from the browser.
  */
-export function sessionHint(queryClient: QueryClient) {
+export async function sessionHint(queryClient: QueryClient, pathname: string) {
     const user = queryClient.getQueryData(sessionKeys.user);
     if (user !== undefined) return user !== null;
     const known = queryClient.getQueryData<boolean>(sessionKeys.hint);
     if (known !== undefined) return known;
-    const value = readSessionHint() ?? false;
+    const value = (await readSessionHint(pathname)) ?? false;
     queryClient.setQueryData(sessionKeys.hint, value);
     return value;
 }
