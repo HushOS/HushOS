@@ -949,6 +949,9 @@ class FamilySync(
     }
 
     companion object {
+        /* Reads of the server alone that a family call asks for beside another (stageCall's members' keys). */
+        internal val reads: java.util.concurrent.ExecutorService =
+            java.util.concurrent.Executors.newCachedThreadPool { work -> Thread(work, "family-reads").apply { isDaemon = true } }
         /*
          * One family pass (FamiliesModel.refreshFamilies: route 2, then every family listed): route 25 answers for every
          * family of the account at once, so the pass asks for it once rather than once per family. The answer belongs to

@@ -1063,13 +1063,20 @@ internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: 
             is FamilyState.Failed -> if (state.transient) throw FamilyFailure(state.words) else return Staged.Refused(state.words, retry = true)
             else -> return Staged.Refused("Couldn’t check ${summary.name}. Try again.", retry = true)
         }
+        // The members' keys, asked for beside the head: a read of the server alone, on a thread of its own, since each
+        // round trip one after another is what a person waits on. The head decides first; the pins stay on this thread.
+        val identitiesRead = java.util.concurrent.CompletableFuture.supplyAsync({ fetchIdentities(groupId) }, FamilySync.reads)
         val head = api.group(groupId)
         val headVersion = head.headVersion ?: return Staged.Refused("Couldn’t check ${summary.name}. Try again.", retry = true)
         val revision = head.revision ?: return Staged.Refused("Couldn’t check ${summary.name}. Try again.", retry = true)
         if (headVersion != view.rosterVersion.toLong()) return@repeat
         // The ledger reads this account's contact pins from the settings it was handed last.
         vault.familyPin(groupId)
-        val identities = fetchIdentities(groupId)
+        val identities = try {
+            identitiesRead.get()
+        } catch (failed: java.util.concurrent.ExecutionException) {
+            throw failed.cause ?: failed
+        }
         val kems = identities.mapNotNull { (id, member) -> member.identity?.kemPublicKey?.let { id to it } }.toMap()
         val call = try {
             build(view, revision.toULong(), kems)

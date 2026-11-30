@@ -806,10 +806,16 @@ async function stageLocked(
 ): Promise<StageOutcome> {
     const sync = await syncLocked(ctx, groupId);
     if (sync.status !== 'accepted') return { status: 'not-synced', sync };
+    // The head, the members' keys and the family key's seal, asked for together: none needs another's
+    // answer, and each round trip one after another is what a person waits on. The head decides first.
+    const identitiesRead = fetchIdentities(ctx, groupId);
+    const sealRead = ctx.api.keySeal(groupId);
+    identitiesRead.catch(() => {});
+    sealRead.catch(() => {});
     const detail = await ctx.api.group(groupId);
     if (detail.head.version !== sync.view.rosterVersion) return { status: 'not-synced', sync };
-    await openGroupKey(ctx, groupId);
-    const identities = await fetchIdentities(ctx, groupId);
+    const identities = await identitiesRead;
+    await openGroupKey(ctx, groupId, { seal: await sealRead, identities });
     const kems: Record<string, string> = {};
     for (const [userId, member] of identities)
         if (member.identity) kems[userId] = member.identity.kemPublicKey;
