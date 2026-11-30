@@ -1,0 +1,21 @@
+apps/web/package.json
+  s_c60e24772e04af::t_7b66ccbe38d387 45
+bun.lock
+  s_c60e24772e04af::t_d4f1e3a6a5706a 51,505
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "79042602ac02dfb62797ec462232897cc1521355",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
