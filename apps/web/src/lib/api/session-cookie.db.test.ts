@@ -31,13 +31,18 @@ async function signedIn(who: Awaited<ReturnType<Edge['account']>>) {
     return { cookie: reply.session!, deviceId: reply.body.device.id as string };
 }
 
-const check = (cookie: string) => edge.call('GET', '/session', undefined, { cookie });
+async function check(cookie: string) {
+    const reply = await edge.call('GET', '/session', undefined, { cookie });
+    expect(reply.status).toBe(200);
+    return reply;
+}
 
 describe('GET /auth/session and the cookie', () => {
     test('a live session keeps its cookie', async () => {
-        const { cookie } = await signedIn(await edge.account());
+        const who = await edge.account();
+        const { cookie } = await signedIn(who);
         const reply = await check(cookie);
-        expect(reply.body.user).not.toBeNull();
+        expect(reply.body.user.id).toBe(who.userId);
         expect(reply.session).toBeUndefined();
     });
 

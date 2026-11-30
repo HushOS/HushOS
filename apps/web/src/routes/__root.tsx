@@ -2,7 +2,7 @@ import sansLatin from '@fontsource-variable/geist/files/geist-latin-wght-normal.
 import geistMonoLatin from '@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url';
 import type { RequestLogger } from '@hushos/logging';
 import { safeErrorHandler } from '@hushos/logging/nitro';
-import { useQuery, type QueryClient } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import {
     createRootRouteWithContext,
     HeadContent,
@@ -41,7 +41,7 @@ import { Toaster } from '@/components/ui/toast';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { trackMoved } from '@/lib/platform/moved';
 import { billingHint, freeQuotaHint } from '@/lib/billing/billing';
-import { sessionHint, sessionQueryOptions } from '@/lib/auth/session';
+import { forgetSession, sessionHint, sessionQueryOptions } from '@/lib/auth/session';
 import { appStoreHint, operatorHint, playStoreHint } from '@/lib/site/social';
 import { initSounds } from '@/lib/platform/sounds';
 import { getContrastServerFn, getThemeServerFn } from '@/lib/platform/theme';
@@ -203,22 +203,32 @@ function RootDocument({ children }: { children: ReactNode }) {
 /*
  * A public page draws the signed-in header from the cookie alone, with no lookup. Once the page
  * is up, the browser asks once whether that cookie still opens a session. If it doesn't, the
- * server has let go of the cookie (GET /auth/session) and the route context is worked out
- * again, so every header and button that read `hasSession` follows.
+ * server has let go of the cookie (GET /auth/session), the answer is dropped so no later guard
+ * takes it for current, and the route context is worked out again, so every header and button
+ * that read `hasSession` follows. Not under /app, whose layout handles a lost session itself,
+ * and not on a shared link, which asks who is signed in only when the visitor saves a copy.
  */
 function SessionCheck() {
     const { hasSession } = Route.useRouteContext();
+    const { pathname } = useLocation();
     const router = useRouter();
-    const { data } = useQuery({
-        ...sessionQueryOptions,
-        enabled: hasSession,
-        refetchOnMount: false,
-        refetchOnWindowFocus: false,
-        refetchOnReconnect: false,
-    });
+    const ownsSession = pathname.startsWith('/app') || pathname.startsWith('/s/');
     useEffect(() => {
-        if (hasSession && data === null) void router.invalidate();
-    }, [hasSession, data, router]);
+        if (!hasSession || ownsSession) return;
+        let current = true;
+        const { queryClient } = router.options.context;
+        queryClient
+            .fetchQuery(sessionQueryOptions)
+            .then((user) => {
+                if (!current || user !== null) return;
+                forgetSession(queryClient, false);
+                void router.invalidate();
+            })
+            .catch(() => {});
+        return () => {
+            current = false;
+        };
+    }, [hasSession, ownsSession, router]);
     return null;
 }
 
