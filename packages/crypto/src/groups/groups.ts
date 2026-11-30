@@ -660,7 +660,7 @@ export async function verifyMemberSignature(
 }
 
 /* What a seal is sealed to: the entry's X25519 key, and the served ML-KEM key only if the entry names it. */
-async function memberRecipient(
+export async function memberRecipient(
     entry: RosterMember,
     kemPublicKey: Uint8Array,
 ): Promise<GranteeKeys> {
