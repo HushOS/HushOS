@@ -1090,7 +1090,7 @@ struct FamilyPage: View {
             FolderGlyph().frame(width: Theme.mark, height: Theme.mark * 46 / 56).frame(width: Theme.mark, height: Theme.mark).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(area.name ?? "Family folder").font(Theme.Text.headline).foregroundStyle(Alpine.ink).lineLimit(1)
-                Text(area.line).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(2)
+                if let line = area.line { Text(line).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(2) }
             }
             Spacer(minLength: 0)
         }

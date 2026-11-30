@@ -188,7 +188,6 @@ export function FamilyFoldersDemo() {
                 <Header
                     titleRef={titleRef}
                     title={FAMILY}
-                    description="Family folders. Everyone in the family can open what’s in them."
                     actions={
                         <>
                             <Button variant="outline" onClick={() => dispatch({ type: 'members' })}>
@@ -210,13 +209,8 @@ export function FamilyFoldersDemo() {
                                 className={`${row} cursor-pointer outline-none hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring`}
                             >
                                 <FolderMark box={36} />
-                                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                    <span className="truncate text-[15px] font-medium">
-                                        {at.name}
-                                    </span>
-                                    <span className="text-[13px] text-muted-foreground">
-                                        Everyone in the family can open it
-                                    </span>
+                                <span className="truncate text-[15px] font-medium min-w-0 flex-1">
+                                    {at.name}
                                 </span>
                                 <ChevronRightIcon
                                     className="size-4 shrink-0 text-muted-foreground"
@@ -266,10 +260,6 @@ export function FamilyFoldersDemo() {
                                             className="text-[19px] leading-tight font-bold tracking-[-0.015em]"
                                         >
                                             New family folder
-                                        </p>
-                                        <p className="text-sm leading-snug text-muted-foreground">
-                                            Everyone in {FAMILY} can open it, and anyone who joins
-                                            later.
                                         </p>
                                     </div>
                                     <div className="flex flex-col gap-1.5">

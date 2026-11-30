@@ -24,13 +24,13 @@ export const Route = createFileRoute('/_authenticated/app/_drive/s/$groupId/')({
     component: FamilySpacePage,
 });
 
-/* What a folder's row says under its name: plainly, whether things can be added to it here. */
-function areaLine(area: AreaState) {
+/* What a folder's row says under its name: only something out of the ordinary (nothing for a folder that's fine). */
+function areaLine(area: AreaState): string | null {
     if (!area.opened || !area.view.root) return 'Couldn’t check this folder’s keys';
     if (area.write === 'read-only') return 'Open only: its keys couldn’t be checked here';
     if (area.write === 'keys-changed') return 'Its keys changed. Open it to check again.';
     if (area.view.rotation) return FINISHING_KEY_CHANGE;
-    return 'Everyone in the family can open it';
+    return null;
 }
 
 /*
@@ -54,10 +54,7 @@ function FamilySpacePage() {
     );
     return (
         <div className="flex flex-1 flex-col">
-            <PageHeader
-                title={space.family}
-                description="Family folders. Everyone in the family can open what’s in them."
-            >
+            <PageHeader title={space.family}>
                 {/* The family's own page: who is in it, inviting, its plan, and leaving. */}
                 <Link to="/app/family" className={buttonVariants({ variant: 'outline' })}>
                     Family settings
@@ -105,14 +102,17 @@ function FamilySpacePage() {
                     {rows.map((area) => {
                         const root = area.view.root;
                         const name = area.name ?? 'Family folder';
+                        const line = areaLine(area);
                         const body = (
                             <>
                                 <FolderMark box={36} />
                                 <span className="flex min-w-0 flex-1 flex-col">
                                     <span className="truncate text-[15px] font-medium">{name}</span>
-                                    <span className="truncate text-[13px] text-muted-foreground">
-                                        {areaLine(area)}
-                                    </span>
+                                    {line && (
+                                        <span className="truncate text-[13px] text-muted-foreground">
+                                            {line}
+                                        </span>
+                                    )}
                                 </span>
                             </>
                         );

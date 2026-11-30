@@ -57,14 +57,14 @@ public struct FamilyArea: Sendable, Equatable, Identifiable {
         return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch)
     }
 
-    /* What its row says under its name, in the web's words (s/$groupId/index.tsx, areaLine). */
-    public var line: String {
+    /* What its row says under its name, in the web's words (s/$groupId/index.tsx, areaLine): only something out of the ordinary. */
+    public var line: String? {
         // Its top folder didn't open through the ledger (a key the member list never committed to, NOT_COMMITTED_ROOT): Couldn't check.
         if !opened || root == nil || name == nil { return "Couldn’t check this folder’s keys" }
         switch write {
         case .readOnly: return "Open only: its keys couldn’t be checked here"
         case .keysChanged: return "Its keys changed. Open it to check again."
-        case .writable: return rotating ? "Finishing a key change…" : "Everyone in the family can open it"
+        case .writable: return rotating ? "Finishing a key change…" : nil
         }
     }
 

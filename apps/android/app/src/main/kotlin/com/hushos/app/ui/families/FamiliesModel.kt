@@ -709,7 +709,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             when (end) {
                 com.hushos.app.data.families.FolderEnd.Landed -> {
                     creatingFolder = null
-                    model.notice("“$name” is ready. Everyone in ${summary.name} can open it.", untilRead = false)
+                    model.notice("“$name” is ready.", untilRead = false)
                     refreshFamily(summary, session = s)
                 }
                 // Kept and sent again by itself: never "retry", which would make a second folder.

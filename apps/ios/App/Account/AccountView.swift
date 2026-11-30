@@ -242,18 +242,19 @@ struct AccountView: View {
                 }
             }
             StorageMeter(used: allowance?.used ?? 0, quota: allowance?.quota ?? 1, simple: true, height: 6)
-            Text(planLine).font(Theme.Text.footnote).foregroundStyle(plan.lineColour)
+            if let planLine { Text(planLine).font(Theme.Text.footnote).foregroundStyle(plan.lineColour) }
         }
         .padding(.vertical, Alpine.Space.s1)
     }
 
-    private var planLine: String {
-        if let source = plan.source { return "\(source) · Trash and earlier versions count too" }
+    /* When it renews or whose it is; none for a plan with nothing to say (Free). */
+    private var planLine: String? {
+        if let source = plan.source { return source }
         if let lapsed = plan.lapsed { return lapsed.line }
-        guard let subscription = plan.subscription else { return "Trash and earlier versions count too" }
+        guard let subscription = plan.subscription else { return nil }
         if subscription.status == "past_due" { return "Payment overdue" }
         let date = parseDate(subscription.currentPeriodEnd).map { $0.formatted(.dateTime.day().month(.abbreviated).locale(.dayMonth)) } ?? ""
-        return "\(subscription.cancelAtPeriodEnd ? "Ends" : "Renews") \(date) · Trash and earlier versions count too"
+        return "\(subscription.cancelAtPeriodEnd ? "Ends" : "Renews") \(date)"
     }
 
     private var trashSummary: String {

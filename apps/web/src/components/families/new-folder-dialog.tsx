@@ -2,13 +2,7 @@ import { checkName } from '@hushos/drive/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
-import {
-    Dialog,
-    DialogContent,
-    DialogDescription,
-    DialogHeader,
-    DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui/toast';
 import { afterFamilyChange } from '@/lib/families/families';
@@ -61,7 +55,6 @@ export function NewFamilyFolderDialog({
             toast.add({
                 type: 'success',
                 title: `“${clean}” is ready`,
-                description: `Everyone in ${family} can open it.`,
             });
             setName('');
             onOpenChange(false);
@@ -79,9 +72,6 @@ export function NewFamilyFolderDialog({
             <DialogContent className="sm:max-w-[440px]">
                 <DialogHeader>
                     <DialogTitle>New family folder</DialogTitle>
-                    <DialogDescription>
-                        Everyone in {family} can open it, and anyone who joins later.
-                    </DialogDescription>
                 </DialogHeader>
                 <form
                     noValidate

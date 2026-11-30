@@ -112,13 +112,13 @@ data class FamilyArea(
     val openable: Boolean get() = opened && root != null && name != null
     val rotating: Boolean get() = rotation != null
 
-    /* What its row says under its name, in the web's words (s/$groupId/index.tsx, areaLine). */
-    val line: String get() = when {
+    /* What its row says under its name, in the web's words (s/$groupId/index.tsx, areaLine): only something out of the ordinary. */
+    val line: String? get() = when {
         !openable -> "Couldn’t check this folder’s keys"
         write == AreaWrite.READ_ONLY -> "Open only: its keys couldn’t be checked here"
         write == AreaWrite.KEYS_CHANGED -> "Its keys changed. Open it to check again."
         rotating -> "Finishing a key change…"
-        else -> "Everyone in the family can open it"
+        else -> null
     }
 }
 
