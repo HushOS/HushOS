@@ -15,6 +15,7 @@ import {
 import { SQL } from 'bun';
 import {
     e2eDatabase,
+    familyIdFromSidebar,
     familyItem,
     hydrated,
     newContext,
@@ -109,7 +110,7 @@ const mark = (page: Page, name: string) => fileRow(page, name).locator('[data-in
 async function openFamilyFolder(who: Person, _family: string, folder: string) {
     await who.page.goto('/app/drive');
     await familyItem(who.page).click();
-    await expect(who.page).toHaveURL(/\/app\/s\/[0-9a-f-]+$/);
+    await expect(who.page).toHaveURL(/\/app\/family\/folders$/);
     const row = who.page.locator(`[data-area="${folder}"]`);
     // Writable once the family is checked here, the folder's key opened and its top folder listed.
     await expect(row).toHaveAttribute('data-area-write', 'writable', { timeout: 90_000 });
@@ -577,7 +578,7 @@ test.describe.serial('two people', () => {
     test('a manager makes a second family folder, and the newcomer opens it and adds to it', async () => {
         test.setTimeout(240_000);
         await familyItem(maya.page).click();
-        await expect(maya.page).toHaveURL(/\/app\/s\/[0-9a-f-]+$/);
+        await expect(maya.page).toHaveURL(/\/app\/family\/folders$/);
         await maya.page.getByRole('button', { name: 'New family folder' }).click();
         const dialog = maya.page.getByRole('dialog', { name: 'New family folder' });
         await dialog.getByLabel('Name').fill('Photos');
@@ -593,7 +594,7 @@ test.describe.serial('two people', () => {
         await openFamilyFolder(sam, family, 'Photos');
         await upload(sam, 'beach.txt', 'Sand\n');
         await familyItem(sam.page).click();
-        await expect(sam.page).toHaveURL(/\/app\/s\/[0-9a-f-]+$/);
+        await expect(sam.page).toHaveURL(/\/app\/family\/folders$/);
         await expect(sam.page.locator('[data-area="Photos"]')).toBeVisible({ timeout: 60_000 });
         await expect(sam.page.getByRole('button', { name: 'New family folder' })).toHaveCount(0);
     });
@@ -759,7 +760,7 @@ test.describe.serial('removal, leaving and key changes', () => {
     let sam: Person;
     let ana: Person;
     let groupPath = '';
-    // The family's folders (/app/s/<id>), from Family folders in the sidebar.
+    // The family's folders (/app/family/folders), from the family's item in the sidebar.
     let spacePath = '';
     const family = 'Holm family';
 
@@ -1117,15 +1118,15 @@ test.describe.serial('removal, leaving and key changes', () => {
         );
         await fresh.page.context().close();
 
-        // Sam's family is gone from his device: no row under My files, and the space says so.
+        // Sam's family is gone from his device: no row under My files, and the family's folders lead
+        // to Account → Family, which says he is in none.
         await sam.page.goto('/app/drive');
         await expect(sam.page.getByRole('link', { name: family, exact: true })).toHaveCount(0, {
             timeout: 60_000,
         });
         await sam.page.goto(spacePath);
-        await expect(sam.page.getByText('You’re not in this family')).toBeVisible({
-            timeout: 60_000,
-        });
+        await expect(sam.page).toHaveURL(/\/app\/family$/, { timeout: 60_000 });
+        await expect(sam.page.locator('[data-no-family]')).toBeVisible({ timeout: 60_000 });
     });
 
     test('leaving: the member goes, and the manager’s device marks them left with every folder’s keys replaced', async () => {
@@ -1385,7 +1386,7 @@ test.describe.serial('a member’s account changes', () => {
         });
         // Opening the family and its folders still works: reads and Drive are served.
         await familyItem(maya.page).click();
-        await expect(maya.page).toHaveURL(/\/app\/s\/[0-9a-f-]+$/);
+        await expect(maya.page).toHaveURL(/\/app\/family\/folders$/);
         await expect(maya.page.locator('[data-area="Family"]')).toBeVisible({ timeout: 90_000 });
         // A family change (a new family folder): refused, said plainly, and nothing made.
         await maya.page.getByRole('button', { name: 'New family folder' }).click();
@@ -1658,9 +1659,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         test.setTimeout(300_000);
         maya = await person(browser, 'Maya Ekström');
         await createFamily(maya, family);
-        // The family's id, from its item in the sidebar (its page is /app/family).
-        const folders = await familyItem(maya.page).getAttribute('href');
-        groupId = folders!.split('/').at(-1)!;
+        groupId = await familyIdFromSidebar(maya.page);
         await maya.page.route(
             (url) => url.pathname === `/api/billing/groups/${groupId}`,
             (route: Route) =>
@@ -1796,7 +1795,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await expect(maya.page.getByRole('button', { name: 'Invite someone' })).toHaveCount(0);
         await expect(maya.page.locator('[data-family-plan]')).toHaveCount(0);
 
-        await show(none, `/app/s/${groupId}`);
+        await show(none, '/app/family/folders');
         await expect(maya.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
             timeout: 60_000,
         });
@@ -1877,7 +1876,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         });
         await expect(billing.getByRole('button', { name: 'Keep Family Pro' })).toBeVisible();
 
-        await show(live(), `/app/s/${groupId}`);
+        await show(live(), '/app/family/folders');
         await expect(maya.page.getByRole('button', { name: 'New family folder' })).toBeVisible({
             timeout: 60_000,
         });
@@ -2410,7 +2409,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
                     endedAt: new Date(Date.now() - 3 * DAY).toISOString(),
                 },
             },
-            `/app/s/${groupId}`,
+            '/app/family/folders',
         );
         await expect(maya.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
             timeout: 60_000,
@@ -2544,7 +2543,7 @@ test.describe.serial('Family in the sidebar', () => {
         // It opens the family's folders, and stays the active place on the family's own page,
         // which Family settings there leads to.
         await item.click();
-        await expect(nia.page).toHaveURL(/\/app\/s\/[0-9a-f-]+$/);
+        await expect(nia.page).toHaveURL(/\/app\/family\/folders$/);
         await expect(item).toHaveAttribute('data-active', '');
         await nia.page.getByRole('link', { name: 'Family settings', exact: true }).click();
         await expect(nia.page).toHaveURL(/\/app\/family$/);
@@ -2870,7 +2869,7 @@ test.describe.serial('deleting a family folder', () => {
 
         // A second folder, which Leo opens and adds to.
         await familyItem(ida.page).click();
-        await expect(ida.page).toHaveURL(/\/app\/s\/[0-9a-f-]+$/);
+        await expect(ida.page).toHaveURL(/\/app\/family\/folders$/);
         const spacePath = new URL(ida.page.url()).pathname;
         await ida.page.getByRole('button', { name: 'New family folder' }).click();
         const create = ida.page.getByRole('dialog', { name: 'New family folder' });
@@ -3083,7 +3082,7 @@ test.describe.serial('moving between My files and a family folder', () => {
         // The family's plan goes live as billing writes it, until next month, with a pool of
         // 1 GB: her file fills it (each part counts in whole GB), so the move must go as one,
         // charged nothing. A copy charged in full would be refused for room.
-        const groupId = (await familyItem(ada.page).getAttribute('href'))!.split('/').at(-1)!;
+        const groupId = await familyIdFromSidebar(ada.page);
         const database = new SQL(e2eDatabase().url);
         try {
             await database`
@@ -3152,8 +3151,7 @@ async function sellsPlans(request: APIRequestContext) {
 
 /* The family's id, from its item in the sidebar, which opens its folders (its page is /app/family). */
 async function familyIdOf(who: Person) {
-    const href = await familyItem(who.page).getAttribute('href');
-    return href!.split('/').at(-1)!;
+    return familyIdFromSidebar(who.page);
 }
 
 /*
@@ -3314,7 +3312,7 @@ test.describe.serial('one view for a family member, with one pool', () => {
         await expect(meter).not.toContainText('The family’s storage is full');
         // The same pool in the family folders: one meter for both.
         await familyItem(rosa.page).click();
-        await expect(rosa.page).toHaveURL(/\/app\/s\/[0-9a-f-]+$/);
+        await expect(rosa.page).toHaveURL(/\/app\/family\/folders$/);
         await expect(pool).toBeVisible();
 
         // Plans: her storage comes from the family's plan, and no personal plan is offered.
@@ -3917,9 +3915,8 @@ test.describe
         await upload(ben, 'receipt.txt', 'Paid\n');
         await toTrash('receipt.txt');
 
-        // Its old address leads to the family's tab, named after the family.
-        await ben.page.goto(`/app/s/${benFamily}/trash`);
-        await expect(ben.page).toHaveURL(/\/app\/trash\?view=family$/, { timeout: 60_000 });
+        // The family's tab of Trash, named after the family.
+        await ben.page.goto('/app/trash?view=family');
         const tabs = ben.page.getByRole('tablist', { name: 'Whose Trash' });
         const mine = tabs.getByRole('tab', { name: 'My files' });
         const family = tabs.getByRole('tab', { name: 'Aalto family' });
@@ -3993,7 +3990,7 @@ test.describe
     test('Trash: Empty Trash on the family’s tab leaves what this device can’t change, and says so', async () => {
         test.setTimeout(300_000);
         // A second family folder, with one item in the Trash; another in Family's.
-        await ben.page.goto(`/app/s/${benFamily}`);
+        await ben.page.goto('/app/family/folders');
         await ben.page.getByRole('button', { name: 'New family folder' }).click();
         const dialog = ben.page.getByRole('dialog', { name: 'New family folder' });
         await dialog.getByLabel('Name').fill('Photos');

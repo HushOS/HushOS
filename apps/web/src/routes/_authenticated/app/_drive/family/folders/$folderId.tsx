@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { driveError, driveKeys } from '@/lib/drive/drive';
 import { areaOf, membersById, openArea, useAreaFeed, useFamilySpace } from '@/lib/families/spaces';
 
-export const Route = createFileRoute('/_authenticated/app/_drive/s/$groupId/f/$folderId')({
+export const Route = createFileRoute('/_authenticated/app/_drive/family/folders/$folderId')({
     head: () => ({ meta: [{ title: 'Family folder · HushOS' }] }),
     // The file open in the viewer, as in My files: a preview has an address of its own.
     validateSearch: (search: Record<string, unknown>): { preview?: string } =>
@@ -26,8 +26,9 @@ export const Route = createFileRoute('/_authenticated/app/_drive/s/$groupId/f/$f
  * listed already, or each asked in turn after a reload).
  */
 function FamilyFolderPage() {
-    const { groupId, folderId } = Route.useParams();
+    const { folderId } = Route.useParams();
     const space = useFamilySpace();
+    const groupId = space.groupId;
     const queryClient = useQueryClient();
     // Asked again whenever the family's folders change as areaOf reads them (a sync that opens
     // one, drops one, or gives one another top folder); never for what may be written there,
@@ -97,8 +98,7 @@ function FamilyFolderPage() {
                     </Button>
                 ) : (
                     <Link
-                        to="/app/s/$groupId"
-                        params={{ groupId }}
+                        to="/app/family/folders"
                         className="text-sm font-semibold text-primary underline"
                     >
                         {space.family}

@@ -166,14 +166,10 @@ const ImagesPdfDialog = lazy(() =>
     })),
 );
 
-/* Where a folder's page is: one's own Drive, or a family folder's under its family's space. */
+/* Where a folder's page is: one's own Drive, or a family folder's under the family's folders. */
 type Here = { rootId: string; groupId: string | null };
 function folderLink(here: Here, folderId: string) {
-    if (here.groupId)
-        return {
-            to: '/app/s/$groupId/f/$folderId',
-            params: { groupId: here.groupId, folderId },
-        } as const;
+    if (here.groupId) return { to: '/app/family/folders/$folderId', params: { folderId } } as const;
     return folderId === here.rootId
         ? ({ to: '/app/drive' } as const)
         : ({ to: '/app/drive/f/$folderId', params: { folderId } } as const);
@@ -232,8 +228,8 @@ function NodeName({
     if (here.groupId)
         return (
             <Link
-                to="/app/s/$groupId/f/$folderId"
-                params={{ groupId: here.groupId, folderId: target }}
+                to="/app/family/folders/$folderId"
+                params={{ folderId: target }}
                 search={search}
                 {...props}
             />
@@ -2137,14 +2133,7 @@ function FolderPath({
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="start" className="min-w-48">
                             {area && (
-                                <DropdownMenuItem
-                                    render={
-                                        <Link
-                                            to="/app/s/$groupId"
-                                            params={{ groupId: area.groupId }}
-                                        />
-                                    }
-                                >
+                                <DropdownMenuItem render={<Link to="/app/family/folders" />}>
                                     {area.family}
                                 </DropdownMenuItem>
                             )}
@@ -2168,12 +2157,7 @@ function FolderPath({
             )}
             {area && (
                 <span className={aboveClass}>
-                    <Link
-                        to="/app/s/$groupId"
-                        params={{ groupId: area.groupId }}
-                        title={area.family}
-                        className={crumbClass}
-                    >
+                    <Link to="/app/family/folders" title={area.family} className={crumbClass}>
                         {area.family}
                     </Link>
                     <ChevronRightIcon

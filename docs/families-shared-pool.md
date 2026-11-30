@@ -251,8 +251,8 @@ Not in a family:
 
 In a family:
 
-- Home, **My files**, **the family** (its avatar and name, opening `/app/s/<groupId>`, the family's folders, and active there and on Account → Family, which Family settings on the folders' page opens; a small still count while people wait to be let in or members wait to be checked, for those who manage it), Shared, Tags, Contacts, Trash. Until 2026-11-09 the family's name headed the sidebar under the brand, linking to Account → Family, with Family folders as a second item; the owner merged them. The family's item is where the switcher goes later.
-- **Trash** shows My files' Trash and the family folders' Trash (today `/app/s/$groupId/trash`) as two sections of one page.
+- Home, **My files**, **the family** (its avatar and name, opening `/app/family/folders`, the family's folders (`/app/s/<groupId>` until 2026-11-30), and active there and on Account → Family, which Family settings on the folders' page opens; a small still count while people wait to be let in or members wait to be checked, for those who manage it), Shared, Tags, Contacts, Trash. Until 2026-11-09 the family's name headed the sidebar under the brand, linking to Account → Family, with Family folders as a second item; the owner merged them. The family's item is where the switcher goes later.
+- **Trash** shows My files' Trash and the family folders' Trash (the family's tab of `/app/trash`) as two sections of one page.
 - **The storage meter** shows the pool everywhere, not only inside the family folders: "312 GB of 800 GB used" (the family's name in its accessible name only, since 2026-11-09: the family's item names it), and "The family's storage is full" when it is. With no live plan it shows the person's own allowance, labelled My files, as today.
 
 With companies, later: the family's item becomes a switcher with "You" (the family's name as its second line, or nothing for a personal account) and each company, grouped under "Companies" when there are several. Choosing a company replaces the nav with that company's. "You" is everything above.
