@@ -245,7 +245,11 @@ val coreNdk = tasks.register("checkCoreNdk") {
     val libraries = File(repoRoot, "apps/android/core/src/main/jniLibs")
     val stamp = File(libraries, ".ndk")
     doLast {
-        if (!libraries.isDirectory) throw GradleException("The core's libraries aren't built. Build them: bun run core:android")
+        // Both ABIs the app ships (build-core.sh builds them together): one missing is the core not built.
+        val abis = listOf("arm64-v8a", "x86_64")
+        if (abis.any { !File(libraries, "$it/libhushos_core.so").isFile }) {
+            throw GradleException("The core's libraries aren't built. Build them: bun run core:android")
+        }
         val built = stamp.takeIf { it.isFile }?.readText()?.trim()
         if (built != pinned) {
             val made = if (built == null) "with no NDK recorded" else "with NDK $built"
