@@ -139,6 +139,8 @@ export function harness(
         encryptHold?: (index: number) => Promise<void> | undefined;
         /* The worker's cancel of an upload, held until it resolves (a worker that hangs). */
         cancelHold?: () => Promise<void>;
+        /* The worker's forget of an upload, held until it resolves (queued behind a slow step). */
+        forgetHold?: () => Promise<void>;
         /* A completion held until it resolves: the server finishing it while the device does something else. */
         completeHold?: () => Promise<void>;
         /* A rewrap held until it resolves (a cancel or a lock while it is on its way). */
@@ -356,6 +358,7 @@ export function harness(
                 return { cancelled: count } as CryptoResults[K];
             }
             case 'driveUploadForget':
+                await options.forgetHold?.();
                 return { forgotten: true } as CryptoResults[K];
             case 'driveUploadRewrap': {
                 const { nodeId, signAs } = input as CryptoRequests['driveUploadRewrap'];

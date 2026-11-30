@@ -359,6 +359,63 @@ describe('a file too large to hold', () => {
         }
     });
 
+    test('the plan is acknowledged only once the first file’s first piece fits beside what waits', async () => {
+        // 510 MiB already wait for upload (an earlier run's): an 8 MiB piece would take it to 518.
+        const others = 510 * MiB;
+        const start = toolBudget.waiting;
+        toolBudget.take(others);
+        // Whether the clean-up still owns the charge: released once, never twice (release clamps at
+        // zero, so a second one would hide a leak).
+        let held = true;
+        try {
+            const running = extractArchive(new QueryClient(), { archive, folder, password: null });
+            await vi.waitFor(() => expect(worker.onOutput).not.toBeNull());
+            let acknowledged = false;
+            void worker.onOutput!(
+                output(MANIFEST, 'application/json', plan([{ name: 'big.bin', size }])),
+            )?.then(() => (acknowledged = true));
+            await vi.waitFor(() => expect(save.started).not.toBeNull());
+            save.started!(save.run);
+            // The plan is in hand and the tree made, but the worker is not let go to inflate file zero.
+            await vi.waitFor(() => expect(save.run.folder).toHaveBeenCalled());
+            for (let i = 0; i < 5; i++) await settle();
+            expect(acknowledged).toBe(false);
+            // The earlier uploads drain: now it fits.
+            toolBudget.release(others);
+            held = false;
+            await vi.waitFor(() => expect(acknowledged).toBe(true));
+            rows.cancel!();
+            await running;
+        } finally {
+            if (held) toolBudget.release(others);
+        }
+        expect(toolBudget.waiting).toBe(start);
+    });
+
+    test('a Stop while the first file waits to fit ends the run', async () => {
+        const others = 510 * MiB;
+        const start = toolBudget.waiting;
+        toolBudget.take(others);
+        try {
+            const running = extractArchive(new QueryClient(), { archive, folder, password: null });
+            await vi.waitFor(() => expect(worker.onOutput).not.toBeNull());
+            void worker.onOutput!(
+                output(MANIFEST, 'application/json', plan([{ name: 'big.bin', size }])),
+            )?.catch(() => {});
+            await vi.waitFor(() => expect(save.started).not.toBeNull());
+            save.started!(save.run);
+            await vi.waitFor(() => expect(save.run.folder).toHaveBeenCalled());
+            rows.cancel!();
+            await running;
+            expect(save.run.cancel).toHaveBeenCalled();
+            expect(rows.lines.at(-1)).toBe('Cancelled. Nothing was saved.');
+        } finally {
+            // Never released in the test's body: this is its only release.
+            toolBudget.release(others);
+        }
+        expect(toolBudget.waiting).toBe(start);
+    });
+
     test('damage found part-way never ends its feed, so its upload can’t complete', async () => {
         const damaged = 'This archive is damaged, or isn’t something HushOS can read.';
         let finished: boolean | null = null;
