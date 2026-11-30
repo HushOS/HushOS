@@ -235,6 +235,33 @@ val hostCore = tasks.register<Exec>("hostCore") {
     workingDir = repoRoot
     commandLine("cargo", "build", "-q", "-p", "hushos-core", "--release")
 }
+/*
+ * The phone libraries in :core must be there and built with the NDK pinned above: AGP strips them and extracts their
+ * symbols with that one. scripts/build-core.sh writes the NDK it used beside them (jniLibs/.ndk); a pin change alone
+ * leaves the old libraries (or ones built before the stamp) in place, so packaging stops and says to rebuild them.
+ */
+val coreNdk = tasks.register("checkCoreNdk") {
+    val pinned = android.ndkVersion
+    val libraries = File(repoRoot, "apps/android/core/src/main/jniLibs")
+    val stamp = File(libraries, ".ndk")
+    doLast {
+        // Both ABIs the app ships (build-core.sh builds them together): one missing is the core not built.
+        val abis = listOf("arm64-v8a", "x86_64")
+        if (abis.any { !File(libraries, "$it/libhushos_core.so").isFile }) {
+            throw GradleException("The core's libraries aren't built. Build them: bun run core:android")
+        }
+        val built = stamp.takeIf { it.isFile }?.readText()?.trim()
+        if (built != pinned) {
+            val made = if (built == null) "with no NDK recorded" else "with NDK $built"
+            throw GradleException(
+                "The core's libraries were built $made, not the pinned $pinned. Rebuild them: bun run core:android",
+            )
+        }
+    }
+}
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("NativeLibs") }.configureEach {
+    dependsOn(coreNdk)
+}
 tasks.withType<Test>().configureEach {
     dependsOn(hostCore)
     systemProperty("jna.library.path", File(repoRoot, "target/release").path)

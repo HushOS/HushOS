@@ -28,6 +28,8 @@ Toolchain on this Mac:
 | Gradle | 9.9 through the wrapper                                  |
 | AGP    | 9.5, with built-in Kotlin: do not apply `kotlin.android` |
 
+`core:android` records the NDK it built the libraries with beside them (`core/src/main/jniLibs/.ndk`). Packaging (`checkCoreNdk`, before every `merge*NativeLibs`) stops when the libraries are missing, or the file is missing or names another NDK than the pin, so after an NDK change run `bun run core:android` once before `android:build` or `android:release`.
+
 - A fresh worktree has no `local.properties`. The dev tools then need `ANDROID_HOME=$HOME/Library/Android/sdk`.
 - Run the unit tests on JDK 21. On JDK 26, Robolectric 4.16 fails every test with "Unsupported class file major version 70".
 - `adb reverse tcp:5173` and `tcp:9000` let the emulator reach the web dev server and Garage on the host as localhost. The run script does it.
