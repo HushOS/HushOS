@@ -32,7 +32,7 @@ export const contents = {
 
 When you sign in, your device proves it knows your password without sending it, not even in a scrambled form. For your password, we keep only a record that can check that proof. Guessing your password from that record means trying passwords one at a time, and each try is slowed down on purpose. Signing in with an email that has no account gets the same kind of answer, so the sign-in page doesn’t reveal who has one.
 
-Once you’re in, your browser holds a session that ends after 7 days unused, or after 30 days at most.
+Once you’re in, your browser or phone holds a session that ends after 30 days unused, or after 90 days at most.
 
 Each session belongs to a device. Your devices, in Account, lists every browser and phone signed in to your account. Removing one asks for your password and signs it out at once. The next time that device checks in, it learns it was removed and clears what it kept for your account; we can’t promise that, because a device kept offline never checks in. When a device we haven’t seen before signs in with your password, we email you.
 
@@ -60,7 +60,7 @@ OPAQUE produces two secrets. The **session key** is shared with the server; Hush
             '32 random bytes, sent in a URL fragment, stored only as SHA-256, valid 30 minutes',
         ],
         ['Login attempts', 'Random handles, stored hashed, consumed after 5 minutes or one finish'],
-        ['Sessions', '7 days idle, 30 days at most, 32-byte token, only its SHA-256 stored'],
+        ['Sessions', '30 days idle, 90 days at most, 32-byte token, only its SHA-256 stored'],
         [
             'Devices',
             'Each session belongs to one device. A device keeps its own Ed25519 key and signs back in to its own entry with it; anything else signs in as a new device',

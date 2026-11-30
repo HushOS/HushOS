@@ -257,7 +257,7 @@ describe('an account with a confirmed factor', () => {
         const enrolling = await passwordSignIn(user.id);
         const laptop = await giveKey(enrolling, 'laptop');
         await turnOn(user.id, enrolling.token);
-        // Its session ended (7 days idle, say); the key is still on the device.
+        // Its session ended (30 days idle, say); the key is still on the device.
         await db.delete(sessions).where(eq(sessions.tokenHash, enrolling.token));
         expect(await password(user.id, { proof: laptop }).answered).toEqual(ASKED);
         expect(await sessionsOf(user.id)).toHaveLength(0);

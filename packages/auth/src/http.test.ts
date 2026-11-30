@@ -47,7 +47,7 @@ describe('cookies', () => {
         expect(stored).toContain('HttpOnly');
         expect(stored).toContain('Secure');
         expect(stored).toContain('SameSite=Lax');
-        expect(stored).toContain(`Max-Age=${30 * 24 * 60 * 60}`);
+        expect(stored).toContain(`Max-Age=${90 * 24 * 60 * 60}`);
         expect(http.authCookie('enrollment', TOKEN)).toContain(`Max-Age=${30 * 60}`);
         expect(http.authCookie('session', null)).toContain('__Host-hushos-session=; ');
         expect(http.authCookie('session', null)).toContain('Max-Age=0');
