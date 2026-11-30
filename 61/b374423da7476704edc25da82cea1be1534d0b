@@ -1,0 +1,43 @@
+docs/self-hosting.md
+  s_dbc68c15e776a0::t_a98886df9d01e9 2118
+  s_dbc68c15e776a0::t_c036179628f78a 862,2111-2112,2114-2116,2119
+  s_dbc68c15e776a0::t_645c746a82c060 2113,2117
+  s_dbc68c15e776a0::t_e15366b3b82131 2120
+docs/devices-design.md
+  s_dbc68c15e776a0::t_c036179628f78a 454
+compose.yaml
+  s_dbc68c15e776a0::t_c036179628f78a 136
+apps/web/src/content/blog/notifications.mdx
+  s_dbc68c15e776a0::t_c036179628f78a 45
+packages/auth/src/notifications.ts
+  s_dbc68c15e776a0::t_c036179628f78a 23
+.env.production.example
+  s_dbc68c15e776a0::t_c036179628f78a 121-122
+packages/env/src/notifications.ts
+  s_dbc68c15e776a0::t_c036179628f78a 5,18
+apps/web/src/content/roadmap.ts
+  s_dbc68c15e776a0::t_a98886df9d01e9 111
+.env.example
+  s_dbc68c15e776a0::t_c036179628f78a 89-90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "61b374423da7476704edc25da82cea1be1534d0b",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  },
+  "sessions": {
+    "s_dbc68c15e776a0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ce34fb8d-d06b-4372-99ea-9bb4c0107fea",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
