@@ -1,5 +1,5 @@
 import { hasSessionCookie, readSessionToken } from '@hushos/auth/http';
-import { getSessionUser } from '@hushos/auth/server';
+import { getSessionUser, peekSessionUser } from '@hushos/auth/server';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { createIsomorphicFn } from '@tanstack/react-start';
 import { useRequest } from 'nitro/context';
@@ -31,20 +31,24 @@ export const sessionQueryOptions = queryOptions({
 /*
  * On the server, whether the cookie still opens a session: a cookie outlives a session that
  * ended unused, and drawing "Go to Drive" from its presence alone sent people to sign in from a
- * page that said they were in. The browser cannot see the cookie, so it asks nothing here.
- * - Under /app the layout looks the session up itself; presence is enough until it does.
+ * page that said they were in. The lookup only reads (drawing a header is not using the
+ * account), and the browser cannot see the cookie, so it asks nothing here.
+ * - A route that looks the session up itself (/app, /setup, /login, /register) keeps presence
+ *   until it does, rather than wait for two lookups.
  * - A shared link says nothing to the server of who opens it (docs/self-hosting.md, /security):
  *   presence only, as before, and no lookup.
  * - A lookup that fails falls back to presence rather than drawing a signed-out header.
  */
+const GUARDED = new Set(['app', 'setup', 'login', 'register', 's']);
+
 const readSessionHint = createIsomorphicFn()
     .server(async (pathname: string): Promise<boolean | undefined> => {
         const request = useRequest();
         if (!hasSessionCookie(request)) return false;
         const first = pathname.split('/')[1]?.toLowerCase();
-        if (first === 'app' || first === 's') return true;
+        if (first && GUARDED.has(first)) return true;
         try {
-            return (await getSessionUser(readSessionToken(request))) !== null;
+            return (await peekSessionUser(readSessionToken(request))) !== null;
         } catch {
             return true;
         }

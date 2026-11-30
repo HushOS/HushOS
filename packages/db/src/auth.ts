@@ -391,6 +391,8 @@ export async function createSession(input: {
 export async function getSession(
     tokenHash: Buffer,
     lifetime: { idleSeconds: number; maxSeconds: number },
+    /* `touch: false` reads without counting as use: the deadline and last-seen times stay. */
+    options: { touch?: boolean } = {},
 ) {
     const now = new Date();
     const absoluteCutoff = new Date(now.getTime() - lifetime.maxSeconds * 1000);
@@ -429,6 +431,11 @@ export async function getSession(
             ),
         );
     if (!result) return null;
+    if (options.touch === false)
+        return {
+            user: result.user,
+            device: { id: result.deviceId, registered: result.deviceKind !== null },
+        };
     // Slide the idle deadline on activity, at most every five minutes, never past the cap; the
     // device's last-seen moves with its own session, and only then. A replacement session
     // (`changeAccountSecurity`) is never slid: it is written to end within

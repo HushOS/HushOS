@@ -600,6 +600,20 @@ export async function getSessionUser(sessionToken: string | null) {
     return (await getSession(sessionToken))?.user ?? null;
 }
 
+/*
+ * Whether a token opens a session, by the same rules, without counting as its use: drawing a
+ * public page's header is not someone using their account.
+ */
+export async function peekSessionUser(sessionToken: string | null) {
+    if (!sessionToken || !TOKEN_PATTERN.test(sessionToken)) return null;
+    const session = await authRepository.getSession(
+        hash(sessionToken),
+        { idleSeconds: SESSION_IDLE_SECONDS, maxSeconds: SESSION_MAX_SECONDS },
+        { touch: false },
+    );
+    return session?.user ?? null;
+}
+
 /* The session behind a token with its device, or null. */
 export async function getSession(sessionToken: string | null) {
     if (!sessionToken || !TOKEN_PATTERN.test(sessionToken)) return null;
