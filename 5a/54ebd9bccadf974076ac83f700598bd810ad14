@@ -1,0 +1,23 @@
+docs/families-shared-pool.md
+  s_566b8e0c4467a4::t_deb62478dff054 254-255
+docs/grammar-audit.md
+  s_566b8e0c4467a4::t_d7d0bfb8eafe91 154
+e2e/families.spec.ts
+  s_566b8e0c4467a4::t_d8c8ea4489859f 3920-3921,3995
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5a54ebd9bccadf974076ac83f700598bd810ad14",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
