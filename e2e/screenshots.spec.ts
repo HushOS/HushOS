@@ -338,7 +338,7 @@ async function colour(p: Page, name: string, swatch: string) {
 async function familyFolder(p: Page, name: string) {
     await p.goto('/app/drive', { waitUntil: 'networkidle' });
     await familyItem(p).click();
-    await expect(p).toHaveURL(/\/app\/s\/[0-9a-f-]+$/);
+    await expect(p).toHaveURL(/\/app\/family\/folders$/);
     const area = p.locator(`[data-area="${name}"]`);
     await expect(area).toHaveAttribute('data-area-write', 'writable', { timeout: 90_000 });
     await area.getByRole('link').click();
@@ -407,7 +407,7 @@ async function makeFamily(maya: Page, jonas: Page, jonasEmail: string) {
     if (await done.count()) await done.click();
 
     await familyItem(maya).click();
-    await expect(maya).toHaveURL(/\/app\/s\/[0-9a-f-]+$/);
+    await expect(maya).toHaveURL(/\/app\/family\/folders$/);
     await maya.getByRole('button', { name: 'New family folder' }).click();
     const folder = maya.getByRole('dialog', { name: 'New family folder' });
     await folder.getByLabel('Name').fill('Household');
@@ -542,7 +542,7 @@ async function wideShots(p: Page, suffix: string, scale: Scale) {
 
     // The family's page, from Family settings on its folders: who is in it, checked.
     await familyItem(p).click();
-    await expect(p).toHaveURL(/\/app\/s\/[0-9a-f-]+$/);
+    await expect(p).toHaveURL(/\/app\/family\/folders$/);
     await p.getByRole('link', { name: 'Family settings', exact: true }).click();
     await expect(p).toHaveURL(/\/app\/family$/);
     await expect(p.getByRole('heading', { level: 1, name: FAMILY })).toBeVisible({

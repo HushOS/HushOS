@@ -1,17 +1,10 @@
 import { createFileRoute, Outlet } from '@tanstack/react-router';
-import { FamilySpaceScope } from '@/components/families/family-space';
 
-/* A family's space: its folders (components/families/family-space.tsx). */
+/*
+ * A family's folders at their old address (/app/s/<family>): they are /app/family/folders now,
+ * for the one family the account is in. Links already shared keep working (./index, ./f.$folderId,
+ * ./trash).
+ */
 export const Route = createFileRoute('/_authenticated/app/_drive/s/$groupId')({
-    head: () => ({ meta: [{ title: 'Family folders · HushOS' }] }),
-    component: FamilySpaceLayout,
+    component: Outlet,
 });
-
-function FamilySpaceLayout() {
-    const { groupId } = Route.useParams();
-    return (
-        <FamilySpaceScope groupId={groupId}>
-            <Outlet />
-        </FamilySpaceScope>
-    );
-}

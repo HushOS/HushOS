@@ -3,7 +3,7 @@ import { createContext, useContext } from 'react';
 
 /*
  * The family folder a Drive page is showing, when it is one (the family
- * space pages, /app/s/<family>/f/<folder>): which family and folder, whether
+ * space pages, /app/family/folders/<folder>): which family and folder, whether
  * this device may write in it, and the names the server gives its members,
  * which the verdicts' words need. Outside a family folder there is none, and
  * the page is this account's own Drive.

@@ -104,17 +104,11 @@ export function waitingOn({
 }
 
 /*
- * The sidebar's family item opens the family's folders (/app/s/<family>) and stands for the
- * family's own page too (/app/family), so it is the active place on either.
+ * The sidebar's family item opens the family's folders (/app/family/folders) and stands for the
+ * family's own page too (/app/family), so it is the active place on either and under them.
  */
-export function familyItemActive(pathname: string, groupId: string) {
-    const space = `/app/s/${groupId}`;
-    return (
-        pathname === space ||
-        pathname.startsWith(`${space}/`) ||
-        pathname === '/app/family' ||
-        pathname.startsWith('/app/family/')
-    );
+export function familyItemActive(pathname: string) {
+    return pathname === '/app/family' || pathname.startsWith('/app/family/');
 }
 
 /*

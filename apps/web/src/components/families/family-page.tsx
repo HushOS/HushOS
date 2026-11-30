@@ -103,7 +103,7 @@ const KEY_CHANGE_POLL_MS = 15_000;
  * and leaving.
  * The member list is synced on this device first (after the outbox), and a
  * list shown differently is the hard warning. The family's folders are its
- * space (/app/s/<family>), which the family's item in the sidebar opens. It is
+ * space (/app/family/folders), which the family's item in the sidebar opens. It is
  * /app/family (Account → Family) for the family the account is in: the
  * route picks the family; `appNotices` are the app-wide pass's notices, shown
  * here too, since that pass empties the outbox before this page syncs.
@@ -234,8 +234,7 @@ export function FamilyPage({
                 back={
                     // Up to the family's folders, where Family settings and the sidebar's family item lead from.
                     <Link
-                        to="/app/s/$groupId"
-                        params={{ groupId }}
+                        to="/app/family/folders"
                         aria-label="Family folders"
                         className={cn(
                             buttonVariants({ variant: 'ghost', size: 'icon' }),
