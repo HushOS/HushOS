@@ -362,7 +362,11 @@ describe('a file too large to hold', () => {
     test('the plan is acknowledged only once the first file’s first piece fits beside what waits', async () => {
         // 510 MiB already wait for upload (an earlier run's): an 8 MiB piece would take it to 518.
         const others = 510 * MiB;
+        const start = toolBudget.waiting;
         toolBudget.take(others);
+        // Whether the clean-up still owns the charge: released once, never twice (release clamps at
+        // zero, so a second one would hide a leak).
+        let held = true;
         try {
             const running = extractArchive(new QueryClient(), { archive, folder, password: null });
             await vi.waitFor(() => expect(worker.onOutput).not.toBeNull());
@@ -378,17 +382,19 @@ describe('a file too large to hold', () => {
             expect(acknowledged).toBe(false);
             // The earlier uploads drain: now it fits.
             toolBudget.release(others);
+            held = false;
             await vi.waitFor(() => expect(acknowledged).toBe(true));
             rows.cancel!();
             await running;
         } finally {
-            toolBudget.release(others);
+            if (held) toolBudget.release(others);
         }
-        expect(toolBudget.waiting).toBe(0);
+        expect(toolBudget.waiting).toBe(start);
     });
 
     test('a Stop while the first file waits to fit ends the run', async () => {
         const others = 510 * MiB;
+        const start = toolBudget.waiting;
         toolBudget.take(others);
         try {
             const running = extractArchive(new QueryClient(), { archive, folder, password: null });
@@ -404,8 +410,10 @@ describe('a file too large to hold', () => {
             expect(save.run.cancel).toHaveBeenCalled();
             expect(rows.lines.at(-1)).toBe('Cancelled. Nothing was saved.');
         } finally {
+            // Never released in the test's body: this is its only release.
             toolBudget.release(others);
         }
+        expect(toolBudget.waiting).toBe(start);
     });
 
     test('damage found part-way never ends its feed, so its upload can’t complete', async () => {

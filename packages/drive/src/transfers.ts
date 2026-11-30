@@ -1726,6 +1726,10 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
         if (result.cancelled) {
             emit();
+            // Its slot is free now. A pause returns before a part queued behind a slow worker
+            // step hears it was cancelled, so a resume in between skipped this part as in
+            // flight: it is scheduled again here, or nothing ever would.
+            void schedule();
             return;
         }
         // No network at all: the part waits for one and the try is not counted, so an upload
@@ -2567,12 +2571,21 @@ export function createTransferManager(options: TransferManagerOptions) {
         set(u, { status: 'cancelled', finishedAt: now() });
         options.onEvent?.({ type: 'cancelled', item: u.item });
         await rpc('driveUploadCancel', { objectId: u.objectId }).catch(() => {});
-        await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
-        // Asked after the worker's cancel: a sign-out meanwhile sends nothing for that session.
+        // Asked after the worker's cancel (answered at once, out of band): a sign-out meanwhile
+        // sends nothing for that session. Its reservation goes before the worker's clean-up,
+        // which waits its turn behind whatever the worker is doing (another upload's PUT on a
+        // slow line, for minutes).
         if (u.uploadId && (releasing || sessionStill(u))) await release(u);
-        await journalForget(u);
         u.inFlight.clear();
         void schedule();
+        const cleanup = (async () => {
+            await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
+            await journalForget(u);
+        })();
+        // A sign-out waits for it (forgetAll bounds the wait); a stop does not, so a save run's
+        // stop (an extraction's "Stopping") ends once the reservation is let go.
+        if (releasing) await cleanup;
+        else void cleanup.catch(() => {});
     }
     /* Its reservation let go once (a cancel's abort, or this tab's sign-out releasing it). */
     async function release(u: Internal) {

@@ -1053,6 +1053,102 @@ describe('a cancel while a part is sending on a slow line', () => {
     });
 });
 
+describe('a cancel that overtakes a queued prepare', () => {
+    test('still holds back the send queued behind it: the prepare retires only older marks', async () => {
+        const { call, grant } = await unlockedSession();
+        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveCreateNodes', {
+            workspaceId: WS,
+            nodes: [
+                {
+                    id: A,
+                    kind: 'folder',
+                    parentId: WS,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 1,
+                    metadata: meta('Drive'),
+                },
+                {
+                    id: B,
+                    kind: 'file',
+                    parentId: A,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 2,
+                    metadata: meta('big.bin'),
+                },
+            ],
+        });
+        const size = CHUNK_SIZE + 3;
+        const file = new Blob([new Uint8Array(size).fill(5)]);
+        const prepare = {
+            workspaceId: WS,
+            nodeId: B,
+            versionId: C,
+            objectId: D,
+            plaintextSize: size,
+            thumbnail: null,
+        };
+        await call('driveUploadPrepare', prepare);
+        await call('driveUploadEncrypt', { objectId: D, file, index: 1 });
+        const sends: string[] = [];
+        let answering = false;
+        class Slow {
+            upload = { onprogress: null };
+            status = 0;
+            timeout = 0;
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            ontimeout: (() => void) | null = null;
+            onabort: (() => void) | null = null;
+            private url = '';
+            open(_method: string, url: string) {
+                this.url = url;
+            }
+            setRequestHeader() {}
+            getResponseHeader() {
+                return '"etag"';
+            }
+            abort() {
+                this.onabort?.();
+            }
+            send() {
+                sends.push(this.url);
+                if (!answering) return;
+                this.status = 200;
+                queueMicrotask(() => this.onload?.());
+            }
+        }
+        vi.stubGlobal('XMLHttpRequest', Slow);
+        try {
+            // The worker is busy with a PUT; behind it, the upload is prepared afresh, a chunk
+            // sealed and its send asked for. Then the cancel, out of band.
+            const busy = call('driveUploadSend', {
+                objectId: D,
+                index: 1,
+                url: 'https://store/part/1',
+            });
+            const again = call('driveUploadPrepare', prepare);
+            const sealed = call('driveUploadEncrypt', { objectId: D, file, index: 0 });
+            const queued = call('driveUploadSend', {
+                objectId: D,
+                index: 0,
+                url: 'https://store/part/0',
+            });
+            await vi.waitFor(() => expect(sends).toEqual(['https://store/part/1']));
+            answering = true;
+            await call('driveUploadCancel', { objectId: D });
+            await expect(busy).resolves.toMatchObject({ ok: false, cancelled: true });
+            await again;
+            await sealed;
+            // Asked for before the cancel: it goes nowhere, though the prepare ran after the cancel.
+            await expect(queued).resolves.toMatchObject({ ok: false, cancelled: true });
+            expect(sends).toEqual(['https://store/part/1']);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+});
+
 describe('a suite 3 object end to end', () => {
     test('uploads the file and zeros, and downloads exactly the file, every chunk fetched', async () => {
         const { call, grant } = await unlockedSession();

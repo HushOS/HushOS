@@ -1322,9 +1322,15 @@ export function createCryptoSession() {
         return mark.all > arrival || (mark.parts.get(index) ?? 0) > arrival;
     }
 
-    function forgetUpload(objectId: string) {
-        // Sends asked for before the forget have had their turn: the queue keeps arrival order.
-        cancels.delete(objectId);
+    /*
+     * `arrival`: the forgetting message's place in the order. A cancel's mark goes only once
+     * it is older than that message: every send that arrived before the cancel has had its turn
+     * by then. A newer one (a cancel that overtook a queued prepare or reopen, out of band)
+     * stays for the sends queued behind that prepare.
+     */
+    function forgetUpload(objectId: string, arrival: number) {
+        const mark = cancels.get(objectId);
+        if (mark && Math.max(mark.all, ...mark.parts.values()) < arrival) cancels.delete(objectId);
         const upload = uploads.get(objectId);
         if (!upload) return false;
         for (const request of upload.requests.values()) request.abort();
@@ -1391,7 +1397,7 @@ export function createCryptoSession() {
         stashKey = undefined;
         groups.forget();
         ledger.clear();
-        for (const objectId of uploads.keys()) forgetUpload(objectId);
+        for (const objectId of uploads.keys()) forgetUpload(objectId, Infinity);
         cancels.clear();
         for (const reader of downloads.keys()) closeDownload(reader);
         for (const sourceId of sources.keys()) releaseSource(sourceId);
@@ -1598,6 +1604,8 @@ export function createCryptoSession() {
         message: Message,
         expected: number,
         hooks: SessionHooks,
+        /* Its place in the order messages came in (cancelUpload, forgetUpload). */
+        arrival: number,
     ): Promise<CryptoResults[keyof CryptoResults]> {
         await ready;
         checkGeneration(expected);
@@ -2683,7 +2691,7 @@ export function createCryptoSession() {
                 const node = writableNodeKey(workspaceId, nodeId);
                 if (!node) throw new CryptoError('Open the containing folder first.');
                 if (!identityKey) throw new CryptoError('Open your identity first.');
-                forgetUpload(objectId);
+                forgetUpload(objectId, arrival);
                 const contentKey = generateKey();
                 const contentNonce = generateContentNonce();
                 // The trailer is sealed now, so the envelope and the declared size are
@@ -3046,7 +3054,7 @@ export function createCryptoSession() {
                     throw new CryptoError(
                         'This upload was started by an older version of HushOS. Start it again.',
                     );
-                forgetUpload(objectId);
+                forgetUpload(objectId, arrival);
                 const opened = await openVersionUnder(node.key, workspaceId, nodeId, {
                     id: versionId,
                     objectId,
@@ -3207,9 +3215,9 @@ export function createCryptoSession() {
             }
             case 'driveUploadCancel':
                 // Handled out of band (handle), never on the queue behind the PUT it stops.
-                return cancelUpload(message.input, ++arrivals);
+                return cancelUpload(message.input, arrival);
             case 'driveUploadForget':
-                return { forgotten: forgetUpload(message.input.objectId) };
+                return { forgotten: forgetUpload(message.input.objectId, arrival) };
             case 'driveDownloadOpen': {
                 const { reader, workspaceId, nodeId, version } = message.input;
                 if (typeof reader !== 'string' || !reader)
@@ -3558,7 +3566,7 @@ export function createCryptoSession() {
                         });
                         return;
                     }
-                    const result = await execute(message, expected, hooks);
+                    const result = await execute(message, expected, hooks, arrival);
                     checkGeneration(expected);
                     resolve(result);
                 } catch (error) {
