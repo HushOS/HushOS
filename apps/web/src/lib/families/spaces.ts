@@ -17,8 +17,10 @@ import {
     forgetSpace,
     onSpacesClosed,
     pruneSpaces,
+    refuseChange,
     registerSpace,
 } from '@/lib/drive/drive';
+import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { driveApi } from '@/lib/drive/drive-api';
 import { familyContext, type FamilyDetail } from '@/lib/families/families';
 import { familySynced, onFamilySynced } from '@/lib/families/families-keys';
@@ -478,6 +480,9 @@ export async function renameFamilyFolder(
     /* The name the person saw when they started: another manager's rename since is never written over unseen. */
     shown: string,
 ) {
+    // A folder a sync let go of here since the page last drew it: refused, never registered
+    // again from the page's older snapshot (a later sync that lists it again registers it).
+    if (state && refuseChange(state.workspaceId) === FOLDER_GONE) throw new Error(FOLDER_GONE);
     const now = (state && areas.get(state.workspaceId)?.state) ?? state;
     if (!now) throw new Error('This folder is no longer in the family.');
     if (now.write !== 'writable' || !now.view.root)
