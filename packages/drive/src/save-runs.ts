@@ -1820,13 +1820,18 @@ export async function interruptedRuns(
                 if (!row || !ours(deps, row)) return;
                 // A finished run's row that couldn't be removed then (or a Keep's mark): dropped
                 // now, only as read here.
-                if (row.done) return void (await swapRow(deps, row, null).catch(() => {}));
+                if (row.done) {
+                    await swapRow(deps, row, null).catch(() => {});
+                    return;
+                }
                 // Nothing made to ask about: one with no uploads either goes; one with
                 // reservations to let go (a finished run's stale version, or a version run that
                 // ended mid-upload) and one already answered "delete" that waits for a folder are
                 // settled quietly, never offered.
-                if (!row.nodeIds.length && !row.uploadIds.length)
-                    return void (await swapRow(deps, row, null).catch(() => {}));
+                if (!row.nodeIds.length && !row.uploadIds.length) {
+                    await swapRow(deps, row, null).catch(() => {});
+                    return;
+                }
                 if (!row.nodeIds.length || row.chosen === 'delete') quiet.push(row);
                 else left.push(row);
             })

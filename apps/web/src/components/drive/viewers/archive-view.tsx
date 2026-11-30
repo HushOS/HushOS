@@ -3,7 +3,7 @@ import type { FileReader } from '@hushos/drive/downloads';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { cn } from 'cn';
 import { ChevronRightIcon, DownloadIcon, FileQuestionIcon, LockIcon, XIcon } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { FileMark } from '@/components/drive/file-mark';
 import { PreviewBody } from '@/components/drive/viewers/preview';
 import { Notice, Opening, viewerWords } from '@/components/drive/viewers/viewer-parts';
@@ -74,7 +74,6 @@ export function ArchiveView({ node, onDownload }: { node: DriveNode; onDownload:
     const [path, setPath] = useState<number[]>([]);
     const [opened, setOpened] = useState<ArchiveEntry | null>(null);
     const openedNow = useRef(opened);
-    openedNow.current = opened;
     const [unlocked, setUnlocked] = useState(false);
     // The held password, which only its quick check had passed, was let go of: the cards say it may be wrong.
     const [doubted, setDoubted] = useState(false);
@@ -84,7 +83,11 @@ export function ArchiveView({ node, onDownload }: { node: DriveNode; onDownload:
     const [askFor, setAskFor] = useState<ArchiveEntry | null>(null);
     // What is pending now, for an answer that comes after a render (a password typed for a download).
     const waitingNow = useRef(askFor);
-    waitingNow.current = askFor;
+    // At every commit, before any later answer can run: what is open and what waits for a password.
+    useLayoutEffect(() => {
+        openedNow.current = opened;
+        waitingNow.current = askFor;
+    });
     const versionId = node.currentVersion?.id ?? node.id;
 
     useEffect(() => {

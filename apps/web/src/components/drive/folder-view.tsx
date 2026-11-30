@@ -805,7 +805,6 @@ export function FolderView({ folderId }: { folderId: string }) {
 
     // Nothing else acts on a selection while part of it is on its way to the trash.
     const idle = enabled && !trashing;
-    useHotkey('Shift+N', () => canMakeFolder && setCreating(true), { enabled });
     useHotkey('F2', () => writable && selection.length === 1 && setRenaming(selection[0]!), {
         enabled: idle,
     });
@@ -887,6 +886,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     const canAdd = !shared && writable;
     /* A new folder is wrapped under this one's key, so it waits for the key change too. */
     const canMakeFolder = canAdd && !waiting;
+    useHotkey('Shift+N', () => canMakeFolder && setCreating(true), { enabled });
     const title = folder ? crumbName(folder) : crumbs.length ? crumbName(crumbs.at(-1)!) : '';
     // Who can open what, from everything this person shares; a folder in the path that is
     // shared means everything here is open to the same people. A family folder is open to
@@ -1735,7 +1735,10 @@ export function FolderView({ folderId }: { folderId: string }) {
                     <ContextMenuContent className={menuFor ? 'w-60' : undefined}>
                         {menuFor ? (
                             // Empty for the moment it fades out after its row has gone.
-                            menuNode && <NodeContextMenuItems entries={entriesFor(menuNode)} />
+                            menuNode && (
+                                // oxlint-disable-next-line react/refs -- nodeEntries only wraps the actions into onSelect closures; the refs they touch are read when an entry is chosen
+                                <NodeContextMenuItems entries={entriesFor(menuNode)} />
+                            )
                         ) : (
                             <>
                                 {canAdd && (

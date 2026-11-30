@@ -959,8 +959,8 @@ export type GroupResults = {
 /* Every group operation is listed in GROUP_OPERATIONS (protocol.ts), and nothing else is. */
 type Unlisted = Exclude<keyof GroupRequests, (typeof GROUP_OPERATIONS)[number]>;
 type Unknown = Exclude<(typeof GROUP_OPERATIONS)[number], keyof GroupRequests>;
-const LISTED: [Unlisted, Unknown] extends [never, never] ? true : never = true;
-void LISTED;
+export type GroupOperationsListed = [Unlisted, Unknown] extends [never, never] ? true : never;
+true satisfies GroupOperationsListed;
 export type GroupMessage = {
     [K in keyof GroupRequests]: { id: number; operation: K; input: GroupRequests[K] };
 }[keyof GroupRequests];

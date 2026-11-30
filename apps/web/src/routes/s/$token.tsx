@@ -134,6 +134,8 @@ function LinkPage() {
                         </>
                     ) : (
                         <Unlock
+                            // A link that gains or loses its password starts over: no old error, no request left pending.
+                            key={meta.data!.link.hasPassword ? 'password' : 'open'}
                             token={token}
                             secret={secret}
                             hasPassword={meta.data!.link.hasPassword}
@@ -341,11 +343,15 @@ function Unlock({
 }) {
     const id = useId();
     const [password, setPassword] = useState('');
-    const [pending, setPending] = useState(false);
+    // A link without a password opens as soon as it is shown.
+    const [pending, setPending] = useState(!hasPassword);
     const [error, setError] = useState('');
-    async function open(value: string | null) {
+    function open(value: string | null) {
         setPending(true);
         setError('');
+        return attempt(value);
+    }
+    async function attempt(value: string | null) {
         try {
             onOpened({
                 ...(await driveClient.openLink(token, secret, value)),
@@ -364,7 +370,7 @@ function Unlock({
         }
     }
     useEffect(() => {
-        if (!hasPassword) void open(null);
+        if (!hasPassword) void attempt(null);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [hasPassword]);
     if (!hasPassword)

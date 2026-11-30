@@ -1893,19 +1893,13 @@ describe('in-memory bytes after the upload stops', () => {
     });
 
     test('a cancelled copy lets the worker drop its bytes', async () => {
-        let hold: (() => void) | null = null;
-        const h = harness({
-            send: (_objectId, index) =>
-                new Promise((resolve) => {
-                    hold = () => resolve({ ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 });
-                }),
-        });
+        // The part's send never settles: the copy is cancelled while it is in flight.
+        const h = harness({ send: () => new Promise(() => {}) });
         const { file } = memoryCopy(CHUNK);
         const [id] = h.manager.enqueue([{ file, parent: node('root', null), origin: 'copy' }]);
         await settle(100);
         expect(h.sources.size).toBe(1);
         await h.manager.cancel(id!);
-        void hold;
         expect(h.sources.size).toBe(0);
     });
 

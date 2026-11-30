@@ -5,6 +5,7 @@ import {
     previewKind,
     servedMime,
     readAll,
+    peekPreview,
     recallPreview,
     rememberPreview,
 } from '@/lib/viewers/previews';
@@ -46,11 +47,17 @@ export function useSharpImage(node: DriveNode, limit: number, enabled = true) {
     const [loaded, setLoaded] = useState<{ versionId: string; url: string } | null>(null);
     // The cache may let go of a full image while it is on show; the caller's thumbnail takes over again.
     const [broken, setBroken] = useState<string | null>(null);
+    // An image the cache already holds is shown from it at once, read during render.
+    const cached = wanted && versionId ? peekPreview(versionId) : null;
+    const cachedUrl = cached?.kind === 'image' ? cached.url : null;
     useEffect(() => {
         if (!wanted || !versionId) return;
+        // On show from the cache: count it as used, so it is the last to be let go.
         const known = recallPreview(versionId);
         if (known?.kind === 'image') {
-            setLoaded({ versionId, url: known.url });
+            // Another reader filled the cache after this render read it: show what it holds now.
+            // oxlint-disable-next-line react/set-state-in-effect -- the cache notifies no one, so this is the only place to hear it
+            if (known.url !== cachedUrl) setLoaded({ versionId, url: known.url });
             return;
         }
         let active = true;
@@ -80,7 +87,7 @@ export function useSharpImage(node: DriveNode, limit: number, enabled = true) {
         // The version names the bytes; the node object changes identity on every listing.
         // oxlint-disable-next-line react-hooks/exhaustive-deps
     }, [wanted, versionId, limit]);
-    const url =
-        loaded && loaded.versionId === versionId && loaded.url !== broken ? loaded.url : null;
+    const shown = cachedUrl ?? (loaded && loaded.versionId === versionId ? loaded.url : null);
+    const url = shown && shown !== broken ? shown : null;
     return { url, onError: () => url && setBroken(url) };
 }

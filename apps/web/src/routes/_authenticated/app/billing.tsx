@@ -298,6 +298,7 @@ function BillingPage() {
     useEffect(() => {
         if (returning?.kind !== 'received') return;
         cue('success');
+        // oxlint-disable-next-line react/set-state-in-effect -- the checkout is consumed once here: the notice has to outlive the checkout id this effect clears from the URL
         setNotice(checkoutNotice(returning));
         void navigate({ to: '/app/billing', search: {}, replace: true });
         // Once per checkout: `returning` is rebuilt every render.
@@ -373,6 +374,7 @@ function BillingPage() {
         if (!intendedPlan || !plans || !summaryLoaded || started.current === intendedPlan) return;
         started.current = intendedPlan;
         const plan = plans.find((candidate) => candidate.id === intendedPlan);
+        // oxlint-disable-next-line react/set-state-in-effect -- starts the checkout a ?plan= link asked for, once, when the plans arrive
         if (plan && !live && !lapsed) void choose(plan);
         // `choose`, `live` and `lapsed` are read once, when the intent is consumed.
         // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -78,14 +78,18 @@ function setup(
             if (operation === 'twoStepPhrase') return { signature: 's'.repeat(86) } as never;
             return {} as never;
         },
-        lock: () => void locks++,
+        lock: () => {
+            locks++;
+        },
         onLock() {},
     };
     let cleared = 0;
     const keys: DeviceKeyStore = {
         create: async () => ({ id: 'device-key-1', key: {} as CryptoKey }),
         load: async () => null,
-        clear: async () => void cleared++,
+        clear: async () => {
+            cleared++;
+        },
     };
     const api = {
         loginStart: async () => ({ attemptToken: 'attempt' }),
@@ -915,7 +919,9 @@ function changing(
             return { attemptToken: 'attempt' };
         },
         loginFinish: async () => afterChange,
-        logout: async () => void signedOut++,
+        logout: async () => {
+            signedOut++;
+        },
         ...server,
     } as unknown as AuthApi);
     return { client, signed, reached, signedOut: () => signedOut };

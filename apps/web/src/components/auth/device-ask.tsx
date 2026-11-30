@@ -62,7 +62,7 @@ export function DeviceAsk({
     const [starting, setStarting] = useState(auto);
     const [problem, setProblem] = useState('');
     // The request this component last made: a reply for an earlier one is dropped.
-    const [run] = useState(() => ({ latest: 0 }));
+    const run = useRef(0);
     const told = useRef(onApproved);
     useEffect(() => {
         told.current = onApproved;
@@ -74,7 +74,7 @@ export function DeviceAsk({
      * development, and a second request would replace the first and spend the day's count.
      */
     async function request(again: boolean) {
-        const mine = ++run.latest;
+        const mine = ++run.current;
         const key = `${token}:${purpose}`;
         try {
             const asking =
@@ -83,13 +83,13 @@ export function DeviceAsk({
                     : authClient.askAnotherDevice({ token }, purpose, approver?.id);
             opening = { key, made: asking };
             const made = await asking;
-            if (mine !== run.latest) return;
+            if (mine !== run.current) return;
             setAsked(made);
             setHeld({ state: 'waiting' });
         } catch (cause) {
-            if (mine === run.latest) setProblem(authError(cause));
+            if (mine === run.current) setProblem(authError(cause));
         } finally {
-            if (mine === run.latest) setStarting(false);
+            if (mine === run.current) setStarting(false);
         }
     }
     function ask() {
@@ -100,10 +100,12 @@ export function DeviceAsk({
         void request(true);
     }
     useEffect(() => {
+        // oxlint-disable-next-line react/set-state-in-effect -- the request sets state with its answer; only one that throws before it is sent sets any at once
         if (auto) void request(false);
         return () => {
             // Whatever is still on its way belongs to a form that is gone.
-            run.latest++;
+            // oxlint-disable-next-line react-hooks/exhaustive-deps -- a counter, not an element: the live value is the one to move
+            run.current++;
         };
         // Once, when this opens: a new token remounts it.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -115,20 +117,20 @@ export function DeviceAsk({
         state?.state === 'waiting' || state?.state === 'code' || state?.state === 'opened';
     useEffect(() => {
         if (!asked || !waiting) return;
-        const mine = run.latest;
+        const mine = run.current;
         let busy = false;
         const look = async () => {
             if (busy) return;
             busy = true;
             try {
                 const next = await asked.poll();
-                if (mine !== run.latest) return;
+                if (mine !== run.current) return;
                 setHeld(next);
                 if (next.state === 'approved') told.current(asked.requestId);
             } catch (cause) {
                 // The token is over, or the request is: nothing more will come of asking.
                 const status = (cause as { status?: unknown } | null)?.status;
-                if (mine === run.latest && typeof status === 'number' && status < 500) {
+                if (mine === run.current && typeof status === 'number' && status < 500) {
                     setHeld(null);
                     setAsked(null);
                     setProblem(authError(cause));
