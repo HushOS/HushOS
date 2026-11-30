@@ -149,6 +149,12 @@ extension GroupsAPI {
         return try await call("GET", try groupPath(groupId) + "/invitations", body: nil, as: Reply.self).invitations
     }
 
+    /* 4: the family's name, for those who manage it (the server checks); 1 to 400 characters. */
+    func rename(_ groupId: String, name: String) async throws {
+        struct Reply: Decodable { struct Group: Decodable { let id: String }; let group: Group }
+        _ = try await call("PATCH", try groupPath(groupId), body: ["name": name], as: Reply.self)
+    }
+
     /* 11: invites `email` (no roles: managing is given once they're in). */
     func invite(_ groupId: String, email: String) async throws {
         struct Reply: Decodable { let id: String }
@@ -178,7 +184,7 @@ extension GroupsAPI {
 
     /*
      * A roster call as the core signed it: its body sent as it is, never serialized again, so a
-     * resend is the same bytes. Only the admit (17), member (18) and new family folder (21) routes; anything else is refused here.
+     * resend is the same bytes. Only the admit (17), member (18), new family folder (21) and folder deletion routes; anything else is refused here.
      */
     func sendCall(_ groupId: String, route: ChainRoute, body: String) async throws -> CallAnswer {
         let path: String
@@ -192,6 +198,9 @@ extension GroupsAPI {
             (path, method) = (try groupPath(groupId) + "/members/\(userId.lowercased())", "PATCH")
         case .areas:
             (path, method) = (try groupPath(groupId) + "/areas", "POST")
+        case .delete(let workspaceId):
+            guard FamilyRecords.valid(workspaceId.lowercased()) else { return CallAnswer(status: 400, code: "unsupported") }
+            (path, method) = (try groupPath(groupId) + "/areas/\(workspaceId.lowercased())/delete", "POST")
         default:
             return CallAnswer(status: 400, code: "unsupported")
         }

@@ -32,6 +32,15 @@ struct NewFolderAsk: Equatable {
     var error: String?
 }
 
+/* Delete family folder, asked once first (the web's DeleteFamilyFolderDialog). */
+struct DeleteFolderAsk: Identifiable, Equatable {
+    let groupId: String
+    let workspaceId: String
+    let name: String
+    let family: String
+    var id: String { "\(groupId)|\(workspaceId)" }
+}
+
 struct TurnDownAsk: Identifiable, Equatable {
     let groupId: String
     let family: String
@@ -455,6 +464,94 @@ extension DriveStore {
         }
     }
 
+    /*
+     * Rename on a family folder's row, for a manager: its top folder's record sealed again through the
+     * vault, judged by the family's member list as any record in it; the server lets only those who
+     * manage the family do it. The family is read again so the row shows the new name.
+     */
+    func renameFamilyFolder(_ groupId: String, workspace: String, rootId: String, to name: String) {
+        guard let summary = familyList?.first(where: { $0.id == groupId }) else { return }
+        guard mayRenameFolder(groupId, workspace: workspace) else {
+            notify("Couldn’t rename it. This folder can’t be changed on this phone right now.")
+            return
+        }
+        guard let session = beginSession() else { return }
+        Task {
+            do {
+                // Against the session it was asked in: dropped (nil) if that session ended meanwhile.
+                guard try await inSession(session, { vault in _ = try await vault.rename(rootId, to: name) }) != nil,
+                      current(session) else { return }
+                notify("Renamed to \(name)")
+                await refreshFamily(summary, session: session)
+            } catch {
+                guard current(session) else { return }
+                if endsSession(error) {
+                    report(error)
+                    return
+                }
+                notify("Couldn’t rename it. \(FamilyWords.error(error))")
+            }
+        }
+    }
+
+    /*
+     * Rename family (route 4), for a manager: the server lets only those who manage it, and refuses an empty or overlong
+     * name in its own words. The families are read again so every place shows the new name.
+     */
+    func renameFamily(_ groupId: String, to name: String) {
+        guard let session = beginSession() else { return }
+        Task {
+            do {
+                guard case .answered = try await familyAnswer(session, { try await $0.renameFamily(groupId, to: name) }) else { return }
+                guard current(session) else { return }
+                notify("Renamed to \(name)")
+                await refreshFamilies(force: true, session: session)
+            } catch {
+                guard current(session) else { return }
+                if endsSession(error) {
+                    report(error)
+                    return
+                }
+                notify("Couldn’t rename it. \(FamilyWords.error(error))")
+            }
+        }
+    }
+
+    /*
+     * Delete family folder, as the session's own work: said once it lands, kept on this phone when no answer came, its
+     * refusal said; the family is read again so the row goes.
+     */
+    func deleteFamilyFolder(_ ask: DeleteFolderAsk) {
+        guard let summary = familyList?.first(where: { $0.id == ask.groupId }), let session = beginSession() else { return }
+        Task {
+            do {
+                let answer = try await familyAnswer(session, { try await $0.deleteFolder(summary, workspaceId: ask.workspaceId) })
+                // What the gate's kept calls came to, before this one's own words.
+                await sayKeptEnds(session)
+                guard current(session), case .answered(let end) = answer else { return }
+                switch end {
+                case .landed:
+                    notify("“\(ask.name)” is deleted")
+                    await refreshFamily(summary, session: session)
+                case .pending(let words):
+                    notify("Saved on this phone. \(words)")
+                case .refused(let words):
+                    notify("Couldn’t delete “\(ask.name)”. \(words)")
+                case .wiped:
+                    await refreshFamilies(force: true, session: session)
+                }
+            } catch {
+                await sayKeptEnds(session)
+                guard current(session) else { return }
+                if endsSession(error) {
+                    report(error)
+                    return
+                }
+                notify("Couldn’t delete “\(ask.name)”. \(FamilyWords.error(error))")
+            }
+        }
+    }
+
     func askInvite(_ groupId: String) {
         guard inviting?.busy != true else { return }
         inviting = InviteAsk(groupId: groupId)
@@ -732,6 +829,14 @@ struct FamilyManageDialogs: ViewModifier {
                 Button("Cancel", role: .cancel) {}
             } message: { ask in
                 Text("They’ll need a new invitation to join \(ask.family).")
+            }
+            .alert(store.deletingFolder.map { "Delete “\($0.name)”?" } ?? "",
+                   isPresented: Binding(get: { store.deletingFolder?.groupId == groupId }, set: { if !$0 { store.deletingFolder = nil } }),
+                   presenting: store.deletingFolder) { ask in
+                Button("Delete", role: .destructive) { store.deleteFamilyFolder(ask) }
+                Button("Cancel", role: .cancel) {}
+            } message: { ask in
+                Text("It disappears for everyone in \(ask.family) now. Its files are deleted from the server, normally after 30 days, and their space is freed when they are. Anyone who kept copies or keys keeps them, as after someone is removed. The folder can’t be restored.")
             }
             .alert(store.cancellingInvitation.map { $0.invitation.email.isEmpty ? "Cancel this invitation?" : "Cancel the invitation to \($0.invitation.email)?" } ?? "",
                    isPresented: Binding(get: { store.cancellingInvitation?.groupId == groupId }, set: { if !$0 { store.cancellingInvitation = nil } }),

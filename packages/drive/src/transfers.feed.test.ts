@@ -167,10 +167,14 @@ describe('a fed upload', () => {
         void push(content(CHUNK));
         await settle(2_000);
         refuse = true;
-        void produce(push, content(2 * CHUNK)).catch(() => {});
-        feed.end();
+        // Ended only once every piece was taken: ended early, it would fail short, not refused.
+        void produce(push, content(2 * CHUNK)).then(
+            () => feed.end(),
+            () => {},
+        );
         await settle(2_000);
         expect(h.item(id!).status).toBe('failed');
+        expect(h.item(id!).error).toBe('Refused.');
         // The store has dropped the upload: a retry would start over, from bytes let go of.
         const uploadId = h.server.begins.length ? [...h.server.uploads.keys()][0]! : '';
         h.server.uploads.get(uploadId)!.status = 'aborted';
@@ -287,6 +291,26 @@ describe('a fed upload', () => {
             expect(feed.holding).toBeGreaterThan(0);
             await h.manager.cancel(id!);
         }
+    });
+
+    test('a whole file pushed as one piece as large as the window still drains and completes', async () => {
+        const h = harness();
+        const size = FEED_WINDOW_BYTES;
+        const bytes = content(size);
+        const { feed, file, count, push } = fed(size);
+        const [id] = h.manager.enqueue([
+            { file, parent: node('root', null), origin: 'result', produced: {} },
+        ]);
+        const producing = push(bytes).then(() => feed.end());
+        for (let i = 0; i < 20 && h.item(id!).status !== 'done'; i++) await settle(1_000);
+        await producing;
+        expect(h.item(id!).status).toBe('done');
+        expect(h.server.completed[0]!.parts).toEqual([1, 2, 3, 4]);
+        expect(Buffer.compare(sentBytes(h, size), content(size))).toBe(0);
+        expect(h.peakStreamed()).toBeLessThanOrEqual(FEED_WINDOW_BYTES);
+        // The one piece let go of once, after its last chunk was stored.
+        expect(count.released).toBe(size);
+        expect(h.streams.size).toBe(0);
     });
 
     test('pieces that are views onto one buffer each arrive whole: the second is not detached by the first', async () => {

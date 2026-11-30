@@ -1,26 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { familyItemActive, waitingOn } from '@/lib/families/families-shell';
 
-const family = '0b6a6c1e-6a39-4f36-9f53-2f1d1c3a7e10';
-
 describe('familyItemActive', () => {
-    it('marks the family item on its folders, a folder in them and their Trash', () => {
-        expect(familyItemActive(`/app/s/${family}`, family)).toBe(true);
-        expect(familyItemActive(`/app/s/${family}/f/9d2a`, family)).toBe(true);
-        expect(familyItemActive(`/app/s/${family}/trash`, family)).toBe(true);
+    it('marks the family item on its folders and a folder in them', () => {
+        expect(familyItemActive('/app/family/folders')).toBe(true);
+        expect(familyItemActive('/app/family/folders/9d2a')).toBe(true);
     });
 
-    it('marks it on the family page, which it no longer links to', () => {
-        expect(familyItemActive('/app/family', family)).toBe(true);
-        expect(familyItemActive('/app/family/', family)).toBe(true);
+    it('marks it on the family page, which its folders lead to', () => {
+        expect(familyItemActive('/app/family')).toBe(true);
+        expect(familyItemActive('/app/family/')).toBe(true);
     });
 
-    it('leaves it alone on another family’s folders, an id it only prefixes, and My files', () => {
-        expect(familyItemActive('/app/s/7f1e2d3c-0000-4000-8000-000000000000', family)).toBe(false);
-        expect(familyItemActive(`/app/s/${family}0`, family)).toBe(false);
-        expect(familyItemActive('/app/familyx', family)).toBe(false);
-        expect(familyItemActive('/app/drive', family)).toBe(false);
-        expect(familyItemActive('/app/trash', family)).toBe(false);
+    it('leaves it alone on a path it only prefixes, My files and Trash', () => {
+        expect(familyItemActive('/app/familyx')).toBe(false);
+        expect(familyItemActive('/app/families')).toBe(false);
+        expect(familyItemActive('/app/drive')).toBe(false);
+        expect(familyItemActive('/app/trash')).toBe(false);
     });
 });
 

@@ -17,8 +17,10 @@ import {
     forgetSpace,
     onSpacesClosed,
     pruneSpaces,
+    refuseChange,
     registerSpace,
 } from '@/lib/drive/drive';
+import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { driveApi } from '@/lib/drive/drive-api';
 import { familyContext, type FamilyDetail } from '@/lib/families/families';
 import { familySynced, onFamilySynced } from '@/lib/families/families-keys';
@@ -460,6 +462,38 @@ export function createFamilyFolder(userId: string, groupId: string, name: string
  */
 export function deleteFamilyFolder(userId: string, groupId: string, workspaceId: string) {
     return stageChange(familyContext(userId), groupId, { kind: 'retire', workspaceId });
+}
+
+/*
+ * Renames a family folder, for those who manage the family: its top folder's record sealed
+ * again through the folder's own client, so the record is judged by the family's member list.
+ * `state` is the folder as the page last synced it; the client's own, if a sync kept one
+ * since, wins. A folder gone or no longer writable here is refused before anything is
+ * signed. The client is opened without its catalogue: a rename needs only the top folder.
+ * Everyone sees the new name at their next sync.
+ */
+export async function renameFamilyFolder(
+    userId: string,
+    groupId: string,
+    state: AreaState | undefined,
+    name: string,
+    /* The name the person saw when they started: another manager's rename since is never written over unseen. */
+    shown: string,
+) {
+    // A folder a sync let go of here since the page last drew it: refused, never registered
+    // again from the page's older snapshot (a later sync that lists it again registers it).
+    if (state && refuseChange(state.workspaceId) === FOLDER_GONE) throw new Error(FOLDER_GONE);
+    const now = (state && areas.get(state.workspaceId)?.state) ?? state;
+    if (!now) throw new Error('This folder is no longer in the family.');
+    if (now.write !== 'writable' || !now.view.root)
+        throw new Error('This folder can’t be changed on this device right now.');
+    if (now.name !== shown)
+        throw new Error(
+            `It was renamed to “${now.name ?? 'something else'}” meanwhile. Close this and try again.`,
+        );
+    const client = areaClient(userId, groupId, now);
+    await client.open(userId);
+    await client.renameTop(now.view.root, name);
 }
 
 /* What the family space pages share: the family, its folders as synced, and who is in it. */

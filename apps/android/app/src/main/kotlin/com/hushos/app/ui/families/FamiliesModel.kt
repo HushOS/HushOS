@@ -33,6 +33,7 @@ import com.hushos.app.data.families.letIn
 import com.hushos.app.data.families.turnDown
 import com.hushos.app.data.families.cancelInvitation
 import com.hushos.app.data.families.invite
+import com.hushos.app.data.families.renameFamily
 import com.hushos.app.data.families.dropKeptAdmission
 import com.hushos.app.data.families.walkTarget
 import com.hushos.app.data.transfers.rethrowIfCancelled
@@ -197,6 +198,12 @@ sealed interface RemovalPhase {
 
 /* Delete family folder's confirmation on screen: which folder, and the request under way or what it was refused with. */
 data class FolderAsk(val groupId: String, val workspaceId: String, val name: String, val busy: Boolean = false, val error: String? = null)
+
+/* Rename on a family folder's row: its top folder, the name as it was and as typed, while it is saved, and its refusal. */
+data class FolderRenameAsk(val groupId: String, val workspaceId: String, val rootId: String, val was: String, val name: String = was, val busy: Boolean = false, val error: String? = null)
+
+/* Rename family on the family page: the name as it was and as typed, while it is saved, and its refusal. */
+data class FamilyRenameAsk(val groupId: String, val was: String, val name: String = was, val busy: Boolean = false, val error: String? = null)
 
 /* New family folder on screen: the name as typed, while it is made, and its refusal. */
 data class NewFolderAsk(val groupId: String, val name: String = "", val busy: Boolean = false, val error: String? = null)
@@ -672,6 +679,82 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 is com.hushos.app.data.families.FolderEnd.Refused -> deletingFolder = ask.copy(busy = false, error = end.words)
                 com.hushos.app.data.families.FolderEnd.Wiped -> { deletingFolder = null; refreshFamilies(force = true, session = s) }
             }
+        }
+    }
+
+    /* Rename family, for a manager: the dialog's state, as Rename on a folder's row is. */
+    var renamingFamily by mutableStateOf<FamilyRenameAsk?>(null)
+        private set
+
+    fun askRenameFamily(groupId: String, name: String) { if (renamingFamily?.busy != true) renamingFamily = FamilyRenameAsk(groupId, name) }
+    fun dismissRenameFamily() { if (renamingFamily?.busy != true) renamingFamily = null }
+    fun typeRenameFamily(name: String) { renamingFamily = renamingFamily?.takeIf { !it.busy }?.copy(name = name, error = null) ?: renamingFamily }
+
+    /*
+     * The family renamed (route 4), in the families' scope: the server lets only those who manage it, and refuses an empty
+     * or overlong name in its own words, kept on the dialog. The families are read again so every place shows the new name.
+     */
+    fun confirmRenameFamily() {
+        val ask = renamingFamily ?: return
+        val name = ask.name.trim()
+        if (ask.busy || name.isEmpty() || name == ask.was) return
+        val s = begin() ?: return
+        renamingFamily = ask.copy(busy = true, error = null)
+        model.familyScope.launch {
+            val result = gate.run(s) { s.owner.families.renameFamily(ask.groupId, name) } ?: return@launch
+            if (!gate.current(s)) return@launch
+            result.onSuccess {
+                renamingFamily = null
+                model.notice("Renamed to $name", untilRead = false)
+                refreshFamilies(force = true, session = s)
+            }.onFailure { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) { renamingFamily = null; model.lostSession(); return@launch }
+                renamingFamily = ask.copy(busy = false, error = FamilyWords.error(error))
+            }
+        }
+    }
+
+    /* Rename on a family folder's row, for a manager: the dialog's state, as New family folder's is. */
+    var renamingFolder by mutableStateOf<FolderRenameAsk?>(null)
+        private set
+
+    fun askRenameFolder(groupId: String, workspaceId: String, rootId: String, name: String) { if (renamingFolder?.busy != true) renamingFolder = FolderRenameAsk(groupId, workspaceId, rootId, name) }
+    fun dismissRenameFolder() { if (renamingFolder?.busy != true) renamingFolder = null }
+    fun typeRenameFolder(name: String) { renamingFolder = renamingFolder?.takeIf { !it.busy }?.copy(name = name, error = null) ?: renamingFolder }
+
+    /*
+     * The folder renamed, in the families' scope: its top folder's record sealed again through the vault, judged by the
+     * family's member list as any record in it; the server lets only those who manage the family do it. The family is read
+     * again so the row shows the new name; a refusal stays on the dialog.
+     */
+    fun confirmRenameFolder() {
+        val ask = renamingFolder ?: return
+        if (ask.busy || ask.name.isBlank() || ask.name.trim() == ask.was) return
+        val name = runCatching { com.hushos.app.data.drive.typedName(ask.name.trim()) }.getOrElse { error ->
+            renamingFolder = ask.copy(error = FamilyWords.error(error))
+            return
+        }
+        val summary = list?.firstOrNull { it.id == ask.groupId } ?: return
+        // Still theirs to change, as the family was last accepted here (never the read-only page of a sync with no answer).
+        if (!manages(ask.groupId) || !writable(ask.workspaceId)) {
+            renamingFolder = ask.copy(error = "This folder can’t be changed on this phone right now.")
+            return
+        }
+        val s = begin() ?: return
+        renamingFolder = ask.copy(busy = true, error = null)
+        model.familyScope.launch {
+            val result = gate.run(s) { s.owner.rename(ask.rootId, name) } ?: return@launch
+            if (!gate.current(s)) return@launch
+            result.getOrElse { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) { renamingFolder = null; model.lostSession(); return@launch }
+                renamingFolder = ask.copy(busy = false, error = FamilyWords.error(error))
+                return@launch
+            }
+            renamingFolder = null
+            model.notice("Renamed to $name", untilRead = false)
+            refreshFamily(summary, session = s)
         }
     }
 
@@ -1400,7 +1483,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // The notices went with the session: what is still kept on disk is said again by the next one.
         saidEnds.clear()
         // A removal or deletion under way belongs to the session that ended: never left running, or asked, into the next one.
-        removal = null; deletingFolder = null; creatingFolder = null; dueRunning.clear()
+        removal = null; deletingFolder = null; creatingFolder = null; renamingFolder = null; renamingFamily = null; dueRunning.clear()
     }
 
     /*

@@ -18,6 +18,27 @@ extension OnFakeDrive {
          * wrapped under the top folder's key, the new name sealed under the file's own key, and the
          * file trashed. Fails if a write seals under any other key (or isn't sent).
          */
+        /*
+         * Rename on a family folder's row, from the families page: the family synced, its top folder never opened as a
+         * Drive. Its record is sealed again under the top folder's key and lands, and the next sync names the folder by it.
+         * Fails if the top folder can't be renamed before its folder was opened, or if the new name isn't the one sealed.
+         */
+        @Test func aFamilyFoldersTopFolderIsRenamedFromTheFamiliesPage() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+
+            _ = try await phone.vault.rename(family.rootId, to: "Holidays")
+            let renamed = try #require(server.sent("/api/drive/nodes/\(family.rootId)/metadata").first)
+            let metadata = try metadataOpen(ctx: MetadataContext(workspaceId: family.workspaceId, nodeId: family.rootId, metadataVersion: 2), nodeKey: family.rootKey,
+                                            envelope: try base64urlDecode(value: try #require(renamed["metadataEnvelope"] as? String)))
+            #expect(metadata.name == "Holidays")
+            guard case .accepted(let view) = await phone.sync.sync(family.summary) else { Issue.record("not accepted again"); return }
+            #expect(view.areas.first?.name == "Holidays")
+        }
+
         @Test func aNewFolderARenameAndTheTrashLandUnderTheFolderKeys() async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))

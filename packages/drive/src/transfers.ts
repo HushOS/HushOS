@@ -1089,6 +1089,10 @@ export function createTransferManager(options: TransferManagerOptions) {
         // The thumbnail prepared for it (plaintext, a produced result's included) goes with the rest.
         u.thumbnail = null;
         await releaseSource(u);
+        await forgetRows(u);
+    }
+    /* What outlives the tab: its journal rows and its stash, so a reload never brings it back. */
+    async function forgetRows(u: Internal) {
         await journalRemove(u);
         if (u.queued) {
             await journalOf(u)
@@ -1726,6 +1730,10 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
         if (result.cancelled) {
             emit();
+            // Its slot is free now. A pause returns before a part queued behind a slow worker
+            // step hears it was cancelled, so a resume in between skipped this part as in
+            // flight: it is scheduled again here, or nothing ever would.
+            void schedule();
             return;
         }
         // No network at all: the part waits for one and the try is not counted, so an upload
@@ -2570,12 +2578,25 @@ export function createTransferManager(options: TransferManagerOptions) {
         set(u, { status: 'cancelled', finishedAt: now() });
         options.onEvent?.({ type: 'cancelled', item: u.item });
         await rpc('driveUploadCancel', { objectId: u.objectId }).catch(() => {});
-        await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
-        // Asked after the worker's cancel: a sign-out meanwhile sends nothing for that session.
-        if (u.uploadId && (releasing || sessionStill(u))) await release(u);
-        await journalForget(u);
+        // Then, each on its own, none waiting on another: the worker forgets the upload (its key
+        // and any ciphertext an aborted PUT kept) and lets go of its bytes, on its own turn,
+        // behind whatever it is doing (another upload's PUT on a slow line, for minutes); the
+        // server lets go of the reservation (asked after the worker's cancel, which answers at
+        // once: a sign-out meanwhile sends nothing for that session); and the journal rows and
+        // the stash go.
+        const forgotten = rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
+        u.thumbnail = null;
+        const sourceGone = releaseSource(u);
+        const aborted = u.uploadId && (releasing || sessionStill(u)) ? release(u) : undefined;
         u.inFlight.clear();
         void schedule();
+        // Before the cancel resolves: a tab closed or reloaded after it must not restore it.
+        await Promise.all([aborted, forgetRows(u)]);
+        // The worker's part: a sign-out waits for it (forgetAll bounds the wait); a stop does
+        // not, so a save run's stop (an extraction's "Stopping") ends once the rest is done.
+        const worker = Promise.all([forgotten, sourceGone]);
+        if (releasing) await worker;
+        else void worker.catch(() => {});
     }
     /* Its reservation let go once (a cancel's abort, or this tab's sign-out releasing it). */
     async function release(u: Internal) {

@@ -35,7 +35,7 @@ import {
  * device walks it meanwhile: lib/families/family-work.ts). Uploads into a folder the
  * walk has not reached wait in the queue and go once it has.
  *
- * The family's pages (/app/s/<family>) sit inside it, and so does the family
+ * The family's pages (/app/family/folders) sit inside it, and so does the family
  * folders' tab of Trash (/app/trash?view=family), beside My files' tab
  * (docs/families-shared-pool.md 7.1).
  */

@@ -153,6 +153,15 @@ extension DriveStore {
 
     func familyWritable(_ item: Opened) -> Bool { familyWritable(workspace: item.node.workspaceId) }
 
+    /*
+     * Whether a manager may rename this family folder now: the family accepted by its latest sync (never the read-only
+     * page shown while a sync gets no answer) and the folder writable here.
+     */
+    func mayRenameFolder(_ groupId: String, workspace: String) -> Bool {
+        guard manages(groupId), case .accepted(let view)? = familyStates[groupId] else { return false }
+        return view.areas.contains { $0.workspaceId.lowercased() == workspace.lowercased() && $0.openable && $0.write == .writable }
+    }
+
     /* A family folder's top folder: its name and its family's, as the family's page shows them; nil for any other folder. */
     func familyRoot(_ id: String) -> (name: String, family: String)? {
         guard let groupId = familyRoots[id.lowercased()],
@@ -896,7 +905,13 @@ struct FamilyPage: View {
         .listStyle(.insetGrouped)
         .alpineGrouped()
         .listSectionSpacing(Alpine.Space.s4)
-        .screenChrome(title: joining ? (waitTitle ?? "Join \(name)") : name)
+        .screenChrome(title: joining ? (waitTitle ?? "Join \(name)") : name) {
+            // A manager's: Rename family, beside the name (the web's pencil).
+            if store.manages(groupId), !joining, view != nil {
+                Button { renameFamily() } label: { Image(systemName: "pencil") }
+                    .accessibilityLabel("Rename family")
+            }
+        }
         // Pulled: the family checked again, and a manager's lists read again.
         .refreshable { await store.refreshManagedPage(groupId) }
         .task {
@@ -1071,8 +1086,10 @@ struct FamilyPage: View {
                 if area.openable, let root = area.root {
                     NavigationLink(value: FamilyRoute.folder(root.id, area.name ?? "Family folder")) { folderRow(area) }
                         .itemRow()
+                        .contextMenu { folderMenu(area, rootId: root.id) }
                 } else {
                     folderRow(area).itemRow()
+                        .contextMenu { folderMenu(area, rootId: nil) }
                 }
             }
             // A manager's: New family folder, last in the list (the web's header button, Android's row).
@@ -1082,6 +1099,46 @@ struct FamilyPage: View {
             }
         } header: {
             SectionTitle("Family folders")
+        }
+    }
+
+    /* The web's Rename family: the name prefilled, Save; the store sends it and says how it went. */
+    private func renameFamily() {
+        TextPrompt.present(
+            title: "Rename family", message: nil, text: name, placeholder: "Name", action: "Save", selectStem: false,
+            validate: { $0.trimmingCharacters(in: .whitespaces).isEmpty ? "Enter a name." : ($0.count > 400 ? "That name is too long." : nil) }
+        ) { renamed in
+            let clean = renamed.trimmingCharacters(in: .whitespaces)
+            guard clean != name else { return }
+            store.renameFamily(groupId, to: clean)
+        }
+    }
+
+    /*
+     * A manager's folder menu, on a press and hold: Rename (only one whose top folder opened, and that can be written here,
+     * has a name to change) and Delete family folder (any, as on the web: deleting adds no storage).
+     */
+    @ViewBuilder private func folderMenu(_ area: FamilyArea, rootId: String?) -> some View {
+        if let rootId, store.mayRenameFolder(groupId, workspace: area.workspaceId), let name = area.name {
+            Button("Rename", systemImage: "pencil") { renameFolder(area.workspaceId, rootId, name) }
+        }
+        if store.manages(groupId) {
+            Button("Delete family folder", systemImage: "trash", role: .destructive) {
+                store.deletingFolder = DeleteFolderAsk(groupId: groupId, workspaceId: area.workspaceId, name: area.name ?? "Family folder", family: name)
+            }
+        }
+    }
+
+    /* The web's Rename family folder: the name prefilled, Save; the store seals it again and says how it went. */
+    private func renameFolder(_ workspaceId: String, _ rootId: String, _ name: String) {
+        TextPrompt.present(
+            title: "Rename family folder", message: nil, text: name, placeholder: "Name", action: "Save", selectStem: false,
+            // Drive's checks, so a name the core would refuse is fixed in place rather than lost.
+            validate: { Rename.problem($0, among: []) }
+        ) { renamed in
+            let clean = renamed.trimmingCharacters(in: .whitespaces)
+            guard clean != name else { return }
+            store.renameFamilyFolder(groupId, workspace: workspaceId, rootId: rootId, to: clean)
         }
     }
 

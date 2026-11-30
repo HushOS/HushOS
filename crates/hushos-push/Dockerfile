@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# The push relay (crates/hushos-push; docs/push-relay-plan.md). Built from the repository root:
+# The push relay (crates/hushos-push; docs/push-relay.md). Built from the repository root:
 #   docker build -f crates/hushos-push/Dockerfile -t hushos-push:local .
 # HushOS runs it at push.hushos.com; self-hosted servers never need to.
 

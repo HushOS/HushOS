@@ -386,7 +386,7 @@ const familyCollapsed =
 
 /*
  * The family, one place after My files: its avatar and name, opening the family's folders
- * (/app/s/<family>), and active there and on the family's own page (/app/family), which the
+ * (/app/family/folders), and active there and on the family's own page (/app/family), which the
  * folders' Family settings and Account → Family lead to. A count shows while people wait to be
  * let in or members wait to be checked; it is still, never pulsing. This slot is where the
  * switcher goes when companies arrive.
@@ -401,10 +401,10 @@ function FamilyItem({ userId, pathname }: { userId: string; pathname: string }) 
     if (!family) return null;
     const name = waiting > 0 ? `${family.name}, ${waiting} waiting for you` : family.name;
     return (
-        <SidebarMenuItem data-family-item>
+        <SidebarMenuItem data-family-item data-family-id={family.id}>
             <SidebarMenuButton
-                render={<Link to="/app/s/$groupId" params={{ groupId: family.id }} />}
-                isActive={familyItemActive(pathname, family.id)}
+                render={<Link to="/app/family/folders" />}
+                isActive={familyItemActive(pathname)}
                 tooltip={name}
                 aria-label={waiting > 0 ? name : undefined}
                 className={cn(item, familyCollapsed, 'relative')}

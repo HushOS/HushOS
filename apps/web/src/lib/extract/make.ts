@@ -181,6 +181,7 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
          * held whole by its size, one that streams by a piece.
          */
         const fitNext = (index: number) => {
+            // -1: the first planned file, before the plan is acknowledged.
             const next = manifest!.files[index + 1];
             if (!next) return;
             return fits(
@@ -202,7 +203,13 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
             maxTotalBytes: EXTRACT_LIMITS.totalBytes + MANIFEST_MAX_BYTES,
             refusals: extractRefusals,
             onOutput: (output: ToolOutput) => {
-                if (!manifest) return (planning = planned(output));
+                if (!manifest) {
+                    planning = planned(output);
+                    // The plan is acknowledged once the first file fits too, as every later one is
+                    // (fitNext): with 510 MiB already waiting, file zero's first 8 MiB would not.
+                    // Outside `planning`, which a stop waits for: this wait is let go of instead.
+                    return planning.then(() => fitNext(-1));
+                }
                 let taken: ReturnType<ExtractLedger['take']>;
                 try {
                     taken = ledger!.take(output.name, output.mime, output.size);

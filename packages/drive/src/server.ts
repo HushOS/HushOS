@@ -480,6 +480,12 @@ const notTrashedYet = () => new DriveError('conflict', 'Move this item to the tr
 const topFolderToTrash = () =>
     new DriveError('invalid', 'The top folder cannot be moved to the trash.', 409);
 const notTrashed = () => new DriveError('conflict', 'This item is not in the trash.', 409);
+const notManagerToName = () =>
+    new DriveError(
+        'forbidden',
+        'Only someone who manages the family can rename a family folder.',
+        403,
+    );
 const parentTrashedOnRestore = () =>
     new DriveError(
         'parent-trashed',
@@ -707,6 +713,7 @@ export async function renameNode(
     });
     if (result.status === 'not-found') throw notFound();
     if (result.status === 'trashed') throw trashed();
+    if (result.status === 'not-manager') throw notManagerToName();
     if (result.status === 'bad-signature') throw badSignature();
     if (result.status === 'stale') throw stale({ node: view(result.node) });
     return { node: view(result.node) };

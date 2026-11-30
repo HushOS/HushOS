@@ -151,7 +151,7 @@ First audit: 14.
 **Today.**
 
 - Both are a dialog with one name field.
-- Where: `apps/web/src/components/families/create-family-dialog.tsx` (opened from `no-family.tsx` 78 and `routes/_authenticated/app/billing.tsx` 753) and `new-folder-dialog.tsx` (opened from `routes/_authenticated/app/_drive/s/$groupId/index.tsx` 71).
+- Where: `apps/web/src/components/families/create-family-dialog.tsx` (opened from `no-family.tsx` 78 and `routes/_authenticated/app/billing.tsx` 753) and `new-folder-dialog.tsx` (opened from `routes/_authenticated/app/_drive/family/folders/index.tsx`).
 
 **The rules call for.** A new noun with only a name appears where it will live.
 
@@ -162,7 +162,7 @@ First audit: 14.
 
 ## Drive
 
-Folder views are shared with family folders (`FolderView` under `/app/s/<family>/f/<folder>`). Every Drive change below also shows there and needs that surface's approval.
+Folder views are shared with family folders (`FolderView` under `/app/family/folders/<folder>`). Every Drive change below also shows there and needs that surface's approval.
 
 ### 2. Rename is a dialog
 

@@ -12,6 +12,8 @@
  * must start over after taking a piece can't, and fails.
  */
 
+import { CHUNK_SIZE } from '@hushos/crypto/drive';
+
 type Piece = { bytes: Uint8Array; release: () => void };
 type Waiting = Piece & { taken: () => void; refused: (error: Error) => void };
 
@@ -62,9 +64,18 @@ export class UploadFeed {
             this.fail(error);
             return Promise.reject(error);
         }
+        const start = this.#pushed;
         this.#pushed += bytes.byteLength;
+        const pieces = split(bytes, start, release);
         return new Promise<void>((taken, refused) => {
-            this.#queue.push({ bytes, release, taken, refused });
+            pieces.forEach((piece, i) =>
+                this.#queue.push({
+                    ...piece,
+                    // Taken once its last part is: the producer's next push waits for all of it.
+                    taken: i === pieces.length - 1 ? taken : () => {},
+                    refused,
+                }),
+            );
             this.#poke();
         });
     }
@@ -138,4 +149,29 @@ export class UploadFeed {
         this.#wake = null;
         wake?.();
     }
+}
+
+/*
+ * A piece longer than a chunk, cut at the file's chunk boundaries (views, no copy). The upload holds
+ * a few chunks at a time and lets go of whole pieces only, so one longer than that window (the
+ * whole of a 32 MiB file in one push) would fill it and never drain: no piece wholly stored, no
+ * room to take the end. Its `release` runs once, when the last of its parts is let go of.
+ */
+function split(bytes: Uint8Array, start: number, release: () => void): Piece[] {
+    if (bytes.byteLength <= CHUNK_SIZE) return [{ bytes, release }];
+    const pieces: Uint8Array[] = [];
+    for (let at = 0; at < bytes.byteLength;) {
+        const next = Math.min(
+            bytes.byteLength,
+            (Math.floor((start + at) / CHUNK_SIZE) + 1) * CHUNK_SIZE - start,
+        );
+        pieces.push(bytes.subarray(at, next));
+        at = next;
+    }
+    let left = pieces.length;
+    const part = () => {
+        left -= 1;
+        if (left === 0) release();
+    };
+    return pieces.map((piece) => ({ bytes: piece, release: part }));
 }

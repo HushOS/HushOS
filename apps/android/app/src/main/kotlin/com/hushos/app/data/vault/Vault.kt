@@ -2431,9 +2431,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     val partNumber = index.toInt() + 1
                     if (!urls.containsKey(partNumber)) for (part in api.partUrls(begun.uploadId, ws, partNumber)) urls[part.partNumber] = part.url
                     // The file's own bytes for this chunk (none in the padding past its end); the core adds the zeros.
-                    val length = chunkLength(size, index).toInt()
-                    val plaintext = ByteArray(length)
-                    if (length > 0) raf.read((index * layout.chunkBytes).toLong(), plaintext)
+                    val plaintext = plain.chunk(raf, (index * layout.chunkBytes).toLong(), chunkLength(size, index).toInt())
                     var sealed = chunkEncrypt(content, index, plaintext)
                     if (index == layout.chunkCount - 1uL && thumbnail != null && thumbnailBytes > 0u) sealed += thumbnailEncrypt(content, thumbnail)
                     // A part the network dropped is sent again; an expired address is fetched fresh first.
@@ -2554,6 +2552,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // Told once it has landed, wherever it was started from (the app, a transfer job, Files writing a file back).
         return adoptWritten(node, nodeKey, final, ws, nodeId).also { foldersChanged(listOf(it.node.parentId)) }
     }
+}
+
+/*
+ * A chunk's plaintext: the file's own bytes, none in the padding past its end. A stream is read even for none: its
+ * zero-length read is where it says the end checked out (finish) or that it failed, so an empty stream, or one
+ * abandoned at its end, is never published as a whole file.
+ */
+internal fun Plain.chunk(reader: Plain.Reader, offset: Long, length: Int): ByteArray {
+    val plaintext = ByteArray(length)
+    if (length > 0 || this is Plain.Streamed) reader.read(offset, plaintext)
+    return plaintext
 }
 
 /*

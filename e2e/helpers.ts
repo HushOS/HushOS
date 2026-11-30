@@ -132,10 +132,17 @@ export async function waitForRotation(page: Page, before: number, timeout = 120_
 
 /*
  * The sidebar's family item, named after the family (with "N waiting for you" while anyone
- * waits on this person): it opens the family's folders, /app/s/<family>.
+ * waits on this person): it opens the family's folders, /app/family/folders.
  */
 export function familyItem(page: Page) {
     return page.locator('[data-family-item]').getByRole('link');
+}
+
+/* The family's id, from its item in the sidebar (the item's link is /app/family/folders, no id in it). */
+export async function familyIdFromSidebar(page: Page) {
+    const id = await page.locator('[data-family-item]').getAttribute('data-family-id');
+    if (!id) throw new Error('No family in the sidebar.');
+    return id;
 }
 
 /*
