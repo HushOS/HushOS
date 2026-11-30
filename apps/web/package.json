@@ -42,7 +42,7 @@
         "@codemirror/legacy-modes": "6.5.5",
         "@codemirror/search": "6.7.3",
         "@codemirror/state": "6.7.6",
-        "@codemirror/view": "6.44.2",
+        "@codemirror/view": "6.43.15",
         "@elysia/cors": "2.0.0-rc.1",
         "@elysia/eden": "2.0.0-beta.5",
         "@fontsource-variable/geist": "5.3.0",
