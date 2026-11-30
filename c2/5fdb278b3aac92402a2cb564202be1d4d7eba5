@@ -1,0 +1,83 @@
+packages/env/src/notifications.ts
+  s_dbc68c15e776a0::t_73e09490c41316 6
+  s_dbc68c15e776a0::t_c036179628f78a 5,18
+apps/android/AGENTS.md
+  s_dbc68c15e776a0::t_aed6beb94a452f 183
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/PushNotifications.kt
+  s_dbc68c15e776a0::t_aed6beb94a452f 38
+crates/hushos-push/src/api/tests.rs
+  s_dbc68c15e776a0::t_1ac5998fd34265 333
+.github/workflows/android-release.yml
+  s_dbc68c15e776a0::t_a25be511aace09 151,278
+.github/workflows/ci.yml
+  h_f7ba60a6997566 589
+  s_dbc68c15e776a0::t_a25be511aace09 242,286
+crates/hushos-push/src/main.rs
+  s_dbc68c15e776a0::t_a25be511aace09 1
+crates/hushos-core/src/account/notifications.rs
+  s_dbc68c15e776a0::t_45145d866a7ceb 1
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/PushNotifications.swift
+  s_dbc68c15e776a0::t_aed6beb94a452f 4
+packages/auth/src/notifications.ts
+  s_dbc68c15e776a0::t_a25be511aace09 20
+  s_dbc68c15e776a0::t_c036179628f78a 23
+apps/android/app/build.gradle.kts
+  s_dbc68c15e776a0::t_aed6beb94a452f 51
+  s_dbc68c15e776a0::t_4439376d6af149 71
+crates/hushos-push/Dockerfile
+  s_dbc68c15e776a0::t_a25be511aace09 2
+docs/push-relay.md
+  s_dbc68c15e776a0::t_9d8453142af29a 43,45-46,50,104
+  s_dbc68c15e776a0::t_a25df376245803 1-7,53-56,58,62,64,68-70,74-77,81,83-84,90-91,95-97,99
+crates/hushos-push/src/api.rs
+  h_f7ba60a6997566 227
+docs/devices-design.md
+  s_dbc68c15e776a0::t_2fc4ff71cdd01a 449-453,455-488
+  s_dbc68c15e776a0::t_2f281969c0e938 274
+  s_dbc68c15e776a0::t_b386b07e62bc15 280
+  s_dbc68c15e776a0::t_3d1e579900df34 278
+  s_dbc68c15e776a0::t_c036179628f78a 454
+apps/ios/AGENTS.md
+  s_dbc68c15e776a0::t_aed6beb94a452f 1307
+crates/hushos-push/src/lib.rs
+  s_dbc68c15e776a0::t_a25be511aace09 1
+docs/self-hosting.md
+  h_f7ba60a6997566 161
+  s_dbc68c15e776a0::t_a98886df9d01e9 2118
+  s_dbc68c15e776a0::t_c036179628f78a 862,2111-2112,2114-2116,2119
+  s_dbc68c15e776a0::t_645c746a82c060 2113,2117
+  s_dbc68c15e776a0::t_e15366b3b82131 2120
+apps/android/scripts/check-bundle.sh
+  s_dbc68c15e776a0::t_a25be511aace09 67
+compose.yaml
+  s_dbc68c15e776a0::t_c036179628f78a 136
+apps/web/src/content/blog/notifications.mdx
+  s_dbc68c15e776a0::t_c036179628f78a 45
+.env.production.example
+  s_dbc68c15e776a0::t_c036179628f78a 121-122
+apps/web/src/content/roadmap.ts
+  s_dbc68c15e776a0::t_a98886df9d01e9 111
+.env.example
+  s_dbc68c15e776a0::t_c036179628f78a 89-90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c25fdb278b3aac92402a2cb564202be1d4d7eba5",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  },
+  "sessions": {
+    "s_dbc68c15e776a0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ce34fb8d-d06b-4372-99ea-9bb4c0107fea",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
