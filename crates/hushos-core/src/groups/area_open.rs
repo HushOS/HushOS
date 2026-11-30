@@ -1,6 +1,6 @@
 //! A family folder opened from what route 25 serves (groups 1d, Core 6), the
-//! twin of the web worker's `groupOpenArea` (`packages/crypto/src/area-open.ts`,
-//! which `session-groups.ts` calls) and of the area self-grant
+//! twin of the web worker's `groupOpenArea`
+//! (`packages/crypto/src/groups/session-groups.ts`) and of the area self-grant
 //! (docs/envelope-migrations.md 5; `grantAreaKey`, `openAreaSelfGrant` in
 //! `packages/crypto/src/drive/workspace.ts`):
 //!

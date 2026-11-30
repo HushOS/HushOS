@@ -1,5 +1,5 @@
 //! A report hands an operator the key to what was reported, as
-//! `packages/crypto/reports.ts` seals it: the node key and a digest of the
+//! `packages/crypto/src/drive/reports.ts` seals it: the node key and a digest of the
 //! report's context, sealed to each operator's identity with no account of the
 //! reporter's involved. Suite 1 (112 bytes) is a libsodium sealed box to the
 //! operator's X25519 key; suite 2 (1224 bytes) adds an ML-KEM-768

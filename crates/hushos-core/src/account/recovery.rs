@@ -1,4 +1,4 @@
-//! The recovery key, as `packages/crypto/recovery.ts` writes it: a 32-byte
+//! The recovery key, as `packages/crypto/src/account/recovery.ts` writes it: a 32-byte
 //! secret shown to the person as 24 BIP-39 words. Three HKDF keys come off it
 //! with the envelope's salt: one wraps the account key, one is an Ed25519 seed
 //! whose public key the server keeps to check a reset, and a third, off the
@@ -244,7 +244,7 @@ pub(crate) fn recovery_signing_seed(
     derive(&secret, &salt, "authentication")
 }
 
-/// The message a recovery reset signs, byte for byte what `packages/crypto/recovery.ts`
+/// The message a recovery reset signs, byte for byte what `packages/crypto/src/account/recovery.ts`
 /// `recoveryResetMessage` makes (`JSON.stringify` of the fixed array), so the server's
 /// check accepts a reset made on a phone.
 pub(crate) fn recovery_reset_message(

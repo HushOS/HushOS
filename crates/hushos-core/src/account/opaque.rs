@@ -1,7 +1,7 @@
 //! The OPAQUE client, as `@serenity-kit/opaque` does it: the same cipher suite,
 //! key stretching, encodings and error texts, so a password registered on the
 //! web logs in here and the other way round. The HushOS profile (the server
-//! identifier and the argon2id parameters from `packages/crypto/protocol.ts`)
+//! identifier and the argon2id parameters from `packages/crypto/src/protocol.ts`)
 //! is built in; there is no way to call this with another.
 
 use crate::primitives::bytes::{decode, encode, Redacted, SecretBytes};

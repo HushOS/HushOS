@@ -1,4 +1,4 @@
-//! A public link, as `packages/crypto/links.ts` writes it: a share without a
+//! A public link, as `packages/crypto/src/drive/links.ts` writes it: a share without a
 //! grantee. The 32-byte secret rides in the URL fragment and never reaches the
 //! server; an optional password is stretched with argon2id under a per-link
 //! salt (32 zero bytes stand in without one); BLAKE2b over the two gives the

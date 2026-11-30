@@ -1,5 +1,5 @@
 //! The canonical encoding of group statements (docs/groups-design.md 2.1), as
-//! `packages/crypto/canonical.ts` applies it: every statement is the compact
+//! `packages/crypto/src/primitives/canonical.ts` applies it: every statement is the compact
 //! JSON array `JSON.stringify` writes, built only from values these checks let
 //! through, so a verifier can rebuild it from the parsed fields and refuse any
 //! document whose bytes differ.

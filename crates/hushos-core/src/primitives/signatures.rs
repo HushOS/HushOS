@@ -1,4 +1,4 @@
-//! Writer signatures, as `packages/crypto/signatures.ts` makes them and
+//! Writer signatures, as `packages/crypto/src/primitives/signatures.ts` makes them and
 //! `docs/integrity-design.md` fixes them: every statement is the compact JSON
 //! array the web builds, with lowercase ids and SHA-256 digests (base64url) of
 //! the sealed bytes it vouches for, signed detached with the identity's

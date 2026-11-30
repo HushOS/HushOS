@@ -1,4 +1,4 @@
-//! The identity, as `packages/crypto/identity.ts` writes it
+//! The identity, as `packages/crypto/src/account/identity.ts` writes it
 //! (docs/identity-pq-design.md). Version 2, the only one written, holds four
 //! key pairs, each private half wrapped under the account key: X25519 and
 //! ML-KEM-768 to receive shares, Ed25519 and ML-DSA-65 to sign. One statement,

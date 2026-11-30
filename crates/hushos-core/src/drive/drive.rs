@@ -1,5 +1,5 @@
 //! Drive: the workspace grant, node keys, metadata, version envelopes and
-//! content chunks, sealed and opened exactly as `packages/crypto/drive.ts`
+//! content chunks, sealed and opened exactly as `packages/crypto/src/drive/drive.ts`
 //! does it. The chunk arithmetic lives here too, so no app repeats it: content
 //! suite 3 pads every object to a Padmé bucket, and only this module knows
 //! where the file ends inside one.

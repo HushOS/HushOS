@@ -1,6 +1,6 @@
 //! What a member's device accepts as a group's history, and what it shows for
 //! the records in a group's areas (docs/groups-design.md 2.4, 2.5, 2.7, 2.8),
-//! as `packages/crypto/group-trust.ts` decides it:
+//! as `packages/crypto/src/groups/group-trust.ts` decides it:
 //!
 //! - [`accept_rosters`] verifies the whole roster chain from version 1 (or
 //!   extends the device's own cache of it), each roster under the group key
