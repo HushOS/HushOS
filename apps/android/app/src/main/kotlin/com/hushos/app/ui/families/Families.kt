@@ -204,6 +204,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
     families.removal?.takeIf { it.groupId == groupId }?.let { RemoveDialog(model, it, name) }
     families.deletingFolder?.takeIf { it.groupId == groupId }?.let { DeleteFolderDialog(model, it, name) }
     families.creatingFolder?.takeIf { it.groupId == groupId }?.let { NewFolderDialog(model, it, name) }
+    families.renamingFolder?.takeIf { it.groupId == groupId }?.let { RenameFolderDialog(model, it) }
     // The leave dialog lives in the model: redrawn as it was after a rotation or a fold, whatever the page shows below it.
     families.leaving?.takeIf { it.groupId == groupId }?.let { LeaveDialog(model, it, name) }
     // A leave that landed: the page moves on, once, whichever composition is on screen when it lands.
@@ -231,7 +232,8 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
                         }
                         KeyChanges(model, groupId, name, view)
                         Folders(view, openFolder, delete = if (manages) { area -> families.askDeleteFolder(groupId, area.workspaceId, area.name ?: "Family folder") } else null,
-                            create = if (manages) { { families.askNewFolder(groupId) } } else null)
+                            rename = if (manages) { area, root, name -> families.askRenameFolder(groupId, area.workspaceId, root.id, name) } else null,
+                            writable = families::writable, create = if (manages) { { families.askNewFolder(groupId) } } else null)
                         // A manager's: Invite someone, and who waits to be let in (6.8).
                         if (manages) { InviteRow(model, groupId); ManagedError(model, groupId); Waiting(model, groupId, name) }
                         // A handover left half done (billing given, not yet let go of here): the page offers its last step.
@@ -596,7 +598,8 @@ private fun MemberRow(name: String, email: String?, userId: String, roles: Strin
 /* The family's folders: each opens as the Files list, read only; one that didn't open says why, as the web's row. */
 @Composable
 private fun Folders(view: FamilyView, open: (com.hushos.app.data.drive.NodeView) -> Unit, delete: ((com.hushos.app.data.families.FamilyArea) -> Unit)? = null,
-    create: (() -> Unit)? = null) {
+    rename: ((com.hushos.app.data.families.FamilyArea, com.hushos.app.data.drive.NodeView, String) -> Unit)? = null,
+    writable: (String) -> Boolean = { false }, create: (() -> Unit)? = null) {
     val alpine = Alpine.colors
     Subheader("Family folders")
     // A manager makes one from the row below, so the empty line names only who can.
@@ -618,6 +621,10 @@ private fun Folders(view: FamilyView, open: (com.hushos.app.data.drive.NodeView)
                 var menu by remember { mutableStateOf(false) }
                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More for ${area.name ?: "Family folder"}", tint = alpine.inkMuted) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
+                    // Only one whose top folder opened here, and that can be written here, has a name to change.
+                    val name = area.name
+                    // Writable by the family as last accepted here, never the read-only page shown while a sync gets no answer.
+                    if (rename != null && root != null && name != null && writable(area.workspaceId)) DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; rename(area, root, name) })
                     DropdownMenuItem(text = { Text("Delete family folder", color = alpine.danger) }, onClick = { menu = false; delete(area) })
                 }
             } else if (root != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = alpine.inkMuted)
@@ -649,6 +656,25 @@ private fun NewFolderDialog(model: DriveViewModel, ask: NewFolderAsk, family: St
         },
         confirmButton = { TextButton(onClick = { families.confirmNewFolder() }, enabled = !ask.busy && ask.name.isNotBlank()) { Text(if (ask.busy) "Creating" else "Create") } },
         dismissButton = { TextButton(onClick = { families.dismissNewFolder() }, enabled = !ask.busy) { Text("Cancel") } },
+    )
+}
+
+/* The web's RenameFamilyFolderDialog: the name prefilled, Save; its refusal stays on it. */
+@Composable
+private fun RenameFolderDialog(model: DriveViewModel, ask: FolderRenameAsk) {
+    val alpine = Alpine.colors
+    val families = model.families
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { families.dismissRenameFolder() },
+        title = { Text("Rename family folder") },
+        text = {
+            androidx.compose.material3.OutlinedTextField(value = ask.name, onValueChange = { families.typeRenameFolder(it) }, singleLine = true,
+                label = { Text("Name") }, isError = ask.error != null, enabled = !ask.busy,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
+                supportingText = ask.error?.let { words -> { Text(words, color = alpine.danger) } })
+        },
+        confirmButton = { TextButton(onClick = { families.confirmRenameFolder() }, enabled = !ask.busy && ask.name.isNotBlank() && ask.name.trim() != ask.was) { Text(if (ask.busy) "Saving" else "Save") } },
+        dismissButton = { TextButton(onClick = { families.dismissRenameFolder() }, enabled = !ask.busy) { Text("Cancel") } },
     )
 }
 

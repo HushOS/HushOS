@@ -455,6 +455,36 @@ extension DriveStore {
         }
     }
 
+    /*
+     * Rename on a family folder's row, for a manager: its top folder's record sealed again through the
+     * vault, judged by the family's member list as any record in it; the server lets only those who
+     * manage the family do it. The family is read again so the row shows the new name.
+     */
+    func renameFamilyFolder(_ groupId: String, workspace: String, rootId: String, to name: String) {
+        guard let summary = familyList?.first(where: { $0.id == groupId }) else { return }
+        guard mayRenameFolder(groupId, workspace: workspace) else {
+            notify("Couldn’t rename it. This folder can’t be changed on this phone right now.")
+            return
+        }
+        guard let session = beginSession() else { return }
+        Task {
+            do {
+                // Against the session it was asked in: dropped (nil) if that session ended meanwhile.
+                guard try await inSession(session, { vault in _ = try await vault.rename(rootId, to: name) }) != nil,
+                      current(session) else { return }
+                notify("Renamed to \(name)")
+                await refreshFamily(summary, session: session)
+            } catch {
+                guard current(session) else { return }
+                if endsSession(error) {
+                    report(error)
+                    return
+                }
+                notify("Couldn’t rename it. \(FamilyWords.error(error))")
+            }
+        }
+    }
+
     func askInvite(_ groupId: String) {
         guard inviting?.busy != true else { return }
         inviting = InviteAsk(groupId: groupId)

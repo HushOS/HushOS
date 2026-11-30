@@ -1566,3 +1566,61 @@ describe('a report of a re-keyed record', () => {
         expect(item!.versionOriginSignerId).toBe(writer.userId);
     });
 });
+
+describe('naming a family folder', () => {
+    /*
+     * A family folder's top folder carries its name: only someone who manages the family renames
+     * it, as only they make and delete family folders. A plain member still renames what is
+     * inside. Fails if a member can rename the folder itself (it changes for everyone), or if a
+     * manager, or a member made one, can't.
+     */
+    test('only a manager renames the top folder; a member renames what is inside', async () => {
+        const doc = await file();
+        const [area] = await db
+            .select({ groupId: workspaces.groupId })
+            .from(workspaces)
+            .where(eq(workspaces.id, ws));
+        await db.insert(groupMemberships).values({
+            groupId: area!.groupId!,
+            groupKind: 'family',
+            userId: writer.userId,
+            state: 'active',
+            roles: [],
+            admittedAt: new Date(),
+        });
+        await db.insert(workspaceKeys).values({
+            workspaceId: ws,
+            userId: writer.userId,
+            keyVersion: 1,
+            workspaceKeyVersion: 1,
+            wrappingSalt: randomBytes(32),
+            wrappingNonce: randomBytes(24),
+            encryptedKey: randomBytes(48),
+        });
+        const rename = async (userId: string, nodeId: string) => {
+            const row = await nodeRow(nodeId);
+            return (
+                await signed.renameNode({
+                    workspaceId: ws,
+                    userId,
+                    nodeId,
+                    keyEpoch: row.keyEpoch,
+                    metadataVersion: row.metadataVersion,
+                    metadataEnvelope: meta(),
+                })
+            ).status;
+        };
+        const named = (await nodeRow(rootId)).metadataVersion;
+        expect(await rename(writer.userId, rootId)).toBe('not-manager');
+        expect((await nodeRow(rootId)).metadataVersion).toBe(named);
+        expect(await rename(writer.userId, doc.id)).toBe('ok');
+        expect(await rename(owner.userId, rootId)).toBe('ok');
+        // Let them manage the family: now they may.
+        await db
+            .update(groupMemberships)
+            .set({ roles: ['members'] })
+            .where(eq(groupMemberships.userId, writer.userId));
+        expect(await rename(writer.userId, rootId)).toBe('ok');
+        expect((await nodeRow(rootId)).metadataVersion).toBe(named + 2);
+    });
+});

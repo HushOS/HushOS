@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { EmptyState, RowMenuButton } from '@/components/drive/file-list';
 import { FINISHING_KEY_CHANGE } from '@/components/drive/family-area';
 import { useFamilyPlanGate } from '@/components/families/family-billing';
+import { RenameFamilyFolderDialog } from '@/components/families/rename-folder-dialog';
 import { DeleteFamilyFolderDialog } from '@/components/families/delete-folder-dialog';
 import { NewFamilyFolderDialog } from '@/components/families/new-folder-dialog';
 import { FolderMark } from '@/components/marks/folder-mark';
@@ -48,6 +49,7 @@ function FamilySpacePage() {
     // What the family item's count in the sidebar stands for, said where that item leads.
     const waiting = useWaitingOn(space.userId, space.groupId, space.manager, { poll: false });
     const [deleting, setDeleting] = useState<{ workspaceId: string; name: string } | null>(null);
+    const [renaming, setRenaming] = useState<{ workspaceId: string; name: string } | null>(null);
     // A folder whose root did not open has no name to show; it is listed by what it is.
     const rows = [...space.areas].sort((a, b) =>
         (a.name ?? '').localeCompare(b.name ?? '', undefined, { numeric: true }),
@@ -156,6 +158,19 @@ function FamilySpacePage() {
                                                 />
                                             </DropdownMenuTrigger>
                                             <DropdownMenuContent align="end" className="w-56">
+                                                {/* Only one whose top folder opened here, and that can be written here, has a name to change. */}
+                                                {root && area.write === 'writable' && area.name && (
+                                                    <DropdownMenuItem
+                                                        onClick={() =>
+                                                            setRenaming({
+                                                                workspaceId: area.workspaceId,
+                                                                name: area.name!,
+                                                            })
+                                                        }
+                                                    >
+                                                        Rename
+                                                    </DropdownMenuItem>
+                                                )}
                                                 <DropdownMenuItem
                                                     variant="destructive"
                                                     onClick={() =>
@@ -183,6 +198,18 @@ function FamilySpacePage() {
                     family={space.family}
                     open={creating}
                     onOpenChange={setCreating}
+                />
+            )}
+            {space.manager && (
+                <RenameFamilyFolderDialog
+                    userId={space.userId}
+                    groupId={space.groupId}
+                    folder={renaming}
+                    current={(workspaceId) =>
+                        space.areas.find((area) => area.workspaceId === workspaceId)
+                    }
+                    onOpenChange={(open) => !open && setRenaming(null)}
+                    onRenamed={space.recheck}
                 />
             )}
             {space.manager && (
