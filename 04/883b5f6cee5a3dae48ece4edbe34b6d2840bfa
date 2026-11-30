@@ -1,0 +1,41 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/EntryStream.swift
+  s_c60e24772e04af::t_6326423ca800bd 23-30,52-54,64,69-72,133-146,151,157,162-164
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ExtractTests.swift
+  s_c60e24772e04af::t_29ee3272a33154 234-259
+apps/web/src/lib/extract/fixtures.test.ts
+  s_c60e24772e04af::t_6e397a965313ed 108-110
+apps/web/src/lib/extract/make.test.ts
+  s_c60e24772e04af::t_a8acc80f8f04ff 328-361
+apps/web/src/lib/extract/make.ts
+  s_c60e24772e04af::t_4627ed20d59643 169,172-177,186-190,221,275,281-283,285
+crates/hushos-core/src/tools/extract/tests.rs
+  s_c60e24772e04af::t_779bba666c5a95 170-174,452-455,457-460
+docs/file-tools-design.md
+  s_c60e24772e04af::t_9afe5173f9b847 688-689
+e2e/fixtures/archives/extract.json
+  s_c60e24772e04af::t_2ae7ad888ce822 673
+e2e/fixtures/archives/make.ts
+  s_c60e24772e04af::t_25d8059b764d12 1948-1949,1957-1958
+packages/drive/src/transfers.feed.test.ts
+  s_c60e24772e04af::t_3ff79f0dfeed75 185-218
+packages/drive/src/transfers.harness.ts
+  s_c60e24772e04af::t_6dcc93c8a47524 148-150,422-437,439,441
+packages/drive/src/transfers.ts
+  s_c60e24772e04af::t_d5eb36714ab7bf 1602-1608,1611-1616,1619-1626
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "04883b5f6cee5a3dae48ece4edbe34b6d2840bfa",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
