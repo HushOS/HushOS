@@ -639,9 +639,18 @@ export async function syncAll(
 }
 
 /* The group key's seal to this holder (route 8), opened so the worker can sign the next roster. */
-export async function openGroupKey(ctx: GroupContext, groupId: string) {
-    const seal = await ctx.api.keySeal(groupId);
-    const sealer = (await fetchIdentities(ctx, groupId)).get(seal.sealerUserId);
+export async function openGroupKey(
+    ctx: GroupContext,
+    groupId: string,
+    /* Read already by the caller, together with whatever else it needed: never asked for twice. */
+    read?: {
+        seal: Awaited<ReturnType<GroupContext['api']['keySeal']>>;
+        identities: Map<string, MemberIdentity>;
+    },
+) {
+    const seal = read?.seal ?? (await ctx.api.keySeal(groupId));
+    const identities = read?.identities ?? (await fetchIdentities(ctx, groupId));
+    const sealer = identities.get(seal.sealerUserId);
     if (!sealer?.identity) throw new Error('HushOS couldn’t load everyone’s keys. Try again.');
     return ctx.rpc('groupOpenSeal', {
         groupId,

@@ -649,12 +649,16 @@ extension FamilySync {
                 default: return .refused(ManageWords.couldntCheck(summary.name))
                 }
             }
+            // The head, this account's pins and the members' keys, asked for together: none needs another's answer,
+            // and each round trip one after another is what a person waits on. The head decides first.
+            async let pinRead = vault.familyPin(groupId)
+            async let identitiesRead = fetchIdentities(groupId)
             let head = try await api.head(groupId)
             guard let version = head.version, let revision = head.revision else { return .refused("HushOS couldn’t do that just now. Try again in a moment.") }
             // A change landed between the sync and the head read: synced again before anything is signed.
             if version != view.rosterVersion { continue }
-            _ = try await vault.familyPin(groupId)
-            let identities = try await fetchIdentities(groupId)
+            _ = try await pinRead
+            let identities = try await identitiesRead
             let kems = Dictionary(identities.compactMap { id, member in member.identity.map { (id, $0.kemPublicKey) } }, uniquingKeysWith: { a, _ in a })
             let staged: RosterCall
             do {

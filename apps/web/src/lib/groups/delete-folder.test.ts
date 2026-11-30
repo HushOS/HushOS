@@ -83,3 +83,23 @@ describe('deleting a family folder', () => {
         expect(rowsOf(removal!).map((row) => row.workspaceId)).toEqual([family]);
     });
 });
+
+describe('making a family folder', () => {
+    /*
+     * What a person waits on is round trips one after another. Staging a new folder asks for the
+     * members' keys (route 6) once, together with the head and the family key's seal: the syncs
+     * before and after it ask once each. Fails if staging asks for them again (four in all), as it
+     * did when opening the family key and listing the keys each fetched their own.
+     */
+    test('asks for the members’ keys once to stage it, beside the syncs before and after', async () => {
+        const { ctx, groupId } = await withPhotos();
+        const identities = vi.spyOn(ctx.api, 'identities');
+        const keySeal = vi.spyOn(ctx.api, 'keySeal');
+        expect(await stageChange(ctx, groupId, { kind: 'area', name: 'Trips' })).toMatchObject({
+            status: 'sent',
+            outcome: { status: 'landed' },
+        });
+        expect(identities).toHaveBeenCalledTimes(3);
+        expect(keySeal).toHaveBeenCalledTimes(1);
+    });
+});
