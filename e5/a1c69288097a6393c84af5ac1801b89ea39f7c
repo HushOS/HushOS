@@ -1,0 +1,22 @@
+apps/web/src/components/site/screenshot.test.ts
+  s_c60e24772e04af::t_4e6f98c1f73b9d 1-57
+  s_c60e24772e04af::t_333b55f973a295 58-67
+apps/web/src/components/site/screenshot.tsx
+  s_c60e24772e04af::t_3c4e7cdbdd6404 10,16-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e5a1c69288097a6393c84af5ac1801b89ea39f7c",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
