@@ -47,7 +47,11 @@ export function hasSessionCookie(request: Request) {
     return readSessionToken(request) !== null;
 }
 
-/* A Set-Cookie value that stores the token, or clears the cookie when the token is null. */
+/*
+ * A Set-Cookie value that stores the token, or clears the cookie when the token is null. A
+ * session's cookie lasts as long as a session can; one whose session ended sooner, unused,
+ * opens nothing, and public pages draw the signed-out header for it (the web's sessionHint).
+ */
 export function authCookie(kind: TokenKind, token: string | null) {
     const seconds = token ? (kind === 'session' ? SESSION_MAX_SECONDS : ENROLLMENT_SECONDS) : 0;
     return `${cookieName(kind)}=${token ?? ''}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${secure() ? '; Secure' : ''}`;

@@ -3,9 +3,11 @@
  * token looks like, how long each kind lives, and how auth reports a failure.
  */
 
-// Sessions slide: seven days from the last request, never more than thirty from sign-in.
-export const SESSION_IDLE_SECONDS = 7 * 24 * 60 * 60;
-export const SESSION_MAX_SECONDS = 30 * 24 * 60 * 60;
+// Sessions slide: thirty days from the last request, never more than ninety from sign-in. A
+// week was a bank's length, not a drive's: a phone left a week went back to the password, and
+// one used every day did anyway at thirty.
+export const SESSION_IDLE_SECONDS = 30 * 24 * 60 * 60;
+export const SESSION_MAX_SECONDS = 90 * 24 * 60 * 60;
 export const ENROLLMENT_SECONDS = 30 * 60;
 export const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
