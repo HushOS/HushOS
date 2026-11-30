@@ -108,7 +108,7 @@ export const sections: RoadmapSection[] = [
                 month: 'November 2026',
                 area: 'Platform',
                 title: 'Notifications in your browser',
-                body: 'New sign-ins, removed devices, shares and family invitations, while HushOS is closed. A notification carries only a random event ID, encrypted to your browser; HushOS writes the words on your computer.',
+                body: 'New sign-ins, removed devices, shares and family invitations, while HushOS is closed. A notification carries only a random event ID, encrypted to your browser; HushOS writes the words on your computer. On by default on self-hosted servers too, from version 1.11.',
                 links: [{ kind: 'blog', slug: 'notifications', label: 'How they stay private' }],
             },
             {

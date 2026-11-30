@@ -133,7 +133,7 @@ services:
             DRIVE_CLIENT_MINIMUMS: ${DRIVE_CLIENT_MINIMUMS:-}
             GROUP_WRITE_CLIENT_MINIMUMS: ${GROUP_WRITE_CLIENT_MINIMUMS:-}
             GROUPS_ENABLED: ${GROUPS_ENABLED:-true}
-            NOTIFICATIONS_ENABLED: ${NOTIFICATIONS_ENABLED:-false}
+            NOTIFICATIONS_ENABLED: ${NOTIFICATIONS_ENABLED:-true}
             TWO_STEP_KEY: ${TWO_STEP_KEY:-}
             TWO_STEP_PREVIOUS_KEY: ${TWO_STEP_PREVIOUS_KEY:-}
             # Or each key from a mounted file (a Docker secret), never both forms of one key.
