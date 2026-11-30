@@ -188,8 +188,9 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
     // A manager's page: what the outbox kept sent again, who waits and the open invitations read, at each open.
     val manages = families.manages(groupId)
     LaunchedEffect(groupId, manages, view?.rosterDigest) {
-        if (!manages) return@LaunchedEffect
         val session = families.begin() ?: return@LaunchedEffect
+        // Anyone else's: only what the outbox kept to say (a manager demoted since a call of theirs ended).
+        if (!manages) return@LaunchedEffect families.sayKept(session)
         families.loadManaged(groupId, session)
     }
     families.inviting?.takeIf { it.groupId == groupId }?.let { InviteDialog(model, it) }

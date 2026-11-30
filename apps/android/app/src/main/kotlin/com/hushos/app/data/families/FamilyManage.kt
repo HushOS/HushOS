@@ -299,6 +299,70 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
         }
     }
 
+    /*
+     * What kept calls the staging gate sent first came to, while still to be said (`KeptEnd`): written before the entry is
+     * deleted and kept until the screens take them (`takeEnds`), so a process killed in between loses none. One per outbox
+     * id, so an entry that comes back after a crash is said once. iOS's FamilyRecords.UnsaidEnd.
+     */
+    private fun endsFile(userId: String, groupId: String): File? {
+        val ids = listOf(userId.lowercase(), groupId.lowercase())
+        if (ids.any { !FamilyRecords.valid(it) }) return null
+        return File(folder, "${ids[0]}_${ids[1]}.ends")
+    }
+
+    fun keepEnd(userId: String, groupId: String, end: KeptEnd) = synchronized(FamilyCopies.LOCK) {
+        if (!open()) throw OutboxUnsaved()
+        val file = endsFile(userId, groupId) ?: throw OutboxUnsaved()
+        // One that can't be read is never replaced (its ends would go with it): the write fails instead.
+        val now = readEnds(file) ?: throw OutboxUnsaved()
+        if (now.any { it.outboxId == end.outboxId }) return@synchronized
+        writeEnds(file, now + end)
+    }
+
+    /* The ends kept to say for the family, oldest first, left on disk until each is read (`dropEnd`); none while unreadable. */
+    fun ends(userId: String, groupId: String): List<KeptEnd> = synchronized(FamilyCopies.LOCK) {
+        if (!open()) return@synchronized emptyList()
+        val file = endsFile(userId, groupId) ?: return@synchronized emptyList()
+        readEnds(file).orEmpty()
+    }
+
+    /* Whether an end of this entry is kept already (said from there: a resume after a crash never says it twice). */
+    fun hasEnd(userId: String, groupId: String, outboxId: String): Boolean = ends(userId, groupId).any { it.outboxId == outboxId.lowercase() }
+
+    fun dropEnd(userId: String, groupId: String, outboxId: String) = synchronized(FamilyCopies.LOCK) {
+        if (!open()) return@synchronized
+        val file = endsFile(userId, groupId) ?: return@synchronized
+        val now = readEnds(file) ?: return@synchronized
+        if (now.none { it.outboxId == outboxId.lowercase() }) return@synchronized
+        writeEnds(file, now.filter { it.outboxId != outboxId.lowercase() })
+    }
+
+    /* None for a file that can't be read (never taken as empty); empty when there is none. */
+    private fun readEnds(file: File): List<KeptEnd>? {
+        if (!file.exists()) return emptyList()
+        return try {
+            val list = org.json.JSONArray(file.readText())
+            (0 until list.length()).map { KeptEnd.from(list.getJSONObject(it)) ?: return null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun writeEnds(file: File, ends: List<KeptEnd>) {
+        try {
+            if (ends.isEmpty()) {
+                if (!file.delete() && file.exists()) throw java.io.IOException("not deleted")
+                return
+            }
+            folder.mkdirs()
+            val next = File(file.path + ".next")
+            next.writeText(org.json.JSONArray(ends.map(KeptEnd::json)).toString())
+            if (!next.renameTo(file)) throw java.io.IOException("not moved")
+        } catch (_: Exception) {
+            throw OutboxUnsaved()
+        }
+    }
+
     /* The kinds `settle` left noted for an entry (words only: one that can't be read is none); none when nothing was. */
     fun cleared(userId: String, groupId: String, outboxId: String): List<String> {
         val target = file(userId, groupId, outboxId) ?: return emptyList()
@@ -314,6 +378,10 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
         clearHandover(userId, groupId)
         removalsFile(userId, groupId)?.let { if (!it.delete() && it.exists()) throw OutboxUnsaved() }
         unsaidFile(userId, groupId)?.delete()
+        // What was still to say about its calls goes with the family, its half-written copy too.
+        endsFile(userId, groupId)?.let { file ->
+            for (it in listOf(file, File(file.path + ".next"))) if (!it.delete() && it.exists()) throw OutboxUnsaved()
+        }
     }
 
     /*
@@ -490,7 +558,7 @@ internal fun callWords(answer: CallAnswer, first: String?, family: String = "thi
  * entry (a page left meanwhile, a later entry that throws).
  */
 internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept, only: ChainRoute? = null, names: (String) -> String? = { null },
-    told: (ChainRoute?, CallEnd) -> Unit = { _, _ -> }): CallEnd {
+    told: (ChainRoute?, CallEnd) -> Unit = { _, _ -> }, saysLater: Boolean = false): CallEnd {
     val groupId = summary.id
     var resends = 0
     var fixes = 0
@@ -500,7 +568,11 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
     fun finish(end: CallEnd): CallEnd {
         // A call that landed changed the family: a pass's folder listing from before it is asked for again.
         if (end == CallEnd.Landed) chainLanded()
-        told(on, end)
+        // One whose end is kept already (a crash after it was written, before the entry was deleted) is said from there.
+        if (!outbox.hasEnd(userId, groupId, current.outboxId)) told(on, end)
+        // A call nobody waits on for its own answer (the staging gate's) keeps what it came to, to be said (takeKeptEnds),
+        // before its entry goes: a process killed in between loses nothing, and a crash before the delete says it once.
+        if (saysLater) KeptEnd.of(current.outboxId, on, end)?.let { outbox.keepEnd(userId, groupId, it) }
         // Documents a landed rotation carried on empty: kept to be said (FamilySync.takeCleared) before its notes go with the entry.
         if (end == CallEnd.Landed) outbox.keepUnsaid(userId, groupId, outbox.cleared(userId, groupId, current.outboxId).map(::clearedWords))
         // Every finish is the entry's end for good. The removal it belongs to (by the link written before the entry was) goes
@@ -974,7 +1046,7 @@ internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: 
     // it comes to is said: takeKeptEnds). If anything is still unresolved, nothing new is staged: a new roster would overtake
     // it, and its next resume would drop it as superseded, unseen.
     for (kept in outbox.list(userId, groupId)) {
-        if (sendKept(summary, kept, told = { route, end -> keptEnds.add(Triple(groupId, route, end)) }) == CallEnd.Wiped) return Staged.Wiped
+        if (sendKept(summary, kept, saysLater = true) == CallEnd.Wiped) return Staged.Wiped
     }
     if (outbox.list(userId, groupId).isNotEmpty()) return Staged.Waiting
     var keyOpened = false
@@ -1198,7 +1270,7 @@ internal enum class RoleOperation(val wire: String) { GRANT("grant"), TAKE("take
  * One role change of `person` sent through the outbox: an earlier one for them kept here goes first (an unanswered one
  * stays the only one), then the core's call is staged and sent, and signed again over another manager's win (`stale`).
  * The earlier one is this change's own only when it is the same `operation` (every role call of a person shares their
- * route): another one's end is never said as this one's. It ends (its words kept for the screens, `keptEnds`) and this one
+ * route): another one's end is never said as this one's. It ends (its words kept for the screens, `takeKeptEnds`) and this one
  * goes on; still unresolved, this one Waits, nothing staged, unless `waitsKept` (the handover's billing step, whose record
  * the next open goes on from once the earlier change lands), which is Pending.
  * A change that no longer changes anything after a landing or a win is done; `unchangedIsDone` says so from the start.
@@ -1211,7 +1283,7 @@ internal fun FamilySync.callFor(summary: GroupSummary, person: String, first: St
     for (kept in outbox.list(userId, summary.id)) {
         if (kept.operation != operation.wire) {
             // Another change for them (or one kept before operations were noted): never this one's outcome.
-            when (val end = sendKept(summary, kept, only = route, names = { first }, told = { on, end -> keptEnds.add(Triple(summary.id, on, end)) })) {
+            when (val end = sendKept(summary, kept, only = route, names = { first }, saysLater = true)) {
                 // Landed or overtaken: the member list moved, so a request it already satisfies (Unchanged below) is done.
                 CallEnd.Landed, CallEnd.Stale -> moved = true
                 CallEnd.Other, is CallEnd.Refused -> {}

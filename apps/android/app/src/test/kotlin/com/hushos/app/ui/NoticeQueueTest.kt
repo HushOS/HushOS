@@ -32,6 +32,26 @@ class NoticeQueueTest {
         assertNull(shown)
     }
 
+    /*
+     * A notice kept on disk until read (a family call's end) is read only when the person closes it: never while it waits
+     * behind another, nor when a passing notice covers it for a moment. Fails if it is dropped from disk unseen.
+     */
+    @Test
+    fun aNoticeIsReadOnlyWhenItIsClosed() {
+        val read = mutableListOf<String>()
+        fun kept(text: String) = Notice(++next, text, {}, "OK") { read += text }
+        queue.untilRead(kept("first"))
+        queue.untilRead(kept("second"))
+        val passing = Notice(++next, "Invitation sent", null, "Undo")
+        queue.passing(passing)
+        queue.expire(passing.id)
+        assertEquals(emptyList<String>(), read)
+        queue.dismiss()
+        assertEquals(listOf("first"), read)
+        queue.dismiss()
+        assertEquals(listOf("first", "second"), read)
+    }
+
     @Test
     fun passingNoticesReplaceEachOtherAndAStaleExpiryChangesNothing() {
         val a = Notice(++next, "a", null, "Undo")

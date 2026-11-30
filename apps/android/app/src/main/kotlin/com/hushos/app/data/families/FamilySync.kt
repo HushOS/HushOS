@@ -234,10 +234,11 @@ class FamilySync(
     }
 
 
-    /* What kept calls the staging gate sent first came to (family, route, end), for whoever draws the families next to say. */
-    internal val keptEnds = java.util.concurrent.ConcurrentLinkedQueue<Triple<String, com.hushos.core.ChainRoute?, CallEnd>>()
+    /* What kept calls the staging gate sent first came to, for whoever draws the family next to say: kept on disk until read. */
+    fun keptEnds(groupId: String): List<KeptEnd> = outbox.ends(userId, groupId)
 
-    fun takeKeptEnds(): List<Triple<String, com.hushos.core.ChainRoute?, CallEnd>> = generateSequence { keptEnds.poll() }.toList()
+    /* One kept end read (its notice closed): gone for good. */
+    fun dropKeptEnd(groupId: String, outboxId: String) = outbox.dropEnd(userId, groupId, outboxId)
 
     /* The documents-cleared words kept for the family since they were last taken, each once (kept on disk until taken). */
     fun takeCleared(groupId: String): List<String> = outbox.takeUnsaid(userId, groupId)

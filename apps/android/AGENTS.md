@@ -1435,6 +1435,7 @@ Code: `data/families/FamilyManage.kt`.
 - Syncs inside the outbox are `syncRevised`, so whatever they let go of is published too.
 - `sendKept` finishes any recheck marker before it sends.
 - The resume is lossless: `sendKept` hands every outcome that drops an entry to `told` before deleting it.
+- The staging gate's ends are kept on disk: `sendKept(saysLater = true)` writes what a kept call came to (`KeptEnd`: a refusal, or an admission, role change, removal, folder deletion or new folder another change overtook) to `<user>_<group>.ends` before its entry is deleted, one per outbox id; an end already kept is never said live again (`hasEnd`, a resume after a crash). `FamiliesModel.sayCleared` reads them off the main thread on every family page (a manager demoted since too) and says each once a process in `KeptEnd.notice`'s words (the live resume's `sayEnd` uses the same); each stays on disk until its notice is closed (`Notice.read` → `dropKeptEnd`). An unreadable file is never replaced, and a family's wipe removes it and its `.next`. iOS: `FamilyRecords.UnsaidEnd`. Tests: `FamilyManageTest.aRetiredAdmissionIsStillSaidAfterTheProcessDies`, `NoticeQueueTest.aNoticeIsReadOnlyWhenItIsClosed`.
     - The model turns a refusal into an until-read notice there.
     - `told` has the route, so the resume says an overtaken call before its entry goes: an admission in the web's `admission-dropped` words, a role change in the web's `stale` words.
     - A kept removal or deletion another change overtook (`Stale` on resume) is said as a role change's is.
