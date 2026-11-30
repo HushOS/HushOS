@@ -485,6 +485,29 @@ extension DriveStore {
         }
     }
 
+    /*
+     * Rename family (route 4), for a manager: the server lets only those who manage it, and refuses an empty or overlong
+     * name in its own words. The families are read again so every place shows the new name.
+     */
+    func renameFamily(_ groupId: String, to name: String) {
+        guard let session = beginSession() else { return }
+        Task {
+            do {
+                guard case .answered = try await familyAnswer(session, { try await $0.renameFamily(groupId, to: name) }) else { return }
+                guard current(session) else { return }
+                notify("Renamed to \(name)")
+                await refreshFamilies(force: true, session: session)
+            } catch {
+                guard current(session) else { return }
+                if endsSession(error) {
+                    report(error)
+                    return
+                }
+                notify("Couldn’t rename it. \(FamilyWords.error(error))")
+            }
+        }
+    }
+
     func askInvite(_ groupId: String) {
         guard inviting?.busy != true else { return }
         inviting = InviteAsk(groupId: groupId)

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.DropdownMenu
@@ -214,7 +215,15 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
             onBack()
         }
     }
-    Scaffold(contentWindowInsets = WindowInsets(0), containerColor = alpine.ground, topBar = { DestinationBar(if (joining) waitTitle ?: "Join $name" else name, onBack = onBack) }) { padding ->
+    families.renamingFamily?.takeIf { it.groupId == groupId }?.let { RenameFamilyDialog(model, it) }
+    Scaffold(contentWindowInsets = WindowInsets(0), containerColor = alpine.ground, topBar = {
+        DestinationBar(if (joining) waitTitle ?: "Join $name" else name, onBack = onBack) {
+            // A manager's: Rename family, beside the name (the web's pencil).
+            if (manages && !joining && view != null) IconButton(onClick = { families.askRenameFamily(groupId, name) }) {
+                Icon(Icons.Outlined.Edit, "Rename family", tint = alpine.inkMuted)
+            }
+        }
+    }) { padding ->
         PullToRefreshBox(isRefreshing = families.syncing[groupId] == true, onRefresh = { scope.launch { families.refreshPage(groupId) } }, modifier = Modifier.padding(padding).fillMaxSize()) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S8)) {
                 when {
@@ -656,6 +665,25 @@ private fun NewFolderDialog(model: DriveViewModel, ask: NewFolderAsk, family: St
         },
         confirmButton = { TextButton(onClick = { families.confirmNewFolder() }, enabled = !ask.busy && ask.name.isNotBlank()) { Text(if (ask.busy) "Creating" else "Create") } },
         dismissButton = { TextButton(onClick = { families.dismissNewFolder() }, enabled = !ask.busy) { Text("Cancel") } },
+    )
+}
+
+/* The web's RenameFamilyDialog: the name prefilled, Save; its refusal stays on it. */
+@Composable
+private fun RenameFamilyDialog(model: DriveViewModel, ask: FamilyRenameAsk) {
+    val alpine = Alpine.colors
+    val families = model.families
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { families.dismissRenameFamily() },
+        title = { Text("Rename family") },
+        text = {
+            androidx.compose.material3.OutlinedTextField(value = ask.name, onValueChange = { families.typeRenameFamily(it) }, singleLine = true,
+                label = { Text("Name") }, isError = ask.error != null, enabled = !ask.busy,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words),
+                supportingText = ask.error?.let { words -> { Text(words, color = alpine.danger) } })
+        },
+        confirmButton = { TextButton(onClick = { families.confirmRenameFamily() }, enabled = !ask.busy && ask.name.isNotBlank() && ask.name.trim() != ask.was) { Text(if (ask.busy) "Saving" else "Save") } },
+        dismissButton = { TextButton(onClick = { families.dismissRenameFamily() }, enabled = !ask.busy) { Text("Cancel") } },
     )
 }
 

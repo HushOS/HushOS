@@ -33,6 +33,7 @@ import com.hushos.app.data.families.letIn
 import com.hushos.app.data.families.turnDown
 import com.hushos.app.data.families.cancelInvitation
 import com.hushos.app.data.families.invite
+import com.hushos.app.data.families.renameFamily
 import com.hushos.app.data.families.dropKeptAdmission
 import com.hushos.app.data.families.walkTarget
 import com.hushos.app.data.transfers.rethrowIfCancelled
@@ -200,6 +201,9 @@ data class FolderAsk(val groupId: String, val workspaceId: String, val name: Str
 
 /* Rename on a family folder's row: its top folder, the name as it was and as typed, while it is saved, and its refusal. */
 data class FolderRenameAsk(val groupId: String, val workspaceId: String, val rootId: String, val was: String, val name: String = was, val busy: Boolean = false, val error: String? = null)
+
+/* Rename family on the family page: the name as it was and as typed, while it is saved, and its refusal. */
+data class FamilyRenameAsk(val groupId: String, val was: String, val name: String = was, val busy: Boolean = false, val error: String? = null)
 
 /* New family folder on screen: the name as typed, while it is made, and its refusal. */
 data class NewFolderAsk(val groupId: String, val name: String = "", val busy: Boolean = false, val error: String? = null)
@@ -674,6 +678,39 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 is com.hushos.app.data.families.FolderEnd.Pending -> { deletingFolder = null; model.notice("Saved on this device. ${end.words}", untilRead = false) }
                 is com.hushos.app.data.families.FolderEnd.Refused -> deletingFolder = ask.copy(busy = false, error = end.words)
                 com.hushos.app.data.families.FolderEnd.Wiped -> { deletingFolder = null; refreshFamilies(force = true, session = s) }
+            }
+        }
+    }
+
+    /* Rename family, for a manager: the dialog's state, as Rename on a folder's row is. */
+    var renamingFamily by mutableStateOf<FamilyRenameAsk?>(null)
+        private set
+
+    fun askRenameFamily(groupId: String, name: String) { if (renamingFamily?.busy != true) renamingFamily = FamilyRenameAsk(groupId, name) }
+    fun dismissRenameFamily() { if (renamingFamily?.busy != true) renamingFamily = null }
+    fun typeRenameFamily(name: String) { renamingFamily = renamingFamily?.takeIf { !it.busy }?.copy(name = name, error = null) ?: renamingFamily }
+
+    /*
+     * The family renamed (route 4), in the families' scope: the server lets only those who manage it, and refuses an empty
+     * or overlong name in its own words, kept on the dialog. The families are read again so every place shows the new name.
+     */
+    fun confirmRenameFamily() {
+        val ask = renamingFamily ?: return
+        val name = ask.name.trim()
+        if (ask.busy || name.isEmpty() || name == ask.was) return
+        val s = begin() ?: return
+        renamingFamily = ask.copy(busy = true, error = null)
+        model.familyScope.launch {
+            val result = gate.run(s) { s.owner.families.renameFamily(ask.groupId, name) } ?: return@launch
+            if (!gate.current(s)) return@launch
+            result.onSuccess {
+                renamingFamily = null
+                model.notice("Renamed to $name", untilRead = false)
+                refreshFamilies(force = true, session = s)
+            }.onFailure { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) { renamingFamily = null; model.lostSession(); return@launch }
+                renamingFamily = ask.copy(busy = false, error = FamilyWords.error(error))
             }
         }
     }
@@ -1446,7 +1483,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // The notices went with the session: what is still kept on disk is said again by the next one.
         saidEnds.clear()
         // A removal or deletion under way belongs to the session that ended: never left running, or asked, into the next one.
-        removal = null; deletingFolder = null; creatingFolder = null; renamingFolder = null; dueRunning.clear()
+        removal = null; deletingFolder = null; creatingFolder = null; renamingFolder = null; renamingFamily = null; dueRunning.clear()
     }
 
     /*

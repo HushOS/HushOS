@@ -372,6 +372,11 @@ class GroupsApi(private val session: Shared.Session) {
             it.getLong("rosterVersion").toULong(), it.getString("rosterDigest"), base64urlDecode(it.getString("envelope")))
     }
 
+    /* 4: the family's name, for those who manage it (the server checks); 1 to 400 characters. */
+    fun rename(groupId: String, name: String) {
+        call("/groups/${id(groupId)}", "PATCH", JSONObject().put("name", name))
+    }
+
     /* 11: an invitation by email; roles none (a role is given once they're in). */
     fun invite(groupId: String, email: String) {
         call("/groups/${id(groupId)}/invitations", "POST", JSONObject().put("email", email).put("roles", JSONArray()))

@@ -199,6 +199,11 @@ extension FamilySync {
         try await notMemberLetsGo(groupId) { try await self.api.invitations(groupId) }
     }
 
+    /* Route 4: the family renamed, for a manager (the web's Rename family), as typed (trimmed). */
+    public func renameFamily(_ groupId: String, to name: String) async throws {
+        try await notMemberLetsGo(groupId) { try await self.api.rename(groupId, name: name.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
     /* Route 11: an invitation to `email`, as typed (trimmed). */
     public func invite(_ groupId: String, email: String) async throws {
         try await notMemberLetsGo(groupId) { try await self.api.invite(groupId, email: email.trimmingCharacters(in: .whitespacesAndNewlines)) }
