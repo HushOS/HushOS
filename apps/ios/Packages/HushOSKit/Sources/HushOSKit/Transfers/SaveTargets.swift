@@ -96,7 +96,8 @@ public struct SaveTargets: Sendable {
         guard let area = view.areas.first(where: { $0.workspaceId.lowercased() == family.workspaceId.lowercased() }) else {
             throw DriveAPIError.notFound("This folder no longer exists.")
         }
-        guard area.openable, area.write == .writable else { throw FamilyFailure(message: area.line) }
+        // Never a folder that's fine here, so always one of the row's lines.
+        guard area.openable, area.write == .writable else { throw FamilyFailure(message: area.line ?? "Couldn’t check this folder’s keys") }
         let owner = await families.familyAreas().first { $0.key.lowercased() == family.workspaceId.lowercased() }?.value
         guard owner?.lowercased() == family.groupId.lowercased() else {
             throw FamilyFailure(message: FamilyWords.couldntCheckKeys)

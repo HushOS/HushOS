@@ -89,7 +89,8 @@ class SaveTargets(private val vault: Vault, private val families: FamilySync, pr
         }
         val area = view.areas.firstOrNull { it.workspaceId.equals(family.workspaceId, ignoreCase = true) }
             ?: throw NotFound("This folder no longer exists.")
-        if (!area.openable || area.write != AreaWrite.WRITABLE) throw FamilyFailure(area.line)
+        // Never a folder that's fine here, so always one of the row's lines.
+        if (!area.openable || area.write != AreaWrite.WRITABLE) throw FamilyFailure(area.line ?: "Couldn’t check this folder’s keys")
         if (!vault.isFamilyWorkspace(family.workspaceId) || vault.familyOf(family.workspaceId)?.equals(family.groupId, ignoreCase = true) != true) {
             throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
         }

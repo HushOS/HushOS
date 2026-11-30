@@ -428,7 +428,7 @@ extension DriveStore {
                 switch end {
                 case .landed:
                     creatingFolder = nil
-                    notify("“\(name)” is ready. Everyone in \(summary.name) can open it.")
+                    notify("“\(name)” is ready.")
                     await refreshFamily(summary, session: session)
                 case .pending:
                     // Kept and sent again by itself: never "retry", which would make a second folder.
@@ -670,9 +670,6 @@ struct NewFamilyFolderSheet: View {
         let error = ask?.error
         NavigationStack {
             VStack(alignment: .leading, spacing: Alpine.Space.s2) {
-                Text("Everyone in \(family) can open it, and anyone who joins later.")
-                    .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).padding(.horizontal, Alpine.Space.s1)
-                    .fixedSize(horizontal: false, vertical: true)
                 TextField("Photos", text: Binding(get: { store.creatingFolder?.name ?? "" }, set: { store.typeNewFolder($0) }))
                     .textInputAutocapitalization(.sentences).autocorrectionDisabled()
                     .submitLabel(.done).onSubmit { if !empty { store.createFamilyFolder() } }

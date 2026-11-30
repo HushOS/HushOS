@@ -611,7 +611,7 @@ private fun Folders(view: FamilyView, open: (com.hushos.app.data.drive.NodeView)
             FolderGlyph()
             Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
                 Text(area.name ?: "Family folder", style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(area.line, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 2)
+                area.line?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 2) }
             }
             // A manager's: the folder's menu, with Delete family folder (the web's family space row).
             if (delete != null) Box {
@@ -641,7 +641,6 @@ private fun NewFolderDialog(model: DriveViewModel, ask: NewFolderAsk, family: St
         title = { Text("New family folder") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
-                Text("Everyone in $family can open it, and anyone who joins later.")
                 androidx.compose.material3.OutlinedTextField(value = ask.name, onValueChange = { families.typeNewFolder(it) }, singleLine = true,
                     label = { Text("Name") }, placeholder = { Text("Photos") }, isError = ask.error != null, enabled = !ask.busy,
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),

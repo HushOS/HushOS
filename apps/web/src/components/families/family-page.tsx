@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate } from '@tanstack/react-router';
-import { RotateCcwIcon } from 'lucide-react';
+import { ArrowLeftIcon, PencilIcon, RotateCcwIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
@@ -29,6 +29,7 @@ import {
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { toast } from '@/components/ui/toast';
 import {
     afterMembershipChange,
@@ -230,23 +231,33 @@ export function FamilyPage({
             {/* Who is in the family; its folders are one click away, here and from the sidebar's family item. */}
             <PageHeader
                 title={family}
+                back={
+                    // Up to the family's folders, where Family settings and the sidebar's family item lead from.
+                    <Link
+                        to="/app/s/$groupId"
+                        params={{ groupId }}
+                        aria-label="Family folders"
+                        className={cn(
+                            buttonVariants({ variant: 'ghost', size: 'icon' }),
+                            '-ml-2.5',
+                        )}
+                    >
+                        <ArrowLeftIcon />
+                    </Link>
+                }
                 titleAction={
                     manager && (
-                        <Button variant="ghost" onClick={() => setRenaming(true)}>
-                            Rename
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label="Rename family"
+                            onClick={() => setRenaming(true)}
+                        >
+                            <PencilIcon />
                         </Button>
                     )
                 }
-            >
-                {/* The family's folders, which the family's item in the sidebar opens too. */}
-                <Link
-                    to="/app/s/$groupId"
-                    params={{ groupId }}
-                    className={buttonVariants({ variant: 'outline' })}
-                >
-                    Family folders
-                </Link>
-            </PageHeader>
+            />
 
             {/* One column, as Account's: every section a heading, then rows told apart by spacing. */}
             <div className="flex flex-col gap-9 px-5 sm:px-8">
