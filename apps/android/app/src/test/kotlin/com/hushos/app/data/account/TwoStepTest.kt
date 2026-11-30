@@ -764,7 +764,8 @@ class TwoStepTest {
     fun aMistypedPhraseIsRefusedHereAndAPhraseWithNothingToSignWithIsNotSent() {
         val user = java.util.UUID.randomUUID().toString()
         val made = recoveryCreate(user, randomBytes(32u), 1uL, 1uL)
-        val words = made.phrase.split(" ").toMutableList().also { it[3] = if (it[3] == "zoo") "abandon" else "zoo" }
+        // A typo that is no word of the list: another valid word would pass the 8-bit checksum one time in 256.
+        val words = made.phrase.split(" ").toMutableList().also { it[3] = it[3] + "x" }
         val signing = StepPhrase(user, 1uL, made.envelope.wrappingSalt)
         val refused = assertThrows(com.hushos.core.CoreException::class.java) { StepDraft(StepMethod.PHRASE, phrase = words.joinToString(" ")).answer(challenge(phrase = signing), StepMethod.PHRASE) }
         // Said beside the field, in the core's own sentence and nothing of its type.
