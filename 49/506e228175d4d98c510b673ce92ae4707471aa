@@ -1,0 +1,57 @@
+apps/web/src/components/app/app-sidebar.tsx
+  s_566b8e0c4467a4::t_e5d0a2c09bd5ee 389,406-407
+apps/web/src/components/drive/family-area.tsx
+  s_566b8e0c4467a4::t_002c1bf198fb98 6
+apps/web/src/components/drive/folder-view.tsx
+  s_566b8e0c4467a4::t_dd13aef51ea605 169,172,231-232,2136,2160
+apps/web/src/components/families/family-page.tsx
+  s_566b8e0c4467a4::t_f7b3c322cb05ec 106
+apps/web/src/components/families/family-space.tsx
+  s_566b8e0c4467a4::t_4a3f4f00c31867 38
+apps/web/src/lib/families/families-shell.test.ts
+  s_566b8e0c4467a4::t_2642dfa1b959e2 5-7,10-12,15-19
+apps/web/src/lib/families/families-shell.ts
+  s_566b8e0c4467a4::t_710fee7aae93bb 107-108,110-111
+apps/web/src/routeTree.gen.ts
+  s_566b8e0c4467a4::t_92b011306523cb 72,83-84,406-411,472-483,558,572,575,641,644,706,720,723,784,798,801,867,870,931,945,948,1412-1418,1489-1502,1580-1597,1599,1605-1606
+apps/web/src/routes/_authenticated/app/_drive/family/folders/$folderId.tsx
+  s_566b8e0c4467a4::t_709d60b7e3c127 1-126
+apps/web/src/routes/_authenticated/app/_drive/family/folders/index.tsx
+  s_566b8e0c4467a4::t_bb8d6a3c31a102 1-6,8-27,30-33,35-51,53-58,60-106,108-112,118-160,174-202,215-227
+apps/web/src/routes/_authenticated/app/_drive/family/folders/route.tsx
+  s_566b8e0c4467a4::t_424e3aab5c59ce 1-41
+apps/web/src/routes/_authenticated/app/_drive/s/$groupId/f.$folderId.tsx
+  s_566b8e0c4467a4::t_a2e7b3ab27b842 1,3,9,12-14,16-21
+apps/web/src/routes/_authenticated/app/_drive/s/$groupId/index.tsx
+  s_566b8e0c4467a4::t_07484afdd51e18 1,3,5
+apps/web/src/routes/_authenticated/app/_drive/s/$groupId/route.tsx
+  s_566b8e0c4467a4::t_f36a78a066665d 3-7,9
+docs/families-shared-pool.md
+  s_566b8e0c4467a4::t_ec01288c0ea51f 254-255
+docs/grammar-audit.md
+  s_566b8e0c4467a4::t_ddfdd940cc8f36 165
+docs/groups-mobile-plan.md
+  s_566b8e0c4467a4::t_ed74afe33964d5 166
+e2e/families.spec.ts
+  s_566b8e0c4467a4::t_ecf1bbb598b4ae 112,580,596,762,1388,1799,1880,2413,2547,2873,3317,3996,3998
+e2e/helpers.ts
+  s_566b8e0c4467a4::t_41ed5bc6bccec0 135
+e2e/screenshots.spec.ts
+  s_566b8e0c4467a4::t_e3df1731981645 341,410,545
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "49506e228175d4d98c510b673ce92ae4707471aa",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
