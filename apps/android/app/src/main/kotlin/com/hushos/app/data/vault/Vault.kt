@@ -2217,11 +2217,29 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun uploadResult(bytes: ByteArray, name: String, mime: String?, parentId: String, replacing: Opened?, startedFrom: String?,
                      copy: Prior?, thumbnail: ByteArray? = null, modified: Long = System.currentTimeMillis(),
                      onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {}, progress: (Float) -> Unit = {},
-                     held: Opened? = null): Opened {
+                     held: Opened? = null): Opened =
+        uploadProduced(Plain.InMemory(bytes, modified), name, mime, parentId, replacing, startedFrom, copy, thumbnail, onBegun, onCompleting, progress, held)
+
+    /*
+     * A new file a tool streams as it makes it (an extracted file too large to hold, EntryStream), uploaded as a result is:
+     * sealed and sent a chunk at a time as it comes, never held whole, never written to disk. Its begin declares the
+     * stream's size; a stream that fails or ends short fails the upload, which is aborted (its reservation released) and
+     * never completed. It can't be sealed afresh once read: a key change that would need that fails it (EntryStreamFailure.Again).
+     */
+    fun uploadStreamed(stream: com.hushos.app.data.transfers.EntryStream, name: String, mime: String?, parentId: String, copy: Prior?,
+                       modified: Long = System.currentTimeMillis(), onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
+                       progress: (Float) -> Unit = {}, held: Opened? = null): Opened {
+        if (stream.started) throw com.hushos.app.data.transfers.EntryStreamFailure.Again()
+        return uploadProduced(Plain.Streamed(stream, modified), name, mime, parentId, null, null, copy, null, onBegun, onCompleting, progress, held)
+    }
+
+    private fun uploadProduced(plain: Plain, name: String, mime: String?, parentId: String, replacing: Opened?, startedFrom: String?,
+                               copy: Prior?, thumbnail: ByteArray?, onBegun: (BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                               progress: (Float) -> Unit, held: Opened?): Opened {
         if (replacing != null && replacing.node.currentVersion?.id != startedFrom) throw SaveStale(replacing.node.currentVersion?.id)
         try {
             return writing {
-                uploadInside(Plain.InMemory(bytes, modified), name, mime, parentId, replacing, thumbnail, copy, emptyMap(), "", null, progress,
+                uploadInside(plain, name, mime, parentId, replacing, thumbnail, copy, emptyMap(), "", null, progress,
                     expected = replacing?.let { Expected(startedFrom) }, onBegun = onBegun, onCompleting = onCompleting, result = true, held = held)
             }
         } catch (error: ApiError) {
@@ -2539,8 +2557,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
 }
 
 /*
- * Where an upload's bytes are read from: a file on disk, or a result held in memory (the save path, SaveRuns.kt), which
- * never touches the disk as plaintext.
+ * Where an upload's bytes are read from: a file on disk, a result held in memory (the save path, SaveRuns.kt), or an
+ * extracted file too large to hold, streamed as it is inflated (EntryStream). The last two never touch the disk as plaintext.
  */
 internal sealed interface Plain {
     val size: Long
@@ -2559,6 +2577,15 @@ internal sealed interface Plain {
             private val raf = RandomAccessFile(file, "r")
             override fun read(offset: Long, into: ByteArray) { raf.seek(offset); raf.readFully(into) }
             override fun close() = raf.close()
+        }
+    }
+
+    /* Read once, in order, as the core inflates it: never held whole. */
+    class Streamed(private val stream: com.hushos.app.data.transfers.EntryStream, override val modified: Long) : Plain {
+        override val size get() = stream.size
+        override fun open(): Reader = object : Reader {
+            override fun read(offset: Long, into: ByteArray) = stream.read(offset, into)
+            override fun close() {}
         }
     }
 

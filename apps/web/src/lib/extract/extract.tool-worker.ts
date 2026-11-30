@@ -10,8 +10,10 @@ import { MANIFEST, type ExtractInput, type InspectSummary, type Manifest } from 
  *
  * - `inspect` (a viewer's look): what the dialog shows, or the refusal before anything is made.
  * - `extract`: the plan first, as one result the page checks before it makes anything; the page
- *   accepts it only once the new folder and its tree exist. Then each planned file, inflated whole
- *   and handed on; the budget holds the next back while 512 MiB wait for upload.
+ *   accepts it only once the new folder and its tree exist. Then each planned file: inflated whole
+ *   and handed on when it is small enough to hold, else in pieces the page feeds to its upload, the
+ *   last only once the entry checked out (engine.ts). The page takes the next result only when it
+ *   has room for it.
  */
 
 const utf8 = new TextEncoder();

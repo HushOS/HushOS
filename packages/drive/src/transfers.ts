@@ -8,6 +8,7 @@ import type {
     UploadPartResult,
 } from '@hushos/crypto';
 import {
+    CHUNK_SIZE,
     CONTENT_SUITE,
     chunkCount,
     ciphertextSize,
@@ -21,6 +22,7 @@ import type { DriveErrorCode } from './protocol';
 import { DriveApiError, heldCode } from './api';
 import type { DriveNode, Rpc } from './client';
 import { holdFolder } from './walk-holds';
+import type { UploadFeed } from './upload-feed';
 import type {
     IdSeeds,
     JournalEntry,
@@ -134,10 +136,16 @@ export type MemoryFile = {
     size: number;
     type: string;
     lastModified: number;
-    /* The bytes, in any number of pieces; their lengths add up to `size`. */
+    /* The bytes, in any number of pieces; their lengths add up to `size`. Empty for a feed. */
     parts: Uint8Array[];
     /* A ready thumbnail (a copy keeps its source's): nothing renders one from memory. */
     thumbnail?: Uint8Array | null;
+    /*
+     * The bytes arrive while the upload runs instead (a produced result too large to hold, see
+     * upload-feed.ts): taken in order as the store makes room, never all held at once. Read once:
+     * an upload that must start over after taking any of it fails rather than send it again.
+     */
+    feed?: UploadFeed;
 };
 export type UploadFile = File | MemoryFile;
 
@@ -386,6 +394,17 @@ type Internal = {
     pausing: boolean;
     /* A produced result (EnqueueInput.produced): never journaled, a version race is `stale`. */
     produced: Produced | null;
+    /*
+     * A fed file's progress (MemoryFile.feed): bytes moved to the worker (`appended`), let go of
+     * there once stored (`trimmed`), and whether the producer ended with every byte (`complete`).
+     * `room` wakes the feed's pump when a trim makes room.
+     */
+    stream: {
+        appended: number;
+        trimmed: number;
+        complete: boolean;
+        room: (() => void) | null;
+    } | null;
 };
 
 /*
@@ -578,10 +597,20 @@ function onlyHere(origin: UploadOrigin) {
     return origin === 'copy' || origin === 'result';
 }
 
-/* Whether an in-memory file's parts were moved away already (to a worker since lost). */
+/* Whether an in-memory file's parts were moved away already (to a worker since lost), or its feed read. */
 function detached(file: MemoryFile) {
+    if (file.feed) return file.feed.started;
     return file.parts.reduce((total, part) => total + part.byteLength, 0) !== file.size;
 }
+
+/*
+ * How far ahead of the store a fed file's bytes may be in the worker: four chunks, so four parts
+ * can go at once (the engine's own cap on parts in flight), and no more is held.
+ */
+export const FEED_WINDOW_BYTES = 4 * CHUNK_SIZE;
+/* What a fed file says when it would have to be read again from its start. */
+export const FEED_RESTART =
+    'This file was saved as it was read, so it can’t be started again. Try again.';
 
 /* How long sign-out waits for the server to hear of each stopped upload before it forgets them anyway. */
 const FORGET_TIMEOUT_MS = 5_000;
@@ -737,6 +766,8 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
     function fail(u: Internal, message: string, code: UploadItem['errorCode'] = null) {
         clearBackoff(u);
+        // A fed file's producer stops at once: nothing more of it is taken.
+        if (u.file && inMemory(u.file)) u.file.feed?.fail(new Error(message));
         // A produced result is never sent again from here (its run decides): its thumbnail's
         // plaintext goes now, not when the row is removed.
         if (u.produced) u.thumbnail = null;
@@ -760,7 +791,11 @@ export function createTransferManager(options: TransferManagerOptions) {
             // The worker took an in-memory file's bytes with it. Ones it never had go too where a
             // sealed stash can bring them back after unlock, so no copy sits decrypted through a lock.
             // (Parts a lock cut off mid-move are found empty at the next read: see sourceGone.)
-            if (u.file && inMemory(u.file) && (u.sourceId || u.stash)) u.file = null;
+            if (u.file && inMemory(u.file) && (u.sourceId || u.stash)) {
+                // A feed's pieces the worker held are gone with it; what waits here goes too.
+                u.file.feed?.close();
+                u.file = null;
+            }
             u.sourceId = null;
             if (
                 u.item.status === 'uploading' ||
@@ -784,11 +819,24 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
     }
 
-    /* Parts not yet stored and not in flight, lowest first. */
+    /*
+     * Parts not yet stored and not in flight, lowest first. A fed file's part only once its bytes
+     * are in the worker, and one reaching the file's end (the padding after it too) only once the
+     * producer ended, every byte checked out.
+     */
     function missingParts(u: Internal) {
         const missing: number[] = [];
-        for (let part = 1; part <= u.item.chunkCount; part++)
-            if (!u.parts.has(part) && !u.inFlight.has(part)) missing.push(part);
+        const fed = u.file && inMemory(u.file) && u.file.feed;
+        // Its pump not started yet: nothing of it is in the worker.
+        if (fed && !u.stream) return missing;
+        for (let part = 1; part <= u.item.chunkCount; part++) {
+            if (u.parts.has(part) || u.inFlight.has(part)) continue;
+            if (fed && u.stream) {
+                const end = Math.min(part * CHUNK_SIZE, u.item.size);
+                if (end >= u.item.size ? !u.stream.complete : end > u.stream.appended) break;
+            }
+            missing.push(part);
+        }
         return missing;
     }
     function inFlightTotal() {
@@ -882,7 +930,14 @@ export function createTransferManager(options: TransferManagerOptions) {
             const buffers = [...new Set(file.parts.map((part) => part.buffer))].filter(
                 (buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer,
             );
-            await rpc('driveSourceAttach', { sourceId, parts: file.parts }, { transfer: buffers });
+            await rpc(
+                'driveSourceAttach',
+                // A feed's source starts empty, at the size declared, and fills as it is pumped.
+                file.feed
+                    ? { sourceId, parts: [], size: file.size }
+                    : { sourceId, parts: file.parts },
+                { transfer: buffers },
+            );
             // Cancelled or removed while the bytes were on their way: nothing will release them
             // later (journalForget saw no source), so they are released now.
             if (uploads.get(u.item.id) !== u || u.item.status === 'cancelled') {
@@ -891,11 +946,69 @@ export function createTransferManager(options: TransferManagerOptions) {
             }
             // Set here, before `attaching` clears, so no read in between moves the parts again.
             u.sourceId = sourceId;
+            if (file.feed) void pump(u, file.feed, sourceId);
             return sourceId;
         })().finally(() => {
             u.attaching = null;
         });
         return { source: await u.attaching };
+    }
+    /*
+     * Moves a fed file's pieces into its worker source as they come, at most FEED_WINDOW_BYTES ahead
+     * of what the store has, and schedules each part once its bytes are there. Ends when every byte
+     * came and the producer ended (the last parts may then go), or fails the upload with the feed.
+     */
+    async function pump(u: Internal, feed: UploadFeed, sourceId: string) {
+        const stream: NonNullable<Internal['stream']> = {
+            appended: 0,
+            trimmed: 0,
+            complete: false,
+            room: null,
+        };
+        u.stream = stream;
+        // The source, not the attempt: a start over before anything was let go of reads the same bytes.
+        const current = () => u.sourceId === sourceId && u.stream === stream;
+        try {
+            for (;;) {
+                while (stream.appended - stream.trimmed >= FEED_WINDOW_BYTES) {
+                    await new Promise<void>((resolve) => (stream.room = resolve));
+                    if (!current()) return;
+                }
+                const bytes = await feed.take();
+                if (!current()) return;
+                if (bytes === null) {
+                    stream.complete = true;
+                    void schedule();
+                    return;
+                }
+                // Moved, never copied: its length is taken before the buffer is detached.
+                const length = bytes.byteLength;
+                const transfer = bytes.buffer instanceof ArrayBuffer ? [bytes.buffer] : [];
+                await rpc('driveSourceAppend', { sourceId, bytes }, { transfer });
+                if (!current()) return;
+                stream.appended += length;
+                void schedule();
+            }
+        } catch (error) {
+            if (!current() || u.item.status === 'cancelled') return;
+            if (isLockError(error)) return locked();
+            fail(u, error instanceof Error ? error.message : 'The upload failed.');
+        }
+    }
+    /* The store has a fed file's parts up to the first missing one: what is below it goes, here and in the worker. */
+    function trimStored(u: Internal) {
+        const feed = u.file && inMemory(u.file) ? u.file.feed : undefined;
+        if (!u.stream || !feed || !u.sourceId) return;
+        let low = 1;
+        while (u.parts.has(low)) low++;
+        const before = Math.min((low - 1) * CHUNK_SIZE, u.item.size);
+        if (before <= u.stream.trimmed) return;
+        u.stream.trimmed = before;
+        void rpc('driveSourceTrim', { sourceId: u.sourceId, before }).catch(() => {});
+        feed.trim(before);
+        const room = u.stream.room;
+        u.stream.room = null;
+        room?.();
     }
     /*
      * The worker no longer holds an upload's in-memory bytes: a lock ended it
@@ -910,7 +1023,10 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.prepared = false;
         u.sourceId = null;
         u.attaching = null;
-        if (u.file && inMemory(u.file)) u.file = null;
+        if (u.file && inMemory(u.file)) {
+            u.file.feed?.close();
+            u.file = null;
+        }
         set(u, { status: 'paused', error: null });
         if (u.stash) await resume(u.item.id);
         else await lost(u);
@@ -919,6 +1035,13 @@ export function createTransferManager(options: TransferManagerOptions) {
     async function releaseSource(u: Internal) {
         const sourceId = u.sourceId;
         u.sourceId = null;
+        // A fed file's pieces go however it ended; its pump stops (its source is no longer the one held).
+        if (u.file && inMemory(u.file)) u.file.feed?.close();
+        if (u.stream) {
+            const room = u.stream.room;
+            u.stream = null;
+            room?.();
+        }
         if (sourceId) await rpc('driveSourceRelease', { sourceId }).catch(() => {});
         if (u.file && inMemory(u.file)) u.file = null;
     }
@@ -1538,6 +1661,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.parts.set(part, { etag: result.etag, bytes: result.bytes });
             u.completedBytes += result.bytes;
             set(u, { partsDone: u.parts.size, loaded: loadedOf(u) });
+            trimStored(u);
             void journalLanded(u, part, { etag: result.etag, bytes: result.bytes });
             void schedule();
             return;
@@ -1845,6 +1969,17 @@ export function createTransferManager(options: TransferManagerOptions) {
                 const u = uploads.get(id)!;
                 if (u.item.status !== 'uploading' || !u.uploadId || !u.prepared || !u.file)
                     continue;
+                // A fed file's bytes start coming once it is uploading: its source and pump first.
+                if (inMemory(u.file) && u.file.feed && !u.sourceId && !u.attaching) {
+                    const file = u.file;
+                    void bytesFor(u, file).catch((error: unknown) => {
+                        if (u.item.status === 'cancelled') return;
+                        if (isLockError(error)) return locked();
+                        if (isSourceGone(error)) return void sourceGone(u);
+                        fail(u, error instanceof Error ? error.message : 'The upload failed.');
+                    });
+                    continue;
+                }
                 const missing = missingParts(u);
                 if (!missing.length) {
                     if (u.inFlight.size === 0 && u.parts.size === u.item.chunkCount)
@@ -1914,6 +2049,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             keyChangeSince: null,
             pausing: false,
             produced: null,
+            stream: null,
         };
     }
 
@@ -2093,6 +2229,17 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (u.uploadId) await api.abortUpload(workspaceOf(u), u.uploadId).catch(() => {});
         await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
         await journalRemove(u);
+        // A fed file whose first bytes were let go of can't be read again from its start: it
+        // fails, its reservation let go of above, and its run cleans up (never a file sent partly).
+        if (u.stream && u.stream.trimmed > 0) {
+            u.generation++;
+            u.uploadId = null;
+            u.prepared = false;
+            u.inFlight.clear();
+            await releaseSource(u);
+            fail(u, FEED_RESTART);
+            return;
+        }
         u.generation++;
         u.uploadId = null;
         u.prepared = false;

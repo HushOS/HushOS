@@ -73,7 +73,7 @@ export function readManifest(name: string, mime: string | null, bytes: ArrayBuff
         if (
             !whole(folder, folders.length) ||
             !driveName(file.name) ||
-            !whole(file.size, EXTRACT_LIMITS.entryBytes) ||
+            !whole(file.size, EXTRACT_LIMITS.totalBytes) ||
             !(modified === null || (typeof modified === 'number' && Number.isFinite(modified)))
         )
             throw new ExtractMismatch();
@@ -100,22 +100,54 @@ export function readManifest(name: string, mime: string | null, bytes: ArrayBuff
     return out;
 }
 
-/* Each file the plan named, in order, by its place and its size: anything else, or one missing at the end, is a mismatch. */
+/*
+ * Each file the plan named, in order, by its place and its size: one held whole comes as one result
+ * of its exact size; one too large to hold as pieces of exactly `piece` bytes but the last, adding up
+ * to its size. Anything else, or one missing at the end, is a mismatch.
+ */
 export class ExtractLedger {
     #next = 0;
-    constructor(private readonly files: readonly { size: number }[]) {}
+    /* Bytes of the file being streamed taken so far. */
+    #at = 0;
+    readonly #hold: number;
+    readonly #piece: number;
+    constructor(
+        private readonly files: readonly { size: number }[],
+        { hold = EXTRACT_LIMITS.holdBytes, piece = EXTRACT_LIMITS.pieceBytes } = {},
+    ) {
+        this.#hold = hold;
+        this.#piece = piece;
+    }
 
+    /* Whether the file at `index` is held whole (else it streams). */
+    held(index: number) {
+        return this.files[index]!.size <= this.#hold;
+    }
+
+    /* The result's place in the plan, whether it starts its file and whether it ends it. */
     take(name: string, mime: string | null, size: number) {
         const index = this.#next;
         if (index >= this.files.length || name !== String(index) || mime !== null)
             throw new ExtractMismatch();
-        if (size !== this.files[index]!.size) throw new ExtractMismatch();
-        this.#next++;
-        return index;
+        const declared = this.files[index]!.size;
+        if (this.held(index)) {
+            if (size !== declared) throw new ExtractMismatch();
+            this.#next++;
+            return { index, first: true, last: true };
+        }
+        if (size !== Math.min(this.#piece, declared - this.#at)) throw new ExtractMismatch();
+        const first = this.#at === 0;
+        this.#at += size;
+        const last = this.#at === declared;
+        if (last) {
+            this.#next++;
+            this.#at = 0;
+        }
+        return { index, first, last };
     }
 
     complete() {
-        if (this.#next !== this.files.length) throw new ExtractMismatch();
+        if (this.#next !== this.files.length || this.#at !== 0) throw new ExtractMismatch();
     }
 }
 

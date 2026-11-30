@@ -3,8 +3,8 @@
 //! same bytes by SHA-256, the same entries left out, or the same refusal. The committed fixtures
 //! are read from disk; the large ones are written here, as make.ts writes them.
 
-use super::super::archive::tests::{deflated_zeros, large, stored, write_zip, Spec};
-use super::super::archive::{RangeRead, ZipArchiveSession};
+use super::super::archive::tests::{deflated_text, deflated_zeros, large, stored, write_zip, Spec};
+use super::super::archive::{EntrySink, LocalSource, RangeRead, ZipArchiveSession};
 use super::*;
 use crate::tools::tools::RunControl;
 use sha2::{Digest, Sha256};
@@ -70,6 +70,28 @@ fn bytes_of(name: &str) -> Vec<u8> {
                 .collect::<Vec<_>>(),
             false,
         ),
+        // make.ts's: 300 MiB of one 4 KiB pattern, past what is held, and a small file beside it.
+        "extract-stream.zip" => {
+            let (packed, crc) = deflated_blocks(&pattern(), 300);
+            write_zip(
+                &[
+                    Spec {
+                        name: "big/stream.bin".into(),
+                        method: 8,
+                        packed,
+                        size: 300 * MIB,
+                        crc,
+                        zip64: false,
+                        comment: vec![],
+                    },
+                    deflated_text(
+                        "small.txt",
+                        "Beside a file too large to hold.\nHUSHOS-CANARY-ZIP-5b1e9c\n",
+                    ),
+                ],
+                false,
+            )
+        }
         "zeros-1g.zip" | "zip64-5g.zip" | "entries-100001.zip" => large(name),
         _ => std::fs::read(fixture_dir().join(name)).unwrap(),
     }
@@ -87,11 +109,18 @@ struct Made {
     files: Vec<(String, u64, String)>,
 }
 
-/* What extracting `bytes` makes, or the code it stops with: the phones' steps, in their order. */
+/*
+ * What extracting `bytes` makes, or the code it stops with: the phones' steps, in their order. A
+ * file is held whole up to `hold`, and streamed past it a piece at a time, as the phones do.
+ */
 fn extract(bytes: &[u8], password: Option<&[u8]>) -> Result<Made, String> {
+    extract_holding(bytes, password, EXTRACT_HOLD_BYTES, EXTRACT_PIECE_BYTES)
+}
+
+fn extract_holding(bytes: &[u8], password: Option<&[u8]>, hold: u64, piece: usize) -> Result<Made, String> {
     let source: Vec<u8> = bytes.to_vec();
     let zip = Zip::open(&source).map_err(code)?;
-    let plan = zip.extraction_plan(EXTRACT_MAX_ENTRY_BYTES).map_err(code)?;
+    let plan = zip.extraction_plan().map_err(code)?;
     if plan.locked {
         let Some(password) = password else { return Err("password".into()) };
         if !zip.unlock(&source, password, plan.locked_index).map_err(code)? {
@@ -102,10 +131,21 @@ fn extract(bytes: &[u8], password: Option<&[u8]>) -> Result<Made, String> {
     let (_, paths) = plan_paths(&plan);
     let mut files = Vec::new();
     for (file, path) in plan.files.iter().zip(paths) {
-        let out = zip
-            .extract(&source, file.index, EXTRACT_MAX_ENTRY_BYTES, held.as_deref().map(Vec::as_slice))
-            .map_err(code)?;
-        files.push((path, out.len() as u64, hex(&Sha256::digest(&out))));
+        let used = held.as_deref().map(Vec::as_slice);
+        if file.size <= hold {
+            let out = zip.extract(&source, file.index, hold, used).map_err(code)?;
+            files.push((path, out.len() as u64, hex(&Sha256::digest(&out))));
+            continue;
+        }
+        let mut digest = Sha256::new();
+        let mut size = 0u64;
+        zip.extract_to(&source, file.index, used, piece, &mut |bytes| {
+            size += bytes.len() as u64;
+            digest.update(&bytes);
+            Ok(())
+        })
+        .map_err(code)?;
+        files.push((path, size, hex(&digest.finalize())));
     }
     Ok(Made { plan, files })
 }
@@ -123,9 +163,17 @@ fn every_fixture_extracts_as_extract_json_says() {
         let password = expected["password"].as_bool().unwrap_or(false).then_some(PASSWORD);
         if outcome == "ok-but-no-room" {
             let zip = Zip::open(&bytes).unwrap();
-            let plan = zip.extraction_plan(EXTRACT_MAX_ENTRY_BYTES).unwrap();
+            let plan = zip.extraction_plan().unwrap();
             assert!(plan.total > 2 * GIB && plan.total <= 4 * GIB, "{name}");
             continue;
+        }
+        // Streamed (in seven-byte pieces) the same as held: the same files, the same refusal.
+        if bytes.len() < 4 * MIB as usize {
+            assert_eq!(
+                extract_holding(&bytes, password, 0, 7).map(|made| made.files),
+                extract(&bytes, password).map(|made| made.files),
+                "{name}: streamed"
+            );
         }
         let made = extract(&bytes, password);
         let Ok(made) = made else {
@@ -223,8 +271,8 @@ fn entry(index: u32, path: &str) -> PlanEntry {
     }
 }
 
-fn refusal(entries: &[PlanEntry], entry_max: u64) -> String {
-    match plan_extraction(entries, entry_max) {
+fn refusal(entries: &[PlanEntry]) -> String {
+    match plan_extraction(entries) {
         Ok(_) => "planned".into(),
         Err(error) => code(error),
     }
@@ -233,13 +281,13 @@ fn refusal(entries: &[PlanEntry], entry_max: u64) -> String {
 #[test]
 fn the_caps_hold_at_their_boundaries() {
     let many = |count: u32| (0..count).map(|i| entry(i, &format!("f{i}"))).collect::<Vec<_>>();
-    assert_eq!(refusal(&many(10_000), EXTRACT_MAX_ENTRY_BYTES), "planned");
-    assert_eq!(refusal(&many(10_001), EXTRACT_MAX_ENTRY_BYTES), "too-many-entries");
+    assert_eq!(refusal(&many(10_000)), "planned");
+    assert_eq!(refusal(&many(10_001)), "too-many-entries");
+    // No cap on one entry: past what is held, it streams. Only the total holds it.
     let sized = |size: u64| vec![PlanEntry { size, packed: size, ..entry(0, "a") }];
-    assert_eq!(refusal(&sized(256 * MIB), EXTRACT_MAX_ENTRY_BYTES), "planned");
-    assert_eq!(refusal(&sized(256 * MIB + 1), EXTRACT_MAX_ENTRY_BYTES), "entry-too-large");
-    // A phone's own, lower cap.
-    assert_eq!(refusal(&sized(65 * MIB), 64 * MIB), "entry-too-large");
+    assert_eq!(refusal(&sized(256 * MIB + 1)), "planned");
+    assert_eq!(refusal(&sized(4 * GIB)), "planned");
+    assert_eq!(refusal(&sized(4 * GIB + 1)), "too-large");
     let sixteen = |extra: bool| {
         let mut all: Vec<PlanEntry> = (0..16)
             .map(|i| PlanEntry { size: 256 * MIB, packed: 256 * MIB, ..entry(i, &format!("f{i}")) })
@@ -249,23 +297,22 @@ fn the_caps_hold_at_their_boundaries() {
         }
         all
     };
-    assert_eq!(refusal(&sixteen(false), EXTRACT_MAX_ENTRY_BYTES), "planned");
-    assert_eq!(refusal(&sixteen(true), EXTRACT_MAX_ENTRY_BYTES), "too-large");
+    assert_eq!(refusal(&sixteen(false)), "planned");
+    assert_eq!(refusal(&sixteen(true)), "too-large");
     let ratio = |size: u64| vec![PlanEntry { size, packed: 10_000, ..entry(0, "a") }];
-    assert_eq!(refusal(&ratio(2_000_000), EXTRACT_MAX_ENTRY_BYTES), "planned");
-    assert_eq!(refusal(&ratio(2_000_001), EXTRACT_MAX_ENTRY_BYTES), "ratio");
+    assert_eq!(refusal(&ratio(2_000_000)), "planned");
+    assert_eq!(refusal(&ratio(2_000_001)), "ratio");
     let deep =
         |count: u32| (0..count).map(|i| entry(i, &format!("{i}/{}f", "d/".repeat(9)))).collect::<Vec<_>>();
-    assert_eq!(refusal(&deep(1_000), EXTRACT_MAX_ENTRY_BYTES), "planned");
+    assert_eq!(refusal(&deep(1_000)), "planned");
     let mut over = deep(1_000);
     over.push(entry(1_000, "one/more"));
-    assert_eq!(refusal(&over, EXTRACT_MAX_ENTRY_BYTES), "too-many-folders");
+    assert_eq!(refusal(&over), "too-many-folders");
 }
 
 #[test]
 fn names_in_a_folder_follow_the_web() {
-    let paths =
-        |entries: &[PlanEntry]| plan_paths(&plan_extraction(entries, EXTRACT_MAX_ENTRY_BYTES).unwrap());
+    let paths = |entries: &[PlanEntry]| plan_paths(&plan_extraction(entries).unwrap());
     let (folders, mut files) = paths(&[entry(0, "same/inner.txt"), entry(1, "same")]);
     files.sort();
     assert_eq!(folders, ["same"]);
@@ -284,7 +331,7 @@ fn names_in_a_folder_follow_the_web() {
 fn ten_thousand_files_of_one_name_are_numbered_once_each() {
     let mut entries = vec![entry(0, "a (3).txt")];
     entries.extend((1..10_000).map(|i| entry(i, "a.txt")));
-    let plan = plan_extraction(&entries, EXTRACT_MAX_ENTRY_BYTES).unwrap();
+    let plan = plan_extraction(&entries).unwrap();
     let names: std::collections::HashSet<String> =
         plan.files.iter().map(|file| file.name.to_lowercase()).collect();
     assert_eq!(names.len(), 10_000);
@@ -300,7 +347,7 @@ fn a_dotfile_is_numbered_after_its_leading_dots_into_a_name_the_path_function_ma
     let names =
         ["..hidden", "..hidden", "...", "...", ".gitignore", ".gitignore", ".env.local", ".env.local"];
     let entries: Vec<PlanEntry> = names.iter().enumerate().map(|(i, name)| entry(i as u32, name)).collect();
-    let plan = plan_extraction(&entries, EXTRACT_MAX_ENTRY_BYTES).unwrap();
+    let plan = plan_extraction(&entries).unwrap();
     let mut made: Vec<String> = plan.files.iter().map(|file| file.name.clone()).collect();
     made.sort();
     let mut wanted = vec![
@@ -326,35 +373,163 @@ fn the_phones_limits_follow_memory() {
     let gib = GIB;
     assert_eq!(
         extract_limits(2 * gib),
-        ExtractLimits { entry_bytes: 128 * MIB, card_bytes: 512 * MIB, ..extract_limits(8 * gib) }
+        ExtractLimits { hold_bytes: 128 * MIB, card_bytes: 512 * MIB, ..extract_limits(8 * gib) }
     );
-    assert_eq!(extract_limits(8 * gib).entry_bytes, 256 * MIB);
+    assert_eq!(extract_limits(8 * gib).hold_bytes, 256 * MIB);
     assert_eq!(extract_limits(8 * gib).card_bytes, gib);
-    assert_eq!(extract_limits(512 * MIB).entry_bytes, 64 * MIB);
+    assert_eq!(extract_limits(512 * MIB).hold_bytes, 64 * MIB);
+}
+
+struct Local(Vec<u8>);
+impl LocalSource for Local {
+    fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&self, offset: u64, length: u64) -> std::result::Result<Vec<u8>, crate::FetchError> {
+        Ok(self.0.read_at(offset, length).unwrap())
+    }
+}
+
+fn session_of(bytes: Vec<u8>) -> (Arc<ZipArchiveSession>, Arc<RunControl>) {
+    let control = RunControl::new(30_000, None);
+    (ZipArchiveSession::open_local(Arc::new(Local(bytes)), control.clone()).unwrap(), control)
 }
 
 #[test]
-fn a_session_extracts_a_planned_file_and_refuses_one_past_its_cap() {
+fn a_session_extracts_a_planned_file_and_refuses_to_hold_one_past_its_cap() {
     let bytes = std::fs::read(fixture_dir().join("extract-tree.zip")).unwrap();
-    struct Local(Vec<u8>);
-    impl super::super::archive::LocalSource for Local {
-        fn size(&self) -> u64 {
-            self.0.len() as u64
-        }
-        fn read_at(&self, offset: u64, length: u64) -> std::result::Result<Vec<u8>, crate::FetchError> {
-            Ok(self.0.read_at(offset, length).unwrap())
-        }
-    }
-    let control = RunControl::new(30_000, None);
-    let session = ZipArchiveSession::open_local(Arc::new(Local(bytes)), control.clone()).unwrap();
-    let plan = session.extraction_plan(EXTRACT_MAX_ENTRY_BYTES).unwrap();
+    let (session, control) = session_of(bytes);
+    let plan = session.extraction_plan().unwrap();
     let first = &plan.files[0];
-    let out = session.extract_file(first.index, EXTRACT_MAX_ENTRY_BYTES, control.clone()).unwrap();
+    let out = session.extract_file(first.index, EXTRACT_HOLD_BYTES, control.clone()).unwrap();
     assert_eq!(out.len() as u64, first.size);
-    // A cap below the entry's size refuses it before a byte is read.
+    // A cap below the entry's size refuses to hold it before a byte is read: it streams instead.
     let refused = session.extract_file(first.index, first.size - 1, control.clone());
     assert_eq!(refused.err().map(code).as_deref(), Some("entry-too-large"));
     // A cancelled run reads nothing more.
     control.cancel();
-    assert!(session.extract_file(first.index, EXTRACT_MAX_ENTRY_BYTES, control).is_err());
+    assert!(session.extract_file(first.index, EXTRACT_HOLD_BYTES, control).is_err());
+}
+
+/* What a streamed entry handed the app: every piece, in order. */
+#[derive(Default)]
+struct Pieces(std::sync::Mutex<Vec<Vec<u8>>>);
+impl EntrySink for Pieces {
+    fn write(&self, chunk: Vec<u8>) -> std::result::Result<(), crate::FetchError> {
+        self.0.lock().unwrap().push(chunk);
+        Ok(())
+    }
+}
+impl Pieces {
+    fn bytes(&self) -> u64 {
+        self.0.lock().unwrap().iter().map(|piece| piece.len() as u64).sum()
+    }
+}
+
+/* `block` repeated `mib` times, deflated a MiB at a time (as deflated_zeros does), with its CRC. */
+fn deflated_blocks(block: &[u8], mib: u64) -> (Vec<u8>, u32) {
+    assert_eq!(block.len() as u64, MIB);
+    let mut compressor = flate2::Compress::new(flate2::Compression::best(), false);
+    let mut one = Vec::with_capacity(block.len());
+    compressor.compress_vec(block, &mut one, flate2::FlushCompress::Full).unwrap();
+    let mut out = Vec::with_capacity(one.len() * mib as usize + 2);
+    for _ in 0..mib {
+        out.extend_from_slice(&one);
+    }
+    out.extend_from_slice(&[0x03, 0x00]);
+    let mut unit = crc32fast::Hasher::new();
+    unit.update(block);
+    let mut total = crc32fast::Hasher::new();
+    for _ in 0..mib {
+        total.combine(&unit);
+    }
+    (out, total.finalize())
+}
+
+/* A MiB that deflates about 70:1: 4 KiB that look like nothing, over and over (under the plan's 200:1). */
+fn pattern() -> Vec<u8> {
+    fixed(77, 4096).repeat(256)
+}
+
+fn deflated_entry(name: &str, packed: Vec<u8>, size: u64, crc: u32) -> Vec<u8> {
+    write_zip(
+        &[Spec { name: name.into(), method: 8, packed, size, crc, zip64: false, comment: vec![] }],
+        false,
+    )
+}
+
+#[test]
+fn an_entry_past_the_old_cap_streams_byte_exact_a_mib_at_a_time() {
+    let block = pattern();
+    let mib = 300;
+    let (packed, crc) = deflated_blocks(&block, mib);
+    let size = mib * MIB;
+    assert!(size > EXTRACT_HOLD_BYTES && size <= 200 * packed.len() as u64);
+    let (session, control) = session_of(deflated_entry("big.bin", packed, size, crc));
+    // Planned, never refused for its size.
+    let plan = session.extraction_plan().unwrap();
+    assert_eq!(plan.files.len(), 1);
+    assert_eq!(plan.files[0].size, size);
+    // Held, it is refused; streamed, it comes whole, each byte where the archive has it.
+    let held = session.extract_file(plan.files[0].index, EXTRACT_HOLD_BYTES, control.clone());
+    assert_eq!(held.err().map(code).as_deref(), Some("entry-too-large"));
+    struct Checked {
+        block: Vec<u8>,
+        at: std::sync::Mutex<(u64, usize)>,
+    }
+    impl EntrySink for Checked {
+        fn write(&self, chunk: Vec<u8>) -> std::result::Result<(), crate::FetchError> {
+            let mut at = self.at.lock().unwrap();
+            let start = (at.0 % MIB) as usize;
+            // A piece is never longer than a MiB, so it spans at most the end of one block and the start of the next.
+            let first = (self.block.len() - start).min(chunk.len());
+            assert_eq!(&chunk[..first], &self.block[start..start + first], "at {}", at.0);
+            assert_eq!(&chunk[first..], &self.block[..chunk.len() - first], "at {}", at.0);
+            at.0 += chunk.len() as u64;
+            at.1 += 1;
+            assert!(chunk.len() as u64 == MIB || at.0 == 300 * MIB, "a short piece before the end");
+            Ok(())
+        }
+    }
+    let sink = Arc::new(Checked { block, at: std::sync::Mutex::new((0, 0)) });
+    session.extract_file_to(plan.files[0].index, sink.clone(), control).unwrap();
+    assert_eq!(*sink.at.lock().unwrap(), (size, 300));
+}
+
+#[test]
+fn a_streamed_entry_that_lies_about_its_size_or_crc_never_hands_over_its_bytes_whole() {
+    // Three MiB and a half: three whole pieces and a last one.
+    let data = fixed(5, 3 * MIB as usize + MIB as usize / 2);
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut encoder, &data).unwrap();
+    let packed = encoder.finish().unwrap();
+    let crc = crc32fast::hash(&data);
+    let real = data.len() as u64;
+    let cases: [(&str, u64, u32, &str); 4] = [
+        // As it is: streamed whole.
+        ("true.bin", real, crc, "ok"),
+        // Declaring fewer bytes than the stream holds: refused at the byte past them.
+        ("long.bin", 3 * MIB, crc, "size"),
+        // Declaring more than it holds: the stream ends short.
+        ("short.bin", real + 1, crc, "short"),
+        // The right size, the wrong CRC: found at the end, after every byte came.
+        ("crc.bin", real, crc ^ 1, "crc"),
+    ];
+    for (name, declared, crc, outcome) in cases {
+        let (session, control) = session_of(deflated_entry(name, packed.clone(), declared, crc));
+        let plan = session.extraction_plan().unwrap();
+        let sink = Arc::new(Pieces::default());
+        let result = session.extract_file_to(plan.files[0].index, sink.clone(), control);
+        if outcome == "ok" {
+            result.unwrap();
+            assert_eq!(sink.0.lock().unwrap().concat(), data, "{name}");
+            continue;
+        }
+        assert_eq!(result.err().map(code).as_deref(), Some(outcome), "{name}");
+        // Never the declared bytes in full: an upload of it can't complete.
+        assert!(sink.bytes() < declared, "{name}: {} of {declared} handed over", sink.bytes());
+        // What it did hand over is the entry's own, in order: nothing past the declared size.
+        let handed = sink.0.lock().unwrap().concat();
+        assert_eq!(&handed[..], &data[..handed.len()], "{name}");
+    }
 }

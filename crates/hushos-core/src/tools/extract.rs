@@ -1,12 +1,13 @@
 //! Extracting a zip into a new folder (docs/file-tools-design.md, feature (d) and section 3): the
 //! plan made from the archive's listing before anything is created, and each planned file
-//! inflated whole, one at a time. The twin of apps/web/src/lib/extract/plan.ts and engine.ts, held
-//! to the same plans and bytes by the fixtures in e2e/fixtures/archives and their extract.json.
-//! Change one, change both.
+//! inflated in turn: whole when it is small enough to hold (`extract_limits`' `hold_bytes`), else
+//! a piece at a time into the app's upload (`ZipArchiveSession::extract_file_to`). The twin of
+//! apps/web/src/lib/extract/plan.ts and engine.ts, held to the same plans and bytes by the fixtures
+//! in e2e/fixtures/archives and their extract.json. Change one, change both.
 //!
-//! - The caps first, on what the directory declares: at most 10,000 entries, 256 MiB an entry (less
-//!   on a phone with little memory, `extract_limits`), 4 GiB in all, and a declared ratio of at most
-//!   200:1 once an entry declares over 1 MiB. A kept file HushOS can't decode refuses the run.
+//! - The caps first, on what the directory declares: at most 10,000 entries, 4 GiB in all, and a
+//!   declared ratio of at most 200:1 once an entry declares over 1 MiB. No cap on one entry: one
+//!   too large to hold streams. A kept file HushOS can't decode refuses the run.
 //! - One path function (`entry_path`): backslashes separate; an absolute path, a drive letter, a UNC
 //!   path or any `..` is refused, never resolved; `.` and empty parts go; each part is made safe as
 //!   a download's name is (`save_name`); more than 32 parts refuses the entry.
@@ -24,8 +25,11 @@ const GIB: u64 = 1024 * MIB;
 
 /// At most this many entries in an archive to extract.
 pub const EXTRACT_MAX_ENTRIES: u64 = 10_000;
-/// At most this many bytes declared by one entry (a phone with little memory takes less).
-pub const EXTRACT_MAX_ENTRY_BYTES: u64 = 256 * MIB;
+/// At most this many bytes declared by an entry held whole while it uploads (a phone with little
+/// memory holds less); a larger one streams (`ZipArchiveSession::extract_file_to`).
+pub const EXTRACT_HOLD_BYTES: u64 = 256 * MIB;
+/// How much of a streamed entry is handed to the app at a time.
+pub(crate) const EXTRACT_PIECE_BYTES: usize = MIB as usize;
 /// At most this many bytes declared in all.
 pub const EXTRACT_MAX_TOTAL_BYTES: u64 = 4 * GIB;
 /// At most this many parts in a path kept.
@@ -89,13 +93,14 @@ pub struct ExtractPlan {
     pub locked_index: Option<u32>,
 }
 
-/// The caps for extraction on a phone, by its memory. An entry is held whole while it uploads, so
-/// one is at most a sixteenth of the device's memory (64 to 256 MiB), and the sheet asks first past
-/// a quarter of it (256 MiB to 1 GiB) declared in all. The rest are section 3's, as on the web.
+/// The caps for extraction on a phone, by its memory. An entry of at most a sixteenth of the
+/// device's memory (64 to 256 MiB) is held whole while it uploads; a larger one streams, a piece at
+/// a time. The sheet asks first past a quarter of memory (256 MiB to 1 GiB) declared in all. The
+/// rest are section 3's, as on the web.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ExtractLimits {
-    pub entry_bytes: u64,
+    pub hold_bytes: u64,
     pub card_bytes: u64,
     pub total_bytes: u64,
     pub entries: u64,
@@ -107,7 +112,7 @@ pub struct ExtractLimits {
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn extract_limits(memory_bytes: u64) -> ExtractLimits {
     ExtractLimits {
-        entry_bytes: (memory_bytes / 16).clamp(64 * MIB, EXTRACT_MAX_ENTRY_BYTES),
+        hold_bytes: (memory_bytes / 16).clamp(64 * MIB, EXTRACT_HOLD_BYTES),
         card_bytes: (memory_bytes / 4).clamp(256 * MIB, EXTRACT_CARD_BYTES),
         total_bytes: EXTRACT_MAX_TOTAL_BYTES,
         entries: EXTRACT_MAX_ENTRIES,
@@ -258,12 +263,11 @@ pub(crate) fn shown_path(path: &str) -> String {
 }
 
 /// The plan, or the run's refusal. The caps are weighed in the web's order: the count, then each
-/// kept file's method and encryption, its size, the total, its declared ratio; then the folders.
-pub(crate) fn plan_extraction(entries: &[PlanEntry], entry_max: u64) -> Result<ExtractPlan, ArchiveError> {
+/// kept file's method and encryption, the total, each declared ratio; then the folders.
+pub(crate) fn plan_extraction(entries: &[PlanEntry]) -> Result<ExtractPlan, ArchiveError> {
     if entries.len() as u64 > EXTRACT_MAX_ENTRIES {
         return plan_refused("too-many-entries");
     }
-    let entry_max = entry_max.min(EXTRACT_MAX_ENTRY_BYTES);
     let mut left = Vec::new();
     let mut mac = 0u32;
     let mut kept: Vec<(&PlanEntry, Vec<String>)> = Vec::new();
@@ -302,9 +306,6 @@ pub(crate) fn plan_extraction(entries: &[PlanEntry], entry_max: u64) -> Result<E
     }
     let mut total = 0u64;
     for (entry, _) in files() {
-        if entry.size > entry_max {
-            return plan_refused("entry-too-large");
-        }
         total = total.saturating_add(entry.size);
     }
     if total > EXTRACT_MAX_TOTAL_BYTES {
@@ -430,10 +431,10 @@ pub(crate) fn plan_entries(listing: &Listing) -> Vec<PlanEntry> {
 }
 
 impl Zip {
-    /// The plan for extracting this archive, under an entry cap of `entry_max` bytes.
-    pub(crate) fn extraction_plan(&self, entry_max: u64) -> Result<ExtractPlan, ArchiveError> {
+    /// The plan for extracting this archive.
+    pub(crate) fn extraction_plan(&self) -> Result<ExtractPlan, ArchiveError> {
         let listing = self.listing()?;
-        plan_extraction(&plan_entries(&listing), entry_max)
+        plan_extraction(&plan_entries(&listing))
     }
 }
 

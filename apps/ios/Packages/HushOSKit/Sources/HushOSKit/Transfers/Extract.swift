@@ -7,14 +7,22 @@ import HushOSCore
  * inside. The plan is the core's (`ZipArchiveSession.extractionPlan`: the caps, the one path
  * function, names in a folder, what is left out), held to the web's by the shared fixtures. Every
  * cap is checked, and the room for every file declared, before anything is made; then the folders,
- * then each file inflated whole (`extractFile`, its size, CRC or AES code checked to its end),
- * charged to the process's budget (at most 512 MB waiting for upload) and saved into its folder.
+ * then each file: inflated whole when it is small enough to hold (`extractFile`, its size, CRC or
+ * AES code checked to its end), else streamed into its upload a MiB at a time as it is inflated
+ * (`extractFileTo` into an EntryStream, its last bytes handed over only once it checked out); each
+ * charged to the process's budget for what it holds (at most 512 MB waiting for upload) and saved
+ * into its folder.
  * The reading is one tool run (ToolRuns). Any failure, Stop, a 402 or a sign-out cancels the save
  * run, which deletes the new folder with everything in it: all or nothing.
  */
 public enum Extract {
-    /* This phone's caps: an entry at most a sixteenth of its memory, the card past a quarter (the core's extractLimits). */
+    /* This phone's caps: an entry held whole up to a sixteenth of its memory, the card past a quarter (the core's extractLimits). */
     public static let limits = extractLimits(memoryBytes: ProcessInfo.processInfo.physicalMemory)
+    /*
+     * What a streamed file holds at most while it uploads, charged to the budget for it: the stream's 8 MiB between the
+     * core and the upload, the chunk being sealed and its sealed copy kept for a resend.
+     */
+    static let streamBytes: UInt64 = 24 << 20
 
     private static let types: Set<String> = ["application/zip", "application/x-zip-compressed"]
 
@@ -43,8 +51,6 @@ public enum Extract {
     public static func words(_ code: String) -> String {
         switch code {
         case "too-many-entries": "This archive has more than 10,000 items, too many to extract here. \(onComputer)"
-        case "entry-too-large":
-            "An item in this archive is larger than \(ByteCountFormatter.string(fromByteCount: Int64(limits.entryBytes), countStyle: .binary)), too large to extract here. \(onComputer)"
         case "too-large": "This archive expands to more than 4 GB, too much to extract here. \(onComputer)"
         case "ratio": "An item in this archive expands far more than ordinary files do, which is how some zip bombs work. HushOS won’t extract it."
         case "method": "This archive uses a kind of compression HushOS can’t open. \(onComputer)"
@@ -146,11 +152,10 @@ public enum Extract {
         let open = try await OpenArchive.open(archive, vault: vault)
         defer { open.close() }
         let kept = Kept()
-        let entryBytes = limits.entryBytes
         do {
             let look = try await ToolRuns.shared.run("Reading \(archive.name)") { control in
                 try reading(open, control, kept: kept) { session in
-                    let plan = try session.extractionPlan(entryBytes: entryBytes)
+                    let plan = try session.extractionPlan()
                     var said = Password.none
                     if plan.locked {
                         if let password, !password.isEmpty {
@@ -238,13 +243,13 @@ public enum Extract {
         defer { open.close() }
         let kept = Kept()
         let saving = Saving()
-        let entryBytes = limits.entryBytes
+        let holdBytes = limits.holdBytes
         let name = folderName(for: archive.name)
         let holder = RunHolder()
         let job = Task<Extracted, Error> {
             let left = try await ToolRuns.shared.run("Extracting \(archive.name)") { control in
                 try reading(open, control, kept: kept) { session -> [ExtractLeft] in
-                    let plan = try session.extractionPlan(entryBytes: entryBytes)
+                    let plan = try session.extractionPlan()
                     if plan.locked {
                         guard let password, !password.isEmpty else { kept.refuse("password"); throw ExtractRefused(words("password")) }
                         guard try session.unlock(password: password, index: plan.lockedIndex, control: control) else {
@@ -283,13 +288,29 @@ public enum Extract {
                         if let failure = saving.failure { throw failure }
                         try saving.slot(control)
                         let lease = ImagesPdf.Lease()
+                        let into = folders[Int(file.folder)]
+                        let count = plan.files.count
+                        // Held whole, the file's declared size is charged; streamed, only what its stream holds.
+                        let held = file.size <= holdBytes
+                        let charge = held ? file.size : streamBytes
                         do {
-                            // The file's declared size is reserved before a byte is inflated: waits while the process holds
-                            // 512 MB of results not yet uploaded, so a third large file never sits in memory beside two.
-                            lease.take(file.size, try ToolRuns.budget.produce(bytes: file.size, control: control))
-                            let bytes = try session.extractFile(index: file.index, entryBytes: entryBytes, control: control)
-                            let into = folders[Int(file.folder)]
-                            let count = plan.files.count
+                            // Charged before a byte is inflated: waits while the process holds 512 MB of results not yet
+                            // uploaded, so a third large file never sits in memory beside two.
+                            lease.take(charge, try ToolRuns.budget.produce(bytes: charge, control: control))
+                        } catch {
+                            lease.release()
+                            saving.freeSlot()
+                            throw error
+                        }
+                        if held {
+                            let bytes: Data
+                            do {
+                                bytes = try session.extractFile(index: file.index, holdBytes: holdBytes, control: control)
+                            } catch {
+                                lease.release()
+                                saving.freeSlot()
+                                throw error
+                            }
                             saving.add(Task {
                                 defer {
                                     lease.release()
@@ -305,9 +326,33 @@ public enum Extract {
                                     saving.fail(error)
                                 }
                             })
+                            continue
+                        }
+                        // Too large to hold: its upload reads it as the core inflates it, on this thread.
+                        let stream = EntryStream(size: file.size, control: control)
+                        saving.add(Task {
+                            defer {
+                                lease.release()
+                                saving.freeSlot()
+                            }
+                            do {
+                                try open.stands()
+                                _ = try await run.file(streaming: stream, name: file.name, mime: nil, sources: sources, in: into)
+                                progress(.files(done: saving.landed(), of: count))
+                            } catch {
+                                // The entry refused or the run stopped (said by the run) is never the save path's failure.
+                                if !stream.abandoned { kept.save(error) }
+                                saving.fail(error)
+                                stream.fail(error)
+                            }
+                        })
+                        do {
+                            try session.extractFileTo(index: file.index, sink: stream, control: control)
+                            // Every byte came and checked out: its last chunk may go.
+                            stream.finish()
                         } catch {
-                            lease.release()
-                            saving.freeSlot()
+                            // Nothing of it completes: its upload fails reading, and is aborted.
+                            stream.abandon(error)
                             throw error
                         }
                     }

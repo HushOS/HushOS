@@ -5,7 +5,12 @@ import { basename, dirname, join } from 'node:path';
 import { S3Client, SQL } from 'bun';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import table from './fixtures/archives/extract.json';
-import { CANARY as CANARY_TEXT, FIXTURE_DIR, writeFixture } from './fixtures/archives/make';
+import {
+    CANARY as CANARY_TEXT,
+    FIXTURE_DIR,
+    streamedFile,
+    writeFixture,
+} from './fixtures/archives/make';
 import { e2eDatabase, grip, newPersistentContext, registerAccount } from './helpers';
 
 /*
@@ -13,7 +18,8 @@ import { e2eDatabase, grip, newPersistentContext, registerAccount } from './help
  * extract.json: the tree recreated byte for byte (read back through a download of the new folder,
  * by SHA-256); paths and links cleaned as section 3 says, and named in the run's summary; a bomb, a
  * declared ratio and a run that doesn't fit refused before anything is made; damage found while
- * inflating, and a cancel half-way, leaving nothing in Drive; the password asked for. Then the
+ * inflating, and a cancel half-way, leaving nothing in Drive; the password asked for; a file past
+ * what is held whole (300 MiB) streamed into its upload and read back byte for byte. Then the
  * plaintext checks, after a cancelled run too: the fixtures' canary is in no stored object,
  * IndexedDB, Cache Storage, the private file system or the browser's profile on disk.
  */
@@ -133,6 +139,7 @@ test.beforeAll(async ({ playwright, browserName, launchOptions }) => {
     downloads = mkdtempSync(join(tmpdir(), 'hushos-extract-downloads-'));
     large = mkdtempSync(join(tmpdir(), 'hushos-extract-large-'));
     const roomy = writeFixture('extract-roomy.zip', large);
+    const streamed = writeFixture('extract-stream.zip', large);
     const use = test.info().project.use;
     context = await newPersistentContext(playwright[browserName], profile, {
         ...launchOptions,
@@ -148,8 +155,8 @@ test.beforeAll(async ({ playwright, browserName, launchOptions }) => {
     await page
         .locator('input[type=file]')
         .first()
-        .setInputFiles([...FILES.map((name) => join(FIXTURE_DIR, name)), roomy]);
-    for (const name of [...FILES, 'extract-roomy.zip'])
+        .setInputFiles([...FILES.map((name) => join(FIXTURE_DIR, name)), roomy, streamed]);
+    for (const name of [...FILES, 'extract-roomy.zip', 'extract-stream.zip'])
         await expect(row(page, name)).toBeVisible({ timeout: 120_000 });
     await expect(transfers(page)).toContainText(/uploaded/, { timeout: 120_000 });
     await page.getByRole('button', { name: 'Clear finished' }).click();
@@ -212,6 +219,25 @@ test('the tree is recreated in a new folder, byte for byte, in a tools worker th
     await expect(page.locator('[data-node-id]')).toHaveCount(0);
     await page.goto('/app/drive');
     await expect(row(page, 'extract-tree.zip')).toBeVisible({ timeout: 30_000 });
+});
+
+test('a file past what is held whole streams into its upload, and downloads back byte for byte', async () => {
+    // 300 MiB inflated, sealed and sent a piece at a time, then 300 MiB read back.
+    test.setTimeout(600_000);
+    await openExtract(page, 'extract-stream.zip');
+    const form = dialog(page);
+    await expect(form).toContainText('2 files, 1 folder', { timeout: 30_000 });
+    await form.getByRole('button', { name: 'Extract', exact: true }).click();
+    await expect(transfers(page)).toContainText('Extracted into “extract-stream”', {
+        timeout: 420_000,
+    });
+    const got = await downloaded(page, 'extract-stream');
+    const want = streamedFile();
+    expect(got.files[`extract-stream/${want.path}`]).toBe(want.sha256);
+    expect(Object.keys(got.files).sort()).toEqual([
+        `extract-stream/${want.path}`,
+        'extract-stream/small.txt',
+    ]);
 });
 
 test('paths and links are cleaned as section 3 says, and what was left out is named', async () => {

@@ -23,18 +23,26 @@ import java.util.concurrent.atomic.AtomicReference
  * it, named after it ("Photos.zip" is "Photos", the next free name there), its tree made inside. The
  * plan is the core's (ZipArchiveSession.extractionPlan: the caps, the one path function, names in a
  * folder, what is left out), held to the web's by the shared fixtures. Every cap is checked, and the
- * room for every file declared, before anything is made; then the folders, then each file inflated
- * whole (extractFile: its size, CRC or AES code checked to its end), charged to the process's budget
- * (at most 512 MB waiting for upload) and saved into its folder. The reading is one tool run
+ * room for every file declared, before anything is made; then the folders, then each file: inflated
+ * whole when it is small enough to hold (extractFile: its size, CRC or AES code checked to its end),
+ * else streamed into its upload a MiB at a time as it is inflated (extractFileTo into an EntryStream,
+ * its last bytes handed over only once it checked out); each charged to the process's budget for what
+ * it holds (at most 512 MB waiting for upload) and saved into its folder. The reading is one tool run
  * (ToolRuns). Any failure, Stop, a 402 or a sign-out cancels the save run, which deletes the new
  * folder with everything in it: all or nothing.
  */
 object Extract {
-    /* This phone's caps: the core's by its memory, an entry no larger than a third of the app's heap (one Java array). */
+    /* This phone's caps: the core's by its memory, an entry held whole no larger than a third of the app's heap (one Java array). */
     fun limits(deviceMemory: Long, heapBytes: Long): ExtractLimits {
         val core = extractLimits(deviceMemory.toULong())
-        return core.copy(entryBytes = minOf(core.entryBytes, (heapBytes / 3).coerceAtLeast(1).toULong()))
+        return core.copy(holdBytes = minOf(core.holdBytes, (heapBytes / 3).coerceAtLeast(1).toULong()))
     }
+
+    /*
+     * What a streamed file holds at most while it uploads, charged for it: the stream's 8 MiB between the core and the
+     * upload, the chunk being sealed and its sealed copy kept for a resend.
+     */
+    const val STREAM_BYTES = 24L shl 20
 
     private val types = setOf("application/zip", "application/x-zip-compressed")
 
@@ -62,9 +70,8 @@ object Extract {
     private const val ON_COMPUTER = "Download it to extract it on your computer."
 
     /* The words for a refusal, as the web's extractRefusals (lib/extract/words.ts) and iOS's Extract.words. */
-    fun words(code: String, entryBytes: ULong = 256uL shl 20): String = when (code) {
+    fun words(code: String): String = when (code) {
         "too-many-entries" -> "This archive has more than 10,000 items, too many to extract here. $ON_COMPUTER"
-        "entry-too-large" -> "An item in this archive is larger than ${entryBytes.toLong() shr 20} MB, too large to extract here. $ON_COMPUTER"
         "too-large" -> "This archive expands to more than 4 GB, too much to extract here. $ON_COMPUTER"
         "ratio" -> "An item in this archive expands far more than ordinary files do, which is how some zip bombs work. HushOS won’t extract it."
         "method" -> "This archive uses a kind of compression HushOS can’t open. $ON_COMPUTER"
@@ -122,7 +129,7 @@ object Extract {
     internal class Kept {
         val refused = AtomicReference<ExtractRefused?>(null)
         val session = AtomicReference<Throwable?>(null)
-        fun refuse(code: String, entryBytes: ULong) { refused.compareAndSet(null, ExtractRefused(words(code, entryBytes))) }
+        fun refuse(code: String) { refused.compareAndSet(null, ExtractRefused(words(code))) }
         /*
          * What says itself after the clean-up, never as ToolFailed: the save path's own refusal (no room, read-only) or
          * stop, and the family's words when the archive's folder was let go of or proven a family's.
@@ -214,11 +221,11 @@ object Extract {
      * the run, its close by a family's forget or proof ending the run, the family's words once it no longer stands.
      * A core refusal is kept by its code, the family's words and a 401 as themselves.
      */
-    internal fun <T> reading(open: OpenArchive, control: RunControl, kept: Kept, entryBytes: ULong, work: (ZipArchiveSession) -> T): T =
+    internal fun <T> reading(open: OpenArchive, control: RunControl, kept: Kept, work: (ZipArchiveSession) -> T): T =
         try {
             open.onRun(control, work)
         } catch (refused: ArchiveException.Refused) {
-            kept.refuse(refused.code, entryBytes)
+            kept.refuse(refused.code)
             throw refused
         } catch (error: Throwable) {
             kept.save(error)
@@ -238,8 +245,8 @@ object Extract {
         val kept = Kept()
         return try {
             ToolRuns.shared.run("Reading ${archive.name}") { control ->
-                reading(open, control, kept, limits.entryBytes) { session ->
-                    val plan = session.extractionPlan(limits.entryBytes)
+                reading(open, control, kept) { session ->
+                    val plan = session.extractionPlan()
                     val said = when {
                         !plan.locked -> Password.NONE
                         password.isNullOrEmpty() -> Password.NEEDED
@@ -305,31 +312,31 @@ object Extract {
         // proof closes it, ends the run, and what the run made is removed.
         val open = vault.openArchive(archive)
         val kept = Kept()
-        val entryBytes = limits.entryBytes
+        val holdBytes = limits.holdBytes
         val name = folderName(archive.name)
         val holder = LateHolder<SaveRun>()
         val folders = AtomicReference<List<Opened>>(emptyList())
         val failure = AtomicReference<Throwable?>(null)
         val landed = AtomicInteger(0)
-        val allowance = Allowance((heapBytes / 3).coerceAtLeast(entryBytes.toLong()))
+        val allowance = Allowance((heapBytes / 3).coerceAtLeast(holdBytes.toLong()))
         // Every file's hold not yet given back: the clean-up gives back what a dropped upload never ran to.
         val outstanding = java.util.concurrent.ConcurrentHashMap.newKeySet<Held>()
         val uploads = Executors.newFixedThreadPool(UPLOADS_AT_ONCE) { Thread(it, "extract-upload").apply { isDaemon = true } }
         val saving = java.util.Collections.synchronizedList(mutableListOf<Future<*>>())
         try {
             val left = ToolRuns.shared.run("Extracting ${archive.name}") { control ->
-                reading(open, control, kept, entryBytes) { session ->
+                reading(open, control, kept) { session ->
                         run {
-                            val plan = session.extractionPlan(entryBytes)
+                            val plan = session.extractionPlan()
                             if (plan.locked) {
-                                if (password.isNullOrEmpty()) { kept.refuse("password", entryBytes); throw ExtractRefused(words("password")) }
+                                if (password.isNullOrEmpty()) { kept.refuse("password"); throw ExtractRefused(words("password")) }
                                 if (!session.unlock(password, plan.lockedIndex, control)) {
-                                    kept.refuse("wrong-password", entryBytes)
+                                    kept.refuse("wrong-password")
                                     throw ExtractRefused(words("wrong-password"))
                                 }
                             }
                             if (!fits(destinationDepth, plan.depth, limits)) {
-                                kept.refuse("too-deep-here", entryBytes)
+                                kept.refuse("too-deep-here")
                                 throw ExtractRefused(words("too-deep-here"))
                             }
                             // The room, the record and the whole tree, before the first file is inflated.
@@ -358,34 +365,53 @@ object Extract {
                             val tree = folders.get()
                             for (file in plan.files) {
                                 failure.get()?.let { throw it }
+                                // Held whole, the file's declared size is charged; streamed, only what its stream holds.
+                                val held = file.size <= holdBytes
+                                val charge = if (held) file.size.toLong() else STREAM_BYTES
                                 // Room on the heap and an upload slot, before a byte is inflated.
-                                allowance.take(file.size.toLong(), control)
-                                val held = Held(ImagesPdf.Lease(), allowance, file.size.toLong())
-                                outstanding.add(held)
+                                allowance.take(charge, control)
+                                val hold = Held(ImagesPdf.Lease(), allowance, charge)
+                                outstanding.add(hold)
+                                val into = tree[file.folder.toInt()]
+                                val stream = if (held) null else EntryStream(file.size.toLong(), control = control)
                                 try {
-                                    // The declared size is charged before a byte is inflated: waits while the process holds 512 MB
-                                    // of results not yet uploaded, so a large file never sits in memory beside the ones waiting.
-                                    held.lease().take(file.size, ToolRuns.budget.produce(file.size, control))
-                                    val bytes = session.extractFile(file.index, entryBytes, control)
-                                    val into = tree[file.folder.toInt()]
+                                    // Charged before a byte is inflated: waits while the process holds 512 MB of results not yet
+                                    // uploaded, so a large file never sits in memory beside the ones waiting.
+                                    hold.lease().take(charge.toULong(), ToolRuns.budget.produce(charge.toULong(), control))
+                                    val bytes = if (held) session.extractFile(file.index, holdBytes, control) else null
                                     saving.add(uploads.submit {
                                         try {
                                             // Its folder let go of or proven a family's: nothing more lands.
                                             standing(open)
-                                            started.file(bytes, file.name, null, sources, null, into)
+                                            if (stream != null) started.file(stream, file.name, null, sources, into)
+                                            else started.file(bytes!!, file.name, null, sources, null, into)
                                             progress(Progress.Files(landed.incrementAndGet(), plan.files.size))
                                         } catch (error: Throwable) {
-                                            kept.save(error)
+                                            // The entry refused or the run stopped (said by the run) is never the save path's failure.
+                                            if (stream?.abandoned != true) kept.save(error)
                                             failure.compareAndSet(null, error)
+                                            stream?.fail(error)
                                         } finally {
-                                            held.release()
-                                            outstanding.remove(held)
+                                            hold.release()
+                                            outstanding.remove(hold)
                                         }
                                     })
                                 } catch (error: Throwable) {
-                                    held.release()
-                                    outstanding.remove(held)
+                                    hold.release()
+                                    outstanding.remove(hold)
                                     throw error
+                                }
+                                if (stream != null) {
+                                    try {
+                                        // Too large to hold: its upload reads it as the core inflates it, on this thread.
+                                        session.extractFileTo(file.index, stream, control)
+                                        // Every byte came and checked out: its last chunk may go.
+                                        stream.finish()
+                                    } catch (error: Throwable) {
+                                        // Nothing of it completes: its upload fails reading, and is aborted.
+                                        stream.abandon(error)
+                                        throw error
+                                    }
                                 }
                             }
                             plan.left

@@ -76,7 +76,17 @@ function bench(room = Infinity, finishFailures = 0) {
                     name = result.name.replace(/(\.[^.]+)?$/, ` (${n})$1`);
                 const id = `n${++ids}`;
                 const minted = `v${++ids}`;
-                files.set(id, { id, name, versions: [{ id: minted, bytes: flat(result.bytes) }] });
+                files.set(id, {
+                    id,
+                    name,
+                    versions: [
+                        {
+                            id: minted,
+                            // An editor's save is never a feed (only an extraction too large to hold is).
+                            bytes: flat(result.bytes as Uint8Array | Uint8Array[]),
+                        },
+                    ],
+                });
                 result.onVersion?.(minted);
                 return view(id);
             },

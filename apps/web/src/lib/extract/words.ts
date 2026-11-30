@@ -20,7 +20,6 @@ export const extractRefusals: Record<string, string> = {
     short: DAMAGED,
     local: DAMAGED,
     'too-many-entries': `This archive has more than ${EXTRACT_LIMITS.entries.toLocaleString('en-US')} items, too many to extract here. ${ON_COMPUTER}`,
-    'entry-too-large': `An item in this archive is larger than ${formatBytes(EXTRACT_LIMITS.entryBytes)}, too large to extract here. ${ON_COMPUTER}`,
     'too-large': `This archive expands to more than ${formatBytes(EXTRACT_LIMITS.totalBytes)}, too much to extract here. ${ON_COMPUTER}`,
     ratio: 'An item in this archive expands far more than ordinary files do, which is how some zip bombs work. HushOS won’t extract it.',
     method: `This archive uses a kind of compression HushOS can’t open. ${ON_COMPUTER}`,

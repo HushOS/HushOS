@@ -17,6 +17,7 @@ import {
 } from './transfers';
 import { abandonRuns, liveRuns, lockGeneration, lockRuns, resultsWaiting } from './save-runs-live';
 import { sourcesSignatureForms, type ResultSource } from './trust';
+import { UploadFeed } from './upload-feed';
 
 /*
  * The save path (docs/file-tools-design.md, section 2, "The save path: two
@@ -552,7 +553,8 @@ export type RunPlan = {
 
 export type ProducedFile = {
     name: string;
-    bytes: Uint8Array | Uint8Array[];
+    /* The bytes, or a feed they arrive through while it uploads (too large to hold: upload-feed.ts). */
+    bytes: Uint8Array | Uint8Array[] | UploadFeed;
     mime: string | null;
     /* What it was made from (its signature is theirs, the weakest), or OWN_WRITING. */
     sources: ResultSources;
@@ -1100,7 +1102,7 @@ function createRun(
 
     function memoryFile(
         name: string,
-        bytes: Uint8Array | Uint8Array[],
+        bytes: Uint8Array | Uint8Array[] | UploadFeed,
         mime: string | null | undefined,
         thumbnail: Uint8Array | null,
         modified: number | undefined,
@@ -1110,6 +1112,17 @@ function createRun(
          */
         keepCallers = false,
     ): MemoryFile {
+        if (bytes instanceof UploadFeed)
+            return {
+                kind: 'memory',
+                name,
+                size: bytes.size,
+                type: mime ?? '',
+                lastModified: modified ?? now(),
+                parts: [],
+                thumbnail,
+                feed: bytes,
+            };
         const parts = ownedParts(bytes, keepCallers);
         return {
             kind: 'memory',

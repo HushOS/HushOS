@@ -7,8 +7,9 @@ import { saveName, type Lock, type Support } from '@/lib/archives/zip-format';
  * is crates/hushos-core/src/tools/extract.rs, held to the same plans by the fixtures in
  * e2e/fixtures/archives and their extract.json. Change one, change both.
  *
- * - **The caps first**, on what the directory declares: at most 10,000 entries, 256 MiB an entry,
- *   4 GiB in all, and a declared ratio of at most 200:1 once an entry declares over 1 MiB. An entry
+ * - **The caps first**, on what the directory declares: at most 10,000 entries, 4 GiB in all, and
+ *   a declared ratio of at most 200:1 once an entry declares over 1 MiB. No cap on one entry: one
+ *   too large to hold whole (`holdBytes`) streams into its upload a piece at a time. An entry
  *   HushOS can't decode (its method, its kind of encryption) refuses the run too: a tree with a
  *   hole in it is not what the archive holds.
  * - **One path function** (`entryPath`) for every entry: backslashes separate; an absolute path, a
@@ -33,7 +34,10 @@ const GiB = 1024 * MiB;
 
 export const EXTRACT_LIMITS = {
     entries: 10_000,
-    entryBytes: 256 * MiB,
+    /* An entry this large is held whole while it uploads (one result: tools/protocol.ts RESULT_MAX_BYTES); a larger one streams. */
+    holdBytes: 256 * MiB,
+    /* A streamed entry comes in pieces of this many bytes but the last: an upload's chunk (packages/crypto CHUNK_SIZE). */
+    pieceBytes: 8 * MiB,
     totalBytes: 4 * GiB,
     depth: 32,
     /* Folders made, the new one aside: not in section 3, but each is a request, and a tree of 32 levels under every file would be 320,000. */
@@ -49,7 +53,6 @@ export const EXTRACT_LIMITS = {
 /* Why a whole run is refused before anything is made: codes the page and the phones put into words. */
 export type PlanRefusal =
     | 'too-many-entries'
-    | 'entry-too-large'
     | 'too-large'
     | 'ratio'
     | 'method'
@@ -272,10 +275,7 @@ export function planExtraction(entries: readonly PlanEntry[]): Plan {
     }
     for (const { entry } of files) if (entry.support !== 'ok') throw new PlanError(entry.support);
     let total = 0;
-    for (const { entry } of files) {
-        if (entry.size > EXTRACT_LIMITS.entryBytes) throw new PlanError('entry-too-large');
-        total += entry.size;
-    }
+    for (const { entry } of files) total += entry.size;
     if (total > EXTRACT_LIMITS.totalBytes) throw new PlanError('too-large');
     for (const { entry } of files)
         if (

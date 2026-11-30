@@ -1,5 +1,7 @@
 package com.hushos.app.foreign
 
+import com.hushos.app.data.transfers.EntryStream
+import com.hushos.app.data.transfers.EntryStreamFailure
 import com.hushos.app.data.transfers.Extract
 import com.hushos.app.data.transfers.ToolRuns
 import com.hushos.core.ArchiveException
@@ -56,7 +58,7 @@ class ExtractTest {
             ZipArchiveSession.openLocal(Bytes(File(fixtures, name).readBytes()), control)
         } catch (refused: ArchiveException.Refused) { throw Refused(refused.code) }
         try {
-            val plan = session.extractionPlan(Extract.limits(8L shl 30, 512L shl 20).entryBytes)
+            val plan = session.extractionPlan()
             if (plan.locked) {
                 if (password == null) throw Refused("password")
                 if (!session.unlock(password, plan.lockedIndex, control)) throw Refused("wrong-password")
@@ -116,20 +118,125 @@ class ExtractTest {
     }
 
     @Test
-    fun anEntryIsHeldToTheHeapAsWellAsTheDevicesMemory() {
-        // An 8 GB phone whose app heap is 192 MB: one entry is at most a third of the heap.
-        assertEquals(64uL shl 20, Extract.limits(8L shl 30, 192L shl 20).entryBytes)
-        assertEquals(256uL shl 20, Extract.limits(8L shl 30, 1L shl 30).entryBytes)
-        assertEquals(128uL shl 20, extractLimits(2uL shl 30).entryBytes)
-        // An entry past this phone's cap is refused by the plan before anything is made.
-        val session = ZipArchiveSession.openLocal(Bytes(File(fixtures, "extract-late-crc.zip").readBytes()), RunControl(60_000uL, null))
+    fun anEntryIsHeldWholeOnlyWithinTheHeapAndTheDevicesMemory() {
+        // An 8 GB phone whose app heap is 192 MB: one entry held whole is at most a third of the heap.
+        assertEquals(64uL shl 20, Extract.limits(8L shl 30, 192L shl 20).holdBytes)
+        assertEquals(256uL shl 20, Extract.limits(8L shl 30, 1L shl 30).holdBytes)
+        assertEquals(128uL shl 20, extractLimits(2uL shl 30).holdBytes)
+        // Past it, an entry is never held: refused whole before a byte is read (it streams instead).
+        val control = RunControl(60_000uL, null)
+        val session = ZipArchiveSession.openLocal(Bytes(File(fixtures, "extract-tree.zip").readBytes()), control)
         try {
-            session.extractionPlan(1uL)
-            fail("planned past the cap")
-        } catch (refused: ArchiveException.Refused) {
-            assertEquals("entry-too-large", refused.code)
+            val file = session.extractionPlan().files.first { it.size > 1uL }
+            try {
+                session.extractFile(file.index, file.size - 1uL, control)
+                fail("held past the cap")
+            } catch (refused: ArchiveException.Refused) {
+                assertEquals("entry-too-large", refused.code)
+            }
         } finally {
             session.closeArchive()
+        }
+    }
+
+    /* `index` streamed through an EntryStream of `capacity`, read five bytes at a time on a thread of its own, as an upload's are. */
+    private class Streamed(val produced: Throwable?, val read: ByteArray, val refused: Throwable?)
+
+    private fun streamed(session: ZipArchiveSession, index: UInt, size: Long, control: RunControl, capacity: Int = 7): Streamed {
+        val stream = EntryStream(size, capacity, control)
+        val read = java.io.ByteArrayOutputStream()
+        var refused: Throwable? = null
+        val reader = Thread {
+            try {
+                var at = 0L
+                while (at < size) {
+                    val piece = ByteArray(minOf(5L, size - at).toInt())
+                    stream.read(at, piece)
+                    read.write(piece)
+                    at += piece.size
+                }
+            } catch (error: Throwable) {
+                refused = error
+            }
+        }
+        reader.start()
+        val produced = try {
+            session.extractFileTo(index, stream, control)
+            stream.finish()
+            null
+        } catch (error: Throwable) {
+            stream.abandon(error)
+            error
+        }
+        reader.join(30_000)
+        return Streamed(produced, read.toByteArray(), refused)
+    }
+
+    @Test
+    fun aFileTooLargeToHoldStreamsIntoItsUploadByteForByte() {
+        val control = RunControl(60_000uL, null)
+        val session = ZipArchiveSession.openLocal(Bytes(File(fixtures, "extract-tree.zip").readBytes()), control)
+        try {
+            for (file in session.extractionPlan().files) {
+                val whole = session.extractFile(file.index, file.size, control)
+                val out = streamed(session, file.index, file.size.toLong(), control)
+                assertEquals(file.name, null, out.produced)
+                assertEquals(file.name, null, out.refused)
+                assertTrue(file.name, whole.contentEquals(out.read))
+            }
+        } finally {
+            session.closeArchive()
+        }
+    }
+
+    @Test
+    fun aStreamedEntryThatIsDamagedOrLiesAboutItsSizeNeverReachesItsUploadWhole() {
+        // A late CRC, a size declared short of the stream, and a stream that ends short of its size.
+        for ((name, code) in listOf("extract-late-crc.zip" to "crc", "declares-1k.zip" to "size", "short.zip" to "short")) {
+            val control = RunControl(60_000uL, null)
+            val session = ZipArchiveSession.openLocal(Bytes(File(fixtures, name).readBytes()), control)
+            try {
+                var refusedOne = false
+                for (file in session.extractionPlan().files.filter { it.size > 0uL }) {
+                    val out = streamed(session, file.index, file.size.toLong(), control)
+                    val said = (out.produced as? ArchiveException.Refused)?.code ?: continue
+                    refusedOne = true
+                    assertEquals(name, code, said)
+                    // The upload's last read failed: it never had the declared bytes to complete with.
+                    assertTrue(name, out.refused != null)
+                    assertTrue(name, out.read.size.toLong() < file.size.toLong())
+                }
+                assertTrue(name, refusedOne)
+            } finally {
+                session.closeArchive()
+            }
+        }
+    }
+
+    @Test
+    fun aStreamTakesNoByteMoreThanItsSizeAndNoFewerAndIsReadOnce() {
+        val long = EntryStream(4)
+        try {
+            long.write(byteArrayOf(1, 2, 3, 4, 5))
+            fail("took a byte past its size")
+        } catch (_: com.hushos.core.FetchException) {
+        }
+        val short = EntryStream(4)
+        short.write(byteArrayOf(1, 2, 3))
+        short.finish()
+        try {
+            short.read(0, ByteArray(3))
+            fail("read a stream that ended short")
+        } catch (_: EntryStreamFailure.TooShort) {
+        }
+        val once = EntryStream(4)
+        once.write(byteArrayOf(1, 2, 3, 4))
+        once.finish()
+        once.read(0, ByteArray(2))
+        try {
+            once.read(0, ByteArray(2))
+            fail("read again from its start")
+        } catch (_: EntryStreamFailure.Again) {
         }
     }
 

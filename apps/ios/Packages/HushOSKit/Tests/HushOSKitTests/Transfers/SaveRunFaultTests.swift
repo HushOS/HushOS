@@ -192,6 +192,12 @@ final class FaultWorld: @unchecked Sendable {
 
 /* The drive one process sees: its calls fail as planned; `world` nil-plans it for the next launch. */
 struct FaultyDrive: SaveRunWriter {
+    /* Never asked: nothing here streams. */
+    func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
+                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
+        throw DriveAPIError.transport("Not streamed here.")
+    }
     let world: FaultWorld
     let healthy: Bool
 

@@ -1,6 +1,9 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient } from '@tanstack/react-query';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { UploadFeed } from '@hushos/drive/upload-feed';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { OUTPUT_MIN_CHARGE } from '@/lib/tools/protocol';
+import { EXTRACT_LIMITS } from './plan';
 import { MANIFEST } from './protocol';
 
 /*
@@ -14,7 +17,7 @@ const save = vi.hoisted(() => ({
     started: null as ((run: unknown) => void) | null,
     run: {
         folder: vi.fn(async (name: string) => ({ id: `folder-${name}`, name, workspaceId: 'w1' })),
-        file: vi.fn(async () => ({})),
+        file: vi.fn(async (_result: { bytes: unknown }): Promise<unknown> => ({})),
         cancel: vi.fn(async () => ({
             message: 'Cancelled. Nothing was saved.',
             cleanup: 'deleted',
@@ -222,4 +225,146 @@ test('the next file is asked for only once it fits beside what waits for upload,
     } finally {
         toolBudget.release(waiting);
     }
+});
+
+describe('a file too large to hold', () => {
+    const MiB = 1024 * 1024;
+    const piece = EXTRACT_LIMITS.pieceBytes;
+    const size = 300 * MiB + 5;
+    const plan = (files: { name: string; size: number }[]) =>
+        new TextEncoder().encode(
+            JSON.stringify({
+                folders: [],
+                files: files.map((file) => ({ ...file, folder: 0, modified: null })),
+                left: [],
+                mac: 0,
+                depth: 1,
+                total: files.reduce((total, file) => total + file.size, 0),
+            }),
+        ).buffer;
+    /* A result as the tool run hands it on: charged to the budget until released, once. */
+    const charged = (name: string, bytes: ArrayBuffer) => {
+        const charge = Math.max(bytes.byteLength, OUTPUT_MIN_CHARGE);
+        toolBudget.take(charge);
+        let released = false;
+        return {
+            ...output(name, null, bytes),
+            release: () => {
+                if (released) return;
+                released = true;
+                toolBudget.release(charge);
+            },
+        };
+    };
+    /* Piece `n` of the big file, its first four bytes its number, so one out of order shows. */
+    const pieceOf = (n: number) => {
+        const bytes = new ArrayBuffer(Math.min(piece, size - n * piece));
+        new DataView(bytes).setUint32(0, n + 1);
+        return bytes;
+    };
+
+    test('reaches its one upload a piece at a time, each counted until the store has it, never the whole file', async () => {
+        // Other uploads hold 450 MiB: the big file's first piece fits beside them, the file never would.
+        const others = 450 * MiB;
+        toolBudget.take(others);
+        const before = toolBudget.waiting;
+        const seen: number[] = [];
+        let peak = 0;
+        let ended = false;
+        save.run.file.mockImplementationOnce(async () => ({}));
+        save.run.file.mockImplementationOnce(async (result: { bytes: unknown }) => {
+            const feed = result.bytes as UploadFeed;
+            expect(feed).toBeInstanceOf(UploadFeed);
+            expect(feed.size).toBe(size);
+            // As the engine takes them: each piece held until "stored", then let go of.
+            for (let at = 0; ;) {
+                const bytes = await feed.take();
+                if (!bytes) break;
+                at += bytes.byteLength;
+                seen.push(new DataView(bytes.buffer, bytes.byteOffset).getUint32(0));
+                // Held now, so counted now: never released before the store has it.
+                expect(toolBudget.waiting - before).toBeGreaterThanOrEqual(bytes.byteLength);
+                peak = Math.max(peak, toolBudget.waiting - before);
+                await settle();
+                feed.trim(at);
+            }
+            ended = true;
+            feed.close();
+            return {};
+        });
+        try {
+            const running = extractArchive(new QueryClient(), { archive, folder, password: null });
+            await vi.waitFor(() => expect(worker.onOutput).not.toBeNull());
+            const planning = worker.onOutput!(
+                output(
+                    MANIFEST,
+                    'application/json',
+                    plan([
+                        { name: 'a.txt', size: 4 },
+                        { name: 'big.bin', size },
+                    ]),
+                ),
+            );
+            await vi.waitFor(() => expect(save.started).not.toBeNull());
+            save.started!(save.run);
+            await planning;
+            // The small file, then the next asked for: a piece fits beside 450 MiB, 300 MiB wouldn't.
+            await worker.onOutput!(charged('0', new ArrayBuffer(4)));
+            const count = Math.ceil(size / piece);
+            for (let n = 0; n < count; n++) await worker.onOutput!(charged('1', pieceOf(n)));
+            await vi.waitFor(() => expect(ended).toBe(true));
+            expect(seen).toEqual(Array.from({ length: count }, (_, n) => n + 1));
+            // A piece or two at a time: the window, never the file.
+            expect(peak).toBeLessThanOrEqual(2 * piece);
+            rows.cancel!();
+            await running;
+        } finally {
+            toolBudget.release(others);
+        }
+        // Every piece's room went back.
+        expect(toolBudget.waiting).toBe(0);
+    });
+
+    test('damage found part-way never ends its feed, so its upload can’t complete', async () => {
+        const damaged = 'This archive is damaged, or isn’t something HushOS can read.';
+        let finished: boolean | null = null;
+        let pending!: (error: Error) => void;
+        save.run.file.mockImplementationOnce(async (result: { bytes: unknown }) => {
+            const feed = result.bytes as UploadFeed;
+            return new Promise((_resolve, reject) => {
+                pending = reject;
+                void (async () => {
+                    try {
+                        while (await feed.take());
+                        finished = true;
+                    } catch {
+                        finished = false;
+                    }
+                })();
+            });
+        });
+        save.run.cancel.mockImplementationOnce(async () => {
+            pending(new RunStopped('Cancelled. Nothing was saved.'));
+            await settle();
+            return { message: 'Cancelled. Nothing was saved.', cleanup: 'deleted' };
+        });
+        const running = extractArchive(new QueryClient(), { archive, folder, password: null });
+        await vi.waitFor(() => expect(worker.onOutput).not.toBeNull());
+        const planning = worker.onOutput!(
+            output(MANIFEST, 'application/json', plan([{ name: 'big.bin', size }])),
+        );
+        await vi.waitFor(() => expect(save.started).not.toBeNull());
+        save.started!(save.run);
+        await planning;
+        await worker.onOutput!(charged('0', pieceOf(0)));
+        await worker.onOutput!(charged('0', pieceOf(1)));
+        // The worker finds the CRC wrong at the entry's end: it never hands over the last piece.
+        worker.fail!(new Error(damaged));
+        await running;
+        expect(save.run.cancel).toHaveBeenCalled();
+        expect(rows.lines.at(-1)).toBe(damaged);
+        // The upload ended without every byte: the feed failed, never read to its end.
+        await vi.waitFor(() => expect(finished).toBe(false));
+        expect(toolBudget.waiting).toBe(0);
+    });
 });

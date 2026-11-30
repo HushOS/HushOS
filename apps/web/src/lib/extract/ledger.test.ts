@@ -90,7 +90,7 @@ describe('each file the worker hands back', () => {
         const ledger = new ExtractLedger([{ size: 5 }, { size: 3 }]);
         expect(() => ledger.take('1', null, 3)).toThrow(ExtractMismatch);
         const again = new ExtractLedger([{ size: 5 }, { size: 3 }]);
-        expect(again.take('0', null, 5)).toBe(0);
+        expect(again.take('0', null, 5)).toEqual({ index: 0, first: true, last: true });
         expect(() => again.take('1', null, 4)).toThrow(ExtractMismatch);
         const short = new ExtractLedger([{ size: 5 }, { size: 3 }]);
         short.take('0', null, 5);
@@ -98,6 +98,40 @@ describe('each file the worker hands back', () => {
         short.take('1', null, 3);
         expect(() => short.take('2', null, 0)).toThrow(ExtractMismatch);
         short.complete();
+    });
+
+    it('takes a file too large to hold only as pieces of exactly its piece size, adding up to it', () => {
+        // Held up to 4 bytes; past that, pieces of 3.
+        const sizes = { hold: 4, piece: 3 };
+        const ledger = new ExtractLedger([{ size: 7 }, { size: 2 }], sizes);
+        expect(ledger.take('0', null, 3)).toEqual({ index: 0, first: true, last: false });
+        expect(ledger.take('0', null, 3)).toEqual({ index: 0, first: false, last: false });
+        // The file isn't done: the next file's name is refused, and so is the file whole.
+        expect(() => new ExtractLedger([{ size: 7 }], sizes).take('0', null, 7)).toThrow(
+            ExtractMismatch,
+        );
+        expect(ledger.take('0', null, 1)).toEqual({ index: 0, first: false, last: true });
+        expect(ledger.take('1', null, 2)).toEqual({ index: 1, first: true, last: true });
+        ledger.complete();
+        for (const pieces of [
+            // A short piece before the end, a piece past the size, the next file before the end.
+            [2],
+            [3, 3, 2],
+            [3, 3, '1:2'],
+        ] as (number | string)[][]) {
+            const wrong = new ExtractLedger([{ size: 7 }, { size: 2 }], sizes);
+            expect(() => {
+                for (const piece of pieces) {
+                    const [name, size] =
+                        typeof piece === 'string' ? piece.split(':') : ['0', String(piece)];
+                    wrong.take(name!, null, Number(size));
+                }
+            }, String(pieces)).toThrow(ExtractMismatch);
+        }
+        // Stopped part-way through a streamed file: never complete.
+        const partway = new ExtractLedger([{ size: 7 }], sizes);
+        partway.take('0', null, 3);
+        expect(() => partway.complete()).toThrow(ExtractMismatch);
     });
 });
 
