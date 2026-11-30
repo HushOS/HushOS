@@ -1293,7 +1293,38 @@ export function createCryptoSession() {
         return true;
     }
 
+    /*
+     * A cancel, by upload: the arrival number it came with, for every part (`all`) or for one.
+     * A send that arrived before it finds it on its turn and goes nowhere; one asked for after
+     * it (a resume) goes out as usual.
+     */
+    const cancels = new Map<string, { all: number; parts: Map<number, number> }>();
+    function cancelUpload(input: CryptoRequests['driveUploadCancel'], arrival: number) {
+        const { objectId, index } = input;
+        const mark = cancels.get(objectId) ?? { all: 0, parts: new Map<number, number>() };
+        if (index === undefined) mark.all = arrival;
+        else mark.parts.set(index, arrival);
+        cancels.set(objectId, mark);
+        const upload = uploads.get(objectId);
+        if (!upload) return { cancelled: 0 };
+        let cancelled = 0;
+        for (const [part, request] of upload.requests) {
+            if (index !== undefined && part !== index) continue;
+            request.abort();
+            cancelled++;
+        }
+        return { cancelled };
+    }
+    /* A cancel for this part came after the send did (cancelUpload). */
+    function cancelledSince(objectId: string, index: number, arrival: number) {
+        const mark = cancels.get(objectId);
+        if (!mark) return false;
+        return mark.all > arrival || (mark.parts.get(index) ?? 0) > arrival;
+    }
+
     function forgetUpload(objectId: string) {
+        // Sends asked for before the forget have had their turn: the queue keeps arrival order.
+        cancels.delete(objectId);
         const upload = uploads.get(objectId);
         if (!upload) return false;
         for (const request of upload.requests.values()) request.abort();
@@ -1361,6 +1392,7 @@ export function createCryptoSession() {
         groups.forget();
         ledger.clear();
         for (const objectId of uploads.keys()) forgetUpload(objectId);
+        cancels.clear();
         for (const reader of downloads.keys()) closeDownload(reader);
         for (const sourceId of sources.keys()) releaseSource(sourceId);
     }
@@ -3173,18 +3205,9 @@ export function createCryptoSession() {
                     request.send(ciphertext);
                 });
             }
-            case 'driveUploadCancel': {
-                const upload = uploads.get(message.input.objectId);
-                if (!upload) return { cancelled: 0 };
-                let cancelled = 0;
-                for (const [index, request] of upload.requests) {
-                    if (message.input.index !== undefined && index !== message.input.index)
-                        continue;
-                    request.abort();
-                    cancelled++;
-                }
-                return { cancelled };
-            }
+            case 'driveUploadCancel':
+                // Handled out of band (handle), never on the queue behind the PUT it stops.
+                return cancelUpload(message.input, ++arrivals);
             case 'driveUploadForget':
                 return { forgotten: forgetUpload(message.input.objectId) };
             case 'driveDownloadOpen': {
@@ -3491,6 +3514,8 @@ export function createCryptoSession() {
      * outlives that.
      */
     let locking = false;
+    /* Every message's place in the order it came in (cancelUpload). */
+    let arrivals = 0;
     function lockBegins() {
         locking = true;
         for (const upload of uploads.values())
@@ -3502,6 +3527,13 @@ export function createCryptoSession() {
         hooks: SessionHooks = {},
     ): Promise<CryptoResults[keyof CryptoResults]> {
         const expected = generation;
+        const arrival = ++arrivals;
+        // A cancel stops the PUT in flight now: on the queue it would wait for that PUT to end
+        // (minutes on a slow line) while the upload kept sending and held its reservation.
+        if (message.operation === 'driveUploadCancel') {
+            hooks.started?.();
+            return Promise.resolve(cancelUpload(message.input, arrival));
+        }
         return new Promise((resolve, reject) => {
             pending.add(reject);
             // Keep a cancelled operation on the queue until its local secrets are cleared.
@@ -3512,6 +3544,20 @@ export function createCryptoSession() {
                     checkGeneration(expected);
                     if (locking && message.operation !== 'driveDraftSeal')
                         throw new CryptoError('Your account was locked. Please try again.');
+                    // Queued before a cancel of its upload: answered as the aborted PUT would be.
+                    if (
+                        message.operation === 'driveUploadSend' &&
+                        cancelledSince(message.input.objectId, message.input.index, arrival)
+                    ) {
+                        resolve({
+                            ok: false,
+                            status: 0,
+                            retryable: true,
+                            message: 'Paused.',
+                            cancelled: true,
+                        });
+                        return;
+                    }
                     const result = await execute(message, expected, hooks);
                     checkGeneration(expected);
                     resolve(result);

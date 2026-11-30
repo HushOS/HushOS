@@ -952,6 +952,107 @@ describe('a lock that begins while uploads wait', () => {
     });
 });
 
+describe('a cancel while a part is sending on a slow line', () => {
+    test('aborts that PUT at once, the part queued before it never sends, one asked for after it does', async () => {
+        const { call, grant } = await unlockedSession();
+        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveCreateNodes', {
+            workspaceId: WS,
+            nodes: [
+                {
+                    id: A,
+                    kind: 'folder',
+                    parentId: WS,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 1,
+                    metadata: meta('Drive'),
+                },
+                {
+                    id: B,
+                    kind: 'file',
+                    parentId: A,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 2,
+                    metadata: meta('big.bin'),
+                },
+            ],
+        });
+        const size = CHUNK_SIZE + 3;
+        const file = new Blob([new Uint8Array(size).fill(5)]);
+        await call('driveUploadPrepare', {
+            workspaceId: WS,
+            nodeId: B,
+            versionId: C,
+            objectId: D,
+            plaintextSize: size,
+            thumbnail: null,
+        });
+        await call('driveUploadEncrypt', { objectId: D, file, index: 0 });
+        await call('driveUploadEncrypt', { objectId: D, file, index: 1 });
+        // The store never answers the first PUT; once the cancel is in, it answers the rest.
+        const sends: string[] = [];
+        let aborted = 0;
+        let answering = false;
+        class Slow {
+            upload = { onprogress: null };
+            status = 0;
+            timeout = 0;
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            ontimeout: (() => void) | null = null;
+            onabort: (() => void) | null = null;
+            private url = '';
+            open(_method: string, url: string) {
+                this.url = url;
+            }
+            setRequestHeader() {}
+            getResponseHeader() {
+                return '"etag"';
+            }
+            abort() {
+                aborted += 1;
+                this.onabort?.();
+            }
+            send() {
+                sends.push(this.url);
+                if (!answering) return;
+                this.status = 200;
+                queueMicrotask(() => this.onload?.());
+            }
+        }
+        vi.stubGlobal('XMLHttpRequest', Slow);
+        try {
+            const first = call('driveUploadSend', {
+                objectId: D,
+                index: 0,
+                url: 'https://store/part/0',
+            });
+            const queued = call('driveUploadSend', {
+                objectId: D,
+                index: 1,
+                url: 'https://store/part/1',
+            });
+            await vi.waitFor(() => expect(sends).toEqual(['https://store/part/0']));
+            answering = true;
+            // Answered while the first PUT is still out: it is never stuck behind it.
+            await expect(call('driveUploadCancel', { objectId: D })).resolves.toEqual({
+                cancelled: 1,
+            });
+            expect(aborted).toBe(1);
+            await expect(first).resolves.toMatchObject({ ok: false, cancelled: true });
+            await expect(queued).resolves.toMatchObject({ ok: false, cancelled: true });
+            expect(sends).toEqual(['https://store/part/0']);
+            // A resume sends the part again: the cancel holds back only what came before it.
+            await expect(
+                call('driveUploadSend', { objectId: D, index: 1, url: 'https://store/part/1' }),
+            ).resolves.toMatchObject({ ok: true });
+            expect(sends).toEqual(['https://store/part/0', 'https://store/part/1']);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+});
+
 describe('a suite 3 object end to end', () => {
     test('uploads the file and zeros, and downloads exactly the file, every chunk fetched', async () => {
         const { call, grant } = await unlockedSession();
