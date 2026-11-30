@@ -256,6 +256,73 @@ describe('transfer manager', () => {
         expect(h.journal.entries.size).toBe(0);
     });
 
+    test('a cancel answered while the worker is busy leaves nothing a reload would restore', async () => {
+        // Another upload's PUT holds the worker, so the cancelled copy's worker clean-up waits.
+        let slowObject: string | null = null;
+        let finishSlow!: () => void;
+        const slow = new Promise<void>((resolve) => (finishSlow = resolve));
+        const stash = fakeStash();
+        const h = harness({
+            stash,
+            send: async (objectId, index) => {
+                slowObject ??= objectId;
+                if (objectId === slowObject) await slow;
+                else await new Promise((resolve) => setTimeout(resolve, 100));
+                return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+            },
+            forgetHold: () => slow,
+        });
+        h.manager.enqueue([{ file: fakeFile(CHUNK, 'b.bin'), parent: node('root', null) }]);
+        await settle(300);
+        const { content, file } = memoryCopy(6 * CHUNK);
+        stash.bytes.set('copy-a', content.slice());
+        const [a] = h.manager.enqueue([
+            { file, parent: node('root', null), origin: 'copy', stash: 'copy-a' },
+        ]);
+        await settle(150);
+        expect(h.item(a!).status).toBe('uploading');
+        expect(h.journal.entries.has(a!)).toBe(true);
+        await h.manager.cancel(a!);
+        // Resolved while the worker is still busy: its rows and its stash are gone already.
+        expect(h.calls).toContain('driveUploadForget');
+        expect(h.journal.entries.has(a!)).toBe(false);
+        expect(stash.removed).toContain('copy-a');
+        // The tab reloads now, before the worker's turn ever comes.
+        const second = harness({ journal: h.journal, stash });
+        second.server.uploads = h.server.uploads;
+        const opened = vi.spyOn(stash, 'open');
+        const restored = await second.manager.restore('ws');
+        await settle(1_000);
+        expect(restored).not.toContain(a!);
+        expect(second.manager.getState().uploads.some((item) => item.id === a)).toBe(false);
+        expect(opened).not.toHaveBeenCalled();
+        finishSlow();
+        await settle(1_000);
+    });
+
+    test('a stalled server abort never keeps the worker from forgetting the cancelled upload', async () => {
+        const h = harness();
+        const [id] = h.manager.enqueue([{ file: fakeFile(6 * CHUNK), parent: node('root', null) }]);
+        await settle(150);
+        expect(h.item(id!).status).toBe('uploading');
+        let answerAbort!: () => void;
+        // The harness hands out only beginUpload; the engine holds the same object.
+        const api = h.api as unknown as DriveApi;
+        const abort = api.abortUpload.bind(api);
+        api.abortUpload = async (ws, uploadId) => {
+            await new Promise<void>((resolve) => (answerAbort = resolve));
+            return abort(ws, uploadId);
+        };
+        const cancelling = h.manager.cancel(id!);
+        await settle(50);
+        // The server hasn't answered; the worker (idle) has dropped the key and the ciphertext.
+        expect(h.server.aborted).toEqual([]);
+        expect(h.calls).toContain('driveUploadForget');
+        answerAbort();
+        await cancelling;
+        expect(h.server.aborted).toEqual(['up-1']);
+    });
+
     test('a pause while preparing holds the file before a byte is sent, and a resume in either order sends it once', async () => {
         const h = harness();
         // Hold the server's answer to begin, so the pause lands while the file is preparing.
