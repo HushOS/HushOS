@@ -1,0 +1,263 @@
+packages/db/src/client.ts
+  s_c5993368757e7c::t_6cfcc10e42ccdc 3,7-14
+.github/actions/android-toolchain/action.yml
+  s_c5993368757e7c::t_9198cc1681dae0 18,27,34
+.github/actions/ios-toolchain/action.yml
+  s_c5993368757e7c::t_b640b619119511 20
+.github/workflows/ci.yml
+  s_c5993368757e7c::t_a087adb4339486 114,191,218,350,447
+.github/workflows/fuzz.yml
+  s_c5993368757e7c::t_6e6a55e8551796 53,100,153
+.github/workflows/webkit.yml
+  s_c5993368757e7c::t_80d5ae136e61f1 67,98
+CONTRIBUTING.md
+  s_c5993368757e7c::t_f33d8869cc873c 3,29
+Cargo.lock
+  s_c5993368757e7c::t_1e44d6f6b863c2 75,77,87,89,131,156-166,351,353,363,365,411,413,491,493,501,503,512,514,519,524,526,543-553,572,574,639,641,747,749,794,812,833,847,921,923,959,961,979,981,1037,1039,1077,1079,1249,1251,1279,1281,1437,1441,1461,1463,1631,1657,1659,1663,1665,1792,1794,1846,1848,1906,1908,2136,2138,2258,2313,2315,2349,2351,2358,2360,2479,2481,2516,2518,2660,2741,2743,2856,2858,2956,2994,3023,3052,3055,3136,3138,3162,3165-3170,3184-3192,3220,3293,3333,3335,3357,3359,3494,3496,3510,3512,3530,3537,3539,3542,3550,3552,3563,3565,3580,3582,3590-3608,3611,3613,3624,3626,3658,3660,3716,3718,3781,3825,3827,3977,4001,4007,4009,4016,4018,4042,4048,4050,4097,4102,4104
+README.md
+  s_c5993368757e7c::t_ba65cc0af2c196 97
+apps/android/AGENTS.md
+  s_fe732417ee9cdb::t_70f8b110fbb288 25
+apps/android/app/build.gradle.kts
+  s_c5993368757e7c::t_a2cc692cca9cf3 100-101
+apps/android/core/build.gradle.kts
+  s_c5993368757e7c::t_3384a0f7b34809 8
+apps/android/gradle/libs.versions.toml
+  s_c5993368757e7c::t_39dfdfafe4e19e 4,6-7,12,27
+apps/android/gradle/wrapper/gradle-wrapper.properties
+  s_c5993368757e7c::t_f605bf133920c4 3,10
+apps/web/Dockerfile
+  s_c5993368757e7c::t_004cd0d2ea7e51 1,27,34
+apps/web/package.json
+  s_c5993368757e7c::t_8e19bbf6d4c5fd 22-24,27,35,43,45,69-71,74-76,81,83,90,92,107,122,125,132,136-137
+bun.lock
+  s_c5993368757e7c::t_56534ea5a70a45 11,13,18,28-30,33,41,49,51,75-77,80-82,87,89,96,98,113,128,131,138,142-143,160,163,174,179,181,188,205,207,209,220,225,227,229,236-237,246,249,256,258-259,263-264,266,270,283,285,301-302,304,308,322,326,328,335,339,341,349,358,360,368,383,385,387,389,391,393,395,397,399,401,403,405,407,409,411,415,465,481,499,505,613,615,617,619,621,623,625,627,629,631,633,635,637,639,641,643,645,647,649,651,653,655,657,659,661,663,789,791,793,795,797,799,801,803,805,807,809,811,813,815,817,819,821,823,825,827,911,947,949,951,953,955,957,959,961,963,965,967,969,971,973,975,977,979,1063,1113,1115,1117,1119,1121,1123,1125,1127,1129,1131,1133,1135,1137,1141,1145,1147,1149,1151,1157,1161,1167,1171,1173,1183,1191,1217,1249,1301,1303,1307,1363,1435,1483,1485,1535,1537,1547,1731,1785,1887-1888,1903,1923,1949,2017,2075,2079,2105,2171,2269,2273,2353-2360
+compose.yaml
+  s_c5993368757e7c::t_1db1ca402cfe23 39
+crates/hushos-bindgen/Cargo.toml
+  s_c5993368757e7c::t_e15425c227c9ca 13
+crates/hushos-core/Cargo.toml
+  s_c5993368757e7c::t_b606c9a95f9662 40-44
+crates/hushos-core/fuzz/Cargo.lock
+  s_c5993368757e7c::t_e2385de36dbece 182,184,304,306,382,384,548,550,577,579,619,621,692,694,878,880,1110,1112,1146,1148,1278,1280,1526,1533,1535,1542,1544,1574,1576
+crates/hushos-core/fuzz/rust-toolchain.toml
+  s_c5993368757e7c::t_eb0bf13a9050e6 4
+docs/self-hosting.md
+  s_c5993368757e7c::t_507700451fcf5e 2637-2662
+package.json
+  s_c5993368757e7c::t_adae1c36b59a93 71,73,78,82,84
+packages/auth/package.json
+  s_c5993368757e7c::t_66ec50830192aa 33,36
+packages/billing/package.json
+  s_c5993368757e7c::t_9a815174d877de 23,28,30
+packages/config/package.json
+  s_c5993368757e7c::t_c4b7aa07d5bf91 15
+packages/crypto/package.json
+  s_c5993368757e7c::t_fddcc412ae97ee 61,63,65
+packages/db/Dockerfile
+  s_c5993368757e7c::t_93b4c02b999c26 1,27
+packages/db/drizzle/20260905145809_worried_barracuda/snapshot.json
+  s_c5993368757e7c::t_fdeb9b7ed77c4f 3
+packages/db/drizzle/20260907172825_slow_lifeguard/snapshot.json
+  s_c5993368757e7c::t_11df1e24348a98 3
+packages/db/drizzle/20260907182012_slim_beyonder/snapshot.json
+  s_c5993368757e7c::t_df7d1583433db0 3
+packages/db/drizzle/20260907182127_spooky_alex_power/snapshot.json
+  s_c5993368757e7c::t_3ddc69ec7e8204 3
+packages/db/drizzle/20260907183015_public_demogoblin/snapshot.json
+  s_c5993368757e7c::t_2322bbfdc3f0c9 3
+packages/db/drizzle/20260908005640_supreme_siren/snapshot.json
+  s_c5993368757e7c::t_9f80761e42eb75 3
+packages/db/drizzle/20260909171407_old_cardiac/snapshot.json
+  s_c5993368757e7c::t_0dac4a1e2c77bb 3
+packages/db/drizzle/20260909223154_colossal_darkhawk/snapshot.json
+  s_c5993368757e7c::t_59a8cf5513c7a5 3
+packages/db/drizzle/20260911025137_billing/snapshot.json
+  s_c5993368757e7c::t_6c045d5d1a2c39 3
+packages/db/drizzle/20260912144703_billing_currency/snapshot.json
+  s_c5993368757e7c::t_ecb9eeacbd0d4a 3
+packages/db/drizzle/20260912224849_drive/snapshot.json
+  s_c5993368757e7c::t_818d4e87030129 3
+packages/db/drizzle/20260913145137_drive_ops/snapshot.json
+  s_c5993368757e7c::t_cd261b321cbf9e 3
+packages/db/drizzle/20260913164406_settings_roles/snapshot.json
+  s_c5993368757e7c::t_e947a1d776e803 3
+packages/db/drizzle/20260913170034_drive_shares/snapshot.json
+  s_c5993368757e7c::t_7cbd4552ed55e7 3
+packages/db/drizzle/20260913180206_drive_links/snapshot.json
+  s_c5993368757e7c::t_9bfeeb20e991df 3
+packages/db/drizzle/20260913193257_link_secret/snapshot.json
+  s_c5993368757e7c::t_b3a67256b22ba9 3
+packages/db/drizzle/20260913201923_reports/snapshot.json
+  s_c5993368757e7c::t_20f8eebb1533fc 3
+packages/db/drizzle/20260913210340_report_thumbnails_requests/snapshot.json
+  s_c5993368757e7c::t_d835b8c256e244 3
+packages/db/drizzle/20260913215934_rotations/snapshot.json
+  s_c5993368757e7c::t_fb0b30ae2577f3 3
+packages/db/drizzle/20260913220954_share_events/snapshot.json
+  s_c5993368757e7c::t_68881280986774 3
+packages/db/drizzle/20260914161739_growth/snapshot.json
+  s_c5993368757e7c::t_4f0091b1a4af4c 3
+packages/db/drizzle/20260914182125_thumbnails_in_object/snapshot.json
+  s_c5993368757e7c::t_5a4ea4c1973798 3
+packages/db/drizzle/20260914231158_server_secrets/snapshot.json
+  s_c5993368757e7c::t_2d96734ebf11ac 3
+packages/db/drizzle/20260915165300_hybrid_shares/snapshot.json
+  s_c5993368757e7c::t_78edae2792229b 3
+packages/db/drizzle/20260915234814_hybrid_reports/snapshot.json
+  s_c5993368757e7c::t_d69458b343dd16 3
+packages/db/drizzle/20260916014134_workspace_documents/snapshot.json
+  s_c5993368757e7c::t_f94fd8b9c0725e 3
+packages/db/drizzle/20260916055412_tags_registry_resync/snapshot.json
+  s_c5993368757e7c::t_69142495cc52f5 3
+packages/db/drizzle/20261011152024_drop_report_content_hash/snapshot.json
+  s_c5993368757e7c::t_a63c8f93315171 3
+packages/db/drizzle/20261012132409_report_release/snapshot.json
+  s_c5993368757e7c::t_25791c08564c34 3
+packages/db/drizzle/20261012132956_server_hash_key/snapshot.json
+  s_c5993368757e7c::t_c8615bc809e32a 3
+packages/db/drizzle/20261012133230_admin_storage/snapshot.json
+  s_c5993368757e7c::t_fb30e2fade8543 3
+packages/db/drizzle/20261012135331_envelope_versions/snapshot.json
+  s_c5993368757e7c::t_6588969be3e352 3
+packages/db/drizzle/20261012173635_content_suite_3/snapshot.json
+  s_c5993368757e7c::t_251b012928faee 3
+packages/db/drizzle/20261012174046_writer_signatures/snapshot.json
+  s_c5993368757e7c::t_55e0bf486b2975 3
+packages/db/drizzle/20261012174906_share_suite_3/snapshot.json
+  s_c5993368757e7c::t_2ff68615044c91 3
+packages/db/drizzle/20261012175109_identity_history/snapshot.json
+  s_c5993368757e7c::t_47568f70397522 3
+packages/db/drizzle/20261012175419_settings_key/snapshot.json
+  s_c5993368757e7c::t_ca061344355650 3
+packages/db/drizzle/20261013001717_share_feed_ancestors/snapshot.json
+  s_c5993368757e7c::t_bd770ce041b119 3
+packages/db/drizzle/20261013010217_report_release/snapshot.json
+  s_c5993368757e7c::t_2063a1d357ee27 3
+packages/db/drizzle/20261014213244_pq_identity/snapshot.json
+  s_c5993368757e7c::t_8a7b4d13dc9456 3
+packages/db/drizzle/20261014231034_pq_identity_not_null/snapshot.json
+  s_c5993368757e7c::t_72f8044bc04ed8 3
+packages/db/drizzle/20261016013230_devices/snapshot.json
+  s_c5993368757e7c::t_b58c3abe9682a9 3
+packages/db/drizzle/20261016032459_workspace_owners/snapshot.json
+  s_c5993368757e7c::t_8de901460fd404 3
+packages/db/drizzle/20261016032529_succession_consent/snapshot.json
+  s_c5993368757e7c::t_7d2985ea9c5642 3
+packages/db/drizzle/20261016081643_group_tables/snapshot.json
+  s_c5993368757e7c::t_5d35e396f8e9d4 3
+packages/db/drizzle/20261016164352_group_creation_digest/snapshot.json
+  s_c5993368757e7c::t_c9773cb0531b5e 3
+packages/db/drizzle/20261017062152_rekeyed_origins/snapshot.json
+  s_c5993368757e7c::t_7b19fda96b44cf 3
+packages/db/drizzle/20261017121401_group_billing/snapshot.json
+  s_c5993368757e7c::t_a860dd0d662c3d 3
+packages/db/drizzle/20261017153848_origin_drop_evidence/snapshot.json
+  s_c5993368757e7c::t_c4e85c387c0b59 3
+packages/db/drizzle/20261017170455_group_area_deletion/snapshot.json
+  s_c5993368757e7c::t_3e8c4e00936792 3
+packages/db/drizzle/20261018020252_group_plan_tiers/snapshot.json
+  s_c5993368757e7c::t_7cdaf5bd99db15 3
+packages/db/drizzle/20261018222928_one_family/snapshot.json
+  s_c5993368757e7c::t_a9b72e0f14f0e8 3
+packages/db/drizzle/20261018235021_invitation_email_index/snapshot.json
+  s_c5993368757e7c::t_4a697e4fd43815 3
+packages/db/drizzle/20261019161551_personal_plan_endings/snapshot.json
+  s_c5993368757e7c::t_6865847e07920e 3
+packages/db/drizzle/20261019171449_refund_disputed/snapshot.json
+  s_c5993368757e7c::t_6a37084a073cd3 3
+packages/db/drizzle/20261019181225_drive_moves/snapshot.json
+  s_c5993368757e7c::t_13ca401d070614 3
+packages/db/drizzle/20261020151204_group_billing_no_group_fk/snapshot.json
+  s_c5993368757e7c::t_7d57d51da81eca 3
+packages/db/drizzle/20261020192250_dissolve_cancels/snapshot.json
+  s_c5993368757e7c::t_2c36263d164a1b 3
+packages/db/drizzle/20261020211129_dissolve_failing/snapshot.json
+  s_c5993368757e7c::t_3c98d9523411b9 3
+packages/db/drizzle/20261020213416_change_seq_renumber/snapshot.json
+  s_c5993368757e7c::t_85388dddf18ac1 3
+packages/db/drizzle/20261020214235_change_seq_unique/snapshot.json
+  s_c5993368757e7c::t_483a0e46662fcb 3
+packages/db/drizzle/20261021073123_personal_plan_lapsed/snapshot.json
+  s_c5993368757e7c::t_ab4ca94374f210 3
+packages/db/drizzle/20261026094157_family_lapsed_revoke_refusal/snapshot.json
+  s_c5993368757e7c::t_69bea15f220d4e 3
+packages/db/drizzle/20261026095529_family_orphan_paid_after/snapshot.json
+  s_c5993368757e7c::t_5b7e1f79f85bcc 3
+packages/db/drizzle/20261026151404_reconcile_order/snapshot.json
+  s_c5993368757e7c::t_096bbbe2b37e13 3
+packages/db/drizzle/20261026164003_family_one_checkout/snapshot.json
+  s_c5993368757e7c::t_2c23aa36c43cd8 3
+packages/db/drizzle/20261104085718_group_dissolve_notices/snapshot.json
+  s_c5993368757e7c::t_655736f090f035 3
+packages/db/drizzle/20261104093754_affiliate_withdrawn_orders/snapshot.json
+  s_c5993368757e7c::t_cd6e903d54040b 3
+packages/db/drizzle/20261104101911_signup_intent_currency/snapshot.json
+  s_c5993368757e7c::t_243a561f065892 3
+packages/db/drizzle/20261107215320_affiliate_pending_email/snapshot.json
+  s_c5993368757e7c::t_c3735be91b35c7 3
+packages/db/drizzle/20261108182852_notifications/snapshot.json
+  s_c5993368757e7c::t_12d863f142b98b 3
+packages/db/drizzle/20261108185753_web_push/snapshot.json
+  s_c5993368757e7c::t_d18802306bca57 3
+packages/db/drizzle/20261112160538_two_step/snapshot.json
+  s_c5993368757e7c::t_c03b62b6fbf442 3
+packages/db/drizzle/20261112174853_two_step_session_guard/snapshot.json
+  s_c5993368757e7c::t_442d852b985206 3
+packages/db/drizzle/20261113170753_two_step_notices/snapshot.json
+  s_c5993368757e7c::t_074070b17e339f 3
+packages/db/drizzle/20261113181124_two_step_key_readers/snapshot.json
+  s_c5993368757e7c::t_770a0c43cd3c65 3
+packages/db/drizzle/20261113195154_two_step_passkeys/snapshot.json
+  s_c5993368757e7c::t_45aaee2385353f 3
+packages/db/drizzle/20261114020537_two_step_device/snapshot.json
+  s_c5993368757e7c::t_4666fa2b8f0b8c 3
+packages/db/drizzle/20261118201135_upload_expected_parent/snapshot.json
+  s_c5993368757e7c::t_5478fbb67e27e6 3
+packages/db/package.json
+  s_c5993368757e7c::t_9a0fc6f0454016 34,39,41,43
+packages/drive/package.json
+  s_c5993368757e7c::t_246cf676bf5e00 30-31,40,43
+packages/emails/package.json
+  s_c5993368757e7c::t_8298a1b2afc722 19,21-22,26-27,29,33
+packages/env/package.json
+  s_c5993368757e7c::t_95dc52505a23c5 31,33
+packages/groups/package.json
+  s_c5993368757e7c::t_bb5b480b5dca03 26-27,29,33
+packages/jobs/Dockerfile
+  s_c5993368757e7c::t_4db0425f28b865 1,41
+packages/jobs/package.json
+  s_c5993368757e7c::t_40d64634ac162c 25,29,31
+packages/logging/package.json
+  s_c5993368757e7c::t_57de695943fca0 22,26,28
+packages/shared/package.json
+  s_c5993368757e7c::t_66007bacad011f 19
+packages/tokens/package.json
+  s_c5993368757e7c::t_6c42f40efcf65e 21,23
+packages/utils/package.json
+  s_c5993368757e7c::t_424e98dd993395 19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ebf773230f9d76861adf20a95570544bec8644c3",
+  "prompts": {},
+  "sessions": {
+    "s_c5993368757e7c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f499f09c-7d6c-492b-b029-97559b577f79",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fe732417ee9cdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b6666194-df82-46a7-a1ef-33e06788ffe9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
