@@ -1,4 +1,4 @@
-//! `hushos-push`: the relay's process. Configuration is in `config.rs`; docs/push-relay-plan.md
+//! `hushos-push`: the relay's process. Configuration is in `config.rs`; docs/push-relay.md
 //! says how it is deployed.
 
 use std::net::SocketAddr;

@@ -2,9 +2,8 @@ import { createEnv } from '@t3-oss/env-core';
 import { z } from 'zod';
 
 /*
- * Notifications (docs/devices-design.md 5; docs/push-relay-plan.md). Off by default while the
- * clients that show them are built: with NOTIFICATIONS_ENABLED=false the notification routes
- * answer 501 and no event is recorded.
+ * Notifications (docs/devices-design.md 5; docs/push-relay.md). Off by default: with
+ * NOTIFICATIONS_ENABLED=false the notification routes answer 501 and no event is recorded.
  *
  * PUSH_RELAY_URL is where pings for the apps go, `https://push.hushos.com` by default, and the
  * relay the apps register with (they take only that one). Set it empty to send none: the apps

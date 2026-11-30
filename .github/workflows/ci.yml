@@ -239,7 +239,7 @@ jobs:
     # from the root, so on stable like fuzz:diff, not the nightly its fuzz targets pin). Stable,
     # with both builds cached, so a warm run is a minute or two. Only when the core, its
     # bindings, or the TypeScript twin its fixtures come from changed.
-    # The core, and the push relay (crates/hushos-push; docs/push-relay-plan.md), whose store is
+    # The core, and the push relay (crates/hushos-push; docs/push-relay.md), whose store is
     # tested against a Postgres of its own: the relay's database shares nothing with the app's.
     rust:
         name: Rust core tests
@@ -283,7 +283,7 @@ jobs:
     # The relay's image, on its own: a relay change never waits on the web suites, and a web
     # change never rebuilds the relay. Pull requests that touch it build it without publishing;
     # main publishes `sha-<commit>`, which the owner deploys by hand until the deploy job lands
-    # (docs/push-relay-plan.md, "Deploying"). Nothing here moves its `latest`.
+    # (docs/push-relay.md, "Deploying"). Nothing here moves its `latest`.
     push-image:
         name: Image push relay
         needs: [changes, rust]
@@ -586,7 +586,7 @@ jobs:
                       org.opencontainers.image.version=${{ steps.release.outputs.version }}
                       org.opencontainers.image.licenses=AGPL-3.0-only
 
-    # `latest` is what hushos.com's Coolify and the published compose file pull, so it never
+    # `latest` is what hushos.com and the published compose file pull, so it never
     # gets a build the Linux suites refused. WebKit is not in this workflow: webkit.yml runs it
     # nightly, by hand, or on a pull request labelled `full-ci`, and it holds up nothing.
     # A job skipped by its own condition (Rust or browser suites a change cannot affect) does

@@ -17,7 +17,7 @@ import {
 /*
  * Notifications (docs/devices-design.md 5). Each event is a row; a push only names it, and the
  * device fetches it over its own session. Pings for the apps go to the relay
- * (`PUSH_RELAY_URL`, docs/push-relay-plan.md); browsers' go straight to their push service, signed
+ * (`PUSH_RELAY_URL`, docs/push-relay.md); browsers' go straight to their push service, signed
  * with this server's VAPID key (webpush.ts).
  *
  * Off by default (NOTIFICATIONS_ENABLED): then nothing is recorded and the routes answer 501.

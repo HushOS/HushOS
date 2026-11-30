@@ -1,4 +1,4 @@
-//! Push notifications on the phones (docs/devices-design.md 5; docs/push-relay-plan.md, PR 4).
+//! Push notifications on the phones (docs/devices-design.md 5 and 13).
 //!
 //! A push from the relay carries only an event id and a tag. The phone checks the tag is its own
 //! handle's, fetches the event over its own session (`GET /api/notifications/:id`) and writes the

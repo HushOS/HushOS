@@ -271,13 +271,13 @@ The relay learns that a handle got a ping from some server address at some time,
 **The relay is its own service:** `crates/hushos-push`, a Rust binary on axum, in the existing Cargo workspace. It shares no code, database or deploy with the app.
 
 - **Why Rust.** APNs speaks only HTTP/2, which hyper does natively; FCM HTTP v1 needs a Google service-account token, refreshed in the process. The relay holds HushOS's Apple and Google push credentials, so it should be small and memory-safe. It is one static binary.
-- **Its own database:** handle → token, platform, the deletion secret's hash, and a dead-token flag, in a `hushos_push` database on the Postgres server HushOS already runs, with its own role and no grants on the app's database (or the app's role on it). It is backed up and monitored with everything else, and more than one relay instance can run against it. Migrations ship in the binary (`sqlx`) and run at start.
+- **Its own database:** the handle's hash → token, platform and the deletion secret's hash, in a `hushos_push` database on the Postgres server HushOS already runs, with its own role and no grants on the app's database (or the app's role on it). A token Apple or Google report dead is deleted, with every handle that uses it. It is backed up and monitored with everything else. Its rate limits are kept in memory, so it runs as one instance. Migrations ship in the binary (`sqlx`) and run at start.
 - **Configuration** comes from the environment: the APNs key (`.p8`, key id, team id), the FCM service account, `DATABASE_URL` and the listen address. Secrets are read from files (`*_FILE`), as the app's are.
 - **Docker:** `crates/hushos-push/Dockerfile` is multi-stage. It builds `cargo build --release -p hushos-push` in the Rust image and runs on `gcr.io/distroless/cc-debian12:nonroot`, with no shell. It is published as `ghcr.io/hushos/hushos-push` beside the other images. HushOS runs it; self-hosters never need to.
 - **Release profile.** The workspace's profile is tuned for the mobile core: `opt-level = "s"` and `panic = "abort"`, so a panic ends the process and the container restarts. The relay overrides `opt-level` to 3 with a per-package profile.
-- **Routes:** `POST /v1/register` (from the apps: `{ platform, token }` → `{ handle, deleteSecret }`), `POST /v1/ping` (from servers: `{ handle, id, class }`), `DELETE /v1/register/:handle` (from the apps: `{ deleteSecret }`; refused without it, so a handle alone cannot silence a device) and `GET /healthz`. It keeps no request logs beyond counts.
+- **Routes:** `POST /v1/register` (from the apps: `{ platform, token }` → `{ handle, deleteSecret }`), `POST /v1/ping` (from servers: `{ handle, id, class }`), `DELETE /v1/register/:handle` (from the apps: `{ deleteSecret }`; refused without it, so a handle alone cannot silence a device) and `GET /healthz`. It keeps no request logs beyond counts. The routes, limits and deployment as built are in `docs/push-relay.md`.
 
-**Web Push needs no relay:** browsers' push services accept pushes from any server holding VAPID keys. Each server makes its VAPID key pair at first start (`server_secrets`).
+**Web Push needs no relay:** browsers' push services accept pushes from any server holding VAPID keys. Each server makes its VAPID key pair at first use (`server_secrets`).
 
 **Self-hosting:** `PUSH_RELAY_URL` (default `https://push.hushos.com`; empty turns app pushes off, and the apps then hide their notification settings, since nothing would reach them). `docs/self-hosting.md` says what the relay sees, and that a server can locate a device by pinging it (section 7).
 
@@ -446,3 +446,43 @@ Milestone 1 is built. Where it differs from sections 1 and 8, this section is wh
 **Names.** Browsers say "Firefox on Linux"; iPhones and iPads give their model ("iPhone 16 Pro"), or "iPhone" or "iPad" for one the app doesn't know; Android gives maker and model ("Pixel 9", "Samsung SM-S931B"), or "Android phone" or "Android tablet" when those are empty. The phone's own name, which often holds the owner's, is never read; any device can be renamed from any other. Names are 1 to 40 letters, marks, numbers, spaces and `'’()._·-`, so no control or bidi characters.
 
 **Notices.** The email part of section 5's device notices: a new sign-in that came in with the password alone (not enrolment, not a device coming back), a removal, and a removal of all others. They never carry the device's name (which the device chose), its address or its browser, and at most ten an hour go to one account; past that they are dropped and the action still happens.
+
+## 13. Notifications as built
+
+Milestone 3 and the notification parts of milestone 5 are built, on the web, iPhone and Android. Where they differ from section 5, this section is what the code does. The relay itself is in `docs/push-relay.md`.
+
+**The server.** Behind `NOTIFICATIONS_ENABLED`, off by default. The kinds are `NOTIFICATION_KINDS` in `packages/db/src/schema/notifications.ts`: a new sign-in, a device removed or several, repeated password attempts, two-step sign-in's notices (`docs/two-step-design.md` 7), the approval request an approving device is pinged for (`docs/two-step-design.md` 12), Shared with you, a family invitation and someone waiting to join. Events for features not built yet arrive with them.
+
+- `notification_events`, `GET /api/notifications/:id`, `GET /api/notifications` and `PUT /api/notifications/registration`.
+- `other` pings are coalesced: no new ping while the device has an unfetched one from the last minute.
+- `PUSH_RELAY_URL` (default `https://push.hushos.com`; empty turns app pushes off), written up in `docs/self-hosting.md`. The server names its relay in `GET`/`PUT /api/notifications/settings` (`relay`, null when empty).
+
+**Web Push** (RFC 8291). The payload is the event id only. The server makes its VAPID key pair at first use (`server_secrets`) and pushes only to the four browsers' push services. The service worker (`public/push-sw.js`, scope `/hushos-push/`) asks an open tab for the words and shows "New activity in HushOS" otherwise; Account → Notifications turns it on for a browser. The CSP needs nothing new: the worker is a same-origin script.
+
+**Not yet: naming the shared item.** On every client a Shared with you notice names the sender (from the person's checked contacts) but not the item, which needs the share's keys, and on iOS needs them in the extension.
+
+**The core** (`crates/hushos-core/src/account/notifications.rs`) holds what both phones share: the tag, which relay an app may use (`push_relay_usable`: `push.hushos.com` only, or a relay on the developer's computer in a debug build, so a server never chooses where a phone's push token goes), reading `GET /api/notifications/:id` (refused unless it is the event the push named), and the words, the web's `noticeFor`. A sharer is named only from a pin this person verified by words, not one trusted through a family. The fetching stays in each app's own networking, as every other API call does.
+
+**iOS.**
+
+- `HushOSKit/Platform/PushNotifications.swift` registers (`apns`, or `apns-sandbox` when the provisioning profile's `aps-environment` is development, and on the simulator) and keeps the registration, with its `deleteSecret`, in the shared keychain.
+- `App/PhonePush.swift` asks for the token and permission (from the switch, and once per account by itself after a sign-in: `HushOSKit/Platform/PushAsk.swift`, `PhonePush.askOnce`) and renews the registration at every signed-in start.
+- The extension `HushOSNotifications` (`com.hushos.app.notifications`, `Notifications/`) overwrites the relay's text with the fallback first, checks the tag against the kept handle and the signed-in account, fetches the event and writes the notice. The `push` category's hidden-preview placeholder is the fallback text. Written notices sound; the fallback stays quiet.
+- **Names in the extension.** The extension never opens the settings document (about 24 MB of memory). The app keeps the verified, not family-trusted contacts' names, user id to name, in a `ThisDeviceOnly` keychain item (`PushContactNames`) whenever it reads the settings, while notifications are on; it goes on every wipe. Missing or out of date, a notice says "Someone".
+
+**Android.**
+
+- `data/PushTokens.kt` sets Firebase up from `BuildConfig.FIREBASE_*` (Gradle properties `hushos.firebase.projectId`, `appId`, `apiKey`, `senderId`; none means no notifications and no Firebase), with `FirebaseInitProvider` removed, FCM auto-init off until the switch, and the `cct` backend removed.
+- `PushService` posts within a 9-second deadline on channels Security (high), Shared with you, Families and Other activity (low, the fallback), `VISIBILITY_PRIVATE`, with a public version reading "New activity in HushOS". It runs in the app's process and reads the settings itself for names.
+- The registration is in the encrypted preferences beside the session. `POST_NOTIFICATIONS` is asked from the switch, and once per account by the app itself after a sign-in (`data/platform/PushAsk.kt`).
+
+**Both phones.**
+
+- **Settings.** Account → Notifications: On this phone, Shared with you, Families and the security line, hidden on a server answering 501 `off` or naming no usable relay. A tap on a notice opens Devices, Shared (with me) or Account's families. Both name a sharer by the pin's name only, never the address.
+- **Wipes.** Every wipe (sign-out, deletion, removal, another account in) forgets the registration and deletes it at the relay with its secret, best effort.
+- **One at a time.** Registering, turning off and a wipe's forgetting never interleave (`PushRegistrar` on both phones). A wipe is synchronous and moves a generation; a registration is written, or put back after the server refused it, only while its session is still signed in and nothing forgot registrations since, so none comes back after a sign-out. On Android, token steps (the FCM token, its deletion) run on one serial executor, so a quick off-then-on never registers a token about to be deleted.
+- **Deletions keep trying.** A forgotten or replaced handle goes into a pending-deletion record with its secret (the shared keychain on iOS, the encrypted preferences on Android), outside the account's data, and is tried again at every start until its relay answers 204 or 404.
+- **A relay that changes.** A server that later names no relay, or another one, has the kept registration let go of (the server told, the handle deleted).
+- **Catch-up.** When the app opens or comes back, signed in with notifications on here, it lists `GET /api/notifications`: that answers the device's open `other` ping, so later events are not coalesced away, and anything no push showed becomes a notice in the same words (at most ten). Shown event ids are kept per account (`state/push-seen.json` on iOS, `push-seen.json` in Android's files), so nothing shows twice.
+- **Lock screens.** iOS hides previews until unlock by default, with the fallback as the placeholder. On Android every notice and channel is `VISIBILITY_PRIVATE` with the fallback as the public version, but whether a locked phone shows the private version is the person's lock-screen setting ("Show sensitive content"), which many phones have on by default; an app can't force it short of `VISIBILITY_SECRET`, which would hide the ping.
+- **Builds.** A sideloaded iOS build (its profile grants no `aps-environment`) hides the section. An Android release build without the four Firebase options fails, and `check-bundle.sh` refuses a bundle without them; debug builds stay push-less. `10.0.2.2` counts as a local relay only on the Android emulator.

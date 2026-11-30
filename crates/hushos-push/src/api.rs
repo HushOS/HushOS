@@ -224,7 +224,7 @@ impl FromRequestParts<Arc<Relay>> for ClientAddress {
         // The header only from a proxy listed as one: from anyone else it is whatever they wrote.
         let from_proxy =
             socket.is_some_and(|ip| relay.settings.trusted_proxies.iter().any(|r| r.contains(ip)));
-        // Right to left, past every hop that is itself a listed proxy (Coolify's, and Cloudflare's
+        // Right to left, past every hop that is itself a listed proxy (the host's proxy, and Cloudflare's
         // edges when it fronts the relay): the first other address is the one that connected.
         // Anything a client wrote to the left of it is never reached.
         let from_header =

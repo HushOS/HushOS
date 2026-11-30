@@ -64,7 +64,7 @@ echo "$wanted"
 manifest=$("$AAPT2" dump xmltree --file AndroidManifest.xml "$WORK/binary.apk")
 # aapt2 prints the value typed (=true) or as text (="true"), depending on how the placeholder was read.
 if ! grep -A1 'com.hushos.push.configured' <<< "$manifest" | grep -Eq ':value\([^)]*\)=("true"|true)( |$)'; then
-    echo "The bundle was built without the Firebase options, so it has no phone notifications (hushos.firebase.* in docs/push-relay-plan.md)" >&2
+    echo "The bundle was built without the Firebase options, so it has no phone notifications (hushos.firebase.* in docs/push-relay.md)" >&2
     exit 1
 fi
 echo "Phone notifications: Firebase options present"
