@@ -1388,6 +1388,9 @@ private fun <T> FamilySync.notMemberWipes(groupId: String, body: () -> T): T = t
 /* Invite someone (route 11): an email with a link; once they accept, a manager lets them in. Roles none. */
 fun FamilySync.invite(groupId: String, email: String) = notMemberWipes(groupId) { api.invite(groupId, email.trim()) }
 
+/* Rename the family (route 4), for a manager: the web's Rename family. */
+fun FamilySync.renameFamily(groupId: String, name: String) = notMemberWipes(groupId) { api.rename(groupId, name.trim()) }
+
 /* The invitations still open (route 12), and one cancelled (route 13). */
 fun FamilySync.invitations(groupId: String): List<OpenInvitation> = notMemberWipes(groupId) { api.invitations(groupId) }
 fun FamilySync.cancelInvitation(groupId: String, invitationId: String) = notMemberWipes(groupId) { api.revokeInvitation(groupId, invitationId) }

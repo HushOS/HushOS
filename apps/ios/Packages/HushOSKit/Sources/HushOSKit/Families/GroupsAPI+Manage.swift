@@ -149,6 +149,12 @@ extension GroupsAPI {
         return try await call("GET", try groupPath(groupId) + "/invitations", body: nil, as: Reply.self).invitations
     }
 
+    /* 4: the family's name, for those who manage it (the server checks); 1 to 400 characters. */
+    func rename(_ groupId: String, name: String) async throws {
+        struct Reply: Decodable { struct Group: Decodable { let id: String }; let group: Group }
+        _ = try await call("PATCH", try groupPath(groupId), body: ["name": name], as: Reply.self)
+    }
+
     /* 11: invites `email` (no roles: managing is given once they're in). */
     func invite(_ groupId: String, email: String) async throws {
         struct Reply: Decodable { let id: String }

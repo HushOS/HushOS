@@ -905,7 +905,13 @@ struct FamilyPage: View {
         .listStyle(.insetGrouped)
         .alpineGrouped()
         .listSectionSpacing(Alpine.Space.s4)
-        .screenChrome(title: joining ? (waitTitle ?? "Join \(name)") : name)
+        .screenChrome(title: joining ? (waitTitle ?? "Join \(name)") : name) {
+            // A manager's: Rename family, beside the name (the web's pencil).
+            if store.manages(groupId), !joining, view != nil {
+                Button { renameFamily() } label: { Image(systemName: "pencil") }
+                    .accessibilityLabel("Rename family")
+            }
+        }
         // Pulled: the family checked again, and a manager's lists read again.
         .refreshable { await store.refreshManagedPage(groupId) }
         .task {
@@ -1098,6 +1104,18 @@ struct FamilyPage: View {
             }
         } header: {
             SectionTitle("Family folders")
+        }
+    }
+
+    /* The web's Rename family: the name prefilled, Save; the store sends it and says how it went. */
+    private func renameFamily() {
+        TextPrompt.present(
+            title: "Rename family", message: nil, text: name, placeholder: "Name", action: "Save", selectStem: false,
+            validate: { $0.trimmingCharacters(in: .whitespaces).isEmpty ? "Enter a name." : ($0.count > 400 ? "That name is too long." : nil) }
+        ) { renamed in
+            let clean = renamed.trimmingCharacters(in: .whitespaces)
+            guard clean != name else { return }
+            store.renameFamily(groupId, to: clean)
         }
     }
 
