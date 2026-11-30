@@ -1,0 +1,61 @@
+apps/web/src/components/auth/device-ask.tsx
+  s_c5993368757e7c::t_2858e826e62e2e 65,77,86,90,92,103,107-108,120,127,133
+apps/web/src/components/drive/folder-view.tsx
+  s_c5993368757e7c::t_b591ccbccd6b85 889,1738-1741
+apps/web/src/components/drive/home-view.tsx
+  s_c5993368757e7c::t_29650a02b6c41a 622
+apps/web/src/components/drive/viewers/archive-view.tsx
+  s_c5993368757e7c::t_b4e4ba5a97b3b4 6,86-90
+apps/web/src/components/drive/virtual-list.tsx
+  s_c5993368757e7c::t_5e24572f699e46 199
+apps/web/src/components/families/members.tsx
+  s_c5993368757e7c::t_7f9c64e4bb21e2 951-952
+apps/web/src/lib/drive/transfers/stash.test.ts
+  s_c5993368757e7c::t_1cce7b41f827a1 221
+apps/web/src/lib/tools/run.test.ts
+  s_c5993368757e7c::t_957de87b7aaccb 126-128
+apps/web/src/lib/viewers/previews.ts
+  s_c5993368757e7c::t_73a42193fe86e9 359-363
+apps/web/src/lib/viewers/sharp-image.ts
+  s_c5993368757e7c::t_0a01b91e6044d8 8,50-52,55,58-60,90-91
+apps/web/src/routes/_authenticated/app/billing.tsx
+  s_c5993368757e7c::t_a2d940345f0081 301,377
+apps/web/src/routes/s/$token.tsx
+  s_c5993368757e7c::t_05a7a4a5f29be8 137-138,346-347,349,352-354,373
+bun.lock
+  s_c5993368757e7c::t_96a65c72bc091d 14-15,829,831,833,835,837,839,841,843,845,847,849,851,853,855,857,859,861,863,865,867,869,871,873,875,877,1925,1927
+package.json
+  s_c5993368757e7c::t_2b28dffc92c3a5 74-75
+packages/auth/src/client.test.ts
+  s_c5993368757e7c::t_c27a43ae28ea67 319-321,638-640,645-650
+packages/auth/src/client.two-step.test.ts
+  s_c5993368757e7c::t_a57156607607de 81-83,90-92,922-924
+packages/crypto/src/groups/session-groups.ts
+  s_c5993368757e7c::t_e746670170d91c 962-963
+packages/db/src/groups.one-family.test.ts
+  s_c5993368757e7c::t_f54db5ba4c9b44 399-400,402-403
+packages/drive/src/save-runs.faults.test.ts
+  s_c5993368757e7c::t_61015828032e18 308-309,313-315
+packages/drive/src/save-runs.ts
+  s_c5993368757e7c::t_378f54dd3d0842 1810-1813,1818-1821
+packages/drive/src/transfers.test.ts
+  s_c5993368757e7c::t_3ff86cf977e244 1896-1897
+packages/drive/src/transfers.ts
+  s_c5993368757e7c::t_738a505febdd19 2333-2336
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "24523039bca1f1c234d263fa33d24f6805e15074",
+  "prompts": {},
+  "sessions": {
+    "s_c5993368757e7c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f499f09c-7d6c-492b-b029-97559b577f79",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
