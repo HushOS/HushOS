@@ -148,7 +148,7 @@ jobs:
               env:
                   HUSHOS_UPLOAD_STORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_STORE_PASSWORD }}
                   HUSHOS_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS || 'upload' }}
-                  # Phone notifications: the Firebase app's options (configuration, not secrets; docs/push-relay-plan.md).
+                  # Phone notifications: the Firebase app's options (configuration, not secrets; docs/push-relay.md).
                   # A release build without all four fails (app/build.gradle.kts).
                   HUSHOS_FIREBASE_PROJECT_ID: ${{ vars.HUSHOS_FIREBASE_PROJECT_ID }}
                   HUSHOS_FIREBASE_APP_ID: ${{ vars.HUSHOS_FIREBASE_APP_ID }}
@@ -275,7 +275,7 @@ jobs:
                   TAG: ${{ needs.release.outputs.tag }}
                   HUSHOS_UPLOAD_STORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_STORE_PASSWORD }}
                   HUSHOS_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS || 'upload' }}
-                  # Phone notifications: the Firebase app's options (configuration, not secrets; docs/push-relay-plan.md).
+                  # Phone notifications: the Firebase app's options (configuration, not secrets; docs/push-relay.md).
                   # A release build without all four fails (app/build.gradle.kts).
                   HUSHOS_FIREBASE_PROJECT_ID: ${{ vars.HUSHOS_FIREBASE_PROJECT_ID }}
                   HUSHOS_FIREBASE_APP_ID: ${{ vars.HUSHOS_FIREBASE_APP_ID }}

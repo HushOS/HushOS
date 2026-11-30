@@ -158,7 +158,7 @@ Without the email settings:
 
 `compose.yaml` passes them to both services.
 
-On a platform such as Coolify, the worker runs as a second service from the published image:
+On some platforms, the worker runs as a second service from the published image:
 
 - Run it without a domain or published ports.
 - Allow at least 45 seconds for shutdown, so its 30-second graceful stop can finish.
@@ -253,7 +253,6 @@ The optional deployment job calls `DEPLOY_WEBHOOK_URL` with `DEPLOY_WEBHOOK_TOKE
 - Point the platform at the `latest` tags.
 - Deploys run one at a time.
 - A commit is skipped rather than deployed if `latest` has moved past it (a later commit's run then deploys), or if it is older than the release `/api/ready` reports. A late or re-run job never rolls production back.
-- For Coolify, a single deploy webhook can target both web and worker. List their resource UUIDs, separated by a comma, in its `uuid` query parameter.
 - Keep hosting configuration and credentials in your platform and GitHub settings.
 
 ### Running the published images
@@ -860,7 +859,7 @@ Every page carries one:
 
 ## Notifications
 
-Off by default while the apps that show them are built: `NOTIFICATIONS_ENABLED=true` turns them on. The web service reads it and `PUSH_RELAY_URL`; the worker only deletes events past 30 days, flag or not. The design is `docs/devices-design.md` 5; the relay is `docs/push-relay-plan.md`.
+Off by default: `NOTIFICATIONS_ENABLED=true` turns them on. The web service reads it and `PUSH_RELAY_URL`; the worker only deletes events past 30 days, flag or not. The design is `docs/devices-design.md` 5; the relay is `docs/push-relay.md`.
 
 - **What happens.** Each event (a new sign-in, a device removed, something shared, a family invitation, someone waiting to join) is a row. A push names it by a random id, and the device fetches it over its own session and writes the notification itself. Nothing in a push says what happened.
 - **The phone apps** can only be reached through Apple and Google with HushOS's own credentials, so pings for them go to the relay: `PUSH_RELAY_URL`, `https://push.hushos.com` by default. Set it empty to send none.

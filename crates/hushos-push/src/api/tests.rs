@@ -330,7 +330,7 @@ async fn futures_like_handles(harness: &Harness, n: u8) -> Vec<String> {
 
 /* A trusted sender matches however its IPv4 address arrives, plain or mapped into IPv6. */
 /*
- * Behind Cloudflare and Coolify the header ends with Cloudflare's edge: with both listed as
+ * Behind Cloudflare and the host's proxy the header ends with Cloudflare's edge: with both listed as
  * proxies, the address is the first hop from the right that is neither, never the edge (which
  * every server through it would share) and never what a client wrote further left.
  */

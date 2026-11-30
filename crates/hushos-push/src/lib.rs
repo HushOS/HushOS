@@ -1,4 +1,4 @@
-//! The push relay at `push.hushos.com` (docs/devices-design.md 5, "The relay"; docs/push-relay-plan.md).
+//! The push relay at `push.hushos.com` (docs/devices-design.md 5, "The relay"; docs/push-relay.md).
 //!
 //! Apps register their APNs or FCM token and get back a random handle, which they give to their
 //! server. Servers ping a handle with an event id, and the relay sends a push that carries only

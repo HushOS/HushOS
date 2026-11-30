@@ -1304,7 +1304,7 @@ Files: `FamilyFiles.swift`, `Files/FamilyFileProvider.swift`. The PR (#282) list
 
 ## Notifications
 
-Design: `docs/devices-design.md` 5; as built: `docs/push-relay-plan.md`, PR 4.
+Design: `docs/devices-design.md` 5; as built: the same document, 13.
 
 - `HushOSKit/Platform/PushNotifications.swift`:
     - `PushRegistrar`: register, turn off, settle (a server whose relay changed) and forget, one at a time (`PushTurns`). `forget()` is synchronous (the wipe calls it) and moves a generation; a registration is written or put back only while its session is still signed in and the generation hasn't moved. Tests: `PushRegistrarTests`.

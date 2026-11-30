@@ -48,7 +48,7 @@ val uploadKey: Map<String, String>? = run {
 }
 
 /*
- * Firebase Cloud Messaging, for phone notifications (docs/push-relay-plan.md, PR 4). The Firebase app's project id,
+ * Firebase Cloud Messaging, for phone notifications (docs/devices-design.md 13). The Firebase app's project id,
  * app id, API key and sender id are configuration, not secrets (Google's own google-services.json carries them in the
  * clear), but they name HushOS's Firebase project, so they come from Gradle properties rather than the repository:
  * -Phushos.firebase.projectId=… (or ~/.gradle/gradle.properties, or HUSHOS_FIREBASE_PROJECT_ID and so on). A build
@@ -68,7 +68,7 @@ val firebaseMissing: List<String> = firebaseOptions.filterValues { it.isEmpty() 
         .mapIndexed { i, part -> if (i == 0) part else part.replaceFirstChar(Char::uppercase) }.joinToString("")
 }
 val firebaseRefusal = "A release build needs phone notifications: set ${firebaseMissing.joinToString(", ")} " +
-    "(Gradle properties, or the HUSHOS_FIREBASE_* variables; docs/push-relay-plan.md, owner checklist)."
+    "(Gradle properties, or the HUSHOS_FIREBASE_* variables; docs/push-relay.md, Setting it up)."
 
 /*
  * Release builds go to people, so one without Firebase fails: at configuration when a release task is asked for by name

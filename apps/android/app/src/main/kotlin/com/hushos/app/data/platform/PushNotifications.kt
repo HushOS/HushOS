@@ -35,7 +35,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /*
- * Push notifications on this phone (docs/devices-design.md 5; docs/push-relay-plan.md, PR 4).
+ * Push notifications on this phone (docs/devices-design.md 5 and 13).
  *
  * The FCM token goes to the relay the server names (push.hushos.com, the core's `push_relay_usable`), which answers
  * with a handle and a deletion secret. Only the handle goes to the server. The registration is kept in the encrypted

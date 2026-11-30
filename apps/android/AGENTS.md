@@ -180,7 +180,7 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 
 ### Notifications
 
-Design: `docs/devices-design.md` 5; as built: `docs/push-relay-plan.md`, PR 4.
+Design: `docs/devices-design.md` 5; as built: the same document, 13.
 
 - FCM only, without the Google Services plugin or `google-services.json`: `data/PushTokens.kt` sets Firebase up from `BuildConfig.FIREBASE_*`, which come from the Gradle properties `hushos.firebase.projectId`, `appId`, `apiKey`, `senderId` (or `HUSHOS_FIREBASE_*`).
     - A debug build without all four has no notifications, and Account hides the section.

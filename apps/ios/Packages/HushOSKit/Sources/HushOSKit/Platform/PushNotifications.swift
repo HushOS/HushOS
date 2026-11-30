@@ -1,7 +1,7 @@
 import Foundation
 
 /*
- * Push notifications on this iPhone (docs/devices-design.md 5; docs/push-relay-plan.md, PR 4).
+ * Push notifications on this iPhone (docs/devices-design.md 5 and 13).
  *
  * The APNs token goes to the relay the server names (push.hushos.com, `push_relay_usable` in the
  * core), which answers with a handle and a deletion secret. Only the handle goes to the server.
