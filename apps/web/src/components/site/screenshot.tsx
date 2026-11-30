@@ -7,14 +7,20 @@ import { useTheme } from '@/components/theme/theme-provider';
  * the browser picks the scale from `sizes`. The files are imported so the
  * build hashes their names and they cache for a year.
  */
-const files = import.meta.glob('../../screenshots/*.png', {
+const imported = import.meta.glob('../../screenshots/*.png', {
     eager: true,
     query: '?url',
     import: 'default',
 }) as Record<string, string>;
 
-function url(name: string) {
-    const found = files[`../screenshots/${name}.png`];
+// Keyed by file name, not by the glob's relative path: the path changes whenever this file moves,
+// and the move into components/site left every lookup missing (and every page with a picture down).
+const files = Object.fromEntries(
+    Object.entries(imported).map(([path, href]) => [path.split('/').pop()!, href]),
+);
+
+export function url(name: string) {
+    const found = files[`${name}.png`];
     if (!found) throw new Error(`No screenshot named ${name}.`);
     return found;
 }
