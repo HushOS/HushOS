@@ -64,7 +64,7 @@ import {
     TOKEN_PATTERN,
 } from './tokens';
 
-export { AuthError, SESSION_IDLE_SECONDS, SESSION_MAX_SECONDS, type AuthErrorCode } from './tokens';
+export { AuthError, type AuthErrorCode } from './tokens';
 export { SECURITY_CHANGE_IDENTITY_BYTES, SECURITY_CHANGE_REST_BYTES } from './limits';
 
 /*

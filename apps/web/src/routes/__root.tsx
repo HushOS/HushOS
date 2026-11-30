@@ -11,7 +11,6 @@ import {
     redirect,
     Scripts,
     useLocation,
-    useRouter,
 } from '@tanstack/react-router';
 import { createMiddleware } from '@tanstack/react-start';
 import { useEffect, useRef, type ReactNode } from 'react';
@@ -41,7 +40,7 @@ import { Toaster } from '@/components/ui/toast';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { trackMoved } from '@/lib/platform/moved';
 import { billingHint, freeQuotaHint } from '@/lib/billing/billing';
-import { forgetSession, sessionHint, sessionQueryOptions } from '@/lib/auth/session';
+import { sessionHint } from '@/lib/auth/session';
 import { appStoreHint, operatorHint, playStoreHint } from '@/lib/site/social';
 import { initSounds } from '@/lib/platform/sounds';
 import { getContrastServerFn, getThemeServerFn } from '@/lib/platform/theme';
@@ -64,14 +63,14 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
             ),
         ],
     },
-    // Public pages only need to know whether a session cookie exists; no lookup here.
-    // The protected layout validates for real when the user goes in.
+    // Public pages learn from the server whether the cookie still opens a session (sessionHint);
+    // the protected layout validates for real when the user goes in.
     beforeLoad: async ({ context, location }) => {
         // Into a private page from one that loaded analytics: a full load leaves the script behind.
         if (leaveAnalytics(location.pathname))
             throw redirect({ href: location.href, reloadDocument: true });
         return {
-            hasSession: sessionHint(context.queryClient),
+            hasSession: await sessionHint(context.queryClient, location.pathname),
             billingEnabled: await billingHint(context.queryClient),
             freeQuotaBytes: await freeQuotaHint(context.queryClient),
             operatorName: await operatorHint(context.queryClient),
@@ -200,38 +199,6 @@ function RootDocument({ children }: { children: ReactNode }) {
     );
 }
 
-/*
- * A public page draws the signed-in header from the cookie alone, with no lookup. Once the page
- * is up, the browser asks once whether that cookie still opens a session. If it doesn't, the
- * server has let go of the cookie (GET /auth/session), the answer is dropped so no later guard
- * takes it for current, and the route context is worked out again, so every header and button
- * that read `hasSession` follows. Not under /app, whose layout handles a lost session itself,
- * and not on a shared link, which asks who is signed in only when the visitor saves a copy.
- */
-function SessionCheck() {
-    const { hasSession } = Route.useRouteContext();
-    const { pathname } = useLocation();
-    const router = useRouter();
-    const ownsSession = pathname.startsWith('/app') || pathname.startsWith('/s/');
-    useEffect(() => {
-        if (!hasSession || ownsSession) return;
-        let current = true;
-        const { queryClient } = router.options.context;
-        queryClient
-            .fetchQuery(sessionQueryOptions)
-            .then((user) => {
-                if (!current || user !== null) return;
-                forgetSession(queryClient, false);
-                void router.invalidate();
-            })
-            .catch(() => {});
-        return () => {
-            current = false;
-        };
-    }, [hasSession, ownsSession, router]);
-    return null;
-}
-
 function Document({ children, release }: { children: ReactNode; release: string | null }) {
     const { theme, contrast } = useTheme();
     const { pathname } = useLocation();
@@ -289,7 +256,6 @@ function Document({ children, release }: { children: ReactNode; release: string 
                     <TooltipProvider delay={0} closeDelay={0}>
                         <Toaster>{children}</Toaster>
                         <NewPhraseGate />
-                        <SessionCheck />
                     </TooltipProvider>
                 </MotionProvider>
                 <Scripts />
