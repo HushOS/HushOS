@@ -1,0 +1,32 @@
+apps/ios/App/Families/Families.swift
+  s_566b8e0c4467a4::t_b8d82262187b0f 1089,1092,1117-1129
+  s_566b8e0c4467a4::t_df54caf5eb1fa5 1130-1131
+apps/ios/App/Drive/DriveStore.swift
+  s_566b8e0c4467a4::t_3ff04f0927080a 354
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI+Manage.swift
+  s_566b8e0c4467a4::t_a8efc287b759a7 187,201-203
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageTests.swift
+  s_566b8e0c4467a4::t_d021fedf9bd721 72-93
+apps/ios/App/Families/FamilyManaging.swift
+  s_566b8e0c4467a4::t_2bbaa8e55d3684 35-43,520-554,833-840
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageStub.swift
+  s_566b8e0c4467a4::t_dce7bc35d3fb33 30-31,166,221-228
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyFolders.swift
+  s_566b8e0c4467a4::t_8ecca13065de37 4,72-125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "85f4698ca1fc09be0e99952d364f7e7c1e9eb2a2",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
