@@ -391,6 +391,13 @@ const scrollTo = (scroller: ReturnType<Page['locator']>, top: number) =>
 /*
  * Whether the source has settled: two reads a moment apart find the same scroll position and the
  * same line drawn at its top.
+ *
+ * A jump far into lines CodeMirror never drew, right after the editor changed width, can leave it
+ * measuring with heights estimated for the old width: each pass moves its viewport, and after six
+ * it gives up ("Measure loop restarted more than 5 times", in a Linux CI trace) until the next
+ * event. Its gutter then keeps the estimated heights, no line number lines up with its text, and
+ * sourceTop reads nothing for as long as the page stays still. A person's scroll goes on and
+ * CodeMirror measures again; here a pixel's scroll does the same, and the read after it counts.
  */
 async function sourceSettled(p: Page) {
     const read = async () => {
@@ -399,8 +406,14 @@ async function sourceSettled(p: Page) {
         return top === null ? null : `${scrollTop} ${top.line} ${Math.round(top.into)}`;
     };
     const first = await read();
+    if (first === null) {
+        await sourceScroller(p).evaluate((element) => {
+            element.scrollTop += 1;
+        });
+        return false;
+    }
     await p.waitForTimeout(200);
-    return first !== null && first === (await read());
+    return first === (await read());
 }
 
 /*
