@@ -787,9 +787,15 @@ export const authApi = new Elysia()
     )
     // A removed device keeps hearing `removed` until it has cleared what it kept and acknowledges
     // it (POST /auth/session/forget): a wipe cut short is tried again on the next check.
-    .get('/auth/session', { response: { 200: sessionResponse } }, ({ sessionToken }) =>
-        auth.sessionState(sessionToken),
-    )
+    // A cookie whose session has ended is let go here, or the browser keeps sending it for the
+    // rest of its Max-Age and public pages keep drawing the signed-in header. A removed device's
+    // is the exception: it stays until the device has cleared what it kept (the route below).
+    .get('/auth/session', { response: { 200: sessionResponse } }, async ({ sessionToken, set }) => {
+        const state = await auth.sessionState(sessionToken);
+        if (sessionToken !== null && state.user === null && !('removed' in state))
+            set.headers['set-cookie'] = authCookie('session', null);
+        return state;
+    })
     // The acknowledgement after that wipe: the cookie goes only if it is still the removed one.
     .post(
         '/auth/session/forget',

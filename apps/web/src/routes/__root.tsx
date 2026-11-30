@@ -2,7 +2,7 @@ import sansLatin from '@fontsource-variable/geist/files/geist-latin-wght-normal.
 import geistMonoLatin from '@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url';
 import type { RequestLogger } from '@hushos/logging';
 import { safeErrorHandler } from '@hushos/logging/nitro';
-import type { QueryClient } from '@tanstack/react-query';
+import { useQuery, type QueryClient } from '@tanstack/react-query';
 import {
     createRootRouteWithContext,
     HeadContent,
@@ -11,6 +11,7 @@ import {
     redirect,
     Scripts,
     useLocation,
+    useRouter,
 } from '@tanstack/react-router';
 import { createMiddleware } from '@tanstack/react-start';
 import { useEffect, useRef, type ReactNode } from 'react';
@@ -40,7 +41,7 @@ import { Toaster } from '@/components/ui/toast';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { trackMoved } from '@/lib/platform/moved';
 import { billingHint, freeQuotaHint } from '@/lib/billing/billing';
-import { sessionHint } from '@/lib/auth/session';
+import { sessionHint, sessionQueryOptions } from '@/lib/auth/session';
 import { appStoreHint, operatorHint, playStoreHint } from '@/lib/site/social';
 import { initSounds } from '@/lib/platform/sounds';
 import { getContrastServerFn, getThemeServerFn } from '@/lib/platform/theme';
@@ -199,6 +200,28 @@ function RootDocument({ children }: { children: ReactNode }) {
     );
 }
 
+/*
+ * A public page draws the signed-in header from the cookie alone, with no lookup. Once the page
+ * is up, the browser asks once whether that cookie still opens a session. If it doesn't, the
+ * server has let go of the cookie (GET /auth/session) and the route context is worked out
+ * again, so every header and button that read `hasSession` follows.
+ */
+function SessionCheck() {
+    const { hasSession } = Route.useRouteContext();
+    const router = useRouter();
+    const { data } = useQuery({
+        ...sessionQueryOptions,
+        enabled: hasSession,
+        refetchOnMount: false,
+        refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
+    });
+    useEffect(() => {
+        if (hasSession && data === null) void router.invalidate();
+    }, [hasSession, data, router]);
+    return null;
+}
+
 function Document({ children, release }: { children: ReactNode; release: string | null }) {
     const { theme, contrast } = useTheme();
     const { pathname } = useLocation();
@@ -256,6 +279,7 @@ function Document({ children, release }: { children: ReactNode; release: string 
                     <TooltipProvider delay={0} closeDelay={0}>
                         <Toaster>{children}</Toaster>
                         <NewPhraseGate />
+                        <SessionCheck />
                     </TooltipProvider>
                 </MotionProvider>
                 <Scripts />
