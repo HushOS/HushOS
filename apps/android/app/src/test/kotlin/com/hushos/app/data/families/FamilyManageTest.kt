@@ -257,10 +257,70 @@ class FamilyManageTest {
         assertEquals(LetIn.Landed, next.sync.letIn(summary, family.pendingRows.map(PendingPerson::from).single()))
         assertEquals(sends + 1, family.callBodies.size)
         assertTrue(kept(next).isEmpty())
-        val told = next.sync.takeKeptEnds()
-        assertTrue("$told", told.any { (group, route, end) ->
-            group == family.groupId && (route as? com.hushos.core.ChainRoute.Admit)?.userId.equals(server.grace.id, ignoreCase = true) && end == CallEnd.Stale
-        })
+        val told = next.sync.keptEnds(family.groupId)
+        assertTrue("$told", told.any { it.kind == KeptEnd.ADMIT && it.userId.equals(server.grace.id, ignoreCase = true) })
+    }
+
+    /*
+     * The same admission, retired by the staging gate as Ada is let in, and then Android kills the app before the families
+     * screen says it, and again while its notice is still showing. Each next process still says "An earlier admission of
+     * Grace wasn't sent"; once the notice is closed (`dropKeptEnd`) no process says it again. Fails if the end is held only
+     * in memory, taken off disk before it was read, or said again after it was.
+     */
+    @Test
+    fun aRetiredAdmissionIsStillSaidAfterTheProcessDies() {
+        val phone = phone()
+        val grace = grace
+        answer(3, 503)
+        assertTrue(phone.sync.letIn(summary, grace) is LetIn.Pending)
+        server.startOverGrace()
+        family.pendingRows.clear()
+        family.waiting(server.grace, "grace@example.org", "Grace Hopper")
+        val changed = phone.sync.letIn(summary, grace)
+        assertTrue("$changed", changed is LetIn.Changed)
+        phone.vault.continueWith((changed as LetIn.Changed).change)
+        assertEquals(listOf(CallEnd.OtherKeys), phone.sync.resumeOutbox(summary).values.toList())
+        family.pendingRows.clear()
+        val next = phone(phone.folder)
+        val ada = server.another("ada@example.org", "Ada Lovelace")
+        family.waiting(ada, "ada@example.org", "Ada Lovelace")
+        assertEquals(LetIn.Landed, next.sync.letIn(summary, family.pendingRows.map(PendingPerson::from).single()))
+        assertTrue(kept(next).isEmpty())
+        val words = { sync: FamilySync ->
+            sync.keptEnds(family.groupId).mapNotNull { end -> end.notice(summary.name) { id -> "Grace".takeIf { id.equals(server.grace.id, ignoreCase = true) } } }
+        }
+        val said = listOf("An earlier admission of Grace wasn’t sent; let them in again.")
+        // Killed before the screen read it: a new process over the same files.
+        val relaunched = phone(next.folder)
+        assertEquals(said, words(relaunched.sync))
+        // Killed again while it showed, unread: still there.
+        val again = phone(relaunched.folder)
+        assertEquals(said, words(again.sync))
+        // Closed: gone, in this process and the next.
+        again.sync.dropKeptEnd(family.groupId, again.sync.keptEnds(family.groupId).single().outboxId)
+        assertTrue(words(again.sync).isEmpty())
+        assertTrue(words(phone(again.folder).sync).isEmpty())
+    }
+
+    /*
+     * Codex #485 round 2: the process died after an admission's end (a refusal) was recorded but before its entry was
+     * deleted. The next open never sends that entry again: a resend could land, and the person would be told it was refused.
+     * The entry goes with the recorded end, kept once to be said. Fails if a recorded end is sent again, or said twice.
+     */
+    @Test
+    fun aCallWhoseEndWasRecordedIsNeverSentAgain() {
+        val phone = phone()
+        answer(3, 503)
+        assertTrue(phone.sync.letIn(summary, grace) is LetIn.Pending)
+        val entry = kept(phone).single()
+        val refused = "No places are left in ${summary.name}."
+        phone.sync.outbox.keepEnd(family.member.id, family.groupId, KeptEnd(entry.outboxId.lowercase(), KeptEnd.REFUSED, words = refused))
+        val sends = family.callBodies.size
+        val next = phone(phone.folder)
+        assertEquals(listOf<CallEnd>(CallEnd.Refused(refused)), next.sync.resumeOutbox(summary).values.toList())
+        assertEquals("nothing sent again", sends, family.callBodies.size)
+        assertTrue(kept(next).isEmpty())
+        assertEquals(listOf(refused), next.sync.keptEnds(family.groupId).mapNotNull { it.notice(summary.name) { null } })
     }
 
     /*

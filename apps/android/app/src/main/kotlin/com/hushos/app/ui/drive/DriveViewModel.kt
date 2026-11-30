@@ -94,7 +94,8 @@ import java.io.File
 enum class Gate { CHECKING, SIGNED_OUT, SIGNED_IN }
 
 /* A short line after an action, with a way to take it back ("Moved 2 items to Trash · Undo") or to go where it points. */
-data class Notice(val id: Long, val text: String, val undo: (() -> Unit)? = null, val action: String = "Undo")
+/* `read`: called once the person closes it (OK, Undo, a swipe), for a notice kept on disk until it is read. */
+data class Notice(val id: Long, val text: String, val undo: (() -> Unit)? = null, val action: String = "Undo", val read: (() -> Unit)? = null)
 
 /* A transfer in flight or just finished, with its own bar, as the web's panel shows them. */
 data class TransferItem(
@@ -273,6 +274,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
     override fun walkSoon() = com.hushos.app.data.FamilyWalkWork.soon(context)
     override fun notice(text: String, untilRead: Boolean) = if (untilRead) notifyUntilRead(text) else notify(text)
+    override fun noticeUntilRead(text: String, read: () -> Unit) = notifyUntilRead(text, read)
     override fun accountChanged() { refreshAccount(); refreshStorage() }
     override fun accountChangedFor(change: com.hushos.app.data.trust.AccountChange) { contactStep = ContactStep.Changed(change) }
     private val thumbnailTasks = HashSet<String>()
@@ -3020,9 +3022,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A notice that stays until it is read: something left the phone without being asked to. OK closes it; the next waits. */
-    fun notifyUntilRead(text: String) = notices.untilRead(Notice(System.nanoTime(), text, {}, "OK"))
+    fun notifyUntilRead(text: String, read: (() -> Unit)? = null) = notices.untilRead(Notice(System.nanoTime(), text, {}, "OK", read))
 
-    fun dismissNotice() = notices.dismiss()
+    fun dismissNotice(id: Long? = null) = notices.dismiss(id)
 
     /*
      * Move to…: within a drive the item's key is wrapped again under its new folder.
