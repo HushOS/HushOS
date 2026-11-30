@@ -1,0 +1,43 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_566b8e0c4467a4::t_d3df321f222ec0 207,235-236,601-602,624-627,662-680
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_566b8e0c4467a4::t_ab50dfc98d7ff2 201-203,681-723,1449
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyWritesTest.kt
+  s_566b8e0c4467a4::t_12b7c81351b879 167-186
+apps/ios/App/Families/Families.swift
+  s_566b8e0c4467a4::t_1b42f480577392 156-164,1083-1089,1104-1116
+apps/ios/App/Families/FamilyManaging.swift
+  s_566b8e0c4467a4::t_29cd3328bc913a 458-487
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWriteTests.swift
+  s_566b8e0c4467a4::t_45eaa70ac89f6c 21-41
+apps/web/src/components/families/rename-folder-dialog.tsx
+  s_566b8e0c4467a4::t_045b2f29637bad 1-150
+apps/web/src/lib/families/spaces.ts
+  s_566b8e0c4467a4::t_399e009863d15e 465-493
+apps/web/src/routes/_authenticated/app/_drive/s/$groupId/index.tsx
+  s_566b8e0c4467a4::t_98137948862394 7,52,161-173,203-214
+packages/db/src/drive.rekeyed.test.ts
+  s_566b8e0c4467a4::t_6a8b2b6ef25c88 1569-1626
+packages/db/src/drive.ts
+  s_566b8e0c4467a4::t_a40fd2ec0dd84c 323-348,1056-1060
+packages/drive/src/client.ts
+  s_566b8e0c4467a4::t_ad1ffb550fbb14 1186-1208,2412
+packages/drive/src/server.ts
+  s_566b8e0c4467a4::t_77905a8bd57e61 483-488,716
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "08dcf6bd8b4fa0be907d9032993c98882d86e684",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
