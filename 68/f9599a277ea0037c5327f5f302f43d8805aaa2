@@ -1,0 +1,155 @@
+.env.example
+  s_c5993368757e7c::t_c943bb7b7433a8 89
+.env.production.example
+  s_c5993368757e7c::t_dae32718a126ad 121
+.github/workflows/android-release.yml
+  s_c5993368757e7c::t_756ea3bf74539d 151,278
+.github/workflows/ci.yml
+  s_c5993368757e7c::t_d748912e07a4fd 242,286,589
+apps/android/AGENTS.md
+  s_c5993368757e7c::t_2ca8f543bd88f1 183
+apps/android/app/build.gradle.kts
+  s_c5993368757e7c::t_336f2211b30fbe 51,71
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_c5993368757e7c::t_f1b9ba9b91102d 1391-1393
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_c5993368757e7c::t_0ff8b9db1ee906 375-379
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/PushNotifications.kt
+  s_c5993368757e7c::t_f1d5e609eb4df6 38
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_c5993368757e7c::t_6e3c169ba61749 2434,2557-2567
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_c5993368757e7c::t_607487d422e4aa 25,208,218-226,244-245,610-611,633-636,671-708
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_c5993368757e7c::t_816c04fb04974c 36,202-207,685-760,1486
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyWritesTest.kt
+  s_c5993368757e7c::t_3d80c737b2a422 167-186
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/PlainChunkTest.kt
+  s_c5993368757e7c::t_e2d18619f0f18c 1-60
+apps/android/scripts/check-bundle.sh
+  s_c5993368757e7c::t_0020e287e1748a 67
+apps/ios/AGENTS.md
+  s_c5993368757e7c::t_c0ba04e0dc88df 1307
+apps/ios/App/Drive/DriveStore.swift
+  s_c5993368757e7c::t_45ab57ce483b34 354
+apps/ios/App/Families/Families.swift
+  s_c5993368757e7c::t_42ed0289659f82 156-164,908-914,1089,1092,1105-1144
+apps/ios/App/Families/FamilyManaging.swift
+  s_c5993368757e7c::t_43479f658495f2 35-43,467-554,833-840
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyFolders.swift
+  s_c5993368757e7c::t_6e20525662599c 4,72-125
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_c5993368757e7c::t_30ff349dc7e5cf 202-206
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI+Manage.swift
+  s_c5993368757e7c::t_a88f1dcb931ad1 152-157,187,201-203
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/PushNotifications.swift
+  s_c5993368757e7c::t_711199ed1e2efd 4
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageStub.swift
+  s_c5993368757e7c::t_00dae5d5c8309f 30-31,166,221-228
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageTests.swift
+  s_c5993368757e7c::t_8086e118432f01 72-93
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWriteTests.swift
+  s_c5993368757e7c::t_437e3ed6c19051 21-41
+apps/web/src/components/app/app-sidebar.tsx
+  s_c5993368757e7c::t_e787c00b1de9b8 389,404,406-407
+apps/web/src/components/drive/family-area.tsx
+  s_c5993368757e7c::t_e7fcfd9c6deaf6 6
+apps/web/src/components/drive/folder-view.tsx
+  s_c5993368757e7c::t_82446ab1d1f354 169,172,231-232,2139,2163
+apps/web/src/components/families/family-page.tsx
+  s_c5993368757e7c::t_121edd6a302b4b 106,237
+apps/web/src/components/families/family-space.tsx
+  s_c5993368757e7c::t_550cb0fe269a4d 38
+apps/web/src/components/families/rename-folder-dialog.tsx
+  s_c5993368757e7c::t_86523d0820cdb7 1-150
+apps/web/src/lib/extract/make.test.ts
+  s_c5993368757e7c::t_b897f3612fcdf1 362-418
+apps/web/src/lib/extract/make.ts
+  s_c5993368757e7c::t_d95ada52dc73aa 184,206-212
+apps/web/src/lib/families/families-shell.test.ts
+  s_c5993368757e7c::t_5d7fff19c853f7 5-7,10-12,15-19
+apps/web/src/lib/families/families-shell.ts
+  s_c5993368757e7c::t_4f2c6f3c2e853e 107-108,110-111
+apps/web/src/lib/families/spaces.ts
+  s_c5993368757e7c::t_d251ec8d7e508e 20,23,467-498
+apps/web/src/routeTree.gen.ts
+  s_c5993368757e7c::t_f514b6fe6b0d93 72,82-83,402-406,462-463,466,468-472,530,543,545,609,611,671,684,686,745,758,760,824,826,885,898,900,1362-1367,1432-1433,1435-1437,1439-1444,1502-1519,1521,1527-1528
+apps/web/src/routes/_authenticated/app/_drive/family/folders/$folderId.tsx
+  s_c5993368757e7c::t_ca38f0ec395a26 12,29,31,101
+apps/web/src/routes/_authenticated/app/_drive/family/folders/index.tsx
+  s_c5993368757e7c::t_04c1521756d25c 7,24,52,130-131,161-173,203-214
+apps/web/src/routes/_authenticated/app/_drive/family/folders/route.tsx
+  s_c5993368757e7c::t_dcf3b267a99d5e 1-5,7-9,11-16,18,21-35,37
+crates/hushos-core/src/account/notifications.rs
+  s_c5993368757e7c::t_c247a336e4adc3 1
+crates/hushos-push/Dockerfile
+  s_c5993368757e7c::t_71591b93922ea0 2
+crates/hushos-push/src/api.rs
+  s_c5993368757e7c::t_f0d337f21c95b6 227
+crates/hushos-push/src/api/tests.rs
+  s_c5993368757e7c::t_250ea9ce130651 333
+crates/hushos-push/src/lib.rs
+  s_c5993368757e7c::t_ab95e6ac251cb5 1
+crates/hushos-push/src/main.rs
+  s_c5993368757e7c::t_3689065705c0a0 1
+docs/devices-design.md
+  s_c5993368757e7c::t_fda60b9dc37edf 274,278,280,449-488
+docs/families-shared-pool.md
+  s_c5993368757e7c::t_cf078dc341b09c 254-255
+docs/grammar-audit.md
+  s_c5993368757e7c::t_1873418e34d84c 154,165
+docs/groups-mobile-plan.md
+  s_c5993368757e7c::t_88a11298b31179 166
+docs/push-relay.md
+  s_c5993368757e7c::t_80a184df7690df 1-7,43,45-46,50,53-56,58,62,64,68-70,74-77,81,83-84,90-91,95-97,99,104
+docs/self-hosting.md
+  s_c5993368757e7c::t_728bdc5ea51d3f 161,862
+e2e/families.spec.ts
+  s_c5993368757e7c::t_2093ba4e582522 18,113,581,597,763,1121-1122,1128-1129,1389,1662,1798,1879,2412,2546,2872,3085,3154,3315,3918-3919,3993
+e2e/helpers.ts
+  s_c5993368757e7c::t_a493294477e2ce 135,141-147
+e2e/screenshots.spec.ts
+  s_c5993368757e7c::t_28b0a794f76c36 341,410,545
+packages/auth/src/notifications.ts
+  s_c5993368757e7c::t_87731c7f1fed2c 20
+packages/crypto/src/session.drive.test.ts
+  s_c5993368757e7c::t_29c95aa69f7ac5 955-1151
+packages/crypto/src/session.ts
+  s_c5993368757e7c::t_8fc0b7da306fd3 1296-1333,1400-1401,1607-1608,2694,3057,3216-3218,3220,3525-3526,3538-3544,3555-3569
+packages/db/src/drive.rekeyed.test.ts
+  s_c5993368757e7c::t_f1594493c1f4c6 1569-1626
+packages/db/src/drive.ts
+  s_c5993368757e7c::t_a96264f63a2dff 323-348,1056-1060
+packages/drive/src/client.ts
+  s_c5993368757e7c::t_112f1fcb7414ec 1186-1208,2412
+packages/drive/src/server.ts
+  s_c5993368757e7c::t_7bd001c114169a 483-488,716
+packages/drive/src/transfers.feed.test.ts
+  s_c5993368757e7c::t_0c10118558f156 170-174,177,296-315
+packages/drive/src/transfers.harness.ts
+  s_c5993368757e7c::t_5fe632ede6c602 142-143,361
+packages/drive/src/transfers.test.ts
+  s_c5993368757e7c::t_e83ffb577fab43 196-325,2033-2034
+packages/drive/src/transfers.ts
+  s_c5993368757e7c::t_ad6fd18d5a8e15 1092-1095,1733-1736,2581-2590,2593-2599
+packages/drive/src/upload-feed.ts
+  s_c5993368757e7c::t_50a42e968172fc 15-16,67,69,71-78,153-177
+packages/env/src/notifications.ts
+  s_c5993368757e7c::t_930d3a8974a153 5-6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "68f9599a277ea0037c5327f5f302f43d8805aaa2",
+  "prompts": {},
+  "sessions": {
+    "s_c5993368757e7c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f499f09c-7d6c-492b-b029-97559b577f79",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
