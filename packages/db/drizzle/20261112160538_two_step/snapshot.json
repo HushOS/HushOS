@@ -1,6 +1,6 @@
 {
     "type": "diff",
-    "version": "9",
+    "version": "10",
     "dialect": "postgres",
     "id": "ae978221-8c53-40fc-9c4f-23bcf999246d",
     "prevIds": ["64bc19cd-c49e-45fd-8e3b-cf97c711f2a5"],
@@ -1277,7 +1277,6 @@
                 "where": null,
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1301,7 +1300,6 @@
                 "where": null,
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1325,7 +1323,6 @@
                 "where": "\"device_id\" is not null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1349,7 +1346,6 @@
                 "where": null,
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1373,7 +1369,6 @@
                 "where": null,
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1397,7 +1392,6 @@
                 "where": "\"device_id\" is not null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1428,7 +1422,6 @@
                 "where": null,
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1452,7 +1445,6 @@
                 "where": "\"kind\" = 'totp' and \"confirmed_at\" is not null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1476,7 +1468,6 @@
                 "where": "\"confirmed_at\" is null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },

@@ -1,6 +1,6 @@
 {
     "type": "diff",
-    "version": "9",
+    "version": "10",
     "dialect": "postgres",
     "id": "b240509c-dd71-41ce-9db1-12be4f276161",
     "prevIds": ["a863540a-5da8-4af4-b57d-8d060f74b820"],
@@ -1781,7 +1781,6 @@
                 "where": "parent_id is null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1805,7 +1804,6 @@
                 "where": "trashed_at is null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1836,7 +1834,6 @@
                 "where": "change_seq is not null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1867,7 +1864,6 @@
                 "where": "trashed_at is not null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1898,7 +1894,6 @@
                 "where": "purged_at is not null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1922,7 +1917,6 @@
                 "where": "done_at is null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1946,7 +1940,6 @@
                 "where": null,
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1970,7 +1963,6 @@
                 "where": "status in ('open', 'completing', 'conflicted')",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -1994,7 +1986,6 @@
                 "where": null,
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -2018,7 +2009,6 @@
                 "where": null,
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -2042,7 +2032,6 @@
                 "where": null,
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },
@@ -2073,7 +2062,6 @@
                 "where": "superseded_at is not null and purged_at is null",
                 "with": "",
                 "method": "btree",
-                "concurrently": false,
                 "entityType": "indexes"
             }
         },

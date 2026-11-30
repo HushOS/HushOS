@@ -68,20 +68,20 @@
         "@hushos/billing": "workspace:*",
         "@hushos/config": "workspace:*",
         "@playwright/test": "1.65.1",
-        "@types/bun": "1.4.4",
+        "@types/bun": "1.4.5",
         "fflate": "^0.8.3",
-        "oxfmt": "0.79.0",
+        "oxfmt": "0.81.0",
         "oxlint": "1.94.0",
         "oxlint-tsgolint": "7.0.2007",
         "turbo": "2.11.13",
         "typescript": "7.0.2",
-        "vitest": "^5.1.1",
+        "vitest": "^5.1.2",
         "xlsx": "file:vendor/xlsx-0.20.3.tgz"
     },
     "engines": {
-        "bun": ">=1.4.4"
+        "bun": ">=1.4.5"
     },
-    "packageManager": "bun@1.4.4",
+    "packageManager": "bun@1.4.5",
     "intent": {
         "skills": [
             "*"

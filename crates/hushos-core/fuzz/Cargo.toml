@@ -126,7 +126,6 @@ test = false
 doc = false
 bench = false
 
-
 [[bin]]
 name = "record_integrity"
 path = "fuzz_targets/record_integrity.rs"

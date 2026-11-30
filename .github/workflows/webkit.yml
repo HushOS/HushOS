@@ -64,7 +64,7 @@ jobs:
               run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
             - uses: oven-sh/setup-bun@v2
               with:
-                  bun-version: 1.4.4
+                  bun-version: 1.4.5
             - run: bun install --frozen-lockfile
               timeout-minutes: 5
             - name: Build
@@ -95,7 +95,7 @@ jobs:
                   ref: ${{ needs.build-macos.outputs.sha }}
             - uses: oven-sh/setup-bun@v2
               with:
-                  bun-version: 1.4.4
+                  bun-version: 1.4.5
             - run: bun install --frozen-lockfile
               timeout-minutes: 5
             - uses: actions/download-artifact@v8

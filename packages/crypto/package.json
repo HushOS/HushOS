@@ -58,10 +58,10 @@
     "devDependencies": {
         "@hushos/config": "workspace:*",
         "@jazzer.js/core": "4.0.0",
-        "@types/bun": "1.4.4",
+        "@types/bun": "1.4.5",
         "esbuild": "0.28.2",
-        "fast-check": "4.10.3",
+        "fast-check": "4.11.0",
         "typescript": "7.0.2",
-        "vitest": "^5.1.1"
+        "vitest": "^5.1.2"
     }
 }

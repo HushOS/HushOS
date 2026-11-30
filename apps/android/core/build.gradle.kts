@@ -5,7 +5,7 @@ plugins {
 /* The Rust core: UniFFI Kotlin bindings over libhushos_core.so, built by scripts/build-core.sh. */
 android {
     namespace = "com.hushos.core"
-    compileSdk = 37
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig { minSdk = 29 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
