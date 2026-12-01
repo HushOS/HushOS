@@ -291,6 +291,22 @@ describe('shares', () => {
     });
 });
 
+describe('a share for one version (a cleaned photo)', () => {
+    test('goes ahead only while that version is current, and makes nothing otherwise', async () => {
+        const { node } = await file(rootId, rootEpoch);
+        const current = node.currentVersionId!;
+        // Another version is current now (someone saved over the cleaned one): nothing is granted.
+        const refused = await share(node, guest.userId, 'viewer', {
+            expectedVersionId: randomUUID(),
+        });
+        expect(refused).toEqual({ status: 'version-moved', currentVersionId: current });
+        expect(await drive.listNodeShares(owner.workspaceId, node.id)).toEqual([]);
+        expect(await drive.listSharesForGrantee(guest.userId)).toEqual([]);
+        const granted = await share(node, guest.userId, 'viewer', { expectedVersionId: current });
+        expect(granted.status).toBe('ok');
+    });
+});
+
 describe('shares and the trash', () => {
     test('the granter’s listing hides what is in the trash, by itself or by an ancestor, until restored', async () => {
         const outer = await folder(rootId, rootEpoch);

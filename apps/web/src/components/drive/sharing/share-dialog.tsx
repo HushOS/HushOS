@@ -70,6 +70,7 @@ import {
     driveKeys,
     folderQueryOptions,
     formatDay,
+    mySharingQueryOptions,
     formatWhen,
 } from '@/lib/drive/drive';
 import { useAccessIndex } from '@/components/drive/sharing/access';
@@ -146,11 +147,16 @@ export function ShareDialog({
 
 /* What a share sheet was doing when someone's changed account stopped it: run again after Review. */
 type Interrupted =
-    | { kind: 'share'; pin: Pin; role: ShareRole }
-    | { kind: 'new'; email: string; role: ShareRole }
+    | { kind: 'share'; pin: Pin; role: ShareRole; choice: CleanChoice }
+    | { kind: 'new'; email: string; role: ShareRole; choice: CleanChoice }
     | { kind: 'role'; share: ShareView; role: ShareRole };
+/*
+ * Remove location and camera details as it stood when Share or New link was pressed: frozen then,
+ * so a choice changed while the act waits (a contact looked up, a Review) never changes it.
+ */
+type CleanChoice = 'off' | 'copy' | 'replace';
 /* What waits for "Replace and delete the original?": a share, someone new, or a new link. */
-type ReplaceAct = Exclude<Interrupted, { kind: 'role' }> | { kind: 'link' };
+type ReplaceAct = Exclude<Interrupted, { kind: 'role' }> | { kind: 'link'; choice: CleanChoice };
 /* Addresses of links made here, known without asking the server to rebuild them. */
 type Made = Record<string, string>;
 /*
@@ -212,13 +218,42 @@ function ShareForm({
     const [cleanMode, setCleanMode] = useState<CleanMode>('copy');
     const [cleaning, setCleaning] = useState(false);
     const cleanId = useId();
-    /* The clean under way: closing the sheet stops it, and it leaves nothing. */
-    const stopCleaning = useRef<AbortController | null>(null);
-    useEffect(() => () => stopCleaning.current?.abort(), []);
+    /* The version this sheet opened: what a replacement saves on top of, never one seen since. */
+    const [openedVersion] = useState(() => node.currentVersion?.id ?? null);
+    /*
+     * Every share or link under way, each with its own stop: closing the sheet stops them all,
+     * whatever step they are at (a contact looked up, the clean, the purge, the grant), so nothing
+     * goes on unattended after it.
+     */
+    const operations = useRef(new Set<AbortController>());
+    useEffect(() => {
+        const running = operations.current;
+        return () => {
+            for (const operation of running) operation.abort();
+        };
+    }, []);
+    function begin() {
+        const operation = new AbortController();
+        operations.current.add(operation);
+        return {
+            signal: operation.signal,
+            // Asked after every wait: a sheet closed meanwhile ends the act there.
+            check: () => {
+                if (operation.signal.aborted) throw new ToolCancelled();
+            },
+            end: () => operations.current.delete(operation),
+        };
+    }
+    type Operation = ReturnType<typeof begin>;
     const [made, setMade] = useState<Made>(madeBefore);
     const [creating, setCreating] = useState(false);
-    const cleans = plan !== null && clean;
-    const replaces = cleans && plan.replaceable && cleanMode === 'replace';
+    const choiceNow = (): CleanChoice =>
+        plan === null || !clean
+            ? 'off'
+            : plan.replaceable && cleanMode === 'replace'
+              ? 'replace'
+              : 'copy';
+    const busy = pending !== null || creating || cleaning;
     /* Something in this sheet's place; only a Review started by an act carries that act. */
     function setOver(next: Over | null, act: Interrupted | null = null) {
         interrupted.current = act;
@@ -266,47 +301,71 @@ function ShareForm({
         // A Continue or a check changes where each row stands.
         void queryClient.invalidateQueries({ queryKey: ['contacts', 'sharee'] });
         if (!act) return;
-        if (act.kind === 'share') void share(act.pin, act.role);
-        else if (act.kind === 'new') void shareWithNew(act.email, act.role);
+        // The choice made when it was first pressed; a replacement asks again before it runs.
+        if (act.kind === 'share') submit(act);
+        else if (act.kind === 'new') submit(act);
         else void changeRole(act.share, act.role);
     }
 
     /*
-     * What a share or a new link goes to: the item itself, or, with Remove location and camera
-     * details, its cleaned copy or the original replaced. `act` runs on it; when it fails the copy
-     * is deleted again, so a refused share leaves nothing behind. Resolves with what was shared;
-     * throws ToolCancelled when the sheet closed while it cleaned, and the clean's words otherwise.
+     * Share, Share with someone new and New link: the cleaning choice frozen as pressed, and a
+     * replacement only once "Replace and delete the original?" was answered.
      */
-    async function onTarget(act: (target: DriveNode) => Promise<void>, confirmed: boolean) {
-        if (!cleans) {
-            await act(node);
+    function submit(act: ReplaceAct, confirmed = false) {
+        if (busy && !confirmed) return;
+        if (act.choice === 'replace' && !confirmed) {
+            setOver({ kind: 'replace', act });
+            return;
+        }
+        if (act.kind === 'share') void share(act.pin, act.role, act.choice);
+        else if (act.kind === 'new') void shareWithNew(act.email, act.role, act.choice);
+        else void createLink(act.choice);
+    }
+
+    /*
+     * What a share or a new link goes to: the item itself, or, as `choice` says, its cleaned copy or
+     * the original replaced. `grant` runs on it with the cleaned version, which the server holds the
+     * grant to; when it fails the copy is deleted again, and a copy that may still be there is said.
+     * Resolves with what was shared; throws ToolCancelled once the sheet closed, at any step.
+     */
+    async function onTarget(
+        choice: CleanChoice,
+        operation: Operation,
+        grant: (target: DriveNode, versionId: string | undefined) => Promise<void>,
+    ) {
+        operation.check();
+        if (choice === 'off') {
+            await grant(node, undefined);
             return node;
         }
-        if (replaces && !confirmed) throw new Error('Replacing needs a confirmation first.');
-        const controller = new AbortController();
-        stopCleaning.current = controller;
+        if (!openedVersion) throw new Error('This file has no content yet.');
         setCleaning(true);
         let cleaned: Cleaned;
         try {
             const { cleanForSharing } = await import('@/lib/images/clean-copy');
+            operation.check();
             cleaned = await cleanForSharing(queryClient, {
                 node,
-                mode: replaces ? 'replace' : 'copy',
-                signal: controller.signal,
+                mode: choice,
+                startedFrom: openedVersion,
+                signal: operation.signal,
             });
         } finally {
-            if (stopCleaning.current === controller) stopCleaning.current = null;
             setCleaning(false);
         }
-        if (replaces)
-            await Promise.all([
-                queryClient.invalidateQueries({ queryKey: driveKeys.versions(node.id) }),
-                queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) }),
-            ]);
         try {
-            await act(cleaned.node);
+            if (choice === 'replace')
+                await Promise.all([
+                    queryClient.invalidateQueries({ queryKey: driveKeys.versions(node.id) }),
+                    queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) }),
+                ]);
+            operation.check();
+            await grant(cleaned.node, cleaned.versionId);
         } catch (cause) {
-            await cleaned.drop();
+            const stopped = await cleaned.drop();
+            // A copy its clean-up couldn't remove is said, with what to do, never left unmentioned.
+            if (stopped?.cleanup === 'left' && !(cause instanceof ToolCancelled))
+                throw new Error(`${driveError(cause)} ${stopped.message}`);
             throw cause;
         }
         await cleaned.keep();
@@ -315,32 +374,27 @@ function ShareForm({
         await queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) });
         return cleaned.node;
     }
-    /* The original is replaced only once "Replace and delete the original?" was answered. */
-    function askFirst(act: ReplaceAct) {
-        if (!replaces) return false;
-        setOver({ kind: 'replace', act });
-        return true;
-    }
     function replaceConfirmed(act: ReplaceAct) {
         setOver(null);
-        if (act.kind === 'share') void share(act.pin, act.role, true);
-        else if (act.kind === 'new') void shareWithNew(act.email, act.role, true);
-        else void createLink(true);
+        submit(act, true);
     }
     /* A clean stopped by the sheet closing says nothing; any other failure is the sheet's error. */
     const quiet = (cause: unknown) => cause instanceof ToolCancelled;
 
-    async function share(pin: Pin, as: ShareRole, confirmed = false) {
-        if (!confirmed && askFirst({ kind: 'share', pin, role: as })) return;
+    async function share(pin: Pin, as: ShareRole, choice: CleanChoice) {
+        const operation = begin();
         setPending('share');
         setError('');
         try {
             // Fresh keys, also when this runs again after Review; looked up before anything is cleaned.
             const keys = await granteeKeys(userId, pin);
+            operation.check();
             // A fresh node, also when this runs again after Review.
-            const target = await onTarget(async (item) => {
-                await driveClient.share(await currentNode(queryClient, item), keys, as);
-            }, confirmed);
+            const target = await onTarget(choice, operation, async (item, versionId) => {
+                const current = await currentNode(queryClient, item);
+                operation.check();
+                await driveClient.share(current, keys, as, versionId);
+            });
             await refresh();
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
             // The check moved trust (a legacy pin made first-seen, a succession followed): judged again.
@@ -358,22 +412,24 @@ function ShareForm({
             setRole('viewer');
             if (target.id !== node.id) onCopy(target, made);
         } catch (cause) {
-            if (reviewChange(cause, pin, { kind: 'share', pin, role: as })) return;
+            if (reviewChange(cause, pin, { kind: 'share', pin, role: as, choice })) return;
             if (quiet(cause)) return;
             cue('error');
             setError(driveError(cause));
         } finally {
+            operation.end();
             setPending(null);
         }
     }
     /* Someone new by their email (6.3): added as 6.2 adds them, and shared with, in one step. */
-    async function shareWithNew(email: string, as: ShareRole, confirmed = false) {
-        if (!confirmed && askFirst({ kind: 'new', email, role: as })) return;
+    async function shareWithNew(email: string, as: ShareRole, choice: CleanChoice) {
+        const operation = begin();
         setPending('share');
         setError('');
-        const act: Interrupted = { kind: 'new', email, role: as };
+        const act: Interrupted = { kind: 'new', email, role: as, choice };
         try {
             const added = await addContact(queryClient, userId, email);
+            operation.check();
             if (added.outcome === 'changed') {
                 reviewChange(
                     new AccountChangedError(added.change.contactId, added.change.name),
@@ -384,9 +440,12 @@ function ShareForm({
             }
             const pin = added.pin;
             const keys = await granteeKeys(userId, pin);
-            const target = await onTarget(async (item) => {
-                await driveClient.share(await currentNode(queryClient, item), keys, as);
-            }, confirmed);
+            operation.check();
+            const target = await onTarget(choice, operation, async (item, versionId) => {
+                const current = await currentNode(queryClient, item);
+                operation.check();
+                await driveClient.share(current, keys, as, versionId);
+            });
             await refresh();
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
             // What they wrote now reads as theirs (and, for someone already there whose pin the add
@@ -407,6 +466,7 @@ function ShareForm({
             cue('error');
             setError(driveError(cause));
         } finally {
+            operation.end();
             setPending(null);
         }
     }
@@ -472,20 +532,22 @@ function ShareForm({
         await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
     };
     /* A link with no password and no end date, to the item or, as asked, its cleaned copy. */
-    async function createLink(confirmed = false) {
-        if (!confirmed && askFirst({ kind: 'link' })) return;
+    async function createLink(choice: CleanChoice) {
+        const operation = begin();
         setCreating(true);
         setError('');
         try {
             let address: Made = {};
-            const target = await onTarget(async (item) => {
+            const target = await onTarget(choice, operation, async (item, versionId) => {
                 const current = await currentNode(queryClient, item);
+                operation.check();
                 const { link, token, secret } = await driveClient.createLink(current, {
                     password: null,
                     expiresAt: null,
+                    ...(versionId ? { expectedVersionId: versionId } : {}),
                 });
                 address = { [link.id]: `${window.location.origin}/s/${token}#${secret}` };
-            }, confirmed);
+            });
             cue('success');
             if (target.id !== node.id) {
                 await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
@@ -503,6 +565,7 @@ function ShareForm({
                 description: driveError(cause),
             });
         } finally {
+            operation.end();
             setCreating(false);
         }
     }
@@ -579,7 +642,7 @@ function ShareForm({
         return (
             <ReplaceQuestion
                 node={node}
-                people={shares.data ?? []}
+                people={shares.isError ? 'unknown' : (shares.data ?? null)}
                 onCancel={() => setOver(null)}
                 onReplace={() => replaceConfirmed(act)}
             />
@@ -638,7 +701,7 @@ function ShareForm({
                         <Checkbox
                             id={cleanId}
                             checked={clean}
-                            disabled={cleaning}
+                            disabled={busy}
                             onCheckedChange={(value) => setClean(value === true)}
                         />
                         <label htmlFor={cleanId} className="text-sm select-none">
@@ -650,7 +713,7 @@ function ShareForm({
                             value={cleanMode}
                             onValueChange={(value) => setCleanMode(value as CleanMode)}
                             aria-label="How to share it without them"
-                            disabled={cleaning}
+                            disabled={busy}
                             className="flex-col items-start gap-0 pl-7"
                         >
                             <RadioItem value="copy">Save as a new file</RadioItem>
@@ -710,7 +773,9 @@ function ShareForm({
                     <div className="flex justify-end">
                         <Button
                             disabled={pending !== null || creating}
-                            onClick={() => void share(chosen, role)}
+                            onClick={() =>
+                                submit({ kind: 'share', pin: chosen, role, choice: choiceNow() })
+                            }
                         >
                             {pending === 'share' ? 'Sharing…' : 'Share'}
                         </Button>
@@ -726,7 +791,7 @@ function ShareForm({
                         role={role}
                         onRole={setRole}
                         onPick={setChosen}
-                        onAdd={(email) => void shareWithNew(email, role)}
+                        onAdd={(email) => submit({ kind: 'new', email, role, choice: choiceNow() })}
                     />
                     {error && (
                         <p role="alert" className="text-[13px] text-destructive">
@@ -789,7 +854,7 @@ function ShareForm({
                 made={made}
                 creating={creating}
                 busy={pending === 'share' || cleaning}
-                onCreate={() => void createLink()}
+                onCreate={() => submit({ kind: 'link', choice: choiceNow() })}
                 turningOff={pending}
                 onOptions={(link) => setOver({ kind: 'link-options', link })}
                 onTurnOff={(link) => setOver({ kind: 'link-off', link, from: 'sheet' })}
@@ -1131,10 +1196,12 @@ function ReplaceQuestion({
     onReplace,
 }: {
     node: DriveNode;
-    people: ShareView[];
+    /* The file's own shares: null while they load, 'unknown' when they couldn't be read. */
+    people: ShareView[] | null | 'unknown';
     onCancel: () => void;
     onReplace: () => void;
 }) {
+    const mine = useQuery(mySharingQueryOptions);
     const index = useAccessIndex(true);
     const links = useQuery({
         queryKey: [...driveKeys.all, 'links', node.id],
@@ -1142,9 +1209,17 @@ function ReplaceQuestion({
         staleTime: 0,
     });
     const listing = useQuery(folderQueryOptions(node.parentId!, node.workspaceId));
+    // Every answer it needs, or what is still to come: an unanswered lookup is never "nobody".
+    const loading =
+        people === null ||
+        mine.isPending ||
+        links.isPending ||
+        (listing.isPending && !listing.data);
+    const unknown = people === 'unknown' || mine.isError || links.isError || listing.isError;
     const above = listing.data ? [listing.data.folder, ...listing.data.ancestors] : [];
     const names = new Map<string, string>();
-    for (const share of people) names.set(share.grantee.id, share.grantee.name);
+    for (const share of Array.isArray(people) ? people : [])
+        names.set(share.grantee.id, share.grantee.name);
     let linked = (links.data?.length ?? 0) > 0;
     for (const folder of above) {
         const access = index.get(folder.id);
@@ -1153,7 +1228,11 @@ function ReplaceQuestion({
             if (!names.has(person.id)) names.set(person.id, person.name);
         if (access.links) linked = true;
     }
-    const who = alreadyOpened([...names.values()], linked);
+    const who = loading
+        ? 'Checking who could already have it.'
+        : unknown
+          ? `HushOS couldn’t check who else could already have it.${names.size || linked ? ` ${alreadyOpened([...names.values()], linked)}` : ''}`
+          : alreadyOpened([...names.values()], linked);
     return (
         <>
             <DialogHeader>
@@ -1170,7 +1249,7 @@ function ReplaceQuestion({
                 <Button variant="outline" onClick={onCancel}>
                     Cancel
                 </Button>
-                <Button variant="destructive" onClick={onReplace}>
+                <Button variant="destructive" disabled={loading} onClick={onReplace}>
                     Replace and delete
                 </Button>
             </DialogFooter>

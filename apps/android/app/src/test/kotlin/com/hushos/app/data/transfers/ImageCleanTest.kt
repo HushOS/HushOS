@@ -29,16 +29,20 @@ import org.junit.Test
  * and refuses to go on while one is left; a HEIC is never replaced; only the images the module cleans are offered.
  */
 class ImageCleanTest {
-    private fun opened(id: String, name: String, mime: String? = null, version: String? = "v-original", parent: String? = "folder"): Opened {
-        val current = version?.let { VersionView(it, "o", "", "ready", 3u, 1, "n", null, null, null) }
+    private val fixtures = java.io.File("../../../e2e/fixtures/images/convert")
+    private fun fixture(name: String) = java.io.File(fixtures, name).readBytes()
+
+    private fun opened(id: String, name: String, mime: String? = null, version: String? = "v-original", parent: String? = "folder",
+                       size: Long? = null, missing: Boolean = false): Opened {
+        val current = version?.let { VersionView(it, "o", "", "ready", 3u, 1, "n", null, null, null, objectStatus = if (missing) "missing" else null) }
         val node = NodeView(id, "ws", parent, if (version == null) "folder" else "file", 1uL, 1uL, "", 1uL, "", current, null, null, null)
-        return Opened(node, NodeMetadata(name, mime, null, null, emptyMap()))
+        return Opened(node, NodeMetadata(name, mime, size?.toULong(), null, emptyMap()))
     }
 
     private val folder = opened("folder", "Holiday", version = null, parent = "root")
     private val cleanedBytes = "cleaned".toByteArray()
 
-    private inner class FakeDrive(var file: Opened, versions: List<String> = listOf("v-original")) : ImageClean.Drive {
+    private inner class FakeDrive(var file: Opened, versions: List<String> = listOf("v-original"), val mints: Boolean = true) : ImageClean.Drive {
         val versions = versions.toMutableList()
         val stuck = HashSet<String>()
         val discarded = ArrayList<String>()
@@ -47,39 +51,48 @@ class ImageCleanTest {
         var stale = false
         var ended = 0
         var cancelled = 0
+        var cancelOutcome: SaveRunStopped? = null
         var cleanedAs: ImageFormat? = null
+        var read = false
         var released = 0
         var clean: suspend () -> Unit = {}
+        var onDiscard: () -> Unit = {}
         override fun target(item: Opened) = folder to file
         override suspend fun clean(item: Opened, format: ImageFormat): Pair<ImageConvert.Converted, () -> Unit> {
+            read = true
             cleanedAs = format
             clean()
             return ImageConvert.Converted(cleanedBytes, null, ConvertedSize(1u, 1u, false)) to { released++ }
         }
         override fun sources(item: Opened): SaveSources = SaveSources.OwnWriting
         override fun start(targets: List<Opened>, results: List<PlannedResult>) = object : ImageClean.Run {
-            override fun file(bytes: ByteArray, name: String, mime: String, sources: SaveSources, thumbnail: ByteArray?, folder: Opened): Opened {
+            override fun file(bytes: ByteArray, name: String, mime: String, sources: SaveSources, thumbnail: ByteArray?, folder: Opened): Pair<Opened, String?> {
                 files += Triple(name, folder.id, bytes)
-                return opened("copy-1", name)
+                return opened("copy-1", name) to (if (mints) "ver-1" else null)
             }
             override fun version(bytes: ByteArray, file: Opened, folder: Opened, startedFrom: String?, sources: SaveSources, mime: String,
                                  thumbnail: ByteArray?): VersionSaved {
                 made += file.id to startedFrom
                 if (stale) return VersionSaved.Stale("v-theirs")
-                return VersionSaved.Saved(file, null)
+                return VersionSaved.Saved(file, if (mints) "ver-1" else null)
             }
             override fun end() { ended++ }
-            override fun cancel() { cancelled++ }
+            override fun cancel(): SaveRunStopped? { cancelled++; return cancelOutcome }
         }
         override fun versions(item: Opened) = versions.mapIndexed { index, id ->
             VersionListView(id, "o-$id", "", "ready", 3u, "n", null, index == 0, "2026-12-01", if (index == 0) null else "2026-12-01")
         }
         override fun discard(version: VersionListView, item: Opened) {
             discarded += version.id
-            if (version.id in stuck) throw IllegalStateException("refused")
+            onDiscard()
+            // As the server does: the current version is never deleted, a stuck one refuses.
+            if (version.id in stuck || versions.firstOrNull() == version.id) throw IllegalStateException("refused")
             versions.remove(version.id)
         }
     }
+
+    private suspend fun clean(drive: FakeDrive, mode: ImageClean.Mode, startedFrom: String = "v-original") =
+        ImageClean.make(drive, drive.file, mode, startedFrom)
 
     @Test
     fun offeredForTheImagesTheModuleCleansAndNothingElse() {
@@ -90,8 +103,12 @@ class ImageCleanTest {
         assertEquals(ImageClean.Plan(ImageFormat.JPEG, false), ImageClean.plan(opened("p", "IMG_0002.HEIC")))
         assertEquals(ImageClean.Plan(ImageFormat.JPEG, false), ImageClean.plan(opened("p", "IMG_0003", mime = "image/heif")))
         for (name in listOf("animation.gif", "photo.avif", "bitmap.bmp", "notes.md", "report.pdf", "jpg")) assertNull(name, ImageClean.plan(opened("p", name)))
-        // A typed kind decides: a PDF named like a photo isn't offered.
+        // A typed kind decides: a PDF named like a photo isn't offered; typed as moving, neither.
         assertNull(ImageClean.plan(opened("p", "looks-like.jpg", mime = "application/pdf")))
+        assertNull(ImageClean.plan(opened("p", "burst", mime = "image/heic-sequence")))
+        assertNull(ImageClean.plan(opened("p", "spinner.png", mime = "image/apng")))
+        // Nothing to read: no cleaning, and no replacement to confirm.
+        assertNull(ImageClean.plan(opened("p", "IMG.jpg", missing = true)))
         assertNull(ImageClean.plan(folder))
     }
 
@@ -104,18 +121,36 @@ class ImageCleanTest {
     }
 
     @Test
+    fun movingImagesAreToldFromStillOnesByTheirBytes() {
+        for (name in listOf("animated.webp", "animated.png", "animated.gif")) assertTrue(name, ImageClean.isAnimated(fixture(name)))
+        for (name in listOf("still.webp", "quadrants.jpg", "wide.png", "transparent.png", "quadrants.heic")) assertFalse(name, ImageClean.isAnimated(fixture(name)))
+        fun ftyp(vararg brands: String): ByteArray {
+            val body = (listOf(brands[0], "\u0000\u0000\u0000\u0000") + brands.drop(1)).joinToString("").toByteArray(Charsets.ISO_8859_1)
+            val box = java.nio.ByteBuffer.allocate(8 + body.size).putInt(8 + body.size).put("ftyp".toByteArray()).put(body)
+            return box.array()
+        }
+        assertTrue(ImageClean.isAnimated(ftyp("msf1", "heic", "mif1")))
+        assertFalse(ImageClean.isAnimated(ftyp("heic", "mif1", "heic")))
+        // The cleaning itself refuses one before anything is decoded.
+        assertEquals("animated", assertThrows(ImageConvert.Refused::class.java) {
+            ImageClean.cleaned(fixture("animated.webp"), ImageFormat.WEBP, 100_000_000L, 1L shl 28)
+        }.code)
+    }
+
+    @Test
     fun aCopyIsWhatIsSharedBesideTheOriginalWhichGetsNoVersion() = runBlocking {
         val drive = FakeDrive(opened("photo", "quadrants.HEIC"))
-        val cleaned = ImageClean.make(drive, drive.file, ImageClean.Mode.COPY)
+        val cleaned = clean(drive, ImageClean.Mode.COPY)
         assertEquals(ImageFormat.JPEG, drive.cleanedAs)
         assertEquals(1, drive.files.size)
         assertEquals("quadrants (cleaned).jpg", drive.files[0].first)
         assertEquals("folder", drive.files[0].second)
-        // What went to the save path is what the cleaning made, never the original's bytes.
         assertTrue(drive.files[0].third.contentEquals(cleanedBytes))
         assertTrue(drive.made.isEmpty())
         assertTrue(drive.discarded.isEmpty())
         assertNotEquals(drive.file.id, cleaned.item.id)
+        // The version the grant is held to: the one this save minted.
+        assertEquals("ver-1", cleaned.versionId)
         assertEquals(1, drive.released)
         cleaned.keep()
         assertEquals(1, drive.ended)
@@ -123,10 +158,20 @@ class ImageCleanTest {
     }
 
     @Test
-    fun aCopyThatIsNotSharedAfterAllIsDeletedAgain() = runBlocking {
-        val drive = FakeDrive(opened("photo", "quadrants.jpg"))
-        ImageClean.make(drive, drive.file, ImageClean.Mode.COPY).drop()
+    fun aCopyWhoseVersionCanNotBeToldIsDeletedAgain() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), mints = false)
+        assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.COPY) } }
         assertEquals(1, drive.cancelled)
+        assertEquals(0, drive.ended)
+    }
+
+    @Test
+    fun aCopyThatIsNotSharedAfterAllIsDeletedAndSaysHow() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"))
+        drive.cancelOutcome = SaveRunStopped(SaveRunStopped.Reason.CANCELLED, "Some of what was made may still be there.", SaveCleanup.LEFT)
+        val stopped = clean(drive, ImageClean.Mode.COPY).drop()
+        assertEquals(1, drive.cancelled)
+        assertEquals(SaveCleanup.LEFT, stopped?.cleanup)
         assertEquals(0, drive.ended)
     }
 
@@ -136,7 +181,7 @@ class ImageCleanTest {
         val job = Job()
         drive.clean = { job.cancel() }
         assertThrows(CancellationException::class.java) {
-            runBlocking { withContext(job) { ImageClean.make(drive, drive.file, ImageClean.Mode.COPY) } }
+            runBlocking { withContext(job) { clean(drive, ImageClean.Mode.COPY) } }
         }
         assertTrue(drive.files.isEmpty())
         assertEquals(1, drive.cancelled)
@@ -146,41 +191,86 @@ class ImageCleanTest {
     @Test
     fun aHeicIsNeverReplaced() = runBlocking {
         val drive = FakeDrive(opened("photo", "quadrants.heic"))
-        assertThrows(ImageConvertRefused::class.java) { runBlocking { ImageClean.make(drive, drive.file, ImageClean.Mode.REPLACE) } }
+        assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
         assertNull(drive.cleanedAs)
         assertTrue(drive.made.isEmpty())
     }
 
     @Test
-    fun replacingSavesOnTheVersionItStartedFromThenDeletesEveryEarlierOne() = runBlocking {
-        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-clean", "v-original"))
-        val cleaned = ImageClean.make(drive, drive.file, ImageClean.Mode.REPLACE)
+    fun whatIsReadIsTheVersionTheSheetOpenedNeverOneSeenSince() = runBlocking {
+        // A refresh brought in another device's save: never read, never saved over, nothing deleted.
+        val drive = FakeDrive(opened("photo", "quadrants.jpg", version = "v-theirs"), listOf("v-theirs", "v-original"))
+        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
+        assertEquals(ImageClean.staleWords("quadrants.jpg"), refused.message)
+        assertFalse(drive.read)
+        assertTrue(drive.made.isEmpty())
+        assertTrue(drive.discarded.isEmpty())
+    }
+
+    @Test
+    fun aListedFileTooLargeIsRefusedBeforeItIsRead() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg", size = 65L shl 20))
+        assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.COPY) } }
+        assertFalse(drive.read)
+    }
+
+    @Test
+    fun replacingSavesOnTheVersionTheSheetOpenedThenDeletesEveryEarlierOne() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-original", "v-older"))
+        val cleaned = clean(drive, ImageClean.Mode.REPLACE)
         assertEquals(listOf("photo" to "v-original"), drive.made)
         assertTrue(drive.files.isEmpty())
-        assertEquals(listOf("v-original"), drive.discarded)
-        assertEquals(listOf("v-clean"), drive.versions)
+        assertEquals(listOf("v-original", "v-older"), drive.discarded)
+        assertEquals(listOf("ver-1"), drive.versions)
         assertEquals("photo", cleaned.item.id)
-        // The version is kept whatever happens next: its run ended, never cancelled.
+        assertEquals("ver-1", cleaned.versionId)
         assertEquals(1, drive.ended)
         assertEquals(0, drive.cancelled)
     }
 
     @Test
-    fun anEarlierVersionThatWillNotGoStopsItSoNothingIsShared() = runBlocking {
-        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-clean", "v-original"))
-        drive.stuck += "v-original"
-        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { ImageClean.make(drive, drive.file, ImageClean.Mode.REPLACE) } }
+    fun aReplacementWhoseVersionCanNotBeToldDeletesNothing() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-theirs", "v-clean", "v-original"), mints = false)
+        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
+        assertEquals(ImageClean.unknownVersionWords("quadrants.jpg"), refused.message)
+        assertTrue(drive.discarded.isEmpty())
+    }
+
+    @Test
+    fun theListDeletedFromMustNameTheCleanedVersionCurrent() = runBlocking {
+        // Someone else saved twice on top: deleting from this list would lose their first save.
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-theirs-2", "v-theirs-1", "ver-1", "v-original"))
+        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
         assertEquals(ImageClean.purgeWords("quadrants.jpg"), refused.message)
+        assertTrue(drive.discarded.isEmpty())
+    }
+
+    @Test
+    fun anEarlierVersionThatWillNotGoStopsItSoNothingIsShared() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-original"))
+        drive.stuck += "v-original"
+        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
+        assertEquals(ImageClean.purgeWords("quadrants.jpg"), refused.message)
+    }
+
+    @Test
+    fun aSheetClosedWhileItDeletesStopsBeforeTheNext() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-original", "v-older"))
+        val job = Job()
+        drive.onDiscard = { job.cancel() }
+        assertThrows(CancellationException::class.java) {
+            runBlocking { withContext(job) { clean(drive, ImageClean.Mode.REPLACE) } }
+        }
+        assertEquals(1, drive.discarded.size)
     }
 
     @Test
     fun someoneElsesVersionSinceReplacesNothingAndDeletesNothing() = runBlocking {
         val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-theirs", "v-original"))
         drive.stale = true
-        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { ImageClean.make(drive, drive.file, ImageClean.Mode.REPLACE) } }
+        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
         assertEquals(ImageClean.staleWords("quadrants.jpg"), refused.message)
         assertTrue(drive.discarded.isEmpty())
-        assertFalse(drive.versions.isEmpty())
     }
 
     @Test

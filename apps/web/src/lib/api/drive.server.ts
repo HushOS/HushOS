@@ -584,6 +584,8 @@ export const driveApi = new Elysia()
                         role: t.Union([t.Literal('viewer'), t.Literal('editor')]),
                         keyEpoch: epochSchema,
                         shareEnvelope: shareEnvelopeSchema,
+                        // A cleaned photo's share: refused unless this is still its current version.
+                        expectedVersionId: t.Optional(uuidSchema),
                     }),
                     response: { 200: shareResponse },
                 },
@@ -684,6 +686,8 @@ export const driveApi = new Elysia()
                         secretEnvelope: linkSecretSchema,
                         hasPassword: t.Boolean(),
                         expiresAt: t.Union([t.String({ format: 'date-time' }), t.Null()]),
+                        // A cleaned photo's link: refused unless this is still its current version.
+                        expectedVersionId: t.Optional(uuidSchema),
                     }),
                     response: { 200: linkResponse },
                 },

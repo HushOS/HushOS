@@ -52,7 +52,7 @@ const currentNode = vi.fn(async (_client: unknown, node: DriveNode) =>
 const links = vi.fn(async (): Promise<unknown[]> => []);
 const revokeLink = vi.fn(async () => {});
 const rotateAfterRevoke = vi.fn();
-const createLink = vi.fn(async (node: DriveNode) => ({
+const createLink = vi.fn(async (node: DriveNode, _options?: { expectedVersionId?: string }) => ({
     link: { ...LINK_BASE, id: `link-of-${node.id}`, nodeId: node.id },
     token: 't',
     secret: 's',
@@ -61,11 +61,15 @@ const mine = vi.fn(async (): Promise<unknown> => ({ shares: [], links: [] }));
 /* The cleaned image, made: what the sheet shares in the original's place, kept or deleted. */
 const cleaned = {
     keep: vi.fn(async () => {}),
-    drop: vi.fn(async () => {}),
+    drop: vi.fn(async (): Promise<unknown> => null),
 };
 const cleanForSharing = vi.fn(
-    async (_client: unknown, job: { node: DriveNode; mode: string; signal: AbortSignal }) => ({
+    async (
+        _client: unknown,
+        job: { node: DriveNode; mode: string; signal: AbortSignal; startedFrom: string },
+    ) => ({
         node: job.mode === 'copy' ? copy : { ...job.node, currentVersion: { id: 'v-clean' } },
+        versionId: job.mode === 'copy' ? 'v-copy' : 'v-clean',
         ...cleaned,
     }),
 );
@@ -158,7 +162,8 @@ vi.mock('@/lib/drive/drive', () => ({
         nodeLinks: () => links(),
         revokeLink: (...args: unknown[]) => revokeLink(...(args as [])),
         share: (...args: unknown[]) => share(...(args as [])),
-        createLink: (...args: unknown[]) => createLink(...(args as [DriveNode])),
+        createLink: (...args: unknown[]) =>
+            createLink(...(args as [DriveNode, { expectedVersionId?: string }])),
         upgradeShares: async () => ({ resealed: 0, refused: 0 }),
     },
     folderQueryOptions: (id: string) =>
@@ -202,7 +207,9 @@ const { ShareDialog } = await import('./share-dialog');
 
 function open(node: DriveNode = item, onOpenChange = vi.fn()) {
     return render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider
+            client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        >
             <ShareDialog node={node} open onOpenChange={onOpenChange} />
         </QueryClientProvider>,
     );
@@ -293,6 +300,7 @@ describe('the share sheet', () => {
             fresh,
             { userId: SAM, encryptionPublicKey: 'x2', kemPublicKey: 'k2' },
             'editor',
+            undefined,
         );
         expect(granteeKeys).toHaveBeenCalledTimes(2);
         expect(await screen.findByText('Who can open this?')).toBeVisible();
@@ -329,7 +337,7 @@ describe('the share sheet', () => {
         fireEvent.change(field, { target: { value: 'new@example.com' } });
         fireEvent.click(await screen.findByRole('option', { name: 'Share with new@example.com' }));
         await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
-        expect(share).toHaveBeenCalledWith(fresh, expect.anything(), 'editor');
+        expect(share).toHaveBeenCalledWith(fresh, expect.anything(), 'editor', undefined);
     });
 });
 
@@ -346,7 +354,7 @@ describe('Remove location and camera details', () => {
         mine.mockReset().mockResolvedValue({ shares: [], links: [] });
         cleanForSharing.mockClear();
         cleaned.keep.mockClear();
-        cleaned.drop.mockClear();
+        cleaned.drop.mockReset().mockResolvedValue(null);
     });
     async function pickSam() {
         const field = await screen.findByRole('combobox', { name: 'Add people' });
@@ -394,6 +402,8 @@ describe('Remove location and camera details', () => {
             cleanForSharing.mock.invocationCallOrder[0]!,
         );
         expect(share.mock.calls[0]![0]).toBe(copy);
+        // Held to the cleaned version: the server refuses it once another version is current.
+        expect(share.mock.calls[0]![3]).toBe('v-copy');
         expect(share).not.toHaveBeenCalledWith(photo, expect.anything(), expect.anything());
         await vi.waitFor(() => expect(cleaned.keep).toHaveBeenCalledTimes(1));
         expect(cleaned.drop).not.toHaveBeenCalled();
@@ -408,6 +418,7 @@ describe('Remove location and camera details', () => {
         fireEvent.click(await screen.findByRole('button', { name: /New link/ }));
         await vi.waitFor(() => expect(createLink).toHaveBeenCalledTimes(1));
         expect(createLink.mock.calls[0]![0]).toBe(copy);
+        expect(createLink.mock.calls[0]![1]).toMatchObject({ expectedVersionId: 'v-copy' });
         await vi.waitFor(() => expect(cleaned.keep).toHaveBeenCalledTimes(1));
     });
 
@@ -486,6 +497,103 @@ describe('Remove location and camera details', () => {
             id: photo.id,
             currentVersion: { id: 'v-clean' },
         });
+        expect(share.mock.calls[0]![3]).toBe('v-clean');
+        // On top of the version the sheet opened, never one a refresh brought in.
+        expect(cleanForSharing.mock.calls[0]![1].startedFrom).toBe('v-original');
+    });
+
+    test('the question waits for who has it, and says so when that can’t be told', async () => {
+        let answer: (value: unknown[]) => void = () => {};
+        links.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+        open(photo);
+        fireEvent.click(
+            await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
+        );
+        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        expect(await screen.findByText(/Checking who could already have it/)).toBeVisible();
+        // Not to be confirmed on an unanswered lookup taken for "nobody".
+        expect(screen.getByRole('button', { name: 'Replace and delete' })).toBeDisabled();
+        answer([]);
+        await vi.waitFor(() =>
+            expect(screen.getByRole('button', { name: 'Replace and delete' })).toBeEnabled(),
+        );
+    });
+
+    test('a lookup that fails is said, never read as nobody', async () => {
+        links.mockRejectedValue(new Error('No network.'));
+        open(photo);
+        fireEvent.click(
+            await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
+        );
+        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        expect(
+            await screen.findByText(
+                /HushOS couldn’t check who else could already have it/,
+                undefined,
+                {
+                    timeout: 5000,
+                },
+            ),
+        ).toBeVisible();
+    });
+
+    test('closing the sheet while a contact is looked up: nothing is cleaned or shared after', async () => {
+        let found: (value: unknown) => void = () => {};
+        granteeKeys.mockReturnValueOnce(new Promise((resolve) => (found = resolve)));
+        const view = open(photo);
+        fireEvent.click(
+            await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
+        );
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        await vi.waitFor(() => expect(granteeKeys).toHaveBeenCalledTimes(1));
+        view.unmount();
+        found({ userId: SAM, encryptionPublicKey: 'x', kemPublicKey: 'k' });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(cleanForSharing).not.toHaveBeenCalled();
+        expect(share).not.toHaveBeenCalled();
+    });
+
+    test('the choice is the one pressed: it can’t be changed while the act waits', async () => {
+        let found: (value: unknown) => void = () => {};
+        granteeKeys.mockReturnValueOnce(new Promise((resolve) => (found = resolve)));
+        open(photo);
+        const box = await screen.findByRole('checkbox', {
+            name: 'Remove location and camera details',
+        });
+        fireEvent.click(box);
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        await vi.waitFor(() => expect(granteeKeys).toHaveBeenCalledTimes(1));
+        // Waiting on the contact: neither the option nor the choice under it can change now.
+        expect(box).toHaveAttribute('data-disabled');
+        expect(
+            screen.getByRole('radio', { name: 'Replace and delete the original' }),
+        ).toHaveAttribute('data-disabled');
+        found({ userId: SAM, encryptionPublicKey: 'x', kemPublicKey: 'k' });
+        await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+        expect(cleanForSharing.mock.calls[0]![1]).toMatchObject({ mode: 'copy' });
+    });
+
+    test('a failed share whose copy may still be there says so', async () => {
+        share.mockRejectedValueOnce(new Error('No network.'));
+        cleaned.drop.mockResolvedValueOnce({
+            cleanup: 'left',
+            message: 'Some of what was made may still be there.',
+        });
+        open(photo);
+        fireEvent.click(
+            await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
+        );
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            'No network. Some of what was made may still be there.',
+        );
     });
 
     test('a HEIC is shared as a cleaned JPEG copy; replacing isn’t offered', async () => {

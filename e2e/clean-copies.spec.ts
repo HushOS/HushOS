@@ -141,12 +141,23 @@ test.beforeAll(async ({ browser }) => {
             },
             { name: 'beach.jpg', mimeType: 'image/jpeg', buffer: PHOTO },
             {
+                name: 'animated.webp',
+                mimeType: 'image/webp',
+                buffer: readFileSync(join(FIXTURES, 'animated.webp')),
+            },
+            {
                 name: 'convert.json',
                 mimeType: 'application/json',
                 buffer: readFileSync(join(FIXTURES, 'convert.json')),
             },
         ]);
-    for (const name of ['quadrants.jpg', 'quadrants.heic', 'beach.jpg', 'convert.json'])
+    for (const name of [
+        'quadrants.jpg',
+        'quadrants.heic',
+        'beach.jpg',
+        'animated.webp',
+        'convert.json',
+    ])
         await expect(row(owner, name)).toBeVisible({ timeout: 120_000 });
 });
 
@@ -319,6 +330,35 @@ test('a HEIC is cleaned to a JPEG copy where the browser reads HEIC, refused in 
             await database.close();
         }
     }
+});
+
+test('a moving WebP is refused in words: never cleaned to its first frame, nothing shared', async () => {
+    await openShare('animated.webp');
+    await dialog(owner).getByRole('checkbox', { name: OPTION }).click();
+    // Typed as a still WebP: only its bytes say it moves, so it is refused when they are read.
+    await dialog(owner).getByRole('radio', { name: 'Replace and delete the original' }).click();
+    await dialog(owner).getByRole('button', { name: 'New link' }).click();
+    await dialog(owner).getByRole('button', { name: 'Replace and delete' }).click();
+    await expect(
+        owner.getByText(
+            '“animated.webp” moves, and only its first frame would be kept, so it wasn’t cleaned or shared.',
+        ),
+    ).toBeVisible({ timeout: 60_000 });
+    await closeShare();
+    const database = new SQL(e2eDatabase().url);
+    try {
+        const id = await nodeId(owner, 'animated.webp');
+        // Its history whole (nothing replaced or deleted) and no link made.
+        const versions = await database`
+            select status from file_versions where node_id = ${id}`;
+        expect(versions.map((version: { status: string }) => version.status)).toEqual(['ready']);
+        const links = await database`
+            select count(*)::int as n from drive_links where node_id = ${id}`;
+        expect(links[0].n).toBe(0);
+    } finally {
+        await database.close();
+    }
+    await expect(row(owner, 'animated (cleaned).webp')).toHaveCount(0);
 });
 
 test('no stored object holds the camera canary', async () => {

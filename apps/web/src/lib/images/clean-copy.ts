@@ -3,7 +3,7 @@ import { THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
 import { endRun, type SaveRun } from '@hushos/drive/save-runs';
 import type { QueryClient } from '@tanstack/react-query';
 import { clientFor, folderQueryOptions, nodeSize } from '@/lib/drive/drive';
-import { startSaveRun } from '@/lib/drive/runs/save-runs';
+import { startSaveRun, type RunStopped } from '@/lib/drive/runs/save-runs';
 import { RESULT_MAX_BYTES, TOOL_FAILED } from '@/lib/tools/protocol';
 import { startToolRun, ToolCancelled, type ToolRun } from '@/lib/tools/run';
 import { driveSource } from '@/lib/tools/sources';
@@ -36,39 +36,56 @@ export const CLEAN_STALE = (name: string) =>
 /* The cleaned version landed but an earlier one is still there: sharing it would hand that one over. */
 export const PURGE_INCOMPLETE = (name: string) =>
     `“${name}” was saved without location and camera details, but its earlier versions couldn’t all be deleted, so nothing was shared. Delete them from Versions, then try again.`;
+/* The save landed but which version it made can't be told: nothing is deleted or shared on a guess. */
+export const VERSION_UNKNOWN = (name: string) =>
+    `“${name}” was saved without location and camera details, but HushOS couldn’t tell which version that is, so nothing was deleted or shared. Check Versions, then try again.`;
+/* A moving image: only its first frame would come out. */
+export const ANIMATED = (name: string) =>
+    `“${name}” moves, and only its first frame would be kept, so it wasn’t cleaned or shared.`;
 
 export type Cleaned = {
     /* What the dialog shares or links now: the new copy, or the original once replaced. */
     node: DriveNode;
+    /*
+     * The cleaned version, as this save minted it: the share or link names it, and the server
+     * refuses the grant once another version is current (a save made with the details still in it).
+     */
+    versionId: string;
     /* The share or link was made: the copy is kept and the run's record goes. */
     keep(): Promise<void>;
     /*
-     * The share or link wasn't made (refused, failed, cancelled): the copy is deleted for good, so
-     * nothing is left. A replaced original stays as it now is (a version that landed is never
-     * rolled back, file-tools-design.md section 3).
+     * The share or link wasn't made (refused, failed, cancelled): the copy is deleted for good.
+     * Resolves with how its clean-up ended (null when there was no copy to delete), so a copy that
+     * may still be there is said. A replaced original stays as it now is (a version that landed is
+     * never rolled back, file-tools-design.md section 3).
      */
-    drop(): Promise<void>;
+    drop(): Promise<RunStopped | null>;
 };
 
 export type CleanJob = {
     node: DriveNode;
     mode: CleanMode;
+    /*
+     * The version the sheet opened: what a replacement saves on top of (someone else's since is
+     * stale), never one a refresh has brought in meanwhile.
+     */
+    startedFrom: string;
     /* Asked before anything is made, and again between steps: closing the dialog stops it. */
     signal: AbortSignal;
 };
 
 /*
  * Makes the cleaned image and saves it as `job.mode` asks; resolves with what to share. Throws
- * when nothing may be shared: a cancel (ToolCancelled), a refusal (in words), a stale original,
- * or earlier versions that couldn't all be deleted. On a throw, whatever new file it made is gone.
+ * when nothing may be shared: a cancel (ToolCancelled), a refusal (in words), a moving image, a
+ * stale original, a version that can't be told, or earlier versions that couldn't all be deleted.
+ * On a throw, whatever new file it made is gone.
  */
 export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): Promise<Cleaned> {
-    const { node, mode, signal } = job;
+    const { node, mode, signal, startedFrom } = job;
     const plan = cleanPlan(node);
     if (!plan || (mode === 'replace' && !plan.replaceable)) throw new Error(TOOL_FAILED);
     if ((nodeSize(node) ?? 0) > CONVERT_MAX_BYTES)
         throw new Error(`“${node.name}” is larger than 64 MB, too large to clean here.`);
-    const startedFrom = node.currentVersion!.id;
     const stopped = () => {
         if (signal.aborted) throw new ToolCancelled();
     };
@@ -80,6 +97,14 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
     const folder = listing.folder;
     if (folder.id !== node.parentId || folder.workspaceId !== node.workspaceId)
         throw new Error(TOOL_FAILED);
+    // What is read is the version the sheet opened; a replacement of a file that moved on since is
+    // stale before a byte is read, never saved over someone else's version.
+    const listed = listing.children.find((child) => child.id === node.id);
+    if (!listed) throw new Error(CLEAN_STALE(node.name));
+    if (mode === 'replace' && listed.currentVersion?.id !== startedFrom)
+        throw new Error(CLEAN_STALE(node.name));
+    if (node.currentVersion?.id !== startedFrom) throw new Error(CLEAN_STALE(node.name));
+    const source = node;
     stopped();
     let save: SaveRun | null = null;
     let tool: ToolRun<ConvertSummary> | null = null;
@@ -90,8 +115,8 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
     signal.addEventListener('abort', onAbort);
     try {
         save = await startSaveRun(queryClient, {
-            targets: [mode === 'copy' ? folder : node],
-            results: [{ sourcesSize: nodeSize(node) ?? 0 }],
+            targets: [mode === 'copy' ? folder : source],
+            results: [{ sourcesSize: nodeSize(source) ?? 0 }],
         });
         const run = save;
         stopped();
@@ -99,12 +124,12 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
         stopped();
         // A copy is named "(cleaned)" by the worker itself (convertedName of this name); a
         // replacement keeps the original's name, which the save path doesn't change.
-        const names = [mode === 'copy' ? sourceForCopy(node.name) : node.name];
+        const names = [mode === 'copy' ? sourceForCopy(source.name) : source.name];
         const ledger = new ConvertLedger(names, plan.format, false, THUMBNAIL_MAX_BYTES);
         let thumbnail: Uint8Array | null = null;
-        let saving: Promise<string | null> | null = null;
+        let saving: Promise<{ nodeId: string; versionId: string | null }> | null = null;
         tool = startToolRun<ConvertInput, ConvertSummary>({
-            label: `Removing location and camera details from ${node.name}`,
+            label: `Removing location and camera details from ${source.name}`,
             worker: imagesWorker,
             input: {
                 mode: 'convert',
@@ -113,14 +138,16 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
                 // Its own size: never resized, so nothing but the details changes.
                 longest: null,
                 strip: true,
+                // All of it or nothing: a moving image would come out as its first frame.
+                stillOnly: true,
                 maxPixels: CONVERT_MAX_PIXELS,
                 thumbnail: { edge: 512, maxBytes: THUMBNAIL_MAX_BYTES },
             },
             modules: { [VIPS_MODULE]: module },
-            sources: [driveSource(node)],
+            sources: [driveSource(source)],
             maxOutputs: 2,
             maxTotalBytes: RESULT_MAX_BYTES + THUMBNAIL_MAX_BYTES,
-            refusals: convertRefusals([node.name]),
+            refusals: { ...convertRefusals([source.name]), 'animated:0': ANIMATED(source.name) },
             onOutput: (output) => {
                 let expected;
                 try {
@@ -136,7 +163,8 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
                 }
                 const bytes = new Uint8Array(output.bytes);
                 // Signed as its source is: a cleaned copy never launders the original's mark.
-                const sources = [{ node, source: 'drive' as const }];
+                const sources = [{ node: source, source: 'drive' as const }];
+                let minted: string | null = null;
                 saving = (
                     mode === 'copy'
                         ? run
@@ -147,14 +175,17 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
                                   sources,
                                   thumbnail,
                                   into: folder,
+                                  onVersion: (versionId) => {
+                                      minted = versionId;
+                                  },
                               })
                               .then((view) => {
                                   if (!view) throw new Error(TOOL_FAILED);
-                                  return view.id;
+                                  return { nodeId: view.id, versionId: minted };
                               })
                         : run
                               .version({
-                                  file: node,
+                                  file: source,
                                   folder,
                                   startedFrom,
                                   bytes,
@@ -164,8 +195,8 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
                               })
                               .then((saved) => {
                                   if (saved.status === 'stale')
-                                      throw new Error(CLEAN_STALE(node.name));
-                                  return saved.versionId;
+                                      throw new Error(CLEAN_STALE(source.name));
+                                  return { nodeId: source.id, versionId: saved.versionId };
                               })
                 ).finally(() => output.release());
                 // Heard below; never an unhandled rejection meanwhile.
@@ -175,26 +206,29 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
         const summary = await tool.result;
         if (!ledger.complete || summary.images?.length !== 1 || !saving)
             throw new Error(TOOL_FAILED);
-        const made = await (saving as Promise<string | null>);
+        const made = await (saving as Promise<{ nodeId: string; versionId: string | null }>);
         stopped();
         if (mode === 'copy') {
+            // Its version as minted, or the grant can't be held to it: the copy goes.
+            if (!made.versionId) throw new Error(TOOL_FAILED);
             // The copy as this device opens it, from the folder as the server lists it now.
             const after = await queryClient.fetchQuery({
                 ...folderQueryOptions(folder.id, folder.workspaceId),
                 staleTime: 0,
             });
-            const copy = after.children.find((child) => child.id === made);
+            const copy = after.children.find((child) => child.id === made.nodeId);
             if (!copy) throw new Error(TOOL_FAILED);
             stopped();
             return {
                 node: copy,
+                versionId: made.versionId,
                 keep: async () => {
                     signal.removeEventListener('abort', onAbort);
                     await endRun(run);
                 },
                 drop: async () => {
                     signal.removeEventListener('abort', onAbort);
-                    await run.cancel().catch(() => null);
+                    return run.cancel().catch(() => null);
                 },
             };
         }
@@ -202,8 +236,14 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
         signal.removeEventListener('abort', onAbort);
         await endRun(run);
         save = null;
-        const replaced = await purgeEarlier(queryClient, node, made);
-        return { node: replaced, keep: async () => {}, drop: async () => {} };
+        if (!made.versionId) throw new Error(VERSION_UNKNOWN(source.name));
+        const replaced = await purgeEarlier(queryClient, source, made.versionId, signal);
+        return {
+            node: replaced,
+            versionId: made.versionId,
+            keep: async () => {},
+            drop: async () => null,
+        };
     } catch (error) {
         signal.removeEventListener('abort', onAbort);
         tool?.cancel();
@@ -214,26 +254,35 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
 }
 
 /*
- * Deletes every version of `node` but the cleaned one (`kept`, the version this save published),
- * as the versions dialog deletes one, then reads the list again: only the cleaned version may be
- * left. Resolves with the file as listed now.
+ * Deletes every version of `node` but `kept`, the version this save minted, as the versions
+ * dialog deletes one. The list deleted from is the one checked: its current version must be
+ * `kept` before anything goes (someone else's save since leaves everything as it is), and the
+ * list is read again after: only `kept` may be left. A sheet closed meanwhile stops before the
+ * next deletion. Resolves with the file as listed now, still at `kept`.
  */
-async function purgeEarlier(queryClient: QueryClient, node: DriveNode, kept: string | null) {
+async function purgeEarlier(
+    queryClient: QueryClient,
+    node: DriveNode,
+    kept: string,
+    signal: AbortSignal,
+) {
     const client = clientFor(node.workspaceId);
+    const versions = await client.versions(node);
+    const current = versions.find((version) => version.current);
+    if (!current || current.id !== kept) throw new Error(PURGE_INCOMPLETE(node.name));
+    for (const version of versions) {
+        if (version.id === kept) continue;
+        if (signal.aborted) throw new ToolCancelled();
+        await client.discardVersion(node, version.id).catch(() => {});
+    }
+    const left = await client.versions(node);
+    if (left.length !== 1 || left[0]!.id !== kept || !left[0]!.current)
+        throw new Error(PURGE_INCOMPLETE(node.name));
     const listing = await queryClient.fetchQuery({
         ...folderQueryOptions(node.parentId!, node.workspaceId),
         staleTime: 0,
     });
     const now = listing.children.find((child) => child.id === node.id);
-    // The version current now must be the one this save made: anything else is someone else's.
-    if (!now || !now.currentVersion || (kept !== null && now.currentVersion.id !== kept))
-        throw new Error(PURGE_INCOMPLETE(node.name));
-    const current = now.currentVersion.id;
-    for (const version of await client.versions(now)) {
-        if (version.id === current) continue;
-        await client.discardVersion(now, version.id).catch(() => {});
-    }
-    const left = await client.versions(now);
-    if (left.length !== 1 || left[0]!.id !== current) throw new Error(PURGE_INCOMPLETE(node.name));
+    if (!now || now.currentVersion?.id !== kept) throw new Error(PURGE_INCOMPLETE(node.name));
     return now;
 }

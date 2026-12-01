@@ -631,7 +631,14 @@ export interface DriveApi {
     share(
         workspaceId: string,
         nodeId: string,
-        input: { granteeUserId: string; role: ShareRole; keyEpoch: number; shareEnvelope: string },
+        input: {
+            granteeUserId: string;
+            role: ShareRole;
+            keyEpoch: number;
+            shareEnvelope: string;
+            /* Refused (409 stale) unless this is still the file's current version. */
+            expectedVersionId?: string;
+        },
     ): Promise<{ share: ShareView }>;
     nodeShares(workspaceId: string, nodeId: string): Promise<{ shares: ShareView[] }>;
     /* Replaces a live share's envelope at the current epoch with a suite 4 one; 409 for any other suite. */
@@ -655,6 +662,8 @@ export interface DriveApi {
             secretEnvelope: string;
             hasPassword: boolean;
             expiresAt: string | null;
+            /* Refused (409 stale) unless this is still the file's current version. */
+            expectedVersionId?: string;
         },
     ): Promise<{ link: LinkView }>;
     updateLink(

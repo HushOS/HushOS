@@ -50,6 +50,29 @@ fun sharedAbove(model: DriveViewModel, access: Map<String, Access>, item: Opened
     return null
 }
 
+/*
+ * Everyone who reaches `item` through any folder above it that this account shared, every ancestor walked (not only the
+ * nearest): people by account id (a first name is no identity) with their names, and how many links. `complete` is false
+ * when the walk met a folder this phone doesn't know, so the answer may be short.
+ */
+data class AboveAccess(val people: Map<String, String>, val links: Int, val complete: Boolean)
+
+fun everyoneAbove(model: DriveViewModel, access: Map<String, Access>, item: Opened): AboveAccess {
+    val people = linkedMapOf<String, String>()
+    var links = 0
+    var cursor = item.node.parentId
+    var steps = 0
+    while (cursor != null && steps++ < 256) {
+        val folder = model.item(cursor) ?: return AboveAccess(people, links, complete = false)
+        access[folder.id]?.takeIf { it.shared }?.let { shared ->
+            for ((name, _) in shared.people) people.putIfAbsent(shared.ids[name] ?: "${folder.id}:$name", name)
+            links += shared.links
+        }
+        cursor = folder.node.parentId
+    }
+    return AboveAccess(people, links, complete = cursor == null)
+}
+
 /* "Only you", "Sam can edit", "Sam, Priya and Erik", "Anyone with the link", "Same as folder". */
 fun WhoCanOpen.label(): String = when (this) {
     WhoCanOpen.OnlyYou -> "Only you"

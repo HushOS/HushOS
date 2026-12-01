@@ -216,6 +216,20 @@ describe('links', () => {
     });
 });
 
+describe('a link for one version (a cleaned photo)', () => {
+    test('is made only while that version is current, and nothing resolves otherwise', async () => {
+        const node = await file(rootId, rootEpoch);
+        const current = node.currentVersionId!;
+        const refused = await link(node, 'token-moved', { expectedVersionId: randomUUID() });
+        expect(refused).toEqual({ status: 'version-moved', currentVersionId: current });
+        expect(await drive.resolveLink(hash('token-moved'))).toBeNull();
+        expect(await drive.listNodeLinks(owner.workspaceId, node.id)).toEqual([]);
+        const made = await link(node, 'token-kept', { expectedVersionId: current });
+        expect(made.status).toBe('ok');
+        expect(await drive.resolveLink(hash('token-kept'))).not.toBeNull();
+    });
+});
+
 describe('updating a link', () => {
     test('changes the seal or the expiry in place and refuses a moved epoch', async () => {
         const project = await folder(rootId, rootEpoch);

@@ -24,8 +24,6 @@ const KIND_BY_MIME: Record<string, 'jpeg' | 'png' | 'webp' | 'heic'> = {
     'image/webp': 'webp',
     'image/heic': 'heic',
     'image/heif': 'heic',
-    'image/heic-sequence': 'heic',
-    'image/heif-sequence': 'heic',
 };
 const KIND_BY_EXTENSION: Record<string, 'jpeg' | 'png' | 'webp' | 'heic'> = {
     jpg: 'jpeg',
@@ -39,9 +37,10 @@ const KIND_BY_EXTENSION: Record<string, 'jpeg' | 'png' | 'webp' | 'heic'> = {
 
 /*
  * Whether the dialog offers Remove location and camera details for `node`, and how. Null for
- * anything else: folders, non-images, GIF (the image module writes no GIF and reads one frame),
- * AVIF and BMP (the browser decodes them; neither is a camera's usual format), and a file whose
- * object is missing.
+ * anything else: folders, non-images, GIF and APNG and HEIF sequences (typed as moving: the image
+ * module keeps one frame), AVIF and BMP (the browser decodes them; neither is a camera's usual
+ * format), and a file whose object is missing. A file whose type says still but whose bytes move
+ * (an animated WebP or PNG) is refused when it is read (`animated.ts`), never cleaned.
  */
 export function cleanPlan(node: DriveNode): CleanPlan | null {
     if (node.kind !== 'file' || !node.currentVersion || !node.parentId) return null;

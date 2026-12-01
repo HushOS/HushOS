@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import ImageIO
 
 /*
  * Sharing a photo without where it was taken (docs/editing-design.md, "As built: cleaned share
@@ -24,7 +25,7 @@ public enum ImageClean {
 
     private static let byMime: [String: String] = [
         "image/jpeg": "jpeg", "image/jpg": "jpeg", "image/pjpeg": "jpeg", "image/png": "png", "image/webp": "webp",
-        "image/heic": "heic", "image/heif": "heic", "image/heic-sequence": "heic", "image/heif-sequence": "heic",
+        "image/heic": "heic", "image/heif": "heic",
     ]
     private static let byExtension: [String: String] = [
         "jpg": "jpeg", "jpeg": "jpeg", "jpe": "jpeg", "png": "png", "webp": "webp", "heic": "heic", "heif": "heic",
@@ -32,11 +33,14 @@ public enum ImageClean {
 
     /*
      * Whether Remove location and camera details is offered for `item`, and how: JPEG, PNG and WebP
-     * cleaned as themselves, HEIC as JPEG. Nil for folders, everything else (GIF, AVIF, BMP among
-     * them, as on the web) and a file with no content. A typed kind decides; the name only without one.
+     * cleaned as themselves, HEIC as JPEG. Nil for folders, everything else (GIF, APNG and HEIF
+     * sequences, which move, AVIF and BMP, as on the web) and a file with no content or whose object
+     * is missing. A typed kind decides; the name only without one. A file whose bytes move although
+     * its type says still is refused when it is read (`cleaned`).
      */
     public static func plan(_ item: Opened) -> Plan? {
-        guard !item.isFolder, item.node.currentVersion != nil, item.node.parentId != nil else { return nil }
+        guard !item.isFolder, let version = item.node.currentVersion, version.objectStatus != "missing",
+              item.node.parentId != nil else { return nil }
         let mime = item.metadata.mime?.lowercased().split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) }
         let kind: String?
         if let mime, !mime.isEmpty, mime != "application/octet-stream" {
@@ -72,7 +76,15 @@ public enum ImageClean {
      * size, everything but the colour profile removed and the orientation drawn into the pixels.
      */
     static func cleaned(_ bytes: Data, format: ImageFormat, check: () throws -> Void = {}) throws -> ImageConvert.Converted {
-        try ImageConvert.convert(bytes, format: format, longest: nil, strip: true, maxPixels: ImageConvert.limits.maxPixels, check: check)
+        // All of it or nothing: a moving image (several pictures in one file) would come out as its first.
+        if isAnimated(bytes) { throw ImageConvert.Refused(code: "animated") }
+        return try ImageConvert.convert(bytes, format: format, longest: nil, strip: true, maxPixels: ImageConvert.limits.maxPixels, check: check)
+    }
+
+    /* Whether ImageIO finds more than one picture in the bytes: an animated GIF, PNG or WebP, a HEIF sequence. */
+    static func isAnimated(_ bytes: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return false }
+        return CGImageSourceGetCount(source) > 1
     }
 
     /* "Maya Lee, Sam Park and anyone with a link could already have opened or kept it.", or nothing. */
@@ -92,20 +104,34 @@ public enum ImageClean {
         "“\(name)” was saved without location and camera details, but its earlier versions couldn’t all be deleted, so nothing was shared. Delete them from Versions, then try again."
     }
 
+    public static func unknownVersionWords(_ name: String) -> String {
+        "“\(name)” was saved without location and camera details, but HushOS couldn’t tell which version that is, so nothing was deleted or shared. Check Versions, then try again."
+    }
+
+    public static func animatedWords(_ name: String) -> String {
+        "“\(name)” moves, and only its first frame would be kept, so it wasn’t cleaned or shared."
+    }
+
     /* What the sheet shares now, and what becomes of it once the share or link is made, or isn't. */
     public struct Cleaned: Sendable {
         /* The new copy, or the original once replaced. */
         public let item: Opened
+        /* The cleaned version as this save minted it: the share or link is held to it. */
+        public let versionId: String
         let run: SaveRun?
 
         /* The share or link was made: the copy is kept and its run's record goes. */
         public func keep() async { if let run { _ = await TextSave.end(run) } }
 
         /*
-         * The share or link wasn't made: the copy is deleted for good. A replaced original stays as it now
-         * is (a version that landed is never rolled back, file-tools-design.md section 3).
+         * The share or link wasn't made: the copy is deleted for good, and how that went comes back (nil with no copy),
+         * so one that may still be there is said. A replaced original stays as it now is (a version that landed is
+         * never rolled back, file-tools-design.md section 3).
          */
-        public func drop() async { if let run { _ = await run.cancel() } }
+        public func drop() async -> SaveRunStopped? {
+            guard let run else { return nil }
+            return await run.cancel()
+        }
     }
 
     /*
@@ -124,22 +150,27 @@ public enum ImageClean {
     }
 
     /*
-     * Makes the cleaned image and saves it as `mode` asks; returns what to share. Throws when
-     * nothing may be shared: a cancel, a refusal (in words), a stale original, or earlier versions
-     * that couldn't all be deleted. On a throw, any new file it made is gone again.
+     * Makes the cleaned image and saves it as `mode` asks; returns what to share. `startedFrom` is
+     * the version the sheet opened: what is read and what a replacement saves on top of, never one a
+     * refresh brought in. Throws when nothing may be shared: a cancel, a refusal (in words), a moving
+     * image, a stale original, a version that can't be told, or earlier versions that couldn't all be
+     * deleted. On a throw, any new file it made is gone again.
      */
-    public static func make(vault: Vault, item: Opened, mode: Mode) async throws -> Cleaned {
-        try await make(VaultCleanDrive(vault: vault), item: item, mode: mode)
+    public static func make(vault: Vault, item: Opened, mode: Mode, startedFrom: String) async throws -> Cleaned {
+        try await make(VaultCleanDrive(vault: vault), item: item, mode: mode, startedFrom: startedFrom)
     }
 
-    static func make(_ drive: some Drive, item: Opened, mode: Mode) async throws -> Cleaned {
+    static func make(_ drive: some Drive, item: Opened, mode: Mode, startedFrom: String) async throws -> Cleaned {
         guard let plan = plan(item), mode == .copy || plan.replaceable else { throw ImageConvertRefused(toolFailedMessage()) }
-        if (item.size ?? 0) > ImageConvert.limits.maxBytes {
-            throw ImageConvertRefused("“\(item.name)” is larger than 64 MB, too large to clean here.")
-        }
         let (folder, listed) = try await drive.target(item)
         guard let file = listed else { throw DriveAPIError.notFound("This file isn’t in its folder any more.") }
-        let startedFrom = item.node.currentVersion?.id
+        // What is about to be read, checked as it is listed now (never only as the sheet saw it): the version the sheet
+        // opened, of a kind this cleans the same way, within the size; else nothing is read.
+        guard file.node.currentVersion?.id == startedFrom else { throw ImageConvertRefused(staleWords(item.name)) }
+        guard let listedPlan = Self.plan(file), listedPlan == plan else { throw ImageConvertRefused(staleWords(item.name)) }
+        if (file.size ?? 0) > ImageConvert.limits.maxBytes {
+            throw ImageConvertRefused("“\(item.name)” is larger than 64 MB, too large to clean here.")
+        }
         let sources = try await drive.sources(of: file)
         try Task.checkCancellation()
         let run = try await drive.start([mode == .copy ? folder : file], [.fromSources(sourcesSize: file.size ?? 0, thumbnail: true)])
@@ -148,17 +179,21 @@ public enum ImageClean {
         var ended = false
         do {
             let format = plan.format
+            // A moving image is refused in its own words (ImageConvert.words "animated", the same as animatedWords).
             let converted = try await drive.clean(file, lease: lease) { bytes, check in try cleaned(bytes, format: format, check: check) }
             try Task.checkCancellation()
             switch mode {
             case .copy:
+                let minted = MintedVersion()
                 let copy = try await run.file(converted.bytes, name: cleanedName(item.name, format: plan.format),
                                               mime: ImageConvert.mime(plan.format), sources: sources,
-                                              thumbnail: converted.thumbnail, in: folder)
+                                              thumbnail: converted.thumbnail, in: folder, minted: minted)
                 lease.release()
                 // Stopped while it uploaded: what landed goes, never handed over.
                 try Task.checkCancellation()
-                return Cleaned(item: copy, run: run)
+                // Its version as minted, or the grant can't be held to it: the copy goes.
+                guard let versionId = minted.id else { throw ImageConvertRefused(toolFailedMessage()) }
+                return Cleaned(item: copy, versionId: versionId, run: run)
             case .replace:
                 let saved = try await run.version(converted.bytes, of: file, in: folder, startedFrom: startedFrom, sources: sources,
                                                   mime: ImageConvert.mime(plan.format), thumbnail: converted.thumbnail)
@@ -169,7 +204,10 @@ public enum ImageClean {
                 switch saved {
                 case .stale: throw ImageConvertRefused(staleWords(item.name))
                 case .saved(let landed, let versionId):
-                    return Cleaned(item: try await purgeEarlier(drive, landed, kept: versionId, name: item.name), run: nil)
+                    // Nothing is deleted on a guess about which version this save made.
+                    guard let versionId else { throw ImageConvertRefused(unknownVersionWords(item.name)) }
+                    try Task.checkCancellation()
+                    return Cleaned(item: try await purgeEarlier(drive, landed, kept: versionId, name: item.name), versionId: versionId, run: nil)
                 }
             }
         } catch {
@@ -180,19 +218,22 @@ public enum ImageClean {
     }
 
     /*
-     * Deletes every version of the file but `kept` (the one the cleaning published), as Versions
-     * deletes one, then reads the list again: only the cleaned version may be left.
+     * Deletes every version of the file but `kept` (the one this save minted), as Versions deletes
+     * one. The list deleted from is the one checked: its current version must be `kept` before
+     * anything goes, so someone else's save since is never touched. A stop (the sheet closed) ends it
+     * before the next deletion. The list is read again after: only `kept` may be left.
      */
-    static func purgeEarlier(_ drive: some Drive, _ landed: Opened, kept: String?, name: String) async throws -> Opened {
+    static func purgeEarlier(_ drive: some Drive, _ landed: Opened, kept: String, name: String) async throws -> Opened {
         let listed = try await drive.versions(of: landed)
-        guard let current = listed.first(where: \.current), kept == nil || current.id == kept else {
+        guard let current = listed.first(where: \.current), current.id == kept else {
             throw ImageConvertRefused(purgeWords(name))
         }
-        for version in listed where version.id != current.id {
+        for version in listed where version.id != kept {
+            try Task.checkCancellation()
             try? await drive.discard(version, of: landed)
         }
         let left = try await drive.versions(of: landed)
-        guard left.count == 1, left[0].id == current.id else { throw ImageConvertRefused(purgeWords(name)) }
+        guard left.count == 1, left[0].id == kept, left[0].current else { throw ImageConvertRefused(purgeWords(name)) }
         return landed
     }
 }

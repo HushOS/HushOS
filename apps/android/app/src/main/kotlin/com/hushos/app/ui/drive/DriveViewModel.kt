@@ -2168,6 +2168,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun linkUrl(link: LinkView, item: Opened): String? = io { vault -> vault.linkUrlOf(link, item) }
     suspend fun links(item: Opened): List<Pair<LinkView, String?>>? = io { vault -> vault.links(item).map { it to runCatching { vault.linkUrlOf(it, item) }.getOrNull() } }
     suspend fun createLink(item: Opened, password: String?, expiresAt: java.time.Instant?): Pair<LinkView, String>? = io { it.createLink(item, password, expiresAt) }
+    /* A link held to one version (a cleaned photo's): refused by the server, as the failure, once it isn't current. */
+    suspend fun createLink(item: Opened, expectedVersionId: String?): Result<Pair<LinkView, String>> =
+        withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).createLink(item, null, null, expectedVersionId) } }
     /* Turns a link off, then rotates the item's keys as the web does, so the old link's secret opens nothing new. */
     /*
      * Stopping access then re-securing runs in the view model's scope, awaited by the sheet: a sheet closed half-way
@@ -2254,6 +2257,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun sharedByMe(): List<SharedByMe>? = io { it.sharedByMe() }
     suspend fun share(item: Opened, pin: ContactPin, role: String): Result<OwnedShare> = withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, pin, role) } }
         .onSuccess { if (it.trustChanged) trustMoved() }.map { it.share }
+    /* The checks before a share, made first (before a photo is cleaned or replaced for it): a changed account fails here. */
+    suspend fun checkGrantee(pin: ContactPin): Result<com.hushos.app.data.vault.CheckedGrantee> =
+        withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).checkGrantee(pin) } }
+    /* A share to someone checked first; with `expectedVersionId` (a cleaned photo's) held to that version by the server. */
+    suspend fun share(item: Opened, grantee: com.hushos.app.data.vault.CheckedGrantee, role: String, expectedVersionId: String?): Result<OwnedShare> =
+        withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, grantee, role, expectedVersionId) } }
+            .onSuccess { if (it.trustChanged) trustMoved() }.map { it.share }
     /* Revokes a share and, as the web does, rotates the subtree so the old key opens nothing new. */
     suspend fun revokeShare(share: OwnedShare, item: Opened): Boolean = viewModelScope.async { revokeShareNow(share, item) }.await()
 
@@ -3095,27 +3105,41 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * what to do once the share or link is made (keep) or isn't (drop). A cancel of the calling coroutine stops it and
      * removes what was made; a failure says why in words.
      */
-    suspend fun cleanForSharing(item: Opened, mode: com.hushos.app.data.transfers.ImageClean.Mode): Result<com.hushos.app.data.transfers.ImageClean.Cleaned> {
+    suspend fun cleanForSharing(item: Opened, mode: com.hushos.app.data.transfers.ImageClean.Mode, startedFrom: String):
+        Result<com.hushos.app.data.transfers.ImageClean.Cleaned> {
         val opening = vault ?: return Result.failure(com.hushos.app.data.transfers.ImageConvertRefused(com.hushos.core.toolFailedMessage()))
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
         val memory = android.app.ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }.totalMem
         val large = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP != 0
         val heap = (if (large) manager.largeMemoryClass else manager.memoryClass).toLong() shl 20
+        // Held across the hand-off from IO: a cancel that lands after the copy was made but before the caller has it still
+        // deletes it, never leaving it behind unnamed.
+        val made = java.util.concurrent.atomic.AtomicReference<com.hushos.app.data.transfers.ImageClean.Cleaned?>(null)
         val result = runCatching {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
-                val drive = com.hushos.app.data.transfers.VaultCleanDrive(writer, opening,
-                    com.hushos.app.data.transfers.SaveRunJournal.of(context), memory, heap)
-                com.hushos.app.data.transfers.ImageClean.make(drive, item, mode)
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                    val drive = com.hushos.app.data.transfers.VaultCleanDrive(writer, opening,
+                        com.hushos.app.data.transfers.SaveRunJournal.of(context), memory, heap)
+                    com.hushos.app.data.transfers.ImageClean.make(drive, item, mode, startedFrom).also { made.set(it) }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                made.getAndSet(null)?.let { settleClean(it, keep = false) }
+                throw cancelled
             }
         }
         result.onSuccess { item.node.parentId?.let { refresh(it) } }
         return result
     }
 
-    /* Keeps or deletes what cleanForSharing made, off the main thread. */
-    suspend fun settleClean(cleaned: com.hushos.app.data.transfers.ImageClean.Cleaned, keep: Boolean) =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { if (keep) cleaned.keep() else cleaned.drop() }
+    /*
+     * Keeps or deletes what cleanForSharing made, off the main thread and whatever happens to the caller: a sheet closed
+     * while it settles still deletes the copy. Returns how a deletion's clean-up ended (null when kept or nothing to delete).
+     */
+    suspend fun settleClean(cleaned: com.hushos.app.data.transfers.ImageClean.Cleaned, keep: Boolean): com.hushos.app.data.transfers.SaveRunStopped? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+            if (keep) { cleaned.keep(); null } else cleaned.drop()
+        }
 
     /*
      * Extract's look and run (data/transfers/Extract.kt), held here and not by its sheet, so a rotation or a fold

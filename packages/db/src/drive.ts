@@ -4210,6 +4210,8 @@ export type CreateShare = {
     role: 'viewer' | 'editor';
     keyEpoch: number;
     shareEnvelope: Buffer;
+    /* Only while this is the node's current version (a cleaned photo's share); null for any. */
+    expectedVersionId?: string | null;
 };
 
 /*
@@ -4242,6 +4244,22 @@ async function sealedOnNode(tx: Tx, nodeId: string, changeSeq: number) {
 }
 
 /*
+ * A grant made for one version of a file (a photo shared without its location and camera details,
+ * docs/editing-design.md "As built: cleaned share copies") goes ahead only while that version is
+ * still the file's current one. Asked under the workspace's lock (nextChangeSeq), which every
+ * published version takes too, so no save can land between this check and the grant.
+ */
+async function versionMoved(tx: Tx, nodeId: string, expected: string | null | undefined) {
+    if (!expected) return null;
+    const [row] = await tx
+        .select({ currentVersionId: driveNodes.currentVersionId })
+        .from(driveNodes)
+        .where(eq(driveNodes.id, nodeId));
+    if (row?.currentVersionId === expected) return null;
+    return { status: 'version-moved' as const, currentVersionId: row?.currentVersionId ?? null };
+}
+
+/*
  * Shares a node with an account. The envelope must be sealed under the node's
  * current key epoch; a live share to the same person is replaced (a new role
  * or a fresh seal), never duplicated. Refused for a node in the trash.
@@ -4258,6 +4276,8 @@ export async function createShare(input: CreateShare) {
         if (chain.trashed) return { status: 'trashed' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
         if (input.granteeUserId === input.granterUserId) return { status: 'self' as const };
+        const moved = await versionMoved(tx, input.nodeId, input.expectedVersionId);
+        if (moved) return moved;
         await sealedOnNode(tx, input.nodeId, changeSeq);
         const [existing] = await tx
             .select({ id: driveShares.id })
@@ -4544,6 +4564,8 @@ export type CreateLink = {
     secretEnvelope: Buffer | null;
     hasPassword: boolean;
     expiresAt: Date | null;
+    /* Only while this is the node's current version (a cleaned photo's link); null for any. */
+    expectedVersionId?: string | null;
 };
 
 /* A new link on a live node, sealed under the node's current key epoch. Several links per node are fine. */
@@ -4558,7 +4580,10 @@ export async function createLink(input: CreateLink) {
             return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'trashed' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
-        const [row] = await tx.insert(driveLinks).values(input).onConflictDoNothing().returning();
+        const moved = await versionMoved(tx, input.nodeId, input.expectedVersionId);
+        if (moved) return moved;
+        const { expectedVersionId: _expected, ...values } = input;
+        const [row] = await tx.insert(driveLinks).values(values).onConflictDoNothing().returning();
         if (!row) return { status: 'conflict' as const };
         await sealedOnNode(tx, input.nodeId, changeSeq);
         return { status: 'ok' as const, link: row };

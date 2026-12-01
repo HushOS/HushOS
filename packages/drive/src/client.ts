@@ -1504,6 +1504,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         node: DriveNode,
         contact: { userId: string; encryptionPublicKey: string; kemPublicKey: string | null },
         role: ShareRole,
+        /* Only while this is the file's current version (a cleaned photo): the server refuses otherwise. */
+        expectedVersionId?: string,
     ) {
         if (!currentUserId) throw new Error('Open Drive first.');
         // Share suite 4 seals to the KEM key too; there is no sealing to X25519 alone any more.
@@ -1526,6 +1528,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             role,
             keyEpoch: node.keyEpoch,
             shareEnvelope,
+            ...(expectedVersionId ? { expectedVersionId } : {}),
         });
         await options.ledger?.addShare(node.id, contact.userId);
         return share;
@@ -1650,7 +1653,12 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      */
     async function createLink(
         node: DriveNode,
-        input: { password: string | null; expiresAt: string | null },
+        input: {
+            password: string | null;
+            expiresAt: string | null;
+            /* Only while this is the file's current version (a cleaned photo): the server refuses otherwise. */
+            expectedVersionId?: string;
+        },
     ) {
         const { id: linkId, seed: linkIdSeed } = await newId('link', node.workspaceId);
         const sealed = await rpc('driveSealLink', {
@@ -1672,6 +1680,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             secretEnvelope: sealed.secretEnvelope,
             hasPassword: input.password !== null,
             expiresAt: input.expiresAt,
+            ...(input.expectedVersionId ? { expectedVersionId: input.expectedVersionId } : {}),
         });
         await options.ledger?.addLink(linkId, node.id);
         return { link, token: sealed.token, secret: sealed.secret };

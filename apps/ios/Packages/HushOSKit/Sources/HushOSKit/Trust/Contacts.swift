@@ -87,6 +87,18 @@ public struct SharedWith: Sendable {
     public let share: ShareView
     public let trustChanged: Bool
 }
+
+/*
+ * Someone a share is about to go to, checked: their served keys are the ones the pin holds and
+ * agree with this phone's guard. Checked before anything else is done for the share (a photo
+ * cleaned or replaced first included), so a changed account stops it before anything changes.
+ */
+public struct CheckedGrantee: Sendable {
+    let contact: Contact
+    let publicKey: Data
+    let kem: Data
+    public let trustChanged: Bool
+}
 struct ShareCreated: Codable, Sendable { let share: ShareView }
 
 /* Where this phone stands with someone looked up by email: for Check it's Maya and the changed-account notice. */
@@ -285,25 +297,41 @@ extension Vault {
      */
     @discardableResult
     public func share(_ item: Opened, with pin: ContactPin, role: String) async throws -> SharedWith {
-        // Sharing is hidden in family folders (design 3.4): the server's list of shares there is no one's ledger.
-        try refuseFamilyWrite(item.node.workspaceId)
-        guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        try await share(item, to: try await checkGrantee(pin), role: role)
+    }
+
+    /* The contact's served keys checked against the pin and the guard; a changed account throws `AccountChangedError`. */
+    public func checkGrantee(_ pin: ContactPin) async throws -> CheckedGrantee {
         let contact = try await Auth.lookupContact(email: pin.email, as: session)
         guard contact.userId.lowercased() == pin.userId.lowercased() else { throw ContactError.changed }
         // Every guard write and settings save forgets the signers (moves this generation): one during the check (a legacy
         // pin made first-seen, a succession followed, a first guard entry) is a change in trust the caller refreshes for.
         let generation = signersGeneration
         let sealing = try await trustGrantee(contact, follow: true)
-        let trustChanged = signersGeneration != generation
+        return CheckedGrantee(contact: contact, publicKey: sealing.publicKey, kem: sealing.kem, trustChanged: signersGeneration != generation)
+    }
+
+    /*
+     * Shares `item` with someone already checked. With `expectedVersionId` (a cleaned photo's), the server grants it only
+     * while that is still the file's current version, under the same lock every save takes.
+     */
+    @discardableResult
+    public func share(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
+        // Sharing is hidden in family folders (design 3.4): the server's list of shares there is no one's ledger.
+        try refuseFamilyWrite(item.node.workspaceId)
+        guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        let contact = grantee.contact
         let keys = try await identityKeys()
         let ctx = ShareContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: contact.userId, granterUserId: session.userId)
-        let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: sealing.publicKey, granteeKemPublicKey: sealing.kem)
-        let share = try await api.createShare(nodeId: item.id, body: [
+        let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: grantee.publicKey, granteeKemPublicKey: grantee.kem)
+        var body: [String: Any] = [
             "workspaceId": item.node.workspaceId, "granteeUserId": contact.userId, "role": role, "keyEpoch": item.node.keyEpoch,
             "shareEnvelope": base64urlEncode(bytes: envelope),
-        ])
+        ]
+        if let expectedVersionId { body["expectedVersionId"] = expectedVersionId }
+        let share = try await api.createShare(nodeId: item.id, body: body)
         try await updateSettings { $0.ledger.addShare(node: item.id, grantee: contact.userId) }
-        return SharedWith(share: share, trustChanged: trustChanged)
+        return SharedWith(share: share, trustChanged: grantee.trustChanged)
     }
 
     /* Out of the ledger first, so the rotation that follows never seals to them again. */

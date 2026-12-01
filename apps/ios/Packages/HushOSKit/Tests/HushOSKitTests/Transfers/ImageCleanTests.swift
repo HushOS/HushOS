@@ -24,9 +24,11 @@ import Testing
         var versions: [String]
         var stuck: Set<String> = []
         var discarded: [String] = []
-        /* What the cleaning made, as it went to the save path. */
+        /* What the cleaning made, as it went to the save path; whether the file's bytes were read at all. */
         var made: Data?
+        var read = false
         var cancelBeforeSave = false
+        var onDiscard: (() -> Void)?
 
         init(file: Opened, bytes: Data, versions: [String] = ["v-original"]) {
             self.file = file
@@ -34,10 +36,24 @@ import Testing
             self.versions = versions
         }
 
+        /* As the real save path does, each upload names the version it minted (ver-1, ver-2, ...). */
+        static func make(file: Opened, bytes: Data, versions: [String] = ["v-original"], mints: Bool = true) async -> FakeDrive {
+            let drive = FakeDrive(file: file, bytes: bytes, versions: versions)
+            await drive.writer.set(mintsVersions: mints)
+            return drive
+        }
+
         func target(_ item: Opened) async throws -> (folder: Opened, file: Opened?) { (folder, file) }
         func clean(_ item: Opened, lease: ImagesPdf.Lease,
                    transform: @escaping @Sendable (Data, () throws -> Void) throws -> ImageConvert.Converted) async throws -> ImageConvert.Converted {
-            let converted = try transform(bytes) {}
+            read = true
+            let converted: ImageConvert.Converted
+            do {
+                converted = try transform(bytes) {}
+            } catch let refused as ImageConvert.Refused {
+                // As produce() puts it: the refusal in the person's words.
+                throw ImageConvertRefused(ImageConvert.words(code: refused.code, name: item.name))
+            }
             made = converted.bytes
             if cancelBeforeSave { withUnsafeCurrentTask { $0?.cancel() } }
             return converted
@@ -55,14 +71,25 @@ import Testing
         }
         func discard(_ version: VersionListView, of item: Opened) async throws {
             discarded.append(version.id)
-            if stuck.contains(version.id) { throw DriveAPIError.server(500, "refused") }
+            onDiscard?()
+            // As the server does: the current version is never deleted, a stuck one refuses.
+            if stuck.contains(version.id) || versions.first == version.id { throw DriveAPIError.server(500, "refused") }
             versions.removeAll { $0 == version.id }
         }
     }
 
-    static func photo(_ name: String, mime: String? = nil, version: String = "v-original") -> Opened {
+    static func photo(_ name: String, mime: String? = nil, version: String = "v-original", size: UInt64? = nil, missing: Bool = false) -> Opened {
         let base = opened("photo", parent: "folder", version: version, name: name)
-        return Opened(node: base.node, metadata: NodeMetadata(name: name, mime: mime, size: nil, modified: nil, attributes: [:]), nodeKey: nil)
+        var node = base.node
+        if missing, let current = node.currentVersion {
+            var changed = current
+            changed.objectStatus = "missing"
+            node = NodeView(id: node.id, workspaceId: node.workspaceId, parentId: node.parentId, kind: node.kind, keyEpoch: node.keyEpoch,
+                            parentKeyEpoch: node.parentKeyEpoch, keyEnvelope: node.keyEnvelope, metadataVersion: node.metadataVersion,
+                            metadataEnvelope: node.metadataEnvelope, currentVersion: changed, trashedAt: nil, changeSeq: node.changeSeq,
+                            createdAt: nil, updatedAt: nil)
+        }
+        return Opened(node: node, metadata: NodeMetadata(name: name, mime: mime, size: size, modified: nil, attributes: [:]), nodeKey: nil)
     }
 
     static let quadrants = { try! ImageConvertTests.fixture("quadrants.jpg") }()
@@ -78,6 +105,10 @@ import Testing
         #expect(out.profile == CGColorSpace.displayP3 as String)
         #expect((out.width, out.height) == (48, 64))
         #expect(ImageConvertTests.near(out.at(4, 4), ImageConvertTests.blue))
+    }
+
+    static func clean(_ drive: FakeDrive, _ mode: ImageClean.Mode, startedFrom: String = "v-original") async throws -> ImageClean.Cleaned {
+        try await ImageClean.make(drive, item: drive.file, mode: mode, startedFrom: startedFrom)
     }
 
     @Test func theFixtureReallyCarriesWhatIsRemoved() {
@@ -96,8 +127,12 @@ import Testing
         for name in ["animation.gif", "photo.avif", "bitmap.bmp", "notes.md", "report.pdf"] {
             #expect(ImageClean.plan(Self.photo(name)) == nil, "\(name)")
         }
-        // A typed kind decides: a PDF named like a photo isn't offered.
+        // A typed kind decides: a PDF named like a photo isn't offered; typed as moving, neither.
         #expect(ImageClean.plan(Self.photo("looks-like.jpg", mime: "application/pdf")) == nil)
+        #expect(ImageClean.plan(Self.photo("burst", mime: "image/heic-sequence")) == nil)
+        #expect(ImageClean.plan(Self.photo("spinner.png", mime: "image/apng")) == nil)
+        // Nothing to read: no cleaning, and no replacement to confirm.
+        #expect(ImageClean.plan(Self.photo("IMG.jpg", missing: true)) == nil)
         #expect(ImageClean.plan(opened("Photos")) == nil)
     }
 
@@ -109,25 +144,33 @@ import Testing
     }
 
     @Test func aCopyIsWhatIsSharedCleanedBesideTheOriginalWhichGetsNoVersion() async throws {
-        let drive = FakeDrive(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants)
-        let cleaned = try await ImageClean.make(drive, item: drive.file, mode: .copy)
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants)
+        let cleaned = try await Self.clean(drive, .copy)
         Self.expectCleaned(drive.made)
         let uploads = await drive.writer.uploads
         #expect(uploads.count == 1)
         #expect(uploads.first?.name == "quadrants (cleaned).jpg")
         #expect(uploads.first?.folder == "folder")
-        // A new file: the original isn't replaced, and none of its versions go.
         #expect(uploads.first?.replacing == nil)
         #expect(drive.discarded.isEmpty)
         #expect(cleaned.item.id != drive.file.id)
+        // The version the grant is held to: the one this save minted.
+        #expect(cleaned.versionId == "ver-1")
         await cleaned.keep()
         #expect(await drive.writer.live.contains(cleaned.item.id))
     }
 
-    @Test func aCopyThatIsNotSharedAfterAllIsDeletedAgain() async throws {
-        let drive = FakeDrive(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants)
-        let cleaned = try await ImageClean.make(drive, item: drive.file, mode: .copy)
-        await cleaned.drop()
+    @Test func aCopyWhoseVersionCanNotBeToldIsDeletedAgain() async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, mints: false)
+        await #expect(throws: (any Error).self) { _ = try await Self.clean(drive, .copy) }
+        #expect(await drive.writer.live.isEmpty)
+    }
+
+    @Test func aCopyThatIsNotSharedAfterAllIsDeletedAndSaysHow() async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants)
+        let cleaned = try await Self.clean(drive, .copy)
+        let stopped = await cleaned.drop()
+        #expect(stopped != nil)
         let live = await drive.writer.live
         let purged = await drive.writer.purged
         let trashed = await drive.writer.trashed
@@ -136,21 +179,36 @@ import Testing
     }
 
     @Test func stoppedBeforeItIsSavedLeavesNothing() async throws {
-        let drive = FakeDrive(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants)
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants)
         drive.cancelBeforeSave = true
         // Cancelled from inside its own task once cleaned, as closing the sheet cancels the sheet's task.
-        let work = Task { try await ImageClean.make(drive, item: drive.file, mode: .copy) }
+        let work = Task { try await Self.clean(drive, .copy) }
         await #expect(throws: CancellationError.self) { _ = try await work.value }
         #expect(await drive.writer.uploads.isEmpty)
         #expect(await drive.writer.live.isEmpty)
     }
 
+    @Test(arguments: ["animated.webp", "animated.png", "animated.gif"])
+    func aMovingImageIsRefusedNeverKeptAsItsFirstFrame(_ name: String) async throws {
+        let drive = await FakeDrive.make(file: Self.photo("moving.webp", mime: "image/webp"), bytes: try ImageConvertTests.fixture(name),
+                                         versions: ["v-original", "v-older"])
+        await #expect(throws: ImageConvertRefused(ImageClean.animatedWords("moving.webp"))) { _ = try await Self.clean(drive, .replace) }
+        #expect(await drive.writer.uploads.isEmpty)
+        #expect(drive.discarded.isEmpty)
+    }
+
+    @Test func aStillWebpIsNotTakenForMoving() throws {
+        #expect(!ImageClean.isAnimated(try ImageConvertTests.fixture("still.webp")))
+        #expect(!ImageClean.isAnimated(Self.quadrants))
+        #expect(!ImageClean.isAnimated(try ImageConvertTests.fixture("quadrants.heic")))
+    }
+
     @Test func aHeicBecomesACleanedJpegCopyAndIsNeverReplaced() async throws {
         let heic = try ImageConvertTests.fixture("quadrants.heic")
-        let drive = FakeDrive(file: Self.photo("quadrants.heic"), bytes: heic)
-        await #expect(throws: (any Error).self) { _ = try await ImageClean.make(drive, item: drive.file, mode: .replace) }
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.heic"), bytes: heic)
+        await #expect(throws: (any Error).self) { _ = try await Self.clean(drive, .replace) }
         #expect(await drive.writer.uploads.isEmpty)
-        let cleaned = try await ImageClean.make(drive, item: drive.file, mode: .copy)
+        let cleaned = try await Self.clean(drive, .copy)
         #expect(await drive.writer.uploads.first?.name == "quadrants (cleaned).jpg")
         let out = ImageConvertTests.Read(drive.made!)
         #expect(out.type == "public.jpeg")
@@ -158,33 +216,69 @@ import Testing
         await cleaned.keep()
     }
 
+    @Test func whatIsReadIsTheVersionTheSheetOpenedNeverOneSeenSince() async throws {
+        // Another device's save, listed now: never read, never saved over, nothing deleted.
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg", version: "v-theirs"), bytes: Self.quadrants,
+                                         versions: ["v-theirs", "v-original"])
+        await #expect(throws: ImageConvertRefused(ImageClean.staleWords("quadrants.jpg"))) { _ = try await Self.clean(drive, .replace) }
+        #expect(!drive.read)
+        #expect(await drive.writer.uploads.isEmpty)
+        #expect(drive.discarded.isEmpty)
+    }
+
+    @Test func aListedFileTooLargeIsRefusedBeforeItIsRead() async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg", size: 65 << 20), bytes: Self.quadrants)
+        await #expect(throws: (any Error).self) { _ = try await Self.clean(drive, .copy) }
+        #expect(!drive.read)
+    }
+
     @Test func replacingSavesTheCleanedVersionThenDeletesEveryEarlierOne() async throws {
-        let drive = FakeDrive(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["v-clean", "v-original"])
-        let cleaned = try await ImageClean.make(drive, item: drive.file, mode: .replace)
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["ver-1", "v-original", "v-older"])
+        let cleaned = try await Self.clean(drive, .replace)
         Self.expectCleaned(drive.made)
         let uploads = await drive.writer.uploads
         #expect(uploads.count == 1)
         #expect(uploads.first?.replacing == "photo")
         #expect(uploads.first?.startedFrom == "v-original")
-        #expect(drive.discarded == ["v-original"])
-        #expect(drive.versions == ["v-clean"])
+        #expect(drive.discarded.sorted() == ["v-older", "v-original"])
+        #expect(drive.versions == ["ver-1"])
         #expect(cleaned.item.id == "photo")
+        #expect(cleaned.versionId == "ver-1")
+    }
+
+    @Test func aReplacementWhoseVersionCanNotBeToldDeletesNothing() async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["v-theirs", "v-clean", "v-original"],
+                                         mints: false)
+        await #expect(throws: ImageConvertRefused(ImageClean.unknownVersionWords("quadrants.jpg"))) { _ = try await Self.clean(drive, .replace) }
+        #expect(drive.discarded.isEmpty)
+    }
+
+    @Test func theListDeletedFromMustNameTheCleanedVersionCurrent() async throws {
+        // Someone else saved twice on top: deleting from this list would lose their first save.
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants,
+                                         versions: ["v-theirs-2", "v-theirs-1", "ver-1", "v-original"])
+        await #expect(throws: ImageConvertRefused(ImageClean.purgeWords("quadrants.jpg"))) { _ = try await Self.clean(drive, .replace) }
+        #expect(drive.discarded.isEmpty)
     }
 
     @Test func anEarlierVersionThatWillNotGoStopsItSoNothingIsShared() async throws {
-        let drive = FakeDrive(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["v-clean", "v-original"])
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["ver-1", "v-original"])
         drive.stuck = ["v-original"]
-        await #expect(throws: ImageConvertRefused(ImageClean.purgeWords("quadrants.jpg"))) {
-            _ = try await ImageClean.make(drive, item: drive.file, mode: .replace)
-        }
+        await #expect(throws: ImageConvertRefused(ImageClean.purgeWords("quadrants.jpg"))) { _ = try await Self.clean(drive, .replace) }
+    }
+
+    @Test func aSheetClosedWhileItDeletesStopsBeforeTheNext() async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["ver-1", "v-original", "v-older"])
+        drive.onDiscard = { withUnsafeCurrentTask { $0?.cancel() } }
+        let work = Task { try await Self.clean(drive, .replace) }
+        await #expect(throws: CancellationError.self) { _ = try await work.value }
+        #expect(drive.discarded.count == 1)
     }
 
     @Test func someoneElsesVersionSinceReplacesNothingAndDeletesNothing() async throws {
-        let drive = FakeDrive(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["v-theirs", "v-original"])
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["v-theirs", "v-original"])
         await drive.writer.answer { _ in throw SaveStale(currentVersionId: "v-theirs") }
-        await #expect(throws: ImageConvertRefused(ImageClean.staleWords("quadrants.jpg"))) {
-            _ = try await ImageClean.make(drive, item: drive.file, mode: .replace)
-        }
+        await #expect(throws: ImageConvertRefused(ImageClean.staleWords("quadrants.jpg"))) { _ = try await Self.clean(drive, .replace) }
         #expect(drive.discarded.isEmpty)
     }
 

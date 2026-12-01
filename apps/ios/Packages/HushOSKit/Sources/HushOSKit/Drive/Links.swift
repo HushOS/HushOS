@@ -159,7 +159,8 @@ extension Vault {
     }
 
     /* Mints a link for an item this account holds the key of, and returns the URL to hand out. */
-    public func createLink(for item: Opened, password: String?, expiresAt: Date?) async throws -> (link: LinkView, url: URL) {
+    /* With `expectedVersionId` (a cleaned photo's), the server makes it only while that is still the file's current version. */
+    public func createLink(for item: Opened, password: String?, expiresAt: Date?, expectedVersionId: String? = nil) async throws -> (link: LinkView, url: URL) {
         // Sharing is hidden in family folders (design 3.4): the server's list of shares there is no one's ledger.
         try refuseFamilyWrite(item.node.workspaceId)
         guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
@@ -172,6 +173,7 @@ extension Vault {
             "hasPassword": created.hasPassword, "expiresAt": NSNull(),
         ]
         if let expiresAt { body["expiresAt"] = ISO8601DateFormatter().string(from: expiresAt) }
+        if let expectedVersionId { body["expectedVersionId"] = expectedVersionId }
         let link = try await api.createLink(nodeId: item.id, body: body)
         // The ledger is what a rotation re-seals links from; one missing from it dies at the next rotation.
         try await updateSettings { $0.ledger.addLink(ctx.linkId, node: item.id) }
