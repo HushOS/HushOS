@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.12.0](https://github.com/HushOS/HushOS/compare/v1.11.0...v1.12.0) (2026-12-01)
+
+
+### Features
+
+* **jobs:** announce each release to IndexNow from the worker ([#515](https://github.com/HushOS/HushOS/issues/515)) ([1872d6b](https://github.com/HushOS/HushOS/commit/1872d6bda30097ac0a36cc801e21b48c4b7093aa))
+
+
+### Bug fixes
+
+* **auth:** track the notices and pushes a request leaves running after its reply ([#505](https://github.com/HushOS/HushOS/issues/505)) ([93184ea](https://github.com/HushOS/HushOS/commit/93184ea7dc0e222dd7f19f12a03aaff7aeafb5c3))
+* drop the password hint from link settings on every client ([#517](https://github.com/HushOS/HushOS/issues/517)) ([bffc9df](https://github.com/HushOS/HushOS/commit/bffc9df67b1f43615c7685678f2de58ce8823008))
+* **jobs:** keep IndexNow's one run per release through rollouts ([#516](https://github.com/HushOS/HushOS/issues/516)) ([8b08637](https://github.com/HushOS/HushOS/commit/8b08637509c86e6e02a49a7f82ded5e56a99b123))
+* **web:** keep share links out of search and date the sitemap ([#513](https://github.com/HushOS/HushOS/issues/513)) ([a3d734e](https://github.com/HushOS/HushOS/commit/a3d734e38fed996eb0d59a03d13b74721e5e3f1b))
+
 ## [1.11.0](https://github.com/HushOS/HushOS/compare/v1.10.0...v1.11.0) (2026-12-01)
 
 
