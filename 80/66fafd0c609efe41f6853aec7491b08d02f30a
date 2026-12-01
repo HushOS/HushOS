@@ -1,0 +1,58 @@
+apps/web/src/lib/site/compare.ts
+  s_edf0cff311c880::t_9d53b5cddf633c 398
+  s_edf0cff311c880::t_b842aeb1097a1e 295
+  s_edf0cff311c880::t_cf830a17ec4209 67-78,97,115-122,139-146,165-172,190,206,224-231,248-255,277-284,296,304,318,325,336-343,349,357-364,383-390,405,420,438-445,462-469,488-495,523,541-548,565-572,591-598,627,645-652,666-673,678-679,695-699,703-706,714-715
+  s_edf0cff311c880::t_6e4b094fb10fd2 716
+  s_edf0cff311c880::t_f9ec7b3b296ff8 711
+  s_edf0cff311c880::t_afb2eeba69ecdf 507
+  s_edf0cff311c880::t_186c7b4d571568 514
+  s_edf0cff311c880::t_092b81eafca277 65-66
+  s_edf0cff311c880::t_14a911697c952e 302
+  s_edf0cff311c880::t_8b04fb24dadad3 50
+  s_edf0cff311c880::t_99ad5866c576c4 192
+apps/web/src/routes/index.tsx
+  s_edf0cff311c880::t_75d18e298ff1fb 101,105-113,121,135,235,238
+  s_edf0cff311c880::t_2eaa032bd2b555 347-348
+apps/web/src/lib/billing/pricing-faq.ts
+  s_edf0cff311c880::t_fd141861a8fe37 71
+apps/web/src/routes/teams/route.tsx
+  s_edf0cff311c880::t_fd141861a8fe37 81-85
+apps/web/src/routes/pricing/route.tsx
+  s_edf0cff311c880::t_fd141861a8fe37 143,221,244-248
+  s_edf0cff311c880::t_2eaa032bd2b555 868
+apps/web/src/lib/site/social.ts
+  s_edf0cff311c880::t_dfd87a0adb8fcb 102,105
+apps/web/src/routes/llms[.]txt.ts
+  s_edf0cff311c880::t_1274c3f438c94a 34
+  s_edf0cff311c880::t_dfd87a0adb8fcb 32-33,35-42,52-58,61,63
+apps/web/src/content/security.mdx
+  s_edf0cff311c880::t_5f34debe23c4aa 239,259,263,271,275
+  s_edf0cff311c880::t_c6420fb8166cf3 142-143,234-238,240-258,260-262,264-270,272-274,276-280,656,659
+  s_edf0cff311c880::t_73dfa6467395e4 4,146,159,186,644
+  s_edf0cff311c880::t_acfe2bfe7362c1 281-283
+apps/web/src/lib/billing/pricing-faq.test.ts
+  s_edf0cff311c880::t_590ad09434f82c 75
+apps/web/src/content/about.mdx
+  s_edf0cff311c880::t_446679c424f2cd 3,75-77,87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8066fafd0c609efe41f6853aec7491b08d02f30a",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  },
+  "sessions": {
+    "s_edf0cff311c880": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd54cb6d-c356-455d-ad50-1cbd8f43dfb5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
