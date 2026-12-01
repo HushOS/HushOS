@@ -5,17 +5,19 @@ import { publicOrigin } from '@/lib/site/social';
 import { updated as roadmapUpdated } from '@/content/roadmap';
 
 /*
- * A page gets a lastmod only where the code knows when its content changed:
- * a post's date, the newest post for the blog, a comparison's `checked` date
- * and the roadmap's `updated`. Search engines stop trusting lastmod that moves
- * without the page changing, so the rest go without one.
+ * A page gets a lastmod only where the code records when its content last
+ * changed: a comparison's `checked` date (shown on the page, moved whenever
+ * its facts are) and the roadmap's `updated` (moved by every roadmap change).
+ * A post's `date` is when it was published, not when it was last edited, so
+ * posts and the blog index go without one: search engines stop trusting a
+ * lastmod that doesn't move when the page does.
  */
 const pages: { path: string; lastmod?: string }[] = [
     { path: '/' },
     { path: '/about' },
     ...comparisons.map((entry) => ({ path: `/vs/${entry.slug}`, lastmod: entry.checked })),
-    { path: '/blog', lastmod: posts[0]?.meta.date },
-    ...posts.map((post) => ({ path: `/blog/${post.slug}`, lastmod: post.meta.date })),
+    { path: '/blog' },
+    ...posts.map((post) => ({ path: `/blog/${post.slug}` })),
     { path: '/security' },
     { path: '/roadmap', lastmod: roadmapUpdated },
     { path: '/pricing' },
