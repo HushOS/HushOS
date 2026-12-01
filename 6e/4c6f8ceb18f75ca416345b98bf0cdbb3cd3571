@@ -1,0 +1,23 @@
+docs/release/apple.md
+  s_1cb98e4561352d::t_4307e8159ba5ff 144
+docs/release/README.md
+  s_1cb98e4561352d::t_454a02894662fb 17,25-29
+.github/workflows/ios-release.yml
+  s_1cb98e4561352d::t_9f3ebd12f29233 99,138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6e4c6f8ceb18f75ca416345b98bf0cdbb3cd3571",
+  "prompts": {},
+  "sessions": {
+    "s_1cb98e4561352d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "018114dc-ddf1-405e-8029-e3059c3d6c85",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
