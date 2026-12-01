@@ -1,0 +1,28 @@
+name: iOS Xcode 27 probe (temporary)
+
+# Temporary, removed before merge: proves the xcode-27 runner builds the app with the release
+# toolchain (unsigned, nothing uploaded), since ios-release.yml only runs from a release tag.
+on:
+    pull_request:
+        paths: [.github/workflows/ios-xcode27-probe.yml]
+
+permissions:
+    contents: read
+
+jobs:
+    build:
+        runs-on: xcode-27
+        timeout-minutes: 90
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+            - uses: ./.github/actions/ios-toolchain
+              id: toolchain
+            - name: Fail without the project's Xcode
+              if: steps.toolchain.outputs.ready != 'true'
+              run: exit 1
+            - run: bun install --frozen-lockfile
+            - run: bun run core:apple
+            - run: apps/ios/scripts/release-ipa.sh --here
