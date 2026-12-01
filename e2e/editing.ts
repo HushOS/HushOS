@@ -148,6 +148,9 @@ const FIXTURES: Record<string, (origin: string) => string | Uint8Array> = {
     'people.tsv': () => 'name\tcity\tage\nAnn\tOslo\t31\nBob\tRome\n',
     'rows.csv': () => `a,b\n${'1,2\n'.repeat(100_001)}`,
     'export.txt': () => 'a;b\nc;d\ne;f\n',
+    'typed.csv': () => 'a,b\nc,d\n',
+    'pasted.csv': () => 'a,b\nc,d\n',
+    'nogrid.csv': () => 'a,b\nc,d\n',
     // A flowchart whose node links to the app's own origin, and a type outside the twelve pele
     // is fetched with.
     'diagram.md': (origin) => {

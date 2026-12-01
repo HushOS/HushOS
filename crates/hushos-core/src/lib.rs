@@ -69,8 +69,8 @@ pub use tools::pdf_tools::{
     PDF_TOOLS_MAX_FILES, PDF_TOOLS_MAX_INPUT_BYTES, PDF_TOOLS_MAX_OUTPUT_BYTES, PDF_TOOLS_MAX_PAGES,
 };
 pub use tools::table_edit::{
-    table_encode, table_formula, table_kind, table_max_rows, table_open, TableCell, TableChange,
-    TableDialect, TableDocument, TableOpened, TABLE_MAX_BYTES, TABLE_MAX_ROWS,
+    table_encode, table_fits, table_formula, table_kind, table_max_rows, table_open, TableCell, TableChange,
+    TableDialect, TableDocument, TableOpened, TABLE_MAX_BYTES, TABLE_MAX_COLUMNS, TABLE_MAX_ROWS,
 };
 pub use tools::text_edit::{
     text_edit_limit, text_editable_kind, text_encode, text_open, text_read_only, LineEnding, TextEncoding,

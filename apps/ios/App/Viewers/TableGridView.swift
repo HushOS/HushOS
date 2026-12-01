@@ -1,6 +1,7 @@
 import HushOSCore
 import HushOSKit
 import SwiftUI
+import UIKit
 
 /*
  * The Table tab (docs/editing-design.md section 1, "Tables: CSV and TSV"; the web's table-grid.tsx): the editor's text read as
@@ -96,10 +97,11 @@ struct TableGridView: View {
         HStack(spacing: 0) {
             Color.clear.frame(width: numbers, height: 32)
             ForEach(0 ..< columns, id: \.self) { column in
+                // The padding inside the column's width, as each cell's is: letters and cells keep one stride.
                 Text(TableEditing.columnName(column))
                     .font(Theme.Text.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
-                    .frame(width: Self.cellWidth, height: 32, alignment: .leading)
                     .padding(.leading, Alpine.Space.s2)
+                    .frame(width: Self.cellWidth, height: 32, alignment: .leading)
                     .border(Alpine.rule, width: 0.5)
             }
         }
@@ -212,21 +214,15 @@ private struct CellSheet: View {
     @Binding var value: String
     let editable: Bool
     let done: (Bool) -> Void
-    @FocusState private var focused: Bool
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: Alpine.Space.s3) {
-                TextEditor(text: $value)
-                    .font(Theme.Text.body)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .focused($focused)
-                    .scrollContentBackground(.hidden)
+                // The editor's own protected text view: what is typed or copied here is treated as in the Text tab.
+                CellTextView(text: $value)
                     .padding(Alpine.Space.s2)
                     .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Alpine.Radius.control))
                     .frame(minHeight: 120)
-                    .accessibilityLabel(TableWords.value)
                 if tableFormula(value: value) {
                     Label(TableEditing.formula, systemImage: "exclamationmark.triangle")
                         .font(Theme.Text.footnote).foregroundStyle(Alpine.warning)
@@ -241,9 +237,49 @@ private struct CellSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button(EditorWords.cancel) { done(false) } }
                 ToolbarItem(placement: .confirmationAction) { Button(TableWords.done) { done(true) }.disabled(!editable) }
             }
-            .onAppear { focused = true }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+/*
+ * A cell's value in the editor's protected text view (EditorTextView.protected: no autocorrection, predictions or Writing
+ * Tools, a local-only Copy that expires). A line break typed or pasted goes in as LF, as in the Text tab.
+ */
+private struct CellTextView: UIViewRepresentable {
+    @Binding var text: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    func makeUIView(context: Context) -> EditorTextView {
+        let view = EditorTextView.protected()
+        view.backgroundColor = .clear
+        view.text = text
+        view.delegate = context.coordinator
+        view.accessibilityLabel = TableWords.value
+        view.focusOnWindow = true
+        return view
+    }
+
+    func updateUIView(_ view: EditorTextView, context: Context) {
+        if !TextEditing.same(view.text, text) { view.text = text }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
+
+        func textViewDidChange(_ textView: UITextView) { text.wrappedValue = textView.text }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            guard TextEditing.hasCarriageReturn(text) else { return true }
+            guard let start = textView.position(from: textView.beginningOfDocument, offset: range.location),
+                  let end = textView.position(from: start, offset: range.length),
+                  let replaced = textView.textRange(from: start, to: end) else { return false }
+            textView.replace(replaced, withText: TextEditing.lineFeeds(text))
+            self.text.wrappedValue = textView.text
+            return false
+        }
     }
 }
 

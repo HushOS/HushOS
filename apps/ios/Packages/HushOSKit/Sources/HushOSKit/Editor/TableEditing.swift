@@ -25,6 +25,29 @@ public enum TableEditing {
         tableOpen(name: name, mime: mime, bytes: data)
     }
 
+    /* Whether `text`, as it is now, is within what this phone's grid shows: counted by the core without indexing it. */
+    public static func fits(_ text: String, _ dialect: TableDialect) -> Bool {
+        tableFits(text: text, dialect: dialect, maxColumns: columnsDrawn)
+    }
+
+    /* A file's table as the editor opens it: its dialect, and its grid when the text is within what the grid shows. */
+    public struct Opening: @unchecked Sendable {
+        public let opened: TableOpened
+        public let doc: TableDocument?
+    }
+
+    /*
+     * The table of bytes just opened as `text`, found off the main actor (the dialect, the limits and the grid each read
+     * the whole file): nil for a file that isn't one.
+     */
+    public static func opening(name: String, mime: String?, data: Data, text: String) async -> Opening? {
+        await Task.detached(priority: .userInitiated) {
+            guard let opened = open(name: name, mime: mime, data: data) else { return nil }
+            let doc = opened.fits && fits(text, opened.dialect) ? TableDocument(text: text, dialect: opened.dialect) : nil
+            return Opening(opened: opened, doc: doc)
+        }.value
+    }
+
     /* Column letters as spreadsheets name them: A to Z, then AA, AB and on. */
     public static func columnName(_ column: Int) -> String {
         var name = ""

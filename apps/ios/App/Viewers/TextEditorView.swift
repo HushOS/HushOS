@@ -93,6 +93,11 @@ struct TextEditorScreen: View {
     @State private var showTable = false
     @State private var tableDoc: TableDocument?
     @State private var tableRevision = 0
+    /*
+     * Whether the text, as it is now, is within what the grid shows (100,000 rows, 8 MiB, the columns it draws): asked
+     * at the open, after every table edit and draft restored, and again whenever Table is chosen after typing in Text.
+     */
+    @State private var tableFitsNow = false
     @State private var edited = false
     @State private var saving = false
     @State private var status: String?
@@ -380,8 +385,9 @@ struct TextEditorScreen: View {
                 ZStack {
                     sourceAndPreview(PlainTextView(box: editor, text: editor.opening, editable: draft == nil, onChange: {
                         textChanged()
-                        // Typed in the Text tab: the table is read again when it shows.
+                        // Typed in the Text tab: the table is read, and its limits asked, again when it shows.
                         tableDoc = nil
+                        if table != nil { tableFitsNow = true }
                     }, onScroll: sourceScrolled))
                     .hiddenWhile(showTable && tableShowable)
                     if showTable, tableShowable, let doc = tableDoc {
@@ -515,26 +521,29 @@ struct TextEditorScreen: View {
         if sideBySide { render() }
     }
 
-    /* Whether the Table tab is offered: a table within 100,000 rows and 8 MiB whose columns the grid draws. */
-    private var tableShowable: Bool {
-        guard let table, table.fits else { return false }
-        return tableDoc.map { $0.columns() <= TableEditing.columnsDrawn } ?? true
+    /* Whether the Table tab is offered: a table whose text, as it was last asked, is within what the grid shows. */
+    private var tableShowable: Bool { table != nil && tableFitsNow }
+
+    /*
+     * Asks again whether the text as it is now is within what the grid shows, counted without indexing it; past a limit,
+     * the Table tab goes and Text edits the file.
+     */
+    @discardableResult private func recheckTable() -> Bool {
+        guard let table else { return false }
+        tableFitsNow = TableEditing.fits(editor.text, table.dialect)
+        if !tableFitsNow {
+            tableDoc = nil
+            showTable = false
+        }
+        return tableFitsNow
     }
 
-    /* Whether `text` shows as this file's table (reading it into one). */
-    private func tableUsable(_ text: String) -> Bool {
-        guard let table, table.fits else { return false }
-        let doc = TableDocument(text: text, dialect: table.dialect)
-        tableDoc = doc
-        tableRevision += 1
-        return doc.columns() <= TableEditing.columnsDrawn
-    }
-
-    /* The table of the text view's text as it is now: read again when it changed outside the table. */
+    /* The table of the text view's text as it is now: read again when it changed outside the table, never past a limit. */
     private func currentTable() -> TableDocument? {
-        guard let table else { return nil }
+        guard let table, tableFitsNow else { return nil }
         let text = editor.text
         if let doc = tableDoc, TextEditing.same(doc.text(), text) { return doc }
+        guard recheckTable() else { return nil }
         let doc = TableDocument(text: text, dialect: table.dialect)
         tableDoc = doc
         tableRevision += 1
@@ -551,6 +560,8 @@ struct TextEditorScreen: View {
         editor.apply(change)
         tableRevision += 1
         textChanged()
+        // A row or a paste can take the table past its limits: Text from there.
+        recheckTable()
     }
 
     /* Table or Text, the system's segmented control: the same text either way. */
@@ -567,7 +578,7 @@ struct TextEditorScreen: View {
             guard now else { return }
             // Nothing is typed into a table: the keyboard goes, and the table is read from the text as it is now.
             editor.endEditing()
-            if currentTable().map({ $0.columns() > TableEditing.columnsDrawn }) == true { showTable = false }
+            if recheckTable() { _ = currentTable() }
         }
     }
 
@@ -710,7 +721,8 @@ struct TextEditorScreen: View {
         // The table's dialect is the session's: kept across the rebuild, its table read again from the same text view.
         table = state.table
         tableDoc = nil
-        showTable = state.showingTable && (table.map { _ in tableUsable(work.box.text) } ?? false)
+        tableFitsNow = table != nil
+        showTable = state.showingTable && table != nil && recheckTable() && currentTable() != nil
         // "Discard your changes?" was open when the screens went, or a link still waits on it: asked again, and the link
         // goes on only once it is answered.
         if state.askingLeave || store.editorHoldsSomething { confirmLeave = true }
@@ -806,10 +818,15 @@ struct TextEditorScreen: View {
                 // From what was just opened, never decoded again.
                 saveState = TextEditing.SaveState(format: opened, text: text, bytes: data)
                 format = opened
-                // A table opens on the Table tab when it is named as one, on Text when found by reading it.
-                table = TableEditing.open(name: file.name, mime: file.metadata.mime, data: data)
-                tableDoc = nil
-                showTable = table?.byName == true && tableUsable(text)
+                // A table opens on the Table tab when it is named as one, on Text when found by reading it. Its dialect,
+                // limits and grid are found off the main actor.
+                let tabled = await TableEditing.opening(name: file.name, mime: file.metadata.mime, data: data, text: text)
+                guard session.live(token, current: store.vault) else { return }
+                table = tabled?.opened
+                tableDoc = tabled?.doc
+                tableFitsNow = tabled?.doc != nil
+                tableRevision += 1
+                showTable = table?.byName == true && tableFitsNow
                 phase = .editing
                 if sideBySide { render() }
             case .readOnly(let reason, let text):
@@ -817,6 +834,7 @@ struct TextEditorScreen: View {
                 format = nil
                 table = nil
                 tableDoc = nil
+                tableFitsNow = false
                 showTable = false
                 editor.open(text ?? "")
                 phase = .readOnly(reason, text)
@@ -1028,7 +1046,9 @@ extension TextEditorScreen {
                              selection: selected.map {
                                  DraftSelection(from: UInt32(clamping: $0.location), to: UInt32(clamping: $0.location + $0.length))
                              },
-                             sourceVersionId: textSource.versionId)
+                             sourceVersionId: textSource.versionId,
+                             // A table's dialect goes with it: the file may change elsewhere before it is restored.
+                             table: table?.dialect)
             let vault = store.vault
             // Asked under the generation this editor opened with: a wipe since (a sign-out, another account) keeps
             // nothing it writes.
@@ -1109,8 +1129,13 @@ extension TextEditorScreen {
         textSource = TextSource(versionId: found.sourceVersionId,
                                 known: found.sourceVersionId != nil && found.sourceVersionId == textSource.versionId)
         editor.replaceAll(found.text, selection: found.selection)
+        // A table's draft brings the dialect it was typed under: the file may have changed since.
+        if let dialect = found.table {
+            table = TableOpened(dialect: dialect, byName: table?.byName ?? true, fits: true, rows: 0, columns: 0)
+        }
         tableDoc = nil
-        if showTable { _ = currentTable() }
+        tableFitsNow = table != nil
+        if recheckTable(), showTable { _ = currentTable() }
         edited = !TextEditing.same(found.text, savedText)
         scroll.revision += 1
         if sideBySide { render() }
@@ -1341,21 +1366,8 @@ struct PlainTextView: UIViewRepresentable {
             (held as? EditorTextView)?.focusOnWindow = box.keyboardWasUp
             return held
         }
-        let view = EditorTextView(usingTextLayoutManager: true)
-        view.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 15, weight: .regular))
-        view.adjustsFontForContentSizeCategory = true
-        view.textColor = UIColor(Alpine.ink)
+        let view = EditorTextView.protected()
         view.backgroundColor = UIColor(Alpine.ground)
-        view.tintColor = UIColor(Alpine.primary)
-        view.autocorrectionType = .no
-        view.autocapitalizationType = .none
-        view.spellCheckingType = .no
-        view.smartQuotesType = .no
-        view.smartDashesType = .no
-        view.smartInsertDeleteType = .no
-        view.inlinePredictionType = .no
-        view.writingToolsBehavior = .none
-        view.dataDetectorTypes = []
         view.alwaysBounceVertical = true
         view.keyboardDismissMode = .interactive
         view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 24, right: 12)
@@ -1415,6 +1427,29 @@ struct PlainTextView: UIViewRepresentable {
 final class EditorTextView: UITextView {
     /* Moved into the editor presented again after a rebuild with the keyboard up: up again once in its window. */
     var focusOnWindow = false
+
+    /*
+     * The editor's text view with its protections (the Text tab's and a table cell's alike): monospaced at the reader's
+     * size, no autocorrection, capitals, spell checking, smart punctuation, predictions or Writing Tools, no data
+     * detectors; its Copy and Cut local-only and gone in two minutes.
+     */
+    static func protected() -> EditorTextView {
+        let view = EditorTextView(usingTextLayoutManager: true)
+        view.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 15, weight: .regular))
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = UIColor(Alpine.ink)
+        view.tintColor = UIColor(Alpine.primary)
+        view.autocorrectionType = .no
+        view.autocapitalizationType = .none
+        view.spellCheckingType = .no
+        view.smartQuotesType = .no
+        view.smartDashesType = .no
+        view.smartInsertDeleteType = .no
+        view.inlinePredictionType = .no
+        view.writingToolsBehavior = .none
+        view.dataDetectorTypes = []
+        return view
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()

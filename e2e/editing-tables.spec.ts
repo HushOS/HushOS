@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { appModule } from './helpers';
 import {
     close,
     dialog,
@@ -32,6 +33,8 @@ test.beforeAll(async ({ browser }) => {
         'people.tsv',
         'rows.csv',
         'export.txt',
+        'typed.csv',
+        'pasted.csv',
     ]));
 });
 test.afterAll(async () => {
@@ -145,4 +148,72 @@ test('plain text that reads as a table opens on Text, with Table beside it', asy
     await tab(page, 'Table').click();
     await expect(cell(page, 3, 2)).toHaveText('f');
     await close(page);
+});
+
+test('a value still being typed is saved with the rest, and Shift+Enter breaks the line inside it', async () => {
+    await openEditor(page, 'typed.csv');
+    await cell(page, 1, 1).click();
+    await page.keyboard.type('x');
+    // A line break in the cell, never the grid's Enter: the editor stays open.
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('y');
+    const typing = page.getByRole('textbox', { name: 'Cell value' });
+    await expect(typing).toHaveValue('x\ny');
+    // Saved before Enter: the value typed is in the file.
+    await save(page);
+    await page.keyboard.press('Escape');
+    await expect(typing).toHaveCount(0);
+    await close(page);
+    expect((await downloaded(page, 'typed.csv')).toString()).toBe('"x\ny",b\nc,d\n');
+});
+
+test('a paste goes into the selected cell, and a copy in a cell’s editor is what is selected there', async ({
+    browserName,
+}) => {
+    test.skip(browserName === 'webkit', 'WebKit cannot grant clipboard permissions');
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, 'pasted.csv');
+    await page.evaluate(() => navigator.clipboard.writeText('pasted'));
+    await cell(page, 2, 2).click();
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect(cell(page, 2, 2)).toHaveText('pasted');
+    // In the cell's editor, only the selection is copied, never the whole cell.
+    await cell(page, 1, 1).click();
+    await page.keyboard.press('Enter');
+    const typing = page.getByRole('textbox', { name: 'Cell value' });
+    await typing.fill('hello world');
+    await typing.evaluate((area: HTMLTextAreaElement) => area.setSelectionRange(6, 11));
+    await page.keyboard.press('ControlOrMeta+c');
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('world');
+    await page.keyboard.press('Escape');
+    await save(page);
+    await close(page);
+    expect((await downloaded(page, 'pasted.csv')).toString()).toBe('a,b\nc,pasted\n');
+});
+
+test.describe('a grid that can’t load', () => {
+    let lonely: Page;
+    test.beforeAll(async ({ browser }) => {
+        test.setTimeout(300_000);
+        ({ page: lonely } = await editingAccount(browser, ['nogrid.csv'], {
+            person: 'Ravi Menon',
+            // Refused before the first Edit fetches it (WebKit serves a cached module without a request).
+            before: (p) => p.route(appModule('table-grid'), (route) => route.abort()),
+        }));
+    });
+    test.afterAll(async () => {
+        await lonely.context().close();
+    });
+
+    test('leaves the Text tab editing the file', async () => {
+        await openEditor(lonely, 'nogrid.csv');
+        await expect(editor(lonely)).toBeVisible();
+        await expect(tab(lonely, 'Table')).toHaveCount(0);
+        await editor(lonely).click();
+        await lonely.keyboard.press('ControlOrMeta+End');
+        await lonely.keyboard.insertText('e,f\n');
+        await save(lonely);
+        await close(lonely);
+        expect((await downloaded(lonely, 'nogrid.csv')).toString()).toBe('a,b\nc,d\ne,f\n');
+    });
 });

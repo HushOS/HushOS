@@ -2,6 +2,7 @@ import {
     encodeAsIs,
     encodeText,
     TEXT_EDIT_LIMIT,
+    utf8Length,
     writable,
     type LineEnding,
     type SaveState,
@@ -31,6 +32,11 @@ import { extensionOf } from '@/lib/viewers/previews';
 /* Above this many rows, or TABLE_MAX_BYTES, the Table tab is unavailable and the Text tab edits the file. */
 export const TABLE_MAX_ROWS = 100_000;
 export const TABLE_MAX_BYTES = TEXT_EDIT_LIMIT;
+/*
+ * ... and above this many cells in a row: a grid lays out each column it has, so one row of hundreds
+ * of thousands of cells would stall it before anything shows.
+ */
+export const TABLE_MAX_COLUMNS = 1_000;
 /* How many rows from the start the delimiter and quote are found from. */
 const SAMPLE_RECORDS = 100;
 /*
@@ -60,10 +66,36 @@ export type TableOpened = {
     dialect: TableDialect;
     /* Named or typed as CSV or TSV: it opens on the Table tab; found by reading it, on Text. */
     byName: boolean;
-    /* At most 100,000 rows and 8 MiB: otherwise the Table tab is unavailable. */
+    /* At most 100,000 rows, 1,000 cells in a row and 8 MiB: otherwise the Table tab is unavailable. */
     fits: boolean;
     rows: number;
+    /* The widest row's cells. */
+    columns: number;
 };
+
+/*
+ * Whether the editor's text, as it is now, shows as a table at most `maxColumns` wide (at most
+ * TABLE_MAX_COLUMNS): 100,000 rows or fewer and 8 MiB of UTF-8 or less. Counted without indexing
+ * the text, and stopped as soon as a bound is passed, so an edit that takes a table past its limits
+ * is caught cheaply before a grid is built.
+ */
+export function tableFits(
+    text: string,
+    dialect: Pick<TableDialect, 'delimiter' | 'quote'>,
+    maxColumns: number = TABLE_MAX_COLUMNS,
+) {
+    // UTF-8 takes at least one byte per UTF-16 unit and at most three: counted only when it could go either way.
+    if (text.length > TABLE_MAX_BYTES) return false;
+    if (text.length * 3 > TABLE_MAX_BYTES && utf8Length(text) > TABLE_MAX_BYTES) return false;
+    const max = Math.min(maxColumns, TABLE_MAX_COLUMNS);
+    let [rows, width] = [0, 0];
+    scan(text, dialect.delimiter.charCodeAt(0), dialect.quote.charCodeAt(0), null, ({ count }) => {
+        rows++;
+        width = Math.max(width, count);
+        return rows <= TABLE_MAX_ROWS && width <= max;
+    });
+    return rows <= TABLE_MAX_ROWS && width <= max;
+}
 
 /* One edit of the text, in UTF-16 code units: replace from..to with insert. Always one change, so one step of undo. */
 export type TableChange = { from: number; to: number; insert: string };
@@ -110,6 +142,8 @@ type Parsed = {
     counts: Int32Array;
     cells: Int32Array;
     width: number;
+    /* The last cell's quote is never closed: the text ends inside it. */
+    openEnd: boolean;
 };
 
 class Grow {
@@ -128,13 +162,87 @@ class Grow {
     }
 }
 
+/* One row as the scan finds it: where it starts, where its cells end, where the next starts, how many cells. */
+type Span = { start: number; end: number; next: number; count: number };
+
 /*
  * Rows and cells as RFC 4180 reads them, as Excel does: a quote is special only at a cell's start;
  * inside a quoted cell a doubled quote is one quote and line breaks belong to the cell; whatever
  * follows the closing quote up to the next delimiter is kept in the cell. A row ends at LF (a CR
  * before it belongs to the break); the text's final line break ends the last row and starts none.
- * A quote never closed runs to the end. `stop`: the sample's rows.
+ * A quote never closed runs to the end. Each cell goes to `cell`, each row to `row`, which says
+ * whether to go on; nothing is kept, so a text can be counted without being indexed. Returns
+ * whether the text ends inside a quote never closed.
  */
+function scan(
+    text: string,
+    delimiter: number,
+    quote: number,
+    cell: ((start: number, end: number) => void) | null,
+    row: (span: Span) => boolean,
+) {
+    const n = text.length;
+    const quoteChar = String.fromCharCode(quote);
+    let at = 0;
+    if (n === 0) return false;
+    for (;;) {
+        const start = at;
+        let count = 0;
+        let open = false;
+        let end: number;
+        for (;;) {
+            const first = at;
+            open = false;
+            if (at < n && text.charCodeAt(at) === quote) {
+                at++;
+                for (;;) {
+                    const found = text.indexOf(quoteChar, at);
+                    if (found < 0) {
+                        at = n;
+                        open = true;
+                        break;
+                    }
+                    at = found + 1;
+                    if (at < n && text.charCodeAt(at) === quote) {
+                        at++;
+                        continue;
+                    }
+                    break;
+                }
+            }
+            const unquoted = at;
+            while (at < n) {
+                const code = text.charCodeAt(at);
+                if (code === delimiter || code === 10) break;
+                at++;
+            }
+            let stopAt = at;
+            if (
+                at < n &&
+                text.charCodeAt(at) === 10 &&
+                at > unquoted &&
+                text.charCodeAt(at - 1) === 13
+            )
+                stopAt = at - 1;
+            cell?.(first, stopAt);
+            count++;
+            if (at < n && text.charCodeAt(at) === delimiter) {
+                at++;
+                continue;
+            }
+            end = stopAt;
+            break;
+        }
+        const next = at < n ? at + 1 : end;
+        const goOn = row({ start, end, next, count });
+        if (at >= n) return open;
+        at++;
+        // Ended by its final line break (outside any quote), or stopped.
+        if (at === n || !goOn) return false;
+    }
+}
+
+/* The rows and cells of a text, indexed (`stop`: only the sample's first rows). */
 function parse(text: string, delimiter: number, quote: number, stop?: number): Parsed {
     const starts = new Grow();
     const ends = new Grow();
@@ -143,71 +251,26 @@ function parse(text: string, delimiter: number, quote: number, stop?: number): P
     const counts = new Grow();
     const cells = new Grow();
     let width = 0;
-    const n = text.length;
-    const quoteChar = String.fromCharCode(quote);
-    let at = 0;
-    if (n > 0)
-        for (;;) {
-            const start = at;
-            const first = cells.length / 2;
-            let end: number;
-            for (;;) {
-                const cell = at;
-                if (at < n && text.charCodeAt(at) === quote) {
-                    at++;
-                    for (;;) {
-                        const found = text.indexOf(quoteChar, at);
-                        if (found < 0) {
-                            at = n;
-                            break;
-                        }
-                        at = found + 1;
-                        if (at < n && text.charCodeAt(at) === quote) {
-                            at++;
-                            continue;
-                        }
-                        break;
-                    }
-                }
-                const unquoted = at;
-                while (at < n) {
-                    const code = text.charCodeAt(at);
-                    if (code === delimiter || code === 10) break;
-                    at++;
-                }
-                let stopAt = at;
-                if (
-                    at < n &&
-                    text.charCodeAt(at) === 10 &&
-                    at > unquoted &&
-                    text.charCodeAt(at - 1) === 13
-                )
-                    stopAt = at - 1;
-                cells.push(cell);
-                cells.push(stopAt);
-                if (at < n && text.charCodeAt(at) === delimiter) {
-                    at++;
-                    continue;
-                }
-                end = stopAt;
-                break;
-            }
-            const count = cells.length / 2 - first;
-            width = Math.max(width, count);
-            starts.push(start);
-            ends.push(end);
-            firsts.push(first);
-            counts.push(count);
-            if (at < n) {
-                at++;
-                nexts.push(at);
-                if (at === n) break;
-            } else {
-                nexts.push(end);
-                break;
-            }
-            if (stop !== undefined && starts.length >= stop) break;
-        }
+    let seen = 0;
+    const openEnd = scan(
+        text,
+        delimiter,
+        quote,
+        (start, end) => {
+            cells.push(start);
+            cells.push(end);
+        },
+        (span) => {
+            width = Math.max(width, span.count);
+            starts.push(span.start);
+            ends.push(span.end);
+            nexts.push(span.next);
+            firsts.push(seen);
+            counts.push(span.count);
+            seen += span.count;
+            return stop === undefined || starts.length < stop;
+        },
+    );
     return {
         rows: starts.length,
         starts: starts.done(),
@@ -217,6 +280,7 @@ function parse(text: string, delimiter: number, quote: number, stop?: number): P
         counts: counts.done(),
         cells: cells.done(),
         width,
+        openEnd,
     };
 }
 
@@ -289,22 +353,24 @@ function majority(lf: number, crlf: number, first: LineEnding | null, fallback: 
 }
 
 /*
- * The breaks of the file as it is (its decoded text with every CR): rows end with one style and
- * cells break lines with one (perhaps another), or the file mixes them some other way.
+ * One pass over the file as it is (its decoded text with every CR), nothing indexed: how many rows
+ * and how wide the widest, and whether rows end with one style and cells break lines with one
+ * (perhaps another), or the file mixes them some other way.
  */
-function breaksOf(raw: string, delimiter: number, quote: number, fallback: LineEnding) {
-    const parsed = parse(raw, delimiter, quote);
-    let [rowLf, rowCrlf, cellLf, cellCrlf] = [0, 0, 0, 0];
+function shapeOf(raw: string, delimiter: number, quote: number, fallback: LineEnding) {
+    let [rows, width, rowLf, rowCrlf, cellLf, cellCrlf] = [0, 0, 0, 0, 0, 0];
     let rowFirst: LineEnding | null = null;
     let cellFirst: LineEnding | null = null;
-    for (let row = 0; row < parsed.rows; row++) {
-        const [start, end, next] = [parsed.starts[row]!, parsed.ends[row]!, parsed.nexts[row]!];
+    scan(raw, delimiter, quote, null, ({ start, end, next, count }) => {
+        rows++;
+        width = Math.max(width, count);
         if (next > end) {
             const crlf = next - end === 2;
             if (crlf) rowCrlf++;
             else rowLf++;
             rowFirst ??= ending(crlf);
         }
+        // Every LF before the row's own break is inside a cell: delimiters are never LF.
         for (
             let at = raw.indexOf('\n', start);
             at >= 0 && at < end;
@@ -315,11 +381,12 @@ function breaksOf(raw: string, delimiter: number, quote: number, fallback: LineE
             else cellLf++;
             cellFirst ??= ending(crlf);
         }
-    }
+        return true;
+    });
     const recordBreak = majority(rowLf, rowCrlf, rowFirst, fallback);
     const cellBreak = majority(cellLf, cellCrlf, cellFirst, recordBreak);
     const breaksKept = (rowLf === 0 || rowCrlf === 0) && (cellLf === 0 || cellCrlf === 0);
-    return { recordBreak, cellBreak, breaksKept };
+    return { rows, width, dialect: { recordBreak, cellBreak, breaksKept } };
 }
 
 const CANDIDATES = [',', ';', '\t', '|'];
@@ -424,13 +491,16 @@ export function openTable(
         if (!found || found.agree !== found.rows || found.rows < SNIFF_RECORDS) return null;
         delimiter = found.delimiter;
     } else delimiter = found?.delimiter ?? (tab ? '\t' : ',');
-    const breaks = breaksOf(raw, delimiter.charCodeAt(0), quote.charCodeAt(0), format.lineEnding);
-    const rows = parse(text, delimiter.charCodeAt(0), quote.charCodeAt(0)).rows;
+    const shape = shapeOf(raw, delimiter.charCodeAt(0), quote.charCodeAt(0), format.lineEnding);
     return {
-        dialect: { delimiter, quote, ...breaks },
+        dialect: { delimiter, quote, ...shape.dialect },
         byName: kind.named,
-        fits: rows <= TABLE_MAX_ROWS && size <= TABLE_MAX_BYTES,
-        rows,
+        fits:
+            shape.rows <= TABLE_MAX_ROWS &&
+            shape.width <= TABLE_MAX_COLUMNS &&
+            size <= TABLE_MAX_BYTES,
+        rows: shape.rows,
+        columns: shape.width,
     };
 }
 
@@ -454,17 +524,16 @@ export function decodedAsIs(bytes: Uint8Array, format: TextFormat) {
 export function encodeTable(format: TextFormat, dialect: TableDialect, text: string) {
     if (!dialect.breaksKept) return encodeText(format, text);
     const lines = lineFeeds(text);
-    const parsed = parse(lines, dialect.delimiter.charCodeAt(0), dialect.quote.charCodeAt(0));
     const row = dialect.recordBreak === 'crlf' ? '\r\n' : '\n';
     const cell = dialect.cellBreak === 'crlf' ? '\r\n' : '\n';
     const pieces: string[] = [];
-    for (let at = 0; at < parsed.rows; at++) {
-        const [start, end, next] = [parsed.starts[at]!, parsed.ends[at]!, parsed.nexts[at]!];
+    scan(lines, dialect.delimiter.charCodeAt(0), dialect.quote.charCodeAt(0), null, (span) => {
         // Every LF before the row's own break is inside a cell: delimiters are never LF.
-        const body = lines.slice(start, end);
+        const body = lines.slice(span.start, span.end);
         pieces.push(cell === '\n' ? body : body.replaceAll('\n', cell));
-        if (next > end) pieces.push(row);
-    }
+        if (span.next > span.end) pieces.push(row);
+        return true;
+    });
     return encodeAsIs(format.encoding, pieces.join(''));
 }
 
@@ -562,6 +631,15 @@ export class TableDoc {
         return this.quote + this.quote;
     }
 
+    /*
+     * What goes before anything written at `position`: at the end of a text that ends inside a quote
+     * never closed, the quote is closed first (the cell keeps its value), so what is added is new
+     * cells or rows, never more of that cell.
+     */
+    private closing(position: number) {
+        return this.parsed.openEnd && position === this.text.length ? this.quote : '';
+    }
+
     /* A cell's new value, or null when it already holds it. A cell past its row's end is reached with empty cells. */
     set(row: number, column: number, value: string) {
         if (row < 0 || row >= this.rows || column < 0) return null;
@@ -576,7 +654,8 @@ export class TableDoc {
             if (encoded === '' && count === 1 && unended) encoded = this.emptyCell;
             return this.change([[start, stop, encoded]]);
         }
-        return this.change([[end, end, this.delimiter.repeat(column - count + 1) + encoded]]);
+        const pad = this.delimiter.repeat(column - count + 1);
+        return this.change([[end, end, this.closing(end) + pad + encoded]]);
     }
 
     /* An empty row before row `at` (at the end for `rows`), as wide as the widest. */
@@ -594,7 +673,8 @@ export class TableDoc {
         if (this.parsed.nexts[last]! > this.parsed.ends[last]!)
             return this.change([[end, end, cells + '\n']]);
         // No final newline, and none added: the new row is the last, its cells written.
-        return this.change([[end, end, '\n' + (cells === '' ? this.emptyCell : cells)]]);
+        const added = cells === '' ? this.emptyCell : cells;
+        return this.change([[end, end, `${this.closing(end)}\n${added}`]]);
     }
 
     removeRow(row: number) {
@@ -606,7 +686,12 @@ export class TableDoc {
         ];
         if (next > end) return this.change([[start, next, '']]);
         // The last row, with no final newline: the break before it goes with it, so none is added.
-        if (row > 0) return this.change([[this.parsed.ends[row - 1]!, end, '']]);
+        if (row > 0) {
+            const [before, beforeEnd] = [this.parsed.starts[row - 1]!, this.parsed.ends[row - 1]!];
+            // A blank row before it would go too (a blank last row is no row): written as `""`.
+            if (before === beforeEnd) return this.change([[before, end, this.emptyCell]]);
+            return this.change([[beforeEnd, end, '']]);
+        }
         return this.change([[start, end, '']]);
     }
 
@@ -619,7 +704,7 @@ export class TableDoc {
             const [start, end] = [this.parsed.starts[row]!, this.parsed.ends[row]!];
             if (end === start || count < at) continue;
             const position = at < count ? this.cellAt(row, at)[0] : end;
-            edits.push([position, position, this.delimiter]);
+            edits.push([position, position, this.closing(position) + this.delimiter]);
         }
         return this.change(edits);
     }
@@ -631,12 +716,14 @@ export class TableDoc {
             const count = this.width(row);
             const [start, end] = [this.parsed.starts[row]!, this.parsed.ends[row]!];
             if (end === start || count <= column) continue;
-            if (count === 1) {
-                const [from, to] = this.cellAt(row, 0);
-                edits.push([from, to, this.parsed.nexts[row] === end ? this.emptyCell : '']);
-            } else if (column > 0)
-                edits.push([this.cellAt(row, column - 1)[1], this.cellAt(row, column)[1], '']);
-            else edits.push([this.cellAt(row, 0)[0], this.cellAt(row, 1)[0], '']);
+            let [from, to] = this.cellAt(row, 0);
+            if (count > 1 && column > 0)
+                [from, to] = [this.cellAt(row, column - 1)[1], this.cellAt(row, column)[1]];
+            else if (count > 1) to = this.cellAt(row, 1)[0];
+            // The last row, with no final newline, left with nothing would be no row at all: `""` keeps it.
+            if (this.parsed.nexts[row] === end && end - start === to - from)
+                edits.push([start, end, this.emptyCell]);
+            else edits.push([from, to, '']);
         }
         return this.change(edits);
     }

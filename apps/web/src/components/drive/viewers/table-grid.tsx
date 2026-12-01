@@ -30,14 +30,14 @@ import {
     columnName,
     FORMULA_WORDS,
     looksLikeFormula,
-    TABLE_MAX_BYTES,
+    TABLE_MAX_COLUMNS,
     TABLE_MAX_ROWS,
+    tableFits,
     TableDoc,
     TOO_LARGE_WORDS,
     type TableChange,
     type TableDialect,
 } from '@/lib/editor/table-edit';
-import { utf8Length } from '@/lib/editor/text-edit';
 
 /*
  * The Table tab (docs/editing-design.md section 1, "Tables: CSV and TSV"): the editor's text read as
@@ -94,10 +94,13 @@ const gridStyle = {
 function CellEditor({
     initial,
     keep,
+    onType,
     onClose,
 }: {
     initial: string;
     keep: (value: string) => void;
+    /* Each value as typed (null once it is kept or dropped): a save or a draft takes it in meanwhile. */
+    onType: (value: string | null) => void;
     onClose: RenderEditCellContentProps<number>['onClose'];
 }) {
     const [value, setValue] = useState(initial);
@@ -110,12 +113,22 @@ function CellEditor({
     useEffect(() => {
         keeping.current = keep;
     });
+    const typing = useRef(onType);
+    useEffect(() => {
+        typing.current = onType;
+    });
     useEffect(() => {
         // Closed by the grid (Tab, a click outside, scrolled away): what was typed is kept.
         return () => {
+            typing.current(null);
             if (!settled.current) keeping.current(latest.current);
         };
     }, []);
+    const type = (next: string) => {
+        latest.current = next;
+        setValue(next);
+        onType(next);
+    };
     return (
         <textarea
             // oxlint-disable-next-line jsx-a11y/no-autofocus -- the grid opens it to be typed into
@@ -126,21 +139,29 @@ function CellEditor({
             rows={1}
             spellCheck={false}
             className="block size-full resize-none bg-background px-2 py-[7px] text-[13px] leading-[18px] text-foreground outline-2 -outline-offset-2 outline-ring"
-            onChange={(event) => {
-                latest.current = event.target.value;
-                setValue(event.target.value);
-            }}
+            onChange={(event) => type(event.target.value)}
             onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+                // Shift or Alt+Enter is a line break in the cell, never the grid's Enter (which closes it).
+                if (event.key === 'Enter' && (event.shiftKey || event.altKey)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const target = event.currentTarget;
+                    const [from, to] = [target.selectionStart, target.selectionEnd];
+                    const next = latest.current.slice(0, from) + '\n' + latest.current.slice(to);
+                    type(next);
+                    requestAnimationFrame(() => target.setSelectionRange(from + 1, from + 1));
+                } else if (event.key === 'Enter') {
                     event.preventDefault();
                     event.stopPropagation();
                     settled.current = true;
+                    onType(null);
                     keep(latest.current);
                     onClose(false, true);
                 } else if (event.key === 'Escape') {
                     event.preventDefault();
                     event.stopPropagation();
                     settled.current = true;
+                    onType(null);
                     onClose(false, true);
                 }
             }}
@@ -161,12 +182,31 @@ function tableOf(text: Text, dialect: TableDialect) {
     return table;
 }
 
+/*
+ * The table of a text, or null when it is past the Table tab's limits: counted first without indexing
+ * it (tableFits), so a text grown to millions of rows or a row of hundreds of thousands of cells is
+ * never laid out as columns.
+ */
+function shownTable(text: Text, dialect: TableDialect) {
+    const known = tables.get(text);
+    if (known?.dialect === dialect) {
+        const { table } = known;
+        return table.rows <= TABLE_MAX_ROWS && table.columns <= TABLE_MAX_COLUMNS ? table : null;
+    }
+    return tableFits(text.toString(), dialect) ? tableOf(text, dialect) : null;
+}
+
+/* A cell's value being typed, not yet kept: what a save, a draft or a close takes in meanwhile. */
+export type PendingCell = { current: (() => TableChange | null) | null };
+
 export function TableGrid({
     view,
     text,
     dialect,
     readOnly,
     name,
+    pendingRef,
+    onPending,
 }: {
     /* The editor whose text this is. */
     view: EditorView | null;
@@ -176,12 +216,36 @@ export function TableGrid({
     /* Nothing is changed (the restore offer up, Open theirs on its way, a copy that ended the session). */
     readOnly: boolean;
     name: string;
+    /* Set to what the open cell editor would change, for the editor's save, draft and close. */
+    pendingRef: PendingCell;
+    /* The open cell editor's value changed (typed, kept or dropped). */
+    onPending: () => void;
 }) {
-    const table = useMemo(() => (text ? tableOf(text, dialect) : null), [text, dialect]);
-    const tooLarge =
-        table !== null &&
-        (table.rows > TABLE_MAX_ROWS ||
-            (table.text.length * 3 > TABLE_MAX_BYTES && utf8Length(table.text) > TABLE_MAX_BYTES));
+    const table = useMemo(() => (text ? shownTable(text, dialect) : null), [text, dialect]);
+    const tooLarge = text !== null && table === null;
+    /* The cell being typed into and its value, until it is kept or dropped. */
+    const typed = useRef<{ row: number; column: number; value: string } | null>(null);
+    useEffect(() => {
+        pendingRef.current = () => {
+            const cell = typed.current;
+            if (!cell || !view || readOnly || view.state.readOnly) return null;
+            return (
+                tableOf(view.state.doc, dialect).set(cell.row, cell.column, cell.value)?.change ??
+                null
+            );
+        };
+        return () => {
+            pendingRef.current = null;
+        };
+    }, [pendingRef, view, readOnly, dialect]);
+    const typedRef = useRef(onPending);
+    useEffect(() => {
+        typedRef.current = onPending;
+    });
+    const typeInto = useCallback((row: number, column: number, value: string | null) => {
+        typed.current = value === null ? null : { row, column, value };
+        typedRef.current();
+    }, []);
 
     const grid = useRef<DataGridHandle>(null);
     const [active, setActive] = useState<{ row: number; column: number } | null>(null);
@@ -252,13 +316,14 @@ export function TableGrid({
                     <CellEditor
                         initial={table.value(row, column)}
                         keep={(value) => setCell(row, column, value)}
+                        onType={(value) => typeInto(row, column, value)}
                         onClose={onClose}
                     />
                 ),
             }),
         );
         return [numbers, ...data];
-    }, [table, readOnly, setCell]);
+    }, [table, readOnly, setCell, typeInto]);
 
     const dataColumn = (column: CalculatedColumn<number> | undefined) =>
         column && column.key !== NUMBERS ? Number(column.key) : null;
@@ -307,13 +372,13 @@ export function TableGrid({
         if (apply(doc.insertColumn(at))) moveTo(atRow ?? 0, at);
     };
 
-    if (!table) return null;
     if (tooLarge)
         return (
             <p className="px-6 py-10 text-center text-sm text-muted-foreground">
                 {tableWords.tooLarge}
             </p>
         );
+    if (!table) return null;
     const activeValue =
         atRow !== null && atColumn !== null && atColumn < table.width(atRow)
             ? table.value(atRow, atColumn)
@@ -436,20 +501,32 @@ export function TableGrid({
                         }}
                         onCellCopy={({ row, column }, event) => {
                             const at = dataColumn(column);
-                            if (at === null) return;
+                            // Inside the cell's editor a copy is the browser's, of what is selected there.
+                            if (at === null || isEditing(event.target)) return;
                             event.clipboardData.setData('text/plain', table.value(row, at));
                             event.preventDefault();
                         }}
                         onCellPaste={({ row, column }, event) => {
                             const at = dataColumn(column);
-                            const pasted = event.clipboardData.getData('text/plain');
+                            // Inside the cell's editor a paste is the text area's own.
+                            if (at === null || isEditing(event.target)) return row;
                             event.preventDefault();
-                            if (at !== null) setCell(row, at, pasted);
+                            setCell(row, at, event.clipboardData.getData('text/plain'));
                             return row;
                         }}
+                        // The grid hands a paste to onCellPaste only with this, its change contract; the
+                        // rows themselves never change (they are row numbers), so there is nothing to take.
+                        onRowsChange={ignoreRows}
                     />
                 </div>
             )}
         </div>
     );
 }
+
+/* Whether an event came from inside the open cell's editor. */
+const isEditing = (target: EventTarget) =>
+    target instanceof HTMLElement && target.closest('textarea') !== null;
+
+/* The grid's rows are row numbers: a change of them is never taken (see onCellPaste). */
+const ignoreRows = () => {};

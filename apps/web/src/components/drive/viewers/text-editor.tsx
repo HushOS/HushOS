@@ -118,8 +118,10 @@ import {
 import {
     decodedAsIs,
     openTable,
+    tableFits,
     tableSaveBytes,
     TOO_LARGE_WORDS,
+    type TableChange,
     type TableOpened,
 } from '@/lib/editor/table-edit';
 import { startCheck, type Check } from '@/lib/editor/text-check';
@@ -147,6 +149,28 @@ const EditorPreview = lazy(() =>
 const TableGrid = lazy(() =>
     import('@/components/drive/viewers/table-grid').then((m) => ({ default: m.TableGrid })),
 );
+/* What the open cell editor would change (table-grid.tsx PendingCell), set by the grid while it is up. */
+type PendingCell = { current: (() => TableChange | null) | null };
+
+/*
+ * The grid's own failure (its chunk or stylesheet didn't load, or it threw) leaves the editor on
+ * Text: its text and Save go on, and the Table tab goes for the session.
+ */
+class GridBoundary extends Component<
+    { onFail: () => void; children: ReactNode },
+    { failed: boolean }
+> {
+    state = { failed: false };
+    static getDerivedStateFromError() {
+        return { failed: true };
+    }
+    componentDidCatch() {
+        this.props.onFail();
+    }
+    render() {
+        return this.state.failed ? null : this.props.children;
+    }
+}
 
 /*
  * The text editor (docs/editing-design.md section 1; Editing 1a and 1b): CodeMirror over the
@@ -665,6 +689,16 @@ export function TextEditor({
     const [table, setTable] = useState<TableOpened | null>(null);
     const tableNow = useRef<TableOpened | null>(null);
     const [tab, setTab] = useState<'table' | 'text'>('text');
+    /* The grid couldn't load: Text only, for this session. */
+    const [gridFailed, setGridFailed] = useState(false);
+    /*
+     * The value typed into a cell and not yet kept: a save, a copy, a draft and a close take it in as
+     * if Enter had kept it (Escape still drops it).
+     */
+    const pendingCell = useRef<(() => TableChange | null) | null>(null) as PendingCell;
+    const [cellTyped, setCellTyped] = useState(false);
+    /* The editor's text with the cell being typed in it, if any: what a draft keeps. */
+    const pendingChange = useCallback(() => pendingCell.current?.() ?? null, [pendingCell]);
     /*
      * What the preview shows: the text it rendered (null: too long to render), and whether the editor
      * has changed since while too long to follow typing (Refresh preview renders it again).
@@ -889,12 +923,18 @@ export function TextEditor({
             return null;
         const doc = current.state.doc;
         const { anchor, head } = current.state.selection.main;
+        // A cell being typed into is kept as though it had been: a lock or a closed tab loses nothing.
+        const typed = pendingChange();
         return {
             place,
-            atBaseline: doc.eq(baseline),
+            atBaseline: doc.eq(baseline) && !typed,
             draft: () => {
-                const text = doc.toString();
+                const whole = doc.toString();
+                const text = typed
+                    ? whole.slice(0, typed.from) + typed.insert + whole.slice(typed.to)
+                    : whole;
                 if (!writable(text)) return null;
+                const table = tableNow.current?.dialect;
                 return {
                     frame: {
                         baseVersionId: startedFrom,
@@ -906,10 +946,11 @@ export function TextEditor({
                     text,
                     selection: { from: anchor, to: head },
                     sourceVersionId: textSource.current.versionId,
+                    ...(table ? { table } : {}),
                 };
             },
         };
-    }, [placeNow]);
+    }, [placeNow, pendingChange]);
     // Drafts (lib/editor/drafts.ts): the text sealed a couple of seconds after a change, when the page is
     // hidden or left, and before a lock; removed once the text is the file's again, on Discard, on
     // Open theirs and after a copy took it elsewhere. Declared before the editor itself, so closing
@@ -1175,8 +1216,14 @@ export function TextEditor({
 
     // Leaving the page with changes asks first; a lock or a sign-out (no account unlocked) never waits on it.
     useEffect(
-        () => holdPageWhile(() => dirtyNow.current && !guard.current.discarded && !sessionEnding()),
-        [guard],
+        () =>
+            holdPageWhile(
+                () =>
+                    (dirtyNow.current || pendingChange() !== null) &&
+                    !guard.current.discarded &&
+                    !sessionEnding(),
+            ),
+        [guard, pendingChange],
     );
     /* A save or a copy begins: nothing else saves, and a close waits on it from here. */
     const beginSaving = useCallback(() => {
@@ -1216,7 +1263,7 @@ export function TextEditor({
         // A move let through ends the session: Back that drops the viewer's address closes it.
         shouldBlockFn: () => {
             if (
-                (!dirtyNow.current && !savingNow.current) ||
+                (!dirtyNow.current && !savingNow.current && pendingChange() === null) ||
                 guard.current.discarded ||
                 sessionEnding()
             ) {
@@ -1318,6 +1365,15 @@ export function TextEditor({
         [guard],
     );
 
+    /* The cell being typed into, made a change of the text now (its editor stays open; Enter then changes nothing). */
+    const keepTypedCell = useCallback(
+        (current: EditorView) => {
+            const typed = pendingChange();
+            if (typed) current.dispatch({ changes: typed, userEvent: 'input.table' });
+        },
+        [pendingChange],
+    );
+
     const save = useCallback(
         async (onTopOf?: string) => {
             const current = view.current;
@@ -1327,6 +1383,8 @@ export function TextEditor({
             // Asked whether to discard (or discarded): a save started now could publish what is thrown away.
             if (askedToLeave()) return;
             const taken = token();
+            // A cell still being typed into is saved with the rest, as if Enter had kept it.
+            keepTypedCell(current);
             const doc = current.state.doc;
             const { file, startedFrom, session } = target.current;
             const state = saveState.current;
@@ -1400,6 +1458,7 @@ export function TextEditor({
             beginSaving,
             endSaving,
             askedToLeave,
+            keepTypedCell,
         ],
     );
 
@@ -1408,6 +1467,7 @@ export function TextEditor({
         if (!current || reloading || savingNow.current || askedToLeave() || offerNow.current)
             return;
         const taken = token();
+        keepTypedCell(current);
         const doc = current.state.doc;
         const { file, source } = target.current;
         const before = placeNow();
@@ -1489,6 +1549,7 @@ export function TextEditor({
         beginSaving,
         endSaving,
         askedToLeave,
+        keepTypedCell,
     ]);
 
     /* Their version, as listed now, opened in place of this text. */
@@ -1551,6 +1612,19 @@ export function TextEditor({
         };
         saveState.current = { ...state, format };
         setTextFormat(format);
+        // A table's draft brings the dialect it was typed under: the file may have changed since.
+        if (draft.table) {
+            const dialect = draft.table;
+            const opened: TableOpened = {
+                dialect,
+                byName: tableNow.current?.byName ?? true,
+                fits: tableFits(draft.text, dialect),
+                rows: tableNow.current?.rows ?? 0,
+                columns: tableNow.current?.columns ?? 0,
+            };
+            tableNow.current = opened;
+            setTable(opened);
+        }
         if (shown.kind === 'stale')
             target.current = { ...target.current, startedFrom: draft.frame.baseVersionId };
         // Its text is this session's from here, and the draft too (Discard changes then removes it).
@@ -1576,7 +1650,7 @@ export function TextEditor({
             userEvent: 'input.restore',
         });
         if (shown.kind === 'stale') setStale({ currentVersionId: shown.openedVersionId });
-    }, [closeOffer, onRead]);
+    }, [closeOffer, onRead, setTable]);
     /* The offer takes the keyboard when it shows, as the editor would have: Restore is one key away. */
     const restoreButton = useRef<HTMLButtonElement>(null);
     useEffect(() => {
@@ -1599,7 +1673,7 @@ export function TextEditor({
         () => {
             if (
                 editable &&
-                dirtyNow.current &&
+                (dirtyNow.current || pendingChange() !== null) &&
                 !endedNow.current &&
                 !savingNow.current &&
                 !staleNow.current &&
@@ -1611,11 +1685,23 @@ export function TextEditor({
         { preventDefault: true },
     );
 
+    /* The grid couldn't load: back to Text, and the switch goes. */
+    const gridFell = useCallback(() => {
+        setGridFailed(true);
+        setTab('text');
+    }, [setGridFailed, setTab]);
+    /* A cell typed into, kept or dropped: dirty while it holds a change, and kept as a draft as typing is. */
+    const cellChanged = useCallback(() => {
+        setCellTyped(pendingCell.current?.() != null);
+        writer.current?.changed();
+    }, [pendingCell, setCellTyped]);
+
     const format = useFormatForDisplay();
-    const tableShown = table !== null && table.fits && tab === 'table' && shownText !== null;
+    const tableShown =
+        table !== null && table.fits && !gridFailed && tab === 'table' && shownText !== null;
     // Read at each render while shown: every change (the editor counts them in `edits`) renders again.
     const tableText = tableShown ? (sourceView?.state.doc ?? null) : null;
-    const savable = editable && dirty && !saving && !ended && !reloading && !offer;
+    const savable = editable && (dirty || cellTyped) && !saving && !ended && !reloading && !offer;
     const header = actions
         ? createPortal(
               <div className="flex min-w-0 items-center gap-3">
@@ -1646,7 +1732,7 @@ export function TextEditor({
                           ))}
                       </fieldset>
                   )}
-                  {table?.fits && shownText !== null && (
+                  {table?.fits && !gridFailed && shownText !== null && (
                       // The same text two ways, at every width.
                       <fieldset
                           className={cn(
@@ -1804,15 +1890,19 @@ export function TextEditor({
                     />
                     {tableShown && table && (
                         // Over the same text: CodeMirror stays underneath, hidden, with its history.
-                        <Suspense fallback={null}>
-                            <TableGrid
-                                view={sourceView}
-                                text={tableText}
-                                dialect={table.dialect}
-                                readOnly={!editable || ended || reloading || offer !== null}
-                                name={loadFrom.name}
-                            />
-                        </Suspense>
+                        <GridBoundary onFail={gridFell}>
+                            <Suspense fallback={null}>
+                                <TableGrid
+                                    view={sourceView}
+                                    text={tableText}
+                                    dialect={table.dialect}
+                                    readOnly={!editable || ended || reloading || offer !== null}
+                                    name={loadFrom.name}
+                                    pendingRef={pendingCell}
+                                    onPending={cellChanged}
+                                />
+                            </Suspense>
+                        </GridBoundary>
                     )}
                     {previewShown && (
                         // Beside the source on a wide screen; in its place on a narrow one, when chosen.

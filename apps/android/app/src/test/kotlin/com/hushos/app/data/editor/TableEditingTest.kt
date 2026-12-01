@@ -77,6 +77,7 @@ class TableEditingTest {
             assertEquals(name, expected.getBoolean("byName"), found.byName)
             assertEquals(name, expected.getBoolean("fits"), found.fits)
             assertEquals(name, expected.getInt("rows"), found.rows.toInt())
+            assertEquals(name, expected.getInt("columns"), found.columns.toInt())
         }
     }
 
@@ -141,6 +142,19 @@ class TableEditingTest {
         val edited = state.text.replace("2,x", "2,y")
         assertArrayEquals("id,note\r\n1,\"one\r\ntwo\"\r\n2,y\r\n".toByteArray(), state.bytes(edited))
         assertArrayEquals("id,note\r\n1,\"one\ntwo\"\r\n2,y\r\n".toByteArray(), state.bytes(edited, table.dialect))
+    }
+
+    /* Whether a text, as it is after an edit, still shows as a table: rows, width and size, counted without indexing it. */
+    @Test fun everyTextFitsAsTheFixtureSays() {
+        val list = cases.getJSONArray("fits")
+        assertTrue(list.length() >= 8)
+        for (i in 0 until list.length()) {
+            val case = list.getJSONObject(i)
+            val parts = case.getJSONArray("text")
+            val text = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).getString("text").repeat(parts.getJSONObject(it).optInt("repeat", 1)) }
+            val dialect = TableDialect(case.getString("delimiter"), case.getString("quote"), LineEnding.LF, LineEnding.LF, true)
+            assertEquals(case.getString("name"), case.getBoolean("fits"), com.hushos.core.tableFits(text, dialect, case.getInt("maxColumns").toUInt()))
+        }
     }
 
     @Test fun columnNamesRunAToZThenAA() {

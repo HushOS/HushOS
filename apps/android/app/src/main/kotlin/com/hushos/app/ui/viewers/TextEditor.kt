@@ -300,25 +300,47 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     /* A table edit is being made to the buffer: its own change never counts as typing in the Text tab. */
     private var applyingTable = false
 
-    /* The Table tab is offered: a table within 100,000 rows and 8 MiB whose columns the grid draws. */
-    val tableShowable: Boolean
-        get() = table?.fits == true && (tableDoc?.let { it.columns() <= TableEditing.COLUMNS_DRAWN } ?: true)
+    /*
+     * Whether the text, as it was last asked, is within what the grid shows (100,000 rows, 8 MiB, the columns it draws):
+     * asked at the open, after every table edit and draft restored, and again whenever Table is chosen after typing.
+     */
+    var tableFitsNow by mutableStateOf(false); private set
 
-    /* The table of the buffer as it is now: read again when it changed outside the table. */
+    /* The Table tab is offered: a table whose text, as it was last asked, is within what the grid shows. */
+    val tableShowable: Boolean
+        get() = table != null && tableFitsNow
+
+    /*
+     * Asks again whether the text as it is now is within what the grid shows, counted by the core without indexing it;
+     * past a limit, the Table tab goes and Text edits the file.
+     */
+    private fun recheckTable(): Boolean {
+        val opened = table ?: return false
+        tableFitsNow = TableEditing.fits(buffer.toString(), opened.dialect)
+        if (!tableFitsNow) {
+            tableDoc = null
+            showTable = false
+        }
+        return tableFitsNow
+    }
+
+    /* The table of the buffer as it is now: read again when it changed outside the table, never past a limit. */
     fun currentTable(): TableDocument? {
         val opened = table ?: return null
+        if (!tableFitsNow) return null
         val text = buffer.toString()
         tableDoc?.let { if (it.text() == text) return it }
+        if (!recheckTable()) return null
         return TableDocument(text, opened.dialect).also {
             tableDoc = it
             tableRevision += 1
         }
     }
 
-    /* Table or Text: the table is read from the text as it is now when it shows. */
+    /* Table or Text: the table is read from the text as it is now when it shows, and its limits asked again. */
     fun showTable(now: Boolean) {
         showTable = now
-        if (now && currentTable()?.let { it.columns() > TableEditing.COLUMNS_DRAWN } == true) showTable = false
+        if (now && recheckTable()) currentTable()
     }
 
     /*
@@ -337,11 +359,16 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         }
         tableRevision += 1
         markEdited()
+        // A row or a paste can take the table past its limits: Text from there.
+        recheckTable()
     }
 
-    /* Typed in the Text tab: the table is read again when it shows. */
+    /* Typed in the Text tab: the table is read, and its limits asked, again when it shows. */
     fun textTyped() {
-        if (!applyingTable) tableDoc = null
+        if (!applyingTable) {
+            tableDoc = null
+            if (table != null) tableFitsNow = true
+        }
         markEdited()
     }
 
@@ -554,7 +581,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                     val open = TextEditing.open(bytes)
                     // A table's dialect, found once as it opens, and its table read from the text.
                     val table = (open as? TextEditing.Open.Editable)?.let { TableEditing.open(file.name, file.metadata.mime, bytes) }
-                    val doc = table?.takeIf { it.fits }?.let { TableDocument((open as TextEditing.Open.Editable).text, it.dialect) }
+                    val text = (open as? TextEditing.Open.Editable)?.text
+                    val doc = table?.takeIf { it.fits && text != null && TableEditing.fits(text, it.dialect) }?.let { TableDocument(text!!, it.dialect) }
                     Loaded(file, open, bytes, table?.let { it to doc })
                 }
             }
@@ -608,6 +636,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             // A table opens on the Table tab when it is named as one, on Text when found by reading it.
             table = tabled?.first
             tableDoc = tabled?.second
+            tableFitsNow = tabled?.second != null
             tableRevision += 1
             showTable = tabled?.first?.byName == true && tableShowable
             topOffset = 0
@@ -785,7 +814,9 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 val chosen = selection ?: (android.text.Selection.getSelectionStart(buffer) to android.text.Selection.getSelectionEnd(buffer))
                 val draft = Draft(DraftFrame(base, state.format, System.currentTimeMillis().toULong()), text,
                     chosen.takeIf { it.first >= 0 && it.second >= 0 }?.let { DraftSelection(it.first.toUInt(), it.second.toUInt()) },
-                    sourceVersionId)
+                    sourceVersionId,
+                    // A table's dialect goes with it: the file may change elsewhere before it is restored.
+                    table?.dialect)
                 // Asked now: a sign-out's wipe before it lands keeps nothing of it.
                 val asked = drafts.generation
                 inOrder {
@@ -869,8 +900,11 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         contentUnknown = !sourceKnown
         sourceVersionId = draft.sourceVersionId
         buffer.replace(0, buffer.length, draft.text)
+        // A table's draft brings the dialect it was typed under: the file may have changed since.
+        draft.table?.let { dialect -> table = TableOpened(dialect, table?.byName ?: true, true, 0u, 0u) }
         tableDoc = null
-        if (showTable) currentTable()
+        tableFitsNow = table != null
+        if (recheckTable() && showTable) currentTable()
         draft.selection?.let {
             val end = buffer.length
             val from = it.from.toInt().coerceIn(0, end)

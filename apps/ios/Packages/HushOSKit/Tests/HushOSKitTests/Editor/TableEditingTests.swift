@@ -18,7 +18,7 @@ private struct Part: Decodable { let hex: String?; let utf8: String?; let repeat
 }
 private struct Expected: Decodable {
     let delimiter: String; let quote: String; let recordBreak: String; let cellBreak: String
-    let breaksKept: Bool; let byName: Bool; let fits: Bool; let rows: Int
+    let breaksKept: Bool; let byName: Bool; let fits: Bool; let rows: Int; let columns: Int
 }
 private struct OpenCase: Decodable { let name: String; let file: String; let mime: String?; let bytes: [Part]; let table: Expected? }
 private struct Change: Decodable, Equatable { let from: Int; let to: Int; let insert: String }
@@ -37,7 +37,15 @@ private struct EditCase: Decodable {
 }
 private struct SaveCase: Decodable { let name: String; let file: String; let bytes: [Part]; let ops: [[Arg]]; let saved: [Part] }
 private struct FormulaCase: Decodable { let value: String; let formula: Bool }
-private struct Cases: Decodable { let open: [OpenCase]; let edits: [EditCase]; let saves: [SaveCase]; let formulas: [FormulaCase] }
+private struct TextPart: Decodable { let text: String; let repeatCount: Int?
+    enum CodingKeys: String, CodingKey { case text; case repeatCount = "repeat" }
+}
+private struct FitsCase: Decodable {
+    let name: String; let text: [TextPart]; let delimiter: String; let quote: String; let maxColumns: UInt32; let fits: Bool
+}
+private struct Cases: Decodable {
+    let open: [OpenCase]; let edits: [EditCase]; let saves: [SaveCase]; let formulas: [FormulaCase]; let fits: [FitsCase]
+}
 
 private let cases: Cases = {
     let data = try! Data(contentsOf: Checkout.file("crates/hushos-core/fixtures/table-edit-cases.json"))
@@ -99,6 +107,7 @@ private func dialect(_ delimiter: String, _ quote: String) -> TableDialect {
         #expect(word(found.dialect.cellBreak) == expected.cellBreak, "\(c.name)")
         #expect(found.dialect.breaksKept == expected.breaksKept, "\(c.name)")
         #expect(found.byName == expected.byName && found.fits == expected.fits && Int(found.rows) == expected.rows, "\(c.name)")
+        #expect(Int(found.columns) == expected.columns, "\(c.name)")
     }
 }
 
@@ -160,4 +169,13 @@ private func dialect(_ delimiter: String, _ quote: String) -> TableDialect {
 
 @Test func columnNamesRunAToZThenAA() {
     #expect([0, 25, 26, 27, 51, 52, 701, 702].map(TableEditing.columnName) == ["A", "Z", "AA", "AB", "AZ", "BA", "ZZ", "AAA"])
+}
+
+/* Whether a text, as it is after an edit, still shows as a table: rows, width and size, counted without indexing it. */
+@Test func everyTextFitsAsTheFixtureSays() {
+    #expect(cases.fits.count >= 8)
+    for c in cases.fits {
+        let text = c.text.map { String(repeating: $0.text, count: $0.repeatCount ?? 1) }.joined()
+        #expect(tableFits(text: text, dialect: dialect(c.delimiter, c.quote), maxColumns: c.maxColumns) == c.fits, "\(c.name)")
+    }
 }

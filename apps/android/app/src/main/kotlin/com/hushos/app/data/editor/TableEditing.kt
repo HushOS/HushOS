@@ -4,6 +4,7 @@ import com.hushos.core.TableChange
 import com.hushos.core.TableDialect
 import com.hushos.core.TableOpened
 import com.hushos.core.tableEncode
+import com.hushos.core.tableFits
 import com.hushos.core.tableOpen
 
 /*
@@ -27,6 +28,9 @@ object TableEditing {
 
     /* The table these bytes open as (they opened for editing), or null for a file of another kind, or text that isn't one. */
     fun open(name: String, mime: String?, bytes: ByteArray): TableOpened? = tableOpen(name, mime, bytes)
+
+    /* Whether `text`, as it is now, is within what this phone's grid shows: counted by the core without indexing it. */
+    fun fits(text: String, dialect: TableDialect): Boolean = tableFits(text, dialect, COLUMNS_DRAWN)
 
     /* Column letters as spreadsheets name them: A to Z, then AA, AB and on. */
     fun columnName(column: Int): String {

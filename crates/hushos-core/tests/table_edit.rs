@@ -78,6 +78,7 @@ fn every_file_opens_as_the_fixture_says() {
         assert_eq!(found.by_name, expected["byName"].as_bool().unwrap(), "{name}");
         assert_eq!(found.fits, expected["fits"].as_bool().unwrap(), "{name}");
         assert_eq!(found.rows as u64, expected["rows"].as_u64().unwrap(), "{name}");
+        assert_eq!(found.columns as u64, expected["columns"].as_u64().unwrap(), "{name}");
     }
 }
 
@@ -257,5 +258,29 @@ fn every_save_writes_what_the_fixture_says() {
         }
         let saved = table_encode(format, table.dialect, doc.text());
         assert!(saved == bytes_of(&case["saved"]), "{name}: {:?}", String::from_utf8_lossy(&saved));
+    }
+}
+
+fn text_of(parts: &Value) -> String {
+    let mut out = String::new();
+    for part in parts.as_array().expect("parts") {
+        for _ in 0..part["repeat"].as_u64().unwrap_or(1) {
+            out.push_str(part["text"].as_str().expect("text"));
+        }
+    }
+    out
+}
+
+/// Whether a text, as it is after an edit, still shows as a table: rows, width
+/// and size, counted without indexing it.
+#[test]
+fn every_text_fits_as_the_fixture_says() {
+    let cases = cases();
+    let list = cases["fits"].as_array().expect("fits");
+    assert!(list.len() >= 8 && list.iter().any(|case| case["fits"] == false));
+    for case in list {
+        let fits =
+            table_fits(text_of(&case["text"]), dialect(case), case["maxColumns"].as_u64().unwrap() as u32);
+        assert_eq!(fits, case["fits"].as_bool().unwrap(), "{}", case["name"]);
     }
 }

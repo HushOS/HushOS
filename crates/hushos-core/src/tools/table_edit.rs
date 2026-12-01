@@ -27,6 +27,9 @@ use super::text_edit::{
 pub const TABLE_MAX_ROWS: u32 = 100_000;
 /// ... and above this many bytes (the text editor's limit, 8 MiB).
 pub const TABLE_MAX_BYTES: u64 = TEXT_EDIT_LIMIT;
+/// ... and above this many cells in a row: a grid lays out each column it has, so
+/// one row of hundreds of thousands of cells would stall it before anything shows.
+pub const TABLE_MAX_COLUMNS: u32 = 1_000;
 /// How many rows from the start the delimiter and quote are found from.
 const SAMPLE_RECORDS: usize = 100;
 /// A file not named as a table is offered the Table tab only when this many rows
@@ -59,9 +62,12 @@ pub struct TableOpened {
     /// Named or typed as CSV or TSV: it opens on the Table tab. A file found to
     /// be a table only by reading it opens on Text, with Table beside it.
     pub by_name: bool,
-    /// At most 100,000 rows and 8 MiB: otherwise the Table tab is unavailable.
+    /// At most 100,000 rows, 1,000 cells in a row and 8 MiB: otherwise the Table
+    /// tab is unavailable.
     pub fits: bool,
     pub rows: u32,
+    /// The widest row's cells.
+    pub columns: u32,
 }
 
 /// One edit of the text, in UTF-16 code units (what a phone's text view counts):
@@ -169,6 +175,17 @@ struct Parsed {
     records: Vec<Record>,
     cells: Vec<Cell>,
     width: usize,
+    /// The last cell's quote is never closed: the text ends inside it.
+    open_end: bool,
+}
+
+/* One row as the scan finds it: where it starts, where its cells end, where the next starts, how many cells. */
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    start: usize,
+    end: usize,
+    next: usize,
+    count: usize,
 }
 
 /*
@@ -176,27 +193,37 @@ struct Parsed {
  * inside a quoted cell a doubled quote is one quote and line breaks belong to the cell; whatever
  * follows the closing quote up to the next delimiter is kept in the cell. A row ends at LF (a CR
  * before it belongs to the break); the text's final line break ends the last row and starts none.
- * A quote never closed runs to the end. `stop`: the sample's rows.
+ * A quote never closed runs to the end. Each cell goes to `cell`, each row to `row`, which says
+ * whether to go on; nothing is kept, so a text can be counted without being indexed. Returns
+ * whether the text ends inside a quote never closed.
  */
-fn parse(text: &[u8], delimiter: u8, quote: u8, stop: Option<usize>) -> Parsed {
-    let mut parsed = Parsed::default();
+fn scan(
+    text: &[u8],
+    delimiter: u8,
+    quote: u8,
+    mut cell: impl FnMut(usize, usize),
+    mut row: impl FnMut(Span) -> bool,
+) -> bool {
     let n = text.len();
     let mut at = 0;
+    let mut open;
     if n == 0 {
-        return parsed;
+        return false;
     }
     loop {
         let start = at;
-        let first = parsed.cells.len();
+        let mut count = 0;
         let end;
         loop {
-            let cell = at;
+            let first = at;
+            open = false;
             if at < n && text[at] == quote {
                 at += 1;
                 loop {
                     match text[at..].iter().position(|&byte| byte == quote) {
                         None => {
                             at = n;
+                            open = true;
                             break;
                         }
                         Some(found) => {
@@ -218,7 +245,8 @@ fn parse(text: &[u8], delimiter: u8, quote: u8, stop: Option<usize>) -> Parsed {
             if at < n && text[at] == b'\n' && at > unquoted && text[at - 1] == b'\r' {
                 stop_at = at - 1;
             }
-            parsed.cells.push(Cell { start: cell, end: stop_at });
+            cell(first, stop_at);
+            count += 1;
             if at < n && text[at] == delimiter {
                 at += 1;
                 continue;
@@ -226,23 +254,64 @@ fn parse(text: &[u8], delimiter: u8, quote: u8, stop: Option<usize>) -> Parsed {
             end = stop_at;
             break;
         }
-        let count = parsed.cells.len() - first;
-        parsed.width = parsed.width.max(count);
-        if at < n {
-            at += 1;
-            parsed.records.push(Record { start, end, next: at, first, count });
-            if at == n {
-                break;
-            }
-        } else {
-            parsed.records.push(Record { start, end, next: end, first, count });
-            break;
+        let next = if at < n { at + 1 } else { end };
+        let go_on = row(Span { start, end, next, count });
+        if at >= n {
+            return open;
         }
-        if stop.is_some_and(|rows| parsed.records.len() >= rows) {
-            break;
+        at += 1;
+        // Ended by its final line break (outside any quote), or stopped.
+        if at == n || !go_on {
+            return false;
         }
     }
-    parsed
+}
+
+/* The rows and cells of a text, indexed (`stop`: only the sample's first rows). */
+fn parse(text: &[u8], delimiter: u8, quote: u8, stop: Option<usize>) -> Parsed {
+    let mut cells = Vec::new();
+    let mut records = Vec::new();
+    let mut width = 0;
+    let mut seen = 0;
+    let open_end = scan(
+        text,
+        delimiter,
+        quote,
+        |start, end| cells.push(Cell { start, end }),
+        |span| {
+            width = width.max(span.count);
+            records.push(Record {
+                start: span.start,
+                end: span.end,
+                next: span.next,
+                first: seen,
+                count: span.count,
+            });
+            seen += span.count;
+            stop.is_none_or(|rows| records.len() < rows)
+        },
+    );
+    Parsed { records, cells, width, open_end }
+}
+
+/*
+ * How many rows a text has and how wide its widest is, counted without indexing it, stopped as soon
+ * as either passes its bound: what decides whether a text shows as a table.
+ */
+fn measure(text: &[u8], delimiter: u8, quote: u8, max_rows: usize, max_columns: usize) -> (usize, usize) {
+    let (mut rows, mut width) = (0, 0);
+    scan(
+        text,
+        delimiter,
+        quote,
+        |_, _| {},
+        |span| {
+            rows += 1;
+            width = width.max(span.count);
+            rows <= max_rows && width <= max_columns
+        },
+    );
+    (rows, width)
 }
 
 /// A cell's value from its raw text: the quotes taken off and doubled ones made
@@ -357,41 +426,62 @@ fn majority(lf: usize, crlf: usize, first: Option<LineEnding>, fallback: LineEnd
     }
 }
 
+/* What one pass over the file as it is finds: its rows, its widest row, and its line breaks. */
+struct Shape {
+    rows: usize,
+    width: usize,
+    record_break: LineEnding,
+    cell_break: LineEnding,
+    breaks_kept: bool,
+}
+
 /*
- * The breaks of the file as it is (its decoded text with every CR): rows end with one style and
- * cells break lines with one (perhaps another), or the file mixes them some other way.
+ * One pass over the file as it is (its decoded text with every CR), nothing indexed: how many rows
+ * and how wide the widest, and whether rows end with one style and cells break lines with one
+ * (perhaps another), or the file mixes them some other way.
  */
-fn breaks_of(raw: &str, delimiter: u8, quote: u8, fallback: LineEnding) -> (LineEnding, LineEnding, bool) {
+fn shape_of(raw: &str, delimiter: u8, quote: u8, fallback: LineEnding) -> Shape {
     let bytes = raw.as_bytes();
-    let parsed = parse(bytes, delimiter, quote, None);
+    let (mut rows, mut width) = (0, 0);
     let (mut row_lf, mut row_crlf, mut row_first) = (0, 0, None);
     let (mut cell_lf, mut cell_crlf, mut cell_first) = (0, 0, None);
-    for record in &parsed.records {
-        if record.next > record.end {
-            let crlf = record.next - record.end == 2;
-            if crlf {
-                row_crlf += 1
-            } else {
-                row_lf += 1
+    scan(
+        bytes,
+        delimiter,
+        quote,
+        |_, _| {},
+        |span| {
+            rows += 1;
+            width = width.max(span.count);
+            if span.next > span.end {
+                let crlf = span.next - span.end == 2;
+                if crlf {
+                    row_crlf += 1
+                } else {
+                    row_lf += 1
+                }
+                row_first.get_or_insert(ending(crlf));
             }
-            row_first.get_or_insert(ending(crlf));
-        }
-        for at in record.start..record.end {
-            if bytes[at] == b'\n' {
-                let crlf = at > record.start && bytes[at - 1] == b'\r';
+            let mut from = span.start;
+            // Every LF before the row's own break is inside a cell: delimiters are never LF.
+            while let Some(found) = bytes[from..span.end].iter().position(|&byte| byte == b'\n') {
+                let at = from + found;
+                let crlf = at > span.start && bytes[at - 1] == b'\r';
                 if crlf {
                     cell_crlf += 1
                 } else {
                     cell_lf += 1
                 }
                 cell_first.get_or_insert(ending(crlf));
+                from = at + 1;
             }
-        }
-    }
-    let row = majority(row_lf, row_crlf, row_first, fallback);
-    let cell = majority(cell_lf, cell_crlf, cell_first, row);
-    let kept = (row_lf == 0 || row_crlf == 0) && (cell_lf == 0 || cell_crlf == 0);
-    (row, cell, kept)
+            true
+        },
+    );
+    let record_break = majority(row_lf, row_crlf, row_first, fallback);
+    let cell_break = majority(cell_lf, cell_crlf, cell_first, record_break);
+    let breaks_kept = (row_lf == 0 || row_crlf == 0) && (cell_lf == 0 || cell_crlf == 0);
+    Shape { rows, width, record_break, cell_break, breaks_kept }
 }
 
 const CANDIDATES: [u8; 4] = *b",;\t|";
@@ -516,21 +606,46 @@ pub fn table_open(name: String, mime: Option<String>, bytes: Vec<u8>) -> Option<
         (_, None) if tab => b'\t',
         (_, None) => b',',
     };
-    let (record_break, cell_break, breaks_kept) = breaks_of(&raw, delimiter, quote, format.line_ending);
-    let rows = parse(sample, delimiter, quote, None).records.len();
-    let fits = rows <= TABLE_MAX_ROWS as usize && bytes.len() as u64 <= TABLE_MAX_BYTES;
+    let shape = shape_of(&raw, delimiter, quote, format.line_ending);
+    let fits = shape.rows <= TABLE_MAX_ROWS as usize
+        && shape.width <= TABLE_MAX_COLUMNS as usize
+        && bytes.len() as u64 <= TABLE_MAX_BYTES;
     Some(TableOpened {
         dialect: TableDialect {
             delimiter: (delimiter as char).to_string(),
             quote: (quote as char).to_string(),
-            record_break,
-            cell_break,
-            breaks_kept,
+            record_break: shape.record_break,
+            cell_break: shape.cell_break,
+            breaks_kept: shape.breaks_kept,
         },
         by_name: matches!(kind, Kind::Named { .. }),
         fits,
-        rows: rows.min(u32::MAX as usize) as u32,
+        rows: shape.rows.min(u32::MAX as usize) as u32,
+        columns: shape.width.min(u32::MAX as usize) as u32,
     })
+}
+
+/// Whether the editor's text, as it is now, shows as a table at most
+/// `max_columns` wide (the phones' grids draw fewer than the 1,000 the web's
+/// does): 100,000 rows or fewer and 8 MiB of UTF-8 or less. Counted without
+/// indexing the text, and stopped as soon as a bound is passed, so an edit
+/// that takes a table past its limits is caught cheaply before a grid is built.
+///
+/// ```
+/// use hushos_core::{table_fits, LineEnding, TableDialect};
+/// let dialect = TableDialect { delimiter: ",".into(), quote: "\"".into(), record_break: LineEnding::Lf, cell_break: LineEnding::Lf, breaks_kept: true };
+/// assert!(table_fits("a,b\n".into(), dialect.clone(), 2));
+/// assert!(!table_fits("a,b,c\n".into(), dialect, 2));
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn table_fits(text: String, dialect: TableDialect, max_columns: u32) -> bool {
+    if text.len() as u64 > TABLE_MAX_BYTES {
+        return false;
+    }
+    let (delimiter, quote) = (byte_of(&dialect.delimiter, b','), byte_of(&dialect.quote, b'"'));
+    let max_columns = max_columns.min(TABLE_MAX_COLUMNS) as usize;
+    let (rows, width) = measure(text.as_bytes(), delimiter, quote, TABLE_MAX_ROWS as usize, max_columns);
+    rows <= TABLE_MAX_ROWS as usize && width <= max_columns
 }
 
 fn break_str(ending: LineEnding) -> &'static str {
@@ -558,22 +673,27 @@ pub fn table_encode(format: TextFormat, dialect: TableDialect, text: String) -> 
     }
     let text = line_feeds(&text);
     let (delimiter, quote) = (byte_of(&dialect.delimiter, b','), byte_of(&dialect.quote, b'"'));
-    let bytes = text.as_bytes();
-    let parsed = parse(bytes, delimiter, quote, None);
     let (row, cell) = (break_str(dialect.record_break), break_str(dialect.cell_break));
     let mut out = String::with_capacity(text.len() + text.len() / 16);
-    for record in &parsed.records {
-        // Every LF before the row's own break is inside a cell: delimiters are never LF.
-        for (index, piece) in text[record.start..record.end].split('\n').enumerate() {
-            if index > 0 {
-                out.push_str(cell);
+    scan(
+        text.as_bytes(),
+        delimiter,
+        quote,
+        |_, _| {},
+        |span| {
+            // Every LF before the row's own break is inside a cell: delimiters are never LF.
+            for (index, piece) in text[span.start..span.end].split('\n').enumerate() {
+                if index > 0 {
+                    out.push_str(cell);
+                }
+                out.push_str(piece);
             }
-            out.push_str(piece);
-        }
-        if record.next > record.end {
-            out.push_str(row);
-        }
-    }
+            if span.next > span.end {
+                out.push_str(row);
+            }
+            true
+        },
+    );
     encode_in(format.encoding, out)
 }
 
@@ -648,6 +768,19 @@ impl Doc {
         format!("{quote}{quote}")
     }
 
+    /*
+     * What goes before anything written at `position`: at the end of a text that ends inside a quote
+     * never closed, the quote is closed first (the cell keeps its value), so what is added is new
+     * cells or rows, never more of that cell.
+     */
+    fn closing(&self, position: usize) -> String {
+        if self.parsed.open_end && position == self.text.len() {
+            (self.quote as char).to_string()
+        } else {
+            String::new()
+        }
+    }
+
     fn set(&mut self, row: u32, column: u32, value: &str) -> Option<TableChange> {
         let record = self.record(row)?;
         let value = line_feeds(value);
@@ -665,7 +798,7 @@ impl Doc {
             self.apply(vec![(cell.start, cell.end, encoded)])
         } else {
             let pad = (self.delimiter as char).to_string().repeat(column - record.count + 1);
-            self.apply(vec![(record.end, record.end, pad + &encoded)])
+            self.apply(vec![(record.end, record.end, self.closing(record.end) + &pad + &encoded)])
         }
     }
 
@@ -687,7 +820,7 @@ impl Doc {
         } else {
             // No final newline, and none added: the new row is the last, its cells written.
             let row = if cells.is_empty() { self.empty_cell() } else { cells };
-            self.apply(vec![(end, end, format!("\n{row}"))])
+            self.apply(vec![(end, end, format!("{}\n{row}", self.closing(end)))])
         }
     }
 
@@ -697,7 +830,13 @@ impl Doc {
             (record.start, record.next, String::new())
         } else if row > 0 {
             // The last row, with no final newline: the break before it goes with it, so none is added.
-            (self.parsed.records[row as usize - 1].end, record.end, String::new())
+            let before = self.parsed.records[row as usize - 1];
+            if before.end == before.start {
+                // A blank row before it would go too (a blank last row is no row): written as `""`.
+                (before.start, record.end, self.empty_cell())
+            } else {
+                (before.end, record.end, String::new())
+            }
         } else {
             (record.start, record.end, String::new())
         };
@@ -715,7 +854,7 @@ impl Doc {
             }
             let position =
                 if at < record.count { self.parsed.cells[record.first + at].start } else { record.end };
-            edits.push((position, position, delimiter.clone()));
+            edits.push((position, position, self.closing(position) + &delimiter));
         }
         self.apply(edits)
     }
@@ -728,13 +867,18 @@ impl Doc {
                 continue;
             }
             let cells = &self.parsed.cells[record.first..record.first + record.count];
-            if record.count == 1 {
-                let insert = if record.next == record.end { self.empty_cell() } else { String::new() };
-                edits.push((cells[0].start, cells[0].end, insert));
+            let (from, to) = if record.count == 1 {
+                (cells[0].start, cells[0].end)
             } else if column > 0 {
-                edits.push((cells[column - 1].end, cells[column].end, String::new()));
+                (cells[column - 1].end, cells[column].end)
             } else {
-                edits.push((cells[0].start, cells[1].start, String::new()));
+                (cells[0].start, cells[1].start)
+            };
+            // The last row, with no final newline, left with nothing would be no row at all: `""` keeps it.
+            if record.next == record.end && (record.end - record.start) == to - from {
+                edits.push((record.start, record.end, self.empty_cell()));
+            } else {
+                edits.push((from, to, String::new()));
             }
         }
         self.apply(edits)

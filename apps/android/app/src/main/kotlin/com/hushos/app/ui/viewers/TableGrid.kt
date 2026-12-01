@@ -46,6 +46,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hushos.app.data.editor.TableEditing
+import com.hushos.app.data.editor.TextEditing
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import com.hushos.app.ui.Alpine
 import com.hushos.core.TableChange
 import com.hushos.core.TableDocument
@@ -166,8 +169,13 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, onEdit: ((Ta
             title = { Text("${TableEditing.columnName(at.column)}${at.row + 1}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                    OutlinedTextField(value = value, onValueChange = { value = it }, label = { Text(TableWords.VALUE) },
-                        minLines = 3, modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp))
+                    // As the Text tab's field: no suggestions, and nothing typed learned by the keyboard.
+                    EditorInput {
+                        OutlinedTextField(value = value, onValueChange = { value = TextEditing.lineFeeds(it).toString() },
+                            label = { Text(TableWords.VALUE) }, minLines = 3,
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp))
+                    }
                     if (tableFormula(value)) Text(TableEditing.FORMULA, style = MaterialTheme.typography.bodySmall, color = alpine.warning)
                 }
             },
@@ -181,6 +189,29 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, onEdit: ((Ta
             dismissButton = { TextButton(onClick = { editing = null }) { Text(EditorWords.CANCEL) } },
         )
     }
+}
+
+/*
+ * A field typed into as the editor's Text tab is (TextEditor.kt's EditText): no suggestions (TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+ * and no keyboard learning (IME_FLAG_NO_PERSONALIZED_LEARNING), so a cell's decrypted value never reaches the keyboard's
+ * dictionary or history. Compose has no option for either, so the editor's attributes are amended on the way out.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+private fun EditorInput(content: @Composable () -> Unit) {
+    androidx.compose.ui.platform.InterceptPlatformTextInput(
+        interceptor = { request, next ->
+            next.startInputMethod(object : androidx.compose.ui.platform.PlatformTextInputMethodRequest by request {
+                override fun createInputConnection(outAttributes: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection {
+                    val connection = request.createInputConnection(outAttributes)
+                    outAttributes.imeOptions = outAttributes.imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                    outAttributes.inputType = outAttributes.inputType or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    return connection
+                }
+            })
+        },
+        content = content,
+    )
 }
 
 /* A menu in the bar (Row, Column): its edits act on the cell chosen last. */

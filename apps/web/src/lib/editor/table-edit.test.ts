@@ -7,6 +7,7 @@ import {
     encodeTable,
     looksLikeFormula,
     openTable,
+    tableFits,
     TableDoc,
     type TableChange,
     type TableDialect,
@@ -29,6 +30,7 @@ type Expected = {
     byName: boolean;
     fits: boolean;
     rows: number;
+    columns: number;
 };
 const cases = JSON.parse(
     readFileSync(
@@ -66,6 +68,14 @@ const cases = JSON.parse(
         bytes: Part[];
         ops: (number | string)[][];
         saved: Part[];
+    }[];
+    fits: {
+        name: string;
+        text: { text: string; repeat?: number }[];
+        delimiter: string;
+        quote: string;
+        maxColumns: number;
+        fits: boolean;
     }[];
 };
 
@@ -129,8 +139,8 @@ describe('opening', () => {
         const found = opened(c.file, c.mime, bytesOf(c.bytes));
         if (!c.table) return expect(found).toBeNull();
         expect(found).not.toBeNull();
-        const { dialect, byName, fits, rows } = found!.table;
-        expect({ ...dialect, byName, fits, rows }).toEqual(c.table);
+        const { dialect, byName, fits, rows, columns } = found!.table;
+        expect({ ...dialect, byName, fits, rows, columns }).toEqual(c.table);
     });
 
     // Every table whose breaks are kept, written back from its text alone (the encoder, not the
@@ -255,6 +265,15 @@ describe('saves', () => {
             'id,note\r\n1,"one\r\ntwo"\r\n2,x\r\n',
         );
         expect(same(encodeTable(found.format, found.table.dialect, found.text), bytes)).toBe(true);
+    });
+});
+
+// Whether a text, as it is after an edit, still shows as a table: rows, width and size, counted
+// without indexing it.
+describe('fits', () => {
+    test.each(cases.fits.map((c) => [c.name, c] as const))('%s', (_, c) => {
+        const text = c.text.map((part) => part.text.repeat(part.repeat ?? 1)).join('');
+        expect(tableFits(text, dialectOf(c.delimiter, c.quote), c.maxColumns)).toBe(c.fits);
     });
 });
 
