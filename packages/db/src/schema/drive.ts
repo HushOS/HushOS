@@ -358,6 +358,19 @@ export const driveUploads = pgTable(
         // A new version saved from an editor: the folder the file was in when the editor checked it.
         // Begin and complete both refuse it once the file has moved elsewhere (null: not asked).
         expectedParentId: uuid('expected_parent_id'),
+        /*
+         * A save from an editing session (docs/editing-design.md section 3): the session's random
+         * id and the account that began the upload, both null for any other upload. A later save
+         * in the same session by the same account may amend the version this one publishes.
+         */
+        editSessionId: uuid('edit_session_id'),
+        editedBy: uuid('edited_by'),
+        /*
+         * The version this save amends: its own session's version, current at begin. Completion
+         * purges it (bytes and object) in the transaction that makes this one current. No foreign
+         * key: the amended version is purged, never deleted, but this row must not hold it up.
+         */
+        amendsVersionId: uuid('amends_version_id'),
         newNode: boolean('new_node').notNull().default(false),
         multipartId: text('multipart_id').notNull(),
         reservedBytes: bigint('reserved_bytes', { mode: 'bigint' }).notNull(),
@@ -397,6 +410,10 @@ export const driveUploads = pgTable(
         check(
             'drive_uploads_move_whole',
             sql`(${table.moveNodeId} is null) = (${table.moveWorkspaceId} is null) and (${table.moveNodeId} is null) = (${table.moveVersionId} is null) and (${table.moveNodeId} is null) = (${table.moveChangeSeq} is null) and (${table.moveNodeId} is null) = (${table.moveFreedBytes} is null) and (${table.moveNodeId} is null) = (${table.moveBy} is null) and (${table.moveFreedBytes} is null or ${table.moveFreedBytes} >= 0)`,
+        ),
+        check(
+            'drive_uploads_edit_session_whole',
+            sql`(${table.editSessionId} is null) = (${table.editedBy} is null) and (${table.amendsVersionId} is null or (${table.editSessionId} is not null and ${table.amendsVersionId} = ${table.expectedVersionId}))`,
         ),
         check(
             'drive_uploads_status_valid',

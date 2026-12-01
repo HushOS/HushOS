@@ -8,6 +8,7 @@ import com.hushos.app.data.transfers.SaveRunWriter
 import com.hushos.app.data.transfers.SaveSources
 import com.hushos.app.data.transfers.VersionSaved
 import com.hushos.app.data.transfers.toolReader
+import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.LineEnding
@@ -211,6 +212,35 @@ object TextEditing {
     }
 }
 
+/*
+ * An editing session's saves (docs/editing-design.md section 3; the web's text-save.ts EditSession): a random id, the version
+ * its last save published (null before one, or when it couldn't be told) and when, in milliseconds. The first save in a
+ * session is a new version; a later one amends the session's version while it is still the one the save starts from. Ten
+ * minutes without a save ends a session: the next save starts a new one. Opening a version (Open theirs included) and a copy
+ * start one too.
+ */
+data class SaveSession(val id: String = java.util.UUID.randomUUID().toString(), val version: String? = null, val savedAt: Long? = null) {
+    /*
+     * What a save from `startedFrom` at `now` sends: the session it is in (this one, or a new one once ten minutes passed since
+     * the last save) and the session's version it amends, only ever the version the save starts from. Save on top starts from
+     * someone else's version: a new version in the same session, which the saves after it amend.
+     */
+    fun save(startedFrom: String?, now: Long): Pair<SaveSession, EditSessionSave> {
+        val idle = version != null && savedAt != null && now - savedAt >= IDLE_MS
+        val using = if (idle) SaveSession() else this
+        val amends = if (using.version != null && using.version == startedFrom) using.version else null
+        return using to EditSessionSave(using.id, amends)
+    }
+
+    /* After a save in this session published `versionId` at `now`: the version the next save amends. */
+    fun saved(versionId: String?, now: Long) = SaveSession(id, versionId, now)
+
+    companion object {
+        /* How long a session lasts without a save; the server takes an amend for an hour. */
+        const val IDLE_MS = 10 * 60 * 1000L
+    }
+}
+
 /* What a save did: a new version, or someone else's version is current (null: the file is gone from its folder). */
 sealed class TextSaved {
     /* `versionId`: the version this save published, as minted; null when not known (the next save then asks the stale question). */
@@ -250,11 +280,12 @@ object TextSave {
 
     /*
      * Save, and Save on top: a new version of `file` holding `bytes` (SaveState.bytes), unless the file moved on from
-     * `startedFrom` (Save on top passes the version current now). Planned as those bytes with no thumbnail, signed as the
-     * person's own writing.
+     * `startedFrom` (Save on top passes the version current now); in an editing session (`session`, SaveSession.save) a later
+     * save amends the session's version. Planned as those bytes with no thumbnail, signed as the person's own writing.
      */
     fun version(bytes: ByteArray, file: Opened, folder: Opened, startedFrom: String?, start: Start,
-                stillOn: () -> Boolean = { true }, pause: (Int) -> Unit = { Thread.sleep(250L * it) }): TextSaved {
+                stillOn: () -> Boolean = { true }, pause: (Int) -> Unit = { Thread.sleep(250L * it) },
+                session: EditSessionSave? = null): TextSaved {
         // Asked last thing before the run starts: a save whose session ended uploads nothing.
         if (!stillOn()) throw TextEditing.SessionEnded()
         val run = start.run(listOf(file), listOf(PlannedResult.Known(bytes.size.toULong(), false)))
@@ -265,7 +296,7 @@ object TextSave {
         }
         // Its completion asks the session too: a save whose editor went while its bytes were going up never lands.
         run.holdTo(stillOn)
-        val saved = run.version(bytes, file, folder, startedFrom, SaveSources.OwnWriting, file.metadata.mime)
+        val saved = run.version(bytes, file, folder, startedFrom, SaveSources.OwnWriting, file.metadata.mime, editSession = session)
         // Its only result is in, saved or not: the row goes.
         end(run, pause = pause)
         return when (saved) {

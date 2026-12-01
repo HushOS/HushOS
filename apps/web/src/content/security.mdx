@@ -390,6 +390,10 @@ An envelope moved to another folder, another version or another workspace fails 
             'Size',
             'The server records the size the store confirms for the encrypted object, which is padded (below); the file’s exact size is sealed in its envelope',
         ],
+        [
+            'Editing sessions',
+            'Every new version names a random session id, a fresh one unless it is saved from the editor. A later save in the same editing session replaces that session’s own version, which is deleted with its encrypted object in the same step, so a long edit leaves one version and the one before the session stays as the earlier version. The server takes that only for a version the same account saved in the same session within the hour, while it is still the current one. So it can tell that saves after the first came from one editing session, and that a version was replaced; never what changed',
+        ],
     ]}
 />
 

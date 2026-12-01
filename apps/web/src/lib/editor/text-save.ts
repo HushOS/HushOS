@@ -7,9 +7,11 @@ import { endRun, OWN_WRITING, type RunPlan, type SaveRun } from '@hushos/drive/s
  * The text editor's save (docs/editing-design.md section 3; Editing 1a):
  * through the save path's two modes (lib/drive/runs/save-runs.ts), never a second one.
  *
- * - Save: a new version of the file, from the version the editor opened. If
- *   someone else's version is current, nothing is published and the editor
- *   offers the stale choices:
+ * - Save: a new version of the file, from the version the editor opened; a later
+ *   save in the same editing session amends the session's version instead
+ *   (one version per session). If someone else's version is current, the
+ *   server refuses it, nothing is published and the editor offers the stale
+ *   choices:
  * - Save on top: a new version after theirs (both stay in history), the same
  *   save started from the version that is current now.
  * - Save as a copy: a new file beside it under the next free name, signed as
@@ -56,20 +58,75 @@ export type TextSaved =
  * Unverified). Only opening a version sets `source`: a save or a copy moves `file` on, and a listing
  * of the file written to never stands in for it (that row may already carry someone else's version).
  */
-export type EditTarget = { file: DriveNode; startedFrom: string | null; source: DriveNode };
+export type EditTarget = {
+    file: DriveNode;
+    startedFrom: string | null;
+    source: DriveNode;
+    session: EditSession;
+};
 
-/* A version just opened: written to, started from and signed from as it was read. */
-export function openedTarget(file: DriveNode): EditTarget {
-    return { file, startedFrom: file.currentVersion?.id ?? null, source: file };
+/*
+ * An editing session (docs/editing-design.md section 3): a random id, the version its last save
+ * published in `file` (null before one, or when the save path couldn't say), and when. The first
+ * save in a session is a new version; a later one amends the session's version while it is still
+ * the one the save starts from. Ten minutes without a save ends a session: the next save starts a
+ * new one. Opening a version (Open theirs included) and saving a copy start one too.
+ */
+export type EditSession = { id: string; version: string | null; savedAt: number };
+
+/* How long a session lasts without a save; the server allows an amend for an hour. */
+export const SESSION_IDLE_MS = 10 * 60 * 1000;
+
+export function newSession(): EditSession {
+    return { id: crypto.randomUUID(), version: null, savedAt: 0 };
 }
 
-/* After a save or a copy landed as `versionId` of `file`: written there next, from that version, signed as before. */
+/*
+ * What a save from `startedFrom` at `now` sends: the session it is in (the same one, or a new one
+ * once ten minutes passed since the last save) and the session's version it amends, which is only
+ * ever the version the save starts from. Save on top starts from someone else's version, so it is
+ * a new version in the same session, and the saves after it amend it.
+ */
+export function sessionSave(session: EditSession, startedFrom: string | null, now: number) {
+    const idle = session.version !== null && now - session.savedAt >= SESSION_IDLE_MS;
+    const using = idle ? newSession() : session;
+    const amends =
+        using.version !== null && startedFrom !== null && using.version === startedFrom
+            ? using.version
+            : null;
+    return { session: using, send: { id: using.id, amends } };
+}
+
+/* After a save in `session` published `versionId` at `now`: the version the next save amends. */
+export function sessionSaved(
+    session: EditSession,
+    versionId: string | null,
+    now: number,
+): EditSession {
+    return { id: session.id, version: versionId, savedAt: now };
+}
+
+/* A version just opened: written to, started from and signed from as it was read, in a new session. */
+export function openedTarget(file: DriveNode): EditTarget {
+    return {
+        file,
+        startedFrom: file.currentVersion?.id ?? null,
+        source: file,
+        session: newSession(),
+    };
+}
+
+/*
+ * After a save or a copy landed as `versionId` of `file`: written there next, from that version,
+ * signed as before. A save goes on in `session` (sessionSaved); a copy's file starts a new one.
+ */
 export function savedTarget(
     before: EditTarget,
     file: DriveNode,
     versionId: string | null,
+    session: EditSession = newSession(),
 ): EditTarget {
-    return { file, startedFrom: versionId, source: before.source };
+    return { file, startedFrom: versionId, source: before.source, session };
 }
 
 /* A save's folder and file as the editor asks for them: the folder's listing, as the app reads it. */
@@ -102,10 +159,19 @@ export function editTargetOf(listing: FolderListing, file: DriveNode) {
     return { folder, file: listed };
 }
 
-/* A new version of `file` holding `bytes`, unless the file moved on from `startedFrom`. */
+/*
+ * A new version of `file` holding `bytes`, unless the file moved on from `startedFrom`; in an
+ * editing session, amending the session's version `session.amends` names (sessionSave).
+ */
 export async function saveVersion(
     start: StartRun,
-    edit: { file: DriveNode; folder: DriveNode; startedFrom: string | null; bytes: Uint8Array },
+    edit: {
+        file: DriveNode;
+        folder: DriveNode;
+        startedFrom: string | null;
+        bytes: Uint8Array;
+        session?: { id: string; amends: string | null };
+    },
     { stillOn = () => true, pause }: SaveOptions = {},
 ): Promise<TextSaved> {
     const bytes = edit.bytes;
@@ -123,6 +189,7 @@ export async function saveVersion(
         file: edit.file,
         folder: edit.folder,
         startedFrom: edit.startedFrom,
+        ...(edit.session && { editSession: edit.session }),
         bytes,
         sources: OWN_WRITING,
         mime: edit.file.metadata?.mime ?? null,

@@ -2,6 +2,7 @@ package com.hushos.app.data.transfers
 
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.trust.Prior
+import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.NodeMetadata
@@ -131,7 +132,8 @@ class ImagesPdfTest {
         override fun names(folder: Opened): List<String> = files.values.toList()
         override fun makeFolder(folder: Opened, name: String, copy: Prior?, minted: (String) -> Unit): Opened = error("not asked")
         override fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
-                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened {
+                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                                  editSession: EditSessionSave?): Opened {
             val n = ++count
             val id = "n$n"
             onBegun(Vault.BegunIds("ws", "up-$n", id, "v$n"))

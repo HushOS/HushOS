@@ -2571,6 +2571,14 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### One version per editing session (`20261201055842_upload_edit_sessions`)
+
+- Adds three nullable columns with no default to `drive_uploads` (`edit_session_id`, `edited_by`, `amends_version_id`) and a check added `NOT VALID`, so nothing is rewritten or scanned. The `ALTER`s hold an exclusive lock on `drive_uploads` (every upload's begin and completion) until drizzle's transaction commits: milliseconds. A later release validates the check.
+- A later save from the same editing session replaces that session's own version: completion deletes the replaced version and sends its object to the deletion outbox in the same transaction, and gives its bytes back at once. The version from before the session stays as the earlier version.
+- A begin refused `stale` for an existing file now names the version current there (`data.currentVersionId`).
+- Containers of the previous release beside the new ones drop the two new fields from a request (unknown fields are stripped) and never read the columns: an editor's save that one of them begins is a new version, as before, and one it completes after a new container began it is published as a plain new version too (the earlier version it displaces is purged, as any save does). Roll quickly.
+- This release's worker exits without the migration. To roll back, the columns and the check can stay: the previous release never reads or writes them.
+
 #### Editor saves held to their folder (`20261118201135_upload_expected_parent`)
 
 - Adds one nullable column with no default, `drive_uploads.expected_parent_id`, so nothing is rewritten or scanned. The `ALTER` holds an exclusive lock on `drive_uploads` (every upload's begin and completion) until drizzle's transaction commits: milliseconds.

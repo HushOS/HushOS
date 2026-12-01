@@ -1752,6 +1752,11 @@ export type UploadBegin = {
                * epoch and current version, so those two alone would publish it there). Absent: not asked.
                */
               expectedParentId?: string | null;
+              /*
+               * A save from an editing session (docs/editing-design.md section 3): its random id,
+               * and the version it amends, the session's own (null: a new version). Absent: not asked.
+               */
+              editSession?: { id: string; amends: string | null } | null;
           };
     /* The content-key envelope and the writer's signature over the version statement. */
     version: { id: string; contentKeyEnvelope: Buffer; signature: Buffer };
@@ -1890,6 +1895,54 @@ async function moveSourceAtBegin(
     };
 }
 
+/* How long an editing session's version stays amendable, from its making to the amending save's begin. */
+export const AMEND_WINDOW_SECONDS = 3600;
+
+/*
+ * Whether `versionId` may be amended by a save `userId` began in `sessionId`
+ * (docs/editing-design.md sections 3 and 6): a ready version of `nodeId` that an
+ * upload of that same session, begun by that same account, published, made less
+ * than an hour before `at`, the amending save's begin (null: now, at begin
+ * itself). Whose it is and which session made it can't change once it landed,
+ * and the hour is counted to the begin, so completion asks the same question
+ * and gets the same answer unless the version itself went.
+ */
+async function amendable(
+    tx: Tx,
+    input: {
+        nodeId: string;
+        versionId: string;
+        sessionId: string;
+        userId: string;
+        at: Date | null;
+    },
+) {
+    const at = input.at ? sql`${input.at.toISOString()}::timestamptz` : sql`now()`;
+    const [row] = await tx
+        .select({ id: fileVersions.id })
+        .from(fileVersions)
+        .innerJoin(
+            driveUploads,
+            and(
+                eq(driveUploads.versionId, fileVersions.id),
+                eq(driveUploads.nodeId, fileVersions.nodeId),
+            ),
+        )
+        .where(
+            and(
+                eq(fileVersions.id, input.versionId),
+                eq(fileVersions.nodeId, input.nodeId),
+                eq(fileVersions.status, 'ready'),
+                eq(driveUploads.status, 'completed'),
+                eq(driveUploads.editSessionId, input.sessionId),
+                eq(driveUploads.editedBy, input.userId),
+                sql`${fileVersions.createdAt} > ${at} - make_interval(secs => ${AMEND_WINDOW_SECONDS})`,
+            ),
+        )
+        .limit(1);
+    return row !== undefined;
+}
+
 export async function beginUpload(input: UploadBegin) {
     return settlingPool(() => beginUploadOnce(input));
 }
@@ -1909,26 +1962,47 @@ async function beginUploadOnce(input: UploadBegin) {
             )
                 return { status: 'not-found' as const };
             // An editor's save (held to a folder) finds a trashed file, or one in a trashed folder,
-            // gone from where it looked: stale, so it offers the moved-or-deleted choices.
+            // gone from where it looked: stale, so it offers the moved-or-deleted choices. Naming
+            // no current version, as completion does for a file gone from its folder.
             if (chain.trashed)
                 return input.node.expectedParentId
-                    ? { status: 'stale' as const }
+                    ? { status: 'stale' as const, currentVersionId: null }
                     : { status: 'trashed' as const };
             // A new version goes under the file's own key: one the walk has not reached is a key
             // a removed member may hold (the same rule as for a new node's parent).
             if (await underUnrotatedParent(tx, input.workspaceId, chain))
                 return { status: 'rotating' as const };
-            if (chain.node.key_epoch !== input.node.keyEpoch) return { status: 'stale' as const };
-            // Moved since the editor looked: refused as a version race is (the client finds it gone from its folder).
-            if (input.node.expectedParentId && chain.node.parent_id !== input.node.expectedParentId)
-                return { status: 'stale' as const };
             const [current] = await tx
                 .select({ currentVersionId: driveNodes.currentVersionId })
                 .from(driveNodes)
                 .where(eq(driveNodes.id, input.node.id));
-            expectedVersionId = current?.currentVersionId ?? null;
+            const currentVersionId = current?.currentVersionId ?? null;
+            // Every `stale` below names the version current now (docs/editing-design.md section 6):
+            // one that is still the version the save started from is a key that moved, or an amend
+            // refused, never someone else's save.
+            if (chain.node.key_epoch !== input.node.keyEpoch)
+                return { status: 'stale' as const, currentVersionId };
+            // Moved since the editor looked: refused as a version race is (the client finds it gone from its folder).
+            if (input.node.expectedParentId && chain.node.parent_id !== input.node.expectedParentId)
+                return { status: 'stale' as const, currentVersionId: null };
+            expectedVersionId = currentVersionId;
             if (expectedVersionId !== input.node.expectedVersionId)
-                return { status: 'stale' as const };
+                return { status: 'stale' as const, currentVersionId };
+            // A later save in an editing session amends the session's own version: only while it
+            // is the current one, was published by this account in this session, within the hour.
+            const amends = input.node.editSession?.amends ?? null;
+            if (
+                amends !== null &&
+                (amends !== currentVersionId ||
+                    !(await amendable(tx, {
+                        nodeId: input.node.id,
+                        versionId: amends,
+                        sessionId: input.node.editSession!.id,
+                        userId: input.userId,
+                        at: null,
+                    })))
+            )
+                return { status: 'stale' as const, currentVersionId };
             keyEpoch = input.node.keyEpoch;
         } else {
             const parent = await walk(tx, input.node.parentId);
@@ -2047,6 +2121,12 @@ async function beginUploadOnce(input: UploadBegin) {
                 keyEpoch,
                 expectedVersionId,
                 expectedParentId: (input.node.existing && input.node.expectedParentId) || null,
+                ...(input.node.existing &&
+                    input.node.editSession && {
+                        editSessionId: input.node.editSession.id,
+                        editedBy: input.userId,
+                        amendsVersionId: input.node.editSession.amends,
+                    }),
                 newNode: !input.node.existing,
                 multipartId: input.multipartId,
                 reservedBytes: reserve,
@@ -2079,6 +2159,9 @@ const uploadColumns = {
     keyEpoch: driveUploads.keyEpoch,
     expectedVersionId: driveUploads.expectedVersionId,
     expectedParentId: driveUploads.expectedParentId,
+    editSessionId: driveUploads.editSessionId,
+    editedBy: driveUploads.editedBy,
+    amendsVersionId: driveUploads.amendsVersionId,
     newNode: driveUploads.newNode,
     multipartId: driveUploads.multipartId,
     reservedBytes: driveUploads.reservedBytes,
@@ -2094,10 +2177,20 @@ const uploadColumns = {
 /* The object framing is null once the object row was retired (aborted uploads). */
 export type UploadRow = Omit<
     { [K in keyof typeof uploadColumns]: (typeof uploadColumns)[K]['_']['data'] },
-    'chunkSize' | 'chunkCount' | 'ciphertextSize' | 'expectedVersionId' | 'expectedParentId'
+    | 'chunkSize'
+    | 'chunkCount'
+    | 'ciphertextSize'
+    | 'expectedVersionId'
+    | 'expectedParentId'
+    | 'editSessionId'
+    | 'editedBy'
+    | 'amendsVersionId'
 > & {
     expectedVersionId: string | null;
     expectedParentId: string | null;
+    editSessionId: string | null;
+    editedBy: string | null;
+    amendsVersionId: string | null;
     chunkSize: number | null;
     chunkCount: number | null;
     ciphertextSize: bigint | null;
@@ -2422,6 +2515,9 @@ async function finishCompletingOnce(
             const parent = chain.ancestors.at(-1);
             if (!parent || parent.keyEpoch !== node.parentKeyEpoch) conflicted = true;
         } else if (node.currentVersionId !== row.expectedVersionId) conflicted = true;
+        // An amend asks begin's question again under the lock: its version (the one expected, so
+        // current) still the session's own and still there.
+        else if (!(await stillAmendable(tx, row))) conflicted = true;
         // Moved since the editor looked, under the lock: nothing is published there. Answered as
         // conflicted naming no current version, which a client takes for a file gone from its folder.
         // Trashing (the file or a folder above it) moves nothing and changes no version: for a
@@ -2453,6 +2549,24 @@ async function finishCompletingOnce(
 }
 
 /*
+ * An amending upload's version is still amendable, under the completion's lock:
+ * begin's check (amendable), with the hour counted to the upload's begin, so only
+ * the amended version going (purged, discarded) changes the answer. Any other
+ * upload amends nothing and passes.
+ */
+async function stillAmendable(tx: Tx, row: UploadRow) {
+    if (row.amendsVersionId === null) return true;
+    if (row.editSessionId === null || row.editedBy === null) return false;
+    return amendable(tx, {
+        nodeId: row.nodeId,
+        versionId: row.amendsVersionId,
+        sessionId: row.editSessionId,
+        userId: row.editedBy,
+        at: row.createdAt,
+    });
+}
+
+/*
  * The publish step shared by complete and attach, under the workspace lock the
  * caller took: bytes move from reserved to used, the version becomes current, the
  * displaced version is superseded, and the one it had superseded is purged.
@@ -2474,7 +2588,23 @@ async function publishUpload(
         .update(fileVersions)
         .set({ status: 'ready', readyAt: now })
         .where(eq(fileVersions.id, row.versionId));
-    if (displacedId) {
+    if (displacedId && row.amendsVersionId === displacedId) {
+        // An editing session's later save (docs/editing-design.md section 3): the version it
+        // amends is purged here, its bytes given back and its object sent to the outbox in this
+        // same transaction; the version before the session stays the earlier one, untouched.
+        const [amended] = (await tx
+            .select({
+                id: fileVersions.id,
+                status: fileVersions.status,
+                objectId: fileVersions.objectId,
+                size: driveObjects.ciphertextSize,
+            })
+            .from(fileVersions)
+            .leftJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
+            .where(eq(fileVersions.id, displacedId))
+            .for('update', { of: fileVersions })) as PurgedVersion[];
+        if (amended) await purgeVersion(tx, row.workspaceId, amended);
+    } else if (displacedId) {
         const older = await tx
             .select({
                 id: fileVersions.id,
@@ -2648,7 +2778,11 @@ async function attachUploadOnce(
                 (node.parentId !== row.expectedParentId || chain.trashed)
             )
                 return { status: 'conflicted' as const, currentVersionId: null };
-            if (row.newNode || node.currentVersionId !== row.expectedVersionId)
+            if (
+                row.newNode ||
+                node.currentVersionId !== row.expectedVersionId ||
+                !(await stillAmendable(tx, row))
+            )
                 return { status: 'conflicted' as const, currentVersionId: node.currentVersionId };
             await tx
                 .update(fileVersions)
@@ -2716,6 +2850,8 @@ async function attachUploadOnce(
                 nodeId: input.node.id,
                 keyEpoch: input.node.keyEpoch,
                 expectedVersionId: null,
+                // A new file amends nothing: the session's version stays where it was.
+                amendsVersionId: null,
                 newNode: true,
             })
             .where(eq(driveUploads.id, uploadId));

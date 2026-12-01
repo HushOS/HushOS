@@ -932,6 +932,39 @@ describe('a save run', () => {
         await run.cancel();
     });
 
+    test('an editor’s version carries its editing session to the queue, a tool’s none', async () => {
+        const w = world();
+        const doc = { ...folder('doc'), kind: 'file', parentId: 'f' } as DriveNode;
+        const run = await startRun(w.deps, { targets: [doc], results: [{ size: 3 }, { size: 3 }] });
+        // Never answered here: the run is cancelled below, which settles both.
+        const settled = [
+            run.version({
+                file: doc,
+                folder: folder('f'),
+                startedFrom: 'v1',
+                editSession: { id: 'session-1', amends: 'v1' },
+                bytes: bytes(3),
+                ...own,
+            }),
+            run.version({
+                file: doc,
+                folder: folder('f'),
+                startedFrom: 'v1',
+                bytes: bytes(3),
+                ...own,
+            }),
+        ].map((saved) => saved.catch(() => null));
+        await tick();
+        const [edit, tool] = w.ids();
+        expect(w.queued.get(edit!)!.input.produced!.editSession).toEqual({
+            id: 'session-1',
+            amends: 'v1',
+        });
+        expect(w.queued.get(tool!)!.input.produced!.editSession).toBeUndefined();
+        await run.cancel();
+        await Promise.all(settled);
+    });
+
     test('a new version someone else beat is `stale` with their version: the run goes on, nothing to clean', async () => {
         const w = world();
         const doc = { ...folder('doc'), kind: 'file', parentId: 'f' } as DriveNode;

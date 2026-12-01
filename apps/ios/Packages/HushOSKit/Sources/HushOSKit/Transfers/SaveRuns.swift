@@ -35,6 +35,20 @@ public struct SaveStale: Error, Equatable, WordedError {
     public var errorDescription: String? { "Someone else saved a newer version of this file, so this one wasn’t saved." }
 }
 
+/*
+ * An editor's save in an editing session (docs/editing-design.md section 3): the session's random id, and the session's own
+ * version this save amends (nil: a new version). The server takes an amend only while that version is current, this
+ * account's, made in this session within the hour.
+ */
+public struct EditSessionSave: Equatable, Sendable {
+    public let id: String
+    public var amends: String?
+    public init(id: String, amends: String?) {
+        self.id = id
+        self.amends = amends
+    }
+}
+
 /* An upload refused only because a key change reached its file or folder while it went up: looked up again and sealed afresh. */
 public struct SaveRekeyed: Error, Equatable {
     /* As SaveStale's. */
@@ -460,7 +474,8 @@ public protocol SaveRunWriter: Sendable {
     /* `minted` hears the folder's id before its creation is sent (the run records it first); a throw sends nothing. */
     func makeFolder(in folder: Opened, name: String, signing: Signing, minted: @escaping @Sendable (String) throws -> Void) async throws -> Opened
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
-                      signing: (metadata: Signing, version: Signing), onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                      signing: (metadata: Signing, version: Signing), editSession: EditSessionSave?,
+                      onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                       onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened
     /* A new file streamed as it is made (Vault.uploadStreamed): read once, in order, never held whole. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
@@ -1557,9 +1572,12 @@ public actor SaveRun {
                                 signing: signing, tracked: !madeFolders.contains(into.id))
     }
 
-    /* A new version of `file` (in `folder`), unless someone else saved since the work started from `startedFrom`. */
+    /*
+     * A new version of `file` (in `folder`), unless someone else saved since the work started from `startedFrom`; an editor's
+     * save names its session (`editSession`), and a later save in it amends the session's version.
+     */
     public func version(_ bytes: Data, of file: Opened, in folder: Opened, startedFrom: String?, sources: SaveSources,
-                        mime: String? = nil, thumbnail: Data? = nil) async throws -> VersionSaved {
+                        mime: String? = nil, thumbnail: Data? = nil, editSession: EditSessionSave? = nil) async throws -> VersionSaved {
         // On its way from its first line, as file's.
         inFlight += 1
         defer { inFlight -= 1 }
@@ -1570,7 +1588,8 @@ public actor SaveRun {
         do {
             let minted = MintedVersion()
             let landed = try await upload(.data(bytes), name: file.name, mime: mime ?? file.metadata.mime, in: folder, replacing: file,
-                                          startedFrom: startedFrom, thumbnail: thumb, signing: signing, tracked: false, minted: minted)
+                                          startedFrom: startedFrom, thumbnail: thumb, signing: signing, tracked: false, minted: minted,
+                                          editSession: editSession)
             return .saved(landed, versionId: minted.id)
         } catch let stale as SaveStale {
             // Nothing was published: its thumbnail's room is the next try's (Save on top, Save as a copy).
@@ -1587,9 +1606,10 @@ public actor SaveRun {
 
     private func upload(_ body: Body, name: String, mime: String?, in folder: Opened, replacing given: Opened?, startedFrom: String?,
                         thumbnail: Data?, signing: (metadata: Signing, version: Signing), tracked: Bool,
-                        minted: MintedVersion? = nil) async throws -> Opened {
+                        minted: MintedVersion? = nil, editSession: EditSessionSave? = nil) async throws -> Opened {
         // On its way as its file() or version() call.
         var replacing = given
+        var session = editSession
         var folderNow = folder
         var since: Date?
         var attempt = 0
@@ -1606,7 +1626,8 @@ public actor SaveRun {
                 switch body {
                 case .data(let bytes):
                     landed = try await writer.uploadResult(bytes, name: name, mime: mime, in: folderNow, replacing: replacing, startedFrom: startedFrom,
-                                                           thumbnail: thumbnail, signing: signing, onBegun: onBegun, onCompleting: onCompleting)
+                                                           thumbnail: thumbnail, signing: signing, editSession: session,
+                                                           onBegun: onBegun, onCompleting: onCompleting)
                 case .stream(let stream):
                     // Read once: sealed afresh after its first bytes went (a key change), it can't be sent again.
                     if stream.started { throw await stop(.failed, EntryStreamFailure.again.message) }
@@ -1654,6 +1675,9 @@ public actor SaveRun {
                     if rekeyed {
                         rekeys += 1
                         if rekeys > 3 { throw await stop(.failed, SaveRuns.reason(error)) }
+                        // Refused again with its version still current after a fresh look: the session's version no longer
+                        // takes an amend (past the hour). Saved as a new version after it instead (the web's transfers.ts).
+                        if rekeys >= 2, session?.amends != nil { session?.amends = nil }
                     } else {
                         let start = since ?? now()
                         since = start
@@ -1839,13 +1863,14 @@ extension Vault: SaveRunWriter {
     }
 
     public func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
-                             signing: (metadata: Signing, version: Signing), onBegun: @escaping @Sendable (BegunIds) throws -> Void,
+                             signing: (metadata: Signing, version: Signing), editSession: EditSessionSave? = nil,
+                             onBegun: @escaping @Sendable (BegunIds) throws -> Void,
                              onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         try heldExactly(folder)
         if let replacing { try heldExactly(replacing) }
         // The folder checked, passed through to the key wrap and the begin: never resolved again by its id.
         return try await uploadResult(bytes, name: name, mime: mime, in: folder.id, replacing: replacing, startedFrom: startedFrom, thumbnail: thumbnail,
-                                      signing: signing, onBegun: onBegun, onCompleting: onCompleting, held: folder.ref)
+                                      signing: signing, onBegun: onBegun, onCompleting: onCompleting, held: folder.ref, editSession: editSession)
     }
 
     public func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),

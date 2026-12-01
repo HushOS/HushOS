@@ -5,6 +5,7 @@ import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.VersionView
 import com.hushos.app.data.trust.Prior
+import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.NodeMetadata
@@ -191,7 +192,8 @@ class SaveRunFaultTest {
             return opened(id, folder.id, "folder")
         }
         override fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
-                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened {
+                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                                  editSession: EditSessionSave?): Opened {
             val nodeId = replacing?.id ?: "node-${UUID.randomUUID().toString().take(8)}"
             val uploadId = call(Point.BEGIN, { world.begin(nodeId, replacing != null, folder.id) }, ::refuse)
             // As the vault does: a begin its run can't record, a part that fails, a completion its run refuses, abort.

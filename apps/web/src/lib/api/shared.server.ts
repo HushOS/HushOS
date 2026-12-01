@@ -437,6 +437,9 @@ export const uploadNodeSchema = t.Union([
         expectedVersionId: t.Nullable(uuidSchema),
         // An editor's save: the folder the file was in when it was checked (begin and complete refuse a move).
         expectedParentId: t.Optional(t.Nullable(uuidSchema)),
+        // A save from an editing session, and the session's own version it amends (docs/editing-design.md section 6).
+        editSessionId: t.Optional(t.Nullable(uuidSchema)),
+        amends: t.Optional(t.Nullable(uuidSchema)),
     }),
 ]);
 export const partSchema = t.Object({

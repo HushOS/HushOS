@@ -14,6 +14,7 @@ import com.hushos.app.data.transfers.SaveRunWriter
 import com.hushos.app.data.transfers.SaveSource
 import com.hushos.app.data.transfers.SaveSources
 import com.hushos.app.data.trust.Prior
+import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.SaveStale
 import com.hushos.app.data.vault.Vault
@@ -213,6 +214,8 @@ class TextEditingTest {
     private class Bench : SaveRunWriter {
         override val account: String? = "me"
         val versions = mutableMapOf<String, MutableList<Pair<String, ByteArray>>>()
+        /* The editing session each version was saved in: an amend replaces only its own session's version. */
+        val sessionOf = mutableMapOf<String, String>()
         val names = mutableMapOf<String, String>()
         val copies = mutableListOf<Prior?>()
         val planned = mutableListOf<List<PlannedResult>>()
@@ -247,16 +250,22 @@ class TextEditingTest {
         override fun names(folder: Opened): List<String> = names.values.toList()
         override fun makeFolder(folder: Opened, name: String, copy: Prior?, minted: (String) -> Unit): Opened = error("not asked")
         override fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
-                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened {
+                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                                  editSession: EditSessionSave?): Opened {
             val n = ++count
             copies += copy
             if (refused) throw NotAuthenticated()
             if (replacing != null) {
                 val list = versions[replacing.id] ?: throw SaveStale(null)
                 if (list.last().first != startedFrom) throw SaveStale(list.last().first)
+                // An amend as the server takes it: only the session's own version, current.
+                val amends = editSession?.amends
+                if (amends != null && (amends != list.last().first || sessionOf[amends] != editSession.id)) throw SaveStale(list.last().first)
                 onBegun(Vault.BegunIds("ws", "up-$n", replacing.id, "v$n"))
                 onCompleting("up-$n")
+                if (amends != null) list.removeAt(list.size - 1)
                 list.add("v$n" to bytes)
+                editSession?.let { sessionOf["v$n"] = it.id }
                 theirsAfterLanding?.let { theirsAfterLanding = null; theirs(replacing.id, it) }
                 return file(replacing.id)
             }
@@ -284,6 +293,59 @@ class TextEditingTest {
             bench.planned += results
             SaveRun.start(bench, targets, results, journal)
         }
+    }
+
+    /*
+     * One version per editing session (docs/editing-design.md section 3), as the editor saves (SaveSession.save before,
+     * saved after): three saves leave the opened version and one more; ten minutes idle starts a new session; Save on top is
+     * a new version after theirs, which later saves amend. Fails if a later save stacks a version, or amends someone else's.
+     */
+    private fun editorSave(bench: Bench, file: Opened, text: String, from: String?, session: SaveSession, now: Long): Pair<String?, SaveSession> {
+        val (using, send) = session.save(from, now)
+        val saved = TextSave.version(text.encodeToByteArray(), file, folder, from, start(bench), session = send)
+        val versionId = (saved as? TextSaved.Saved)?.versionId ?: throw SaveStale((saved as TextSaved.Stale).currentVersionId)
+        return versionId to using.saved(versionId, now)
+    }
+
+    @Test fun savesInOneSessionLeaveOneVersionAndAnIdleOneStartsAnother() {
+        val bench = Bench()
+        val file = bench.add("notes.txt", "start")
+        var at: Pair<String?, SaveSession> = file.node.currentVersion?.id to SaveSession()
+        listOf("one", "two", "three").forEachIndexed { i, text -> at = editorSave(bench, file, text, at.first, at.second, 1_000L + i) }
+        assertEquals(2, bench.versions.getValue(file.id).size)
+        assertEquals("start", bench.text(file.id, 0))
+        assertEquals("three", bench.text(file.id))
+        val before = at.second.id
+        at = editorSave(bench, file, "four", at.first, at.second, 1_002L + SaveSession.IDLE_MS)
+        assertTrue(at.second.id != before)
+        assertEquals(3, bench.versions.getValue(file.id).size)
+        at = editorSave(bench, file, "five", at.first, at.second, 1_003L + SaveSession.IDLE_MS)
+        assertEquals(3, bench.versions.getValue(file.id).size)
+        assertEquals("five", bench.text(file.id))
+    }
+
+    @Test fun saveOnTopIsANewVersionAfterTheirsAndLaterSavesAmendItNeverTheirs() {
+        val bench = Bench()
+        val file = bench.add("notes.txt", "start")
+        var at = editorSave(bench, file, "mine", file.node.currentVersion?.id, SaveSession(), 1_000L)
+        val theirs = bench.theirs(file.id, "theirs")
+        // Their version is current: amending mine is refused, nothing lands over theirs.
+        val (_, send) = at.second.save(at.first, 1_001L)
+        assertEquals(TextSaved.Stale(theirs), TextSave.version("x".encodeToByteArray(), file, folder, at.first, start(bench), session = send))
+        at = editorSave(bench, file, "mine on top", theirs, at.second, 1_002L)
+        at = editorSave(bench, file, "mine later", at.first, at.second, 1_003L)
+        assertEquals("theirs", bench.text(file.id, -2))
+        assertEquals("mine later", bench.text(file.id))
+        assertEquals(4, bench.versions.getValue(file.id).size)
+    }
+
+    /* A save whose version can't be told, or a session with no save yet, amends nothing. */
+    @Test fun aSessionAmendsOnlyTheVersionItSavedAndTheSaveStartsFrom() {
+        assertNull(SaveSession().save("v0", 1L).second.amends)
+        assertNull(SaveSession().saved(null, 1L).save(null, 1L).second.amends)
+        val saved = SaveSession().saved("v1", 1L)
+        assertEquals(EditSessionSave(saved.id, "v1"), saved.save("v1", 2L).second)
+        assertEquals(EditSessionSave(saved.id, null), saved.save("v-theirs", 2L).second)
     }
 
     @Test fun aSaveIsANewVersionHoldingExactlyTheEditedTextPlannedAsItsBytes() {

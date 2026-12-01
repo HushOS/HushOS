@@ -16,6 +16,7 @@ import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.trust.Prior
+import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.ResultLanded
 import com.hushos.app.data.vault.SaveRekeyed
@@ -357,7 +358,8 @@ interface SaveRunWriter {
     /* `minted` hears the folder's id before its creation is sent (the run records it first); a throw sends nothing. */
     fun makeFolder(folder: Opened, name: String, copy: Prior?, minted: (String) -> Unit): Opened
     fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
-                     thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened
+                     thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                     editSession: EditSessionSave? = null): Opened
     /* A new file streamed as it is made (Vault.uploadStreamed): read once, in order, never held whole. Only the vault streams. */
     fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?, onBegun: (Vault.BegunIds) -> Unit,
                        onCompleting: (String) -> Unit): Opened = throw UnsupportedOperationException("This writer doesn’t stream.")
@@ -1255,16 +1257,20 @@ class SaveRun private constructor(
         upload(Body.Stream(stream), given, mime, into, null, null, copy, null, tracked)
     }
 
-    /* A new version of `file` (in `folder`), unless someone else saved since the work started from `startedFrom`. */
+    /*
+     * A new version of `file` (in `folder`), unless someone else saved since the work started from `startedFrom`; an editor's
+     * save names its session (`editSession`), and a later save in it amends the session's version.
+     */
     fun version(bytes: ByteArray, file: Opened, folder: Opened, startedFrom: String?, sources: SaveSources, mime: String? = null,
-                thumbnail: ByteArray? = null): VersionSaved = onItsWay {
+                thumbnail: ByteArray? = null, editSession: EditSessionSave? = null): VersionSaved = onItsWay {
         inRun(folder, file)
         open()
         val copy = SaveRuns.signing(sources)
         val thumb = takeThumbnail(thumbnail)
         try {
             val minted = java.util.concurrent.atomic.AtomicReference<String?>(null)
-            val landed = upload(Body.Bytes(bytes), file.name, mime ?: file.metadata.mime, folder, file, startedFrom, copy, thumb, tracked = false, minted = minted)
+            val landed = upload(Body.Bytes(bytes), file.name, mime ?: file.metadata.mime, folder, file, startedFrom, copy, thumb, tracked = false, minted = minted,
+                editSession = editSession)
             VersionSaved.Saved(landed, minted.get())
         } catch (stale: SaveStale) {
             // Nothing was published: its thumbnail's room is the next try's (Save on top, Save as a copy).
@@ -1280,9 +1286,11 @@ class SaveRun private constructor(
     }
 
     private fun upload(body: Body, name: String, mime: String?, folder: Opened, given: Opened?, startedFrom: String?, copy: Prior?,
-                       thumbnail: ByteArray?, tracked: Boolean, minted: java.util.concurrent.atomic.AtomicReference<String?>? = null): Opened {
+                       thumbnail: ByteArray?, tracked: Boolean, minted: java.util.concurrent.atomic.AtomicReference<String?>? = null,
+                       editSession: EditSessionSave? = null): Opened {
         // On its way as its file() or version() call (onItsWay).
         var replacing = given
+        var session = editSession
         var folderNow = folder
         var since: Long? = null
         var attempt = 0
@@ -1299,7 +1307,7 @@ class SaveRun private constructor(
                 val onCompleting: (String) -> Unit = { uploadId -> completingNow(uploadId) }
                 val landed = when (body) {
                     is Body.Bytes -> writer.uploadResult(body.bytes, name, mime, folderNow, replacing, startedFrom, copy, thumbnail,
-                        onBegun = onBegun, onCompleting = onCompleting)
+                        onBegun = onBegun, onCompleting = onCompleting, editSession = session)
                     is Body.Stream -> {
                         // Read once: sealed afresh after its first bytes went (a key change), it can't be sent again.
                         if (body.stream.started) throw stop(SaveRunStopped.Reason.FAILED, EntryStreamFailure.Again().message)
@@ -1342,6 +1350,9 @@ class SaveRun private constructor(
                     runCatching { settled(started, null, false) }
                     if (rekeyed) {
                         if (++rekeys > 3) throw stop(SaveRunStopped.Reason.FAILED, SaveRuns.reason(error))
+                        // Refused again with its version still current after a fresh look: the session's version no longer
+                        // takes an amend (past the hour). Saved as a new version after it instead (the web's transfers.ts).
+                        if (rekeys >= 2 && session?.amends != null) session = session.copy(amends = null)
                     } else {
                         val start = since ?: now()
                         since = start
@@ -1552,12 +1563,13 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
     }
 
     override fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
-                              thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened {
+                              thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                              editSession: EditSessionSave?): Opened {
         heldExactly(folder)
         replacing?.let { heldExactly(it) }
         // The folder checked, passed through to the key wrap and the begin: never resolved again by its id.
         return vault.uploadResult(bytes, name, mime, folder.id, replacing, startedFrom, copy, thumbnail = thumbnail, onBegun = onBegun, onCompleting = onCompleting,
-            held = folder)
+            held = folder, editSession = editSession)
     }
 
     override fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?,

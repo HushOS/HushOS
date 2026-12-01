@@ -1372,6 +1372,13 @@ export type UploadBeginInput = {
               keyEpoch: number;
               expectedVersionId: string | null;
               expectedParentId?: string | null;
+              /*
+               * A save from an editing session (docs/editing-design.md sections 3 and 6): the
+               * session's random id, and the session's own version this save amends (it must be
+               * `expectedVersionId`, current, this account's, made in this session within the hour).
+               */
+              editSessionId?: string | null;
+              amends?: string | null;
           };
     versionId: string;
     versionIdSeed?: string;
@@ -1508,6 +1515,8 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
         { kind: 'version', id: input.versionId, seed: input.versionIdSeed },
         { kind: 'object', id: input.objectId, seed: input.objectIdSeed },
     ]);
+    if (input.node.existing && input.node.amends && !input.node.editSessionId)
+        throw new DriveError('invalid', 'Only a save in an editing session amends a version.');
     if (input.node.existing) await requireAccess(userId, workspaceId, input.node.id, 'editor');
     else await requireAccess(userId, workspaceId, input.node.parentId, 'editor');
     // A move is between the mover's own workspaces (their files, their family's folders), never
@@ -1537,6 +1546,12 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
                   expectedVersionId: input.node.expectedVersionId,
                   ...(input.node.expectedParentId && {
                       expectedParentId: input.node.expectedParentId,
+                  }),
+                  ...(input.node.editSessionId && {
+                      editSession: {
+                          id: input.node.editSessionId,
+                          amends: input.node.amends ?? null,
+                      },
                   }),
               }
             : {
@@ -1585,7 +1600,14 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
             case 'too-deep':
                 throw tooDeep();
             case 'stale':
-                throw stale();
+                // A new version names the one current now ({ currentVersionId }, null for a file
+                // gone from the folder its save was held to): someone else's, or still the one the
+                // save started from (a key that moved, an amend refused).
+                throw stale(
+                    'currentVersionId' in result
+                        ? { currentVersionId: result.currentVersionId }
+                        : undefined,
+                );
             case 'bad-signature':
                 throw badSignature();
             case 'conflict':

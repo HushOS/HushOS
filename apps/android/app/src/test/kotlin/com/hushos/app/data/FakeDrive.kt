@@ -792,13 +792,18 @@ class FakeDrive : AutoCloseable {
                 // A new version of a file at a key epoch it no longer has (a key change re-keyed it since): `stale`, as
                 // packages/db/src/drive.ts beginUpload answers.
                 body.optJSONObject("node")?.takeIf { it.optBoolean("existing") }?.let { n ->
-                    if (nodes[n.getString("id")]?.keyEpoch != n.getLong("keyEpoch"))
-                        return 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it.")
+                    // Every `stale` names the version current now (`currentVersionId`), null for a file gone from its folder.
+                    val current = nodes[n.getString("id")]?.version?.id
+                    fun stale(named: String?) = 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it.")
+                        .put("data", JSONObject().put("currentVersionId", named ?: JSONObject.NULL))
+                    if (nodes[n.getString("id")]?.keyEpoch != n.getLong("keyEpoch")) return stale(current)
                     // A version held to the folder its save checked (`expectedParentId`), as beginUpload answers: `stale` once moved
                     // or in the trash.
                     if (n.has("expectedParentId") && !n.isNull("expectedParentId") && nodes[n.getString("id")]?.let { held ->
                             held.parentId != n.getString("expectedParentId") || held.trashedAt != null || above(held).any { it.trashedAt != null } } != false)
-                        return 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it.")
+                        return stale(null)
+                    // The version the save started from, still current, as beginUpload checks it.
+                    if ((if (n.isNull("expectedVersionId")) null else n.getString("expectedVersionId")) != current) return stale(current)
                 }
                 // A new file sealed under its folder's key as it is now, or `stale`.
                 body.optJSONObject("node")?.takeIf { !it.optBoolean("existing") && it.has("parentKeyEpoch") }?.let { n ->

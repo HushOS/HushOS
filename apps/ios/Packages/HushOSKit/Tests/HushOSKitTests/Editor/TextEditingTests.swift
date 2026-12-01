@@ -272,6 +272,8 @@ actor TextBench: SaveRunWriter {
         throw DriveAPIError.transport("Not streamed here.")
     }
     var versions: [String: [(id: String, bytes: Data)]] = [:]
+    /* The editing session each version was saved in, by version id: an amend replaces only its own session's version. */
+    var sessionOf: [String: String] = [:]
     var names: [String: String] = [:]
     var signed: [(metadata: Signing, version: Signing)] = []
     /* Someone else saves right after this one lands, before its reply is read (the reply row shows theirs). */
@@ -309,7 +311,8 @@ actor TextBench: SaveRunWriter {
         throw DriveAPIError.server(400, "not asked")
     }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
-                      signing: (metadata: Signing, version: Signing), onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                      signing: (metadata: Signing, version: Signing), editSession: EditSessionSave?,
+                      onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                       onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         count += 1
         signed.append(signing)
@@ -317,10 +320,16 @@ actor TextBench: SaveRunWriter {
         if let replacing {
             guard let list = versions[replacing.id] else { throw SaveStale(currentVersionId: nil) }
             if list.last!.id != startedFrom { throw SaveStale(currentVersionId: list.last!.id) }
+            // An amend as the server takes it: only the session's own version, current.
+            if let amends = editSession?.amends, amends != list.last!.id || sessionOf[amends] != editSession?.id {
+                throw SaveStale(currentVersionId: list.last!.id)
+            }
             let minted = "v\(count)"
             try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(count)", nodeId: replacing.id, versionId: minted))
             try onCompleting("up-\(count)")
+            if editSession?.amends != nil { versions[replacing.id]!.removeLast() }
             versions[replacing.id]!.append((minted, bytes))
+            if let session = editSession { sessionOf[minted] = session.id }
             if let theirs = theirsAfterLanding {
                 theirsAfterLanding = nil
                 _ = self.theirs(replacing.id, theirs)
@@ -403,6 +412,68 @@ actor TextBench: SaveRunWriter {
         #expect(!TextEditing.speaksFor(theirs, versionId: mine, at: destination))
         #expect(!TextEditing.speaksFor(file, versionId: nil, at: destination))
         #expect(!TextEditing.speaksFor(file, versionId: mine, at: EditDestination(of: opened("x", parent: "elsewhere", version: "v", name: "x"))))
+    }
+
+    /*
+     * One version per editing session (docs/editing-design.md section 3), as the editor saves (SaveSession before, saved
+     * after): three saves leave the opened version and one more; ten minutes idle starts a new session; Save on top is a
+     * new version after theirs, which later saves amend. Fails if a later save stacks a version, or amends someone else's.
+     */
+    private func editorSave(_ bench: TextBench, _ file: Opened, _ text: String, from: String?, session: SaveSession, at now: Date) async throws
+        -> (versionId: String?, session: SaveSession)
+    {
+        let (using, send) = session.save(from: from, at: now)
+        let saved = try await TextSave.version(Data(text.utf8), of: file, in: opened("f"), startedFrom: from, start: start(bench), session: send)
+        guard case .saved(_, let versionId) = saved else { throw SaveStale(currentVersionId: nil) }
+        return (versionId, using.saved(versionId, at: now))
+    }
+
+    @Test func savesInOneSessionLeaveOneVersionAndAnIdleOneStartsAnother() async throws {
+        let bench = TextBench()
+        let file = await bench.add("notes.txt", "start")
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        var at: (versionId: String?, session: SaveSession) = (file.node.currentVersion?.id, SaveSession())
+        for (i, text) in ["one", "two", "three"].enumerated() {
+            at = try await editorSave(bench, file, text, from: at.versionId, session: at.session, at: t0.addingTimeInterval(Double(i)))
+        }
+        #expect(await bench.versions[file.id]?.count == 2)
+        #expect(await bench.text(file.id, at: 0) == "start")
+        #expect(await bench.text(file.id) == "three")
+        // Ten minutes without a save: a new session, a new version; the save after it amends that one.
+        let before = at.session.id
+        at = try await editorSave(bench, file, "four", from: at.versionId, session: at.session, at: t0.addingTimeInterval(2 + SaveSession.idle))
+        #expect(at.session.id != before)
+        #expect(await bench.versions[file.id]?.count == 3)
+        at = try await editorSave(bench, file, "five", from: at.versionId, session: at.session, at: t0.addingTimeInterval(3 + SaveSession.idle))
+        #expect(await bench.versions[file.id]?.count == 3)
+        #expect(await bench.text(file.id) == "five")
+    }
+
+    @Test func saveOnTopIsANewVersionAfterTheirsAndLaterSavesAmendItNeverTheirs() async throws {
+        let bench = TextBench()
+        let file = await bench.add("notes.txt", "start")
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        var at = try await editorSave(bench, file, "mine", from: file.node.currentVersion?.id, session: SaveSession(), at: t0)
+        let theirs = await bench.theirs(file.id, "theirs")
+        // Their version is current: amending mine is refused, nothing lands over theirs.
+        let (_, send) = at.session.save(from: at.versionId, at: t0.addingTimeInterval(1))
+        #expect(try await TextSave.version(Data("x".utf8), of: file, in: opened("f"), startedFrom: at.versionId, start: start(bench), session: send)
+            == .stale(currentVersionId: theirs))
+        at = try await editorSave(bench, file, "mine on top", from: theirs, session: at.session, at: t0.addingTimeInterval(2))
+        at = try await editorSave(bench, file, "mine later", from: at.versionId, session: at.session, at: t0.addingTimeInterval(3))
+        #expect(await bench.text(file.id, at: -2) == "theirs")
+        #expect(await bench.text(file.id) == "mine later")
+        #expect(await bench.versions[file.id]?.count == 4)
+    }
+
+    /* A save whose version can't be told, or a session with no save yet, amends nothing. */
+    @Test func aSessionAmendsOnlyTheVersionItSavedAndTheSaveStartsFrom() {
+        let now = Date()
+        #expect(SaveSession().save(from: "v0", at: now).send.amends == nil)
+        #expect(SaveSession().saved(nil, at: now).save(from: nil, at: now).send.amends == nil)
+        let saved = SaveSession().saved("v1", at: now)
+        #expect(saved.save(from: "v1", at: now).send == EditSessionSave(id: saved.id, amends: "v1"))
+        #expect(saved.save(from: "v-theirs", at: now).send == EditSessionSave(id: saved.id, amends: nil))
     }
 
     /* Someone else saved right after this landed: the next save must start from this save's version, not theirs. */

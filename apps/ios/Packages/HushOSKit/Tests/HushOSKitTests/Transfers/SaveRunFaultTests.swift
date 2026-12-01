@@ -227,7 +227,8 @@ struct FaultyDrive: SaveRunWriter {
         return opened(id, parent: folder.id)
     }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
-                      signing: (metadata: Signing, version: Signing), onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                      signing: (metadata: Signing, version: Signing), editSession: EditSessionSave?,
+                      onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                       onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         let nodeId = replacing?.id ?? "node-\(UUID().uuidString.prefix(8))"
         let version = replacing != nil

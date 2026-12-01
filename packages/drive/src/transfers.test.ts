@@ -2397,8 +2397,16 @@ describe('produced results', () => {
         expect(h.item(id!).name).toBe('doc (conflict copy).txt');
     });
 
-    test('the work started from an older version than the file as held: stale before anything is sealed or begun', async () => {
-        const h = harness({ serverVersion: () => 'v2', ...listedAt(() => 'v2') });
+    test('the work started from an older version than the file as held: the server refuses it, naming the current one', async () => {
+        const looked: boolean[] = [];
+        const h = harness({
+            serverVersion: () => 'v2',
+            staleNamesCurrent: true,
+            openNodes: async () => {
+                looked.push(true);
+                return { parent: node('root', null), replaces: fileAt('v2') };
+            },
+        });
         const [id] = h.manager.enqueue([
             {
                 file: memory('doc.txt'),
@@ -2409,8 +2417,134 @@ describe('produced results', () => {
         ]);
         await settle(2_000);
         expect(h.item(id!).stale).toEqual({ currentVersionId: 'v2', released: true });
-        expect(h.server.begins).toEqual([]);
-        expect(h.calls).not.toContain('driveUploadPrepare');
+        // The server's word, as it named it: no look of this device's own decides it.
+        expect(h.server.begins.map((begin) => begin.node)).toMatchObject([
+            { existing: true, expectedVersionId: 'v1' },
+        ]);
+        expect(looked).toEqual([]);
+        expect(h.server.uploads.size).toBe(0);
+    });
+
+    test('a listing behind the version the work started from is no reason to refuse: the server takes it', async () => {
+        // The editor just saved v2; the folder's listing it was handed still shows v1.
+        const h = harness({ serverVersion: () => 'v2', staleNamesCurrent: true });
+        const [id] = h.manager.enqueue([
+            {
+                file: memory('doc.txt'),
+                parent: node('root', null),
+                replaces: fileAt('v1'),
+                produced: { startedFrom: 'v2' },
+            },
+        ]);
+        await settle(5_000);
+        expect(h.item(id!).status).toBe('done');
+        expect(h.item(id!).stale ?? null).toBeNull();
+    });
+
+    test('an editor’s save names its session and the version it amends; any other replacement a fresh session of its own', async () => {
+        const h = harness({ serverVersion: () => 'v1', ...listedAt(() => 'v1') });
+        for (const produced of [
+            { startedFrom: 'v1', editSession: { id: 'session-1', amends: 'v1' } },
+            { startedFrom: 'v1' },
+            undefined,
+            undefined,
+        ])
+            h.manager.enqueue([
+                {
+                    file: memory('doc.txt'),
+                    parent: node('root', null),
+                    replaces: fileAt('v1'),
+                    ...(produced && { produced }),
+                },
+            ]);
+        await settle(5_000);
+        const nodes = h.server.begins.map(
+            (begin) => begin.node as { editSessionId?: string; amends?: string | null },
+        );
+        expect(nodes).toHaveLength(4);
+        expect(nodes[0]).toMatchObject({ editSessionId: 'session-1', amends: 'v1' });
+        // Never an amend, each a session nobody else names: a first editor's save looks like these.
+        const fresh = nodes.slice(1).map((n) => n.editSessionId);
+        for (const n of nodes.slice(1)) expect(n.amends).toBeNull();
+        for (const id of fresh) expect(id).toMatch(/^[0-9a-f-]{36}$/);
+        expect(new Set(fresh).size).toBe(3);
+    });
+
+    test('an amend refused while its version is still current is looked at again, then saved as a new version', async () => {
+        const h = harness({
+            serverVersion: () => 'v1',
+            staleNamesCurrent: true,
+            ...listedAt(() => 'v1'),
+        });
+        const begin = h.api.beginUpload;
+        // The session's version is current, but the server no longer takes the amend (past the hour).
+        h.api.beginUpload = async (ws, input) => {
+            if (input.node.existing && input.node.amends) {
+                h.server.begins.push(input);
+                throw new DriveApiError('This item changed since you last saw it.', 'stale', 409, {
+                    currentVersionId: 'v1',
+                });
+            }
+            return begin(ws, input);
+        };
+        const [id] = h.manager.enqueue([
+            {
+                file: memory('doc.txt'),
+                parent: node('root', null),
+                replaces: fileAt('v1'),
+                produced: { startedFrom: 'v1', editSession: { id: 'session-1', amends: 'v1' } },
+            },
+        ]);
+        await settle(5_000);
+        expect(h.item(id!).status).toBe('done');
+        expect(h.item(id!).stale ?? null).toBeNull();
+        const sent = h.server.begins.map(
+            (b) => b.node as { editSessionId?: string; amends?: string | null },
+        );
+        expect(sent.map((n) => n.amends)).toEqual(['v1', 'v1', null]);
+        expect(new Set(sent.map((n) => n.editSessionId))).toEqual(new Set(['session-1']));
+    });
+
+    test('a key that moved under an amend is looked up again and the amend kept', async () => {
+        let keyEpoch = 1;
+        const h = harness({
+            serverVersion: () => 'v1',
+            staleNamesCurrent: true,
+            openNodes: async () => ({
+                parent: node('root', null),
+                replaces: { ...fileAt('v1'), keyEpoch },
+            }),
+        });
+        const begin = h.api.beginUpload;
+        h.api.beginUpload = async (ws, input) => {
+            if (input.node.existing && input.node.keyEpoch !== keyEpoch) {
+                h.server.begins.push(input);
+                throw new DriveApiError('This item changed since you last saw it.', 'stale', 409, {
+                    currentVersionId: 'v1',
+                });
+            }
+            return begin(ws, input);
+        };
+        keyEpoch = 2;
+        const [id] = h.manager.enqueue([
+            {
+                file: memory('doc.txt'),
+                parent: node('root', null),
+                replaces: fileAt('v1'),
+                produced: { startedFrom: 'v1', editSession: { id: 'session-1', amends: 'v1' } },
+            },
+        ]);
+        await settle(5_000);
+        expect(h.item(id!).status).toBe('done');
+        expect(
+            h.server.begins.map((b) => {
+                const n = b.node as { keyEpoch: number; amends?: string | null };
+                return [n.keyEpoch, n.amends];
+            }),
+        ).toEqual([
+            [1, 'v1'],
+            [2, 'v1'],
+        ]);
     });
 
     test('a begin refused only for the file’s key, its version the same, is sealed afresh, never taken for a race', async () => {
