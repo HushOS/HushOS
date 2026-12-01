@@ -1,0 +1,51 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/PdfPages.kt
+  s_c60e24772e04af::t_b69528fba329f0 48-52
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/PdfPagesTest.kt
+  s_c60e24772e04af::t_0c163ee509840d 242-245,247,249-251,253-254
+apps/ios/App/Viewers/PdfPagesSheet.swift
+  s_c60e24772e04af::t_9cf91b01fcc583 351-353
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/PdfPages.swift
+  s_c60e24772e04af::t_86690768a5e216 203-204,207
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/PdfPagesTests.swift
+  s_c60e24772e04af::t_12d2aaa8fd958e 276-298
+apps/web/src/lib/pdf-tools/inflate.test.ts
+  s_c60e24772e04af::t_9837c8e167535c 45-50
+apps/web/src/lib/pdf-tools/inflate.ts
+  s_c60e24772e04af::t_10240d0a10342a 100-105
+apps/web/src/lib/pdf-tools/make.test.ts
+  s_c60e24772e04af::t_5a7af7ba3390bb 34-37,41-47,109,216-218
+apps/web/src/lib/pdf-tools/make.ts
+  s_c60e24772e04af::t_7d1cfa2688c948 474,479
+apps/web/src/lib/pdf-tools/structure.test.ts
+  s_c60e24772e04af::t_a4eb531161650e 6,246-261
+apps/web/src/lib/pdf-tools/structure.ts
+  s_c60e24772e04af::t_2ec56e7c24193c 141-142,149-150,172-175,179-196,217-219,252,254,469-471
+crates/hushos-core/src/tools/pdf_tools.rs
+  s_c60e24772e04af::t_822b68d351fa22 293-295,298-299,302,307,309,340-346,350,376-379,381-387,390-399,403,407-409,413-432,438,449,1195-1201
+crates/hushos-core/src/tools/pdf_tools/tests.rs
+  s_c60e24772e04af::t_d62e13d1e3fef8 122,128-131,148
+docs/file-tools-design.md
+  s_c60e24772e04af::t_a05a8414d2f4da 641-642,647-648
+e2e/fixtures/pdfs/crop-no-media.pdf
+  s_c60e24772e04af::t_7d588b8be49200 1-45
+e2e/fixtures/pdfs/expected.json
+  s_c60e24772e04af::t_10e60304786e25 387-422,1158-1182
+e2e/fixtures/pdfs/make.py
+  s_c60e24772e04af::t_8c74dc7c08a4ee 542-616,733-736,759-761,818
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bca490ce9dddc880d62d11e58938b850e242509d",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
