@@ -66,3 +66,65 @@ describe('sortNodesBy', () => {
         ]);
     });
 });
+
+describe('sortNodesBy kind', () => {
+    // Shuffled on purpose: one file of most kinds, three images, two of no known type, and a
+    // folder whose name ends like an archive.
+    const mixed = [
+        node('clip.mov', 'file', '2026-09-20T10:00:00Z', 1),
+        node('payload.bin', 'file', '2026-09-20T10:00:00Z', 1),
+        node('b.png', 'file', '2026-09-20T10:00:00Z', 1),
+        node('Zeta', 'folder', '2026-09-20T10:00:00Z', null),
+        node('budget.xlsx', 'file', '2026-09-20T10:00:00Z', 1),
+        node('a10.PNG', 'file', '2026-09-20T10:00:00Z', 1),
+        node('Report.pdf', 'file', '2026-09-20T10:00:00Z', 1),
+        node('README', 'file', '2026-09-20T10:00:00Z', 1),
+        node('main.rs', 'file', '2026-09-20T10:00:00Z', 1),
+        node('Shots.zip', 'folder', '2026-09-20T10:00:00Z', null),
+        node('a2.jpg', 'file', '2026-09-20T10:00:00Z', 1),
+        node('song.mp3', 'file', '2026-09-20T10:00:00Z', 1),
+        node('notes.md', 'file', '2026-09-20T10:00:00Z', 1),
+        node('deck.key', 'file', '2026-09-20T10:00:00Z', 1),
+        node('backup.tar.gz', 'file', '2026-09-20T10:00:00Z', 1),
+    ];
+
+    test('folders first by name, then files grouped by kind A to Z, names in natural order within a kind, unknown types last', () => {
+        expect(names(sortNodesBy(mixed, { key: 'kind', ascending: true }))).toEqual([
+            'Shots.zip',
+            'Zeta',
+            'backup.tar.gz', // Archive
+            'song.mp3', // Audio
+            'main.rs', // Code
+            'notes.md', // Document
+            'a2.jpg', // Image
+            'a10.PNG',
+            'b.png',
+            'Report.pdf', // PDF
+            'deck.key', // Presentation
+            'budget.xlsx', // Spreadsheet
+            'clip.mov', // Video
+            'payload.bin', // Other
+            'README',
+        ]);
+    });
+
+    test('descending reverses the kinds but keeps folders first and names A to Z within each kind', () => {
+        expect(names(sortNodesBy(mixed, { key: 'kind', ascending: false }))).toEqual([
+            'Shots.zip',
+            'Zeta',
+            'payload.bin', // Other
+            'README',
+            'clip.mov', // Video
+            'budget.xlsx',
+            'deck.key',
+            'Report.pdf',
+            'a2.jpg', // Image
+            'a10.PNG',
+            'b.png',
+            'notes.md',
+            'main.rs',
+            'song.mp3',
+            'backup.tar.gz', // Archive
+        ]);
+    });
+});

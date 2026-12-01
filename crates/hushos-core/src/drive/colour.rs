@@ -128,60 +128,118 @@ pub fn swatch_argb(colour: String) -> u32 {
     argb(0.74, 0.13 * strength, hue)
 }
 
-/// A file's type colour as an OKLCH hue, by extension: the twin of `fileTypeHue` in
-/// `packages/drive/src/colour.ts`. A type not listed keeps the plain ink label.
-const FILE_TYPE_HUES: [(&str, f64); 45] = [
-    ("pdf", 25.0),
-    ("doc", 255.0),
-    ("docx", 255.0),
-    ("odt", 255.0),
-    ("rtf", 255.0),
-    ("txt", 255.0),
-    ("md", 255.0),
-    ("pages", 255.0),
-    ("xls", 145.0),
-    ("xlsx", 145.0),
-    ("ods", 145.0),
-    ("csv", 145.0),
-    ("tsv", 145.0),
-    ("numbers", 145.0),
-    ("ppt", 55.0),
-    ("pptx", 55.0),
-    ("odp", 55.0),
-    ("key", 55.0),
-    ("png", 160.0),
-    ("jpg", 160.0),
-    ("jpeg", 160.0),
-    ("heic", 160.0),
-    ("gif", 160.0),
-    ("webp", 160.0),
-    ("svg", 160.0),
-    ("mp4", 345.0),
-    ("mov", 345.0),
-    ("webm", 345.0),
-    ("mkv", 345.0),
-    ("mp3", 290.0),
-    ("m4a", 290.0),
-    ("wav", 290.0),
-    ("flac", 290.0),
-    ("zip", 85.0),
-    ("gz", 85.0),
-    ("tar", 85.0),
-    ("7z", 85.0),
-    ("rar", 85.0),
-    ("json", 200.0),
-    ("js", 200.0),
-    ("ts", 200.0),
-    ("html", 200.0),
-    ("css", 200.0),
-    ("py", 200.0),
-    ("rs", 200.0),
+/// What kind of file a name is, by its extension: the groups the type colours come in, and what a
+/// list sorted by kind groups its files by. Declared in that list's order, alphabetical by the
+/// kinds' names (the web's `FILE_KINDS` in `packages/drive/src/colour.ts`); a file of no listed
+/// type comes after them all, as Other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FileKind {
+    Archive,
+    Audio,
+    Code,
+    Document,
+    Image,
+    Pdf,
+    Presentation,
+    Spreadsheet,
+    Video,
+}
+
+/// Where a file of no listed type sits in a list sorted by kind: after every kind.
+const OTHER_RANK: u8 = FileKind::Video as u8 + 1;
+
+impl FileKind {
+    /// The kind's colour as an OKLCH hue: documents blue, spreadsheets green, slides orange, PDF
+    /// coral, pictures teal, video pink, audio violet, archives yellow, code cyan.
+    const fn hue(self) -> f64 {
+        match self {
+            Self::Pdf => 25.0,
+            Self::Document => 255.0,
+            Self::Spreadsheet => 145.0,
+            Self::Presentation => 55.0,
+            Self::Image => 160.0,
+            Self::Video => 345.0,
+            Self::Audio => 290.0,
+            Self::Archive => 85.0,
+            Self::Code => 200.0,
+        }
+    }
+}
+
+/// Each extension's kind: the twin of `FILE_TYPES` in `packages/drive/src/colour.ts`. A type not
+/// listed keeps the plain ink label and sorts as Other.
+const FILE_TYPES: [(&str, FileKind); 45] = [
+    ("pdf", FileKind::Pdf),
+    ("doc", FileKind::Document),
+    ("docx", FileKind::Document),
+    ("odt", FileKind::Document),
+    ("rtf", FileKind::Document),
+    ("txt", FileKind::Document),
+    ("md", FileKind::Document),
+    ("pages", FileKind::Document),
+    ("xls", FileKind::Spreadsheet),
+    ("xlsx", FileKind::Spreadsheet),
+    ("ods", FileKind::Spreadsheet),
+    ("csv", FileKind::Spreadsheet),
+    ("tsv", FileKind::Spreadsheet),
+    ("numbers", FileKind::Spreadsheet),
+    ("ppt", FileKind::Presentation),
+    ("pptx", FileKind::Presentation),
+    ("odp", FileKind::Presentation),
+    ("key", FileKind::Presentation),
+    ("png", FileKind::Image),
+    ("jpg", FileKind::Image),
+    ("jpeg", FileKind::Image),
+    ("heic", FileKind::Image),
+    ("gif", FileKind::Image),
+    ("webp", FileKind::Image),
+    ("svg", FileKind::Image),
+    ("mp4", FileKind::Video),
+    ("mov", FileKind::Video),
+    ("webm", FileKind::Video),
+    ("mkv", FileKind::Video),
+    ("mp3", FileKind::Audio),
+    ("m4a", FileKind::Audio),
+    ("wav", FileKind::Audio),
+    ("flac", FileKind::Audio),
+    ("zip", FileKind::Archive),
+    ("gz", FileKind::Archive),
+    ("tar", FileKind::Archive),
+    ("7z", FileKind::Archive),
+    ("rar", FileKind::Archive),
+    ("json", FileKind::Code),
+    ("js", FileKind::Code),
+    ("ts", FileKind::Code),
+    ("html", FileKind::Code),
+    ("css", FileKind::Code),
+    ("py", FileKind::Code),
+    ("rs", FileKind::Code),
 ];
 
-fn file_type_hue(name: &str) -> Option<f64> {
+fn file_kind(name: &str) -> Option<FileKind> {
     let dot = name.rfind('.').filter(|&at| at > 0)?;
     let extension = name[dot + 1..].to_ascii_lowercase();
-    FILE_TYPE_HUES.iter().find(|(ext, _)| *ext == extension).map(|&(_, hue)| hue)
+    FILE_TYPES.iter().find(|(ext, _)| *ext == extension).map(|&(_, kind)| kind)
+}
+
+fn file_type_hue(name: &str) -> Option<f64> {
+    file_kind(name).map(FileKind::hue)
+}
+
+/// Where a file sits in a list sorted by kind, from its name: Archive 0, Audio 1, Code 2, Document 3,
+/// Image 4, PDF 5, Presentation 6, Spreadsheet 7, Video 8, then 9 for any other file. The phones'
+/// Kind order, the web's `fileKindRank`; folders are never asked, as they come first in every order.
+/// Extensions are folded to lowercase ASCII only, as the web folds them.
+///
+/// ```
+/// use hushos_core::file_kind_rank;
+///
+/// assert_eq!(file_kind_rank("Report.PDF".into()), 5); // PDF
+/// assert_eq!(file_kind_rank("payload.bin".into()), 9); // no listed type: Other, after every kind
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn file_kind_rank(name: String) -> u8 {
+    file_kind(&name).map_or(OTHER_RANK, |kind| kind as u8)
 }
 
 /// A file's page mark in its type's colour, as ARGB: the label in every scheme, and the
@@ -333,28 +391,95 @@ mod tests {
         ] {
             assert_eq!(file_type_hue(name), Some(hue), "{name}");
         }
-        for name in ["README", ".env", "archive.unknownext", "trailing."] {
+        // "deck.\u{212A}ey" ends in the Kelvin sign, not a K: ASCII folding leaves it, as the web's does.
+        for name in ["README", ".env", "archive.unknownext", "trailing.", "deck.\u{212A}ey"] {
             assert_eq!(file_type_hue(name), None, "{name}");
             assert_eq!(sheet_shades(name.into()), None, "{name}");
         }
     }
 
-    #[test]
-    fn the_type_table_is_the_webs_entry_for_entry() {
+    /// Every kind in its declared order, with the name the web's tables give it.
+    const KINDS: [(FileKind, &str); 9] = [
+        (FileKind::Archive, "archive"),
+        (FileKind::Audio, "audio"),
+        (FileKind::Code, "code"),
+        (FileKind::Document, "document"),
+        (FileKind::Image, "image"),
+        (FileKind::Pdf, "pdf"),
+        (FileKind::Presentation, "presentation"),
+        (FileKind::Spreadsheet, "spreadsheet"),
+        (FileKind::Video, "video"),
+    ];
+
+    fn kind_name(kind: FileKind) -> &'static str {
+        KINDS.iter().find(|(k, _)| *k == kind).expect("a listed kind").1
+    }
+
+    /// The `key: value,` lines of one of `colour.ts`'s tables, quotes taken off both sides.
+    fn web_table(name: &str) -> Vec<(String, String)> {
         let web = include_str!("../../../../packages/drive/src/colour.ts");
-        let start = web.find("const FILE_TYPE_HUES").expect("the web's table");
+        let start = web.find(&format!("const {name}")).expect("the web's table");
         let body = &web[start..start + web[start..].find("};").expect("its end")];
-        let mut theirs: Vec<(String, f64)> = body
+        let mut entries: Vec<(String, String)> = body
             .lines()
             .filter_map(|line| line.trim().strip_suffix(','))
             .filter_map(|entry| entry.split_once(": "))
-            .map(|(ext, hue)| (ext.trim_matches('\'').to_owned(), hue.parse().expect("a hue")))
+            .map(|(key, value)| (key.trim_matches('\'').to_owned(), value.trim_matches('\'').to_owned()))
             .collect();
-        let mut ours: Vec<(String, f64)> =
-            FILE_TYPE_HUES.iter().map(|&(ext, hue)| (ext.to_owned(), hue)).collect();
-        theirs.sort_by(|a, b| a.0.cmp(&b.0));
-        ours.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.sort();
+        entries
+    }
+
+    #[test]
+    fn the_type_table_is_the_webs_entry_for_entry() {
+        let mut ours: Vec<(String, String)> =
+            FILE_TYPES.iter().map(|&(ext, kind)| (ext.to_owned(), kind_name(kind).to_owned())).collect();
+        ours.sort();
+        assert_eq!(ours, web_table("FILE_TYPES"));
+        let mut hues: Vec<(String, String)> =
+            KINDS.iter().map(|&(kind, name)| (name.to_owned(), kind.hue().to_string())).collect();
+        hues.sort();
+        assert_eq!(hues, web_table("KIND_HUES"));
+    }
+
+    #[test]
+    fn the_kinds_sort_in_the_webs_order_which_is_alphabetical() {
+        let web = include_str!("../../../../packages/drive/src/colour.ts");
+        let start = web.find("FILE_KINDS = [").expect("the web's order");
+        let body = &web[start..start + web[start..].find(']').expect("its end")];
+        let theirs: Vec<&str> = body.split('\'').skip(1).step_by(2).collect();
+        let ours: Vec<&str> = KINDS.iter().map(|&(_, name)| name).collect();
         assert_eq!(ours, theirs);
+        let mut alphabetical = ours.clone();
+        alphabetical.sort_unstable();
+        assert_eq!(ours, alphabetical);
+        for (rank, &(kind, name)) in KINDS.iter().enumerate() {
+            assert_eq!(kind as usize, rank, "{name} is declared where the list puts it");
+        }
+    }
+
+    #[test]
+    fn a_file_ranks_by_its_kind_and_an_unknown_one_comes_last() {
+        // One file of each kind, in the order a list sorted by kind shows them.
+        let ranks: Vec<u8> = [
+            "backup.tar.gz",
+            "song.FLAC",
+            "main.rs",
+            "notes.md",
+            "photo.heic",
+            "Report.pdf",
+            "deck.key",
+            "budget.xlsx",
+            "clip.mov",
+        ]
+        .into_iter()
+        .map(|name| file_kind_rank(name.into()))
+        .collect();
+        assert_eq!(ranks, (0..9).collect::<Vec<u8>>());
+        for name in ["README", ".env", "payload.bin", "trailing.", "photo.png.unknownext", "deck.\u{212A}ey"]
+        {
+            assert_eq!(file_kind_rank(name.into()), 9, "{name} is Other, after every kind");
+        }
     }
 
     /// WCAG contrast between two opaque ARGB colours.
@@ -367,7 +492,7 @@ mod tests {
     fn every_type_label_meets_contrast_for_its_text_in_every_scheme() {
         // The label's text is the surface: white in light, #1c1c1e (#2c2c2e in an iOS sheet) in dark,
         // #0a0a0b in dark high contrast. AA in the standard schemes, AAA in high contrast (DESIGN.md Colors).
-        for &(ext, _) in &FILE_TYPE_HUES {
+        for &(ext, _) in &FILE_TYPES {
             let s = sheet_shades(format!("a.{ext}")).unwrap();
             for (label, text, need, scheme) in [
                 (s.light_label, 0xFFFF_FFFF, 4.5, "light"),

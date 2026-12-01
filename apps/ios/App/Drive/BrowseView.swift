@@ -497,7 +497,7 @@ struct FolderView: View {
             ForEach(SortKey.allCases, id: \.self) { key in
                 Toggle(isOn: Binding(get: { sortKey == key }, set: { _ in
                     // The active key again reverses it; a new key starts the way people expect it.
-                    if sortKey == key { sortAscending.toggle() } else { sortKey = key; sortAscending = key == .name }
+                    if sortKey == key { sortAscending.toggle() } else { sortKey = key; sortAscending = key.startsAscending }
                 })) {
                     Text(key.label)
                     if sortKey == key { Text(key.direction(ascending: sortAscending)) }
@@ -733,51 +733,6 @@ private extension View {
             .background(Alpine.ground)
             .contentShape(.contextMenuPreview, NodeTile.halo)
             .padding(-Alpine.Space.s1)
-    }
-}
-
-/* What a folder list is ordered by. Folders come first whichever key is chosen, as every drive does it. */
-enum SortKey: String, CaseIterable {
-    // The raw values are what AppStorage kept before "Modified" became "Changed".
-    case name, modified, size
-
-    var label: String {
-        switch self {
-        case .name: return "Name"
-        case .modified: return "Changed"
-        case .size: return "Size"
-        }
-    }
-
-    /* The direction in words, as the board spells it. */
-    func direction(ascending: Bool) -> String {
-        switch self {
-        case .name: return ascending ? "A to Z" : "Z to A"
-        case .modified: return ascending ? "Oldest first" : "Newest first"
-        case .size: return ascending ? "Smallest first" : "Largest first"
-        }
-    }
-
-    func sort(_ items: [Opened], ascending: Bool) -> [Opened] {
-        items.sorted { a, b in
-            if a.isFolder != b.isFolder { return a.isFolder }
-            let before: Bool
-            switch self {
-            case .name:
-                let order = a.name.localizedStandardCompare(b.name)
-                if order == .orderedSame { return a.id < b.id }
-                before = order == .orderedAscending
-            case .modified:
-                let x = a.modified ?? .distantPast, y = b.modified ?? .distantPast
-                if x == y { return Opened.byName(a, b) }
-                before = x < y
-            case .size:
-                let x = a.size ?? 0, y = b.size ?? 0
-                if x == y { return Opened.byName(a, b) }
-                before = x < y
-            }
-            return ascending ? before : !before
-        }
     }
 }
 

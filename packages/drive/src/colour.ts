@@ -82,64 +82,109 @@ export function colourHue(colour: string): { hue: number; strength: number } {
 }
 
 /*
- * A file's type colour, the OKLCH hue its page mark's label (and, faintly, its sheet)
- * takes: documents blue, spreadsheets green, slides orange, PDF coral, pictures teal,
- * video pink, audio violet, archives yellow, code cyan. A type not listed keeps the
- * plain ink label. The Rust core keeps the twin (colour.rs FILE_TYPE_HUES).
+ * What kind of file a name is, by its extension: the groups the type colours come in, and
+ * what a folder list sorted by Kind groups its files by. In that list's order, alphabetical
+ * by the kinds' names; a file of no listed type comes after them all, as Other. The Rust
+ * core keeps the twin (colour.rs FileKind), and its tests read these tables.
  */
-const FILE_TYPE_HUES: Record<string, number> = {
+export const FILE_KINDS = [
+    'archive',
+    'audio',
+    'code',
+    'document',
+    'image',
+    'pdf',
+    'presentation',
+    'spreadsheet',
+    'video',
+] as const;
+export type FileKind = (typeof FILE_KINDS)[number];
+
+/*
+ * A kind's type colour, the OKLCH hue its page mark's label (and, faintly, its sheet)
+ * takes: documents blue, spreadsheets green, slides orange, PDF coral, pictures teal,
+ * video pink, audio violet, archives yellow, code cyan.
+ */
+const KIND_HUES: Record<FileKind, number> = {
+    archive: 85,
+    audio: 290,
+    code: 200,
+    document: 255,
+    image: 160,
     pdf: 25,
-    doc: 255,
-    docx: 255,
-    odt: 255,
-    rtf: 255,
-    txt: 255,
-    md: 255,
-    pages: 255,
-    xls: 145,
-    xlsx: 145,
-    ods: 145,
-    csv: 145,
-    tsv: 145,
-    numbers: 145,
-    ppt: 55,
-    pptx: 55,
-    odp: 55,
-    key: 55,
-    png: 160,
-    jpg: 160,
-    jpeg: 160,
-    heic: 160,
-    gif: 160,
-    webp: 160,
-    svg: 160,
-    mp4: 345,
-    mov: 345,
-    webm: 345,
-    mkv: 345,
-    mp3: 290,
-    m4a: 290,
-    wav: 290,
-    flac: 290,
-    zip: 85,
-    gz: 85,
-    tar: 85,
-    '7z': 85,
-    rar: 85,
-    json: 200,
-    js: 200,
-    ts: 200,
-    html: 200,
-    css: 200,
-    py: 200,
-    rs: 200,
+    presentation: 55,
+    spreadsheet: 145,
+    video: 345,
 };
+
+/* Each extension's kind. A type not listed keeps the plain ink label and sorts as Other. */
+const FILE_TYPES: Record<string, FileKind> = {
+    pdf: 'pdf',
+    doc: 'document',
+    docx: 'document',
+    odt: 'document',
+    rtf: 'document',
+    txt: 'document',
+    md: 'document',
+    pages: 'document',
+    xls: 'spreadsheet',
+    xlsx: 'spreadsheet',
+    ods: 'spreadsheet',
+    csv: 'spreadsheet',
+    tsv: 'spreadsheet',
+    numbers: 'spreadsheet',
+    ppt: 'presentation',
+    pptx: 'presentation',
+    odp: 'presentation',
+    key: 'presentation',
+    png: 'image',
+    jpg: 'image',
+    jpeg: 'image',
+    heic: 'image',
+    gif: 'image',
+    webp: 'image',
+    svg: 'image',
+    mp4: 'video',
+    mov: 'video',
+    webm: 'video',
+    mkv: 'video',
+    mp3: 'audio',
+    m4a: 'audio',
+    wav: 'audio',
+    flac: 'audio',
+    zip: 'archive',
+    gz: 'archive',
+    tar: 'archive',
+    '7z': 'archive',
+    rar: 'archive',
+    json: 'code',
+    js: 'code',
+    ts: 'code',
+    html: 'code',
+    css: 'code',
+    py: 'code',
+    rs: 'code',
+};
+
+/* A file name's kind, or null for a type with none of its own (Other). */
+export function fileKind(name: string): FileKind | null {
+    const dot = name.lastIndexOf('.');
+    if (dot <= 0) return null;
+    // ASCII letters only, as the core folds them: toLowerCase would also turn the Kelvin sign
+    // into a k, and "deck.\u212Aey" would be a presentation here and Other on the phones.
+    const extension = name.slice(dot + 1).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+    // Own entries only: `file.constructor` is no type.
+    return Object.hasOwn(FILE_TYPES, extension) ? FILE_TYPES[extension]! : null;
+}
+
+/* Where a file sits in a list sorted by Kind: its kind's place in FILE_KINDS, Other after them all. */
+export function fileKindRank(name: string) {
+    const kind = fileKind(name);
+    return kind ? FILE_KINDS.indexOf(kind) : FILE_KINDS.length;
+}
 
 /* A file name's type colour as an OKLCH hue, or null for a type with none of its own. */
 export function fileTypeHue(name: string): number | null {
-    const dot = name.lastIndexOf('.');
-    if (dot <= 0) return null;
-    const extension = name.slice(dot + 1).toLowerCase();
-    // Own entries only: `file.constructor` is no type.
-    return Object.hasOwn(FILE_TYPE_HUES, extension) ? FILE_TYPE_HUES[extension]! : null;
+    const kind = fileKind(name);
+    return kind ? KIND_HUES[kind] : null;
 }

@@ -2,6 +2,7 @@ import {
     contentSize,
     createDriveClient,
     createIndexedDbMirror,
+    fileKindRank,
     type DriveClient,
     type DriveNode,
     type TrashItem,
@@ -358,13 +359,26 @@ export function formatWhen(iso: string | null | undefined, { lower = false } = {
 }
 
 /* What a folder list is ordered by, as on the phone apps. */
-export type SortKey = 'name' | 'modified' | 'size';
+export type SortKey = 'name' | 'modified' | 'size' | 'kind';
 export type SortOrder = { key: SortKey; ascending: boolean };
+export const SORT_KEYS: readonly SortKey[] = ['name', 'modified', 'size', 'kind'];
 export const DEFAULT_SORT: SortOrder = { key: 'name', ascending: true };
 
-/* Folders first whichever key is chosen, as every drive does it; equal values fall back to the name. */
+/*
+ * Folders first whichever key is chosen, as every drive does it; equal values fall back to the name.
+ * Kind groups files by their type (fileKindRank: alphabetical by kind, Other last). Reversed, the
+ * kinds go the other way and the names within each stay A to Z, as on the phones; folders are one
+ * kind, so a folder named "Photos.zip" stays with the folders, by name.
+ */
 export function sortNodesBy(nodes: DriveNode[], order: SortOrder) {
+    const ranks =
+        order.key === 'kind'
+            ? new Map(
+                  nodes.map((node) => [node, node.kind === 'folder' ? 0 : fileKindRank(node.name)]),
+              )
+            : null;
     const value = (node: DriveNode) => {
+        if (ranks) return ranks.get(node)!;
         if (order.key === 'modified')
             return Date.parse(node.metadata?.modified ?? node.updatedAt) || 0;
         const size = nodeSize(node);
@@ -373,6 +387,8 @@ export function sortNodesBy(nodes: DriveNode[], order: SortOrder) {
     return [...nodes].sort((a, b) => {
         if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
         const primary = order.key === 'name' ? 0 : value(a) - value(b);
+        if (ranks)
+            return (order.ascending ? primary : -primary) || collator.compare(a.name, b.name);
         const result = primary !== 0 ? primary : collator.compare(a.name, b.name);
         return order.ascending ? result : -result;
     });

@@ -79,6 +79,8 @@ import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { toast } from '@/components/ui/toast';
@@ -100,6 +102,7 @@ import {
     sharedQueryOptions,
     sortNodesBy,
     DEFAULT_SORT,
+    SORT_KEYS,
     type SortKey,
     type SortOrder,
 } from '@/lib/drive/drive';
@@ -123,6 +126,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import { cn } from 'cn';
 import {
+    ArrowDownUpIcon,
     ChevronRightIcon,
     CopyIcon,
     FileUpIcon,
@@ -522,10 +526,12 @@ export function FolderView({ folderId }: { folderId: string }) {
     const queryClient = useQueryClient();
     const listing = useQuery(folderQueryOptions(folderId, area?.workspaceId));
     const [order, setOrder] = useSortOrder();
+    const [sortMenuOpen, setSortMenuOpen] = useState(false);
     // The list's table, to tell when the column it is sorted by is hidden for room.
     const [table, setTable] = useState<HTMLTableElement | null>(null);
     const sortColumn = order.key === 'name' ? null : order.key;
-    const sortHidden = useHiddenColumn(table, sortColumn);
+    // Kind has no column of its own: the Name header says it, and carries its aria-sort.
+    const sortHidden = useHiddenColumn(table, sortColumn) || order.key === 'kind';
     // Trashed from here, or put back by Undo: the list changes as each lands, ahead of the
     // listing, until the one refresh after the batch has the listing say so itself.
     const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
@@ -633,7 +639,9 @@ export function FolderView({ folderId }: { folderId: string }) {
         converting !== null ||
         pdfPages !== null ||
         extracting !== null ||
-        compressing !== null;
+        compressing !== null ||
+        // Its options are not buttons: Enter and Delete there would also open or trash the selection.
+        sortMenuOpen;
     const enabled = !dialogOpen;
     const page = folderLink(here, folderId);
     function showPreview(node: DriveNode | null, replace = false) {
@@ -1543,6 +1551,12 @@ export function FolderView({ folderId }: { folderId: string }) {
                     )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
+                    <SortMenu
+                        order={order}
+                        onOrder={setOrder}
+                        open={sortMenuOpen}
+                        onOpenChange={setSortMenuOpen}
+                    />
                     <fieldset className="m-0 flex min-w-0 items-center rounded-md border border-input bg-panel p-0.5">
                         <legend className="sr-only">View</legend>
                         {(
@@ -1683,37 +1697,48 @@ export function FolderView({ folderId }: { folderId: string }) {
                                         >
                                             <span className="flex items-center gap-3 md:gap-4">
                                                 <span className="w-8 shrink-0 md:w-10" />
-                                                <SortButton
-                                                    label="Name"
-                                                    {...sortProps(order, 'name', setOrder)}
-                                                />
-                                                {sortHidden && sortColumn && (
-                                                    <span className="ml-auto pr-2">
-                                                        <HiddenSortToggle
-                                                            label={
-                                                                sortColumn === 'size'
-                                                                    ? 'size'
-                                                                    : 'date changed'
-                                                            }
-                                                            ascending={order.ascending}
-                                                            order={
-                                                                sortColumn === 'size'
-                                                                    ? order.ascending
-                                                                        ? 'smallest first'
-                                                                        : 'largest first'
-                                                                    : order.ascending
-                                                                      ? 'oldest first'
-                                                                      : 'newest first'
-                                                            }
-                                                            onClick={() =>
-                                                                setOrder({
-                                                                    key: sortColumn,
-                                                                    ascending: !order.ascending,
-                                                                })
-                                                            }
-                                                        />
-                                                    </span>
-                                                )}
+                                                {/* Kind has no column: it is said right after Name, and reversed there. */}
+                                                <span className="flex items-center gap-1.5">
+                                                    <SortButton
+                                                        label="Name"
+                                                        {...sortProps(order, 'name', setOrder)}
+                                                    />
+                                                    {order.key === 'kind' && (
+                                                        <>
+                                                            <span
+                                                                aria-hidden="true"
+                                                                className="text-xs font-semibold text-muted-foreground"
+                                                            >
+                                                                ·
+                                                            </span>
+                                                            <SortButton
+                                                                label="Kind"
+                                                                {...sortProps(
+                                                                    order,
+                                                                    'kind',
+                                                                    setOrder,
+                                                                )}
+                                                            />
+                                                        </>
+                                                    )}
+                                                </span>
+                                                {sortHidden &&
+                                                    sortColumn &&
+                                                    sortColumn !== 'kind' && (
+                                                        <span className="ml-auto pr-2">
+                                                            <HiddenSortToggle
+                                                                label={SORT_WORDS[sortColumn].by}
+                                                                ascending={order.ascending}
+                                                                order={sortDirection(order)}
+                                                                onClick={() =>
+                                                                    setOrder({
+                                                                        key: sortColumn,
+                                                                        ascending: !order.ascending,
+                                                                    })
+                                                                }
+                                                            />
+                                                        </span>
+                                                    )}
                                             </span>
                                         </th>
                                         {thisFolder.share && (
@@ -2372,7 +2397,7 @@ function readSort() {
 function parseSort(raw: string): SortOrder {
     try {
         const saved = JSON.parse(raw || 'null') as SortOrder | null;
-        if (saved && ['name', 'modified', 'size'].includes(saved.key)) return saved;
+        if (saved && SORT_KEYS.includes(saved.key)) return saved;
     } catch {
         /* Unreadable: the default order. */
     }
@@ -2411,15 +2436,83 @@ function ariaSort(order: SortOrder, key: SortKey) {
     return order.ascending ? ('ascending' as const) : ('descending' as const);
 }
 
-/* A column's sort state; a second click flips the direction. Newest and largest come first on the first click. */
+/*
+ * Each order's words, as the phones say them: its name in the sort menu, how the Name header
+ * says it while its column is hidden (Kind has none), and its two directions as a sentence
+ * says them (the menu starts them with a capital).
+ */
+const SORT_WORDS: Record<SortKey, { label: string; by: string; up: string; down: string }> = {
+    name: { label: 'Name', by: 'name', up: 'A to Z', down: 'Z to A' },
+    modified: { label: 'Changed', by: 'date changed', up: 'oldest first', down: 'newest first' },
+    size: { label: 'Size', by: 'size', up: 'smallest first', down: 'largest first' },
+    kind: { label: 'Kind', by: 'kind', up: 'A to Z', down: 'Z to A' },
+};
+
+const sentence = (words: string) => words.charAt(0).toUpperCase() + words.slice(1);
+
+function sortDirection(order: SortOrder) {
+    const words = SORT_WORDS[order.key];
+    return order.ascending ? words.up : words.down;
+}
+
+/* Picking an order again reverses it; a new one starts A to Z for names and kinds, newest and largest first otherwise. */
+function nextOrder(order: SortOrder, key: SortKey): SortOrder {
+    return order.key === key
+        ? { key, ascending: !order.ascending }
+        : { key, ascending: key === 'name' || key === 'kind' };
+}
+
+/* A column's sort state; a second click flips the direction. */
 function sortProps(order: SortOrder, key: SortKey, onOrder: (order: SortOrder) => void) {
-    const active = order.key === key;
     return {
-        active,
+        active: order.key === key,
         ascending: order.ascending,
-        onClick: () =>
-            onOrder(
-                active ? { key, ascending: !order.ascending } : { key, ascending: key === 'name' },
-            ),
+        onClick: () => onOrder(nextOrder(order, key)),
     };
+}
+
+/*
+ * Sort by, as the phones' menu has it: every order, Kind among them, which has no column, and
+ * the grid, which has no headers. The order in force is checked with its direction; picking it
+ * again reverses it, and the menu stays open to show that.
+ */
+function SortMenu({
+    order,
+    onOrder,
+    open,
+    onOpenChange,
+}: {
+    order: SortOrder;
+    onOrder: (order: SortOrder) => void;
+    /* Held by the view, which turns its own shortcuts off while the menu is open. */
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+}) {
+    return (
+        <DropdownMenu open={open} onOpenChange={onOpenChange}>
+            <DropdownMenuTrigger
+                render={<Button variant="outline" size="icon" aria-label="Sort" title="Sort" />}
+            >
+                <ArrowDownUpIcon aria-hidden="true" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" sideOffset={6} className="w-56">
+                <DropdownMenuRadioGroup value={order.key} aria-label="Sort by">
+                    {SORT_KEYS.map((key) => (
+                        <DropdownMenuRadioItem
+                            key={key}
+                            value={key}
+                            onClick={() => onOrder(nextOrder(order, key))}
+                        >
+                            {SORT_WORDS[key].label}
+                            {order.key === key && (
+                                <span className="ml-auto text-[13px] font-normal">
+                                    {sentence(sortDirection(order))}
+                                </span>
+                            )}
+                        </DropdownMenuRadioItem>
+                    ))}
+                </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+        </DropdownMenu>
+    );
 }

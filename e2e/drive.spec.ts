@@ -91,6 +91,46 @@ test('the list sorts by a column, flips on a second click, and keeps the order a
     await expect(page.locator('th[aria-sort=ascending]')).toContainText('Name');
 });
 
+test('Kind sorts from the sort menu, and keys pressed in the menu never act on the selection behind it', async () => {
+    const names = () =>
+        rows(page).evaluateAll((els) =>
+            els.map((el) => el.querySelector('[data-row-name]')?.textContent ?? ''),
+        );
+    // Anything the selection's keys would send: Delete trashes it.
+    const trashed: string[] = [];
+    const watch = (request: { url(): string }) => {
+        if (/\/api\/drive\/.*trash/.test(request.url())) trashed.push(request.url());
+    };
+    page.on('request', watch);
+    // payload.bin selected: in the list, Enter would open it and Delete would trash it.
+    await row(page, 'payload.bin').locator('button').first().click(grip);
+    await expect(row(page, 'payload.bin')).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('button', { name: 'Sort', exact: true }).click();
+    const kind = page.getByRole('menuitemradio', { name: 'Kind' });
+    await kind.focus();
+    await expect(kind).toBeFocused();
+    // Backspace is left out: WebKit goes back a page on one nothing editable takes (e2e/README.md).
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Enter');
+    await expect(kind).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('thead th').first()).toContainText('Kind');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(page).not.toHaveURL(/preview=/);
+    await expect(dialog(page)).toHaveCount(0);
+    // Folders first (none here), then Code, Document, Image, and the two of no known type last.
+    expect(await names()).toEqual(['module.ts', 'notes.md', 'pixel.png', 'payload.bin', 'README']);
+    // The listing is the server's word: still five after a reload, and no trash request was sent.
+    await page.reload();
+    await expect(rows(page)).toHaveCount(5, { timeout: 60_000 });
+    expect(await names()).toEqual(['module.ts', 'notes.md', 'pixel.png', 'payload.bin', 'README']);
+    page.off('request', watch);
+    expect(trashed).toEqual([]);
+    // Back to the default, so the rest of the file sees the order it expects.
+    await page.getByRole('button', { name: 'Sort by name' }).click();
+    await expect(page.locator('th[aria-sort=ascending]')).toContainText('Name');
+});
+
 test('previews render each kind on the device: Markdown as a document, code highlighted, unknown text sniffed', async () => {
     await openPreview(page, 'notes.md');
     const rendered = dialog(page).locator('.rt-markdown');

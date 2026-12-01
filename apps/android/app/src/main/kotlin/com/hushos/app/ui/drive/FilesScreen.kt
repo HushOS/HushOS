@@ -119,7 +119,7 @@ import com.hushos.app.ui.viewers.PdfPagesSheet
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.launch
 
-/* What "Name", "Changed" and "Size" mean in each direction, said in words. */
+/* What "Name", "Changed", "Size" and "Kind" mean in each direction, said in words. */
 private fun direction(key: String, ascending: Boolean) = when (key) {
     "modified" -> if (ascending) "Oldest first" else "Newest first"
     "size" -> if (ascending) "Smallest" else "Largest"
@@ -458,7 +458,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                             onView = { choice -> view = choice; prefs.edit().putString("files.view", choice).apply(); sortMenu = false },
                                             tags = state.tags.tags.filter { tag -> here.any { it.id in state.tags.nodesWith(tag.id) } }, tagFilter = tagFilter,
                                             onSort = { key ->
-                                                if (key == sortKey) sortAscending = !sortAscending else { sortKey = key; sortAscending = key == "name" }
+                                                if (key == sortKey) sortAscending = !sortAscending else { sortKey = key; sortAscending = key == "name" || key == "kind" }
                                                 prefs.edit().putString("sortKey", sortKey).putBoolean("sortAscending", sortAscending).apply()
                                                 sortMenu = false
                                             },
@@ -589,7 +589,7 @@ private fun SortMenu(expanded: Boolean, dismiss: () -> Unit, view: String, sortK
         }
         HorizontalDivider(Modifier.padding(vertical = AlpineSpace.S2), color = alpine.divider)
         Text("Sort by", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2))
-        for (key in listOf("name", "modified", "size")) {
+        for (key in listOf("name", "modified", "size", "kind")) {
             val on = key == sortKey
             DropdownMenuItem(
                 text = { Text(sortLabel(key), style = MaterialTheme.typography.bodyLarge, fontWeight = if (on) FontWeight.Medium else null) },
