@@ -547,17 +547,26 @@ jobs:
     # Built on pull requests only with the `full-ci` label (a Dockerfile change wants it);
     # every push to main builds and publishes them as sha-<commit>. Not `latest`: runs for
     # different commits overlap, and an older one finishing last would move it backwards. The
-    # `latest` job moves it, in commit order. They wait for the unit tests as well as the checks:
-    # a self-hoster can pin a sha- tag, so one must never be published for a commit whose tests
-    # failed.
+    # `latest` job moves it, in commit order.
+    # They build beside the tests, not after them: waiting put the web image's three and a half
+    # minutes between the last browser suite and the deploy. On main each is pushed by digest
+    # alone, with no tag a self-hoster could pin, and images-publish tags those digests
+    # sha-<commit> once the checks and unit tests pass: a sha- tag must never name a commit whose
+    # tests failed. A failed commit leaves untagged digests behind, nothing more.
     images:
         name: Image ${{ matrix.image }}
-        needs: [check, test]
-        if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        needs: changes
+        if: needs.changes.outputs.app == 'true' && (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
         runs-on: ubuntu-latest
         permissions:
             contents: read
             packages: write
+        # One output per image, each set only by its own leg (a matrix's outputs are merged, and
+        # an empty value leaves another leg's alone).
+        outputs:
+            web: ${{ steps.digest.outputs.web }}
+            migrate: ${{ steps.digest.outputs.migrate }}
+            worker: ${{ steps.digest.outputs.worker }}
         strategy:
             fail-fast: false
             matrix:
@@ -595,7 +604,8 @@ jobs:
             # Pull requests build the images without publishing, so a broken Dockerfile cannot merge.
             # Layers come from the Actions cache (saved by main only), so an unchanged lockfile
             # skips each image's `bun install`.
-            - name: Build (and publish on main)
+            - name: Build (and push by digest on main)
+              id: build
               uses: docker/build-push-action@v7
               with:
                   context: .
@@ -603,15 +613,65 @@ jobs:
                   target: ${{ matrix.target }}
                   build-args: RELEASE_SHA=${{ github.sha }}
                   platforms: linux/amd64
-                  push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+                  outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
                   cache-from: type=gha,scope=image-${{ matrix.image }}
                   cache-to: ${{ github.event_name == 'push' && format('type=gha,mode=max,scope=image-{0}', matrix.image) || '' }}
-                  tags: ${{ steps.image.outputs.name }}:sha-${{ github.sha }}
                   labels: |
                       org.opencontainers.image.source=https://github.com/${{ github.repository }}
                       org.opencontainers.image.revision=${{ github.sha }}
                       org.opencontainers.image.version=${{ steps.release.outputs.version }}
                       org.opencontainers.image.licenses=AGPL-3.0-only
+            - name: Hand the digest to images-publish
+              id: digest
+              if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+              env:
+                  IMAGE: ${{ matrix.image }}
+                  DIGEST: ${{ steps.build.outputs.digest }}
+              run: echo "$IMAGE=$DIGEST" >> "$GITHUB_OUTPUT"
+
+    # Tags each image the build pushed sha-<commit>, by digest: the same bytes, no rebuild, a few
+    # seconds once the checks and unit tests pass (see images above).
+    images-publish:
+        name: Publish images
+        needs: [check, test, images]
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        permissions:
+            contents: read
+            packages: write
+        steps:
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@v4
+            - name: Log in to GHCR
+              uses: docker/login-action@v4
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+            - name: Tag sha-<commit>
+              env:
+                  WEB: ${{ needs.images.outputs.web }}
+                  MIGRATE: ${{ needs.images.outputs.migrate }}
+                  WORKER: ${{ needs.images.outputs.worker }}
+              run: |
+                  prefix="ghcr.io/${GITHUB_REPOSITORY,,}"
+                  declare -A digests=([migrate]="$MIGRATE" [worker]="$WORKER" [web]="$WEB")
+                  for image in migrate worker web; do
+                      digest=${digests[$image]}
+                      if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                          echo "::error title=Image not published::The $image build handed over no digest ('$digest')."
+                          exit 1
+                      fi
+                  done
+                  for image in migrate worker web; do
+                      docker buildx imagetools create --tag "$prefix-$image:sha-$GITHUB_SHA" "$prefix-$image@${digests[$image]}"
+                      tagged=$(docker buildx imagetools inspect "$prefix-$image:sha-$GITHUB_SHA" --format '{{json .Manifest}}' | jq -r .digest)
+                      if [[ "$tagged" != "${digests[$image]}" ]]; then
+                          echo "::error title=Image not published::$prefix-$image:sha-$GITHUB_SHA names $tagged, not the build's ${digests[$image]}."
+                          exit 1
+                      fi
+                  done
 
     # `latest` is what hushos.com and the published compose file pull, so it never
     # gets a build the Linux suites refused. WebKit is not in this workflow: webkit.yml runs it
@@ -626,13 +686,14 @@ jobs:
     # here, names a commit all three images have reached.
     latest:
         name: Move latest to this commit
-        needs: [changes, check, test, build, rust, e2e, e2e-families, images]
+        needs: [changes, check, test, build, rust, e2e, e2e-families, images, images-publish]
         if: >-
             !cancelled() &&
             github.event_name == 'push' && github.ref == 'refs/heads/main' &&
             needs.changes.result == 'success' && needs.check.result == 'success' &&
             needs.test.result == 'success' &&
             needs.build.result == 'success' && needs.images.result == 'success' &&
+            needs.images-publish.result == 'success' &&
             (needs.rust.result == 'success' || needs.rust.result == 'skipped') &&
             (needs.e2e.result == 'success' || needs.e2e.result == 'skipped') &&
             (needs.e2e-families.result == 'success' || needs.e2e-families.result == 'skipped')
@@ -813,7 +874,19 @@ jobs:
     ci-ok:
         name: CI ok
         if: always()
-        needs: [changes, check, test, build, rust, push-image, e2e, e2e-families, images]
+        needs:
+            [
+                changes,
+                check,
+                test,
+                build,
+                rust,
+                push-image,
+                e2e,
+                e2e-families,
+                images,
+                images-publish,
+            ]
         runs-on: ubuntu-latest
         steps:
             - name: Every job that ran passed
