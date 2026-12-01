@@ -1,0 +1,59 @@
+packages/jobs/src/jobs/release.ts
+  s_1cb98e4561352d::t_0f98a0690c1349 117,119-120
+  s_1cb98e4561352d::t_6f9cb9afc74464 1-44,46-116,118,121-130
+  s_fe732417ee9cdb::t_54d6edb3528e5b 45
+packages/env/package.json
+  s_1cb98e4561352d::t_cbe046d07a7586 19-20
+packages/env/src/indexnow.ts
+  s_1cb98e4561352d::t_85e34856d830fc 1-25
+apps/web/src/routes/{$key}[.]txt.ts
+  s_1cb98e4561352d::t_455c40ad3dd035 1-27
+.env.example
+  s_1cb98e4561352d::t_205c990e5f8d65 138
+.env.production.example
+  s_1cb98e4561352d::t_dd594eeca49915 167
+apps/web/src/routeTree.gen.ts
+  s_1cb98e4561352d::t_ca01c770c2cf36 35,200-204,504,575,646,722,793,863,939,1116-1122,1672
+compose.yaml
+  s_c60e24772e04af::t_1146e1849fac2e 179-180
+docs/self-hosting.md
+  s_1cb98e4561352d::t_acf9b40a2f2491 862-870
+packages/jobs/src/client.ts
+  s_1cb98e4561352d::t_48ae095c8f6c8a 31-32,64-66,229-251
+packages/jobs/src/worker.ts
+  s_1cb98e4561352d::t_adcf050096af45 16,81-102
+turbo.json
+  s_c60e24772e04af::t_dcf054c6b649cf 13,93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5789c3ed3c0dcde1f8b9aa842a616f8be67f938b",
+  "prompts": {},
+  "sessions": {
+    "s_1cb98e4561352d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "018114dc-ddf1-405e-8029-e3059c3d6c85",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fe732417ee9cdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b6666194-df82-46a7-a1ef-33e06788ffe9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
