@@ -137,11 +137,6 @@ export function LinkOptionsForm({
                     onChange={(event) => setPassword(event.target.value)}
                     className="text-[15px]"
                 />
-                <p className="text-[13px] text-muted-foreground">
-                    At least {LINK_PASSWORD_MIN_LENGTH} characters. Whoever opens the link types it
-                    on their device; it never reaches us. Anyone with the link can try passwords on
-                    their own computer, so make it one nobody would guess.
-                </p>
                 {link.hasPassword && (
                     <label
                         htmlFor={`${id}-remove`}

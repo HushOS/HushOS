@@ -600,8 +600,7 @@ struct LinkOptionsSheet: View {
                 } header: {
                     FieldLabel("Password")
                 } footer: {
-                    Text(shortPassword ? "At least 8 characters." : "At least 8 characters. Whoever opens the link types it on their device. It never reaches us.")
-                        .foregroundStyle(shortPassword ? Alpine.danger : Alpine.inkMuted)
+                    if shortPassword { Text("Use at least 8 characters.").foregroundStyle(Alpine.danger) }
                 }
                 Section {
                     if let current = parseDate(link.expiresAt) {
