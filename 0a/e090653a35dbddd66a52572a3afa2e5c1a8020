@@ -1,0 +1,21 @@
+apps/web/src/lib/billing/billing.ts
+  s_e994b8b537511c::t_6d7afc66737d3c 21
+apps/web/src/routes/index.tsx
+  s_e994b8b537511c::t_3df8731e852a47 2-3,7,27,32,34-76,242-249,258-260,316-319,509-517,544-560
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0ae090653a35dbddd66a52572a3afa2e5c1a8020",
+  "prompts": {},
+  "sessions": {
+    "s_e994b8b537511c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ec48539a-6ff8-4562-a9c3-e57a2630cc47",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
