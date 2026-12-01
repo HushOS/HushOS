@@ -172,11 +172,14 @@ test.afterAll(async () => {
 });
 
 test('a tar.gz opens as its list in a tools worker that names no source, and an entry previews and downloads byte for byte', async () => {
-    const script = page.waitForResponse((response) =>
-        /\/assets\/archive\.tool-worker-[\w-]+\.js$/.test(new URL(response.url()).pathname),
+    // The engine is a tools worker served the policy that names no source. WebKit can start it from
+    // its memory cache with no response to wait for, so wait for the worker and fetch its script.
+    const started = page.waitForEvent('worker', (worker) =>
+        /\/assets\/archive\.tool-worker-[\w-]+\.js$/.test(new URL(worker.url()).pathname),
     );
     await open(page, 'basic.tar.gz');
-    expect((await script).headers()['content-security-policy']).toBe(
+    const served = await page.request.get((await started).url());
+    expect(served.headers()['content-security-policy']).toBe(
         "default-src 'none'; script-src 'wasm-unsafe-eval'; worker-src 'none'; base-uri 'none'; form-action 'none'",
     );
     await expect(items(page).getByRole('button', { name: /^docs\b/ })).toBeVisible({
