@@ -1,0 +1,55 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ImageClean.kt
+  s_c60e24772e04af::t_cd18afa5314374 275-276,359-362,365-371,373-375,420-428
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImageCleanTest.kt
+  s_c60e24772e04af::t_f42f81ceacc715 49-50,97,99,101-103,271-284
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageClean.swift
+  s_566b8e0c4467a4::t_b9420922ace775 252-253,339-342,345-349,380-381
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageCleanTests.swift
+  s_c60e24772e04af::t_7adc2ee8fcb77a 27-28,74,76,78-80,110-111,122,303-318
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_c60e24772e04af::t_365ca365e8274c 83,1262-1272,1276-1277
+apps/web/src/lib/images/clean-copy.test.ts
+  s_c60e24772e04af::t_d3df4b719086c1 43,59,61,63-66,199,436-457
+apps/web/src/lib/images/clean-copy.ts
+  s_c60e24772e04af::t_f06c52897978f3 7,264-269,278-290
+apps/web/src/lib/images/images.tool-worker.ts
+  s_fe732417ee9cdb::t_0f64b85c8c1920 20
+apps/web/src/lib/images/motion.test.ts
+  s_fe732417ee9cdb::t_ff94ce9a3c8c96 4-5
+apps/web/src/lib/images/motion.ts
+  s_c60e24772e04af::t_846aa59a784a2e 2-6,13-14,101
+docs/editing-design.md
+  s_c60e24772e04af::t_e9c939b2d7d717 285,287,298-299,301
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7611a5683d0a8788bebd44c42f2e9f8e298fa810",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fe732417ee9cdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b6666194-df82-46a7-a1ef-33e06788ffe9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
