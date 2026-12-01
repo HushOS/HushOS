@@ -36,9 +36,9 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=5173
-ARG RELEASE_SHA
-ENV HUSHOS_RELEASE_SHA=$RELEASE_SHA
-COPY --from=build /app/apps/web/.output ./.output
+# What does not wait for the build comes first, so it runs beside it (BuildKit builds
+# independent stages at once, but a stage's steps in order): the base image and Drizzle Kit
+# copy while the app builds, not after.
 COPY --from=migration-deps /app/node_modules ./node_modules
 COPY --from=migration-deps /app/packages/db/node_modules ./packages/db/node_modules
 COPY --from=migration-deps /app/packages/env/node_modules ./packages/env/node_modules
@@ -48,6 +48,10 @@ COPY packages/db/package.json packages/db/drizzle.config.ts ./packages/db/
 COPY packages/db/src/schema ./packages/db/src/schema
 COPY packages/db/drizzle ./packages/db/drizzle
 COPY --chmod=755 apps/web/docker-entrypoint.sh /usr/local/bin/hushos-entrypoint
+COPY --from=build /app/apps/web/.output ./.output
+# Last: it differs on every commit, and a layer after it could not come from a cache.
+ARG RELEASE_SHA
+ENV HUSHOS_RELEASE_SHA=$RELEASE_SHA
 USER root
 EXPOSE 5173
 ENTRYPOINT ["hushos-entrypoint"]

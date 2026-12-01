@@ -641,15 +641,21 @@ jobs:
             fail-fast: false
             matrix:
                 include:
+                    # No layer cache for web: its install layer is 311 MB, and fetching it took
+                    # longer (39 s) than the install it saves (16 s), with a minute or more to
+                    # write it back on main. Built cold it is about a minute and a half.
                     - image: web
                       dockerfile: apps/web/Dockerfile
                       target: runtime
+                      cache: false
                     - image: migrate
                       dockerfile: packages/db/Dockerfile
                       target: migrate
+                      cache: true
                     - image: worker
                       dockerfile: packages/jobs/Dockerfile
                       target: worker
+                      cache: true
         steps:
             - uses: actions/checkout@v7
             - name: Set image name
@@ -673,7 +679,7 @@ jobs:
                   password: ${{ secrets.GITHUB_TOKEN }}
             # Pull requests build the images without publishing, so a broken Dockerfile cannot merge.
             # Layers come from the Actions cache (saved by main only), so an unchanged lockfile
-            # skips each image's `bun install`.
+            # skips the migrate and worker images' `bun install` (web builds cold, above).
             - name: Build (and push by digest on main)
               id: build
               uses: docker/build-push-action@v7
@@ -684,8 +690,8 @@ jobs:
                   build-args: RELEASE_SHA=${{ github.sha }}
                   platforms: linux/amd64
                   outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-                  cache-from: type=gha,scope=image-${{ matrix.image }}
-                  cache-to: ${{ github.event_name == 'push' && format('type=gha,mode=max,scope=image-{0}', matrix.image) || '' }}
+                  cache-from: ${{ matrix.cache && format('type=gha,scope=image-{0}', matrix.image) || '' }}
+                  cache-to: ${{ matrix.cache && github.event_name == 'push' && format('type=gha,mode=max,scope=image-{0}', matrix.image) || '' }}
                   labels: |
                       org.opencontainers.image.source=https://github.com/${{ github.repository }}
                       org.opencontainers.image.revision=${{ github.sha }}
