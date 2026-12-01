@@ -1,0 +1,78 @@
+apps/web/src/lib/pdf-tools/inflate.test.ts
+  s_c60e24772e04af::t_4f7be62ea70344 1-44
+apps/web/src/lib/pdf-tools/inflate.ts
+  s_c60e24772e04af::t_998e8cac80c8d4 1-105
+  s_c60e24772e04af::t_bba5694442d2f7 106-113
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/PdfPages.kt
+  s_c60e24772e04af::t_d156e368fb3175 39-42,47-55,58-60,83-84,102-115,117,119-120,141-142,194-208,359-360,424-425,444-445
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_c60e24772e04af::t_05a7b53e48918b 2884
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/PdfPagesSheet.kt
+  s_c60e24772e04af::t_7bb497e13b140e 69-70,125-127,131-144
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/PdfPagesTest.kt
+  s_c60e24772e04af::t_6bc04a7a0cb067 169-255
+apps/ios/App/Viewers/PdfPagesSheet.swift
+  s_c60e24772e04af::t_ad99455f19f587 40,166,286,290,339-358,360-361,378,382-385
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/PdfPages.swift
+  s_c60e24772e04af::t_bf4fbb1ac41536 57-74,78,81-82,110-113,122-124,191-194,203-206,225,314-330,410-411,475-476,491-493
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/PdfPagesTests.swift
+  s_c60e24772e04af::t_23c2be99933162 215-285
+apps/web/src/components/drive/dialogs/pdf-pages-dialog.test.tsx
+  s_c60e24772e04af::t_4a5540063a2107 20-21,30-47,119-120,141-162,187-192
+apps/web/src/components/drive/dialogs/pdf-pages-dialog.tsx
+  s_c60e24772e04af::t_7a9e01951cb700 148-149,160,162,242-243,366-367,376-379,385,387
+apps/web/src/lib/pdf-tools/content.ts
+  s_c60e24772e04af::t_9bc9fa9b524956 10,246-247
+apps/web/src/lib/pdf-tools/make.test.ts
+  s_c60e24772e04af::t_3babd168d25b20 22,24-27,44-51,75,98,100-101,116,143-206
+apps/web/src/lib/pdf-tools/make.ts
+  s_c60e24772e04af::t_cab2b20cc08050 24,32,37,71,95,97,120,127-128,142,169-170,175,338-339,344-348,350-355
+apps/web/src/lib/pdf-tools/names.test.ts
+  s_c60e24772e04af::t_9d253743d22eea 1,39-57
+apps/web/src/lib/pdf-tools/names.ts
+  s_c60e24772e04af::t_979149217ce2db 2,49-59,63,68,73
+apps/web/src/lib/pdf-tools/outputs.ts
+  s_c60e24772e04af::t_8bea7e9af77460 50-70
+apps/web/src/lib/pdf-tools/page-thumbnails.test.ts
+  s_c60e24772e04af::t_9b2388afb417b5 56-107
+apps/web/src/lib/pdf-tools/page-thumbnails.ts
+  s_c60e24772e04af::t_9eb851a0a5a7e3 145,154-157
+apps/web/src/lib/pdf-tools/pdf-render.tool-worker.ts
+  s_c60e24772e04af::t_e525059bddde78 66-75,164-188
+apps/web/src/lib/pdf-tools/protocol.ts
+  s_c60e24772e04af::t_c961782fdcd9e8 37-45,53
+apps/web/src/lib/pdf-tools/structure.ts
+  s_c60e24772e04af::t_3f81886f6a536e 21,39-41,44-49,70-77,79,129-130,132,134-199,219,224,230,311,328,488
+crates/hushos-core/src/tools/pdf_tools.rs
+  s_c60e24772e04af::t_255ba1d68c3745 12-14,17-22,34-35,44,68-74,94-96,106-107,198-199,283-285,287,289-314,321-369,373-374,376,380-387,389-413,415-417,422-432,473,501,586-587,1140,1151-1154,1174-1186,1476-1477,1491-1499
+crates/hushos-core/src/tools/pdf_tools/tests.rs
+  s_c60e24772e04af::t_dc00dd8d00a4de 327-328,345,539-592
+docs/file-tools-design.md
+  s_c60e24772e04af::t_a82cfcc79f2974 610-611,638,640-648,654
+e2e/fixtures/pdfs/cropped.pdf
+  s_c60e24772e04af::t_f69bcc9a3b1930 1-73
+e2e/fixtures/pdfs/expected.json
+  s_c60e24772e04af::t_da0a0a3d157e03 329-386,1097-1166
+e2e/fixtures/pdfs/make.py
+  s_c60e24772e04af::t_291d1c638e77ac 491-541,654-657,678-679,735-738
+e2e/fixtures/pdfs/null-indirect.pdf
+  s_c60e24772e04af::t_63f40ebd3acab9 1-61
+e2e/pdf-tools.spec.ts
+  s_c60e24772e04af::t_8eb2e91771f156 14-15,31,292,323-329
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8a51b5df3df75a5fd427b0309873cb5a980fc941",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
