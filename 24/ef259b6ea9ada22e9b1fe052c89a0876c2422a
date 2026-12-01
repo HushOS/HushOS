@@ -1,0 +1,65 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_c60e24772e04af::t_28ccb72778db8c 89-90,97
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Compress.kt
+  s_c60e24772e04af::t_a14ea29ec07ec8 57,65-67,72-76,90-91,96,112,115-125,128-129
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_c60e24772e04af::t_c02af434c69b55 1632-1636,1638,1649-1652,1678,1682-1683,2702-2704
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/CompressWalkTest.kt
+  s_c60e24772e04af::t_90c23a715cf089 17-18,27-29,109-186
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveModels.swift
+  s_c60e24772e04af::t_307a86a52143da 32-33
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Compress.swift
+  s_c60e24772e04af::t_21937c3fad6dee 40,48-49,66-69,80-82,88,110-120,127,142-149,152-155,159-163,287-307
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_c60e24772e04af::t_a07e61a29a1365 317
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/CompressTests.swift
+  s_c60e24772e04af::t_30abb553753cc9 175-176,178,204-222,236-323
+apps/web/src/components/drive/dialogs/compress-dialog.tsx
+  s_c60e24772e04af::t_3b43950a854ee5 21,83,85,99
+apps/web/src/lib/compress/engine.test.ts
+  s_c60e24772e04af::t_4b93b3a10229d7 322-341
+apps/web/src/lib/compress/format.ts
+  s_c60e24772e04af::t_4e6d9b64999b1a 12-13,29-30,219,242
+apps/web/src/lib/compress/selection.test.ts
+  s_c60e24772e04af::t_234efb683b81c1 3-5,10-11,35-47,59-62,85-88,100-103,107-112,118-124,135,139,146-229
+apps/web/src/lib/compress/selection.ts
+  s_c60e24772e04af::t_ab35cc9cd1e48a 1,5,17-26,61-66,68-69,71-72,75,78,86-87,89-91,93,96-99,105,116-174,176-178
+apps/web/src/lib/compress/words.ts
+  s_c60e24772e04af::t_155a13e930c15a 16-18
+crates/hushos-core/src/lib.rs
+  s_c60e24772e04af::t_27017658f2a502 58
+crates/hushos-core/src/tools/compress.rs
+  s_c60e24772e04af::t_30402eabf65f2d 39-40,124,135,234,269-271
+crates/hushos-core/src/tools/compress/tests.rs
+  s_c60e24772e04af::t_73257d38cfda10 563-580
+docs/file-tools-design.md
+  s_c60e24772e04af::t_4cd70c08f14216 717,736-741
+packages/drive/src/client.test.ts
+  s_c60e24772e04af::t_5f2197a49dc797 1347-1406
+packages/drive/src/client.ts
+  s_fe732417ee9cdb::t_f8c209a3ea93f3 1072-1094,2427
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "24ef259b6ea9ada22e9b1fe052c89a0876c2422a",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fe732417ee9cdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b6666194-df82-46a7-a1ef-33e06788ffe9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
