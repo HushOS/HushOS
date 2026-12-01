@@ -42,7 +42,7 @@ struct SearchView: View {
 
     /*
      * The whole drive and every family folder once the catalogue is built (the family folders' indexes follow it in);
-     * until then, only what this phone has listed.
+     * until then, only what this phone has listed. A family file is found by its own folder's tags.
      */
     private var pool: [Opened] {
         store.catalogueReady ? Array(store.catalogue.values) + Array(store.familyIndexed.values) : store.everything
@@ -51,7 +51,7 @@ struct SearchView: View {
     private var familyHits: [Opened] { hits.filter { store.isFamily($0) } }
 
     private var hits: [Opened] {
-        SearchHits.of(pool, query: query, tags: { store.tags.tags(of: $0).map(\.name) }, include: { filter.matches($0) && $0.id != store.rootId })
+        SearchHits.of(pool, query: query, tags: { store.tagRegistry(of: $0).tags(of: $0.id).map(\.name) }, include: { filter.matches($0) && $0.id != store.rootId })
     }
 
     var body: some View {

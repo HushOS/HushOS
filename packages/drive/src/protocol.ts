@@ -134,6 +134,11 @@ export type DriveErrorCode =
     | 'held'
     /* A workspace document write would pass WORKSPACE_DOCUMENT_KINDS or WORKSPACE_DOCUMENT_BYTES. */
     | 'document-limit'
+    /*
+     * A family folder's document sealed under a key version other than the folder's current one
+     * (a device that has not caught up with a key change): it syncs the family and seals again.
+     */
+    | 'key-changed'
     /* A write's signature did not verify against the writer's current signing key. */
     | 'bad-signature'
     /* A share or link made or changed in a family folder, where sharing is not offered. */

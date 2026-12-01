@@ -33,7 +33,7 @@ import Testing
         ("upload", { $0.upload },                                [true, true,    false,   true,   true,  true,         false, false]),
         ("newFolder", { $0.newFolder },                          [true, true,    false,   false,  true,  true,         false, false]),
         ("editTools", { $0.editTools },                          [true, true,    false,   false,  true,  false,        false, false]),
-        ("tags", { $0.tags },                                    [true, false,   false,   false,  false, false,        false, false]),
+        ("tags", { $0.tags },                                    [true, true,    false,   true,   false, false,        false, false]),
         ("share", { $0.share },                                  [true, false,   false,   false,  false, false,        false, false]),
         ("saveCopy", { $0.saveCopy },                            [false, false,  false,   false,  true,  true,         true, false]),
         ("report", { $0.report },                                [false, false,  false,   false,  true,  true,         true, false]),
@@ -55,6 +55,19 @@ import Testing
         for access in FamilyAccess.allCases {
             #expect(FolderCapabilities(.family(access)).versions, "\(access)")
         }
+    }
+
+    /*
+     * Tags: off in every family folder before; now the family folder's own list, changed wherever this device may write
+     * there, a key change still walking it included (the list is under the area key, which the change re-sealed with the
+     * member list), and never in a folder it may only read.
+     */
+    @Test func familyTagsFollowWhetherThisDeviceMayWriteNotTheWalk() {
+        #expect(FolderCapabilities(.family(.writable)).tags)
+        #expect(FolderCapabilities(.family(.waiting)).tags)
+        #expect(!FolderCapabilities(.family(.readOnly)).tags)
+        // A selection of one's own file and a writable family file: tagged each in its own list, so offered.
+        #expect(FolderCapabilities.all([.mine, .family(.writable)])?.tags == true)
     }
 
     /* Copy stays within its place: a family folder this device may not write in offers none (it was offered everywhere before). */

@@ -141,6 +141,22 @@ async function info(who: Person, name: string) {
     return panel;
 }
 
+/* Selects a row and tags it with `tag` through the T dialog, made there if it is new. */
+async function tagFile(who: Person, name: string, tag: string) {
+    const file = fileRow(who.page, name);
+    const box = (await file.boundingBox())!;
+    await who.page.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
+    await expect(file).toHaveAttribute('aria-selected', 'true');
+    await who.page.keyboard.press('t');
+    const tagging = who.page.getByRole('dialog', { name: `Tags for “${name}”` });
+    await tagging.getByPlaceholder('Find or add a tag').fill(tag);
+    await who.page.keyboard.press('Enter');
+    await expect(tagging.getByRole('checkbox', { name: tag })).toBeChecked({ timeout: 30_000 });
+    await tagging.getByRole('button', { name: 'Save tags' }).click();
+    await expect(tagging).toHaveCount(0, { timeout: 30_000 });
+    await expect(file.getByRole('link', { name: `Tag ${tag}` })).toBeVisible();
+}
+
 async function createFamily(owner: Person, name: string) {
     // Account → Family, where someone in no family makes one (one family per account).
     await owner.page.goto('/app/family');
@@ -406,6 +422,68 @@ test.describe.serial('two people', () => {
         await sam.page.keyboard.press('i');
     });
 
+    test('family tags: one member tags a family file, the other sees it and finds the file from Tags, apart from a My files tag of the same name', async () => {
+        test.setTimeout(240_000);
+        // Sam tags Maya's file in the family folder: the family's list, not his own.
+        await tagFile(sam, 'from-maya.txt', 'Receipts');
+        // Not in Sam's own list: My files has no tags.
+        await sam.page.goto('/app/tags');
+        const samMine = sam.page.locator('[data-tag-place="My files"]');
+        await expect(samMine.getByText('No tags yet')).toBeVisible({ timeout: 60_000 });
+
+        // Maya's client reads the family's list, sealed under the folder's key, and shows it.
+        await openFamilyFolder(maya, family, 'Family');
+        await expect(
+            fileRow(maya.page, 'from-maya.txt').getByRole('link', { name: 'Tag Receipts' }),
+        ).toBeVisible({ timeout: 60_000 });
+
+        // A lookup of the family that fails is said, with a retry, never read as no family folders.
+        const groupsRoute = /\/api\/groups$/;
+        await maya.page.route(groupsRoute, (route) => route.fulfill({ status: 500, body: '{}' }));
+        await maya.page.goto('/app/tags');
+        const lookup = maya.page.getByText('Family folders couldn’t be opened');
+        await expect(lookup).toBeVisible({ timeout: 60_000 });
+        await maya.page.unroute(groupsRoute);
+        await maya.page.getByRole('button', { name: 'Try again' }).click();
+        await expect(lookup).toHaveCount(0, { timeout: 60_000 });
+
+        // Tags lists it under the family folder; a tag of the same name in My files is another.
+        const place = maya.page.locator(`[data-tag-place="${family} › Family"]`);
+        await expect(place.getByRole('heading', { name: `${family} › Family` })).toBeVisible({
+            timeout: 90_000,
+        });
+        const entry = place.locator('[data-tag-id]').filter({ hasText: 'Receipts' });
+        await expect(entry).toContainText('1', { timeout: 60_000 });
+        const mine = maya.page.locator('[data-tag-place="My files"]');
+        await mine.getByPlaceholder('New tag').fill('Receipts');
+        await mine.getByRole('button', { name: 'Add' }).click();
+        const myEntry = mine.locator('[data-tag-id]').filter({ hasText: 'Receipts' });
+        await expect(myEntry).toContainText('0', { timeout: 30_000 });
+        expect(await myEntry.getAttribute('data-tag-id')).not.toBe(
+            await entry.getAttribute('data-tag-id'),
+        );
+        await maya.page.screenshot({ path: test.info().outputPath('family-tags.png') });
+
+        // The family's tag opens on its list, and its file opens where it is, in the family folder.
+        await entry.getByRole('link', { name: 'Receipts' }).click();
+        await expect(maya.page).toHaveURL(/\/app\/tags\/[0-9a-f-]{36}\?in=[0-9a-f-]{36}$/);
+        await expect(
+            maya.page.getByText(`In ${family} › Family. 1 item has this tag.`),
+        ).toBeVisible({ timeout: 60_000 });
+        // Sam tags his own file too while the page is open: it catches up without a reload.
+        await openFamilyFolder(sam, family, 'Family');
+        await tagFile(sam, 'from-sam.txt', 'Receipts');
+        await expect(
+            maya.page.getByText(`In ${family} › Family. 2 items have this tag.`),
+        ).toBeVisible({ timeout: 90_000 });
+        await maya.page.getByRole('link', { name: /from-maya\.txt/ }).click();
+        await expect(maya.page).toHaveURL(/\/app\/family\/folders\/[0-9a-f-]{36}\?preview=/, {
+            timeout: 30_000,
+        });
+        await expect(fileRow(maya.page, 'from-maya.txt')).toBeAttached({ timeout: 60_000 });
+        await maya.page.keyboard.press('Escape');
+    });
+
     test('they check each other later: words that differ save nothing, and the same words on both screens make both rows Verified', async () => {
         test.setTimeout(300_000);
         await openFamilyPage(maya, '/app/family', family);
@@ -454,7 +532,7 @@ test.describe.serial('two people', () => {
         await sam.page.keyboard.press('Escape');
     });
 
-    test('in a family folder: copying but no sharing or reporting; downloads byte for byte; versions read-only where the keys changed; and My files never lists it', async () => {
+    test('in a family folder: copying and tags but no sharing or reporting; downloads byte for byte; versions read-only where the keys changed; and My files never lists it', async () => {
         test.setTimeout(300_000);
         await openFamilyFolder(sam, family, 'Family');
         // The row's menu: what a family folder offers, and what it doesn't yet.
@@ -469,11 +547,12 @@ test.describe.serial('two people', () => {
             'Move',
             'Copy',
             'Versions',
+            'Tags',
             'Info',
             'Move to Trash',
         ])
             await expect(item(offered)).toBeVisible();
-        for (const absent of ['Share', 'Tags', 'Report', 'Save a copy to my files'])
+        for (const absent of ['Share', 'Report', 'Save a copy to my files'])
             await expect(item(absent)).toHaveCount(0);
         // Download, the bytes Maya uploaded.
         const [download] = await Promise.all([
@@ -825,8 +904,11 @@ test.describe.serial('removal, leaving and key changes', () => {
         expect(readFileSync((await download.path())!, 'utf8')).toBe('Written by Sam\n');
     });
 
-    test('Replace keys: an upload into a folder the walk has not reached waits for it, then lands', async () => {
-        test.setTimeout(360_000);
+    test('Replace keys: an upload into a folder the walk has not reached waits for it, then lands, and the family’s tags still open', async () => {
+        test.setTimeout(420_000);
+        // A family tag under the folder's first key: the key change re-seals the list with it.
+        await openFamilyFolder(maya, family, 'Family');
+        await tagFile(maya, 'from-sam.txt', 'Holm trip');
         await openFamilyPage(maya, groupPath, family);
         const walk = await holdWalk(maya.page);
         const others = [await holdWalk(ana.page), await holdWalk(sam.page)];
@@ -898,6 +980,12 @@ test.describe.serial('removal, leaving and key changes', () => {
         await expect(maya.page.locator('[data-key-change="walking"]')).toHaveCount(0, {
             timeout: 60_000,
         });
+        // The tag list, re-sealed under the new key, opens on a page that reads the folder with
+        // that key alone: one left under the replaced key would be refused, and no tag shown.
+        await openFamilyFolder(ana, family, 'Family');
+        await expect(
+            fileRow(ana.page, 'from-sam.txt').getByRole('link', { name: 'Tag Holm trip' }),
+        ).toBeVisible({ timeout: 60_000 });
     });
 
     test('removing someone: hold, finish, remove; their files read as a former member’s before the walk passes and after it; the rest open on a fresh device; their family is gone', async ({
@@ -905,10 +993,16 @@ test.describe.serial('removal, leaving and key changes', () => {
     }) => {
         // About 1.3 minutes on CI's dev server, and up to half a minute more waiting on route 2's
         // poll below: a wait that never ends fails in three, not ten.
-        test.setTimeout(180_000);
+        test.setTimeout(300_000);
         // Sam adds a file after Replace keys, so the removal's walk is the first to re-key it.
         await openFamilyFolder(sam, family, 'Family');
         await upload(sam, 'sam-notes.txt', 'Notes by Sam\n');
+        // Sam leaves Tags open on the family's list: once he is out, it goes, with no reload.
+        await sam.page.goto('/app/tags');
+        const samFamilyTags = sam.page.locator(`[data-tag-place="${family} › Family"]`);
+        await expect(samFamilyTags.locator('[data-tag-id]')).toContainText(['Holm trip'], {
+            timeout: 90_000,
+        });
         // Ana has Trips open, and her device will not hear of the key change the removal starts.
         await openFamilyFolder(ana, family, 'Family');
         await openSubfolder(ana, 'Trips');
@@ -945,6 +1039,8 @@ test.describe.serial('removal, leaving and key changes', () => {
         await confirm.getByRole('button', { name: 'Remove from family' }).click();
         const sheet = maya.page.getByRole('dialog', { name: 'Remove Sam' });
         await expect(sheet.locator('[data-outcome="removed"]')).toBeVisible({ timeout: 120_000 });
+        await expect(samFamilyTags).toHaveCount(0, { timeout: 120_000 });
+        await expect(sam.page.getByText('Holm trip')).toHaveCount(0);
         for (const step of ['hold', 'remove'])
             await expect(sheet.locator(`[data-step="${step}"]`)).toHaveAttribute(
                 'data-state',

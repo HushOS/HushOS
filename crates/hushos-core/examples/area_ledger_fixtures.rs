@@ -38,7 +38,13 @@ fn main() {
         let mut misses = unmet(scenario, &run.outcomes);
         misses.extend(run.violations.iter().cloned());
         assert!(misses.is_empty(), "{}:\n  {}", scenario["name"], misses.join("\n  "));
-        runs.push(json!({ "name": scenario["name"], "outcomes": run.outcomes, "made": run.made, "served": run.served }));
+        runs.push(json!({
+            "name": scenario["name"],
+            "outcomes": run.outcomes,
+            "made": run.made,
+            "served": run.served,
+            "documents": run.documents,
+        }));
     }
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../packages/crypto/src/__fixtures__/core-area-ledger.json");

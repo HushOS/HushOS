@@ -32,6 +32,7 @@ export type FolderCapabilities = {
     makeFolder: boolean;
     /* Edit, convert, edit pages, extract, compress: their results are new files beside the source. */
     tools: boolean;
+    /* Change the tags an item carries, and the tag list they come from. */
     tags: boolean;
     /* Share with people, links, and the Who can open column. */
     share: boolean;
@@ -65,8 +66,11 @@ export function folderCapabilities(place: FolderPlace): FolderCapabilities {
                 add: place.writable,
                 makeFolder: place.writable && !place.waiting,
                 tools: place.writable && !place.waiting,
-                // Family tags and family sharing come later (docs/folder-capabilities.md).
-                tags: false,
+                // The family folder's own tag list, sealed under its key: a key change re-seals
+                // it with the member list, not by the walk, so like a colour it waits for nothing.
+                // A read-only folder shows its tags without offering to change them.
+                tags: place.writable,
+                // Family sharing comes later (docs/folder-capabilities.md).
                 share: false,
                 saveCopy: false,
                 report: false,

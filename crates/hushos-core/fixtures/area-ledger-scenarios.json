@@ -3600,6 +3600,168 @@
                     "expect": "ok"
                 }
             ]
+        },
+        {
+            "name": "a family folder's tag list is sealed under its write version, reads under its current key across a key change, and never under the replaced one",
+            "steps": [
+                {
+                    "op": "commit",
+                    "chain": "f2-v1",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 1,
+                    "served": 1,
+                    "expect": {
+                        "version": 1,
+                        "writable": false,
+                        "reason": "root-unknown"
+                    }
+                },
+                {
+                    "op": "sealDocument",
+                    "version": 1,
+                    "expect": "keys-changed"
+                },
+                {
+                    "op": "list",
+                    "node": "ROOT",
+                    "parent": "WS",
+                    "parentKeyEpoch": 1,
+                    "keyEpoch": 1,
+                    "key": "root:1",
+                    "under": "area:1",
+                    "expect": {
+                        "key": "root:1"
+                    }
+                },
+                {
+                    "op": "sealDocument",
+                    "version": 1,
+                    "expect": {
+                        "keyVersion": 1
+                    }
+                },
+                {
+                    "op": "openDocument",
+                    "version": 1,
+                    "from": 4,
+                    "expect": {
+                        "keyVersion": 1
+                    }
+                },
+                {
+                    "op": "openDocument",
+                    "version": 2,
+                    "from": 4,
+                    "expect": "document-not-current"
+                },
+                {
+                    "op": "commit",
+                    "chain": "f2-v2",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 2,
+                    "served": 2,
+                    "expect": {
+                        "version": 2,
+                        "writable": false,
+                        "reason": "root-behind"
+                    }
+                },
+                {
+                    "op": "sealDocument",
+                    "version": 2,
+                    "expect": "key-change-pending"
+                },
+                {
+                    "op": "openDocument",
+                    "version": 1,
+                    "from": 4,
+                    "expect": "document-not-current"
+                },
+                {
+                    "op": "list",
+                    "node": "ROOT",
+                    "parent": "WS",
+                    "parentKeyEpoch": 2,
+                    "keyEpoch": 2,
+                    "key": "root:2",
+                    "under": "area:2",
+                    "expect": {
+                        "key": "root:2"
+                    }
+                },
+                {
+                    "op": "openDocument",
+                    "version": 2,
+                    "under": "area:2",
+                    "expect": {
+                        "keyVersion": 2
+                    }
+                },
+                {
+                    "op": "openDocument",
+                    "version": 2,
+                    "under": "area:1",
+                    "expect": "document-not-current"
+                },
+                {
+                    "op": "sealDocument",
+                    "version": 3,
+                    "expect": {
+                        "keyVersion": 2
+                    }
+                },
+                {
+                    "op": "openDocument",
+                    "version": 3,
+                    "from": 14,
+                    "expect": {
+                        "keyVersion": 2
+                    }
+                }
+            ]
+        },
+        {
+            "name": "a family folder read under an older key seals no tag list and reads none, under either key",
+            "steps": [
+                {
+                    "op": "commit",
+                    "chain": "f2-v2",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 1,
+                    "served": 2,
+                    "expect": {
+                        "version": 1,
+                        "writable": false,
+                        "reason": "no-grant-at-latest"
+                    }
+                },
+                {
+                    "op": "sealDocument",
+                    "version": 1,
+                    "expect": "keys-changed"
+                },
+                {
+                    "op": "openDocument",
+                    "version": 1,
+                    "under": "area:1",
+                    "expect": "document-not-current"
+                },
+                {
+                    "op": "openDocument",
+                    "version": 1,
+                    "under": "area:2",
+                    "expect": "document-not-current"
+                }
+            ]
         }
     ]
 }

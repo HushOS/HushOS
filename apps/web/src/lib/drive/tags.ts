@@ -8,23 +8,54 @@ import {
 } from '@hushos/drive/client';
 import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { driveClient, useCatalogueState } from '@/lib/drive/drive';
+import {
+    clientFor,
+    driveClient,
+    groupOfSpace,
+    refreshKeyChange,
+    refuseChange,
+    useCatalogueState,
+} from '@/lib/drive/drive';
+import { createTagPlaces } from '@/lib/drive/tag-writes';
 
 /*
- * The tag registry as the query layer sees it, and what a tag looks like. The
- * registry is the workspace's sealed document; the counts come from the
- * catalogue on this device, so they follow the build and the feed.
+ * Tag lists as the query layer sees them, and what a tag looks like. Each is a
+ * workspace's sealed document: My files' (`null` below), this account's own,
+ * and one per family folder, the family's (docs/folder-capabilities.md, Tags),
+ * read and written through that folder's own client. The counts come from the
+ * place's catalogue on this device, so they follow the build and the feed.
  */
-export const tagKeys = { registry: ['drive', 'tags'] as const };
+export const tagKeys = {
+    all: ['drive', 'tags'] as const,
+    registry: (workspaceId: string | null) => ['drive', 'tags', workspaceId ?? 'mine'] as const,
+};
 
-export const tagsQueryOptions = queryOptions({
-    queryKey: tagKeys.registry,
-    queryFn: () => driveClient.tags(true),
-    staleTime: 30_000,
+const places = createTagPlaces({
+    clientFor,
+    groupOf: groupOfSpace,
+    refuseChange,
+    refresh: (workspaceId) => refreshKeyChange({ workspaceId }),
 });
 
+/* A place's tag list: `null` is My files, a workspace id a family folder opened on this device. */
+export const placeTagsQueryOptions = (workspaceId: string | null) =>
+    queryOptions({
+        queryKey: tagKeys.registry(workspaceId),
+        queryFn: () => places.read(workspaceId, true),
+        staleTime: 30_000,
+    });
+export const tagsQueryOptions = placeTagsQueryOptions(null);
+
+/*
+ * Saves a place's tag list; a family folder's is refused before any request where this device
+ * may not write there, and waits out a key change once (lib/drive/tag-writes.ts).
+ */
+export function saveTags(workspaceId: string | null, next: TagRegistry) {
+    return places.save(workspaceId, next);
+}
+
 export function invalidateTags(queryClient: QueryClient) {
-    return queryClient.invalidateQueries({ queryKey: tagKeys.registry });
+    return queryClient.invalidateQueries({ queryKey: tagKeys.all });
 }
 
 /*
@@ -108,10 +139,23 @@ export function tagById(registry: TagRegistry | null | undefined, id: string) {
     return registry?.tags.find((tag) => tag.id === id) ?? null;
 }
 
-/* Live items per tag on this device; recomputed as the catalogue opens rows and as the registry arrives. */
-export function useTagCounts() {
-    const state = useCatalogueState();
-    const registry = useQuery(tagsQueryOptions).data;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    return useMemo(() => driveClient.tagCounts(), [state.phase, state.opened, registry]);
+/*
+ * The client a place's items are counted from: never the personal one in place of a family
+ * folder this device has not opened (or has let go of), which would count My files instead.
+ */
+function countingClient(workspaceId: string | null) {
+    if (workspaceId === null) return driveClient;
+    return groupOfSpace(workspaceId) === null ? null : clientFor(workspaceId);
+}
+
+/* Live items per tag in a place on this device; recomputed as its catalogue opens rows and as its list arrives. */
+export function useTagCounts(workspaceId: string | null = null) {
+    const client = countingClient(workspaceId);
+    const state = useCatalogueState(client ?? driveClient);
+    const registry = useQuery(placeTagsQueryOptions(workspaceId)).data;
+    return useMemo(
+        () => client?.tagCounts() ?? new Map<string, number>(),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [client, state.phase, state.opened, registry],
+    );
 }

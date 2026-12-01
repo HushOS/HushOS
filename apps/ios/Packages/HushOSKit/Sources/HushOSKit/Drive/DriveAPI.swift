@@ -8,6 +8,15 @@ public struct AmendRefused: Error, Equatable, Sendable {
     public init() {}
 }
 
+/*
+ * A family folder's document sealed under a key version other than the folder's current one (409 `key-changed`):
+ * a key change this device hasn't caught up with. Waited out by checking the family again, never shown as is.
+ */
+public struct DocumentKeyChanged: WordedError, Equatable, Sendable {
+    public let message: String
+    public var errorDescription: String? { message }
+}
+
 public enum DriveAPIError: Error, LocalizedError, Sendable {
     /* A 401: the session the request went under (`SharedKeychain.Session.tag`) is over; nil when it isn't known. */
     case notAuthenticated(session: String? = nil)
@@ -155,6 +164,9 @@ public final class DriveAPI: Sendable {
             let message = body?["message"] as? String
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }
+            if status == 409, body?["code"] as? String == "key-changed" {
+                throw DocumentKeyChanged(message: message ?? "This folder’s keys changed. Try again in a moment.")
+            }
             if status == 409, body?["code"] as? String == "rotating" { throw DriveAPIError.rotating(message ?? "Keys are being rotated for this folder. Try again in a moment.") }
             if status == 409, body?["code"] as? String == "conflict", (body?["data"] as? [String: Any])?["conflicted"] as? Bool == true {
                 throw DriveAPIError.conflicted(message ?? "This file changed while it was uploading.")

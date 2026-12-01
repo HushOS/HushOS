@@ -673,7 +673,8 @@ export interface DriveApi {
     putDocument(
         workspaceId: string,
         kind: string,
-        input: { version: number; envelope: string },
+        /* `keyVersion`: the area key version it was sealed under, which a family folder checks. */
+        input: { version: number; envelope: string; keyVersion?: number },
     ): Promise<{ document: DocumentView }>;
     shareChanges(shareId: string, cursor?: string): Promise<ShareChangeFeed>;
     /* Rotation: start (or learn of the one running), fetch a batch of work, apply it. */

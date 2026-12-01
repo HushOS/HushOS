@@ -5023,6 +5023,13 @@ export async function putWorkspaceDocument(input: {
     /* With the writer named, a group area re-checks under its lock that they may still write. */
     writer?: string;
     /*
+     * The area key version the envelope was sealed under. A group area takes a document only under
+     * its current key, checked under the lock a key change takes: a first list sealed under a key
+     * the change replaced (no document to be stale against) would open for nobody who caught up.
+     * Ignored in a personal workspace.
+     */
+    keyVersion?: number;
+    /*
      * The most kinds the workspace may hold, and the most stored envelope bytes between them
      * (WORKSPACE_DOCUMENT_KINDS and WORKSPACE_DOCUMENT_BYTES in @hushos/drive/protocol).
      */
@@ -5035,13 +5042,21 @@ export async function putWorkspaceDocument(input: {
          * roster that re-seals them (lockAreas, then the rows) sees each write whole or not.
          */
         const [workspace] = await tx
-            .select({ groupId: workspaces.groupId })
+            .select({
+                groupId: workspaces.groupId,
+                workspaceKeyVersion: workspaces.workspaceKeyVersion,
+            })
             .from(workspaces)
             .where(eq(workspaces.id, input.workspaceId))
             .for('no key update');
         if (!workspace) throw new Error('Workspace not found.');
         if (input.writer)
             await requireStillWriter(tx, input.workspaceId, input.writer, workspace.groupId);
+        if (workspace.groupId && input.keyVersion !== workspace.workspaceKeyVersion)
+            return {
+                status: 'key-changed' as const,
+                keyVersion: workspace.workspaceKeyVersion,
+            };
         const columns = {
             kind: workspaceDocuments.kind,
             version: workspaceDocuments.version,

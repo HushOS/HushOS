@@ -75,7 +75,10 @@ final class DriveStore {
         return held.data
     }
     var rootId: String?
+    /* My files' tag list. */
     var tags: TagRegistry = .empty
+    /* Each family folder's own tag list, shared with the family, by its workspace (lowercased): never mixed with My files'. */
+    var familyTags: [String: TagRegistry] = [:]
     /* What Copy or Cut picked up, until Paste places it. */
     var clipboard: (items: [Opened], cut: Bool)?
     var error: String?
@@ -1141,31 +1144,134 @@ final class DriveStore {
         }
     }
 
-    func refreshTags() async {
+    /*
+     * The tag list of `workspace` (nil: My files): a family folder's is its own, sealed under its key and shared
+     * with the family. Read again for the place a screen shows; a family folder's list goes with its family.
+     */
+    /* True once the list was read and is the one shown (a sheet that edits it waits for that). */
+    @discardableResult
+    func refreshTags(in workspace: String? = nil) async -> Bool {
+        guard let session = beginSession() else { return false }
+        let mark = tagMark(workspace)
         do {
-            tags = try await vault.tags().registry
+            guard let registry = try await inSession(session, { try await $0.tags(in: workspace).registry }) else { return false }
+            return publishTags(registry, in: workspace, session: session, mark: mark)
         } catch {
-            report(error)
+            if current(session) { report(error) }
+            return false
         }
     }
 
-    /* A change to the registry, saved a version up and reflected here. */
-    func editTags(_ change: @escaping @Sendable (inout TagRegistry) throws -> Void) async {
+    /*
+     * A change to the tag list of `workspace` (nil: My files), saved a version up and reflected here. A family
+     * folder's goes through the family's write gate in the vault: refused before anything is sent where this
+     * phone may not write.
+     */
+    func editTags(in workspace: String? = nil, _ change: @escaping @Sendable (inout TagRegistry) throws -> Void) async {
+        guard let session = beginSession() else { return }
+        let mark = tagMark(workspace)
         do {
-            tags = try await vault.saveTags(change)
+            guard let registry = try await inSession(session, { try await $0.saveTags(in: workspace, change) }) else { return }
+            _ = publishTags(registry, in: workspace, session: session, mark: mark)
         } catch {
-            report(error)
+            if current(session) { report(error) }
         }
     }
 
-    /* The items a tag names, as far as this session can name them. */
-    func items(tagged tagId: String) async -> [Opened] {
-        var result: [Opened] = []
-        for id in tags.nodes(with: tagId) {
-            if let known = everything.first(where: { $0.id == id }) { result.append(known) }
-            else if let opened = try? await vault.resolve(id) { result.append(opened) }
+    /* The family a list's folder is in, as it stands when a read or save of it starts (nil for My files). */
+    private func tagMark(_ workspace: String?) -> FamilyListings.Mark {
+        familyListings.mark(workspace.flatMap { familyAreaGroups[$0.lowercased()] })
+    }
+
+    /*
+     * A list read or saved, shown only in the session it began in and, for a family folder's, only while its family
+     * stands as it did then: a clear (a removal, a fork, a refusal) that landed meanwhile keeps the list out, as a
+     * folder listing that was out is kept out (refresh(folder:)). familyAreaGroups only grows, so it can't say this alone.
+     */
+    private func publishTags(_ registry: TagRegistry, in workspace: String?, session: Session, mark: FamilyListings.Mark) -> Bool {
+        guard current(session) else { return false }
+        guard let workspace else { tags = registry; return true }
+        let key = workspace.lowercased()
+        guard familyAreaGroups[key] != nil, familyListings.admits(mark, states: familyStates) else { return false }
+        familyTags[key] = registry
+        return true
+    }
+
+    /* The family workspace whose list an item's tags are in; nil for My files (and a share's item, which has none here). */
+    func tagWorkspace(of item: Opened) -> String? { isFamily(item) ? item.node.workspaceId.lowercased() : nil }
+
+    /* The family workspace whose list a folder's items are tagged in; nil for My files. */
+    func tagWorkspace(ofFolder id: String) -> String? {
+        guard isFamilyFolder(id) else { return nil }
+        return workspace(ofFolder: id)?.lowercased()
+    }
+
+    /* The list an item's tags are read from: its family folder's, or My files'. */
+    func tagRegistry(of item: Opened) -> TagRegistry { registry(in: tagWorkspace(of: item)) }
+
+    /* The list a folder's items are tagged in. */
+    func tagRegistry(ofFolder id: String) -> TagRegistry { registry(in: tagWorkspace(ofFolder: id)) }
+
+    func registry(in workspace: String?) -> TagRegistry {
+        guard let workspace else { return tags }
+        return familyTags[workspace.lowercased()] ?? .empty
+    }
+
+    /*
+     * Where tags live, for the tag views: My files, then every family folder this phone can open (its keys checked and
+     * its top folder open), each as "<family> › <folder>", and whether this phone may change that list now.
+     */
+    struct TagPlace: Identifiable, Hashable {
+        /* nil: My files. */
+        let workspace: String?
+        let title: String
+        let writable: Bool
+        var id: String { workspace ?? "mine" }
+    }
+
+    var tagPlaces: [TagPlace] {
+        var places = [TagPlace(workspace: nil, title: "My files", writable: true)]
+        var family: [TagPlace] = []
+        for (groupId, view) in familyShown {
+            let name = familyList?.first { $0.id == groupId }?.name ?? familyNames[groupId] ?? "Family"
+            for area in view.areas where area.openable {
+                family.append(TagPlace(workspace: area.workspaceId.lowercased(), title: "\(name) \u{203A} \(area.name ?? "Family folder")",
+                                       writable: familyWritable(workspace: area.workspaceId)))
+            }
         }
-        return result.sorted(by: Opened.byName)
+        places += family.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        return places
+    }
+
+    /*
+     * The items a tag in `workspace`'s list names (nil: My files), as far as this session can name them; nil when the
+     * session ended, or the folder's family was cleared, while they were looked for (nothing of it is shown then).
+     */
+    func items(tagged tagId: String, in workspace: String? = nil) async -> [Opened]? {
+        guard let session = beginSession() else { return nil }
+        let mark = tagMark(workspace)
+        let found = await lookUpTagged(tagId, in: workspace)
+        guard current(session) else { return nil }
+        if let workspace {
+            guard tagPlaces.contains(where: { $0.workspace == workspace.lowercased() }), familyListings.admits(mark, states: familyStates) else { return nil }
+        }
+        return found
+    }
+
+    private func lookUpTagged(_ tagId: String, in workspace: String?) async -> [Opened] {
+        let ids = registry(in: workspace).nodes(with: tagId)
+        guard let workspace = workspace?.lowercased() else {
+            var result: [Opened] = []
+            for id in ids {
+                // My files' list names My files' items only: a family row with the same id is never one of them.
+                if let known = everything.first(where: { $0.id == id && !isFamily($0) }) { result.append(known) }
+                else if let opened = try? await vault.resolve(id), !isFamily(opened) { result.append(opened) }
+            }
+            return result.sorted(by: Opened.byName)
+        }
+        // A family folder's list names that folder's items: looked for in it alone, from its top folder down.
+        guard let root = familyShown.values.lazy.flatMap(\.areas).first(where: { $0.workspaceId.lowercased() == workspace })?.root?.id else { return [] }
+        return await vault.familyItems(ids, in: workspace, rootId: root).sorted(by: Opened.byName)
     }
 
     func refreshRecents(session: Session? = nil) async {

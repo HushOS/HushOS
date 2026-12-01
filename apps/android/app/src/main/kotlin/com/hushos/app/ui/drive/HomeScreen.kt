@@ -128,16 +128,16 @@ private fun searchWords(query: String) = query.trim().lowercase().split(Regex("\
 
 /*
  * What search finds among `rows` (this drive's and the family folders', alike): every row each query word lands in, by its
- * name, its tags (`tagNames`) or its kind of file ("PDF document", "PNG image"), or a kind word ("photos") naming its kind;
+ * name, its tags (`tagNames`, read from the list of the place the row is in) or its kind of file ("PDF document", "PNG image"), or a kind word ("photos") naming its kind;
  * folders first, then by name, at most 200.
  */
-fun searchHits(rows: List<Opened>, query: String, filter: TypeFilter, tagNames: (String) -> List<String>): List<Opened> {
+fun searchHits(rows: List<Opened>, query: String, filter: TypeFilter, tagNames: (Opened) -> List<String>): List<Opened> {
     val words = searchWords(query)
     if (words.isEmpty()) return emptyList()
     val kinds = words.map(ItemKind::named)
     return rows.filter { item ->
         if (!filter.matches(item)) return@filter false
-        val text = (listOf(item.name, kindOf(item)) + tagNames(item.id)).joinToString(" ").lowercase()
+        val text = (listOf(item.name, kindOf(item)) + tagNames(item)).joinToString(" ").lowercase()
         val kind = if (kinds.any { it != null }) ItemKind.of(item) else null
         words.indices.all { text.contains(words[it]) || (kinds[it] != null && kinds[it] == kind) }
     }.sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }).take(200)
@@ -175,6 +175,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
         }
     }
     val alpine = Alpine.colors
+    // The tag Home shows: "<workspace>|<tag id>", the workspace empty for My files (a family folder's list is its own).
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var tagged by remember { mutableStateOf<List<Opened>>(emptyList()) }
     var managingTags by rememberSaveable { mutableStateOf(false) }
@@ -200,13 +201,26 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     // Back online after an offline start: who can open each row comes back without a relaunch.
     LaunchedEffect(state.unreachable) { if (!state.unreachable) model.refreshAccess() }
     // A tag that went away (deleted here or elsewhere) stops filtering.
-    LaunchedEffect(state.tags) { if (tagFilter != null && state.tags.tags.none { it.id == tagFilter }) tagFilter = null }
-    val rows = if (tagFilter != null) tagged else state.recents
+    val tagPlaces = model.families.tagPlaces()
+    val filterPlace = tagFilter?.substringBefore('|')?.takeIf { it.isNotEmpty() }
+    val filterTag = tagFilter?.substringAfter('|')?.let { id -> (if (filterPlace == null) state.tags else state.tagsIn(filterPlace))?.tags?.firstOrNull { it.id == id } }
+    // A tag that went away (deleted here or elsewhere, once its list has been read) or whose family folder is gone (a
+    // removal, a fork) stops filtering, and the files it found go with it.
+    val placeIds = tagPlaces.map { it.workspaceId.lowercase() }.toSet()
+    LaunchedEffect(state.tags, state.familyTags, placeIds) {
+        val place = filterPlace?.lowercase()
+        if (tagFilter != null && filterTag == null && (place == null || place !in placeIds || state.familyTags[place] is FamilyTags.Ready)) {
+            tagFilter = null
+            tagged = emptyList()
+        }
+    }
+    // Only a tag whose list is here shows its files: never ones found for a family folder that has since gone.
+    val rows = if (filterTag != null) tagged else state.recents
     val kept = state.offline.map { it.id }.toSet()
     val loading = "recents" in state.loading
     // A brand-new account: nothing anywhere yet, so Home offers the two ways to start instead of an empty Recent.
     val firstRun = !loading && state.recents.isEmpty() && model.searchesEverything() && model.searchable().isEmpty()
-    val heading = state.tags.tags.firstOrNull { it.id == tagFilter }?.name ?: "Recent"
+    val heading = filterTag?.name ?: "Recent"
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         containerColor = alpine.ground,
@@ -243,24 +257,42 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                             modifier = Modifier.fillMaxWidth().semantics { heading() }.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = AlpineSpace.S3))
                     }
                     // The tags row stays away until there is a tag to show.
-                    if (state.tags.tags.isNotEmpty()) item(key = "tags") {
+                    val placesWithTags = tagPlaces.filter { state.tagsIn(it.workspaceId)?.tags?.isNotEmpty() == true }
+                    if (state.tags.tags.isNotEmpty() || placesWithTags.isNotEmpty()) item(key = "tags") {
                         // One row that scrolls to the screen's edges, label and Manage included, as the board draws it.
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S4),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2),
                         ) {
                             Text("Tags", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(end = AlpineSpace.S1))
-                            for (tag in state.tags.tags) AlpineChip(tag.name, selected = tagFilter == tag.id, leading = { TagDot(tag.colour) }, onClick = {
-                                tagFilter = if (tagFilter == tag.id) null else tag.id
-                                scope.launch { tagged = tagFilter?.let { model.tagged(it) } ?: emptyList() }
-                            })
+                            // My files' tags, then each family folder's under its place's name: two lists, never merged.
+                            val chip = @Composable { place: String?, tag: com.hushos.app.data.drive.Tag ->
+                                val value = "${place.orEmpty()}|${tag.id}"
+                                AlpineChip(tag.name, selected = tagFilter == value, leading = { TagDot(tag.colour) }, onClick = {
+                                    tagFilter = if (tagFilter == value) null else value
+                                    scope.launch {
+                                        val found = when {
+                                            tagFilter == null -> emptyList()
+                                            place == null -> model.tagged(tag.id)
+                                            else -> model.taggedIn(place, tag.id)
+                                        }
+                                        // A lookup lands only while its tag is still the one chosen.
+                                        if (tagFilter == value || tagFilter == null) tagged = if (tagFilter == value) found else emptyList()
+                                    }
+                                })
+                            }
+                            for (tag in state.tags.tags) chip(null, tag)
+                            for (place in placesWithTags) {
+                                Text(place.name, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, modifier = Modifier.padding(start = AlpineSpace.S2, end = AlpineSpace.S1))
+                                for (tag in state.tagsIn(place.workspaceId)?.tags.orEmpty()) chip(place.workspaceId, tag)
+                            }
                             TextButton(onClick = { managingTags = true }) { Text("Manage") }
                         }
                     }
                     if (loading && rows.isEmpty()) item(key = "loading") { SkeletonRows(4) }
                     // The empty word sits in the list under its heading, never over the rows above it.
                     if (rows.isEmpty() && !loading) item(key = "empty") {
-                        val name = state.tags.tags.firstOrNull { it.id == tagFilter }?.name
+                        val name = filterTag?.name
                         if (name != null) EmptyState("Nothing tagged $name", modifier = Modifier.padding(top = AlpineSpace.S6))
                         else EmptyState("No recent files yet", "Files you add or change show up here.", modifier = Modifier.padding(top = AlpineSpace.S6))
                     }
@@ -326,7 +358,7 @@ fun SearchScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val words = searchWords(query)
-    val hits = if (words.isEmpty()) emptyList() else searchHits(model.searchable(), query, filter) { id -> state.tags.tagsOf(id).map { it.name } }
+    val hits = if (words.isEmpty()) emptyList() else searchHits(model.searchable(), query, filter) { item -> state.tagsOf(item).map { it.name } }
     // A family folder's hits carry its family's marks, as in the family folder itself.
     LaunchedEffect(hits.map { it.id to it.node.changeSeq }) { model.families.showing(hits); model.families.judge(hits) }
     DisposableEffect(Unit) { onDispose { model.families.showing(emptyList()) } }

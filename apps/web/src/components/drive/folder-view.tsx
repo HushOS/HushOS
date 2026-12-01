@@ -109,7 +109,7 @@ import {
 import { previewKind } from '@/lib/viewers/previews';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { cue } from '@/lib/platform/sounds';
-import { tagsQueryOptions } from '@/lib/drive/tags';
+import { placeTagsQueryOptions } from '@/lib/drive/tags';
 import { folderColour, tagsOf, type TagRegistry } from '@hushos/drive/client';
 import { useThumbnail } from '@/lib/viewers/thumbnails';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
@@ -337,6 +337,7 @@ const ListRow = memo(function ListRow({
     calls,
     mobile,
     registry,
+    tagsIn,
     canTag,
     access,
     inherited,
@@ -347,7 +348,9 @@ const ListRow = memo(function ListRow({
 }: ItemProps & {
     mobile: boolean;
     registry: TagRegistry | null;
-    /* The item is this workspace's own, so its tags can be edited from here. */
+    /* The family folder `registry` is the list of; null for My files. */
+    tagsIn: string | null;
+    /* The item's tags can be changed from here (folderCapabilities). */
     canTag: boolean;
     access: Access | undefined;
     inherited: boolean;
@@ -406,6 +409,7 @@ const ListRow = memo(function ListRow({
                                 registry={registry}
                                 itemName={node.name}
                                 onEdit={canTag ? () => calls.tag(node) : undefined}
+                                workspaceId={tagsIn}
                                 max={2}
                             />
                         )
@@ -583,8 +587,10 @@ export function FolderView({ folderId }: { folderId: string }) {
     const [pdfPages, setPdfPages] = useState<DriveNode[] | null>(null);
     const [extracting, setExtracting] = useState<DriveNode | null>(null);
     const [compressing, setCompressing] = useState<DriveNode[] | null>(null);
-    // Tag colours are this workspace's; a shared item's tags read by name alone.
-    const registry = useQuery({ ...tagsQueryOptions, enabled: !area }).data ?? null;
+    // The place's own tag list: My files', or a family folder's, which the family shares (a
+    // read-only one's tags show, unchanged from here). Items shared with this person carry none.
+    const tagsIn = area?.workspaceId ?? null;
+    const registry = useQuery(placeTagsQueryOptions(tagsIn)).data ?? null;
     const [trashing, setTrashing] = useState(false);
     const paletteOpen = usePaletteOpen();
     // The viewer's state lives in the URL: opening a file pushes an entry, the
@@ -1470,7 +1476,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     };
     /*
      * A node's menu: its own actions, or the selection's when it is part of one. A family
-     * folder's items are copied within it (judged by the family) but not shared, tagged or
+     * folder's items are copied and tagged within it (judged by the family) but not shared or
      * reported from here, and nothing in one is changed while this device may not write there.
      */
     function entriesFor(node: DriveNode) {
@@ -1793,6 +1799,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                                 {...itemState(node, index, entering, stagger)}
                                                 mobile={mobile}
                                                 registry={registry}
+                                                tagsIn={tagsIn}
                                                 canTag={capsOf([node]).tags}
                                                 access={access.get(node.id)}
                                                 inherited={inheritedFrom !== null}
@@ -2096,6 +2103,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 nodes={tagging ?? []}
                 open={tagging !== null}
                 onOpenChange={(open) => !open && setTagging(null)}
+                workspaceId={tagsIn}
             />
             <ReportDialog
                 node={reporting}

@@ -1303,7 +1303,8 @@ export async function putWorkspaceDocument(
     userId: string,
     workspaceId: string,
     kind: string,
-    input: { version: number; envelope: string },
+    /* `keyVersion`: the area key version it was sealed under; required in a family folder. */
+    input: { version: number; envelope: string; keyVersion?: number },
 ) {
     await requireMember(userId, workspaceId);
     const result = await driveRepository.putWorkspaceDocument({
@@ -1312,8 +1313,16 @@ export async function putWorkspaceDocument(
         version: input.version,
         envelope: documentEnvelope(input.envelope),
         writer: userId,
+        keyVersion: input.keyVersion,
         limits: { kinds: WORKSPACE_DOCUMENT_KINDS, bytes: WORKSPACE_DOCUMENT_BYTES },
     });
+    if (result.status === 'key-changed')
+        throw new DriveError(
+            'key-changed',
+            'This folder’s keys changed. Check the family again, then try again.',
+            409,
+            { keyVersion: result.keyVersion },
+        );
     if (result.status === 'stale')
         throw stale({ document: result.document ? documentView(result.document) : null });
     if (result.status === 'limit')

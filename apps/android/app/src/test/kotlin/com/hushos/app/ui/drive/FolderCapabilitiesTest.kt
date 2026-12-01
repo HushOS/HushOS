@@ -40,21 +40,25 @@ class FolderCapabilitiesTest {
     }
 
     /*
-     * A writable family folder: Copy (within the folder) and Versions are offered, as the table says; on the old gating
-     * neither was (the family menu had no Copy or Versions). No tags, sharing, Save a copy or Report.
+     * A writable family folder: Copy (within the folder), Versions and the family's own tags are offered, as the table
+     * says; on the old gating neither Copy nor Versions was, and tags were off in every family folder. No sharing, Save a
+     * copy or Report.
      */
     @Test
-    fun aWritableFamilyFolderCopiesAndShowsVersions() {
-        expect(FolderPlace.Family(writable = true, waiting = false), "open", "info", "versions", "copy", "change", "add", "newFolder", "editTools")
+    fun aWritableFamilyFolderCopiesShowsVersionsAndTags() {
+        expect(FolderPlace.Family(writable = true, waiting = false), "open", "info", "versions", "copy", "change", "add", "newFolder", "editTools", "tags")
     }
 
-    /* Waiting on a key change: uploads and pastes still go (they wait in the queue); nothing new is wrapped under its key. */
+    /*
+     * Waiting on a key change: uploads and pastes still go (they wait in the queue); nothing new is wrapped under its key.
+     * Tags stay on: the folder's tag list is under its area key, which the change re-seals with the member list, not the walk.
+     */
     @Test
-    fun aFamilyFolderWaitingOnAKeyChangeTakesUploadsButNoNewFolderOrTools() {
-        expect(FolderPlace.Family(writable = true, waiting = true), "open", "info", "versions", "copy", "change", "add")
+    fun aFamilyFolderWaitingOnAKeyChangeTakesUploadsAndTagsButNoNewFolderOrTools() {
+        expect(FolderPlace.Family(writable = true, waiting = true), "open", "info", "versions", "copy", "change", "add", "tags")
     }
 
-    /* Read-only (this person may not write, or this device can't check the keys): open, Info and Versions only. */
+    /* Read-only (this person may not write, or this device can't check the keys): open, Info and Versions only; its tags show but don't change. */
     @Test
     fun aReadOnlyFamilyFolderOpensAndListsVersionsOnly() {
         expect(FolderPlace.Family(writable = false, waiting = false), "open", "info", "versions")
@@ -84,6 +88,7 @@ class FolderCapabilitiesTest {
         assertFalse(mixed.copy)
         assertFalse(mixed.change)
         assertTrue(mixed.versions)
+        assertFalse("a read-only family item in the selection: no tagging", mixed.tags)
         val mineAndShared = FolderCapabilities.all(listOf(FolderPlace.Mine(), FolderPlace.Shared(editor = true)))
         assertFalse(mineAndShared.share)
         assertFalse(mineAndShared.saveCopy)

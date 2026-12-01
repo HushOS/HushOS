@@ -51,6 +51,7 @@ data class FolderCapabilities(
     val newFolder: Boolean,
     /* Edit, Convert, Edit pages, Extract, Compress: their results land beside the source. */
     val editTools: Boolean,
+    /* Change what tags an item carries, and the tag list of its place (a read-only family folder shows its tags only). */
     val tags: Boolean,
     /* Share with people, links, and Who can open as a way into them. */
     val share: Boolean,
@@ -80,8 +81,11 @@ data class FolderCapabilities(
                 add = place.writable,
                 newFolder = place.writable && !place.waiting,
                 editTools = place.writable && !place.waiting,
-                // Family tags and family sharing come later (docs/folder-capabilities.md).
-                tags = false, share = false, saveCopy = false, report = false,
+                // The family folder's own tag list, sealed under its area key, which a key change re-seals with the member
+                // list itself (not the walk): like colour, while this device may write there. A read-only folder still
+                // shows its tags. Family sharing comes later (docs/folder-capabilities.md).
+                tags = place.writable,
+                share = false, saveCopy = false, report = false,
             )
             // Earlier versions are an editor's to see; tools need an editor's share on a folder above.
             is FolderPlace.Shared -> FolderCapabilities(

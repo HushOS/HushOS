@@ -224,6 +224,20 @@ class FamilyFixture(val server: FakeDrive) {
     fun sealedTags(version: Int, json: String): String = base64urlEncode(com.hushos.core.documentSeal(
         com.hushos.core.DocumentContext(workspaceId, "tags", version.toULong()), areaKey, json))
 
+    /* The family folder's area key now: its first, or the one the last key change made (replaceKeys). */
+    @Volatile private var currentAreaKey: ByteArray = areaKey
+
+    /* A tags document as another member's client reads it: opened under the folder's area key now; throws if it isn't. */
+    fun openTags(version: Int, envelope: String): String = com.hushos.core.documentOpen(
+        com.hushos.core.DocumentContext(workspaceId, "tags", version.toULong()), currentAreaKey, base64urlDecode(envelope))
+
+    /* The same under the family folder's first key, which a key change replaced. */
+    fun openTagsUnderFirstKey(version: Int, envelope: String): String = com.hushos.core.documentOpen(
+        com.hushos.core.DocumentContext(workspaceId, "tags", version.toULong()), areaKey, base64urlDecode(envelope))
+
+    /* Every document write (PUT) the family folder was sent, as (kind, version it was based on). */
+    val documentWrites = java.util.Collections.synchronizedList(ArrayList<Pair<String, Int>>())
+
     /* A workspace document of `kind` sealed under the family folder's first key at `version`, as a member's web wrote it. */
     fun sealedDocument(kind: String, version: Int, json: String): String = base64urlEncode(com.hushos.core.documentSeal(
         com.hushos.core.DocumentContext(workspaceId, kind, version.toULong()), areaKey, json))
@@ -337,6 +351,21 @@ class FamilyFixture(val server: FakeDrive) {
                 if (documentReads.incrementAndGet() >= documentsFailFrom) 503 to JSONObject().put("message", "Unavailable.") else 200 to JSONObject().put("document", documents[segments[4]]?.let { (version, envelope) ->
                     JSONObject().put("kind", segments[4]).put("version", version).put("envelope", envelope).put("envelopeSuite", 1)
                 } ?: JSONObject.NULL)
+            // packages/db putWorkspaceDocument: written one version up only from the version stored, else `stale` (409); a
+            // family folder's only when sealed under the area's current key version, else `key-changed` (409).
+            method == "PUT" && segments.size == 5 && path.startsWith("drive/workspaces/$workspaceId/documents/") -> {
+                val kind = segments[4]
+                val based = body.getInt("version")
+                documentWrites.add(kind to based)
+                val stored = documents[kind]
+                if (notMember) notMemberAnswer()
+                else if (body.optLong("keyVersion", -1L) != areaVersion) 409 to JSONObject().put("code", "key-changed").put("message", "This folder’s keys changed. Reload to continue.")
+                else if ((stored?.first ?: 0) != based) 409 to JSONObject().put("code", "stale").put("message", "Someone saved first.")
+                else {
+                    documents[kind] = (based + 1) to body.getString("envelope")
+                    200 to JSONObject().put("document", JSONObject().put("kind", kind).put("version", based + 1).put("envelope", body.getString("envelope")).put("envelopeSuite", 1))
+                }
+            }
             method == "GET" && path == "drive/spaces" -> 200 to JSONObject().put("spaces", JSONArray()
                 .put(JSONObject().put("space", JSONObject().put("kind", "personal")).put("areas", JSONArray()))
                 .apply {
@@ -359,7 +388,7 @@ class FamilyFixture(val server: FakeDrive) {
      * is re-keyed at `target` under the new area key, its previous key wrapped under it too; everything below it is still
      * under the old keys, a key change from the top folder for any member to walk. The new chain.
      */
-    fun replaceKeys(target: Long = 100L): List<SignedGroupStatement> {
+    fun replaceKeys(target: Long = 100L, resealDocuments: Boolean = false): List<SignedGroupStatement> {
         val held = chain
         val accepted = (acceptRosters(groupId, groupPublicKey(groupSeed), GroupAnchor.CREATED, emptyList(), held, emptyList(), signerKeys,
             OwnIdentities(creator.id, listOf(creator.servedKeys())), null) as RosterChain.Accepted).chain
@@ -386,6 +415,14 @@ class FamilyFixture(val server: FakeDrive) {
         node.signature = base64urlEncode(metadataSign(creator.keys.signingSeed, MetadataStatement(workspaceId, rootId, NodeKind.FOLDER, node.metadataVersion.toULong()), sealed))
         node.signer = creator.id
         server.seedWorkspace(workspaceId, newArea, creator)
+        // The roster call carries every document of the folder opened under the old key and sealed under the new one, stored
+        // at its next version in the same transaction (the core's area_rotation_body, packages/db's rotation).
+        if (resealDocuments) for ((kind, stored) in documents.entries.toList()) {
+            val context = { version: Int -> com.hushos.core.DocumentContext(workspaceId, kind, version.toULong()) }
+            val text = com.hushos.core.documentOpen(context(stored.first), currentAreaKey, base64urlDecode(stored.second))
+            documents[kind] = (stored.first + 1) to base64urlEncode(com.hushos.core.documentSeal(context(stored.first + 1), newArea, text))
+        }
+        currentAreaKey = newArea
         server.touch(rootId)
         server.startRun(rootId, target)
         areaVersion = 2L

@@ -56,7 +56,7 @@ public struct FolderCapabilities: Sendable, Equatable {
     public let newFolder: Bool
     /* Edit, Convert, Edit pages, Extract, Compress: what lands beside the source. */
     public let editTools: Bool
-    /* Tags. */
+    /* Tags: change an item's tags and the list's (a read-only family folder still shows its tags). */
     public let tags: Bool
     /* Share with people, links, and Who can open as a way in. */
     public let share: Bool
@@ -95,8 +95,10 @@ public struct FolderCapabilities: Sendable, Equatable {
             upload = access.writes
             newFolder = access == .writable
             editTools = access == .writable
-            // Family tags: the next change. Family sharing: later, by the family's managers.
-            tags = false
+            // The family folder's own tag list, sealed under its area key: a key change re-seals it with the member list,
+            // not folder by folder, so a walk still on its way doesn't hold it up (as colour). Read-only: shown, not changed.
+            tags = access.writes
+            // Family sharing: later, by the family's managers.
             share = false
             saveCopy = false
             report = false

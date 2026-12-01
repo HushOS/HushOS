@@ -114,7 +114,7 @@ export type NodeActions = {
     /* Versions and Info are absent where an item is listed away from its folder's page (a family folder's item on Home). */
     onVersions: ((node: DriveNode) => void) | null;
     onInfo: ((node: DriveNode) => void) | null;
-    /* Absent for a node in someone else's workspace: tags are sealed with one's own registry. */
+    /* Absent where tags are not changed from here: shared items, a read-only family folder (docs/folder-capabilities.md). */
     onTags: ((nodes: DriveNode[]) => void) | null;
     /* A folder's colour, where its record may be changed (as a rename). */
     onColour?: ((nodes: DriveNode[]) => void) | null;

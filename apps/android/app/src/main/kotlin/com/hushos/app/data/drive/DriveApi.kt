@@ -353,8 +353,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
             it.getString("envelope") to it.getInt("version")
         }
 
-    fun putDocument(workspaceId: String, kind: String, version: Int, envelope: String) {
-        write(workspaceId, "/workspaces/$workspaceId/documents/$kind", JSONObject().put("version", version).put("envelope", envelope), "PUT")
+    /* `keyVersion`: a family folder's area key version the envelope is sealed under, which the server holds to its current one. */
+    fun putDocument(workspaceId: String, kind: String, version: Int, envelope: String, keyVersion: Long? = null) {
+        val body = JSONObject().put("version", version).put("envelope", envelope)
+        keyVersion?.let { body.put("keyVersion", it) }
+        write(workspaceId, "/workspaces/$workspaceId/documents/$kind", body, "PUT")
     }
 
     fun sharedWithMe(): List<ShareView> = get("/shares").getJSONArray("shares").objects().map {

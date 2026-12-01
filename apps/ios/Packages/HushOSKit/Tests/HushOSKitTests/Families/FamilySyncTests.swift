@@ -1340,6 +1340,50 @@ final class FamilyServer: @unchecked Sendable {
     }
 
     func put(_ nodes: NodeView...) { lock.withLock { for node in nodes { tree[node.id] = node } } }
+
+    /*
+     * Workspace documents (a family folder's tag list) by workspace and kind, as packages/db keeps them: a write
+     * names the version it read, a stale one is answered 409 `stale`, and each write is one version up. A family
+     * folder's write also names the key version it is sealed under, which must be the folder's current one
+     * (`areaVersion`), else 409 `key-changed`: the first list a member on a replaced key could otherwise create.
+     */
+    private var documents: [String: (version: Int, envelope: String)] = [:]
+    func document(_ workspaceId: String, _ kind: String) -> (version: Int, envelope: String)? {
+        lock.withLock { documents["\(workspaceId.lowercased())/\(kind)"] }
+    }
+    func storeDocument(_ workspaceId: String, _ kind: String, version: Int, envelope: Data) {
+        lock.withLock { documents["\(workspaceId.lowercased())/\(kind)"] = (version, base64urlEncode(bytes: envelope)) }
+    }
+    /* Runs once, as the next document write arrives: another member saved first. */
+    var beforeDocumentPut: (@Sendable () -> Void)?
+
+    fileprivate func documentRoute(method: String, parts: [String], sent: [String: Any]) -> (Int, Any)? {
+        // /api/drive/workspaces/<id>/documents/<kind>
+        guard parts.count == 6, parts[0] == "api", parts[1] == "drive", parts[2] == "workspaces", parts[4] == "documents" else { return nil }
+        let key = "\(parts[3].lowercased())/\(parts[5])"
+        if method == "PUT" {
+            let hook = lock.withLock { () -> (@Sendable () -> Void)? in defer { beforeDocumentPut = nil }; return beforeDocumentPut }
+            hook?()
+        }
+        return lock.withLock {
+            let held = documents[key]
+            func view(_ held: (version: Int, envelope: String)) -> [String: Any] {
+                ["kind": parts[5], "version": held.version, "envelope": held.envelope, "updatedAt": "2026-12-01T10:00:00.000Z", "envelopeSuite": 1]
+            }
+            if method == "GET" { return (200, ["document": held.map(view) as Any? ?? NSNull()]) }
+            guard method == "PUT", let envelope = sent["envelope"] as? String else { return (400, ["message": "Invalid document."]) }
+            if parts[3].lowercased() == family.workspaceId.lowercased(), (sent["keyVersion"] as? NSNumber)?.uint64Value != areaVersion {
+                return (409, ["code": "key-changed", "message": "This folder’s keys changed."])
+            }
+            let base = (sent["version"] as? NSNumber)?.intValue ?? -1
+            guard base == (held?.version ?? 0) else {
+                return (409, ["code": "stale", "message": "Someone else saved first.", "document": held.map(view) as Any? ?? NSNull()])
+            }
+            let written = (version: base + 1, envelope: envelope)
+            documents[key] = written
+            return (200, ["document": view(written)])
+        }
+    }
     func node(_ id: String) -> NodeView? { lock.withLock { tree[id] } }
 
     func clearRequests() { lock.withLock { requests = []; bodies = [] } }
@@ -1492,6 +1536,7 @@ final class FamilyServer: @unchecked Sendable {
         }
         // The session ended: every group route answers 401.
         if path.hasPrefix("/api/groups"), lock.withLock({ unauthorized }) { return (401, ["message": "Sign in."]) }
+        if let routed = documentRoute(method: method, parts: parts, sent: sent) { return routed }
         if let routed = rotationRoute(method: method, path: path, sent: sent, query: query) { return routed }
         if let routed = manageRoute(request, method: method, path: path, body: body, sent: sent) { return routed }
         switch (method, path) {

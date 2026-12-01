@@ -3037,6 +3037,7 @@ describe('workspace documents ride on the rotation', () => {
             kind,
             version,
             envelope,
+            keyVersion: (await areaOf(workspaceId)).version,
         });
         if (written.status !== 'ok') throw new Error(written.status);
         return envelope;
@@ -3150,6 +3151,7 @@ describe('workspace documents ride on the rotation', () => {
                 kind: 'tags',
                 version: 3,
                 envelope: Buffer.from(documentEnvelope(), 'base64url'),
+                keyVersion: 2,
             }),
         ).toMatchObject({ status: 'stale', document: { version: 4 } });
     });

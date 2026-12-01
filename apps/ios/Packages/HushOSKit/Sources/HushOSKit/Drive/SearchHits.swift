@@ -8,7 +8,7 @@ import Foundation
  * wherever an item lives, so a family folder's file ranks as an own one with the same name would.
  */
 public enum SearchHits {
-    public static func of(_ pool: [Opened], query: String, tags: (String) -> [String] = { _ in [] },
+    public static func of(_ pool: [Opened], query: String, tags: (Opened) -> [String] = { _ in [] },
                           include: (Opened) -> Bool = { _ in true }) -> [Opened] {
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty else { return [] }
@@ -17,7 +17,7 @@ public enum SearchHits {
         var seen: Set<NodeRef> = []
         return pool.filter { item in
             guard item.node.parentId != nil, include(item), seen.insert(item.ref).inserted else { return false }
-            let text = ([item.name] + tags(item.id)).joined(separator: " ").lowercased()
+            let text = ([item.name] + tags(item)).joined(separator: " ").lowercased()
             let kind = anyKind ? ItemKind.of(item) : nil
             return zip(words, kinds).allSatisfy { word, named in text.contains(word) || (named != nil && named == kind) }
         }

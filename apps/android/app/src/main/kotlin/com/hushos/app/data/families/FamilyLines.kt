@@ -43,8 +43,11 @@ object FamilyWords {
     }
 }
 
-/* A refusal in the families' words; `notInFamily` is the server's not-member, said. */
-class FamilyFailure(message: String) : Exception(message) {
+/*
+ * A refusal in the families' words; `notInFamily` is the server's not-member, said. `raw` is the core's own sentence it
+ * was worded from, for a caller that acts on which refusal it was (a tag write waiting out a key change).
+ */
+class FamilyFailure(message: String, val raw: String? = null) : Exception(message) {
     companion object {
         val notInFamily get() = FamilyFailure(FamilyWords.NOT_IN_FAMILY)
     }

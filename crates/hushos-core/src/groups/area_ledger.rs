@@ -47,7 +47,10 @@
 //! committed (`group_verdicts.rs`, the twin of the worker's `recordVerdicts`
 //! and `judgeWith`).
 
-use crate::drive::drive::{node_open_checked, node_wrap_checked, previous_root_key_open, NodeKeyContext};
+use crate::drive::drive::{
+    document_open, document_seal, node_open_checked, node_wrap_checked, previous_root_key_open,
+    DocumentContext, NodeKeyContext,
+};
 use crate::groups::group_trust::{AcceptedRosters, GroupPin};
 use crate::groups::group_trust::{GroupReading, GroupVerdict, SuccessionCache};
 use crate::groups::group_verdicts::{
@@ -90,6 +93,9 @@ pub(crate) const NOT_THE_FAMILYS: &str = "This folder does not belong to the fam
 pub(crate) const NOT_LISTED: &str = "This folder is not on the family’s member list.";
 const ITEM_CHANGED: &str = "This item changed since it was opened. Refresh and retry.";
 const FAMILY_FOLDER: &str = "This was refused: it is a family folder.";
+/* The web worker's words for a family folder's document that does not open under its current key. */
+pub const DOCUMENT_NOT_CURRENT: &str = "This document is not sealed under the folder’s current key.";
+const NOT_AREA_DOCUMENT: &str = "Only a family folder's documents are sealed here.";
 /// A walk handed a node outside the family folders: personal rotations re-seal as the apps always have.
 pub const NOT_A_FAMILY_FOLDER: &str = "Only a family folder's items are re-keyed here.";
 /// A node in a family folder with shares or links, which a family folder never has (design 3.4).
@@ -218,6 +224,17 @@ pub struct GroupForget {
     pub forgotten: bool,
     pub guard: Option<GroupPin>,
     pub unreadable: bool,
+}
+
+/// A family folder's workspace document as sealed here: the envelope, and the
+/// area key version it went under, which the write names so the server can
+/// refuse a list sealed under a key a key change has replaced (a first list
+/// written by a device that has not caught up, which no other member could open).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SealedDocument {
+    pub envelope: Vec<u8>,
+    pub key_version: u64,
 }
 
 /// A node key envelope as a listing serves it, with its previous one while a rotation runs.
@@ -1569,6 +1586,62 @@ impl AreaLedger {
     /// key at the write version, or with no root seen at it (F9).
     pub fn require_writable(&self, workspace_id: String) -> CoreResult<()> {
         self.lock().require_writable(&workspace_id)
+    }
+
+    /// A family folder's workspace document (its tag list) sealed for
+    /// `version` under the area key at the folder's write version, as the web
+    /// worker's driveSealDocument seals it: refused, in the ledger's words,
+    /// while the folder may not be written here, and for any workspace that
+    /// is no family folder of this session (the account's own is sealed
+    /// under its own key, never here).
+    pub fn seal_document(
+        &self,
+        workspace_id: String,
+        kind: String,
+        version: u64,
+        json: String,
+    ) -> CoreResult<SealedDocument> {
+        let (key_version, key) = {
+            let state = self.lock();
+            if !state.is_area(&workspace_id) {
+                return Err(refused(NOT_AREA_DOCUMENT));
+            }
+            state.require_writable(&workspace_id)?;
+            state.write_version_of(&workspace_id)?
+        };
+        let envelope = document_seal(DocumentContext { workspace_id, kind, version }, key.to_vec(), json)?;
+        Ok(SealedDocument { envelope, key_version })
+    }
+
+    /// A family folder's workspace document opened, as the web worker's
+    /// openDocumentUnderAny opens one in a family folder: under the area key
+    /// at the version the folder is read under and no other, so a document a
+    /// key change re-sealed opens with the new key, and one sealed under a
+    /// key the change replaced (by a device that had not caught up) is
+    /// refused rather than read. Refused for any workspace that is no family
+    /// folder of this session.
+    pub fn open_document(
+        &self,
+        workspace_id: String,
+        kind: String,
+        version: u64,
+        envelope: Vec<u8>,
+    ) -> CoreResult<String> {
+        let key = {
+            let state = self.lock();
+            if !state.is_area(&workspace_id) {
+                return Err(refused(NOT_AREA_DOCUMENT));
+            }
+            let read = state.read_version(&workspace_id)?.ok_or_else(|| refused(NOT_AREA_DOCUMENT))?;
+            state
+                .workspace_keys
+                .get(&workspace_id)
+                .and_then(|held| held.keys.get(&read))
+                .cloned()
+                .ok_or_else(|| refused(DOCUMENT_NOT_CURRENT))?
+        };
+        document_open(DocumentContext { workspace_id, kind, version }, key.to_vec(), envelope)
+            .map_err(|_| refused(DOCUMENT_NOT_CURRENT))
     }
 
     /// A listed node's key, opened (or taken from the session) and held with
@@ -3046,6 +3119,86 @@ mod tests {
         let ledger = writable_at(1);
         ledger.lock().workspace_keys.get_mut(AREA).unwrap().keys.clear();
         assert_eq!(message(ledger.require_writable(AREA.into())), KEYS_CHANGED);
+    }
+
+    fn tags_ctx(version: u64) -> DocumentContext {
+        DocumentContext { workspace_id: AREA.into(), kind: "tags".into(), version }
+    }
+    const TAGS: &str = r#"{"version":2,"tags":[{"id":"t","name":"Beach","colour":"blue"}],"items":{}}"#;
+
+    #[test]
+    fn a_family_folder_s_tag_list_is_sealed_under_its_area_key_and_only_while_it_may_be_written() {
+        let ledger = writable_at(1);
+        let SealedDocument { envelope: sealed, key_version } =
+            ledger.seal_document(AREA.into(), "tags".into(), 3, TAGS.into()).unwrap();
+        // Under the area key at the write version, which it names, bound to the workspace, kind and version.
+        assert_eq!(key_version, 1);
+        assert_eq!(document_open(tags_ctx(3), area_key_at(AREA, 1), sealed.clone()).unwrap(), TAGS);
+        assert!(document_open(tags_ctx(4), area_key_at(AREA, 1), sealed.clone()).is_err());
+        assert_eq!(ledger.open_document(AREA.into(), "tags".into(), 3, sealed).unwrap(), TAGS);
+        // Not writable here (its top level not seen yet): nothing is sealed.
+        let unseen = AreaLedger::new();
+        unseen.commit(chain(vec![vec![Row::Key(1)]])).unwrap();
+        open(&unseen, 1, 1);
+        assert_eq!(message(unseen.seal_document(AREA.into(), "tags".into(), 1, TAGS.into())), KEYS_CHANGED);
+        // A key change opened here whose new top level is not listed yet: a wait, so the client syncs and retries.
+        let behind = writable_at(1);
+        behind.commit(chain(vec![vec![Row::Key(1)], vec![Row::Key(2)]])).unwrap();
+        open(&behind, 2, 2);
+        assert_eq!(
+            message(behind.seal_document(AREA.into(), "tags".into(), 1, TAGS.into())),
+            KEY_CHANGE_PENDING
+        );
+        // Read-only here (no grant at the latest key): nothing is sealed under the older key it holds.
+        let read_only = AreaLedger::new();
+        read_only.commit(chain(vec![vec![Row::Key(1)], vec![Row::Key(2)]])).unwrap();
+        assert_eq!(open(&read_only, 1, 2).reason, Some(AreaBlock::NoGrantAtLatest));
+        assert!(read_only.seal_document(AREA.into(), "tags".into(), 1, TAGS.into()).is_err());
+    }
+
+    #[test]
+    fn a_tag_list_reads_under_the_folder_s_current_key_after_a_key_change_and_never_under_the_replaced_one() {
+        let ledger = writable_at(1);
+        let before = ledger.seal_document(AREA.into(), "tags".into(), 1, TAGS.into()).unwrap().envelope;
+        assert_eq!(ledger.open_document(AREA.into(), "tags".into(), 1, before.clone()).unwrap(), TAGS);
+        // The key change: version 2 committed, opened and its top level listed.
+        ledger.commit(chain(vec![vec![Row::Key(1)], vec![Row::Key(2)]])).unwrap();
+        open(&ledger, 2, 2);
+        ledger.open_listed_node(AREA.into(), root_row(2)).unwrap();
+        // The list the change re-sealed under the new key (at the next version) opens.
+        let resealed = document_seal(tags_ctx(2), area_key_at(AREA, 2), TAGS.into()).unwrap();
+        assert_eq!(ledger.open_document(AREA.into(), "tags".into(), 2, resealed).unwrap(), TAGS);
+        // One still under the replaced key (a device that had not caught up wrote it) is refused, not read.
+        let stale = document_seal(tags_ctx(2), area_key_at(AREA, 1), TAGS.into()).unwrap();
+        assert_eq!(message(ledger.open_document(AREA.into(), "tags".into(), 2, stale)), DOCUMENT_NOT_CURRENT);
+        // And what this device seals now goes under the new key.
+        let now = ledger.seal_document(AREA.into(), "tags".into(), 3, TAGS.into()).unwrap();
+        assert_eq!(now.key_version, 2);
+        assert_eq!(document_open(tags_ctx(3), area_key_at(AREA, 2), now.envelope).unwrap(), TAGS);
+    }
+
+    #[test]
+    fn a_tag_list_under_a_personal_key_never_opens_as_a_family_s_and_the_own_workspace_is_never_sealed_here()
+    {
+        let personal = "f0f0f0f0-0000-4000-8000-00000000000f";
+        let ledger = writable_at(1);
+        ledger.open_personal_workspace(personal.into(), 1, key(9)).unwrap();
+        let planted = document_seal(tags_ctx(1), key(9), TAGS.into()).unwrap();
+        assert_eq!(
+            message(ledger.open_document(AREA.into(), "tags".into(), 1, planted)),
+            DOCUMENT_NOT_CURRENT
+        );
+        assert_eq!(
+            message(ledger.seal_document(personal.into(), "tags".into(), 1, TAGS.into())),
+            NOT_AREA_DOCUMENT
+        );
+        let own = document_seal(
+            DocumentContext { workspace_id: personal.into(), kind: "tags".into(), version: 1 },
+            key(9),
+            TAGS.into(),
+        )
+        .unwrap();
+        assert_eq!(message(ledger.open_document(personal.into(), "tags".into(), 1, own)), NOT_AREA_DOCUMENT);
     }
 
     /* Version 2 writable with both area keys held (version 1 first, as a reader catching up opens them). */
