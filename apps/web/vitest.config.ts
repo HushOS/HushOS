@@ -42,6 +42,10 @@ export default defineConfig({
                     include: ['src/**/*.db.test.ts'],
                     globalSetup: ['./src/test/db-setup.ts'],
                     setupFiles: ['../../packages/db/test/setup.ts'],
+                    // Notifications are on by default, and a request pings and writes its events
+                    // after its reply, unawaited. A suite that turns them on (loadEdge's env) waits
+                    // for those and retries a reset that deadlocks with one; the rest keep them off.
+                    env: { NOTIFICATIONS_ENABLED: 'false' },
                     fileParallelism: false,
                     restoreMocks: true,
                 },
