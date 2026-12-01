@@ -4,9 +4,12 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { Gunzip } from 'fflate';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import table from '../../../../../e2e/fixtures/archives/tar/tar.json';
 import {
+    entry,
+    pax,
     streamedTarFile,
     TAR_DIR,
     TAR_FIXTURES,
@@ -171,6 +174,49 @@ const BLOCK_OF_TAR = (() => {
     return new Uint8Array(tar.subarray(0, 2048));
 })();
 
+describe('the platform’s decoder', () => {
+    it('is charged each piece before it is fed, however soon its output comes', async () => {
+        // A DecompressionStream that hands out a write's output before the write settles, as Bun's
+        // does: what came out is held to 200 times what went in, never to what went in before.
+        const real = globalThis.DecompressionStream;
+        class Eager extends TransformStream<Uint8Array, Uint8Array> {
+            constructor() {
+                const gunzip = new Gunzip();
+                super({
+                    transform(chunk, out) {
+                        gunzip.ondata = (data) => out.enqueue(data);
+                        gunzip.push(chunk);
+                    },
+                    flush(out) {
+                        gunzip.ondata = (data) => out.enqueue(data);
+                        gunzip.push(new Uint8Array(0), true);
+                    },
+                });
+            }
+        }
+        globalThis.DecompressionStream = Eager as unknown as typeof DecompressionStream;
+        try {
+            // About 90:1, and a first write's output is past a MiB.
+            const bytes = new Uint8Array(readFileSync(pathOf('compressible.tar.gz')));
+            const archive = await open(bytes, ['native']);
+            expect(archive.entries.map((entry) => entry.path)).toEqual(['a.bin']);
+        } finally {
+            globalThis.DecompressionStream = real;
+        }
+    });
+
+    it('reads the stream to its end before refusing the tar inside, so a bomb is called a bomb', async () => {
+        // The platform's decoder hands back a little at a time: the tar's broken first header comes long
+        // before 1 MiB has come out. The core meets them in that order too, and reads on.
+        const bytes = new Uint8Array(readFileSync(pathOf('zeros-bad-header.tar.gz')));
+        await expect(open(bytes, ['native'])).rejects.toMatchObject({ code: 'gzip-ratio' });
+        // A tar refused with nothing wrong in its stream is still damaged, the stream read to its end.
+        await expect(
+            open(new Uint8Array(gzipSync(readFileSync(pathOf('checksum.tar')))), ['native']),
+        ).rejects.toMatchObject({ code: 'damaged' });
+    });
+});
+
 describe('bombs and caps', () => {
     afterEach(() => {
         TAR_LIMITS.recordBytes = 1024 * 1024;
@@ -202,6 +248,35 @@ describe('bombs and caps', () => {
             TAR_LIMITS.recordBytes = 1024 * 1024;
         }
     });
+
+    it(
+        'holds no more than 32 MiB of names and records in all, each record within its own cap',
+        { timeout: 120_000 },
+        async () => {
+            // 1 MiB less a little of path a record: under the record cap each, past the total together.
+            const path = (n: number) => `${n}/${'p'.repeat(1024 * 1024 - 64)}`;
+            const many = (count: number) =>
+                new Uint8Array(
+                    Buffer.concat([
+                        ...Array.from({ length: count }, (_, n) =>
+                            Buffer.concat([pax([['path', path(n)]]), entry({ name: `f${n}` })]),
+                        ),
+                        Buffer.alloc(1024),
+                    ]),
+                );
+            expect((await open(many(30))).entries.length).toBe(30);
+            await expect(open(many(34))).rejects.toMatchObject({ code: 'directory-too-large' });
+            // Records waiting for their entry count too: 34 in a row, then one entry.
+            const pending = new Uint8Array(
+                Buffer.concat([
+                    ...Array.from({ length: 34 }, (_, n) => pax([[`key${n}`, path(n)]])),
+                    entry({ name: 'last.txt' }),
+                    Buffer.alloc(1024),
+                ]),
+            );
+            await expect(open(pending)).rejects.toMatchObject({ code: 'directory-too-large' });
+        },
+    );
 
     it(
         'refuses a tar.gz that decompresses past the listing’s cap',

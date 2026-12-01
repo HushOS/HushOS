@@ -2566,7 +2566,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun showKeptArchive(entry: Offline.Entry): Boolean {
         if (!com.hushos.app.data.transfers.ArchiveTree.isArchive(entry.name, entry.mime)) return false
         val file = Offline.file(context, entry)
-        return showArchive(ArchiveSubject(entry.id, entry.name, kept = file, workspace = entry.workspaceId, size = entry.size)) {
+        return showArchive(ArchiveSubject(entry.id, entry.name, kept = file, workspace = entry.workspaceId, size = entry.size, mime = entry.mime)) {
             // Its workspace and node from its record: a proof that the workspace is a family's (which purges the copy)
             // closes it, and the screen drops what it showed.
             // Refused against every revocation the session holds, then scoped to it, as a drive row's zip is: a forget or a

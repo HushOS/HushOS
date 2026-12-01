@@ -143,4 +143,25 @@ import Testing
             #expect(read == whole, "\(file.name)")
         }
     }
+
+    /*
+     * The reader and the large-file card are judged on the row whose bytes are read (after a
+     * family's refresh, the current one): a zip another member replaced with a tar past 512 MiB
+     * waits for the person, a tar known only by its type opens as one, and a zip is never held.
+     */
+    @Test func theRowReadChoosesTheReaderAndTheCard() throws {
+        func row(_ name: String, mime: String? = nil, size: UInt64) -> Opened {
+            let base = opened("n", version: "v", name: name)
+            var out = Opened(node: base.node, metadata: NodeMetadata(name: name, mime: mime, size: nil, modified: nil, attributes: [:]), nodeKey: nil)
+            out.contentSize = size
+            return out
+        }
+        let big: UInt64 = 600 << 20
+        #expect(try OpenArchive.reader(for: row("photos.zip", size: 1 << 20), allowLarge: false) == false)
+        #expect(throws: ArchiveListConfirm(size: big)) { try OpenArchive.reader(for: row("photos.tar", size: big), allowLarge: false) }
+        #expect(try OpenArchive.reader(for: row("photos.tar", size: big), allowLarge: true) == true)
+        #expect(try OpenArchive.reader(for: row("download", mime: "application/x-tar", size: 1 << 20), allowLarge: false) == true)
+        #expect(try OpenArchive.reader(for: row("photos.zip", size: big), allowLarge: false) == false)
+        #expect(try OpenArchive.reader(for: row("photos.tar", size: ArchiveWords.tarCardBytes), allowLarge: false) == true)
+    }
 }

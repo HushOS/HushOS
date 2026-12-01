@@ -448,6 +448,13 @@ function v7Tar() {
             magic: 'v7',
             data: rec('latin1-é.txt', 'A name in Latin-1.'),
         }),
+        // Bytes 0x80 and 0x9f: ISO-8859-1's C1 controls (saved as `_`), never Windows-1252's `€` and `Ÿ`.
+        entry({
+            name: Uint8Array.from([...utf8('c1-'), 0x80, 0x9f, ...utf8('.txt')]),
+            type: '\0',
+            magic: 'v7',
+            data: rec('c1-\u0080\u009f.txt', 'C1 controls in Latin-1.'),
+        }),
     ]);
 }
 
@@ -652,6 +659,17 @@ function zerosTarGz() {
     return gzip(tar([entry({ name: 'zeros.bin', data: new Uint8Array(100 * MiB) })]));
 }
 
+/*
+ * The same bomb behind a header whose checksum is off by one: the tar refuses at its first header,
+ * the stream only after 1 MiB has come out. Both clients read the stream to its end before
+ * refusing the tar, so the bomb is what they report, whichever they meet first.
+ */
+function zerosBadHeaderTarGz() {
+    return gzip(
+        tar([entry({ name: 'zeros.bin', data: new Uint8Array(100 * MiB), badChecksum: true })]),
+    );
+}
+
 /* A small archive, the base of the gzip fixtures that are about the gzip. */
 function smallTar() {
     return tar([
@@ -690,6 +708,30 @@ function badSizeTarGz() {
 
 const trailingTarGz = () => concat([gzip(smallTar()), utf8('junk after the gzip stream')]);
 const zeroPaddedTarGz = () => concat([gzip(smallTar()), new Uint8Array(512)]);
+/*
+ * A last member of nothing (its trailer all zeros), then three zero bytes: fflate drops up to
+ * three bytes after a member, and the file's last eight are zeros as that member's trailer would be.
+ */
+const emptyMemberPaddedTarGz = () =>
+    concat([gzip(smallTar()), gzip(new Uint8Array(0)), new Uint8Array(3)]);
+
+/* A folder by its trailing slash alone (type 0) whose size says a block of data follows. */
+function dirSizeTar() {
+    return tar([
+        entry({ name: 'folder/', data: text('Hidden in a folder.') }),
+        file('after.txt', text('after')),
+    ]);
+}
+
+/* 1.5 MiB that gzips about 90:1: within the ratio, but a first write brings out more than a MiB. */
+function compressibleTarGz() {
+    const data = new Uint8Array(1536 * 1024);
+    for (let i = 0; i < data.length; i += 256) {
+        data[i] = (i / 256) & 0xff;
+        data[i + 1] = (i >> 16) & 0xff;
+    }
+    return gzip(tar([file('a.bin', record('a.bin', data))]));
+}
 
 function truncatedTarGz() {
     const whole = gzip(basicTar());
@@ -852,6 +894,7 @@ export const TAR_FIXTURES: TarFixture[] = [
                 ['v7/dir/', 'directory'],
                 ['v7/file.txt', 'file'],
                 ['latin1-é.txt', 'file'],
+                ['c1-\u0080\u009f.txt', 'file'],
             ],
             extract: {
                 outcome: 'ok',
@@ -859,6 +902,7 @@ export const TAR_FIXTURES: TarFixture[] = [
                 files: [
                     ['v7/file.txt', 'v7/file.txt'],
                     ['latin1-é.txt', 'latin1-é.txt'],
+                    ['c1-__.txt', 'c1-\u0080\u009f.txt'],
                 ],
                 depth: 2,
             },
@@ -956,6 +1000,12 @@ export const TAR_FIXTURES: TarFixture[] = [
         expect: refused('damaged'),
     },
     { name: 'zeros.tar.gz', large: false, build: zerosTarGz, expect: refused('gzip-ratio') },
+    {
+        name: 'zeros-bad-header.tar.gz',
+        large: false,
+        build: zerosBadHeaderTarGz,
+        expect: refused('gzip-ratio'),
+    },
     { name: 'bad-crc.tar.gz', large: false, build: badCrcTarGz, expect: refused('damaged') },
     { name: 'bad-size.tar.gz', large: false, build: badSizeTarGz, expect: refused('damaged') },
     { name: 'trailing.tar.gz', large: false, build: trailingTarGz, expect: refused('damaged') },
@@ -964,6 +1014,22 @@ export const TAR_FIXTURES: TarFixture[] = [
         large: false,
         build: zeroPaddedTarGz,
         expect: refused('damaged'),
+    },
+    {
+        name: 'empty-member-padded.tar.gz',
+        large: false,
+        build: emptyMemberPaddedTarGz,
+        expect: refused('damaged'),
+    },
+    { name: 'dir-size.tar', large: false, build: dirSizeTar, expect: refused('damaged') },
+    {
+        name: 'compressible.tar.gz',
+        large: false,
+        build: compressibleTarGz,
+        expect: {
+            list: [['a.bin', 'file']],
+            extract: { outcome: 'ok', folders: [], files: [['a.bin', 'a.bin']], depth: 1 },
+        },
     },
     { name: 'truncated.tar.gz', large: false, build: truncatedTarGz, expect: refused('damaged') },
     { name: 'stream.tar', large: true, build: streamTar },

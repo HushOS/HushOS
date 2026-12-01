@@ -855,7 +855,7 @@ private struct KeptArchiveViewer: View {
 
     var body: some View {
         NavigationStack {
-            ArchiveScreen(kept: Offline.file(for: entry), name: entry.name, workspace: entry.workspaceId, node: entry.id, size: entry.size)
+            ArchiveScreen(kept: Offline.file(for: entry), name: entry.name, workspace: entry.workspaceId, node: entry.id, size: entry.size, mime: entry.mime)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

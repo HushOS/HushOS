@@ -526,3 +526,119 @@ fn the_apps_session_opens_a_tar_gz_lists_previews_and_extracts() {
     assert!(ZipArchiveSession::open_local_tar(Arc::new(Local(zip)), control.clone()).is_err());
     assert!(ZipArchiveSession::open_local(Arc::new(Local(fixture("basic.tar"))), control).is_err());
 }
+
+// ---------------------------------------------------------------------------
+// Bounds on the parser's own work
+// ---------------------------------------------------------------------------
+
+/* One pax record of `key=value`, its header and padding. */
+fn pax_entry(records: &[(&str, &str)]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for (key, value) in records {
+        let body = format!(" {key}={value}\n");
+        let mut length = body.len() + 1;
+        while length.to_string().len() + body.len() != length {
+            length = length.to_string().len() + body.len();
+        }
+        data.extend_from_slice(format!("{length}{body}").as_bytes());
+    }
+    let mut out = header("PaxHeader", b'x', data.len() as u64, false);
+    out.extend_from_slice(&data);
+    pad(&mut out);
+    out
+}
+
+#[test]
+fn holds_no_more_than_32_mib_of_names_and_records_in_all() {
+    let path = |n: usize| format!("{n}/{}", "p".repeat(MIB as usize - 64));
+    let many = |count: usize| {
+        let mut out = Vec::new();
+        for n in 0..count {
+            out.extend_from_slice(&pax_entry(&[("path", &path(n))]));
+            out.extend_from_slice(&header(&format!("f{n}"), b'0', 0, false));
+        }
+        end(&mut out);
+        out
+    };
+    assert_eq!(Zip::open_tar(&many(30)).unwrap().listing().unwrap().entries.len(), 30);
+    assert_eq!(code(Zip::open_tar(&many(34))), "directory-too-large");
+    // Records waiting for their entry count too.
+    let mut pending = Vec::new();
+    for n in 0..34 {
+        pending.extend_from_slice(&pax_entry(&[(&format!("key{n}"), &path(n))]));
+    }
+    pending.extend_from_slice(&header("last.txt", b'0', 0, false));
+    end(&mut pending);
+    assert_eq!(code(Zip::open_tar(&pending)), "directory-too-large");
+}
+
+#[test]
+fn reads_a_pax_record_of_many_keys_in_linear_time() {
+    // About 60,000 distinct keys in one record within the 1 MiB cap: a scan of every earlier key
+    // for each one is billions of comparisons.
+    let keys: Vec<String> = (0..60_000).map(|n| format!("k{n:06}")).collect();
+    let records: Vec<(&str, &str)> = keys.iter().map(|key| (key.as_str(), "v")).collect();
+    let mut tar = pax_entry(&records);
+    assert!(tar.len() < MIB as usize + 1024);
+    tar.extend_from_slice(&header("after.txt", b'0', 0, false));
+    end(&mut tar);
+    let started = std::time::Instant::now();
+    assert_eq!(Zip::open_tar(&tar).unwrap().listing().unwrap().entries.len(), 1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+/* Bytes by range, counting what the parser says of its progress. */
+struct Progressing {
+    bytes: Vec<u8>,
+    progress: AtomicU64,
+}
+
+impl RangeRead for Progressing {
+    fn size(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+    fn read_at(&self, offset: u64, length: u64) -> Result<Vec<u8>> {
+        self.bytes.read_at(offset, length)
+    }
+    fn progress(&self) -> Result<()> {
+        self.progress.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_plain_tar_listed_window_by_window_tells_the_watchdog_it_is_working() {
+    // 200 files of 64 KiB: every header in a window of its own.
+    let mut tar = Vec::new();
+    for n in 0..200 {
+        tar_file(&mut tar, &format!("f{n}"), &vec![b'x'; 64 * 1024]);
+    }
+    end(&mut tar);
+    let source = Progressing { bytes: tar, progress: AtomicU64::new(0) };
+    assert_eq!(Zip::open_tar(&source).unwrap().listing().unwrap().entries.len(), 200);
+    assert!(source.progress.load(Ordering::SeqCst) >= 200);
+}
+
+/*
+ * 3.6 MiB of zeros from under 4 KB, then a deflate block of a type there isn't, then 16 KiB the
+ * decoder never reaches. Counted by the web's pieces (16 KiB at fixed places, each charged whole
+ * before the decoder has it) it is past 200:1 before it breaks; counted to 16 KiB past wherever
+ * the decoder is, it is not, and was called damaged where the web's decoder said bomb.
+ */
+#[test]
+fn counts_the_ratio_by_the_same_16_kib_pieces_as_the_web() {
+    let mut data = header("zeros.bin", b'0', 3_774_873, false);
+    data.resize(512 + 3_774_873, 0);
+    pad(&mut data);
+    end(&mut data);
+    let mut deflate = flate2::Compress::new(flate2::Compression::new(9), false);
+    let mut raw = Vec::with_capacity(64 * 1024);
+    deflate.compress_vec(&data, &mut raw, flate2::FlushCompress::Sync).unwrap();
+    assert!(raw.len() < 8 * 1024 && deflate.total_in() == data.len() as u64, "{} bytes", raw.len());
+    let mut file = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 3];
+    file.extend_from_slice(&raw);
+    // A final block of type 3 (reserved).
+    file.push(0x07);
+    file.resize(file.len() + 16 * 1024, 0);
+    assert_eq!(code(Zip::open_tar(&file)), "gzip-ratio");
+}

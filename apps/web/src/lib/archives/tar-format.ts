@@ -30,6 +30,13 @@ export const TAR_LIMITS = {
     entries: 100_000,
     /* The largest pax or long-name record read. */
     recordBytes: MiB,
+    /*
+     * The most name and record bytes a listing holds in all: every pax, long-name and long-link
+     * record (pending ones included) and every ustar name. Past it the archive is refused as
+     * `directory-too-large`, before more is read. 100,000 entries with GNU tar's pax records
+     * (a path and three times each) take about 15 MiB.
+     */
+    metadataBytes: 32 * MiB,
     /* What a tar.gz may decompress to while it is listed. */
     gzipBytes: 32 * GiB,
     /* 200:1 on the gzip stream as a whole, once 1 MiB has come out. */
@@ -59,15 +66,25 @@ export type TarEntry = ZipEntry & { kind: TarKind };
 /* An entry HushOS can't read (sparse, multi-volume): `supportOf` says `method` for it. */
 export const UNSUPPORTED_METHOD = 0xffff;
 
-const latin1 = new TextDecoder('latin1');
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/*
+ * Each byte as the code point of the same number: ISO-8859-1 itself, as the core decodes it.
+ * Never TextDecoder('latin1'), which is Windows-1252 (0x80 would be `€`, a control on the phones).
+ */
+function latin1(bytes: Uint8Array) {
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 8192)
+        out += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return out;
+}
 
 /* A name's bytes: UTF-8 when they are, else Latin-1. */
 export function decodeTarName(bytes: Uint8Array) {
     try {
         return strictUtf8.decode(bytes);
     } catch {
-        return latin1.decode(bytes);
+        return latin1(bytes);
     }
 }
 
@@ -152,7 +169,7 @@ export function readPax(data: Uint8Array, into: Pax = new Map()): Pax {
         const record = data.subarray(i + 1, end - 1);
         const equals = record.indexOf(0x3d);
         if (equals <= 0) throw damaged();
-        const key = latin1.decode(record.subarray(0, equals));
+        const key = latin1(record.subarray(0, equals));
         const value = decodeTarName(record.subarray(equals + 1));
         if (value === '') into.delete(key);
         else into.set(key, value);
@@ -219,6 +236,12 @@ export async function listTar(input: TarInput): Promise<TarListing> {
     let pax: Pax = new Map();
     let longName: string | null = null;
     let pending = false;
+    // The name and record bytes held so far: charged before a record is read, never after.
+    let metadata = 0;
+    const charge = (bytes: number) => {
+        metadata += bytes;
+        if (metadata > TAR_LIMITS.metadataBytes) throw new ZipError('directory-too-large');
+    };
     for (;;) {
         const block = await input.read(BLOCK);
         if (block.length === 0) {
@@ -236,6 +259,7 @@ export async function listTar(input: TarInput): Promise<TarListing> {
         if (headerSize === null) throw damaged();
         switch (type) {
             case 'x':
+                charge(headerSize);
                 readPax(await readRecord(input, headerSize), pax);
                 pending = true;
                 continue;
@@ -244,12 +268,14 @@ export async function listTar(input: TarInput): Promise<TarListing> {
                 readPax(await readRecord(input, headerSize));
                 continue;
             case 'L':
+                charge(headerSize);
                 longName = decodeTarName(
                     cString(await readRecord(input, headerSize), 0, headerSize),
                 );
                 pending = true;
                 continue;
             case 'K':
+                charge(headerSize);
                 await readRecord(input, headerSize);
                 pending = true;
                 continue;
@@ -261,6 +287,7 @@ export async function listTar(input: TarInput): Promise<TarListing> {
         else {
             const own = cString(block, 0, 100);
             const prefix = hasPosixMagic(block) ? cString(block, 345, 155) : new Uint8Array(0);
+            charge(own.length + prefix.length);
             name = decodeTarName(prefix.length ? Uint8Array.from([...prefix, 0x2f, ...own]) : own);
         }
         let kind: TarKind;
@@ -274,7 +301,9 @@ export async function listTar(input: TarInput): Promise<TarListing> {
         else if (type === 'S' || type === 'M' || type === 'V') kind = 'unsupported';
         else kind = name.endsWith('/') ? 'directory' : 'file';
         // Data where none is allowed: some readers skip it, some read on from it. Refused.
-        if (size !== 0 && ['1', '2', '3', '4', '5', '6'].includes(type)) throw damaged();
+        // A folder by its trailing slash alone is held to the same: its data would be skipped unseen.
+        if (size !== 0 && (['1', '2', '3', '4', '5', '6'].includes(type) || kind === 'directory'))
+            throw damaged();
         // An old GNU sparse header's extension blocks, after the header, outside its size.
         if (type === 'S' && block[482] !== 0) {
             let blocks = 0;

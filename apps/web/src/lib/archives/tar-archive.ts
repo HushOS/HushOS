@@ -116,8 +116,9 @@ async function* nativeGunzip(source: Source, counter: GzipCounter): AsyncGenerat
             const bytes = await source.read(at, Math.min(READ_BYTES, source.size - at));
             for (let fed = 0; fed < bytes.length; fed += FEED_BYTES) {
                 const piece = bytes.subarray(fed, fed + FEED_BYTES);
-                await writer.write(piece as Uint8Array<ArrayBuffer>);
+                // Charged before the decoder has it: its output can reach the reader before write() settles.
                 counter.fed(at + fed + piece.length);
+                await writer.write(piece as Uint8Array<ArrayBuffer>);
             }
             at += bytes.length;
         }
@@ -195,6 +196,8 @@ async function* fflateGunzip(source: Source, counter: GzipCounter): AsyncGenerat
     let length = 0;
     const recent = new Recent(TAR_LIMITS.quietBytes + READ_BYTES);
     let failure: Error | null = null;
+    // Where the last member began (its header), and what it brought out: its trailer's place is checked at the end.
+    let lastStart = 0;
     const member = (trailerAt: number) => {
         const trailer = recent.slice(trailerAt, 8);
         if (!trailer || u32(trailer, 0) !== crc || u32(trailer, 4) !== length % 2 ** 32)
@@ -210,6 +213,7 @@ async function* fflateGunzip(source: Source, counter: GzipCounter): AsyncGenerat
     gunzip.onmember = (offset) => {
         try {
             member(offset - 8);
+            lastStart = offset;
         } catch (error) {
             failure ??= error as Error;
         }
@@ -235,7 +239,70 @@ async function* fflateGunzip(source: Source, counter: GzipCounter): AsyncGenerat
         }
         at += bytes.length;
     }
+    const isize = length % 2 ** 32;
     member(source.size - 8);
+    await lastMemberEndsAtTrailer(source, lastStart, isize);
+}
+
+/*
+ * The last member's deflate stream ends exactly where the file's last eight bytes begin. fflate
+ * drops up to three bytes after a member unread, so the trailer test alone can't tell a trailer
+ * from padding that happens to match it (an empty member's trailer is all zeros). The member is
+ * read again from its header: its deflate data, up to the file's last eight bytes, must decode
+ * whole with nothing after its end (the browser's raw inflater refuses anything after), to
+ * `isize` bytes, as the core's own framing reads it.
+ */
+async function lastMemberEndsAtTrailer(source: Source, start: number, isize: number) {
+    if (typeof DecompressionStream !== 'function') throw new GzipDamage();
+    const end = source.size - 8;
+    // The header: magic and method, then the optional fields its flags name.
+    let at = start;
+    const take = async (length: number) => {
+        if (at + length > end) throw new GzipDamage();
+        const bytes = await source.read(at, length);
+        at += length;
+        return bytes;
+    };
+    const head = await take(10);
+    if (head[0] !== 0x1f || head[1] !== 0x8b || head[2] !== 8) throw new GzipDamage();
+    const flags = head[3]!;
+    if (flags & 4) {
+        const xlen = await take(2);
+        await take(xlen[0]! | (xlen[1]! << 8));
+    }
+    for (const flag of [8, 16])
+        if (flags & flag)
+            for (;;) {
+                if (at - start > TAR_LIMITS.quietBytes) throw new GzipDamage();
+                if ((await take(1))[0] === 0) break;
+            }
+    if (flags & 2) await take(2);
+    const stream = new DecompressionStream('deflate-raw');
+    const writer = stream.writable.getWriter();
+    const reader = stream.readable.getReader();
+    const feeding = (async () => {
+        for (let from = at; from < end;) {
+            const bytes = await source.read(from, Math.min(READ_BYTES, end - from));
+            await writer.write(bytes as Uint8Array<ArrayBuffer>);
+            from += bytes.length;
+        }
+        await writer.close();
+    })();
+    feeding.catch(() => void writer.abort().catch(() => {}));
+    let produced = 0;
+    try {
+        for (;;) {
+            const next = await reader.read();
+            if (next.done) break;
+            produced += next.value.length;
+        }
+        await feeding;
+    } catch (error) {
+        throw error instanceof ZipError ? error : new GzipDamage();
+    } finally {
+        void reader.cancel().catch(() => {});
+    }
+    if (produced % 2 ** 32 !== isize) throw new GzipDamage();
 }
 
 /* A gzip stream read forward as a tar: what listTar reads, and what an entry is read from. */
@@ -244,16 +311,28 @@ class GzipInput implements TarInput {
     #chunk: Uint8Array = new Uint8Array(0);
     #at = 0;
     #done = false;
+    #failed = false;
     constructor(private readonly chunks: AsyncGenerator<Uint8Array>) {}
 
     get position() {
         return this.#position;
     }
 
+    /* Whether the stream itself refused (its decoder, a cap, the store): it can't be read on. */
+    get failed() {
+        return this.#failed;
+    }
+
     async #fill() {
         while (this.#at >= this.#chunk.length) {
             if (this.#done) return false;
-            const next = await this.chunks.next();
+            let next: IteratorResult<Uint8Array>;
+            try {
+                next = await this.chunks.next();
+            } catch (error) {
+                this.#failed = true;
+                throw error;
+            }
             if (next.done) {
                 this.#done = true;
                 return false;
@@ -317,7 +396,16 @@ async function listGzip(source: Source, engines: GzipEngine[]) {
     for (const [i, engine] of engines.entries()) {
         const input = new GzipInput(gunzip(engine, source, new GzipCounter(TAR_LIMITS.gzipBytes)));
         try {
-            const listing = await listTar(input);
+            let listing: TarListing;
+            try {
+                listing = await listTar(input);
+            } catch (error) {
+                // The tar inside refused: the stream is read to its end first, and a refusal of
+                // the stream itself (a bomb, a broken member) comes first, as in the core, which
+                // meets the two in another order.
+                if (!input.failed) await input.drain();
+                throw error;
+            }
             await input.drain();
             // The browser's stream that ended without the tar's end block may have stopped after a member.
             if (engine === 'native' && !listing.marked && i + 1 < engines.length) continue;

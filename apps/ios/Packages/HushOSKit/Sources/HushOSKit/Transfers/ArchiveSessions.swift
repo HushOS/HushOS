@@ -15,6 +15,11 @@ import UniformTypeIdentifiers
  */
 
 /* Why an archive or an entry wasn't read, in the person's words; `code` is the core's refusal, nil for a failure underneath. */
+/* A tar past `ArchiveWords.tarCardBytes` the person hasn't asked to list: the viewer shows the large-file card for `size`. */
+public struct ArchiveListConfirm: Error, Equatable {
+    public let size: UInt64
+}
+
 public struct ArchiveFailure: Error, Equatable, LocalizedError {
     public let code: String?
     public let message: String
@@ -592,13 +597,14 @@ public final class OpenArchive: @unchecked Sendable {
      * its own: from the copy this phone keeps when there is one (it opens offline), otherwise
      * from the store. Throws ArchiveFailure.
      */
-    public static func open(_ item: Opened, vault: Vault, watchdog: Duration = .milliseconds(Int(toolWatchdogMillis())), poll: Duration = .seconds(1)) async throws -> OpenArchive {
+    /* `allowLarge`: the person asked to list a tar past 512 MiB (the card's Open anyway); else that throws ArchiveListConfirm. */
+    public static func open(_ item: Opened, vault: Vault, allowLarge: Bool = false, watchdog: Duration = .milliseconds(Int(toolWatchdogMillis())), poll: Duration = .seconds(1)) async throws -> OpenArchive {
         let born = ArchiveSessions.generation
         let family = await vault.isFamilyWorkspace(item.node.workspaceId)
         let gate = vault.copyGate(familyWorkspace: family ? item.node.workspaceId : nil)
-        // A tar or tar.gz by its name, as on the web: never by sniffing its bytes, so a file that is both reads as one.
-        let tar = ArchiveEntries.isTar(name: item.name, mime: item.metadata.mime)
         if let url = Offline.localCopy(of: item), let copy = try? KeptCopy(url: url) {
+            // The kept copy is the version tapped: its own name, type and size choose.
+            let tar = try reader(for: item, allowLarge: allowLarge)
             let archive = try await open(local: copy, tar: tar, born: born, watchdog: watchdog, poll: poll)
             archive.gate = gate
             try archive.mark(item.node.workspaceId, node: item.id, family: family)
@@ -607,6 +613,8 @@ public final class OpenArchive: @unchecked Sendable {
         }
         try await vault.holdForCopy(item)
         let current = try await currentRow(item, vault: vault)
+        // The bytes read are the current row's, so its name, type and size choose, not the tapped row's.
+        let tar = try reader(for: current, allowLarge: allowLarge)
         let opened = try await vault.openVersion(current)
         let source = archiveSource(api: vault.api, versionId: opened.versionId, workspaceId: current.node.workspaceId)
         let content = opened.content
@@ -622,6 +630,17 @@ public final class OpenArchive: @unchecked Sendable {
         try archive.mark(current.node.workspaceId, node: current.id, family: family)
         try archive.stands()
         return archive
+    }
+
+    /*
+     * The reader for the row whose bytes are read: a tar or tar.gz by its name or type, as on the
+     * web (never by sniffing its bytes, so a file that is both reads as one), true; a zip, false. A
+     * tar past `ArchiveWords.tarCardBytes` throws ArchiveListConfirm unless `allowLarge`.
+     */
+    static func reader(for row: Opened, allowLarge: Bool) throws -> Bool {
+        let tar = ArchiveEntries.isTar(name: row.name, mime: row.metadata.mime)
+        if tar, !allowLarge, let size = row.contentSize, size > ArchiveWords.tarCardBytes { throw ArchiveListConfirm(size: size) }
+        return tar
     }
 
     /*

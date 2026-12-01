@@ -11,7 +11,14 @@ import {
     TAR_DIR,
     writeTarFixture,
 } from './fixtures/archives/make-tar';
-import { e2eDatabase, grip, newPersistentContext, registerAccount, sha256 } from './helpers';
+import {
+    e2eDatabase,
+    grip,
+    newPersistentContext,
+    registerAccount,
+    rightClick,
+    sha256,
+} from './helpers';
 
 /*
  * tar and tar.gz (docs/file-tools-design.md, section 7 (g)), against e2e/fixtures/archives/tar and
@@ -76,7 +83,7 @@ async function select(p: Page, name: string) {
 async function openExtract(p: Page, name: string) {
     const clear = p.getByRole('button', { name: 'Clear finished' });
     if (await clear.isVisible()) await clear.click();
-    await row(p, name).click({ button: 'right', position: grip.position });
+    await rightClick(row(p, name), { position: grip.position });
     await p.getByRole('menuitem', { name: 'Extract' }).click();
     await expect(dialog(p).getByRole('heading', { name: `Extract “${name}”` })).toBeVisible();
 }

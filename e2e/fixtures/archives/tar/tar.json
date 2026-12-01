@@ -615,6 +615,12 @@
                     "kind": "file",
                     "size": 44,
                     "sha256": "7156bc08be8016107d69228c33e3e846398609fc246ff32eb6b7c1309d5eb42a"
+                },
+                {
+                    "path": "c1-.txt",
+                    "kind": "file",
+                    "size": 49,
+                    "sha256": "6e83e650a4ad18f0a4fce3e0b9be532f90262d14ced1f77e2dbfc426791729a0"
                 }
             ],
             "hidden": 0,
@@ -631,6 +637,11 @@
                         "path": "latin1-é.txt",
                         "size": 44,
                         "sha256": "7156bc08be8016107d69228c33e3e846398609fc246ff32eb6b7c1309d5eb42a"
+                    },
+                    {
+                        "path": "c1-__.txt",
+                        "size": 49,
+                        "sha256": "6e83e650a4ad18f0a4fce3e0b9be532f90262d14ced1f77e2dbfc426791729a0"
                     }
                 ],
                 "depth": 2,
@@ -1222,6 +1233,15 @@
                 "outcome": "gzip-ratio"
             }
         },
+        "zeros-bad-header.tar.gz": {
+            "list": {
+                "refused": "gzip-ratio"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "gzip-ratio"
+            }
+        },
         "bad-crc.tar.gz": {
             "list": {
                 "refused": "damaged"
@@ -1256,6 +1276,49 @@
             "hidden": 0,
             "extract": {
                 "outcome": "damaged"
+            }
+        },
+        "empty-member-padded.tar.gz": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "dir-size.tar": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "compressible.tar.gz": {
+            "list": [
+                {
+                    "path": "a.bin",
+                    "kind": "file",
+                    "size": 1572864,
+                    "sha256": "70f1ca8554a2e87ddf505fe06480e151f03f0589d1faa1ce37cf605a3554e6e3"
+                }
+            ],
+            "hidden": 0,
+            "extract": {
+                "outcome": "ok",
+                "folders": [],
+                "files": [
+                    {
+                        "path": "a.bin",
+                        "size": 1572864,
+                        "sha256": "70f1ca8554a2e87ddf505fe06480e151f03f0589d1faa1ce37cf605a3554e6e3"
+                    }
+                ],
+                "depth": 1,
+                "left": [],
+                "mac": 0
             }
         },
         "truncated.tar.gz": {

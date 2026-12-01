@@ -26,6 +26,13 @@ const BLOCK: usize = 512;
 
 /// The largest pax or long-name record read.
 pub(crate) const TAR_RECORD_MAX: u64 = MIB;
+/// The most name and record bytes a listing holds in all (the web's TAR_LIMITS.metadataBytes):
+/// every pax, long-name and long-link record, pending ones included, and every ustar name. Past
+/// it the archive is refused as `directory-too-large`, before more is read.
+pub(crate) const TAR_METADATA_MAX: u64 = 32 * MIB;
+
+/// Pax keys and values by key: a later record of a key replaces it, an empty value deletes it.
+type Pax = std::collections::HashMap<String, String>;
 /// What a tar.gz may decompress to while it is listed.
 pub(crate) const TAR_GZIP_MAX: u64 = 32 * 1024 * MIB;
 /// 200:1 on the gzip stream as a whole, once 1 MiB has come out.
@@ -138,7 +145,7 @@ pub(crate) fn checksum_ok(block: &[u8]) -> bool {
 }
 
 /// Pax records: each `length key=value\n`, its length counting itself; an empty value deletes.
-pub(crate) fn read_pax(data: &[u8], into: &mut Vec<(String, String)>) -> Result<()> {
+pub(crate) fn read_pax(data: &[u8], into: &mut Pax) -> Result<()> {
     let mut at = 0;
     while at < data.len() {
         let mut length = 0usize;
@@ -164,17 +171,18 @@ pub(crate) fn read_pax(data: &[u8], into: &mut Vec<(String, String)>) -> Result<
         }
         let key: String = record[..equals].iter().map(|&byte| byte as char).collect();
         let value = decode_name(&record[equals + 1..]);
-        into.retain(|(own, _)| own != &key);
-        if !value.is_empty() {
-            into.push((key, value));
+        if value.is_empty() {
+            into.remove(&key);
+        } else {
+            into.insert(key, value);
         }
         at = end;
     }
     Ok(())
 }
 
-fn pax_get<'a>(pax: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    pax.iter().find(|(own, _)| own == key).map(|(_, value)| value.as_str())
+fn pax_get<'a>(pax: &'a Pax, key: &str) -> Option<&'a str> {
+    pax.get(key).map(String::as_str)
 }
 
 /// A pax size: decimal digits only, within 2^53 - 1.
@@ -273,7 +281,16 @@ pub(crate) fn kind_of(entry: &Entry) -> TarKind {
 /// where its data starts, at most `entries_max`. Refusals are the zip's codes.
 pub(crate) fn list_tar(input: &mut dyn TarInput, entries_max: u64) -> Result<Vec<Entry>> {
     let mut entries: Vec<Entry> = Vec::new();
-    let mut pax: Vec<(String, String)> = Vec::new();
+    let mut pax = Pax::new();
+    // The name and record bytes held so far: charged before a record is read, never after.
+    let mut metadata = 0u64;
+    let mut charge = |bytes: u64| -> Result<()> {
+        metadata += bytes;
+        if metadata > TAR_METADATA_MAX {
+            return Err(Refusal::DirectoryTooLarge.into());
+        }
+        Ok(())
+    };
     let mut long_name: Option<String> = None;
     let mut pending = false;
     loop {
@@ -300,22 +317,25 @@ pub(crate) fn list_tar(input: &mut dyn TarInput, entries_max: u64) -> Result<Vec
         let Some(header_size) = read_number(&block[124..136]) else { return damaged() };
         match kind_byte {
             b'x' => {
+                charge(header_size)?;
                 read_pax(&read_record(input, header_size)?, &mut pax)?;
                 pending = true;
                 continue;
             }
             b'g' => {
                 // Global records change nothing here: read past, within the cap.
-                read_pax(&read_record(input, header_size)?, &mut Vec::new())?;
+                read_pax(&read_record(input, header_size)?, &mut Pax::new())?;
                 continue;
             }
             b'L' => {
+                charge(header_size)?;
                 let data = read_record(input, header_size)?;
                 long_name = Some(decode_name(c_string(&data)));
                 pending = true;
                 continue;
             }
             b'K' => {
+                charge(header_size)?;
                 read_record(input, header_size)?;
                 pending = true;
                 continue;
@@ -334,6 +354,7 @@ pub(crate) fn list_tar(input: &mut dyn TarInput, entries_max: u64) -> Result<Vec
             let own = c_string(&block[..100]);
             let posix = &block[257..263] == b"ustar\0";
             let prefix = if posix { c_string(&block[345..500]) } else { &[][..] };
+            charge((own.len() + prefix.len()) as u64)?;
             if prefix.is_empty() {
                 decode_name(own)
             } else {
@@ -359,8 +380,9 @@ pub(crate) fn list_tar(input: &mut dyn TarInput, entries_max: u64) -> Result<Vec
                 _ => TarKind::File,
             }
         };
-        // Data where none is allowed: some readers skip it, some read on from it. Refused.
-        if size != 0 && matches!(kind_byte, b'1'..=b'6') {
+        // Data where none is allowed: some readers skip it, some read on from it. Refused, a folder
+        // by its trailing slash alone too: its data would be skipped unseen.
+        if size != 0 && (matches!(kind_byte, b'1'..=b'6') || kind == TarKind::Directory) {
             return damaged();
         }
         // An old GNU sparse header's extension blocks, after the header, outside its size.
@@ -450,6 +472,8 @@ impl TarInput for RangeInput<'_> {
         if !inside {
             let take = (size - self.position).min(want.max(64 * 1024));
             self.window = self.source.read_at(self.position, take)?;
+            // Each window read is work done: the watchdog starts over, as for a tar.gz's refill.
+            self.source.progress()?;
             self.window_at = self.position;
             if (self.window.len() as u64) < want {
                 return damaged();
@@ -531,6 +555,8 @@ pub(crate) struct GzipStream {
     out_used: usize,
     position: u64,
     counter: GzipCounter,
+    /// The stream refused (its decoder, a cap, the store): it can't be read on.
+    failed: bool,
 }
 
 impl GzipStream {
@@ -549,6 +575,7 @@ impl GzipStream {
             out_used: 0,
             position: 0,
             counter: GzipCounter { produced: 0, consumed: 0, quiet_from: 0, cap },
+            failed: false,
         }
     }
 
@@ -659,7 +686,11 @@ impl GzipStream {
                     if !self.fill(source)? {
                         return damaged();
                     }
-                    let end = self.input.len().min(self.used + FEED_BYTES);
+                    // Fed in the web's pieces: 16 KiB at fixed places in the file, each charged
+                    // whole before the decoder sees it, so the ratio is counted at the same points.
+                    let from = self.at - self.input.len() as u64;
+                    let next = ((from + self.used as u64) / FEED_BYTES as u64 + 1) * FEED_BYTES as u64;
+                    let end = self.input.len().min((next - from) as usize);
                     let fed_to = self.at - (self.input.len() - end) as u64;
                     self.counter.fed(fed_to)?;
                     self.out.resize(64 * 1024, 0);
@@ -688,8 +719,16 @@ impl GzipStream {
 
     /// The next decompressed bytes, at most `max`; empty at the end.
     pub(crate) fn next(&mut self, source: &dyn RangeRead, max: u64) -> Result<&[u8]> {
-        if max == 0 || !self.produce(source)? {
+        if max == 0 {
             return Ok(&[]);
+        }
+        match self.produce(source) {
+            Ok(true) => {}
+            Ok(false) => return Ok(&[]),
+            Err(error) => {
+                self.failed = true;
+                return Err(error);
+            }
         }
         let take = (self.out.len() - self.out_used).min(max.min(usize::MAX as u64) as usize);
         let from = self.out_used;
@@ -756,7 +795,18 @@ pub(crate) fn open_tar_capped(
     let head = if source.size() >= 2 { source.read_at(0, 2)? } else { Vec::new() };
     if head == [0x1f, 0x8b] {
         let mut input = GzipInput { stream: GzipStream::new(source.size(), cap), source };
-        let listing = list_tar(&mut input, entries_max)?;
+        let listing = match list_tar(&mut input, entries_max) {
+            Ok(listing) => listing,
+            // The tar inside refused: the stream is read to its end first, and a refusal of the
+            // stream itself (a bomb, a broken member) comes first, as on the web, whose decoders
+            // can meet the two in another order.
+            Err(error) => {
+                if !input.stream.failed {
+                    input.stream.drain(source)?;
+                }
+                return Err(error);
+            }
+        };
         input.stream.drain(source)?;
         return Ok((listing, TarFormat::Gzip));
     }
