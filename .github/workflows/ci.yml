@@ -53,13 +53,15 @@ jobs:
               id: paths
               env:
                   EVENT: ${{ github.event_name }}
+                  FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
               run: |
                   files=''
-                  if [ "$EVENT" = pull_request ]; then
-                      files=$(git diff --name-only HEAD^1 HEAD)
+                  # Both sides of a rename: a file moved out of the app into docs/ is an app change.
+                  if [ "$EVENT" = pull_request ] && [ "$FULL" != true ]; then
+                      files=$(git diff --name-only --no-renames HEAD^1 HEAD)
                   fi
                   if [ -z "$files" ]; then
-                      echo "Not a pull request, or no diff to read: running everything."
+                      echo "Not a pull request, labelled full-ci, or no diff to read: running everything."
                       echo "app=true" >> "$GITHUB_OUTPUT"
                       echo "browser=true" >> "$GITHUB_OUTPUT"
                       echo "rust=true" >> "$GITHUB_OUTPUT"
@@ -69,7 +71,7 @@ jobs:
                   browser=false
                   rust=false
                   # roadmap.test.ts checks every docs/ file the roadmap links to exists.
-                  if [ -n "$(git diff --name-only --diff-filter=DR HEAD^1 HEAD -- docs)" ]; then
+                  if [ -n "$(git diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD -- docs)" ]; then
                       app=true
                   fi
                   while IFS= read -r file; do
