@@ -193,7 +193,16 @@ export type CatalogueState = {
 export { checkName };
 /* The catalogue's parts, reachable from the client entry the app already imports. */
 export { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
-export { Catalogue, tokenize, type CatalogueHit, type NodeKind } from './catalogue';
+export {
+    Catalogue,
+    compareHits,
+    mergeHits,
+    recentAcross,
+    tokenize,
+    type CatalogueHit,
+    type NodeKind,
+    type RecentNode,
+} from './catalogue';
 export * from './tags';
 export * from './colour';
 
@@ -897,9 +906,15 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * Search answers while the build is still opening rows, since a partial answer beats none.
      * `kindOf` says what each node is for the kind words; without it they find folders only.
      */
-    function search(query: string, limit?: number, kindOf?: (node: DriveNode) => NodeKind | null) {
+    function search(
+        query: string,
+        limit?: number,
+        kindOf?: (node: DriveNode) => NodeKind | null,
+        /* The top folder's name in paths, and searched with them (a family folder's; `CatalogueQuery.top`). */
+        top?: (root: DriveNode) => string[],
+    ) {
         return catalogueState.phase === 'ready' || catalogueState.phase === 'opening'
-            ? catalogue.search({ query, limit, kindOf })
+            ? catalogue.search({ query, limit, kindOf, top })
             : [];
     }
     /*
@@ -911,12 +926,20 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         keep: (node: DriveNode) => boolean = () => true,
         fresher: DriveNode[] = [],
     ) {
+        return collapseRecent(recentNodes(keep, fresher), limit, parentOf);
+    }
+    /* What `recent` picks from, for Recent across workspaces (`recentAcross`). */
+    function recentNodes(
+        keep: (node: DriveNode) => boolean = () => true,
+        fresher: DriveNode[] = [],
+    ) {
         return catalogueState.phase === 'ready' || catalogueState.phase === 'opening'
-            ? catalogue.recent(limit, keep, fresher)
-            : collapseRecent(
-                  fresher.filter((node) => node.parentId && !node.trashedAt && keep(node)),
-                  limit,
-              );
+            ? catalogue.recentNodes(keep, fresher)
+            : fresher.filter((node) => node.parentId && !node.trashedAt && keep(node));
+    }
+    /* A node's parent as the catalogue holds it, whatever its phase; undefined for one not held. */
+    function parentOf(id: string) {
+        return catalogue.parentOf(id);
     }
     /* Root first, the node's parent last, as far as the catalogue knows. */
     function ancestorsOf(nodeId: string) {
@@ -2464,6 +2487,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         changesSince,
         shareChangesSince,
         buildCatalogue,
+        recentNodes,
+        parentOf,
         recheckIntegrity,
         catchUp,
         subscribeCatalogue,

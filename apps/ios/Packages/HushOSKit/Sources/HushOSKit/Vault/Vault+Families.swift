@@ -283,6 +283,8 @@ extension Vault {
             workspaces.insert(id)
             for nodeId in nodeKeys.values(in: id).keys { nodeKeys[NodeRef(workspaceId: id, nodeId: nodeId)] = nil; gone.insert(nodeId) }
             for nodeId in opened.values(in: id).keys { opened[NodeRef(workspaceId: id, nodeId: nodeId)] = nil; gone.insert(nodeId) }
+            // Its index for search and Recent goes with it: nothing found there is answered once its family isn't open.
+            areaIndexes[id] = nil
             ledgerOpened = ledgerOpened.filter { $0.workspaceId != id }
         }
         // Their plaintext elsewhere too: what was kept on this phone from them (Offline), and the copies opened from their

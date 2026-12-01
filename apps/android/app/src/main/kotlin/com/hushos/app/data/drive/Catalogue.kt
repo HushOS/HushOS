@@ -69,7 +69,7 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
 }
 
 /* Rows in an order every parent precedes its children; rows whose parent is missing come back separately. */
-private fun parentsFirst(rows: List<NodeView>, known: (String) -> Boolean = { false }): Pair<List<NodeView>, List<NodeView>> {
+internal fun parentsFirst(rows: List<NodeView>, known: (String) -> Boolean = { false }): Pair<List<NodeView>, List<NodeView>> {
     val byId = rows.associateBy { it.id }
     val children = HashMap<String, MutableList<NodeView>>()
     val roots = ArrayList<NodeView>()
@@ -271,12 +271,16 @@ fun Vault.catalogueAll(): List<Opened> {
     return nodes.rowsIn(ws).filter { isLive(it) }
 }
 
-fun Vault.catalogueRecents(limit: Int, keep: (Opened) -> Boolean = { true }): Recents? {
+/*
+ * `families`: the family folders' rows (AreaIndex.kt) join this drive's before anything is collapsed, so one window of the
+ * newest changes is taken across all of them by the same rules, never one per drive put side by side.
+ */
+fun Vault.catalogueRecents(limit: Int, keep: (Opened) -> Boolean = { true }, families: Boolean = false): Recents? {
     if (catalogueState != CatalogueState.READY) return null
     val ws = workspaceId
     // Folders included, as the web's Recent and iOS list them; the top folder itself is not a recent item.
-    val found = catalogueAll().filter { it.node.parentId != null && (it.isFolder || it.node.currentVersion != null) }
-    return Recents(found, limit, keep) { nodes.row(ws, it)?.node?.parentId }
+    val found = (catalogueAll() + (if (families) areaAll() else emptyList())).filter { it.node.parentId != null && (it.isFolder || it.node.currentVersion != null) }
+    return Recents(found, limit, keep) { nodes.row(ws, it)?.node?.parentId ?: (if (families) areaParent(it) else null) }
 }
 
 /* Trashed rows, newest first, as the server lists them; the id breaks ties so the order holds between loads. */

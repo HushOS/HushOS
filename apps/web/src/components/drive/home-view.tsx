@@ -8,7 +8,7 @@ import { lazy, Suspense, useMemo, useRef, useState, type MouseEvent } from 'reac
 import { MIXED_FOLDERS } from '@/lib/images-pdf/limits';
 import { MIXED_FOLDERS as MIXED_CONVERT } from '@/lib/images/limits';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
-import { AccessCell, useAccessIndex } from '@/components/drive/sharing/access';
+import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sharing/access';
 import { AddMenu } from '@/components/drive/add-menu';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
 import { DetailsPanel } from '@/components/drive/details-panel';
@@ -57,22 +57,29 @@ import {
     driveError,
     folderQueryOptions,
     formatWhen,
+    groupOfSpace,
+    placeOf,
+    recentEverywhere,
     refreshFolders,
     refreshSharing,
     restoreNodes,
     trashNodes,
     useCatalogueState,
+    useCataloguesVersion,
 } from '@/lib/drive/drive';
+import { nodeTarget } from '@/lib/drive/everywhere';
 import { usePaletteOpen } from '@/lib/drive/palette';
 import { cue } from '@/lib/platform/sounds';
 import { DESTINATION_MISMATCH, isArchiveFolder } from '@/lib/extract/entry';
 import { tagsQueryOptions } from '@/lib/drive/tags';
 
 /*
- * Home: where the app opens. What changed lately across every folder, from the
- * catalogue on this device, narrowed by a tag (search finds things by kind:
- * "photos"). Rows select, open and offer the same menu as in a folder; a folder
- * opens where it lives, a file opens in the viewer over Home.
+ * Home: where the app opens. What changed lately across every folder, My files'
+ * and each family folder's, from the catalogues on this device, narrowed by a tag
+ * (search finds things by kind: "photos"). Rows select, open and offer the same
+ * menu as in a folder; a folder opens where it lives, a file opens in the viewer
+ * over Home. A family folder's row opens in its family folder, where it is
+ * changed, and offers only what needs no family folder's page here.
  */
 
 const LIMIT = 50;
@@ -82,6 +89,9 @@ function folderLink(rootId: string, folderId: string) {
         ? ({ to: '/app/drive' } as const)
         : ({ to: '/app/drive/f/$folderId', params: { folderId } } as const);
 }
+
+/* Whether a row is a family folder's: it opens, and is changed, in that folder. */
+const inFamily = (node: DriveNode) => groupOfSpace(node.workspaceId) !== null;
 
 // One PDF's dialog arrives when it is first asked for, not with Home.
 const CompressDialog = lazy(() =>
@@ -116,6 +126,8 @@ export function HomeView() {
     const router = useRouter();
     const queryClient = useQueryClient();
     const catalogue = useCatalogueState();
+    // Family folders' catalogues too: their rows merge in as each is built.
+    const catalogues = useCataloguesVersion();
     const top = useQuery(folderQueryOptions(rootId));
     const registry = useQuery(tagsQueryOptions).data ?? null;
     const tags = registry?.tags ?? [];
@@ -137,10 +149,10 @@ export function HomeView() {
             (gone.size === 0 ||
                 !driveClient.ancestorsOf(node.id).some((folder) => gone.has(folder.id))) &&
             (!tag || (registry !== null && tagsOf(registry, node.id).includes(tag.id)));
-        return driveClient.recent(LIMIT, keep, [...back.values(), ...(top.data?.children ?? [])]);
-        // The catalogue state stands in for the catalogue's contents, which it follows.
+        return recentEverywhere(LIMIT, keep, [...back.values(), ...(top.data?.children ?? [])]);
+        // The catalogue states stand in for the catalogues' contents, which they follow.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [catalogue, top.data, tag, registry, gone, back]);
+    }, [catalogue, catalogues, top.data, tag, registry, gone, back]);
     const ids = useMemo(() => rows.map((row) => row.id), [rows]);
     const dropRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();
@@ -198,12 +210,16 @@ export function HomeView() {
     const selection = rows.filter((row) => selected.has(row.id));
     // Sharing and tags are for one's own items alone (lib/drive/folder-capabilities.ts).
     const own = selection.every((node) => node.workspaceId === workspaceId);
+    // A selection holding a family folder's row is only opened or downloaded from here.
+    const mine = selection.every((node) => !inFamily(node));
     const single = selection.length === 1 ? selection[0]! : null;
     const allSelected = rows.length > 0 && selection.length === rows.length;
     const previewing = useMemo(
         () =>
             search.preview
-                ? (rows.find((row) => row.id === search.preview && row.kind === 'file') ?? null)
+                ? (rows.find(
+                      (row) => row.id === search.preview && row.kind === 'file' && !inFamily(row),
+                  ) ?? null)
                 : null,
         [rows, search.preview],
     );
@@ -229,11 +245,9 @@ export function HomeView() {
     const inherited = (node: DriveNode) =>
         driveClient.ancestorsOf(node.id).some((ancestor) => access.has(ancestor.id));
     const location = (node: DriveNode) => {
-        const chain = driveClient.ancestorsOf(node.id);
-        if (!chain.length) return node.parentId === rootId ? 'My files' : undefined;
-        return chain
-            .map((folder) => (folder.parentId === null ? 'My files' : folder.name))
-            .join(' / ');
+        const path = placeOf(node);
+        if (!path.length) return node.parentId === rootId ? 'My files' : undefined;
+        return path.join(' / ');
     };
     const siblings = (node: DriveNode) =>
         node.parentId === rootId
@@ -252,10 +266,14 @@ export function HomeView() {
         } else void navigate({ to: '/app', search: {}, replace: true });
     }
     function open(node: DriveNode) {
-        if (node.kind === 'folder') void navigate(folderLink(rootId, node.id));
+        if (inFamily(node)) {
+            const target = nodeTarget(node, { rootId, family: true });
+            if (target) void navigate(target);
+        } else if (node.kind === 'folder') void navigate(folderLink(rootId, node.id));
         else showPreview(node);
     }
     function showInfo(node: DriveNode) {
+        if (inFamily(node)) return;
         if (wide) {
             setSelected(new Set([node.id]));
             setDetailsOpen(true);
@@ -375,18 +393,20 @@ export function HomeView() {
     // Nothing else acts on a selection while part of it is on its way to the trash.
     const idle = enabled && !trashing;
     useHotkey('F2', () => selection.length === 1 && setRenaming(selection[0]!), {
-        enabled: idle,
+        enabled: idle && mine,
     });
-    useHotkey('M', () => selection.length > 0 && setMoving(selection), { enabled: idle });
-    useHotkey('C', () => selection.length > 0 && setCopying(selection), { enabled: idle });
+    useHotkey('M', () => selection.length > 0 && setMoving(selection), { enabled: idle && mine });
+    useHotkey('C', () => selection.length > 0 && setCopying(selection), { enabled: idle && mine });
     useHotkey('D', () => download(selection), { enabled: idle });
-    useHotkey('I', toggleInfo, { enabled });
+    useHotkey('I', toggleInfo, { enabled: enabled && mine });
     useHotkey('Shift+N', () => setCreating(true), {
         enabled: enabled && Boolean(top.data?.folder),
     });
-    useHotkey('T', () => selection.length > 0 && setTagging(selection), { enabled: idle });
-    useHotkey('Backspace', () => void trash(selection), { enabled });
-    useHotkey('Delete', () => void trash(selection), { enabled });
+    useHotkey('T', () => selection.length > 0 && setTagging(selection), {
+        enabled: idle && mine,
+    });
+    useHotkey('Backspace', () => void trash(selection), { enabled: enabled && mine });
+    useHotkey('Delete', () => void trash(selection), { enabled: enabled && mine });
     // Enter on a focused link or button is that control's, not the selection's,
     // except a selected row's own name or thumbnail: Enter there opens the row when it is
     // the whole selection, and otherwise keeps the selection the button's click would collapse.
@@ -544,18 +564,38 @@ export function HomeView() {
             toast.add({ type: 'error', title: driveError(error) });
         }
     }
-    const entriesFor = (node: DriveNode) =>
-        nodeEntries(
-            node,
-            selected.has(node.id) && selection.length > 1 ? selection : [node],
-            actions,
-        );
+    /* A family folder's rows are opened or downloaded from here; the rest is done in their folder. */
+    const familyActions: NodeActions = {
+        onOpen: open,
+        onDownload: download,
+        onRename: null,
+        onMove: null,
+        onCopy: null,
+        onVersions: null,
+        onInfo: null,
+        onTags: null,
+        onShare: null,
+        onSaveCopy: null,
+        onReport: null,
+        onTrash: null,
+    };
+    const entriesFor = (node: DriveNode) => {
+        const targets = selected.has(node.id) && selection.length > 1 ? selection : [node];
+        return nodeEntries(node, targets, targets.some(inFamily) ? familyActions : actions);
+    };
 
     // The whole page takes dropped files, into the top folder, as a folder page does.
     const folder = top.data?.folder;
     const over = useDropZone(dropRef, folder, top.data?.children ?? []);
     // A brand-new account: nothing in the top folder means nothing anywhere.
-    const firstRun = top.data !== undefined && top.data.children.length === 0 && gone.size === 0;
+    const firstRun =
+        top.data !== undefined &&
+        top.data.children.length === 0 &&
+        gone.size === 0 &&
+        // Unfiltered: a tag that matches nothing keeps its pills and says so (FilterEmpty).
+        tag === null &&
+        // A family folder's files show here too.
+        rows.length === 0;
     const building =
         catalogue.phase === 'idle' ||
         catalogue.phase === 'pulling' ||
@@ -742,7 +782,9 @@ export function HomeView() {
                                                                         rootId={rootId}
                                                                         onOpen={() => {
                                                                             if (
-                                                                                node.kind === 'file'
+                                                                                node.kind ===
+                                                                                    'file' &&
+                                                                                !inFamily(node)
                                                                             )
                                                                                 pushedPreview.current = true;
                                                                         }}
@@ -778,10 +820,14 @@ export function HomeView() {
                                                                 'min-w-0 pr-4',
                                                             )}
                                                         >
-                                                            <AccessCell
-                                                                access={access.get(node.id)}
-                                                                inherited={inherited(node)}
-                                                            />
+                                                            {inFamily(node) ? (
+                                                                <FamilyAccess node={node} />
+                                                            ) : (
+                                                                <AccessCell
+                                                                    access={access.get(node.id)}
+                                                                    inherited={inherited(node)}
+                                                                />
+                                                            )}
                                                         </td>
                                                         <td
                                                             className={cn(
@@ -823,7 +869,8 @@ export function HomeView() {
                         </div>
                         {wide && detailsOpen && (
                             <DetailsPanel
-                                node={single}
+                                // A family folder's item has its details in its folder.
+                                node={single && !inFamily(single) ? single : null}
                                 location={single ? location(single) : undefined}
                                 onTags={(node) => setTagging([node])}
                                 onShare={setSharing}
@@ -843,22 +890,26 @@ export function HomeView() {
                     infoOpen={wide && detailsOpen}
                     onShare={own ? setSharing : null}
                     onDownload={() => download(selection)}
-                    onMove={() => setMoving(selection)}
-                    onCopy={() => setCopying(selection)}
-                    onRename={setRenaming}
+                    onMove={mine ? () => setMoving(selection) : null}
+                    onCopy={mine ? () => setCopying(selection) : null}
+                    onRename={mine ? setRenaming : null}
                     onTags={own ? () => setTagging(selection) : null}
-                    onTrash={() => void trash(selection)}
-                    onVersions={setVersionsOf}
-                    onInfo={toggleInfo}
+                    onTrash={mine ? () => void trash(selection) : null}
+                    onVersions={mine ? setVersionsOf : null}
+                    onInfo={mine ? toggleInfo : null}
                     onSelectAll={selectAll}
                     onClear={clear}
-                    onImagesPdf={(nodes) => void imagesInto(nodes, setPdfFor, MIXED_FOLDERS)}
-                    onConvertImages={(nodes) =>
-                        void imagesInto(nodes, setConvertFor, MIXED_CONVERT)
+                    onImagesPdf={
+                        mine ? (nodes) => void imagesInto(nodes, setPdfFor, MIXED_FOLDERS) : null
                     }
-                    onPdfPages={(nodes) => void editPages(nodes)}
-                    onExtract={(node) => void extract(node)}
-                    onCompress={(nodes) => void compress(nodes)}
+                    onConvertImages={
+                        mine
+                            ? (nodes) => void imagesInto(nodes, setConvertFor, MIXED_CONVERT)
+                            : null
+                    }
+                    onPdfPages={mine ? (nodes) => void editPages(nodes) : null}
+                    onExtract={mine ? (node) => void extract(node) : null}
+                    onCompress={mine ? (nodes) => void compress(nodes) : null}
                 />
             )}
             {compressFor && (
@@ -1045,7 +1096,8 @@ export function HomeView() {
                 onOpenChange={(open) => !open && setTagging(null)}
             />
             <Preview
-                files={rows.filter((row) => row.kind === 'file')}
+                // One's own files: a family folder's open in their folder, never over Home.
+                files={rows.filter((row) => row.kind === 'file' && !inFamily(row))}
                 current={previewing}
                 onChange={(node) => showPreview(node, node !== null)}
                 onDownload={(node) => download([node])}
@@ -1082,6 +1134,9 @@ function HomeName({
         onDoubleClick: (event: MouseEvent) => event.stopPropagation(),
         children: node.name,
     };
+    // A family folder's item opens in its family folder: its folder, or previewed in its folder.
+    const family = inFamily(node) ? nodeTarget(node, { rootId, family: true }) : null;
+    if (family) return <Link {...family} {...props} />;
     return node.kind === 'folder' ? (
         <Link {...folderLink(rootId, node.id)} {...props} />
     ) : (

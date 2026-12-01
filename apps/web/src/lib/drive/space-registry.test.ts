@@ -95,4 +95,44 @@ describe('space registry', () => {
         expect(spaces.refuseWrite({ id: 'f', keyEpoch: 1, workspaceId: 'ws-personal' })).toBeNull();
         expect(() => spaces.clientFor('ws-gone')).toThrow(FOLDER_GONE);
     });
+
+    test('search and Recent reach a family folder only while it is registered, and hear when that changes', () => {
+        const spaces = createSpaceRegistry<Fake>(() => fake('personal'));
+        let heard = 0;
+        spaces.subscribe(() => heard++);
+        const family = fake('family');
+        let folder = 'House';
+        let opened = true;
+        spaces.register('ws-a', {
+            groupId: GROUP,
+            client: family,
+            refuseWrite: () => null,
+            place: () => ({ family: 'Lindqvists', folder }),
+            searchable: () => opened,
+        });
+        expect(heard).toBe(1);
+        expect(spaces.entries()).toEqual([
+            {
+                workspaceId: 'ws-a',
+                groupId: GROUP,
+                client: family,
+                family: 'Lindqvists',
+                folder: 'House',
+                searchable: true,
+            },
+        ]);
+        // Renamed since: the hit says the name it has now.
+        folder = 'Home';
+        expect(spaces.entries()[0]!.folder).toBe('Home');
+        // A later sync forked, or the folder's key no longer opens: read as it is now.
+        opened = false;
+        expect(spaces.entries()[0]!.searchable).toBe(false);
+        // A sync registering the same client again changes nothing search reads.
+        spaces.register('ws-a', { groupId: GROUP, client: family, refuseWrite: () => null });
+        expect(heard).toBe(1);
+        // Let go of (a removal, the family wiped here): its files leave search and Recent at once.
+        spaces.prune(GROUP, []);
+        expect(heard).toBe(2);
+        expect(spaces.entries()).toEqual([]);
+    });
 });

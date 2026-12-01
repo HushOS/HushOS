@@ -5,6 +5,7 @@ import type { Pin } from '@hushos/drive/trust';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
+import { isLeaving } from '@/lib/auth/auth-view';
 import {
     contactPins,
     familyCheckedOnAccount,
@@ -13,7 +14,10 @@ import {
 } from '@/lib/trust/contacts';
 import { asFirstUse } from '@/lib/groups/family-checks';
 import {
+    driveClient,
     driveKeys,
+    familyFoldersChanged,
+    familyFoldersOpening,
     forgetSpace,
     onSpacesClosed,
     pruneSpaces,
@@ -41,6 +45,7 @@ import {
     type AreaState,
 } from '@/lib/groups/sync';
 import { familyWalks, stillRunning, walkToEnd, type WalkTarget } from '@/lib/groups/walks';
+import { followOnce } from '@/lib/families/area-follow';
 import { groupWriters } from '@/lib/groups/writers';
 
 /*
@@ -153,6 +158,11 @@ function register(area: Area) {
     registerSpace(workspaceId, {
         groupId: area.groupId,
         client: area.client,
+        place: () => ({
+            family: familyNames.get(area.groupId) ?? null,
+            folder: areas.get(workspaceId)?.state.name ?? null,
+        }),
+        searchable: () => searchable(area.groupId, workspaceId),
         refuseWrite: (folder) => writeRefusal(areas.get(workspaceId)?.state, folder),
         waitsForKeyChange: (folder) => waitsForKeyChange(areas.get(workspaceId)?.state, folder),
         refuseChange: () => changeRefusal(areas.get(workspaceId)?.state),
@@ -183,6 +193,133 @@ export function pruneAreas(groupId: string, keep: readonly string[]) {
         if (area.groupId === groupId && !keep.includes(workspaceId)) areas.delete(workspaceId);
     pruneSpaces(groupId, keep);
     writers.delete(groupId);
+    listed.set(groupId, new Set(keep));
+}
+
+/* ------------------------------------------------------------------------ */
+/* Search and Recent across family folders                                   */
+/* ------------------------------------------------------------------------ */
+
+/* Each family's name, as the server gives it: where its folders' items say they are. */
+const familyNames = new Map<string, string>();
+/* The folders each family's latest sync listed: a pass started before a later sync opens no other. */
+const listed = new Map<string, Set<string>>();
+/* One pass per family at a time, each after the last. */
+const indexing = new Map<string, Promise<void>>();
+/* How many passes each family has queued or running. */
+const opening = new Map<string, number>();
+/*
+ * Families whose latest sync did not accept them (a fork, not checked on this account, waiting,
+ * wiped): nothing of their folders shows in search or Recent until one does. A sync that failed
+ * to reach the server changes nothing.
+ */
+const refused = new Set<string>();
+
+/*
+ * Whether search and Recent may read a family folder's catalogue: its family's latest sync
+ * accepted it and opened the folder's key here, as the family's own pages require.
+ */
+function searchable(groupId: string, workspaceId: string) {
+    if (refused.has(groupId)) return false;
+    const state = areas.get(workspaceId)?.state;
+    return Boolean(state?.opened && state.view.root);
+}
+
+/* One's own catalogue built (or given up on): only then do family folders take the worker's time. */
+function ownCatalogueSettled() {
+    const settled = () =>
+        driveClient.catalogueState.phase === 'ready' ||
+        driveClient.catalogueState.phase === 'failed';
+    if (settled()) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+        const stop = driveClient.subscribeCatalogue(() => {
+            if (!settled()) return;
+            stop();
+            resolve();
+        });
+    });
+}
+
+/*
+ * Search and Recent reach a family folder through its own client's catalogue (lib/drive/everywhere.ts).
+ * After a sync of the family, every folder whose keys opened on this device is opened and its
+ * catalogue built, one folder at a time, once one's own catalogue is ready: Home and search show
+ * one's own files first, and each family folder's merge in as its catalogue builds. Opening one
+ * already open, or building a catalogue already built, costs nothing; a folder that fails is
+ * tried again at the next sync. Each built folder then follows its change feed in the background
+ * (`followAreas`), as one's own Drive does, so a file a member adds shows without its page open.
+ */
+export function openForSearch(
+    userId: string,
+    groupId: string,
+    family: string,
+    states: readonly AreaState[],
+) {
+    familyNames.set(groupId, family);
+    listed.set(groupId, new Set(states.map((state) => state.workspaceId)));
+    if (typeof indexedDB === 'undefined') return Promise.resolve();
+    // Search says it is still getting ready until this pass is through.
+    const passes = (opening.get(groupId) ?? 0) + 1;
+    opening.set(groupId, passes);
+    familyFoldersOpening(groupId, true);
+    const run = (indexing.get(groupId) ?? Promise.resolve()).then(async () => {
+        await ownCatalogueSettled();
+        for (const passed of states) {
+            // Locked or signed out meanwhile: the next unlock's sync starts again.
+            if (authClient.store.getState().unlockedUserId !== userId || isLeaving()) return;
+            // A later sync let the folder go, or did not accept the family: never opened from
+            // this pass's older view.
+            if (refused.has(groupId) || !listed.get(groupId)?.has(passed.workspaceId)) continue;
+            // As a later sync left it: a key that no longer opens here is not opened for search.
+            const state = areas.get(passed.workspaceId)?.state ?? passed;
+            if (!state.opened || !state.view.root) continue;
+            try {
+                const { client } = await openArea(userId, groupId, state);
+                await client.buildCatalogue(state.workspaceId);
+            } catch {
+                /* Tried again at the family's next sync. */
+            }
+        }
+        followAreas();
+    });
+    const settled = run
+        .catch(() => {})
+        .finally(() => {
+            const left = (opening.get(groupId) ?? 1) - 1;
+            if (left > 0) return void opening.set(groupId, left);
+            opening.delete(groupId);
+            familyFoldersOpening(groupId, false);
+        });
+    indexing.set(groupId, settled);
+    return run;
+}
+
+/*
+ * Every family folder with a built catalogue pulls its change feed while the tab is visible,
+ * as one's own Drive does (lib/drive/feed.ts), into its catalogue: search and Recent hear of a
+ * member's upload without the folder's page open. A folder's page polls the same feed for its
+ * listings (useAreaFeed); the catalogue files each change once whoever pulled it. One whose feed
+ * answers that it is gone has its family checked again (area-follow.ts), whose answer prunes it.
+ */
+let following: { timer: number | undefined } | null = null;
+function followAreas() {
+    if (following || typeof window === 'undefined') return;
+    const run: { timer: number | undefined } = { timer: undefined };
+    following = run;
+    const tick = async () => {
+        if (document.visibilityState === 'visible' && !isLeaving())
+            // A folder whose feed says it is gone has its family checked again, which prunes it.
+            await followOnce(
+                [...areas.values()].filter((area) =>
+                    searchable(area.groupId, area.state.workspaceId),
+                ),
+                refreshFamily,
+                () => following === run,
+            );
+        // Stopped meanwhile (a lock, a sign-out): a later sync starts it again.
+        if (following === run) run.timer = window.setTimeout(() => void tick(), FEED_INTERVAL_MS);
+    };
+    run.timer = window.setTimeout(() => void tick(), FEED_INTERVAL_MS);
 }
 
 /*
@@ -192,7 +329,13 @@ export function pruneAreas(groupId: string, keep: readonly string[]) {
  */
 onFamilySynced((groupId, result) => {
     if (result.status === 'wiped') pruneAreas(groupId, []);
-    if (result.status !== 'accepted') return;
+    // Search and Recent follow the latest answer at once; a pass queued before it opens nothing.
+    if (result.status === 'accepted') refused.delete(groupId);
+    else if (result.status !== 'failed') {
+        refused.add(groupId);
+        listed.set(groupId, new Set());
+    }
+    if (result.status !== 'accepted') return familyFoldersChanged();
     for (const state of result.areas) {
         const held = areas.get(state.workspaceId);
         if (held?.groupId === groupId) held.state = state;
@@ -201,6 +344,8 @@ onFamilySynced((groupId, result) => {
         groupId,
         result.areas.map((state) => state.workspaceId),
     );
+    // A folder whose key no longer opens here leaves search and Recent with this sync.
+    familyFoldersChanged();
 });
 
 /* ------------------------------------------------------------------------ */
@@ -382,6 +527,9 @@ function refreshFamily(userId: string, groupId: string): Promise<void> {
 // later counts, and no stopped walk claims a try this tab no longer has lined up.
 onSpacesClosed(() => {
     walks.clear();
+    // The folders' catalogues went with their keys: nothing follows them until a sync opens them.
+    if (following) clearTimeout(following.timer);
+    following = null;
     for (const [workspaceId, walk] of walkState)
         if (walk.error) walkState.set(workspaceId, { ...walk, retry: null });
     publishWalks();

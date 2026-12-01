@@ -38,6 +38,17 @@ type Entry<C> = {
      * the run and of its end, and this device's walk joins when it should.
      */
     refreshKeyChange?: () => Promise<void>;
+    /*
+     * Where the folder is, as a search hit or a Recent row says it: the family's name and the
+     * folder's own, in place of "My files" (lib/drive/everywhere.ts). Null where not known yet.
+     */
+    place?: () => { family: string | null; folder: string | null };
+    /*
+     * Whether search and Recent may read the folder's catalogue now: only while the family's
+     * latest sync accepted it and opened the folder's key (lib/families/spaces.ts). A family that
+     * syncs as a fork, or a folder whose key no longer opens, keeps its client but is never shown.
+     */
+    searchable?: () => boolean;
 };
 
 export function createSpaceRegistry<C extends { close(): void; knows(nodeId: string): boolean }>(
@@ -46,18 +57,26 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
     const entries = new Map<string, Entry<C>>();
     const gone = new Set<string>();
     const closers = new Set<() => void>();
+    /* Told when a client is registered, replaced or forgotten: search and Recent follow (lib/drive/everywhere.ts). */
+    const watchers = new Set<() => void>();
+    const changed = () => {
+        for (const watcher of watchers) watcher();
+    };
     function forget(workspaceId: string) {
         const entry = entries.get(workspaceId);
         if (!entry) return;
         entry.client.close();
         entries.delete(workspaceId);
         gone.add(workspaceId);
+        changed();
     }
     // Plain functions, never `this`: callers take them off the registry one by one.
     return {
         register: (workspaceId: string, entry: Entry<C>) => {
             gone.delete(workspaceId);
+            const held = entries.get(workspaceId);
             entries.set(workspaceId, entry);
+            if (held?.client !== entry.client) changed();
         },
         has: (workspaceId: string) => {
             return entries.has(workspaceId) || gone.has(workspaceId);
@@ -128,6 +147,22 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         },
         clients: () => {
             return [...entries.values()].map((entry) => entry.client);
+        },
+        /* Every family folder registered here, with its family and where it is. */
+        entries: () => {
+            return [...entries].map(([workspaceId, entry]) => ({
+                workspaceId,
+                groupId: entry.groupId,
+                client: entry.client,
+                ...(entry.place?.() ?? { family: null, folder: null }),
+                searchable: entry.searchable?.() ?? false,
+            }));
+        },
+        subscribe: (watcher: () => void) => {
+            watchers.add(watcher);
+            return () => {
+                watchers.delete(watcher);
+            };
         },
     };
 }

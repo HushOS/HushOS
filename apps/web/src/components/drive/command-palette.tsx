@@ -2,7 +2,6 @@ import { useHotkey } from '@tanstack/react-hotkeys';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useRouter } from '@tanstack/react-router';
 import { defaultFilter } from 'cmdk';
-import type { CatalogueHit } from '@hushos/drive/client';
 import {
     ArrowUpIcon,
     CopyIcon,
@@ -63,7 +62,14 @@ import {
 } from '@/components/ui/command';
 import { toast } from '@/components/ui/toast';
 import { useAuthView } from '@/lib/auth/auth-view';
-import { driveClient, driveError, useCatalogueState } from '@/lib/drive/drive';
+import {
+    driveError,
+    searchBuilding,
+    searchEverywhere,
+    useCatalogueState,
+    useCataloguesVersion,
+} from '@/lib/drive/drive';
+import type { PlacedHit } from '@/lib/drive/everywhere';
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { useOpenNode } from '@/lib/drive/open-node';
 import { setPaletteOpen, setPaletteQuery, usePaletteState } from '@/lib/drive/palette';
@@ -102,14 +108,16 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
     const catalogue = useCatalogueState();
     const { open: openNode, reveal } = useOpenNode();
     /* A result the person stepped into: the list becomes what can be done with it. */
-    const [chosen, setChosen] = useState<CatalogueHit | null>(null);
+    const [chosen, setChosen] = useState<PlacedHit | null>(null);
     const typed = query.trim();
-    // Read alongside the catalogue state, so results refresh as rows open.
+    // Read alongside every catalogue's state, so results refresh as rows open (family folders' too).
+    useCataloguesVersion();
     const hits =
         typed && !chosen && catalogue.phase !== 'idle'
-            ? driveClient.search(typed, SEARCH_HITS, nodeKind)
+            ? searchEverywhere(typed, SEARCH_HITS, nodeKind)
             : [];
-    const indexing = catalogue.phase === 'pulling' || catalogue.phase === 'opening';
+    // One's own catalogue, a family folder's, or family folders yet to open: a partial answer.
+    const indexing = searchBuilding();
     // The highlighted row is ours to steer: the best match as typing refines it,
     // and Open the moment a result is stepped into. Arrow keys still move it.
     const [selected, setSelected] = useState('');
@@ -119,7 +127,7 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
         setSeenFirst(firstHit);
         if (firstHit) setSelected(firstHit);
     }
-    function choose(hit: CatalogueHit | null) {
+    function choose(hit: PlacedHit | null) {
         setChosen(hit);
         setSelected(hit ? 'act:open' : firstHit);
     }

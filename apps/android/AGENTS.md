@@ -413,6 +413,19 @@ Editing 1a and 1b (docs/editing-design.md, the web's `components/drive/viewers/t
 - `listChildren`, `recents`, `trash` and `thumbnail` answer from the catalogue first.
 - `NodeView.rawJson` keeps the row as served, for the mirror.
 - The view model builds the catalogue after `loadRoot()` and syncs before every refresh.
+- Family folders are in search and Home's Recent through `data/drive/AreaIndex.kt`, one index per family folder:
+    - built from the folder's whole change feed, every row opened through the family's ledger (`Vault.open`), after the own catalogue is ready and the families pass ran (`DriveViewModel.indexFamilies`), and pulled again after every own sync;
+    - in memory only: the mirror keeps one workspace (a build clears any other);
+    - a row that doesn't open yet (its folder not held) waits in `pending` and is tried again, parents first, with every pull;
+    - a `resync` rebuilds it, and a row the old index held that the whole feed no longer names (changed at or before its cursor) is marked gone;
+    - search leaves an indexed folder's cached listings out (`searchableRows`' `indexed`), and `FamiliesModel.rejudge` judges Recent's rows and Search's hits (`showing`) again too;
+    - only the openable folders of families accepted now, or still shown after no answer (`FamiliesModel.indexable`);
+    - an index stands only while its folder's invalidation count is the one it was built under (a removal, fork or refusal moves it) and the session is open;
+    - Recent collapses own and family rows together (`catalogueRecents(families = true)`); the Files app's Recent stays personal;
+    - a hit says where it is (`placeLine`: family › family folder › folders below); a family folder opened from Recent is Home's `folder:<id>:<workspace>`, found by its workspace only.
+    - the pass runs through the family session gate (`FamiliesModel.index`): a pass of an ended session drops its answer and its 401;
+    - a family's clear takes its rows out of `recents` and `latest` in the same update, and every Recent read publishes through `stillShown`, so a read begun before the clear never puts them back.
+    - Tests: `AreaIndexTest`, `FamiliesModelRacesTest` (marks, removal), `FamiliesModelSessionTest` (ended session's 401).
 
 ### Feed cursors
 

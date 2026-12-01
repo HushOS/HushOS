@@ -152,6 +152,9 @@ class FakeDrive : AutoCloseable {
     @Volatile var refuseAmends = false
 
     /* `id` goes to the Trash, as the server keeps it: its parent's listing leaves it out, the trash listing has it. */
+    /* The node changed at `at` (an ISO time), as the feed then serves it. */
+    fun changedAt(id: String, at: String) = synchronized(lock) { node(id).updatedAt = at; bump(node(id)) }
+
     fun trash(id: String) = synchronized(lock) { node(id).trashedAt = "2026-10-30T00:00:00Z"; bump(node(id)) }
     /* `id` purged by another device: gone from the server, its feed included. */
     fun purgeAs(id: String) = synchronized(lock) { nodes.remove(id); Unit }
@@ -173,6 +176,8 @@ class FakeDrive : AutoCloseable {
         var keyEnvelope: String, var metadataVersion: Long, var metadataEnvelope: String, var signer: String, var signature: String,
         var version: Version? = null, var changeSeq: Int = 1, var trashedAt: String? = null,
     ) {
+        /* When the server says the node last changed (Recent's order). */
+        var updatedAt: String = "2026-10-01T00:00:00Z"
         /* The envelope, key epoch and parent epoch before the node's first re-key in a run (the server's prevKeyEnvelope). */
         var previous: Triple<String, Long, Long>? = null
         /* What a family folder's walk kept of the metadata's writer, served as `metadataRekey`. */
@@ -183,7 +188,7 @@ class FakeDrive : AutoCloseable {
         fun json(): JSONObject = JSONObject().put("id", id).put("workspaceId", workspaceId).put("parentId", parentId ?: JSONObject.NULL).put("kind", kind)
             .put("keyEpoch", keyEpoch).put("parentKeyEpoch", parentKeyEpoch).put("keyEnvelope", keyEnvelope)
             .put("metadataVersion", metadataVersion).put("metadataEnvelope", metadataEnvelope).put("currentVersion", version?.json() ?: JSONObject.NULL)
-            .put("trashedAt", trashedAt ?: JSONObject.NULL).put("createdAt", "2026-10-01T00:00:00Z").put("updatedAt", "2026-10-01T00:00:00Z")
+            .put("trashedAt", trashedAt ?: JSONObject.NULL).put("createdAt", "2026-10-01T00:00:00Z").put("updatedAt", updatedAt)
             .put("changeSeq", changeSeq).put("envelopeSuite", envelopeSuite)
             .put("metadataSigner", JSONObject().put("id", signer)).put("metadataSignature", signature.ifEmpty { null } ?: JSONObject.NULL)
             .put("metadataRekey", metadataRekey ?: JSONObject.NULL)
@@ -1001,4 +1006,15 @@ class FakeDrive : AutoCloseable {
             else -> null
         }
     }
+}
+
+/*
+ * A mirror of this test's own: the one process-wide helper (Mirror.shared) let go and its file deleted. Robolectric keeps
+ * statics between tests and every FakeDrive serves the web fixture's one workspace, so a helper an earlier test left
+ * open still holds that test's rows at the head of its feed; deleting the file under it changes nothing it reads, and
+ * this test's catalogue would pull from past its own changes and show the earlier test's rows by the same names.
+ */
+fun freshMirror() {
+    com.hushos.app.data.drive.Mirror::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+    org.robolectric.RuntimeEnvironment.getApplication().deleteDatabase("mirror.db")
 }

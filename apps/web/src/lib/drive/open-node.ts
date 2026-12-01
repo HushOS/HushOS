@@ -1,24 +1,31 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { useNavigate } from '@tanstack/react-router';
-import { driveClient } from '@/lib/drive/drive';
+import { driveClient, groupOfSpace } from '@/lib/drive/drive';
+import { folderTarget, nodeTarget } from '@/lib/drive/everywhere';
 
-/* Where a node lives and how to open it from anywhere: a folder by going in, a file by previewing it in its folder. */
+/*
+ * Where a node lives and how to open it from anywhere: a folder by going in, a file by previewing
+ * it in its folder, in one's own Drive or in the family folder it is in.
+ */
 export function useOpenNode() {
     const navigate = useNavigate();
     const rootId = driveClient.workspace?.root?.id ?? null;
-    const folderLink = (folderId: string) =>
-        folderId === rootId
-            ? ({ to: '/app/drive' } as const)
-            : ({ to: '/app/drive/f/$folderId', params: { folderId } } as const);
+    const here = (workspaceId?: string | null) => ({
+        rootId,
+        family: Boolean(workspaceId && groupOfSpace(workspaceId)),
+    });
+    const folderLink = (folderId: string, workspaceId?: string | null) =>
+        folderTarget(folderId, here(workspaceId));
     return {
         folderLink,
+        /* The link a node opens at, or null for a top folder. */
+        nodeLink: (node: DriveNode) => nodeTarget(node, here(node.workspaceId)),
         open: (node: DriveNode) => {
-            if (node.kind === 'folder') void navigate(folderLink(node.id));
-            else if (node.parentId)
-                void navigate({ ...folderLink(node.parentId), search: { preview: node.id } });
+            const target = nodeTarget(node, here(node.workspaceId));
+            if (target) void navigate(target);
         },
         reveal: (node: DriveNode) => {
-            if (node.parentId) void navigate(folderLink(node.parentId));
+            if (node.parentId) void navigate(folderLink(node.parentId, node.workspaceId));
         },
     };
 }

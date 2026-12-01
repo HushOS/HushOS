@@ -223,6 +223,8 @@ public actor Vault {
     public nonisolated let areaLedger = AreaLedger()
     /* Every family folder route 25 named this session, lowercased: refused by the personal key path whatever the ledger holds. */
     var familyWorkspaces: Set<String> = []
+    /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: in memory, for the session. */
+    var areaIndexes: [String: AreaIndex] = [:]
     /* Tests: runs after a listing page arrives, before it is opened (a forget landing there). */
     var afterListingPage: (@Sendable () async -> Void)?
     /* The family's sync, for the forms family records are signed again with (weak: it holds this vault). */

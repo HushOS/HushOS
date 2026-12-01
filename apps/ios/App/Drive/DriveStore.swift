@@ -93,6 +93,12 @@ final class DriveStore {
     /* Every node of this drive the catalogue opened, by id: search across folders and the way up to a shared folder. */
     var catalogue: [String: Opened] = [:]
     var catalogueReady = false
+    /* Every live row of the family folders' indexes, by id (Vault+FamilyIndex): searched and listed beside the catalogue. */
+    var familyIndexed: [String: Opened] = [:]
+    @ObservationIgnored var familyIndexing = false
+    @ObservationIgnored var familyIndexAgain = false
+    /* The family folders' rows search shows now: judged again with the listings and Recent (`rejudgeFamilies`). */
+    @ObservationIgnored var searchShown: [Opened] = []
     /* This account's own workspace; items from elsewhere (shared with this account) say nothing about who can open them. */
     var myWorkspace: String?
     /* Who can open each of one's own shared items, from /shares/mine, as the web's access index. */
@@ -657,6 +663,8 @@ final class DriveStore {
         // The build took in every change since the last run, so every kept file is checked against it.
         refreshKept(Set(Offline.entries().map(\.id)))
         refreshKeptFolders()
+        // Then the family folders, in the background: Recent and search take them in as they come.
+        Task { await indexFamilies() }
     }
 
     /*
@@ -695,6 +703,9 @@ final class DriveStore {
         offline = false
         // Reachable again after whom to trust failed to load: try once more, so "Couldn't check" clears by itself.
         if case .failed = trust { Task { await refreshSigners() } }
+        // The family folders' feeds on every tick, whether or not the own drive changed: another member's upload is news
+        // while this drive is idle. In the background, after the own drive's lists (`indexFamilies` runs one at a time).
+        Task { await indexFamilies(session) }
         if touched.isEmpty { return touched }
         // Changes from other devices reach the Files location too, not only this device's own writes.
         FilesDomain.signal()
@@ -753,6 +764,7 @@ final class DriveStore {
 
     func known(_ id: String) -> Opened? {
         if let item = catalogue[id] { return item }
+        if let item = familyIndexed[id] { return item }
         for list in folders.values { if let item = list.first(where: { $0.id == id }) { return item } }
         return latest.first { $0.id == id } ?? recents.first { $0.id == id }
     }
@@ -772,11 +784,10 @@ final class DriveStore {
         }
     }
 
-    /* Where an item lives, for search results: "In Files", "In Lisbon 2026". */
+    /* Where an item lives, for search results: "In Files", "In Lisbon 2026", "In Lindqvist family › Photos" (`HitPlace`). */
     func location(of item: Opened) -> String? {
-        guard let parent = item.node.parentId else { return nil }
-        if parent == rootId { return "In Files" }
-        return (known(parent)?.name ?? names[parent]).map { "In \($0)" }
+        HitPlace.line(of: item, ownRoot: rootId, name: { self.known($0)?.name ?? self.names[$0] }, parent: { self.known($0)?.node.parentId },
+                      familyRoot: { self.familyRoot($0) })
     }
 
     /* An item a link names: from what this phone knows, else opened from the server's listing. */
@@ -1168,7 +1179,7 @@ final class DriveStore {
     }
 
     /* Recent in `session` (the session now when nil, `inSession`): an answer for a session that ended is dropped. */
-    private func loadRecents(_ session: Session?) async throws {
+    func loadRecents(_ session: Session?) async throws {
         guard let loaded = try await inSession(session, { try await $0.recents() }) else { return }
         if let session, !current(session) { return }
         latest = loaded.latest
@@ -1727,7 +1738,7 @@ final class DriveStore {
         for (id, rows) in folders where rows.contains(where: { ids.contains($0.id) }) { folders[id] = rows.filter { !ids.contains($0.id) } }
         recents.removeAll { ids.contains($0.id) }
         latest.removeAll { ids.contains($0.id) }
-        for id in ids { catalogue[id] = nil }
+        for id in ids { catalogue[id] = nil; familyIndexed[id] = nil }
         catalogueVersion += 1
     }
 

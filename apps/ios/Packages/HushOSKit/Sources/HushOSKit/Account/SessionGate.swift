@@ -227,6 +227,20 @@ public struct FamilyVerdictBook: Sendable {
         return true
     }
 
+    /*
+     * What a screen that judges family rows as it shows them (search's results) judges again on: each row as it is now
+     * (a new version, a rename or a re-key keeps its id) and its family's trust generation (a sync, a check or a contact
+     * change drops the verdicts). Keyed on ids alone, a row whose verdict was dropped kept no mark until the ids changed.
+     */
+    public struct MarksKey: Equatable, Sendable {
+        let rows: [NodeView]
+        let trust: [Trust]
+    }
+
+    public func marksKey(_ nodes: [NodeView], groupOf: (NodeView) -> String?) -> MarksKey {
+        MarksKey(rows: nodes, trust: nodes.map { capture(groupOf($0) ?? "") })
+    }
+
     /* A session ended: nothing of it stays, and nothing begun in it lands. */
     public mutating func reset() {
         epoch += 1
