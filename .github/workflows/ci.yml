@@ -70,8 +70,10 @@ jobs:
                   app=false
                   browser=false
                   rust=false
-                  # roadmap.test.ts checks every docs/ file the roadmap links to exists.
-                  if [ -n "$(git diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD -- docs)" ]; then
+                  # roadmap.test.ts checks every docs/ file the roadmap links to exists. An
+                  # assignment, so a failed diff fails this step (bash -e) rather than reading as none.
+                  deleted=$(git diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD -- docs)
+                  if [ -n "$deleted" ]; then
                       app=true
                   fi
                   while IFS= read -r file; do
