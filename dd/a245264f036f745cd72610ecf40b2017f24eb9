@@ -1,0 +1,35 @@
+compose.yaml
+  s_1cb98e4561352d::t_4f8a9b50617b0e 83
+apps/web/src/routes/indexnow[.]txt.ts
+  s_1cb98e4561352d::t_c524434707bf6f 1-25
+apps/web/nitro.config.ts
+  s_1cb98e4561352d::t_a530d1264adb28 36
+apps/web/server/plugins/indexnow.ts
+  s_1cb98e4561352d::t_ba346a49254911 1-59
+packages/env/src/app.ts
+  s_1cb98e4561352d::t_f0465aadc9343a 145-152
+.env.example
+  s_1cb98e4561352d::t_9d90c6ae6d2c35 138-139
+.env.production.example
+  s_1cb98e4561352d::t_3758f82e7c6f6f 167-168
+apps/web/src/routeTree.gen.ts
+  s_1cb98e4561352d::t_0d196030855168 19,120-124,500,571,642,718,789,859,935,1004-1010,1668
+docs/self-hosting.md
+  s_1cb98e4561352d::t_d482aba32ce65e 860-869
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dda245264f036f745cd72610ecf40b2017f24eb9",
+  "prompts": {},
+  "sessions": {
+    "s_1cb98e4561352d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "018114dc-ddf1-405e-8029-e3059c3d6c85",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
