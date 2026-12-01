@@ -36,10 +36,16 @@ concurrency:
 
 jobs:
     # On a pull request: every target for 30 s per engine, one job per engine (about ten
-    # minutes each, side by side).
+    # minutes each, side by side). Not on the release pull request, which reaches the paths above
+    # only through the version it writes into crates/hushos-core (Cargo.toml and the fuzz crate's
+    # lockfile), and is rebuilt after every merge; the nightly fuzzes main's code.
     smoke:
         name: Fuzz smoke (${{ matrix.engine }})
-        if: github.event_name == 'pull_request'
+        if: >-
+            github.event_name == 'pull_request' &&
+            !(github.event.pull_request.user.login == 'hushos-release[bot]' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            startsWith(github.head_ref, 'release-please--'))
         runs-on: ubuntu-latest
         timeout-minutes: 30
         strategy:
@@ -88,9 +94,14 @@ jobs:
 
     # The twins on the same inputs: seeds, fast-check edits, and (nightly) the corpora the
     # fuzzers grew, replayed in the other twin.
+    # Not on the release pull request, as above.
     differential:
         name: Differential (TypeScript vs Rust)
-        if: github.event_name == 'pull_request'
+        if: >-
+            github.event_name == 'pull_request' &&
+            !(github.event.pull_request.user.login == 'hushos-release[bot]' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            startsWith(github.head_ref, 'release-please--'))
         runs-on: ubuntu-latest
         timeout-minutes: 20
         steps:
