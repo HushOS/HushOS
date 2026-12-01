@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserCannotDecode, decodeInBrowser, dropAlpha } from './browser-decode';
+import { heifExtras } from './heif';
 
 /*
  * The browser's decoder allocates the whole picture before anyone can look at its size, so the
@@ -81,5 +82,60 @@ describe('an opaque image', () => {
         // 48 MP read back is 195 MB: a second 146 MB array beside it is what this avoids.
         expect(rgb.buffer).toBe(rgba.buffer);
         expect([...rgb]).toEqual([0, 1, 2, 10, 11, 12, 20, 21, 22, 30, 31, 32, 40, 41, 42]);
+    });
+});
+
+/*
+ * The browser as WebKit is: a HEIC decoded upright, drawn on an OffscreenCanvas whose 2D context
+ * can't say which space it draws in (no getContextAttributes), read back in the space asked for,
+ * or, where `honours` is false, in sRGB whatever was asked.
+ */
+function browser(honours: boolean) {
+    vi.stubGlobal(
+        'createImageBitmap',
+        vi.fn(async () => ({ width: 48, height: 64, close: () => {} })),
+    );
+    vi.stubGlobal(
+        'OffscreenCanvas',
+        class {
+            constructor(
+                public width: number,
+                public height: number,
+            ) {}
+            getContext() {
+                return {
+                    clearRect: () => {},
+                    drawImage: () => {},
+                    getImageData: (
+                        _x: number,
+                        _y: number,
+                        w: number,
+                        h: number,
+                        options?: { colorSpace?: string },
+                    ) => ({
+                        data: new Uint8ClampedArray(w * h * 4).fill(255),
+                        colorSpace: honours ? (options?.colorSpace ?? 'srgb') : 'srgb',
+                    }),
+                };
+            }
+        },
+    );
+}
+
+describe('a Display P3 HEIC the browser decodes', () => {
+    const heic = fixture('quadrants.heic');
+    const p3 = () => new Uint8Array([1, 2, 3]);
+
+    it('carries its own profile when its pixels come back in Display P3', async () => {
+        browser(true);
+        const pixels = await decodeInBrowser(heic, true, 100_000_000, p3);
+        expect([pixels.width, pixels.height, pixels.bands]).toEqual([48, 64, 3]);
+        expect(Buffer.from(pixels.icc!).equals(Buffer.from(heifExtras(heic).icc!))).toBe(true);
+    });
+
+    it('carries none when the browser hands them back in sRGB', async () => {
+        browser(false);
+        const pixels = await decodeInBrowser(heic, true, 100_000_000, p3);
+        expect(pixels.icc).toBeNull();
     });
 });
