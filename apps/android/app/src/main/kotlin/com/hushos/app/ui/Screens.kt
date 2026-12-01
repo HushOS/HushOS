@@ -102,6 +102,7 @@ import com.hushos.app.ui.drive.mimeFor
 import com.hushos.app.ui.drive.onTagColour
 import com.hushos.app.ui.drive.tagColour
 import com.hushos.app.ui.drive.whenText
+import com.hushos.core.fileKindRank
 import com.hushos.tokens.AlpineSpace
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -453,11 +454,22 @@ private fun TrashSheetRow(label: String, detail: String?, icon: androidx.compose
     }
 }
 
-fun sortLabel(key: String) = when (key) { "modified" -> "Changed"; "size" -> "Size"; else -> "Name" }
+fun sortLabel(key: String) = when (key) { "modified" -> "Changed"; "size" -> "Size"; "kind" -> "Kind"; else -> "Name" }
 
-/* Orders a folder's items by `key`; folders come first whichever key is chosen, as every drive does it. */
+/*
+ * Orders a folder's items by `key`; folders come first whichever key is chosen, as every drive does it.
+ * Kind groups files by the core's kind order (fileKindRank: alphabetical by kind, Other last), then by name.
+ * Reversed, the kinds go the other way and the names within each stay A to Z, as on the web; folders are one
+ * kind, so a folder named "Shots.zip" stays with the folders. Each name is asked of the core once.
+ */
 fun sortItems(items: List<Opened>, key: String, ascending: Boolean): List<Opened> {
     val byName = compareBy(String.CASE_INSENSITIVE_ORDER) { it: Opened -> it.name }.thenBy { it.id }
+    if (key == "kind") {
+        val byRank = compareBy<Pair<Opened, Int>> { it.second }
+        return items.map { it to if (it.isFolder) 0 else fileKindRank(it.name).toInt() }
+            .sortedWith(compareBy<Pair<Opened, Int>> { !it.first.isFolder }.then(if (ascending) byRank else byRank.reversed()).then(compareBy(byName) { it.first }))
+            .map { it.first }
+    }
     val byKey: Comparator<Opened> = when (key) {
         "modified" -> compareBy<Opened> { it.modifiedMillis ?: Long.MIN_VALUE }.then(byName)
         "size" -> compareBy<Opened> { it.size ?: 0L }.then(byName)

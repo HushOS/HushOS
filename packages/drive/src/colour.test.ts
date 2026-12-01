@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'vitest';
-import { colourHue, fileTypeHue, FOLDER_COLOURS, folderColour, toColour } from './colour';
+import {
+    colourHue,
+    FILE_KINDS,
+    fileKindRank,
+    fileTypeHue,
+    FOLDER_COLOURS,
+    folderColour,
+    toColour,
+} from './colour';
 
 describe('a folder’s colour', () => {
     test('its own colour is the one it is drawn in', () => {
@@ -66,7 +74,10 @@ describe('a file’s type colour', () => {
         ['trailing.'],
         ['file.constructor'],
         ['a.__proto__'],
+        // The Kelvin sign, not a K: folded as ASCII only, as the core folds it (colour.rs).
+        ['deck.\u212Aey'],
     ])('%s has no type colour, so it keeps the plain label', (name) => {
         expect(fileTypeHue(name)).toBeNull();
+        expect(fileKindRank(name)).toBe(FILE_KINDS.length);
     });
 });
