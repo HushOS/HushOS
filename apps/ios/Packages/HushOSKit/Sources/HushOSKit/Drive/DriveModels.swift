@@ -29,6 +29,8 @@ public struct VersionView: Codable, Sendable, Equatable, Hashable {
     public var signature: String? = nil
     /* What a rotation kept of the version's writer (a family folder's walk); null when none did. */
     public var rekey: RekeyView? = nil
+    /* Whether the store holds the version's bytes: `missing` when the server found them gone. */
+    public var objectStatus: String? = nil
 }
 
 /*

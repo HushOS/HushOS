@@ -14,6 +14,8 @@ import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -22,8 +24,9 @@ import org.robolectric.annotation.Config
 
 /*
  * Compress's walk against a real Vault over FakeDrive: every item the server lists now (never the catalogue), a row that
- * doesn't open refusing the run rather than being left out, one trust snapshot for the walk rather than a settings read
- * per item, and a closed sheet stopping the walk between listings.
+ * doesn't open refusing the run rather than being left out, a row the listing files under another folder or drive refused
+ * rather than archived, a file whose bytes the store lost refused by its name, one trust snapshot for the walk rather than
+ * a settings read per item, and a closed sheet stopping the walk between listings and between pages of one.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -101,6 +104,84 @@ class CompressWalkTest {
             } catch (_: CancellationException) {
             }
             assertEquals(1, listings)
+        }
+    }
+
+    /* Trip's listing as the test serves it: pages of `rows`, every page asked for counted. */
+    private fun serveTrip(server: FakeDrive, tripId: String, last: Int = 1, rows: (Int) -> List<JSONObject>): () -> Int {
+        var pages = 0
+        server.extraRoutes = { method, segments, query, _ ->
+            if (method == "GET" && segments == listOf("drive", "nodes", tripId, "children")) {
+                pages++
+                val page = query["after"]?.toInt() ?: 1
+                200 to JSONObject().put("folder", server.node(tripId).json()).put("ancestors", JSONArray())
+                    .put("children", JSONArray(rows(page))).put("nextCursor", if (page < last) "${page + 1}" else JSONObject.NULL)
+            } else null
+        }
+        return { pages }
+    }
+
+    private suspend fun refusal(vault: Vault, trip: com.hushos.app.data.vault.Opened): String? = try {
+        Compress.walk(vault, listOf(trip))
+        null
+    } catch (refused: CompressRefused) {
+        refused.message
+    }
+
+    @Test fun aRowOfAnotherFolderOrDriveListedInThisOneIsRefusedNotArchived() = runBlocking {
+        FakeDrive().use { server ->
+            val tripId = server.folder(server.root, "Trip")
+            val a = server.file(tripId, "a.txt", "a".toByteArray())
+            val otherId = server.folder(server.root, "Payroll")
+            val secret = server.file(otherId, "salaries.csv", "secret".toByteArray())
+            val vault = vaultOver(server)
+            val trip = vault.listChildren(server.root).single { it.id == tripId }
+            // Payroll's file opens on this phone: its folder's key is held.
+            vault.listChildren(otherId)
+            // A listing of Trip that slips it in, as Payroll's.
+            serveTrip(server, tripId) { listOf(server.node(a).json(), server.node(secret).json()) }
+            assertEquals(Compress.LISTING_MISMATCH, refusal(vault, trip))
+            // Or as another drive's row under Trip.
+            serveTrip(server, tripId) { listOf(server.node(a).json(), server.node(secret).json().put("parentId", tripId).put("workspaceId", "another-ws")) }
+            assertEquals(Compress.LISTING_MISMATCH, refusal(vault, trip))
+            // Trip's own listing walks.
+            server.extraRoutes = null
+            assertEquals(listOf("Trip", "Trip/a.txt"), Compress.walk(vault, listOf(trip)).plan.entries.map { it.path })
+        }
+    }
+
+    @Test fun aFileWhoseBytesTheStoreLostIsRefusedByItsName() = runBlocking {
+        FakeDrive().use { server ->
+            val tripId = server.folder(server.root, "Trip")
+            val a = server.file(tripId, "a.txt", "a".toByteArray())
+            val vault = vaultOver(server)
+            val trip = vault.listChildren(server.root).single { it.id == tripId }
+            serveTrip(server, tripId) {
+                val row = server.node(a).json()
+                listOf(row.put("currentVersion", row.getJSONObject("currentVersion").put("objectStatus", "missing")))
+            }
+            assertEquals(Compress.unreadable("a.txt"), refusal(vault, trip))
+        }
+    }
+
+    @Test fun aClosedSheetStopsTheWalkBetweenPagesOfOneFolder() = runBlocking {
+        FakeDrive().use { server ->
+            val tripId = server.folder(server.root, "Trip")
+            val a = server.file(tripId, "a.txt", "a".toByteArray())
+            val vault = vaultOver(server)
+            val trip = vault.listChildren(server.root).single { it.id == tripId }
+            val job = Job()
+            val pages = serveTrip(server, tripId, last = 3) { page ->
+                // The sheet closes as the first page is answered.
+                if (page == 1) job.cancel()
+                listOf(server.node(a).json())
+            }
+            try {
+                withContext(job) { Compress.walk(vault, listOf(trip)) }
+                fail("the walk went on after its sheet closed")
+            } catch (_: CancellationException) {
+            }
+            assertEquals(1, pages())
         }
     }
 }

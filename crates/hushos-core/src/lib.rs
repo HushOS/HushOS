@@ -55,7 +55,7 @@ pub use tools::archive::{
 pub use tools::compress::{
     compress_limits, compress_name_valid, compress_plan, compress_stores, compress_zip_name, CompressEntry,
     CompressItem, CompressLimits, CompressPlan, ZipComposer, COMPRESS_CARD_BYTES, COMPRESS_KEEP_BYTES,
-    COMPRESS_MAX_FILES, COMPRESS_MAX_FOLDERS, COMPRESS_MAX_INPUT_BYTES,
+    COMPRESS_MAX_FILES, COMPRESS_MAX_FOLDERS, COMPRESS_MAX_INPUT_BYTES, COMPRESS_MAX_ITEMS,
 };
 pub use tools::extract::{
     extract_limits, ExtractFile, ExtractFolder, ExtractLeft, ExtractLimits, ExtractPlan, EXTRACT_CARD_BYTES,

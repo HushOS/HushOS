@@ -9,7 +9,8 @@ import { nameKey, numbered } from '@/lib/extract/plan';
  * - The plan: the selection as walked, each item after its folder, becomes the zip's entries in that
  *   order, a directory entry for every folder (empty ones kept). Names are Drive's, NFC, a backslash
  *   made `_` (a zip separates with `/` only); a name a sibling took first (case aside, as every
- *   client's next-name compares) takes the next number. At most 10,000 files, 10,000 folders, 1 GiB.
+ *   client's next-name compares) takes the next number. At most 10,000 entries, files and folders
+ *   together (what our extraction opens), and 1 GiB.
  * - The method by name: images, audio, video, archives, PDF and Office files are stored; the rest is
  *   deflated, and stored after all when deflating didn't make it smaller.
  * - The layout is fixed so the zip's length follows from the sizes alone, because an upload's begin
@@ -25,6 +26,8 @@ const GiB = 1024 * MiB;
 export const COMPRESS_LIMITS = {
     files: 10_000,
     folders: 10_000,
+    /* Files and folders together: every one is an entry, and both extractors open at most this many. */
+    items: 10_000,
     inputBytes: GiB,
     /* Past this many bytes of files, the dialog asks first. */
     cardFrom: 256 * MiB,
@@ -213,7 +216,7 @@ export function dosTime(millis: number | null, offsetSeconds: number) {
 /* The device's offset from UTC at `millis`, in seconds: what the MS-DOS time is written in. */
 export const localOffset = (millis: number) => -new Date(millis).getTimezoneOffset() * 60;
 
-/* The plan for the selection, or CompressRefused: empty, too-many-files, too-many-folders, too-large, damaged. */
+/* The plan for the selection, or CompressRefused: empty, too-many-files, too-many-folders, too-many-items, too-large, damaged. */
 export function compressPlan(items: readonly CompressItem[]): CompressPlan {
     if (!items.length) throw new CompressRefused('empty');
     const entries: CompressEntry[] = [];
@@ -236,6 +239,7 @@ export function compressPlan(items: readonly CompressItem[]): CompressPlan {
             total += item.size;
             if (total > COMPRESS_LIMITS.inputBytes) throw new CompressRefused('too-large');
         }
+        if (files + folders > COMPRESS_LIMITS.items) throw new CompressRefused('too-many-items');
         let name = zipName(item.name);
         if (!name) throw new CompressRefused('damaged');
         const scope = `${item.parent ?? -1}/`;

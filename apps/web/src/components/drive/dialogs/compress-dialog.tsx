@@ -18,7 +18,7 @@ import {
     CompressRefused,
     zipNameValid,
 } from '@/lib/compress/format';
-import { freshListing, Unreadable, walkSelection, type Walked } from '@/lib/compress/selection';
+import { freshPages, Unreadable, walkSelection, type Walked } from '@/lib/compress/selection';
 import { compressRefusals, compressWords } from '@/lib/compress/words';
 import { TOOL_FAILED } from '@/lib/tools/protocol';
 
@@ -80,9 +80,9 @@ function CompressForm({
     const queryClient = useQueryClient();
     const [look, setLook] = useState<Look | null>(null);
     useEffect(() => {
-        // Closing the dialog stops the walk: no listing is asked for after it.
+        // Closing the dialog stops the walk: no page is asked for after it.
         const stop = new AbortController();
-        walkSelection(nodes, freshListing(queryClient), stop.signal).then(
+        walkSelection(nodes, freshPages, stop.signal).then(
             (walked) => !stop.signal.aborted && setLook({ ok: true, walked }),
             (error: unknown) => {
                 if (stop.signal.aborted) return;
@@ -96,7 +96,7 @@ function CompressForm({
             },
         );
         return () => stop.abort();
-    }, [nodes, queryClient]);
+    }, [nodes]);
     const zipName = compressZipName(
         nodes.map((node) => node.name),
         folderTitle,

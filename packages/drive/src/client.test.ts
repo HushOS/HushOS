@@ -1344,3 +1344,63 @@ describe('opening', () => {
         expect(asked).toBe(2);
     });
 });
+
+describe('a folder read a page at a time', () => {
+    /* A folder of three pages, each holding one child, every page asked for recorded by its cursor. */
+    function paged() {
+        const h = harness();
+        const asked: (string | undefined)[] = [];
+        (h.api as { children: DriveApi['children'] }).children = async (_ws, folderId, after) => {
+            asked.push(after);
+            const page = after === undefined ? 1 : Number(after);
+            return {
+                folder: node(folderId, null),
+                ancestors: [],
+                children: [node(`child-${page}`, folderId)],
+                nextCursor: page < 3 ? String(page + 1) : null,
+            } as Awaited<ReturnType<DriveApi['children']>>;
+        };
+        return { h, asked };
+    }
+
+    test('asks for the next page only once the last one was taken, each page opened as it comes', async () => {
+        const { h, asked } = paged();
+        const client = createDriveClient(h.rpc, h.api);
+        await client.open('owner');
+        const pages = client.folderPages({ id: ROOT, workspaceId: WS });
+        const first = await pages.next();
+        if (first.done) throw new Error('no first page');
+        expect(first.value.folder.id).toBe(ROOT);
+        expect(first.value.children.map((child) => [child.id, child.name])).toEqual([
+            ['child-1', 'x'],
+        ]);
+        expect(asked).toEqual([undefined]);
+        // A walk that stops here (a cap, a closed dialog) never asks for the rest.
+        await pages.return(undefined);
+        expect(asked).toEqual([undefined]);
+        const all: string[] = [];
+        for await (const page of client.folderPages({ id: ROOT, workspaceId: WS }))
+            all.push(...page.children.map((child) => child.id));
+        expect(all).toEqual(['child-1', 'child-2', 'child-3']);
+    });
+
+    test('asks for nothing more once its signal is aborted between pages', async () => {
+        const { h, asked } = paged();
+        const client = createDriveClient(h.rpc, h.api);
+        await client.open('owner');
+        const stop = new AbortController();
+        const seen: string[] = [];
+        const reading = (async () => {
+            for await (const page of client.folderPages(
+                { id: ROOT, workspaceId: WS },
+                stop.signal,
+            )) {
+                seen.push(...page.children.map((child) => child.id));
+                stop.abort();
+            }
+        })();
+        await expect(reading).rejects.toThrow();
+        expect(seen).toEqual(['child-1']);
+        expect(asked).toEqual([undefined]);
+    });
+});

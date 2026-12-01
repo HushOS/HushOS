@@ -1629,11 +1629,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * Every page of a folder, every key along the way opened; parents first, folders before files. `strict` (Compress, which
-     * must hold every file the folder holds now): from the server, never the catalogue, which may be behind it; and a row
-     * that doesn't open as listed (a later format, or one only an older held row stands in for) throws ChildUnreadable
-     * rather than being left out or answered by the older row.
+     * must hold every file the folder holds now and nothing else): from the server, never the catalogue, which may be behind
+     * it; a row the page files under another folder or workspace throws ListingMismatch before anything of the page is
+     * opened; and a row that doesn't open as listed (a later format, or one only an older held row stands in for) throws
+     * ChildUnreadable rather than being left out or answered by the older row. `onPage`: each page's rows as they open, before
+     * the next is asked for (Compress counts them, and stops between pages).
      */
-    fun listChildren(folderId: String, workspaceId: String? = null, strict: Boolean = false): List<Opened> {
+    fun listChildren(folderId: String, workspaceId: String? = null, strict: Boolean = false, onPage: ((List<Opened>) -> Unit)? = null): List<Opened> {
         // The catalogue answers first when it can, so a folder draws before the server is asked: only this account's own.
         if (!strict && (workspaceId == null || workspaceId.equals(this.workspaceId, ignoreCase = true))) catalogueChildren(folderId)?.let { return it }
         // The workspace asked for (a family folder's), never one guessed by id alone.
@@ -1644,6 +1646,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val page = api.children(folderId, ws, after)
             // Rows are opened only in the workspace asked about; one claiming another is not this folder's.
             if (page.folder.workspaceId != ws || page.folder.id != folderId) throw ApiError(502, "HushOS answered with a different folder.")
+            if (strict && page.children.any { !it.workspaceId.equals(ws, ignoreCase = true) || !it.parentId.equals(folderId, ignoreCase = true) }) {
+                throw ListingMismatch()
+            }
+            val rows = ArrayList<Opened>()
             // Parents first: the ancestors, then the folder, each refreshed from the page's own row where it differs (an owner's
             // re-key included), so the children open under the keys their new envelopes are wrapped in. Above a share's root
             // the keys are the granter's: those stay closed, and a row the page can't open keeps the one held.
@@ -1669,10 +1675,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 // Only when the cache knows of a move this listing doesn't (its row is newer and under another folder) is
                 // the row left out here: it belongs to its new folder.
                 if (child.olderThan(row.node) && !row.node.parentId.equals(folderId, ignoreCase = true)) continue
-                children.add(row)
+                rows.add(row)
                 // A newer row kept over this older one keeps its own parent too (a move this listing doesn't know of).
                 if (!child.olderThan(row.node)) parents[child.id] = folderId
             }
+            children.addAll(rows)
+            onPage?.invoke(rows)
             after = page.nextCursor
         } while (after != null)
         saveIndex()
@@ -2691,3 +2699,6 @@ class SessionEnded : java.io.IOException("You signed out.")
 
 /* A folder's row that didn't open as listed, in a strict listing (Vault.listChildren). */
 class ChildUnreadable : Exception("An item in this folder can’t be read here.")
+
+/* A strict listing (Compress) that files a row under another folder or workspace: nothing of it is opened or kept. */
+class ListingMismatch : Exception("HushOS was sent a list of a folder that doesn’t match it.")

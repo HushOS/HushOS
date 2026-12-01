@@ -560,3 +560,21 @@ fn an_edited_name_is_held_to_drives_rules() {
         assert!(!compress_name_valid(bad.into()), "{bad:?}");
     }
 }
+
+#[test]
+fn ten_thousand_entries_of_files_and_folders_together_open_in_our_extraction_and_no_more_are_planned() {
+    // 100 folders of 99 files each: 10,000 entries, every folder one of them.
+    let mut items: Vec<CompressItem> = Vec::new();
+    for f in 0..100u32 {
+        let at = items.len() as u32;
+        items.push(folder(None, &format!("d{f}")));
+        items.extend((0..99).map(|i| file(Some(at), &format!("{i}.txt"), 0)));
+    }
+    let contents: Vec<Option<Vec<u8>>> = items.iter().map(|item| (!item.folder).then(Vec::new)).collect();
+    let (zip, _, _) = compose(items.clone(), &contents, COMPRESS_KEEP_BYTES);
+    let (folders, files) = extracted(zip);
+    assert_eq!(folders.len() + files.len(), 10_000);
+    // One more file is an entry our extraction would refuse the whole zip for.
+    items.push(file(Some(0), "one more.txt", 0));
+    assert_eq!(compress_plan(items).err().map(code).as_deref(), Some("too-many-items"));
+}

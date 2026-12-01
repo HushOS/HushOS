@@ -172,10 +172,10 @@ import Testing
         }
     }
 
-    static func row(_ id: String, parent: String, changeSeq: Int?, trashed: Bool = false) -> NodeView {
-        NodeView(id: id, workspaceId: "ws", parentId: parent, kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
+    static func row(_ id: String, parent: String, changeSeq: Int?, trashed: Bool = false, workspace: String = "ws", version: String = "v") -> NodeView {
+        NodeView(id: id, workspaceId: workspace, parentId: parent, kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
                  metadataVersion: 1, metadataEnvelope: "",
-                 currentVersion: VersionView(id: "v", objectId: "o", contentKeyEnvelope: "", status: "ready", contentSuite: 3, chunkCount: 1,
+                 currentVersion: VersionView(id: version, objectId: "o", contentKeyEnvelope: "", status: "ready", contentSuite: 3, chunkCount: 1,
                                              contentNonce: "", plaintextSize: "4", ciphertextSize: nil, readyAt: nil),
                  trashedAt: trashed ? "2026-12-01T00:00:00Z" : nil, changeSeq: changeSeq, createdAt: nil, updatedAt: nil)
     }
@@ -201,6 +201,25 @@ import Testing
         #expect(throws: CompressRefused.self) { try Compress.member(listed: listed, held: Self.held(Self.row("a", parent: "f", changeSeq: 3)), in: folder) }
     }
 
+    /*
+     * The listing's own word binds a row to the folder: one it files under another folder or drive is refused however
+     * the vault holds it; and a held row tied with the listed one on every ordering counter must be that row.
+     */
+    @Test func aRowListedOutsideTheFolderOrTiedButDifferentIsRefused() throws {
+        let folder = Self.held(Self.row("f", parent: "top", changeSeq: 1))
+        // Held exactly as listed, but listed under another folder, or in another drive: refused, not archived.
+        let elsewhere = Self.row("a", parent: "elsewhere", changeSeq: 5)
+        #expect(throws: CompressRefused(Compress.listingMismatch)) { try Compress.member(listed: elsewhere, held: Self.held(elsewhere), in: folder) }
+        let otherDrive = Self.row("a", parent: "f", changeSeq: 5, workspace: "another-ws")
+        #expect(throws: CompressRefused(Compress.listingMismatch)) { try Compress.member(listed: otherDrive, held: Self.held(otherDrive), in: folder) }
+        // A received share's rows carry no change order: a restored version ties on key epoch and metadata version. The
+        // listed row didn't open, so the vault still holds the other version: refused, never archived as that one.
+        let listed = Self.row("a", parent: "f", changeSeq: nil)
+        let before = Self.row("a", parent: "f", changeSeq: nil, version: "v-old")
+        #expect(throws: CompressRefused.self) { try Compress.member(listed: listed, held: Self.held(before), in: folder) }
+        #expect(try Compress.member(listed: listed, held: Self.held(listed), in: folder)?.id == "a")
+    }
+
     @Test func aStoppedRunSaysTheUploadsOwnRefusal() {
         let stopped = SaveRunStopped(reason: .failed, message: "Nothing was saved.", cleanup: .deleted)
         let noRoom = SaveRefused(reason: .noRoom, message: "Your storage is full.", needed: 10, free: 1)
@@ -212,5 +231,93 @@ import Testing
         // An upload that only failed reading the abandoned stream says nothing of its own: the core's refusal does.
         let words = Compress.said(ToolFailed(), session: nil, upload: EntryStreamFailure.short, core: "too-large", stopped: stopped, cancelled: false)
         #expect((words as? CompressRefused)?.message == Compress.words("too-large"))
+    }
+}
+
+extension OnFakeDrive {
+    /*
+     * Compress's walk against a Drive server: every page of a folder bound to it (a forged row or a listing of another
+     * folder refused before anything goes into a zip), a file whose bytes the store lost refused by its name, and a
+     * closed sheet stopping the walk between pages.
+     */
+    @Suite struct CompressWalkTests {
+        func readyVault(_ server: FakeDrive) async throws -> Vault {
+            FakeDrive.current = server
+            let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session)
+            await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]),
+                              key: server.workspaceKey)
+            await vault.adopt(identity: server.identity)
+            await vault.adopt(signers: try server.ownerTrusts())
+            // What Files had opened: the top folder, A and B, and G inside B.
+            _ = try await vault.listChildren(of: server.root)
+            _ = try await vault.listChildren(of: server.b)
+            return vault
+        }
+
+        static func json(_ value: some Encodable) throws -> Any { try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) }
+
+        /* A's listing as the test serves it: pages of `rows`, the folder named `folder`, every page asked for counted. */
+        final class Served: @unchecked Sendable {
+            var pages = 0
+        }
+
+        static func serve(_ server: FakeDrive, folder: NodeView, rows: @escaping @Sendable (Int) throws -> [Any], last: Int = 1) -> Served {
+            let served = Served()
+            server.intercept = { method, parts, _ in
+                guard method == "GET", parts.count == 5, parts[2] == "nodes", parts[3] == server.a, parts[4] == "children" else { return nil }
+                served.pages += 1
+                let page = served.pages
+                return (200, ["folder": try json(folder), "ancestors": [try json(server.nodes[server.root]!)],
+                              "children": try rows(page), "nextCursor": page < last ? "\(page + 1)" as Any : NSNull()])
+            }
+            return served
+        }
+
+        @Test func aRowOfAnotherFolderListedInThisOneIsRefusedNotArchived() async throws {
+            let server = try FakeDrive()
+            let vault = try await readyVault(server)
+            let a = try #require(await vault.item(server.a))
+            // G is B's, and opens here (B's key is held): a listing of A that slips it in.
+            nonisolated(unsafe) let f = try Self.json(server.nodes[server.f]!)
+            nonisolated(unsafe) let g = try Self.json(server.nodes[server.g]!)
+            _ = Self.serve(server, folder: server.nodes[server.a]!, rows: { _ in [f, g] })
+            await #expect(throws: CompressRefused(Compress.listingMismatch)) { _ = try await Compress.walk(vault: vault, items: [a]) }
+            // Nor does a listing that answers for B when A was asked for, though it names no row at all.
+            _ = Self.serve(server, folder: server.nodes[server.b]!, rows: { _ in [] })
+            await #expect(throws: CompressRefused(Compress.listingMismatch)) { _ = try await Compress.walk(vault: vault, items: [a]) }
+            // A's own listing walks.
+            server.intercept = nil
+            let walked = try await Compress.walk(vault: vault, items: [a])
+            #expect(walked.plan.entries.map(\.path) == ["A", "A/f.txt"])
+        }
+
+        @Test func aFileWhoseBytesTheStoreLostIsRefusedByItsName() async throws {
+            let server = try FakeDrive()
+            let vault = try await readyVault(server)
+            let a = try #require(await vault.item(server.a))
+            // F as the server lists it once its bytes are gone from the store.
+            var lost = try #require(try Self.json(server.nodes[server.f]!) as? [String: Any])
+            var version = try #require(lost["currentVersion"] as? [String: Any])
+            version["objectStatus"] = "missing"
+            lost["currentVersion"] = version
+            nonisolated(unsafe) let served: Any = lost
+            _ = Self.serve(server, folder: server.nodes[server.a]!, rows: { _ in [served] })
+            await #expect(throws: CompressRefused(Compress.unreadable("f.txt"))) { _ = try await Compress.walk(vault: vault, items: [a]) }
+        }
+
+        @Test func aClosedSheetStopsTheWalkBetweenPagesOfOneFolder() async throws {
+            let server = try FakeDrive()
+            let vault = try await readyVault(server)
+            let a = try #require(await vault.item(server.a))
+            let f = server.nodes[server.f]!
+            let served = Self.serve(server, folder: server.nodes[server.a]!, rows: { _ in [try Self.json(f)] }, last: 3)
+            // The sheet closes while the first page is on its way.
+            await vault.listingPage { withUnsafeCurrentTask { $0?.cancel() } }
+            defer { Task { await vault.listingPage(nil) } }
+            // The walk in a task of its own, as the sheet runs it: the hook cancels that task alone.
+            let walking = Task { try await Compress.walk(vault: vault, items: [a]) }
+            await #expect(throws: CancellationError.self) { _ = try await walking.value }
+            #expect(served.pages == 1)
+        }
     }
 }

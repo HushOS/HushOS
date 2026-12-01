@@ -319,3 +319,23 @@ it('stores a file that would deflate past the readers’ ratio, so our own extra
         ['text.txt', sha(text)],
     ]);
 });
+
+it('makes a zip of 10,000 entries, files and folders together, that our own extraction opens, and plans none past it', async () => {
+    // 100 folders of 99 files each: 10,000 entries, every folder one of them.
+    const items: CompressItem[] = [];
+    for (let f = 0; f < 100; f++) {
+        const folder = items.push(item(null, `d${f}`, 0, true)) - 1;
+        for (let i = 0; i < 99; i++) items.push(item(folder, `${i}.txt`, 0));
+    }
+    const { zip, error } = await compose(
+        items,
+        items.map((each) => (each.folder ? null : new Uint8Array())),
+    );
+    expect(error).toBeNull();
+    const { folders, files } = await extracted(zip);
+    expect(folders.length + files.length).toBe(10_000);
+    // One more file is an entry our extraction would refuse the whole zip for.
+    expect(() => compressPlan([...items, item(0, 'one more.txt', 0)])).toThrow(
+        new CompressRefused('too-many-items'),
+    );
+});

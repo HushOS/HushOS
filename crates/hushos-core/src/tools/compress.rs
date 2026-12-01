@@ -36,6 +36,8 @@ const GIB: u64 = 1024 * MIB;
 pub const COMPRESS_MAX_FILES: u64 = 10_000;
 /// At most this many folders in one zip (each is a listing to walk).
 pub const COMPRESS_MAX_FOLDERS: u64 = 10_000;
+/// At most this many files and folders together: every one is an entry, and our extraction opens at most this many.
+pub const COMPRESS_MAX_ITEMS: u64 = super::extract::EXTRACT_MAX_ENTRIES;
 /// At most this many bytes of files in one zip.
 pub const COMPRESS_MAX_INPUT_BYTES: u64 = GIB;
 /// Past this many bytes of files, the sheet asks first.
@@ -119,6 +121,7 @@ pub struct CompressPlan {
 pub struct CompressLimits {
     pub files: u64,
     pub folders: u64,
+    pub items: u64,
     pub input_bytes: u64,
     pub card_bytes: u64,
     pub keep_bytes: u64,
@@ -129,6 +132,7 @@ pub fn compress_limits() -> CompressLimits {
     CompressLimits {
         files: COMPRESS_MAX_FILES,
         folders: COMPRESS_MAX_FOLDERS,
+        items: COMPRESS_MAX_ITEMS,
         input_bytes: COMPRESS_MAX_INPUT_BYTES,
         card_bytes: COMPRESS_CARD_BYTES,
         keep_bytes: COMPRESS_KEEP_BYTES,
@@ -227,7 +231,7 @@ pub(crate) fn dos_time(millis: Option<i64>, offset_seconds: i32) -> u32 {
 }
 
 /// The plan for the selection, or the refusal: `empty`, `too-many-files`, `too-many-folders`,
-/// `too-large`, or `damaged` for items out of order (a parent after its child, or not a folder).
+/// `too-many-items`, `too-large`, or `damaged` for items out of order (a parent after its child, or not a folder).
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn compress_plan(items: Vec<CompressItem>) -> Result<CompressPlan> {
     if items.is_empty() {
@@ -261,6 +265,9 @@ pub fn compress_plan(items: Vec<CompressItem>) -> Result<CompressPlan> {
             if total > COMPRESS_MAX_INPUT_BYTES {
                 return refused("too-large");
             }
+        }
+        if files + folders > COMPRESS_MAX_ITEMS {
+            return refused("too-many-items");
         }
         let mut name = zip_name(&item.name);
         if name.is_empty() {

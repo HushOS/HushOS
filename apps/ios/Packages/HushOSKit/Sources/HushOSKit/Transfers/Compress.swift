@@ -37,6 +37,7 @@ public enum Compress {
         case "empty": "There’s nothing here to compress."
         case "too-many-files": "These items hold more than 10,000 files, too many to compress here. \(onComputer)"
         case "too-many-folders": "These items hold more than 10,000 folders, too many to compress here. \(onComputer)"
+        case "too-many-items": "These items hold more than 10,000 files and folders, too many to compress here. \(onComputer)"
         case "too-large": "These items come to more than 1 GB, too much to compress here. \(onComputer)"
         case "directory-too-large": "These items’ names are too long together to fit in a zip HushOS can open. Choose fewer items."
         default: toolFailedMessage()
@@ -44,6 +45,8 @@ public enum Compress {
     }
 
     public static func unreadable(_ name: String) -> String { "“\(name)” can’t be read here, so it can’t go into a zip." }
+    /* A listing that files a row under another folder or drive, or answers for another folder: nothing of it goes into a zip. */
+    public static let listingMismatch = "HushOS was sent a list of a folder that doesn’t match it, so no zip was made. Try again."
 
     /* The selection as walked: the plan, each item's node (by the plan's item), and what the zip is made from. */
     public struct Walked: Sendable {
@@ -60,8 +63,10 @@ public enum Compress {
     }
 
     /*
-     * Walks the selection a level at a time, each item after its folder, every row opened here (one that didn't, has no
-     * content or no size, refuses the run by its name), the caps counted as it goes. Throws CompressRefused.
+     * Walks the selection a level at a time and each folder a page at a time, each item after its folder, every row
+     * opened here (one that didn't, has no content or no size, or whose bytes the store lost, refuses the run by its
+     * name), the caps counted page by page: a selection past them stops at the page that passes them, and a closed sheet
+     * (the task cancelled) stops it between pages. Throws CompressRefused or CancellationError.
      */
     public static func walk(vault: Vault, items selected: [Opened]) async throws -> Walked {
         var items: [CompressItem] = []
@@ -72,12 +77,15 @@ public enum Compress {
                 folders += 1
                 if folders > limits.folders { throw CompressRefused(words("too-many-folders")) }
             } else {
-                guard node.node.currentVersion != nil, let size = node.size else { throw CompressRefused(unreadable(node.name)) }
+                guard let version = node.node.currentVersion, version.objectStatus != "missing", let size = node.size else {
+                    throw CompressRefused(unreadable(node.name))
+                }
                 files += 1
                 if files > limits.files { throw CompressRefused(words("too-many-files")) }
                 total += size
                 if total > limits.inputBytes { throw CompressRefused(words("too-large")) }
             }
+            if files + folders > limits.items { throw CompressRefused(words("too-many-items")) }
             let modified = parseDate(node.metadata.modified ?? node.node.updatedAt)
             items.append(CompressItem(
                 parent: parent, name: node.name, folder: node.isFolder, size: node.isFolder ? 0 : node.size ?? 0,
@@ -99,17 +107,24 @@ public enum Compress {
         while !level.isEmpty {
             var next: [Pending] = []
             for folder in level {
-                for child in try await vault.compressChildren(of: folder.node) {
-                    let item = try add(child, parent: folder.item)
-                    children[folder.item, default: []].append(item)
-                    if child.isFolder { next.append(Pending(item: item, node: child)) }
-                }
+                var after: String? = nil
+                repeat {
+                    try Task.checkCancellation()
+                    let page = try await vault.compressPage(of: folder.node, after: after)
+                    for child in page.members {
+                        let item = try add(child, parent: folder.item)
+                        children[folder.item, default: []].append(item)
+                        if child.isFolder { next.append(Pending(item: item, node: child)) }
+                    }
+                    after = page.next
+                } while after != nil
             }
             level = next
         }
         // Sources bottom up: every item after its folder, so the last first.
         var built: [UInt32: SaveSource] = [:]
         for index in stride(from: items.count - 1, through: 0, by: -1) {
+            try Task.checkCancellation()
             let node = nodes[index]
             let within = (children[UInt32(index)] ?? []).compactMap { built[$0] }
             built[UInt32(index)] = try await vault.compressSource(of: node, within: within, trusted: trusted)
@@ -124,18 +139,28 @@ public enum Compress {
     }
 
     /*
-     * What a listed row puts in the zip: the row this vault holds for it, when that row still belongs in this folder. The
-     * listing may be behind a row held from a newer listing (Vault.children's rule): one moved away or trashed since is
-     * left out, as the folder shows it. A row held older than the listing's, or none, means the listed one didn't open
-     * here: the zip would hold an earlier version, or miss the file, so the run is refused.
+     * What a listed row puts in the zip. First the listing's own word: a row it files under another folder or drive is
+     * refused (`listingMismatch`), never archived, whatever this vault holds for it. Then the row this vault holds:
+     * - held from a newer listing (Vault.children's rule): kept only while it is still in this folder, not trashed; one
+     *   moved away or trashed since is left out, as the folder shows it;
+     * - otherwise it must be the listed row itself. A held row older than the listing's, one tied on every ordering
+     *   counter but different (a received share's rows carry no change order, and restoring a version moves neither its
+     *   key epoch nor its metadata version), or none, means the listed one didn't open here: the zip would hold other
+     *   bytes than the folder does now, or miss the file, so the run is refused.
      */
     static func member(listed row: NodeView, held: Opened?, in folder: Opened) throws -> Opened? {
+        let workspace = folder.node.workspaceId.lowercased()
+        guard row.workspaceId.lowercased() == workspace, row.parentId?.lowercased() == folder.id.lowercased() else {
+            throw CompressRefused(listingMismatch)
+        }
         if row.trashedAt != nil { return nil }
         let unreadable = CompressRefused("An item in “\(folder.name)” can’t be read here, so it can’t go into a zip.")
         guard let held else { throw unreadable }
-        if held.node.isOlder(than: row) { throw unreadable }
-        if held.node.trashedAt != nil { return nil }
-        if row.isOlder(than: held.node), held.node.parentId?.lowercased() != folder.id.lowercased() { return nil }
+        if row.isOlder(than: held.node) {
+            let here = held.node.workspaceId.lowercased() == workspace && held.node.parentId?.lowercased() == folder.id.lowercased()
+            return here && held.node.trashedAt == nil ? held : nil
+        }
+        guard held.node == row else { throw unreadable }
         return held
     }
 
@@ -259,9 +284,27 @@ public enum Compress {
 
 extension Vault {
     /* A folder's children for Compress: every row listed, each opened here, or the run is refused (one that didn't open has no name to say). */
-    func compressChildren(of folder: Opened) async throws -> [Opened] {
-        let listing = try await listChildren(of: folder.id, in: folder.node.workspaceId)
-        return try listing.children.compactMap { row in try Compress.member(listed: row, held: opened[row.ref], in: folder) }
+    /*
+     * One page of a folder's listing from the server (never the catalogue, which may be behind it), opened, with what of
+     * it goes into a zip (Compress.member), and the cursor of the next page. A page that answers for another folder or
+     * drive is refused before anything of it is opened.
+     */
+    func compressPage(of folder: Opened, after: String?) async throws -> (members: [Opened], next: String?) {
+        let page = try await api.children(of: folder.id, workspaceId: folder.node.workspaceId, after: after)
+        if let afterListingPage { await afterListingPage() }
+        guard page.folder.id.lowercased() == folder.id.lowercased(),
+              page.folder.workspaceId.lowercased() == folder.node.workspaceId.lowercased() else {
+            throw CompressRefused(Compress.listingMismatch)
+        }
+        // Every row checked against the folder before any is opened: a forged row's key never reaches this vault.
+        let stray = page.children.contains {
+            $0.workspaceId.lowercased() != folder.node.workspaceId.lowercased() || $0.parentId?.lowercased() != folder.id.lowercased()
+        }
+        if stray { throw CompressRefused(Compress.listingMismatch) }
+        try openChain(page)
+        remember(page)
+        let members = try page.children.compactMap { row in try Compress.member(listed: row, held: opened[row.ref], in: folder) }
+        return (members, page.nextCursor)
     }
 
     /* What the zip is made from, as Save a copy's sources are: a file's two records, a folder's name record and everything inside it. */

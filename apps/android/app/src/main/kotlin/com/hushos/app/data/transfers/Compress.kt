@@ -54,6 +54,7 @@ object Compress {
         "empty" -> "There’s nothing here to compress."
         "too-many-files" -> "These items hold more than 10,000 files, too many to compress here. $ON_COMPUTER"
         "too-many-folders" -> "These items hold more than 10,000 folders, too many to compress here. $ON_COMPUTER"
+        "too-many-items" -> "These items hold more than 10,000 files and folders, too many to compress here. $ON_COMPUTER"
         "too-large" -> "These items come to more than 1 GB, too much to compress here. $ON_COMPUTER"
         "directory-too-large" -> "These items’ names are too long together to fit in a zip HushOS can open. Choose fewer items."
         else -> toolFailedMessage()
@@ -61,13 +62,18 @@ object Compress {
 
     fun unreadable(name: String) = "“$name” can’t be read here, so it can’t go into a zip."
 
+    /* A listing that files a row under another folder or drive, or answers for another folder: nothing of it goes into a zip. */
+    const val LISTING_MISMATCH = "HushOS was sent a list of a folder that doesn’t match it, so no zip was made. Try again."
+
     /* The selection as walked: the plan, each item's node (by the plan's item), the items selected, and what the zip is made from. */
     class Walked internal constructor(val plan: CompressPlan, internal val nodes: List<Opened>, internal val top: List<Opened>, internal val sources: List<SaveSource>)
 
     /*
-     * Walks the selection a level at a time, each item after its folder (Vault.listChildren: every row opened, or the
-     * folder refused), a file with no content or size refusing the run by its name, the caps counted as it goes.
-     * Blocking: call it on Dispatchers.IO. Throws CompressRefused.
+     * Walks the selection a level at a time and each folder a page at a time, each item after its folder
+     * (Vault.listChildren, strict: every row opened and the folder's own, or the run refused), a file with no content or
+     * size, or whose bytes the store lost, refusing the run by its name, the caps counted page by page: a selection past
+     * them stops at the page that passes them, and a closed sheet stops it between pages. Blocking: call it on
+     * Dispatchers.IO. Throws CompressRefused.
      */
     suspend fun walk(vault: Vault, selected: List<Opened>): Walked {
         val context = kotlinx.coroutines.currentCoroutineContext()
@@ -81,11 +87,13 @@ object Compress {
                 if (++folders > limits.folders) throw CompressRefused(words("too-many-folders"))
             } else {
                 val size = node.size
-                if (node.node.currentVersion == null || size == null) throw CompressRefused(unreadable(node.name))
+                val version = node.node.currentVersion
+                if (version == null || version.objectStatus == "missing" || size == null) throw CompressRefused(unreadable(node.name))
                 if (++files > limits.files) throw CompressRefused(words("too-many-files"))
                 total += size.toULong()
                 if (total > limits.inputBytes) throw CompressRefused(words("too-large"))
             }
+            if (files + folders > limits.items) throw CompressRefused(words("too-many-items"))
             val modified = node.modifiedMillis
             items.add(
                 CompressItem(
@@ -101,20 +109,24 @@ object Compress {
         while (level.isNotEmpty()) {
             val next = mutableListOf<Pair<UInt, Opened>>()
             for ((item, folder) in level) {
-                // A closed sheet stops the walk between listings.
+                // A closed sheet stops the walk between listings, and between pages of one.
                 context.ensureActive()
                 // From the server, never the catalogue, and nothing left out that didn't open: a zip quietly missing a file is
-                // worse than none.
-                val listed = try {
-                    vault.listChildren(folder.id, folder.node.workspaceId, strict = true)
+                // worse than none. Each page is counted as it comes, so a cap stops the listing at the page that passes it.
+                try {
+                    vault.listChildren(folder.id, folder.node.workspaceId, strict = true) { page ->
+                        for (child in page) {
+                            if (child.node.trashedAt != null) continue
+                            val added = add(child, item)
+                            children.getOrPut(item) { mutableListOf() }.add(added)
+                            if (child.isFolder) next.add(added to child)
+                        }
+                        context.ensureActive()
+                    }
                 } catch (_: com.hushos.app.data.vault.ChildUnreadable) {
                     throw CompressRefused("An item in “${folder.name}” can’t be read here, so it can’t go into a zip.")
-                }
-                for (child in listed) {
-                    if (child.node.trashedAt != null) continue
-                    val added = add(child, item)
-                    children.getOrPut(item) { mutableListOf() }.add(added)
-                    if (child.isFolder) next.add(added to child)
+                } catch (_: com.hushos.app.data.vault.ListingMismatch) {
+                    throw CompressRefused(LISTING_MISMATCH)
                 }
             }
             level = next
