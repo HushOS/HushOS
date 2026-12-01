@@ -1,0 +1,33 @@
+docs/editing-design.md
+  s_d6a865584513a1::t_185ab015f84a6e 198-199,207-208
+docs/self-hosting.md
+  s_c60e24772e04af::t_2d1db31c1bf0d2 2576,2579,2588
+packages/db/src/drive.edit-sessions.test.ts
+  s_c60e24772e04af::t_431198eef39837 7,20,834-1059
+packages/db/src/drive.ts
+  s_c60e24772e04af::t_cb3faad43809e5 1,1939-1943,2574-2575,2578-2589,3274-3281
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b34f6a81399d1e21315bd7416a7b61d54b050fec",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_d6a865584513a1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c43d8e00-6f88-48fc-b85e-fbc66316efea",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
