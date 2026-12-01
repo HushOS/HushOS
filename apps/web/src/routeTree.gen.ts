@@ -16,6 +16,7 @@ import { Route as AccountDeletedRouteRouteImport } from './routes/account-delete
 import { Route as AndroidRouteRouteImport } from './routes/android/route'
 import { Route as AppsRouteRouteImport } from './routes/apps/route'
 import { Route as DesignDotmdRouteImport } from './routes/design[.]md'
+import { Route as IndexnowDottxtRouteImport } from './routes/indexnow[.]txt'
 import { Route as IosRouteRouteImport } from './routes/ios/route'
 import { Route as JoinRouteRouteImport } from './routes/join/route'
 import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
@@ -114,6 +115,11 @@ const AppsRouteRoute = AppsRouteRouteImport.update({
 const DesignDotmdRoute = DesignDotmdRouteImport.update({
   id: '/design.md',
   path: '/design.md',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const IndexnowDottxtRoute = IndexnowDottxtRouteImport.update({
+  id: '/indexnow.txt',
+  path: '/indexnow.txt',
   getParentRoute: () => rootRouteImport,
 } as any)
 const IosRouteRoute = IosRouteRouteImport.update({
@@ -491,6 +497,7 @@ export interface FileRoutesByFullPath {
   '/teams': typeof TeamsRouteRoute
   '/terms': typeof TermsRouteRoute
   '/design.md': typeof DesignDotmdRoute
+  '/indexnow.txt': typeof IndexnowDottxtRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/og.jpg': typeof OgDotjpgRoute
   '/robots.txt': typeof RobotsDottxtRoute
@@ -561,6 +568,7 @@ export interface FileRoutesByTo {
   '/teams': typeof TeamsRouteRoute
   '/terms': typeof TermsRouteRoute
   '/design.md': typeof DesignDotmdRoute
+  '/indexnow.txt': typeof IndexnowDottxtRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/og.jpg': typeof OgDotjpgRoute
   '/robots.txt': typeof RobotsDottxtRoute
@@ -631,6 +639,7 @@ export interface FileRoutesById {
   '/terms': typeof TermsRouteRoute
   '/_authenticated': typeof AuthenticatedRouteWithChildren
   '/design.md': typeof DesignDotmdRoute
+  '/indexnow.txt': typeof IndexnowDottxtRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/og.jpg': typeof OgDotjpgRoute
   '/robots.txt': typeof RobotsDottxtRoute
@@ -706,6 +715,7 @@ export interface FileRouteTypes {
     | '/teams'
     | '/terms'
     | '/design.md'
+    | '/indexnow.txt'
     | '/llms.txt'
     | '/og.jpg'
     | '/robots.txt'
@@ -776,6 +786,7 @@ export interface FileRouteTypes {
     | '/teams'
     | '/terms'
     | '/design.md'
+    | '/indexnow.txt'
     | '/llms.txt'
     | '/og.jpg'
     | '/robots.txt'
@@ -845,6 +856,7 @@ export interface FileRouteTypes {
     | '/terms'
     | '/_authenticated'
     | '/design.md'
+    | '/indexnow.txt'
     | '/llms.txt'
     | '/og.jpg'
     | '/robots.txt'
@@ -920,6 +932,7 @@ export interface RootRouteChildren {
   TermsRouteRoute: typeof TermsRouteRoute
   AuthenticatedRoute: typeof AuthenticatedRouteWithChildren
   DesignDotmdRoute: typeof DesignDotmdRoute
+  IndexnowDottxtRoute: typeof IndexnowDottxtRoute
   LlmsDottxtRoute: typeof LlmsDottxtRoute
   OgDotjpgRoute: typeof OgDotjpgRoute
   RobotsDottxtRoute: typeof RobotsDottxtRoute
@@ -986,6 +999,13 @@ declare module '@tanstack/react-router' {
       path: '/design.md'
       fullPath: '/design.md'
       preLoaderRoute: typeof DesignDotmdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/indexnow.txt': {
+      id: '/indexnow.txt'
+      path: '/indexnow.txt'
+      fullPath: '/indexnow.txt'
+      preLoaderRoute: typeof IndexnowDottxtRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/ios': {
@@ -1645,6 +1665,7 @@ const rootRouteChildren: RootRouteChildren = {
   TermsRouteRoute: TermsRouteRoute,
   AuthenticatedRoute: AuthenticatedRouteWithChildren,
   DesignDotmdRoute: DesignDotmdRoute,
+  IndexnowDottxtRoute: IndexnowDottxtRoute,
   LlmsDottxtRoute: LlmsDottxtRoute,
   OgDotjpgRoute: OgDotjpgRoute,
   RobotsDottxtRoute: RobotsDottxtRoute,

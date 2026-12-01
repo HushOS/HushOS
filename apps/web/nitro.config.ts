@@ -33,6 +33,7 @@ export default defineConfig({
         './server/plugins/request-context.ts',
         './server/plugins/security-headers.ts',
         './server/plugins/database.ts',
+        './server/plugins/indexnow.ts',
     ],
     modules: [evlog(loggingOptions)],
 });

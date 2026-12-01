@@ -857,6 +857,16 @@ Every page carries one:
 - The script's origin is added to the Content Security Policy for scripts and connections.
 - Umami sets no cookie.
 
+#### Search engines (IndexNow)
+
+| Variable       | Purpose                                                                                                                                         |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INDEXNOW_KEY` | Optional, web only. An [IndexNow](https://www.indexnow.org) key: 8 to 128 letters, digits or dashes, of your choosing (`openssl rand -hex 16`). |
+
+- Unset, the server never contacts a search engine.
+- Set, the key is served at `/indexnow.txt`, and a minute after each start the web server sends the pages in `/sitemap.xml` to IndexNow, which shares them with Bing, Yandex and the other engines that take part.
+- Only pages on `APP_ORIGIN` are sent, and a failed send is logged as a warning, never retried.
+
 ## Notifications
 
 On by default: `NOTIFICATIONS_ENABLED=false` turns them off. The web service reads it and `PUSH_RELAY_URL`; the worker only deletes events past 30 days, flag or not. The design is `docs/devices-design.md` 5; the relay is `docs/push-relay.md`.
