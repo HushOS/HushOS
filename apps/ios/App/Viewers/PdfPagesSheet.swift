@@ -37,7 +37,7 @@ struct PdfPagesSheet: View {
     private let files: [Opened]
     @State private var phase = Phase.reading
     @State private var read: PdfPages.Read?
-    @State private var documents: [PDFDocument?] = []
+    @State private var drawer: PageDrawer?
     @State private var items: [Item] = []
     @State private var original: [Item] = []
     @State private var cuts: Set<String> = []
@@ -163,8 +163,7 @@ struct PdfPagesSheet: View {
         Section("\(items.count) \(items.count == 1 ? "page" : "pages")") {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 HStack(spacing: Alpine.Space.s3) {
-                    PageThumbnail(document: documents.indices.contains(item.source) ? documents[item.source] : nil,
-                                  page: item.page, rotate: item.rotate, info: item.info)
+                    PageThumbnail(drawer: drawer, source: item.source, page: item.page, rotate: item.rotate, info: item.info)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Page \(index + 1)")
                         if !one {
@@ -284,11 +283,11 @@ struct PdfPagesSheet: View {
                     }
                 }
                 if list.count > Int(PdfPages.limits.maxPages) {
-                    phase = .failed("These PDFs have more than 2,000 pages together, too many to edit here.")
+                    phase = .failed(PdfPages.tooManyTogether)
                     return
                 }
                 self.read = read
-                documents = read.data.map { PDFDocument(data: $0) }
+                drawer = PageDrawer(data: read.data)
                 items = list
                 original = list
                 mode = one ? .version : .file
@@ -337,9 +336,31 @@ struct PdfPagesSheet: View {
     }
 }
 
-/* One page drawn small by PDFKit, turned as the list has it. */
+/*
+ * PDFKit's documents for the sheet's thumbnails, each opened on first use and drawn one page at a time,
+ * off the main actor: a page heavy to draw never holds up scrolling, and PDFKit is never asked to draw
+ * one document from two threads at once.
+ */
+private actor PageDrawer {
+    private let data: [Data]
+    private var documents: [Int: PDFDocument] = [:]
+
+    init(data: [Data]) { self.data = data }
+
+    func draw(source: Int, page: Int, rotate: UInt32, width: Int, height: Int) -> CGImage? {
+        // Asked for by a thumbnail that has since gone (scrolled away, turned again, the sheet closed): this
+        // runs in that thumbnail's task, so a request queued behind others opens and draws nothing.
+        guard !Task.isCancelled, data.indices.contains(source) else { return nil }
+        if documents[source] == nil { documents[source] = PDFDocument(data: data[source]) }
+        guard let document = documents[source] else { return nil }
+        return PdfPages.draw(document, page: page, rotate: rotate, width: width, height: height)
+    }
+}
+
+/* One page drawn small by PDFKit, off the main actor, turned as the list has it. */
 private struct PageThumbnail: View {
-    let document: PDFDocument?
+    let drawer: PageDrawer?
+    let source: Int
     let page: Int
     let rotate: UInt32
     let info: PdfPage
@@ -356,11 +377,14 @@ private struct PageThumbnail: View {
         .frame(width: 56, height: 56)
         .background(Color.white)
         .task(id: rotate) {
-            guard let document else { return }
+            guard let drawer else { return }
             let turned = rotate == 90 || rotate == 270
             let (w, h) = turned ? (info.height, info.width) : (info.width, info.height)
             let scale = 112 / max(w, h, 1)
-            image = PdfPages.draw(document, page: page, rotate: rotate, width: max(1, Int(w * scale)), height: max(1, Int(h * scale)))
+            let drawn = await drawer.draw(source: source, page: page, rotate: rotate,
+                                          width: max(1, Int(w * scale)), height: max(1, Int(h * scale)))
+            // Turned again while this one was drawn: the next drawing's, not this one's.
+            if !Task.isCancelled { image = drawn }
         }
     }
 }

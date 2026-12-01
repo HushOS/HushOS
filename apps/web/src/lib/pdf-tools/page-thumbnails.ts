@@ -142,8 +142,8 @@ export async function openPageDrawer(
         draw: (page, rotate, edge, canvas) => render(page, rotate, edge, canvas),
         async thumbnail(page, rotate, edge, maxBytes) {
             if (typeof OffscreenCanvas === 'undefined') return null;
+            const canvas = new OffscreenCanvas(1, 1);
             try {
-                const canvas = new OffscreenCanvas(1, 1);
                 await render(page, rotate, edge, canvas).promise;
                 for (const quality of [0.82, 0.7, 0.58]) {
                     const blob = await canvas.convertToBlob({ type: 'image/webp', quality });
@@ -151,6 +151,10 @@ export async function openPageDrawer(
                 }
             } catch {
                 // A page pdf.js can't draw saves without a thumbnail.
+            } finally {
+                // Its bitmap goes now, not whenever the canvas is collected: a split draws twenty.
+                canvas.width = 0;
+                canvas.height = 0;
             }
             return null;
         },

@@ -1,5 +1,4 @@
 import {
-    decodePDFRawStream,
     PDFArray,
     PDFDict,
     PDFName,
@@ -8,6 +7,7 @@ import {
     type PDFContext,
     type PDFObject,
 } from '@cantoo/pdf-lib';
+import { boundedDecode } from './inflate';
 
 /*
  * The resources a page's drawing names (docs/file-tools-design.md, feature (c), "After the second
@@ -243,12 +243,12 @@ export function prunedResources(
         if (++scanned > SCANNED_STREAMS_MAX) throw new Unreadable();
         let data: Uint8Array;
         try {
-            data = decodePDFRawStream(stream).decode();
+            // Never past what is left to scan: a stream that would be is refused before it is inflated whole.
+            data = boundedDecode(stream, left);
         } catch {
             throw new Unreadable();
         }
         left -= data.length;
-        if (left < 0) throw new Unreadable();
         usedNames(data, used);
     };
     const queue: PDFObject[] = [];

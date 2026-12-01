@@ -34,6 +34,15 @@ export type PdfToolsInput =
     /* New PDFs, each one of `outputs`, handed back in order under its name. */
     | { kind: 'build'; outputs: { name: string; pages: PagePlan[] }[] };
 
+/* Why a PDF can't be edited: a password, damage, too many pages, or object streams unpacking past their bounds. */
+export type SourceRefusal = 'encrypted' | 'damaged' | 'too-many-pages' | 'too-complex';
+export const SOURCE_REFUSALS: readonly SourceRefusal[] = [
+    'encrypted',
+    'damaged',
+    'too-many-pages',
+    'too-complex',
+];
+
 /*
  * Inspect's summary. A source's pages travel as one string, "w h r" per page joined by ",", so 2,000
  * pages fit the summary's limits (run.ts: 4,096 entries an array, 64 KiB of text); parsePages reads
@@ -41,7 +50,7 @@ export type PdfToolsInput =
  */
 export type InspectedSource =
     | { ok: true; pages: string; signed: boolean; outline: boolean; form: boolean }
-    | { ok: false; reason: 'encrypted' | 'damaged' | 'too-many-pages' };
+    | { ok: false; reason: SourceRefusal };
 export type PdfToolsSummary = { sources: InspectedSource[] } | { outputs: number };
 
 export function pagesText(pages: readonly PageInfo[]) {

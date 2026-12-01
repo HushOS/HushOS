@@ -21,6 +21,7 @@ import {
     PDF_TOOLS_MAX_FILES,
     PDF_TOOLS_MAX_PAGES,
     parsePages,
+    SOURCE_REFUSALS,
     type PageInfo,
     type PagePlan,
     type PdfFlags,
@@ -28,11 +29,12 @@ import {
     type PdfToolsSummary,
     type RenderInput,
     type RenderSummary,
+    type SourceRefusal,
 } from './protocol';
 import { THUMBNAIL } from '@/lib/images-pdf/protocol';
 import { MIXED_FOLDERS } from './names';
 import { pdfAssetFiles } from '@/lib/viewers/pdf-assets';
-import { imagesPlan, OutputLedger, OutputMismatch, sourcesFor } from './outputs';
+import { imagesPlan, OutputLedger, OutputMismatch, outputSizes, sourcesFor } from './outputs';
 
 /*
  * Edit pages on the page (docs/file-tools-design.md, feature (c)).
@@ -66,7 +68,7 @@ export function pdfRenderWorker() {
 
 export type Inspected =
     | { ok: true; pages: PageInfo[]; flags: PdfFlags }
-    | { ok: false; reason: 'encrypted' | 'damaged' | 'too-many-pages' };
+    | { ok: false; reason: SourceRefusal };
 
 /*
  * What each PDF is, read by pdf-lib in the tools worker. `cancel` stops the look (the dialog closed).
@@ -90,9 +92,9 @@ export function inspectPdfs(nodes: readonly DriveNode[]) {
         return sources.map((source: Record<string, unknown>) => {
             if (source?.ok === false) {
                 const reason = source.reason;
-                if (reason !== 'encrypted' && reason !== 'damaged' && reason !== 'too-many-pages')
+                if (!SOURCE_REFUSALS.includes(reason as SourceRefusal))
                     throw new Error(TOOL_FAILED);
-                return { ok: false, reason };
+                return { ok: false, reason: reason as SourceRefusal };
             }
             const pages = parsePages(source?.pages);
             const flags = [source?.signed, source?.outline, source?.form];
@@ -115,16 +117,15 @@ export function inspectPdfs(nodes: readonly DriveNode[]) {
 export const TOO_MANY_TOGETHER = `These PDFs have more than ${PDF_TOOLS_MAX_PAGES.toLocaleString('en')} pages together, too many to edit here.`;
 
 /* The person's words for a refused PDF: one alone, or one of several by its name. */
-export function refusalWords(
-    reason: 'encrypted' | 'damaged' | 'too-many-pages',
-    name: string | null,
-): string {
+export function refusalWords(reason: SourceRefusal, name: string | null): string {
     if (reason === 'encrypted')
         return name
             ? `“${name}” has a password. Remove it in another app, then try again.`
             : 'This PDF has a password. Remove it in another app, then try again.';
     if (reason === 'too-many-pages')
         return `${name ? `“${name}”` : 'This PDF'} has more than ${PDF_TOOLS_MAX_PAGES.toLocaleString('en')} pages, too many to edit here.`;
+    if (reason === 'too-complex')
+        return `${name ? `“${name}”` : 'This PDF'} is too complex to edit here.`;
     return name
         ? `“${name}” is damaged, or isn’t something HushOS can read.`
         : 'This PDF is damaged, or isn’t something HushOS can read.';
@@ -138,7 +139,7 @@ export function buildRefusals(
     const words: Record<string, string> = {};
     sources.forEach((name, index) => {
         const named = sources.length > 1 ? name : null;
-        for (const reason of ['encrypted', 'damaged', 'too-many-pages'] as const)
+        for (const reason of SOURCE_REFUSALS)
             words[`${reason}:${index}`] = refusalWords(reason, named);
     });
     outputs.forEach((name, index) => {
@@ -165,10 +166,13 @@ export type PdfPagesJob = {
           kind: 'version';
           output: PdfOutput;
           startedFrom: string | null;
+          /* Each source's pages, as inspected: the room is reckoned by the pages kept. */
+          sourcePages: number[];
       }
     | /* New files: one (edited, or merged) or one a range (split). */ {
           kind: 'files';
           outputs: PdfOutput[];
+          sourcePages: number[];
       }
     | {
           kind: 'images';
@@ -236,7 +240,6 @@ export async function savePdfPages(queryClient: QueryClient, job: PdfPagesJob) {
             void save?.cancel();
         },
     );
-    const total = job.sources.reduce((sum, node) => sum + (nodeSize(node) ?? 0), 0);
     // Set when a worker hands back what it wasn't asked for: the save stops, as a failure.
     let mismatch = false;
     try {
@@ -332,17 +335,24 @@ export async function savePdfPages(queryClient: QueryClient, job: PdfPagesJob) {
                 },
             });
             tool = render;
-            await follow(render, row, () => cancelled, count, 'page');
+            // The renderer counts each PDF it reads before the pages it draws: not pages.
+            await follow(render, row, () => cancelled, count, 'page', job.sources.length);
             ledger.complete();
         } else {
             const outputs = job.kind === 'version' ? [job.output] : job.outputs;
             const pageCount = outputs.reduce((sum, output) => sum + output.pages.length, 0);
-            if (pageCount === 0 || outputs.some((output) => output.pages.length === 0))
+            if (
+                pageCount === 0 ||
+                outputs.some((output) => output.pages.length === 0) ||
+                job.sourcePages.length !== job.sources.length
+            )
                 throw new Error(TOOL_FAILED);
-            const results: PlannedResult[] = outputs.map((output) => ({
-                // Each output's share of the sources, by its pages; a whole PDF is all of them.
-                sourcesSize: Math.max(1, Math.ceil((total * output.pages.length) / pageCount)),
-            }));
+            // Each output's share of each source, by the pages of it kept: pages removed count for nothing.
+            const results: PlannedResult[] = outputSizes(
+                job.sources.map((node) => nodeSize(node) ?? 0),
+                job.sourcePages,
+                outputs.map((output) => output.pages),
+            ).map((sourcesSize) => ({ sourcesSize }));
             save = await startSaveRun(queryClient, {
                 targets: [job.kind === 'version' ? job.sources[0]! : job.folder],
                 results,
@@ -461,11 +471,12 @@ async function follow(
         if (state.status === 'waiting')
             row.update({ phase: 'waiting', line: `Waiting for ${lower(state.behind)} to finish` });
         if (state.status === 'running') {
+            // The PDFs read first are not pages: the line and the bar both count pages only.
             const done = Math.max(0, Math.min(count, state.done - reading));
             row.update({
                 phase: 'making',
                 line: `${done} of ${count} ${count === 1 ? unit : `${unit}s`}`,
-                progress: { value: state.done, max: state.total ?? count + reading },
+                progress: { value: done, max: count },
             });
         }
     };

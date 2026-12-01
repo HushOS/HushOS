@@ -145,6 +145,8 @@ function PdfPagesForm({
     const drawers = useRef(new Map<number, Promise<PageDrawer>>());
     // Moves on when the dialog goes: a save still drawing its thumbnails then saves nothing.
     const generation = useRef(0);
+    // Set when the dialog goes: no drawer opens after that (a save's thumbnails, a page still drawing).
+    const closed = useRef(false);
     useEffect(
         () => () => {
             generation.current++;
@@ -155,7 +157,9 @@ function PdfPagesForm({
     // Every drawer goes with the dialog: pdf.js's documents, their readers and their keys.
     useEffect(() => {
         const open = drawers.current;
+        closed.current = false;
         return () => {
+            closed.current = true;
             for (const drawer of open.values()) void drawer.then((d) => d.close()).catch(() => {});
             open.clear();
         };
@@ -235,6 +239,8 @@ function PdfPagesForm({
     // Stable, so a page's thumbnail is drawn when it shows or turns, not at every change of the list.
     const drawer = useCallback(
         (source: number) => {
+            // Gone: nothing is opened that nobody would close.
+            if (closed.current) return Promise.reject(new Error('The dialog closed.'));
             let open = drawers.current.get(source);
             if (!open) {
                 open = openPageDrawer(files[source]!);
@@ -357,6 +363,8 @@ function PdfPagesForm({
             } else {
                 const outputs: PdfOutput[] = [];
                 for (const [index, [from, to]] of ranges.entries()) {
+                    // Closed or locked between two thumbnails: nothing more is drawn, nothing saved.
+                    if (!still()) return;
                     const pages = plan(items.slice(from, to + 1));
                     outputs.push({
                         name: split ? splitName(first.name, from + 1, to + 1) : trimmed,
@@ -365,13 +373,18 @@ function PdfPagesForm({
                     });
                 }
                 if (!still()) return;
+                const sourcePages =
+                    reading.status === 'ready'
+                        ? reading.inspected.map((source) => source.pages.length)
+                        : [];
                 if (effective === 'version')
                     onSave({
                         kind: 'version',
                         output: { ...outputs[0]!, name: first.name },
                         startedFrom: first.currentVersion?.id ?? null,
+                        sourcePages,
                     });
-                else onSave({ kind: 'files', outputs });
+                else onSave({ kind: 'files', outputs, sourcePages });
             }
             onClose();
         } finally {

@@ -17,6 +17,8 @@ vi.mock('@/lib/pdf-tools/make', () => ({
     refusalWords: () => 'refused',
 }));
 const drawing = vi.hoisted(() => ({
+    opened: 0,
+    closed: 0,
     thumbnail: vi.fn<() => Promise<Uint8Array | null>>(),
     draws: [] as {
         rotate: number;
@@ -25,19 +27,24 @@ const drawing = vi.hoisted(() => ({
     }[],
 }));
 vi.mock('@/lib/pdf-tools/page-thumbnails', () => ({
-    openPageDrawer: async () => ({
-        draw: (_page: number, rotate: number) => {
-            let settle!: (ok: boolean) => void;
-            const promise = new Promise<void>((resolve, reject) => {
-                settle = (ok) => (ok ? resolve() : reject(new Error('drawn badly')));
-            });
-            const entry = { rotate, settle, cancel: vi.fn(() => settle(false)) };
-            drawing.draws.push(entry);
-            return { promise, cancel: entry.cancel };
-        },
-        thumbnail: drawing.thumbnail,
-        close: () => {},
-    }),
+    openPageDrawer: async () => {
+        drawing.opened++;
+        return {
+            draw: (_page: number, rotate: number) => {
+                let settle!: (ok: boolean) => void;
+                const promise = new Promise<void>((resolve, reject) => {
+                    settle = (ok) => (ok ? resolve() : reject(new Error('drawn badly')));
+                });
+                const entry = { rotate, settle, cancel: vi.fn(() => settle(false)) };
+                drawing.draws.push(entry);
+                return { promise, cancel: entry.cancel };
+            },
+            thumbnail: drawing.thumbnail,
+            close: () => {
+                drawing.closed++;
+            },
+        };
+    },
 }));
 vi.mock('@/lib/drive/runs/save-runs', () => ({
     suggestedName: async (_client: unknown, _folder: unknown, name: string) => name,
@@ -109,6 +116,8 @@ beforeEach(() => {
     });
     drawing.thumbnail.mockReset();
     drawing.draws.length = 0;
+    drawing.opened = 0;
+    drawing.closed = 0;
     epoch.value = 0;
     vi.resetModules();
 });
@@ -126,6 +135,28 @@ test('a save still drawing its thumbnails when the dialog goes saves nothing', a
     // Cancel while the thumbnail is drawn: the dialog goes, then the thumbnail comes.
     view.unmount();
     await act(async () => finish(new Uint8Array([1])));
+    expect(onSave).not.toHaveBeenCalled();
+});
+
+test('a split still drawing its thumbnails when the dialog goes opens no drawer after it', async () => {
+    let finish!: (bytes: Uint8Array | null) => void;
+    drawing.thumbnail.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const { view, onSave } = await open();
+    const user = userEvent.setup();
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findAllByRole('button', { name: /^Rotate page/ });
+    await user.click(within(dialog).getByRole('button', { name: 'Split after page 1' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(drawing.thumbnail).toHaveBeenCalledTimes(1));
+    // The dialog goes while the first file's thumbnail is drawn; the second is never started.
+    view.unmount();
+    await act(async () => finish(new Uint8Array([1])));
+    await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(drawing.thumbnail).toHaveBeenCalledTimes(1);
+    // Every drawer opened was closed: none was opened after the dialog let its own go.
+    await waitFor(() => expect(drawing.closed).toBe(drawing.opened));
     expect(onSave).not.toHaveBeenCalled();
 });
 
@@ -153,7 +184,12 @@ test('the save goes ahead once its thumbnails are drawn and nothing went', async
     await user.click(within(dialog).getByRole('button', { name: 'Remove page 2' }));
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    expect(onSave.mock.calls[0]![0]).toMatchObject({ kind: 'version', startedFrom: 'v1' });
+    // The room is reckoned from the pages inspected: the PDF had two.
+    expect(onSave.mock.calls[0]![0]).toMatchObject({
+        kind: 'version',
+        startedFrom: 'v1',
+        sourcePages: [2],
+    });
 });
 
 test('a look that will not start says so, never reading for ever', async () => {

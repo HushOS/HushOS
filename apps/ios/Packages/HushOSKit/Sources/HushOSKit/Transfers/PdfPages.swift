@@ -54,14 +54,32 @@ public enum PdfPages {
         return base.isEmpty ? (name.isEmpty ? "PDF" : name) : base
     }
 
+    /* Drive's most for a name, in code points (the server's NAME_MAX_CODE_POINTS). */
+    static let nameMaxCodePoints = 255
+
+    /*
+     * A name made of a source's base and what is added to it: the base cut between whole code points, its end
+     * trimmed, so the whole stays within Drive's 255 code points and what was added is always there. The web's
+     * `fittedName`.
+     */
+    public static func fittedName(_ base: String, _ added: String) -> String {
+        let room = nameMaxCodePoints - added.unicodeScalars.count
+        guard base.unicodeScalars.count > room else { return base + added }
+        var kept = Array(base.unicodeScalars.prefix(max(0, room)))
+        while let last = kept.last, CharacterSet.whitespaces.contains(last) { kept.removeLast() }
+        var cut = String.UnicodeScalarView()
+        cut.append(contentsOf: kept)
+        return String(cut) + added
+    }
+
     /* "Report (pages 1–3).pdf" for a range, "Report (page 4).pdf" for one page; pages counted from 1. */
     public static func splitName(_ source: String, first: Int, last: Int) -> String {
         let pages = first == last ? "page \(first)" : "pages \(first)\u{2013}\(last)"
-        return "\(baseName(source)) (\(pages)).pdf"
+        return fittedName(baseName(source), " (\(pages)).pdf")
     }
 
-    public static func mergedName(_ first: String) -> String { "\(baseName(first)) (merged).pdf" }
-    public static func imagesFolderName(_ source: String) -> String { "\(baseName(source)) (images)" }
+    public static func mergedName(_ first: String) -> String { fittedName(baseName(first), " (merged).pdf") }
+    public static func imagesFolderName(_ source: String) -> String { fittedName(baseName(source), " (images)") }
 
     public static func pageImageName(_ index: Int, png: Bool) -> String {
         let number = String(index + 1)
@@ -89,6 +107,10 @@ public enum PdfPages {
                 ?? "This PDF has a password. Remove it in another app, then try again."
         case "too-many-pages":
             return "\(name.map { "“\($0)”" } ?? "This PDF") has more than 2,000 pages, too many to edit here."
+        case "too-many-pages-together":
+            return tooManyTogether
+        case "too-complex":
+            return "\(name.map { "“\($0)”" } ?? "This PDF") is too complex to edit here."
         case "too-large":
             return "“\(name ?? "The PDF")” would be too large to make on this phone. Split it into smaller files."
         default:
@@ -96,6 +118,9 @@ public enum PdfPages {
                 ?? "This PDF is damaged, or isn’t something HushOS can read."
         }
     }
+
+    /* More pages than a run takes, only with the PDFs together: the web's words. */
+    public static let tooManyTogether = "These PDFs have more than 2,000 pages together, too many to edit here."
 
     public static let signedWarning = "Its digital signature won’t be valid in the new file."
     public static let formWarning = "Bookmarks and form fields may not carry over."
@@ -163,8 +188,10 @@ public enum PdfPages {
 
     /*
      * Page `page` of `document` drawn turned to `rotate` (absolute, as /Rotate is), `scale` pixels a
-     * point, on white: the image Save as images saves and the sheet's thumbnail. The page's own
-     * /Rotate is replaced, never added to. Nil past `maxPixels` or when the page can't be drawn.
+     * point, on white: the image Save as images saves and the sheet's thumbnail. What is drawn is what a
+     * reader shows, the CropBox clipped to the MediaBox (CoreGraphics clips it), as the core sizes it.
+     * The page's own /Rotate is replaced, never added to. Nil past `maxPixels` or when the page can't
+     * be drawn.
      */
     public static func draw(_ document: PDFDocument, page: Int, rotate: UInt32, width: Int, height: Int, maxPixels: UInt64 = UInt64.max) -> CGImage? {
         guard let pdfPage = document.page(at: page), let cgPage = pdfPage.pageRef,
@@ -173,7 +200,11 @@ public enum PdfPages {
                                       space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { return nil }
-        let box = cgPage.getBoxRect(.mediaBox)
+        // The CropBox clipped to the MediaBox, as the core sizes it; only one that misses the MediaBox (nothing
+        // left) shows the MediaBox. A crop narrower than a point is still the crop: /UserUnit can make it wide.
+        let media = cgPage.getBoxRect(.mediaBox)
+        let crop = cgPage.getBoxRect(.cropBox).intersection(media)
+        let box = crop.isNull || crop.isEmpty ? media : crop
         let (w, h) = (box.width, box.height)
         let turned = rotate == 90 || rotate == 270
         let scale = CGFloat(width) / (turned ? h : w)
@@ -192,7 +223,7 @@ public enum PdfPages {
         // Then the annotations a viewer shows (ink, highlights, notes), each in its own appearance, in page space.
         for annotation in pdfPage.annotations where annotation.shouldDisplay {
             context.saveGState()
-            annotation.draw(with: .mediaBox, in: context)
+            annotation.draw(with: .cropBox, in: context)
             context.restoreGState()
         }
         return context.makeImage()
@@ -281,6 +312,23 @@ public enum PdfPages {
         return (Int(size[0]), Int(size[1]))
     }
 
+    /*
+     * What each PDF output is reckoned to take before it is made, for the room a save reserves: each source's
+     * size shared out by the pages of it the output keeps, of all it has, so pages removed or split off count
+     * for nothing (at least a byte an output). The web's `outputSizes`.
+     */
+    public static func outputSizes(sizes: [UInt64], pageCounts: [Int], outputs: [[PdfPagePlan]]) -> [UInt64] {
+        outputs.map { pages in
+            var total = 0.0
+            for (source, size) in sizes.enumerated() {
+                let kept = pages.filter { Int($0.source) == source }.count
+                let of = source < pageCounts.count ? pageCounts[source] : 0
+                if kept > 0, of > 0 { total += Double(size) * Double(min(kept, of)) / Double(of) }
+            }
+            return max(1, UInt64(total.rounded(.up)))
+        }
+    }
+
     /* A saved file's thumbnail: the page drawn small, as a JPEG within the upload's limit. */
     public static func thumbnail(_ document: PDFDocument, page: Int, info: PdfPage, rotate: UInt32) -> Data? {
         let side = Double(Thumbnails.side)
@@ -360,7 +408,8 @@ extension PdfPages {
         progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }
     ) async throws -> String {
         guard oneFolder(files), files.allSatisfy({ $0.node.parentId == folder.id }) else { throw ImagesPdfRefused(mixedFolders) }
-        let total = files.reduce(UInt64(0)) { $0 + ($1.size ?? 0) }
+        let sizes = files.map { $0.size ?? 0 }
+        let pageCounts = read.inspections.map(\.pages.count)
         let limits = limits
         var sources: [[SaveSource]] = []
         for file in files {
@@ -424,7 +473,8 @@ extension PdfPages {
                 throw stopped(error, await run.cancel())
             }
         case let .version(pages, file, startedFrom):
-            let run = try await SaveRun.start(writer: vault, targets: [file], results: [.fromSources(sourcesSize: total, thumbnail: true)])
+            let size = outputSizes(sizes: sizes, pageCounts: pageCounts, outputs: [pages])[0]
+            let run = try await SaveRun.start(writer: vault, targets: [file], results: [.fromSources(sourcesSize: size, thumbnail: true)])
             do {
                 var saved: VersionSaved?
                 try await buildEach(read: read, names: files.map(\.name), outputs: [pages], limits: limits, progress: progress) { _, made in
@@ -439,10 +489,9 @@ extension PdfPages {
                 throw stopped(error, await run.cancel())
             }
         case let .files(outputs):
-            let count = max(1, outputs.reduce(0) { $0 + $1.pages.count })
-            let results: [PlannedResult] = outputs.map {
-                .fromSources(sourcesSize: max(1, total * UInt64($0.pages.count) / UInt64(count)), thumbnail: true)
-            }
+            // Each output's share of each source, by the pages of it kept: pages removed count for nothing.
+            let results: [PlannedResult] = outputSizes(sizes: sizes, pageCounts: pageCounts, outputs: outputs.map(\.pages))
+                .map { .fromSources(sourcesSize: $0, thumbnail: true) }
             let run = try await SaveRun.start(writer: vault, targets: [folder], results: results)
             do {
                 // Each output saved as it is made, its bytes counted in the budget until then: never all of them at once.

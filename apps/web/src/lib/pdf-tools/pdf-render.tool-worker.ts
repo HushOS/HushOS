@@ -63,11 +63,17 @@ async function thumbnailOf(source: OffscreenCanvas, edge: number, maxBytes: numb
     if (!context) return null;
     context.imageSmoothingQuality = 'high';
     context.drawImage(source, 0, 0, small.width, small.height);
-    for (const quality of [0.82, 0.7, 0.58]) {
-        const blob = await small.convertToBlob({ type: 'image/webp', quality });
-        if (blob.size <= maxBytes) return new Uint8Array(await blob.arrayBuffer());
+    try {
+        for (const quality of [0.82, 0.7, 0.58]) {
+            const blob = await small.convertToBlob({ type: 'image/webp', quality });
+            if (blob.size <= maxBytes) return new Uint8Array(await blob.arrayBuffer());
+        }
+        return null;
+    } finally {
+        // The small bitmap goes with the page's, before the next page is drawn.
+        small.width = 0;
+        small.height = 0;
     }
-    return null;
 }
 
 /* pdf.js's own canvases, made as OffscreenCanvases: its default factory asks a document for them. */
@@ -155,27 +161,31 @@ serveTool<RenderInput, RenderSummary>(async (input, context) => {
             if (!(size.width * size.height <= IMAGES_MAX_PIXELS))
                 throw new ToolError(`too-many-pixels:${index}`);
             const canvas = new OffscreenCanvas(size.width, size.height);
-            await page.render({
-                canvas: canvas as unknown as HTMLCanvasElement,
-                viewport,
-                background: 'rgb(255,255,255)',
-            }).promise;
-            page.cleanup();
-            // Its thumbnail first, as One PDF hands one back: the page drawn small, if it fits.
-            const thumbnail = await thumbnailOf(
-                canvas,
-                input.thumbnail.edge,
-                input.thumbnail.maxBytes,
-            );
-            if (thumbnail) await context.produce(THUMBNAIL, thumbnail, 'image/webp');
-            const blob = await canvas.convertToBlob(
-                input.format === 'png'
-                    ? { type: 'image/png' }
-                    : { type: 'image/jpeg', quality: 0.92 },
-            );
-            // The bitmap goes before the next page is drawn.
-            canvas.width = 0;
-            canvas.height = 0;
+            let blob: Blob;
+            try {
+                await page.render({
+                    canvas: canvas as unknown as HTMLCanvasElement,
+                    viewport,
+                    background: 'rgb(255,255,255)',
+                }).promise;
+                page.cleanup();
+                // Its thumbnail first, as One PDF hands one back: the page drawn small, if it fits.
+                const thumbnail = await thumbnailOf(
+                    canvas,
+                    input.thumbnail.edge,
+                    input.thumbnail.maxBytes,
+                );
+                if (thumbnail) await context.produce(THUMBNAIL, thumbnail, 'image/webp');
+                blob = await canvas.convertToBlob(
+                    input.format === 'png'
+                        ? { type: 'image/png' }
+                        : { type: 'image/jpeg', quality: 0.92 },
+                );
+            } finally {
+                // The bitmap goes before the next page is drawn, a failed drawing's too.
+                canvas.width = 0;
+                canvas.height = 0;
+            }
             const bytes = new Uint8Array(await blob.arrayBuffer());
             context.progress(++done, total);
             await context.produce(

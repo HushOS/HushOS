@@ -1,4 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
+import { NAME_MAX_CODE_POINTS } from '@hushos/drive/protocol';
 import {
     IMAGES_CARD_PAGES,
     IMAGES_MAX_PAGES,
@@ -45,20 +46,31 @@ export function baseName(name: string) {
     return base || 'PDF';
 }
 
+/*
+ * A name made of a source's base and what is added to it: the base cut between whole code points, its
+ * end trimmed, so the whole stays within Drive's 255 code points and what was added is always there.
+ */
+export function fittedName(base: string, added: string) {
+    const room = NAME_MAX_CODE_POINTS - Array.from(added).length;
+    const points = Array.from(base);
+    if (points.length <= room) return `${base}${added}`;
+    return `${points.slice(0, room).join('').trimEnd()}${added}`;
+}
+
 /* "Report (pages 1–3).pdf" for a range, "Report (page 4).pdf" for one page; pages counted from 1. */
 export function splitName(source: string, first: number, last: number) {
     const pages = first === last ? `page ${first}` : `pages ${first}–${last}`;
-    return `${baseName(source)} (${pages}).pdf`;
+    return fittedName(baseName(source), ` (${pages}).pdf`);
 }
 
 /* "<first name> (merged).pdf". */
 export function mergedName(first: string) {
-    return `${baseName(first)} (merged).pdf`;
+    return fittedName(baseName(first), ' (merged).pdf');
 }
 
 /* "<name> (images)": the folder Save as images makes. */
 export function imagesFolderName(source: string) {
-    return `${baseName(source)} (images)`;
+    return fittedName(baseName(source), ' (images)');
 }
 
 /* "page 001.png" onwards; past 999 the number simply grows. */

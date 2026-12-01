@@ -11,7 +11,8 @@ import { e2eDatabase, grip, newPersistentContext, registerAccount } from './help
  * Edit pages (docs/file-tools-design.md, section 7 (c)), against e2e/fixtures/pdfs: merging gives
  * the sum of the pages, in the order and turned as the dialog left them; splitting gives one file a
  * range; a new version keeps the earlier one; Save as images gives one image a page at the size the
- * resolution makes it; the signed PDF warns and the password PDF is refused. Then the plaintext
+ * resolution makes it; the signed PDF warns, and the password PDF and one whose object stream unpacks
+ * past its bound are refused, the worker still standing. Then the plaintext
  * checks, after a run cancelled mid-upload too: the fixtures' canary is in no stored object,
  * IndexedDB, Cache Storage, the private file system or the browser's profile on disk.
  */
@@ -27,6 +28,7 @@ const FILES = [
     'outline-form.pdf',
     'transparency.pdf',
     'user-unit.pdf',
+    'inflate-stream.pdf',
 ];
 const CANARY = Buffer.from(expected.canary);
 const pagesOf = (name: string) => expected.files.find((file) => file.file === name)!.pages!;
@@ -287,7 +289,7 @@ test('Save as images draws a transparency group, and a page in units of two poin
     await expect(row(page, 'plain.pdf')).toBeVisible();
 });
 
-test('the signed PDF warns before saving, a form warns, and the password PDF is refused', async () => {
+test('the signed PDF warns before saving, a form warns, and the password and inflating PDFs are refused', async () => {
     await editPages(page, ['signed.pdf']);
     let form = dialog(page);
     await expect(form.locator('[data-page]')).toHaveCount(1, { timeout: 30_000 });
@@ -315,6 +317,13 @@ test('the signed PDF warns before saving, a form warns, and the password PDF is 
     await editPages(page, ['plain.pdf', 'encrypted.pdf']);
     await expect(dialog(page).getByRole('alert')).toHaveText(
         '“encrypted.pdf” has a password. Remove it in another app, then try again.',
+        { timeout: 30_000 },
+    );
+    await dialog(page).locator('form').getByRole('button', { name: 'Close' }).click();
+    // An object stream unpacking past 64 MiB: refused in words, never inflated until the worker dies.
+    await editPages(page, ['inflate-stream.pdf']);
+    await expect(dialog(page).getByRole('alert')).toHaveText(
+        'This PDF is too complex to edit here.',
         { timeout: 30_000 },
     );
     await dialog(page).locator('form').getByRole('button', { name: 'Close' }).click();

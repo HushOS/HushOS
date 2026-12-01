@@ -327,6 +327,124 @@
             "hiddenLayers": 0
         },
         {
+            "file": "null-indirect.pdf",
+            "note": "A page whose /MediaBox and /Resources are references to null: its tree's count.",
+            "sha256": "8ffee3f44e23c74db975195b807d5d6a05ef746abe9231895c7e46f3baab97e1",
+            "outcome": "ok",
+            "pages": [
+                {
+                    "width": 595,
+                    "height": 842,
+                    "rotate": 0
+                }
+            ],
+            "signed": false,
+            "outline": false,
+            "form": false,
+            "layers": 0,
+            "hiddenLayers": 0
+        },
+        {
+            "file": "cropped.pdf",
+            "note": "CropBoxes inside, past and outside the MediaBox: the size shown is the clipped CropBox.",
+            "sha256": "f4a20a6e0ed9251ad0b746c114d67e4661b4add1673696ebce213b1814ad4d8f",
+            "outcome": "ok",
+            "pages": [
+                {
+                    "width": 540,
+                    "height": 720,
+                    "rotate": 0
+                },
+                {
+                    "width": 400,
+                    "height": 300,
+                    "rotate": 0
+                },
+                {
+                    "width": 400,
+                    "height": 600,
+                    "rotate": 0
+                }
+            ],
+            "signed": false,
+            "outline": false,
+            "form": false,
+            "layers": 0,
+            "hiddenLayers": 0
+        },
+        {
+            "file": "inflate-stream.pdf",
+            "note": "An object stream unpacking past 64 MiB: refused as too complex.",
+            "sha256": "bcd2b5bd1dabfcf51f4720875ddeb18bd9a529492badf2466abbc2bb6907dd09",
+            "outcome": "too-complex"
+        },
+        {
+            "file": "inflate-document.pdf",
+            "note": "Object streams unpacking past 128 MiB together: refused as too complex.",
+            "sha256": "40bfc9423d82e3397874f1d939a4cdbe252dac3f5811a8583427ff42ca4c2cd4",
+            "outcome": "too-complex"
+        },
+        {
+            "file": "inflate-xref.pdf",
+            "note": "Cross-reference streams unpacking past 128 MiB together: refused as too complex.",
+            "sha256": "7081d1c099e64a73d5f2a3e1f5d2e6a05f78a74b362ee6d47b9fbb5ab1dcf461",
+            "outcome": "too-complex"
+        },
+        {
+            "file": "encrypted-inflating.pdf",
+            "note": "A password and a stream past 64 MiB: the password is said first.",
+            "sha256": "eb8a51d7d23f564cdf6e08c64a9e5ae800c315e938c545bddce7e20b9b01907c",
+            "outcome": "encrypted"
+        },
+        {
+            "file": "inflating-control.pdf",
+            "note": "encrypted-inflating.pdf without its password: too complex.",
+            "sha256": "445c753333d140213945994a6edfd9d1aedd2e3ec989c303d87841b16692c779",
+            "outcome": "too-complex"
+        },
+        {
+            "file": "encrypted-xref-inflating.pdf",
+            "note": "A password named in a cross-reference stream met after a stream past 64 MiB: the password is said.",
+            "sha256": "f26b33f631f019dc0d24ec812d3e3bf731b75de9df1720638455a06a27bc9cee",
+            "outcome": "encrypted"
+        },
+        {
+            "file": "encrypted-escaped.pdf",
+            "note": "A password whose trailer name is spelled /Encr#79pt: still a password.",
+            "sha256": "b8192eb436756191b44451b7747eb351f5495af27c1390a626db059a299af8c8",
+            "outcome": "encrypted"
+        },
+        {
+            "file": "inflate-superseded.pdf",
+            "note": "Three revisions' cross-reference streams of 50 MiB, all object 20: too complex.",
+            "sha256": "78758788b4545481c670d1ee47cc1ccfd163a2fa8750c30a1211a5ed48640de9",
+            "outcome": "too-complex"
+        },
+        {
+            "file": "inflate-hidden.pdf",
+            "note": "A stream past 64 MiB met only when the file is read again from a scan: too complex.",
+            "sha256": "c8994aee42edd33af1157b0c25655576804aa429a2a88a47e2b9de1e77fb196b",
+            "outcome": "too-complex"
+        },
+        {
+            "file": "crop-no-media.pdf",
+            "note": "A CropBox and no MediaBox: Letter, cropped to 300 by 400.",
+            "sha256": "1d53181399c921f0eed92fce9ef981ff625306be1abb0e50f790674c3700474b",
+            "outcome": "ok",
+            "pages": [
+                {
+                    "width": 300,
+                    "height": 400,
+                    "rotate": 0
+                }
+            ],
+            "signed": false,
+            "outline": false,
+            "form": false,
+            "layers": 0,
+            "hiddenLayers": 0
+        },
+        {
             "file": "user-unit.pdf",
             "note": "A page in units of two points: its size is twice its MediaBox.",
             "sha256": "ed96341594683e5fc213072d5f214cf7226420ef6af3fb5cab4d3465977d8ed1",
@@ -1026,6 +1144,101 @@
                         {
                             "width": 595,
                             "height": 842,
+                            "rotate": 0
+                        }
+                    ],
+                    "layers": 0,
+                    "hiddenLayers": 0,
+                    "present": [],
+                    "absent": []
+                }
+            ]
+        },
+        {
+            "name": "copy the null-indirect page",
+            "outputs": [
+                {
+                    "pages": [
+                        {
+                            "file": "null-indirect.pdf",
+                            "page": 0,
+                            "rotate": 0
+                        }
+                    ],
+                    "expected": [
+                        {
+                            "width": 595,
+                            "height": 842,
+                            "rotate": 0
+                        }
+                    ],
+                    "layers": 0,
+                    "hiddenLayers": 0,
+                    "present": [],
+                    "absent": []
+                }
+            ]
+        },
+        {
+            "name": "copy the page cropped without a MediaBox",
+            "outputs": [
+                {
+                    "pages": [
+                        {
+                            "file": "crop-no-media.pdf",
+                            "page": 0,
+                            "rotate": 0
+                        }
+                    ],
+                    "expected": [
+                        {
+                            "width": 300,
+                            "height": 400,
+                            "rotate": 0
+                        }
+                    ],
+                    "layers": 0,
+                    "hiddenLayers": 0,
+                    "present": [],
+                    "absent": []
+                }
+            ]
+        },
+        {
+            "name": "copy the cropped pages, the first turned",
+            "outputs": [
+                {
+                    "pages": [
+                        {
+                            "file": "cropped.pdf",
+                            "page": 0,
+                            "rotate": 90
+                        },
+                        {
+                            "file": "cropped.pdf",
+                            "page": 1,
+                            "rotate": 0
+                        },
+                        {
+                            "file": "cropped.pdf",
+                            "page": 2,
+                            "rotate": 0
+                        }
+                    ],
+                    "expected": [
+                        {
+                            "width": 540,
+                            "height": 720,
+                            "rotate": 90
+                        },
+                        {
+                            "width": 400,
+                            "height": 300,
+                            "rotate": 0
+                        },
+                        {
+                            "width": 400,
+                            "height": 600,
                             "rotate": 0
                         }
                     ],

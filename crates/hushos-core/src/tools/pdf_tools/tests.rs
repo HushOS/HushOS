@@ -119,12 +119,16 @@ fn every_fixture_reads_as_expected_json_says() {
     let expected = expected();
     let files = expected["files"].as_array().unwrap();
     assert!(files.len() >= 15);
+    let mut refused_wrongly = Vec::new();
     for file in files {
         let name = file["file"].as_str().unwrap();
         let outcome = file["outcome"].as_str().unwrap();
         let result = pdf_inspect(fixture(name), control());
         if outcome != "ok" {
-            assert_eq!(result, Err(PdfToolsError::Refused { code: outcome.into() }), "{name}");
+            // Every refusal checked before any fails, so one run names each fixture read wrongly.
+            if result != Err(PdfToolsError::Refused { code: outcome.into() }) {
+                refused_wrongly.push(format!("{name}: {result:?}, not {outcome}"));
+            }
             continue;
         }
         let read = result.unwrap_or_else(|error| panic!("{name}: {error:?}"));
@@ -141,6 +145,7 @@ fn every_fixture_reads_as_expected_json_says() {
             "{name}"
         );
     }
+    assert!(refused_wrongly.is_empty(), "{refused_wrongly:#?}");
 }
 
 #[test]
@@ -324,7 +329,8 @@ fn limits_hold_pages_outputs_and_a_closed_writer() {
 
 #[test]
 fn the_page_cap_counts_every_pdf_added() {
-    // A PDF of 1,998 pages already in the run: one of three more would pass 2,000, so it is refused.
+    // A PDF of 1,998 pages already in the run: one of three more would pass 2,000, so it is refused,
+    // as the PDFs together (the web's words), never as if it had 2,000 pages of its own.
     let writer = PdfPagesWriter::new();
     let plain = fixture("plain.pdf");
     let source = read(&plain, 3, PDF_TOOLS_MAX_OUTPUT_BYTES, &control()).unwrap();
@@ -341,7 +347,7 @@ fn the_page_cap_counts_every_pdf_added() {
     lock(&writer.state).sources.push(big);
     assert_eq!(
         writer.add(plain.clone(), control()),
-        Err(PdfToolsError::Refused { code: "too-many-pages".into() })
+        Err(PdfToolsError::Refused { code: "too-many-pages-together".into() })
     );
     // One page fewer before it, and it fits.
     lock(&writer.state).sources[0].pages.pop();
@@ -534,4 +540,58 @@ fn a_flattened_annotation_never_takes_a_name_the_page_uses() {
     assert!(content.contains("/HushAnnot1 Do Q"), "{content}");
     // The page's own image keeps its name.
     assert!(contains(&made, b"MINE"));
+}
+
+#[test]
+fn a_cross_reference_table_that_misleads_is_read_from_a_scan_as_lopdf_reads_it() {
+    // The table sends object 2 (the page tree) to object 3's offset. lopdf scans the file again when that
+    // leaves no page tree, but only for a load without a filter: the counted load must do the same.
+    let mut bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>",
+    ]);
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    let second = text.find("2 0 obj").unwrap();
+    let third = text.find("3 0 obj").unwrap();
+    let row = |offset: usize| format!("{offset:010} 00000 n \n");
+    let table = text.rfind(&row(second)).unwrap();
+    bytes.splice(table..table + 20, row(third).into_bytes());
+    let read = pdf_inspect(bytes, control()).unwrap();
+    assert_eq!(read.pages, vec![PdfPage { width: 300.0, height: 200.0, rotate: 0 }]);
+}
+
+#[test]
+fn object_streams_are_held_to_one_allowance_for_the_whole_pdf() {
+    // Each of the three unpacks within one stream's bound; past a smaller allowance for the PDF, refused
+    // before the rest is unpacked, and a fresh allowance for the next PDF read.
+    let bytes = fixture("inflate-document.pdf");
+    let refused = super::read(&bytes, 10, 64 << 20, &control()).err();
+    assert_eq!(refused, Some(PdfToolsError::Refused { code: "too-complex".into() }));
+    let plain = super::read(&fixture("object-streams.pdf"), 10, 64 << 20, &control()).unwrap();
+    assert_eq!(plain.pages.len(), 3);
+    // No allowance is left behind on the thread for a later load.
+    assert!(INFLATION.with(|cell| cell.get()).is_none());
+}
+
+#[test]
+fn a_page_to_draw_writes_out_the_box_a_reader_shows() {
+    // cropped.pdf: page 2 inherits a CropBox reaching past its A4 MediaBox, page 3's misses its MediaBox. A
+    // renderer that takes the CropBox as written would draw page 3 as nothing and page 2 off its corner.
+    let writer = PdfPagesWriter::new();
+    writer.add(fixture("cropped.pdf"), control()).unwrap();
+    let crop_of = |page: u32| {
+        let drawn = Document::load_mem(
+            &writer.drawable(PdfPagePlan { source: 0, page, rotate: 0 }, control()).unwrap(),
+        )
+        .unwrap();
+        let id = drawn.get_pages()[&1];
+        let leaf = drawn.get_dictionary(id).unwrap();
+        leaf.get(b"CropBox").ok().map(|value| {
+            value.as_array().unwrap().iter().map(|v| v.as_float().unwrap() as f64).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(crop_of(1), Some(vec![0.0, 0.0, 400.0, 300.0]));
+    assert_eq!(crop_of(2), None);
+    assert_eq!(crop_of(0), Some(vec![36.0, 36.0, 576.0, 756.0]));
 }

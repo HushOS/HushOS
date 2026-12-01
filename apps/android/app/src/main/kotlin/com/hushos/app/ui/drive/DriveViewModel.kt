@@ -2881,7 +2881,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (session != pagesSession) return@launch
             result.onSuccess { (read, folder, current) ->
                 val pages = read.inspections.sumOf { it.pages.size }
-                _pagesRun.value = if (pages > 2_000) PagesRun(failure = "These PDFs have more than 2,000 pages together, too many to edit here.")
+                _pagesRun.value = if (pages > 2_000) PagesRun(failure = com.hushos.app.data.transfers.PdfPages.TOO_MANY_TOGETHER)
                 else PagesRun(read = read, folder = folder, current = if (files.size == 1) current else null)
             }.onFailure { error ->
                 if (sessionGone(error, signedIn)) return@onFailure

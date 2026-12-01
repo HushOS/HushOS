@@ -47,6 +47,27 @@ export function sourcesFor(nodes: readonly DriveNode[], pages: readonly PagePlan
     return used.map((index) => ({ node: nodes[index]!, source: 'drive' as const }));
 }
 
+/*
+ * What each PDF output is reckoned to take before it is made, for the room a save reserves: each source's
+ * size shared out by the pages of it the output keeps, of all it has, so pages removed or split off count
+ * for nothing (at least a byte an output). The sources' page counts are the inspection's.
+ */
+export function outputSizes(
+    sizes: readonly number[],
+    pageCounts: readonly number[],
+    outputs: readonly (readonly PagePlan[])[],
+) {
+    return outputs.map((pages) => {
+        let total = 0;
+        sizes.forEach((size, source) => {
+            const kept = pages.filter((page) => page.source === source).length;
+            const of = pageCounts[source] ?? 0;
+            if (kept > 0 && of > 0) total += (size * Math.min(kept, of)) / of;
+        });
+        return Math.max(1, Math.ceil(total));
+    });
+}
+
 /* Saving `count` pages as images: a page past IMAGES_MAX_PIXELS refused by its number before anything is made. */
 export class PageTooLarge extends Error {
     constructor(readonly page: number) {

@@ -1,3 +1,4 @@
+import { checkName } from '@hushos/crypto/drive';
 import type { DriveNode } from '@hushos/drive/client';
 import { expect, test } from 'vitest';
 import {
@@ -33,6 +34,25 @@ test('merge and images take the first name without its extension', () => {
     expect(pageImageName(0, 'png')).toBe('page 001.png');
     expect(pageImageName(41, 'jpeg')).toBe('page 042.jpg');
     expect(pageImageName(999, 'png')).toBe('page 1000.png');
+});
+
+test('a name made from a long one stays within Drive’s 255 code points, its ending whole', () => {
+    // 250 code points before ".pdf", emoji at the cut: half of one would be a lone surrogate.
+    const long = `${'é'.repeat(200)}${'😀'.repeat(50)}.pdf`;
+    const made = [splitName(long, 1, 2000), mergedName(long), imagesFolderName(long)];
+    for (const name of made) {
+        expect(Array.from(name).length).toBeLessThanOrEqual(255);
+        // Drive's own check (packages/crypto) takes it, and no surrogate is left alone.
+        expect(() => checkName(name)).not.toThrow();
+        expect(
+            /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(name),
+        ).toBe(false);
+    }
+    expect(made[0]).toMatch(/😀 \(pages 1–2000\)\.pdf$/u);
+    expect(made[1]).toMatch(/ \(merged\)\.pdf$/);
+    expect(made[2]).toMatch(/ \(images\)$/);
+    // A name that fits is left as it is.
+    expect(mergedName(`${'a'.repeat(242)}.pdf`)).toBe(`${'a'.repeat(242)} (merged).pdf`);
 });
 
 test('cuts make ranges in order, ignoring repeats and a cut after the last page', () => {
