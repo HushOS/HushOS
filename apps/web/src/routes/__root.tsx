@@ -39,7 +39,7 @@ import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/toast';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { trackMoved } from '@/lib/platform/moved';
-import { billingHint, freeQuotaHint } from '@/lib/billing/billing';
+import { billingHint, familiesHint, freeQuotaHint } from '@/lib/billing/billing';
 import { sessionHint } from '@/lib/auth/session';
 import { appStoreHint, operatorHint, playStoreHint } from '@/lib/site/social';
 import { initSounds } from '@/lib/platform/sounds';
@@ -72,6 +72,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         return {
             hasSession: await sessionHint(context.queryClient, location.pathname),
             billingEnabled: await billingHint(context.queryClient),
+            familiesSold: await familiesHint(context.queryClient),
             freeQuotaBytes: await freeQuotaHint(context.queryClient),
             operatorName: await operatorHint(context.queryClient),
             playStoreUrl: await playStoreHint(context.queryClient),

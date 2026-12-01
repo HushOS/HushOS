@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { getCatalogueServerFn } from '@/lib/billing/billing';
+import { getCatalogueServerFn, readFamiliesSold } from '@/lib/billing/billing';
 import { comparisons } from '@/lib/site/compare';
 import { posts } from '@/lib/site/content';
 import { formatQuota } from '@/lib/billing/queries';
@@ -14,6 +14,10 @@ export const Route = createFileRoute('/llms.txt')({
         handlers: {
             GET: async () => {
                 const origin = publicOrigin();
+                // The family comparison exists only where family plans are sold.
+                const familyPage = (await readFamiliesSold())
+                    ? `- [Private cloud storage for a family](${origin}/family-cloud-storage): family plan prices compared, and which companies can read the files`
+                    : '';
                 const catalogue = await getCatalogueServerFn();
                 const plans = catalogue.enabled
                     ? [
@@ -76,7 +80,7 @@ ${plans}
 
 - [HushOS](${origin}/): product overview
 - [About](${origin}/about): what HushOS is, why it exists, what it promises
-${comparisons.map((entry) => `- [HushOS vs ${entry.name}](${origin}/vs/${entry.slug}): HushOS compared with ${entry.name}`).join('\n')}
+${comparisons.map((entry) => `- [HushOS vs ${entry.name}](${origin}/vs/${entry.slug}): HushOS compared with ${entry.name}`).join('\n')}${familyPage ? `\n${familyPage}` : ''}
 - [Security](${origin}/security): security model (sign-in, keys, Drive, sharing, reports)
 - [Roadmap](${origin}/roadmap): what has shipped, what is being built now, and what is planned
 - [Pricing](${origin}/pricing): plans and prices

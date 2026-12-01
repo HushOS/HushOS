@@ -96,6 +96,34 @@ export function yearlyPrice(amount: number, currency: string, byMonth: boolean) 
 }
 
 /*
+ * The front page's words about price, in `currency`: `line` has the free space, then the smallest
+ * plan by its cheapest month ("2 GB free. 200 GB from $4 a month, billed yearly."), and `paid` the
+ * plan alone, for beside a button that already says the free space. Null when the server sells
+ * nothing, as a self-hosted one usually doesn't.
+ */
+export function startingPrice(
+    catalogue: Pick<Catalogue, 'enabled' | 'plans' | 'freeQuotaBytes'>,
+    currency: string,
+) {
+    const smallest = catalogue.enabled ? tiersOf(catalogue.plans)[0] : undefined;
+    if (!smallest) return null;
+    const year = smallest.year && priceOf(smallest.year, currency);
+    const month = smallest.month && priceOf(smallest.month, currency);
+    // The year by its month only when that month is whole and no dearer than paying monthly.
+    const from =
+        year && splitsIntoMonths(year.amount) && (!month || year.amount / 12 <= month.amount)
+            ? `${formatMoney(year.amount / 12, year.currency)} a month, billed yearly`
+            : month
+              ? `${formatMoney(month.amount, month.currency)} a month`
+              : year
+                ? `${formatMoney(year.amount, year.currency)} a year`
+                : null;
+    if (!from) return null;
+    const paid = `${formatQuota(smallest.quotaBytes)} from ${from}.`;
+    return { paid, line: `${formatQuota(catalogue.freeQuotaBytes)} free. ${paid}` };
+}
+
+/*
  * Whether "2 months free" is true of every plan priced both ways, in `currency`: each yearly
  * price is at most ten months of its monthly one (personal and family bases, and a family's
  * extra member). A catalogue with a year dearer than that, or none priced both ways, gets no

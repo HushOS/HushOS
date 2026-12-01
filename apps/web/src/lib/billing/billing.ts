@@ -1,6 +1,7 @@
 import { readSessionToken } from '@hushos/auth/http';
 import { getSessionUser } from '@hushos/auth/server';
 import { appEnv } from '@hushos/env/app';
+import { groupsEnv } from '@hushos/env/groups';
 import type { BillingSummary } from '@hushos/billing/api';
 import { billingEnabled, getSummary, listCatalogue } from '@hushos/billing/server';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
@@ -98,6 +99,29 @@ export const localeHintQueryOptions = queryOptions({
 
 export function billingHint(queryClient: QueryClient) {
     return queryClient.ensureQueryData(billingEnabledQueryOptions);
+}
+
+/*
+ * Whether this instance sells family plans (billing and GROUPS_ENABLED both on), the same test
+ * the catalogue's families pass: the family comparison page, and every link to it, only then.
+ * Answered once on the server and dehydrated, like the billing flag.
+ */
+const getFamiliesSoldServerFn = createServerFn().handler(
+    () => billingEnabled() && groupsEnv.GROUPS_ENABLED,
+);
+/* The server code stays inside `.server`, which the browser build drops, as with billing above. */
+export const readFamiliesSold = createIsomorphicFn()
+    .server(() => billingEnabled() && groupsEnv.GROUPS_ENABLED)
+    .client(() => getFamiliesSoldServerFn());
+const familiesSoldQueryOptions = queryOptions({
+    queryKey: ['billing', 'families'],
+    queryFn: () => readFamiliesSold(),
+    staleTime: Infinity,
+    gcTime: Infinity,
+});
+
+export function familiesHint(queryClient: QueryClient) {
+    return queryClient.ensureQueryData(familiesSoldQueryOptions);
 }
 
 /*

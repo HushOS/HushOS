@@ -22,6 +22,13 @@ import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { StoreLinks } from '@/components/site/store-links';
 import { Button } from '@/components/ui/button';
 import { formatDate, posts } from '@/lib/site/content';
+import { catalogueQueryOptions, localeHintQueryOptions } from '@/lib/billing/billing';
+import { pickCurrency } from '@/lib/billing/currency';
+import { currenciesOf, startingPrice } from '@/lib/billing/plans';
+import { moneyFontLinks } from '@/lib/platform/fonts';
+
+/* How long the home page waits for the plan catalogue before leaving the price line out. */
+const PRICE_WAIT_MS = 1_500;
 import { cue } from '@/lib/platform/sounds';
 
 const commands = [
@@ -78,6 +85,17 @@ function CopyCommands() {
  * the same single action again. The cryptography is one click away, on the
  * security page, for the people who want it.
  */
+
+/* The questions, the cost one with the price line when the server sells plans. */
+const faqFor = (price: string | null | undefined) =>
+    faq.map((item) =>
+        price && item.q === 'What does it cost?'
+            ? {
+                  ...item,
+                  a: `${price} ${item.a.replace('It starts free, and inviting', 'Inviting')}`,
+              }
+            : item,
+    );
 
 const faq = [
     {
@@ -176,7 +194,33 @@ const steps = [
 ];
 
 export const Route = createFileRoute('/')({
-    loader: () => ({ origin: publicOrigin() }),
+    loader: async ({ context }) => {
+        // The price line in the visitor's currency, as the pricing page picks it. None on a server
+        // that sells nothing, when the catalogue can't be read, or when it takes longer than
+        // PRICE_WAIT_MS: the page never waits on the billing provider for one line.
+        const quote = context.billingEnabled
+            ? await Promise.race([
+                  Promise.all([
+                      context.queryClient.ensureQueryData(catalogueQueryOptions),
+                      context.queryClient.ensureQueryData(localeHintQueryOptions),
+                  ]).then(
+                      ([catalogue, hint]) => {
+                          const currencies = currenciesOf(catalogue.plans);
+                          const currency = pickCurrency({
+                              hint,
+                              available: currencies,
+                              fallback: currencies[0] ?? 'usd',
+                          });
+                          const price = startingPrice(catalogue, currency);
+                          return price && { price, currency };
+                      },
+                      () => null,
+                  ),
+                  new Promise<null>((resolve) => setTimeout(() => resolve(null), PRICE_WAIT_MS)),
+              ])
+            : null;
+        return { origin: publicOrigin(), price: quote?.price ?? null, currency: quote?.currency };
+    },
     headers: () => ({ 'Cache-Control': 'private, no-store', Vary: 'Cookie' }),
     head: ({ loaderData }) =>
         loaderData
@@ -185,7 +229,11 @@ export const Route = createFileRoute('/')({
                       ...publicSocialMeta(loaderData.origin),
                       { property: 'og:url', content: loaderData.origin },
                   ],
-                  links: [{ rel: 'canonical', href: loaderData.origin }],
+                  // The price line's currency glyph (₹, say) loads with the page, as on /pricing.
+                  links: [
+                      { rel: 'canonical', href: loaderData.origin },
+                      ...(loaderData.price ? moneyFontLinks(loaderData.currency) : []),
+                  ],
                   scripts: [
                       ...structuredData(loaderData.origin),
                       {
@@ -193,7 +241,7 @@ export const Route = createFileRoute('/')({
                           children: JSON.stringify({
                               '@context': 'https://schema.org',
                               '@type': 'FAQPage',
-                              mainEntity: faq.map(({ q, a }) => ({
+                              mainEntity: faqFor(loaderData.price?.line).map(({ q, a }) => ({
                                   '@type': 'Question',
                                   name: q,
                                   acceptedAnswer: { '@type': 'Answer', text: a },
@@ -208,6 +256,7 @@ export const Route = createFileRoute('/')({
 
 function LandingPage() {
     const { billingEnabled, playStoreUrl, appStoreUrl } = Route.useRouteContext();
+    const { price } = Route.useLoaderData();
     const latest = posts[0];
     return (
         <SitePage identity="home">
@@ -255,6 +304,18 @@ function LandingPage() {
                                     </TextLink>
                                 )}
                             </div>
+                            {/* What it costs, in one line, for anyone (or any answer engine) asking. */}
+                            {price && (
+                                <p className="text-[15px] text-foreground max-sm:text-center">
+                                    {price.paid}{' '}
+                                    <Link
+                                        to="/pricing"
+                                        className="font-semibold text-primary underline-offset-4 hover:text-primary-hover hover:underline"
+                                    >
+                                        See plans
+                                    </Link>
+                                </p>
+                            )}
                         </div>
                     </section>
                 </div>
@@ -444,7 +505,7 @@ function LandingPage() {
                         )}
                     >
                         <H2 id="faq-title">Questions people ask</H2>
-                        <Faq items={faq} />
+                        <Faq items={faqFor(price?.line)} />
                     </div>
                 </section>
 
