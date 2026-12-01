@@ -6,16 +6,16 @@ import { updated as roadmapUpdated } from '@/content/roadmap';
 
 /*
  * A page gets a lastmod only where the code records when its content last
- * changed: a comparison's `checked` date (shown on the page, moved whenever
- * its facts are) and the roadmap's `updated` (moved by every roadmap change).
- * A post's `date` is when it was published, not when it was last edited, so
- * posts and the blog index go without one: search engines stop trusting a
- * lastmod that doesn't move when the page does.
+ * changed, and only the roadmap does: AGENTS.md has every roadmap change move
+ * its `updated`. A post's `date` is when it was published and a comparison's
+ * `checked` is when the other service's facts were verified; both stay put
+ * through later edits, so those pages go without one. Search engines stop
+ * trusting a lastmod that doesn't move when the page does.
  */
 const pages: { path: string; lastmod?: string }[] = [
     { path: '/' },
     { path: '/about' },
-    ...comparisons.map((entry) => ({ path: `/vs/${entry.slug}`, lastmod: entry.checked })),
+    ...comparisons.map((entry) => ({ path: `/vs/${entry.slug}` })),
     { path: '/blog' },
     ...posts.map((post) => ({ path: `/blog/${post.slug}` })),
     { path: '/security' },
