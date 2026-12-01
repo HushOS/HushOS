@@ -1,0 +1,61 @@
+apps/ios/App/Viewers/ExtractSheet.swift
+  s_c60e24772e04af::t_c98001c401b520 26-28,65-70,90-92,152-158,161,165-168,182,186,196-201
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Extract.swift
+  s_c60e24772e04af::t_c6a0640f7f2d23 145-150,153,233-234,244
+apps/web/src/lib/archives/differential.ts
+  s_c60e24772e04af::t_7ab330c7ea035c 303-315,337
+apps/web/src/lib/archives/session.test.ts
+  s_c60e24772e04af::t_acf0429ecff0fc 49-61
+apps/web/src/lib/archives/session.ts
+  s_c60e24772e04af::t_aa1ff831ff018d 9,66,69-72,93-97,107,395
+apps/web/src/lib/archives/tar-archive.test.ts
+  s_c60e24772e04af::t_e384df1e756320 6,20,136,139-237
+apps/web/src/lib/archives/tar-archive.ts
+  s_c60e24772e04af::t_e72b789858d541 1,250-257,261-262,264-273,275-276,280-281,283-347,353
+apps/web/src/lib/extract/engine.ts
+  s_c60e24772e04af::t_50a93065fdccf1 32
+apps/web/src/lib/extract/plan.ts
+  s_c60e24772e04af::t_522e5dc718c964 88-89,248-250
+crates/hushos-core/AGENTS.md
+  s_c60e24772e04af::t_ce439937a8a485 1407
+crates/hushos-core/src/tools/archive.rs
+  s_c60e24772e04af::t_ad59a36082d57b 1673
+crates/hushos-core/src/tools/extract.rs
+  s_c60e24772e04af::t_dc4303217f789e 142-143,273-277,413-414,436,446
+crates/hushos-core/src/tools/extract/tests.rs
+  s_c60e24772e04af::t_3bca0ed3a7c411 274
+crates/hushos-core/src/tools/tar.rs
+  s_1be12e037f136f::t_4a66c290aafd82 873-879
+crates/hushos-core/src/tools/tar/tests.rs
+  s_c60e24772e04af::t_46d05d35ad6b8a 645-672
+docs/file-tools-design.md
+  s_c60e24772e04af::t_05951fb6b0eb6f 703-704,706,710-711,713,723
+e2e/fixtures/archives/make-tar.ts
+  s_c60e24772e04af::t_51a4554bee91fc 593-608,988-1001
+e2e/fixtures/archives/tar/tar.json
+  s_c60e24772e04af::t_7332d55a097d4f 1142-1165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1f02bc100c7228547fe152af36167a4a133afc1e",
+  "prompts": {},
+  "sessions": {
+    "s_1be12e037f136f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2318d-d7f3-7920-a005-838078c39e19",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
