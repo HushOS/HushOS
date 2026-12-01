@@ -181,6 +181,9 @@ fun ArchiveScreen(model: DriveViewModel, browse: ArchiveBrowse, close: () -> Uni
                             Button(onClick = browse::load) { Text(ArchiveWords.TRY_AGAIN) }
                         }
                     }
+                    browse.held -> Notice(ArchiveWords.archiveLarge(browse.subject.size ?: 0L), ArchiveWords.ARCHIVE_LARGE_RISK) {
+                        OutlinedButton(onClick = browse::listAnyway) { Text(ArchiveWords.CONTINUE) }
+                    }
                     current == null || tree == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                         CircularProgressIndicator(color = alpine.primary, modifier = Modifier.padding(top = 48.dp))
                     }

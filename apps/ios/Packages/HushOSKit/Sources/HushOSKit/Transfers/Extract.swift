@@ -24,13 +24,10 @@ public enum Extract {
      */
     static let streamBytes: UInt64 = 24 << 20
 
-    private static let types: Set<String> = ["application/zip", "application/x-zip-compressed"]
-
-    /* A zip, by its recorded type or its name: as the web's isExtractable. tar joins with (g). */
+    /* A zip, a tar or a tar.gz, by its recorded type or its name: as the web's isExtractable. */
     public static func takes(_ item: Opened) -> Bool {
         guard !item.isFolder else { return false }
-        if let mime = item.metadata.mime?.lowercased(), types.contains(mime) { return true }
-        return (item.name as NSString).pathExtension.lowercased() == "zip"
+        return ArchiveEntries.handles(name: item.name, mime: item.metadata.mime)
     }
 
     /* The new folder's name: the archive's without its extension. */

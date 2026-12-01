@@ -5,6 +5,7 @@ import { TOOL_FAILED, TOOL_WATCHDOG_MS } from '@/lib/tools/protocol';
 import { readAllowance, serveRanges, type RangeReader } from '@/lib/tools/ranges';
 import { createWatchdog, type Watchdog } from '@/lib/tools/watchdog';
 import { CHUNK_BYTES, type FromArchive, type ToArchive, type WireEntry } from './protocol';
+import type { ArchiveFormat } from './format';
 import { saveName as safeSaveName, ZIP_LIMITS } from './zip-format';
 import { entryRefusalWords, refusalWords } from './words';
 
@@ -209,7 +210,11 @@ export type ArchiveSession = ReturnType<typeof openArchive>;
  * Opens `reader` (the archive's bytes, from the download engine or memory) in a new archive
  * worker. The session owns the reader: it is closed with the session.
  */
-export function openArchive(reader: RangeReader, worker: () => Worker) {
+export function openArchive(
+    reader: RangeReader,
+    worker: () => Worker,
+    format: ArchiveFormat = 'zip',
+) {
     let instance: Worker | null = worker();
     const channel = new MessageChannel();
     let ended: Error | null = null;
@@ -441,10 +446,15 @@ export function openArchive(reader: RangeReader, worker: () => Worker) {
     };
     instance.onmessageerror = broken;
 
-    // The directory: at most the end records and the largest directory read.
-    grant(Math.min(reader.size, ZIP_LIMITS.directoryBytes + 128 * 1024));
+    // A zip's directory: at most the end records and the largest directory read. A tar's list: its
+    // headers, anywhere in it, or (a tar.gz) the whole of it decompressed once.
+    grant(
+        format === 'tar'
+            ? reader.size
+            : Math.min(reader.size, ZIP_LIMITS.directoryBytes + 128 * 1024),
+    );
     begin();
-    post({ type: 'open', size: reader.size, port: channel.port2 }, [channel.port2]);
+    post({ type: 'open', size: reader.size, port: channel.port2, format }, [channel.port2]);
 
     function ask(
         message: (id: number) => ToArchive,

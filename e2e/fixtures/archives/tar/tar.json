@@ -1,0 +1,1271 @@
+{
+    "about": "What HushOS makes of each tar fixture in this folder (docs/file-tools-design.md, feature (g)), on the web (apps/web/src/lib/archives/tar-archive.test.ts, apps/web/src/lib/extract/tar.test.ts) and in the core (crates/hushos-core/src/tools/tar/tests.rs). `list`: every entry in archive order, by its path as stored (pax and GNU long names applied), as a file, directory, link, special file (a device or FIFO) or an entry HushOS can't open (sparse, multi-volume), each file's size and SHA-256 from the bytes make-tar.ts wrote; or the refusal of the whole archive. `hidden`: Mac resource files the list leaves out. `extract`: as extract.json, the folders and files the new folder holds, what is left out and why, the Mac resource files left out quietly and the deepest path's parts; or the run's refusal. Written by make-tar.ts; never edit by hand.",
+    "canary": "HUSHOS-CANARY-TAR-7c2d41",
+    "fixtures": {
+        "basic.tar": {
+            "list": [
+                {
+                    "path": "docs/",
+                    "kind": "directory",
+                    "size": null
+                },
+                {
+                    "path": "docs/readme.txt",
+                    "kind": "file",
+                    "size": 58,
+                    "sha256": "ab53a394a3474f4e9b1a3d98a6d7b6169d59081d15b4d4476c02377d310e2222"
+                },
+                {
+                    "path": "docs/._readme.txt",
+                    "kind": "file",
+                    "size": null
+                },
+                {
+                    "path": "docs/notes/todo.md",
+                    "kind": "file",
+                    "size": 1786,
+                    "sha256": "804e32d5ad612b93183e4efdd144e1566d6de24ba8d63e1cb6fc7f9b75074062"
+                },
+                {
+                    "path": "empty/",
+                    "kind": "directory",
+                    "size": null
+                },
+                {
+                    "path": "empty.txt",
+                    "kind": "file",
+                    "size": 0,
+                    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                },
+                {
+                    "path": "pixel.png",
+                    "kind": "file",
+                    "size": 70,
+                    "sha256": "bc09c2590d2502c8ffaf1a3c09aa89df222e03d186a8daa0c7fce6321fb6e928"
+                },
+                {
+                    "path": "café/naïve.txt",
+                    "kind": "file",
+                    "size": 42,
+                    "sha256": "86a04a5a5e8f8d955eedddbc9baa6f826e0207cfe0153cf21ff4c69552b58323"
+                },
+                {
+                    "path": "prefixed/folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-/inside.txt",
+                    "kind": "file",
+                    "size": 62,
+                    "sha256": "762ddb69a31809dcc46ae80cbb38f7b5e61428bdbf966cb8d7e0d4252114906c"
+                },
+                {
+                    "path": "old.txt",
+                    "kind": "file",
+                    "size": 45,
+                    "sha256": "197f3f943b2b871feb90154619741871b0a1fb041c55612649a9275fb7f0fd6f"
+                },
+                {
+                    "path": "contig.bin",
+                    "kind": "file",
+                    "size": 43,
+                    "sha256": "84d4f12ee6c8ca74d30f038607659bbcffe9cd9788b6bed0b1af38626a564cf4"
+                },
+                {
+                    "path": "inner.tar",
+                    "kind": "file",
+                    "size": 10240,
+                    "sha256": "d51829075c2dfb8930f39a9353656f862076687023bf63ea37b5505f1f936ec6"
+                },
+                {
+                    "path": "notes.txt",
+                    "kind": "file",
+                    "size": 46,
+                    "sha256": "fe1b7f5355723c9da486ecb27a1d869399bf954a2d0e7e045fd18c589a7cfb9c"
+                }
+            ],
+            "hidden": 1,
+            "extract": {
+                "outcome": "ok",
+                "folders": [
+                    "docs",
+                    "docs/notes",
+                    "empty",
+                    "café",
+                    "prefixed",
+                    "prefixed/folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-"
+                ],
+                "files": [
+                    {
+                        "path": "docs/readme.txt",
+                        "size": 58,
+                        "sha256": "ab53a394a3474f4e9b1a3d98a6d7b6169d59081d15b4d4476c02377d310e2222"
+                    },
+                    {
+                        "path": "docs/notes/todo.md",
+                        "size": 1786,
+                        "sha256": "804e32d5ad612b93183e4efdd144e1566d6de24ba8d63e1cb6fc7f9b75074062"
+                    },
+                    {
+                        "path": "empty.txt",
+                        "size": 0,
+                        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                    },
+                    {
+                        "path": "pixel.png",
+                        "size": 70,
+                        "sha256": "bc09c2590d2502c8ffaf1a3c09aa89df222e03d186a8daa0c7fce6321fb6e928"
+                    },
+                    {
+                        "path": "café/naïve.txt",
+                        "size": 42,
+                        "sha256": "86a04a5a5e8f8d955eedddbc9baa6f826e0207cfe0153cf21ff4c69552b58323"
+                    },
+                    {
+                        "path": "prefixed/folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-/inside.txt",
+                        "size": 62,
+                        "sha256": "762ddb69a31809dcc46ae80cbb38f7b5e61428bdbf966cb8d7e0d4252114906c"
+                    },
+                    {
+                        "path": "old.txt",
+                        "size": 45,
+                        "sha256": "197f3f943b2b871feb90154619741871b0a1fb041c55612649a9275fb7f0fd6f"
+                    },
+                    {
+                        "path": "contig.bin",
+                        "size": 43,
+                        "sha256": "84d4f12ee6c8ca74d30f038607659bbcffe9cd9788b6bed0b1af38626a564cf4"
+                    },
+                    {
+                        "path": "inner.tar",
+                        "size": 10240,
+                        "sha256": "d51829075c2dfb8930f39a9353656f862076687023bf63ea37b5505f1f936ec6"
+                    },
+                    {
+                        "path": "notes.txt",
+                        "size": 46,
+                        "sha256": "fe1b7f5355723c9da486ecb27a1d869399bf954a2d0e7e045fd18c589a7cfb9c"
+                    }
+                ],
+                "mac": 1,
+                "depth": 3,
+                "left": []
+            }
+        },
+        "basic.tar.gz": {
+            "list": [
+                {
+                    "path": "docs/",
+                    "kind": "directory",
+                    "size": null
+                },
+                {
+                    "path": "docs/readme.txt",
+                    "kind": "file",
+                    "size": 58,
+                    "sha256": "ab53a394a3474f4e9b1a3d98a6d7b6169d59081d15b4d4476c02377d310e2222"
+                },
+                {
+                    "path": "docs/._readme.txt",
+                    "kind": "file",
+                    "size": null
+                },
+                {
+                    "path": "docs/notes/todo.md",
+                    "kind": "file",
+                    "size": 1786,
+                    "sha256": "804e32d5ad612b93183e4efdd144e1566d6de24ba8d63e1cb6fc7f9b75074062"
+                },
+                {
+                    "path": "empty/",
+                    "kind": "directory",
+                    "size": null
+                },
+                {
+                    "path": "empty.txt",
+                    "kind": "file",
+                    "size": 0,
+                    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                },
+                {
+                    "path": "pixel.png",
+                    "kind": "file",
+                    "size": 70,
+                    "sha256": "bc09c2590d2502c8ffaf1a3c09aa89df222e03d186a8daa0c7fce6321fb6e928"
+                },
+                {
+                    "path": "café/naïve.txt",
+                    "kind": "file",
+                    "size": 42,
+                    "sha256": "86a04a5a5e8f8d955eedddbc9baa6f826e0207cfe0153cf21ff4c69552b58323"
+                },
+                {
+                    "path": "prefixed/folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-/inside.txt",
+                    "kind": "file",
+                    "size": 62,
+                    "sha256": "762ddb69a31809dcc46ae80cbb38f7b5e61428bdbf966cb8d7e0d4252114906c"
+                },
+                {
+                    "path": "old.txt",
+                    "kind": "file",
+                    "size": 45,
+                    "sha256": "197f3f943b2b871feb90154619741871b0a1fb041c55612649a9275fb7f0fd6f"
+                },
+                {
+                    "path": "contig.bin",
+                    "kind": "file",
+                    "size": 43,
+                    "sha256": "84d4f12ee6c8ca74d30f038607659bbcffe9cd9788b6bed0b1af38626a564cf4"
+                },
+                {
+                    "path": "inner.tar",
+                    "kind": "file",
+                    "size": 10240,
+                    "sha256": "d51829075c2dfb8930f39a9353656f862076687023bf63ea37b5505f1f936ec6"
+                },
+                {
+                    "path": "notes.txt",
+                    "kind": "file",
+                    "size": 46,
+                    "sha256": "fe1b7f5355723c9da486ecb27a1d869399bf954a2d0e7e045fd18c589a7cfb9c"
+                }
+            ],
+            "hidden": 1,
+            "extract": {
+                "outcome": "ok",
+                "folders": [
+                    "docs",
+                    "docs/notes",
+                    "empty",
+                    "café",
+                    "prefixed",
+                    "prefixed/folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-"
+                ],
+                "files": [
+                    {
+                        "path": "docs/readme.txt",
+                        "size": 58,
+                        "sha256": "ab53a394a3474f4e9b1a3d98a6d7b6169d59081d15b4d4476c02377d310e2222"
+                    },
+                    {
+                        "path": "docs/notes/todo.md",
+                        "size": 1786,
+                        "sha256": "804e32d5ad612b93183e4efdd144e1566d6de24ba8d63e1cb6fc7f9b75074062"
+                    },
+                    {
+                        "path": "empty.txt",
+                        "size": 0,
+                        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                    },
+                    {
+                        "path": "pixel.png",
+                        "size": 70,
+                        "sha256": "bc09c2590d2502c8ffaf1a3c09aa89df222e03d186a8daa0c7fce6321fb6e928"
+                    },
+                    {
+                        "path": "café/naïve.txt",
+                        "size": 42,
+                        "sha256": "86a04a5a5e8f8d955eedddbc9baa6f826e0207cfe0153cf21ff4c69552b58323"
+                    },
+                    {
+                        "path": "prefixed/folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-/inside.txt",
+                        "size": 62,
+                        "sha256": "762ddb69a31809dcc46ae80cbb38f7b5e61428bdbf966cb8d7e0d4252114906c"
+                    },
+                    {
+                        "path": "old.txt",
+                        "size": 45,
+                        "sha256": "197f3f943b2b871feb90154619741871b0a1fb041c55612649a9275fb7f0fd6f"
+                    },
+                    {
+                        "path": "contig.bin",
+                        "size": 43,
+                        "sha256": "84d4f12ee6c8ca74d30f038607659bbcffe9cd9788b6bed0b1af38626a564cf4"
+                    },
+                    {
+                        "path": "inner.tar",
+                        "size": 10240,
+                        "sha256": "d51829075c2dfb8930f39a9353656f862076687023bf63ea37b5505f1f936ec6"
+                    },
+                    {
+                        "path": "notes.txt",
+                        "size": 46,
+                        "sha256": "fe1b7f5355723c9da486ecb27a1d869399bf954a2d0e7e045fd18c589a7cfb9c"
+                    }
+                ],
+                "mac": 1,
+                "depth": 3,
+                "left": []
+            }
+        },
+        "multi.tar.gz": {
+            "list": [
+                {
+                    "path": "docs/",
+                    "kind": "directory",
+                    "size": null
+                },
+                {
+                    "path": "docs/readme.txt",
+                    "kind": "file",
+                    "size": 58,
+                    "sha256": "ab53a394a3474f4e9b1a3d98a6d7b6169d59081d15b4d4476c02377d310e2222"
+                },
+                {
+                    "path": "docs/._readme.txt",
+                    "kind": "file",
+                    "size": null
+                },
+                {
+                    "path": "docs/notes/todo.md",
+                    "kind": "file",
+                    "size": 1786,
+                    "sha256": "804e32d5ad612b93183e4efdd144e1566d6de24ba8d63e1cb6fc7f9b75074062"
+                },
+                {
+                    "path": "empty/",
+                    "kind": "directory",
+                    "size": null
+                },
+                {
+                    "path": "empty.txt",
+                    "kind": "file",
+                    "size": 0,
+                    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                },
+                {
+                    "path": "pixel.png",
+                    "kind": "file",
+                    "size": 70,
+                    "sha256": "bc09c2590d2502c8ffaf1a3c09aa89df222e03d186a8daa0c7fce6321fb6e928"
+                },
+                {
+                    "path": "café/naïve.txt",
+                    "kind": "file",
+                    "size": 42,
+                    "sha256": "86a04a5a5e8f8d955eedddbc9baa6f826e0207cfe0153cf21ff4c69552b58323"
+                },
+                {
+                    "path": "prefixed/folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-/inside.txt",
+                    "kind": "file",
+                    "size": 62,
+                    "sha256": "762ddb69a31809dcc46ae80cbb38f7b5e61428bdbf966cb8d7e0d4252114906c"
+                },
+                {
+                    "path": "old.txt",
+                    "kind": "file",
+                    "size": 45,
+                    "sha256": "197f3f943b2b871feb90154619741871b0a1fb041c55612649a9275fb7f0fd6f"
+                },
+                {
+                    "path": "contig.bin",
+                    "kind": "file",
+                    "size": 43,
+                    "sha256": "84d4f12ee6c8ca74d30f038607659bbcffe9cd9788b6bed0b1af38626a564cf4"
+                },
+                {
+                    "path": "inner.tar",
+                    "kind": "file",
+                    "size": 10240,
+                    "sha256": "d51829075c2dfb8930f39a9353656f862076687023bf63ea37b5505f1f936ec6"
+                },
+                {
+                    "path": "notes.txt",
+                    "kind": "file",
+                    "size": 46,
+                    "sha256": "fe1b7f5355723c9da486ecb27a1d869399bf954a2d0e7e045fd18c589a7cfb9c"
+                }
+            ],
+            "hidden": 1,
+            "extract": {
+                "outcome": "ok",
+                "folders": [
+                    "docs",
+                    "docs/notes",
+                    "empty",
+                    "café",
+                    "prefixed",
+                    "prefixed/folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-"
+                ],
+                "files": [
+                    {
+                        "path": "docs/readme.txt",
+                        "size": 58,
+                        "sha256": "ab53a394a3474f4e9b1a3d98a6d7b6169d59081d15b4d4476c02377d310e2222"
+                    },
+                    {
+                        "path": "docs/notes/todo.md",
+                        "size": 1786,
+                        "sha256": "804e32d5ad612b93183e4efdd144e1566d6de24ba8d63e1cb6fc7f9b75074062"
+                    },
+                    {
+                        "path": "empty.txt",
+                        "size": 0,
+                        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                    },
+                    {
+                        "path": "pixel.png",
+                        "size": 70,
+                        "sha256": "bc09c2590d2502c8ffaf1a3c09aa89df222e03d186a8daa0c7fce6321fb6e928"
+                    },
+                    {
+                        "path": "café/naïve.txt",
+                        "size": 42,
+                        "sha256": "86a04a5a5e8f8d955eedddbc9baa6f826e0207cfe0153cf21ff4c69552b58323"
+                    },
+                    {
+                        "path": "prefixed/folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-folder-with-a-long-name-/inside.txt",
+                        "size": 62,
+                        "sha256": "762ddb69a31809dcc46ae80cbb38f7b5e61428bdbf966cb8d7e0d4252114906c"
+                    },
+                    {
+                        "path": "old.txt",
+                        "size": 45,
+                        "sha256": "197f3f943b2b871feb90154619741871b0a1fb041c55612649a9275fb7f0fd6f"
+                    },
+                    {
+                        "path": "contig.bin",
+                        "size": 43,
+                        "sha256": "84d4f12ee6c8ca74d30f038607659bbcffe9cd9788b6bed0b1af38626a564cf4"
+                    },
+                    {
+                        "path": "inner.tar",
+                        "size": 10240,
+                        "sha256": "d51829075c2dfb8930f39a9353656f862076687023bf63ea37b5505f1f936ec6"
+                    },
+                    {
+                        "path": "notes.txt",
+                        "size": 46,
+                        "sha256": "fe1b7f5355723c9da486ecb27a1d869399bf954a2d0e7e045fd18c589a7cfb9c"
+                    }
+                ],
+                "mac": 1,
+                "depth": 3,
+                "left": []
+            }
+        },
+        "headers.tar.gz": {
+            "list": [
+                {
+                    "path": "small/",
+                    "kind": "directory",
+                    "size": null
+                },
+                {
+                    "path": "small/one.txt",
+                    "kind": "file",
+                    "size": 30,
+                    "sha256": "64714afbe57db2c377bddab931fb74abd1a19225ea56f2765febd6c69e3d0717"
+                },
+                {
+                    "path": "small/two.txt",
+                    "kind": "file",
+                    "size": 30,
+                    "sha256": "023ee0cd367508b5521eb4d5d1725f1a14b940f2c39d7edac5ece4f231275606"
+                }
+            ],
+            "hidden": 0,
+            "extract": {
+                "outcome": "ok",
+                "folders": ["small"],
+                "files": [
+                    {
+                        "path": "small/one.txt",
+                        "size": 30,
+                        "sha256": "64714afbe57db2c377bddab931fb74abd1a19225ea56f2765febd6c69e3d0717"
+                    },
+                    {
+                        "path": "small/two.txt",
+                        "size": 30,
+                        "sha256": "023ee0cd367508b5521eb4d5d1725f1a14b940f2c39d7edac5ece4f231275606"
+                    }
+                ],
+                "depth": 2,
+                "left": [],
+                "mac": 0
+            }
+        },
+        "pax.tar": {
+            "list": [
+                {
+                    "path": "pax/long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-name.txt",
+                    "kind": "file",
+                    "size": 48,
+                    "sha256": "cccbaf8b8d3fd37c303c3a05f0671c6663a2c58b05aeaa7008607f4fb8ed3f2c"
+                },
+                {
+                    "path": "sized.bin",
+                    "kind": "file",
+                    "size": 1234,
+                    "sha256": "ab7719da6d1573f455c80c99da8c27242196b289f4a13357c60259400d66d482"
+                },
+                {
+                    "path": "after-global.txt",
+                    "kind": "file",
+                    "size": 59,
+                    "sha256": "c4b1a2936a3bb8d6873a2e0867f1256cd4503bf7039d0aecf7145bed64a04189"
+                },
+                {
+                    "path": "unicode/日本語.txt",
+                    "kind": "file",
+                    "size": 48,
+                    "sha256": "40ab4f47025380bef5645d287e8fee4b33f99311db9166a30e25a511c493fa68"
+                },
+                {
+                    "path": "paxlink",
+                    "kind": "link",
+                    "size": null
+                },
+                {
+                    "path": "sparse-pax.bin",
+                    "kind": "unsupported",
+                    "size": null
+                },
+                {
+                    "path": "last.txt",
+                    "kind": "file",
+                    "size": 47,
+                    "sha256": "deacb9a92b903c317bc68c3cac7c6345747cf9435ca5eec7261b846682e523f0"
+                }
+            ],
+            "hidden": 0,
+            "extract": {
+                "outcome": "method"
+            }
+        },
+        "gnu.tar": {
+            "list": [
+                {
+                    "path": "gnu/longlonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglong.txt",
+                    "kind": "file",
+                    "size": 51,
+                    "sha256": "1dd93b67fb5aeaca7370f588bff4fd1c504f49e21dc6811614c796db34fdd15c"
+                },
+                {
+                    "path": "gnulink",
+                    "kind": "link",
+                    "size": null
+                },
+                {
+                    "path": "b256.txt",
+                    "kind": "file",
+                    "size": 45,
+                    "sha256": "84a3bb451f1489167541322ea2ed6b78b70ade07f4e51c36465f59767e00380f"
+                },
+                {
+                    "path": "plain-gnu.txt",
+                    "kind": "file",
+                    "size": 41,
+                    "sha256": "7e3d6524e34c72a60f5b0395e0d05d6b396b322eb7b3059127b500e9f12d3401"
+                },
+                {
+                    "path": "gnu/ünïcödé.txt",
+                    "kind": "file",
+                    "size": 47,
+                    "sha256": "670e901c70e6f3874df9bfca6bebb1cb2f17a147fc46103813bc82007c2b7bb6"
+                }
+            ],
+            "hidden": 0,
+            "extract": {
+                "outcome": "ok",
+                "folders": ["gnu"],
+                "files": [
+                    {
+                        "path": "gnu/longlonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglong.txt",
+                        "size": 51,
+                        "sha256": "1dd93b67fb5aeaca7370f588bff4fd1c504f49e21dc6811614c796db34fdd15c"
+                    },
+                    {
+                        "path": "b256.txt",
+                        "size": 45,
+                        "sha256": "84a3bb451f1489167541322ea2ed6b78b70ade07f4e51c36465f59767e00380f"
+                    },
+                    {
+                        "path": "plain-gnu.txt",
+                        "size": 41,
+                        "sha256": "7e3d6524e34c72a60f5b0395e0d05d6b396b322eb7b3059127b500e9f12d3401"
+                    },
+                    {
+                        "path": "gnu/ünïcödé.txt",
+                        "size": 47,
+                        "sha256": "670e901c70e6f3874df9bfca6bebb1cb2f17a147fc46103813bc82007c2b7bb6"
+                    }
+                ],
+                "left": [
+                    {
+                        "path": "gnulink",
+                        "reason": "link"
+                    }
+                ],
+                "depth": 2,
+                "mac": 0
+            }
+        },
+        "v7.tar": {
+            "list": [
+                {
+                    "path": "v7/dir/",
+                    "kind": "directory",
+                    "size": null
+                },
+                {
+                    "path": "v7/file.txt",
+                    "kind": "file",
+                    "size": 36,
+                    "sha256": "807d49727da1be90d55422fe45f2e94c23adbde33404af2097ce61baa2343994"
+                },
+                {
+                    "path": "latin1-é.txt",
+                    "kind": "file",
+                    "size": 44,
+                    "sha256": "7156bc08be8016107d69228c33e3e846398609fc246ff32eb6b7c1309d5eb42a"
+                }
+            ],
+            "hidden": 0,
+            "extract": {
+                "outcome": "ok",
+                "folders": ["v7", "v7/dir"],
+                "files": [
+                    {
+                        "path": "v7/file.txt",
+                        "size": 36,
+                        "sha256": "807d49727da1be90d55422fe45f2e94c23adbde33404af2097ce61baa2343994"
+                    },
+                    {
+                        "path": "latin1-é.txt",
+                        "size": 44,
+                        "sha256": "7156bc08be8016107d69228c33e3e846398609fc246ff32eb6b7c1309d5eb42a"
+                    }
+                ],
+                "depth": 2,
+                "left": [],
+                "mac": 0
+            }
+        },
+        "links.tar": {
+            "list": [
+                {
+                    "path": "link",
+                    "kind": "link",
+                    "size": null
+                },
+                {
+                    "path": "link/evil.txt",
+                    "kind": "file",
+                    "size": 62,
+                    "sha256": "d1550eb800d0b76c7083a5148511f5f53b86068d5880ce50383200e2a5b8d354"
+                },
+                {
+                    "path": "hard",
+                    "kind": "link",
+                    "size": null
+                },
+                {
+                    "path": "chardev",
+                    "kind": "special",
+                    "size": null
+                },
+                {
+                    "path": "blockdev",
+                    "kind": "special",
+                    "size": null
+                },
+                {
+                    "path": "fifo",
+                    "kind": "special",
+                    "size": null
+                },
+                {
+                    "path": "regular.txt",
+                    "kind": "file",
+                    "size": 34,
+                    "sha256": "cec69fa27e86d0d737fa6a262f1ec14b639742816f8130f4a3d0733c35e12360"
+                },
+                {
+                    "path": "setuid",
+                    "kind": "file",
+                    "size": 52,
+                    "sha256": "1a9c29560039d937063b4e39efc045dd54f47f1a8a452677eec81023f9e16e80"
+                },
+                {
+                    "path": "dirlink/",
+                    "kind": "link",
+                    "size": null
+                }
+            ],
+            "hidden": 0,
+            "extract": {
+                "outcome": "ok",
+                "folders": ["link"],
+                "files": [
+                    {
+                        "path": "link/evil.txt",
+                        "size": 62,
+                        "sha256": "d1550eb800d0b76c7083a5148511f5f53b86068d5880ce50383200e2a5b8d354"
+                    },
+                    {
+                        "path": "regular.txt",
+                        "size": 34,
+                        "sha256": "cec69fa27e86d0d737fa6a262f1ec14b639742816f8130f4a3d0733c35e12360"
+                    },
+                    {
+                        "path": "setuid",
+                        "size": 52,
+                        "sha256": "1a9c29560039d937063b4e39efc045dd54f47f1a8a452677eec81023f9e16e80"
+                    }
+                ],
+                "left": [
+                    {
+                        "path": "link",
+                        "reason": "link"
+                    },
+                    {
+                        "path": "hard",
+                        "reason": "link"
+                    },
+                    {
+                        "path": "chardev",
+                        "reason": "special"
+                    },
+                    {
+                        "path": "blockdev",
+                        "reason": "special"
+                    },
+                    {
+                        "path": "fifo",
+                        "reason": "special"
+                    },
+                    {
+                        "path": "dirlink/",
+                        "reason": "link"
+                    }
+                ],
+                "depth": 2,
+                "mac": 0
+            }
+        },
+        "paths.tar": {
+            "list": [
+                {
+                    "path": "../evil.txt",
+                    "kind": "file",
+                    "size": 37,
+                    "sha256": "c17656911b7c26f258324546c28a397bc833a59dda54026193189ea4e4bfede9"
+                },
+                {
+                    "path": "ok/../../escape.txt",
+                    "kind": "file",
+                    "size": 45,
+                    "sha256": "2882e7f857c6f7792af806331163899bf23e6abfc9c496d7dfe2ef04735c595f"
+                },
+                {
+                    "path": "..\\win-escape.txt",
+                    "kind": "file",
+                    "size": 43,
+                    "sha256": "54a13659c42c4a14a5643f8e3a0c243c1c827772cc0d99d4ea90f5ecba9e5738"
+                },
+                {
+                    "path": "/etc/passwd",
+                    "kind": "file",
+                    "size": 37,
+                    "sha256": "cf5f66cf3b490e81b750c2d85840a183da1cfc2dd0540c4a7077c4e232272e4c"
+                },
+                {
+                    "path": "\\rooted.txt",
+                    "kind": "file",
+                    "size": 37,
+                    "sha256": "ba937aef89cd346eaa3c134a7671c0169ff06dd77331c9380e0ace284aac36e2"
+                },
+                {
+                    "path": "C:\\Windows\\win.ini",
+                    "kind": "file",
+                    "size": 44,
+                    "sha256": "fdacb0f42998621a3894015713f26f5ba05fc12eecd1e3dd84c91ba4a02cf902"
+                },
+                {
+                    "path": "d:relative.txt",
+                    "kind": "file",
+                    "size": 40,
+                    "sha256": "d95fa6634cdd45af299aff82491e1ae3cb0819c7cb023928c0c9b77d6ba2ff98"
+                },
+                {
+                    "path": "\\\\server\\share\\unc.txt",
+                    "kind": "file",
+                    "size": 48,
+                    "sha256": "eade20aadece03973f079750bffa0b02559e4a3b17f645abb8757c79b8e11b9f"
+                },
+                {
+                    "path": "//server/share/unc2.txt",
+                    "kind": "file",
+                    "size": 49,
+                    "sha256": "215063e6c1a5180355931dacf93ced0c0ba6875365a27a2e338a68ac21498b03"
+                },
+                {
+                    "path": "dir\\sub\\back.txt",
+                    "kind": "file",
+                    "size": 42,
+                    "sha256": "df143d8d5f1edf31ade634fc3293e7cc52aeb237d167f6e07dfd6dcd8f71c97c"
+                },
+                {
+                    "path": "./dot/./file.txt",
+                    "kind": "file",
+                    "size": 42,
+                    "sha256": "ca7a79db967bcf28ebb1d4af339d0201764c773c583a3c85e9aba0cdc390f980"
+                },
+                {
+                    "path": "twice//slashes.txt",
+                    "kind": "file",
+                    "size": 44,
+                    "sha256": "a525831f1101804aab1b6685db52c3882bf5ec4dedb484428296577f9abc367b"
+                },
+                {
+                    "path": "CON.txt",
+                    "kind": "file",
+                    "size": 33,
+                    "sha256": "3809359d7612392ee0d3d2317e0943ed12bae1bfcdf9b816f5b5429586a5b6ab"
+                },
+                {
+                    "path": "lpt1",
+                    "kind": "file",
+                    "size": 30,
+                    "sha256": "95d6bfe98f25cedf2b9d398d8571faa491237e04610e5b63a574acbf34d4e039"
+                },
+                {
+                    "path": "com9.log",
+                    "kind": "file",
+                    "size": 34,
+                    "sha256": "74341a6d408886a5e26e4bc5c7ea4806d2784bac474e7db2e710a76fba869ff5"
+                },
+                {
+                    "path": "PRN",
+                    "kind": "file",
+                    "size": 29,
+                    "sha256": "00818ac9423d6014d64e2dfb50f416ff5f5ba0ddc339285864c13870399cf38e"
+                },
+                {
+                    "path": "bidi‮gnp.exe",
+                    "kind": "file",
+                    "size": 40,
+                    "sha256": "540072c1c92e57e228046c841dae377e2ea17b0e41714aad9d6d3e4871d71203"
+                },
+                {
+                    "path": "iso⁧late.txt",
+                    "kind": "file",
+                    "size": 40,
+                    "sha256": "d0524481e15e39e8a34773b71c75dfcae5ce8fc4ec4c050cfdf03a30086a6d75"
+                },
+                {
+                    "path": "tab\there.txt",
+                    "kind": "file",
+                    "size": 38,
+                    "sha256": "06091317efe938e4b58214af5cae69e79fea8ca94ed2e529602470442b395508"
+                },
+                {
+                    "path": " spaced .txt ",
+                    "kind": "file",
+                    "size": 39,
+                    "sha256": "0b3d491d3aa590ce5bbb34f411ca33f6ce235271f11112c6bb185aeb06bb4c9c"
+                },
+                {
+                    "path": ".hidden",
+                    "kind": "file",
+                    "size": 33,
+                    "sha256": "d849e65d50a968f08c2e73b7ec6975a3f50147676c4ae98d8bc12d306247445c"
+                },
+                {
+                    "path": "é-nfd.txt",
+                    "kind": "file",
+                    "size": 37,
+                    "sha256": "36d9b64688eff03f283b2039a0858f8ff4a0fe554ab8ef108fded6d777b3193e"
+                },
+                {
+                    "path": "é-nfd.txt",
+                    "kind": "file",
+                    "size": 36,
+                    "sha256": "e7ea49d2ba108534a7069f1d71cbb766332dbcb85a6c99ddbf30b8eef4c3af9e"
+                },
+                {
+                    "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt",
+                    "kind": "file",
+                    "size": 330,
+                    "sha256": "d8a1180afdf4ebd85b650728f14559b75856d50786ede3de04e737a0c88c69e1"
+                },
+                {
+                    "path": "p0/p1/p2/p3/p4/p5/p6/p7/p8/p9/p10/p11/p12/p13/p14/p15/p16/p17/p18/p19/p20/p21/p22/p23/p24/p25/p26/p27/p28/p29/p30/p31/deep.txt",
+                    "kind": "file",
+                    "size": 152,
+                    "sha256": "c07aa8da5ecac734b66beb6bdbe26b1d531e2a449530950ad58fcd304919a517"
+                },
+                {
+                    "path": "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26/q27/q28/q29/q30/ok.txt",
+                    "kind": "file",
+                    "size": 146,
+                    "sha256": "037ee84682c524992601255e59cf6b40e6ef734e4daefe513b76419b2154de61"
+                },
+                {
+                    "path": "question?.txt",
+                    "kind": "file",
+                    "size": 39,
+                    "sha256": "d8f1a5961672f57d7be4b8e41d2deda4c2675659c03e7a96084907a687f54241"
+                },
+                {
+                    "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt",
+                    "kind": "file",
+                    "size": 330,
+                    "sha256": "d8a1180afdf4ebd85b650728f14559b75856d50786ede3de04e737a0c88c69e1"
+                },
+                {
+                    "path": "../pax-escape.txt",
+                    "kind": "file",
+                    "size": 40,
+                    "sha256": "f265c97bc39934f139f0dac6b642e6ae252e4c5d524f77388fe677685f1307e8"
+                },
+                {
+                    "path": "long/../../escape-long.txt",
+                    "kind": "file",
+                    "size": 40,
+                    "sha256": "6d7c90ec1227dd9da60e7b45390f9d65f8a64134d658c49832d713484d83d956"
+                }
+            ],
+            "hidden": 0,
+            "extract": {
+                "outcome": "ok",
+                "folders": [
+                    "dir",
+                    "dir/sub",
+                    "dot",
+                    "twice",
+                    "q0",
+                    "q0/q1",
+                    "q0/q1/q2",
+                    "q0/q1/q2/q3",
+                    "q0/q1/q2/q3/q4",
+                    "q0/q1/q2/q3/q4/q5",
+                    "q0/q1/q2/q3/q4/q5/q6",
+                    "q0/q1/q2/q3/q4/q5/q6/q7",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26/q27",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26/q27/q28",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26/q27/q28/q29",
+                    "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26/q27/q28/q29/q30"
+                ],
+                "files": [
+                    {
+                        "path": "dir/sub/back.txt",
+                        "size": 42,
+                        "sha256": "df143d8d5f1edf31ade634fc3293e7cc52aeb237d167f6e07dfd6dcd8f71c97c"
+                    },
+                    {
+                        "path": "dot/file.txt",
+                        "size": 42,
+                        "sha256": "ca7a79db967bcf28ebb1d4af339d0201764c773c583a3c85e9aba0cdc390f980"
+                    },
+                    {
+                        "path": "twice/slashes.txt",
+                        "size": 44,
+                        "sha256": "a525831f1101804aab1b6685db52c3882bf5ec4dedb484428296577f9abc367b"
+                    },
+                    {
+                        "path": "_CON.txt",
+                        "size": 33,
+                        "sha256": "3809359d7612392ee0d3d2317e0943ed12bae1bfcdf9b816f5b5429586a5b6ab"
+                    },
+                    {
+                        "path": "_lpt1",
+                        "size": 30,
+                        "sha256": "95d6bfe98f25cedf2b9d398d8571faa491237e04610e5b63a574acbf34d4e039"
+                    },
+                    {
+                        "path": "_com9.log",
+                        "size": 34,
+                        "sha256": "74341a6d408886a5e26e4bc5c7ea4806d2784bac474e7db2e710a76fba869ff5"
+                    },
+                    {
+                        "path": "_PRN",
+                        "size": 29,
+                        "sha256": "00818ac9423d6014d64e2dfb50f416ff5f5ba0ddc339285864c13870399cf38e"
+                    },
+                    {
+                        "path": "bidi_gnp.exe",
+                        "size": 40,
+                        "sha256": "540072c1c92e57e228046c841dae377e2ea17b0e41714aad9d6d3e4871d71203"
+                    },
+                    {
+                        "path": "iso_late.txt",
+                        "size": 40,
+                        "sha256": "d0524481e15e39e8a34773b71c75dfcae5ce8fc4ec4c050cfdf03a30086a6d75"
+                    },
+                    {
+                        "path": "tab_here.txt",
+                        "size": 38,
+                        "sha256": "06091317efe938e4b58214af5cae69e79fea8ca94ed2e529602470442b395508"
+                    },
+                    {
+                        "path": "spaced .txt",
+                        "size": 39,
+                        "sha256": "0b3d491d3aa590ce5bbb34f411ca33f6ce235271f11112c6bb185aeb06bb4c9c"
+                    },
+                    {
+                        "path": ".hidden",
+                        "size": 33,
+                        "sha256": "d849e65d50a968f08c2e73b7ec6975a3f50147676c4ae98d8bc12d306247445c"
+                    },
+                    {
+                        "path": "é-nfd.txt",
+                        "size": 37,
+                        "sha256": "36d9b64688eff03f283b2039a0858f8ff4a0fe554ab8ef108fded6d777b3193e"
+                    },
+                    {
+                        "path": "é-nfd (2).txt",
+                        "size": 36,
+                        "sha256": "e7ea49d2ba108534a7069f1d71cbb766332dbcb85a6c99ddbf30b8eef4c3af9e"
+                    },
+                    {
+                        "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt",
+                        "size": 330,
+                        "sha256": "d8a1180afdf4ebd85b650728f14559b75856d50786ede3de04e737a0c88c69e1"
+                    },
+                    {
+                        "path": "q0/q1/q2/q3/q4/q5/q6/q7/q8/q9/q10/q11/q12/q13/q14/q15/q16/q17/q18/q19/q20/q21/q22/q23/q24/q25/q26/q27/q28/q29/q30/ok.txt",
+                        "size": 146,
+                        "sha256": "037ee84682c524992601255e59cf6b40e6ef734e4daefe513b76419b2154de61"
+                    },
+                    {
+                        "path": "question_.txt",
+                        "size": 39,
+                        "sha256": "d8f1a5961672f57d7be4b8e41d2deda4c2675659c03e7a96084907a687f54241"
+                    },
+                    {
+                        "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (2).txt",
+                        "size": 330,
+                        "sha256": "d8a1180afdf4ebd85b650728f14559b75856d50786ede3de04e737a0c88c69e1"
+                    }
+                ],
+                "left": [
+                    {
+                        "path": "../evil.txt",
+                        "reason": "unsafe-path"
+                    },
+                    {
+                        "path": "ok/../../escape.txt",
+                        "reason": "unsafe-path"
+                    },
+                    {
+                        "path": "..\\win-escape.txt",
+                        "reason": "unsafe-path"
+                    },
+                    {
+                        "path": "/etc/passwd",
+                        "reason": "unsafe-path"
+                    },
+                    {
+                        "path": "\\rooted.txt",
+                        "reason": "unsafe-path"
+                    },
+                    {
+                        "path": "C:\\Windows\\win.ini",
+                        "reason": "unsafe-path"
+                    },
+                    {
+                        "path": "d:relative.txt",
+                        "reason": "unsafe-path"
+                    },
+                    {
+                        "path": "\\\\server\\share\\unc.txt",
+                        "reason": "unsafe-path"
+                    },
+                    {
+                        "path": "//server/share/unc2.txt",
+                        "reason": "unsafe-path"
+                    },
+                    {
+                        "path": "p0/p1/p2/p3/p4/p5/p6/p7/p8/p9/p10/p11/p12/p13/p14/p15/p16/p17/p18/p19/p20/p21/p22/p23/p24/p25/p26/p27/p28/p29/p30/p31/deep.txt",
+                        "reason": "too-deep"
+                    },
+                    {
+                        "path": "../pax-escape.txt",
+                        "reason": "unsafe-path"
+                    },
+                    {
+                        "path": "long/../../escape-long.txt",
+                        "reason": "unsafe-path"
+                    }
+                ],
+                "depth": 32,
+                "mac": 0
+            }
+        },
+        "sparse.tar": {
+            "list": [
+                {
+                    "path": "sparse.bin",
+                    "kind": "unsupported",
+                    "size": null
+                },
+                {
+                    "path": "ok.txt",
+                    "kind": "file",
+                    "size": 48,
+                    "sha256": "9a84e5eb8503411d1cb359e54f0d958e983630523458558966f269aa4ee653fc"
+                }
+            ],
+            "hidden": 0,
+            "extract": {
+                "outcome": "method"
+            }
+        },
+        "multivolume.tar": {
+            "list": [
+                {
+                    "path": "Volume 2",
+                    "kind": "unsupported",
+                    "size": null
+                },
+                {
+                    "path": "continued.bin",
+                    "kind": "unsupported",
+                    "size": null
+                },
+                {
+                    "path": "ok.txt",
+                    "kind": "file",
+                    "size": 50,
+                    "sha256": "972ba7ad9e30c7de2d0e44863d0ccfa97fde4bfda3c92e046f5b6cb1fba256a8"
+                }
+            ],
+            "hidden": 0,
+            "extract": {
+                "outcome": "method"
+            }
+        },
+        "empty.tar": {
+            "list": [],
+            "hidden": 0,
+            "extract": {
+                "outcome": "empty"
+            }
+        },
+        "checksum.tar": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "truncated.tar": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "link-size.tar": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "pax-bad.tar": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "pax-huge.tar.gz": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "longname-huge.tar.gz": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "zeros.tar.gz": {
+            "list": {
+                "refused": "gzip-ratio"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "gzip-ratio"
+            }
+        },
+        "bad-crc.tar.gz": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "bad-size.tar.gz": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "trailing.tar.gz": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "zero-padded.tar.gz": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "truncated.tar.gz": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        }
+    }
+}

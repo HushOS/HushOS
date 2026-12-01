@@ -116,7 +116,7 @@ class ArchiveTreeTest {
 
     @Test fun anItemsOwnDamageBlamesTheItemNotTheArchive() {
         assertEquals("This item is damaged, or isn’t something HushOS can read.", ArchiveWords.refusal("damaged", entry = true))
-        assertEquals("This archive is damaged, or isn’t a zip archive HushOS can read.", ArchiveWords.refusal("damaged"))
+        assertEquals("This archive is damaged, or isn’t an archive HushOS can read.", ArchiveWords.refusal("damaged"))
         // Every other code reads the same either way.
         assertEquals(ArchiveWords.refusal("crc"), ArchiveWords.refusal("crc", entry = true))
     }

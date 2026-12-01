@@ -52,6 +52,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { formatBytes, formatWhen, nodeSize } from '@/lib/drive/drive';
+import { archiveFormatOf } from '@/lib/archives/format';
 import { languageFor } from '@/lib/viewers/highlight';
 import {
     holdUrl,
@@ -719,8 +720,13 @@ export function PreviewBody({
     // The large-file card's choices, for this viewing only: the body is keyed by version.
     const [opened, setOpened] = useState(false);
     const [textWhole, setTextWhole] = useState(false);
-    // Images and Office files wait behind the card, before any chunk or renderer loads.
-    const cardKind = kind === 'image' || kind === 'office' ? kind : null;
+    // Images, Office files and large tars wait behind the card, before any chunk or renderer loads.
+    const cardKind =
+        kind === 'image' || kind === 'office'
+            ? kind
+            : kind === 'archive' && archiveFormatOf(node.name, node.metadata?.mime) === 'tar'
+              ? 'archive'
+              : null;
     const stage = cardKind ? largeFileStage(cardKind, size) : 'fine';
     const held = stage === 'ceiling' || (stage === 'offer' && !opened);
     useFocusWhenShown(opened || textWhole);
@@ -764,7 +770,7 @@ export function PreviewBody({
     const textLimit = textWhole ? TEXT_CEILING : PREVIEW_LIMITS.text;
     const loadWhole = () => setTextWhole(true);
     if (kind === 'none' && !sniff) return <NoPreview node={node} onDownload={download} />;
-    if (kind === 'archive')
+    if (kind === 'archive' && !held)
         return (
             <Suspense fallback={<Opening />}>
                 <ArchiveView node={node} onDownload={download} />

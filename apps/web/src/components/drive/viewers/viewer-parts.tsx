@@ -66,6 +66,13 @@ const largeWords: Record<
         ceiling: (size) => viewerWords.tooLarge(size),
         ceilingNext: viewerWords.elsewhere,
     },
+    archive: {
+        lead: (size) => `This archive is ${formatBytes(size)}.`,
+        risk: 'Listing what’s inside reads all of it, which may be slow.',
+        action: 'Open anyway',
+        ceiling: (size) => viewerWords.tooLarge(size),
+        ceilingNext: viewerWords.elsewhere,
+    },
 };
 
 /* An image chosen with Open anyway that the browser then couldn't decode. */
@@ -88,7 +95,7 @@ export function LargeFile({
     icon,
     onDownload,
 }: {
-    kind: 'image' | 'office';
+    kind: 'image' | 'office' | 'archive';
     size: number;
     stage: Exclude<LargeFileStage, 'fine'>;
     onContinue: () => void;

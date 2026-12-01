@@ -22,6 +22,12 @@ describe('largeFileStage', () => {
         });
     }
 
+    it('lists a tar up to 512 MiB at once, and past it only once asked, however large', () => {
+        expect(largeFileStage('archive', 512 * MiB, desktop)).toBe('fine');
+        expect(largeFileStage('archive', 512 * MiB + 1, desktop)).toBe('offer');
+        expect(largeFileStage('archive', 64 * 1024 * MiB, desktop)).toBe('offer');
+    });
+
     it('leaves a file whose size is unreadable to its own error, not the ceiling card', () => {
         expect(largeFileStage('image', Number.NaN, desktop)).toBe('fine');
         expect(largeFileStage('text', Number.POSITIVE_INFINITY, desktop)).toBe('fine');

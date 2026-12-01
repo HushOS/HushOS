@@ -38,7 +38,18 @@ import kotlin.coroutines.cancellation.CancellationException
  * opened from "On this phone" by its record alone has none), for Send a copy of the archive.
  */
 /* `workspace`: the workspace it was opened from (a kept copy's record may predate its workspace's: null then). */
-data class ArchiveSubject(val id: String, val name: String, val item: Opened? = null, val kept: java.io.File? = null, val workspace: String? = item?.node?.workspaceId) {
+data class ArchiveSubject(
+    val id: String,
+    val name: String,
+    val item: Opened? = null,
+    val kept: java.io.File? = null,
+    val workspace: String? = item?.node?.workspaceId,
+    /* Its size, for the large-file card a tar past 512 MiB waits behind. */
+    val size: Long? = item?.size,
+) {
+    /* A tar or tar.gz, by its name: listing reads all of it. */
+    val tar: Boolean get() = com.hushos.app.data.transfers.ArchiveTree.isTar(name, item?.metadata?.mime)
+
     companion object {
         fun of(item: Opened) = ArchiveSubject(item.id, item.name, item)
     }
@@ -132,7 +143,18 @@ class ArchiveBrowse(
     @Volatile var closed = false
         private set
 
+    /* A tar past 512 MiB waits behind the large-file card until the person asks: nothing is read before. */
+    var held by mutableStateOf(subject.tar && (subject.size ?: 0L) > com.hushos.app.data.transfers.ArchiveWords.TAR_CARD_BYTES)
+        private set
+
     init {
+        if (!held) load()
+    }
+
+    /* The card's Continue: list it after all. */
+    fun listAnyway() {
+        if (!held) return
+        held = false
         load()
     }
 

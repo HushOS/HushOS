@@ -146,5 +146,20 @@ class ArchiveTree(entries: List<ArchiveEntry>, folders: ArchiveFolders) {
             val type = mime?.substringBefore(';')?.trim()?.lowercase()
             return type == "application/zip" || type == "application/x-zip-compressed" || name.substringAfterLast('.', "").lowercase() == "zip"
         }
+
+        /*
+         * A tar or tar.gz, by its type or its name (`.tar`, `.tar.gz`, `.tgz`), as the web's archiveFormatOf: the core
+         * tells a tar.gz by its first two bytes. Not `.tar.bz2`, `.tar.xz` or `.tar.zst`, nor a `.gz` that isn't a tar.
+         */
+        fun isTar(name: String, mime: String?): Boolean {
+            if (isZip(name, mime)) return false
+            val type = mime?.substringBefore(';')?.trim()?.lowercase()
+            val lower = name.lowercase()
+            return type in setOf("application/x-tar", "application/x-gtar", "application/x-compressed-tar") ||
+                lower.endsWith(".tar") || lower.endsWith(".tar.gz") || lower.endsWith(".tgz")
+        }
+
+        /* A zip or a tar: opens as its list in the app. */
+        fun isArchive(name: String, mime: String?) = isZip(name, mime) || isTar(name, mime)
     }
 }

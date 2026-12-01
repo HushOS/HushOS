@@ -46,6 +46,10 @@ object ArchiveWords {
     fun downloading(name: String) = "Downloading “$name”"
     fun tooLarge(size: Long) = "This file is ${formatBytes(size)}, too large to preview here."
     fun large(size: Long) = "This file is ${formatBytes(size)}."
+    /* A tar past this is listed only once the person asks (the large-file card): listing reads all of it. */
+    const val TAR_CARD_BYTES = 512L shl 20
+    fun archiveLarge(size: Long) = "This archive is ${formatBytes(size)}."
+    const val ARCHIVE_LARGE_RISK = "Listing what’s inside reads all of it, which may be slow."
 
     /* An item whose bytes are damaged: one sentence, whichever check noticed first (the web's ITEM_DAMAGED). */
     private const val ITEM_DAMAGED = "This item is damaged, or isn’t something HushOS can read."
@@ -56,7 +60,7 @@ object ArchiveWords {
      * which still lists (the web's entryRefusalWords).
      */
     fun refusal(code: String, entry: Boolean = false): String = when (code) {
-        "damaged" -> if (entry) ITEM_DAMAGED else "This archive is damaged, or isn’t a zip archive HushOS can read."
+        "damaged" -> if (entry) ITEM_DAMAGED else "This archive is damaged, or isn’t an archive HushOS can read."
         "directory-too-large" -> "This archive’s list of contents is too large to open here. Download it to open it on your computer."
         "too-many-entries" -> "This archive has more than ${String.format(java.util.Locale.US, "%,d", com.hushos.core.zipEntriesMax().toLong())} items, too many to list here. Download it to open it on your computer."
         "encrypted-directory" -> ENCRYPTED_DIRECTORY
@@ -76,6 +80,7 @@ object ArchiveWords {
         "directory" -> "This is a folder in the archive, not a file."
         "too-large" -> "This item is too large to preview here. Download it to open it in another app."
         "nested" -> NESTED
+        "gzip-ratio" -> "This archive expands far more than ordinary files do, which is how some archive bombs work. HushOS won’t open it."
         else -> toolFailedMessage()
     }
 }

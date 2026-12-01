@@ -6,9 +6,11 @@
  * plan (make.ts, ExtractLedger) and trusts nothing else it says. Imports nothing.
  */
 
+/* `format`: what the archive's name says it is (lib/archives/format.ts); a zip when not said. */
 export type ExtractInput =
     /* A viewer's look for the dialog: what the archive holds and whether `password` opens it. */
-    { kind: 'inspect'; password: string | null } | { kind: 'extract'; password: string | null };
+    | { kind: 'inspect'; password: string | null; format?: 'zip' | 'tar' }
+    | { kind: 'extract'; password: string | null; format?: 'zip' | 'tar' };
 
 export type InspectSummary = {
     files: number;

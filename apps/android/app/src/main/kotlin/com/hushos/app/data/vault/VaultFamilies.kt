@@ -517,10 +517,10 @@ fun Vault.keptMayLeave(workspace: String?, node: String?): Boolean = keptStands(
  * A zip kept on this phone by its offline record, opened from that copy: refused first against every revocation the
  * session holds (`keptAdmits`), then held to its scope from here on.
  */
-suspend fun Vault.openKeptArchive(file: java.io.File, workspace: String?, node: String?, sessions: ArchiveSessions = ArchiveSessions.shared): OpenArchive {
+suspend fun Vault.openKeptArchive(file: java.io.File, workspace: String?, node: String?, sessions: ArchiveSessions = ArchiveSessions.shared, tar: Boolean = false): OpenArchive {
     val scope = archiveScope(workspace, node)
     if (!keptAdmits(workspace, node)) throw FamilyFailure(FamilyWords.OPEN_AGAIN)
-    return sessions.openLocal(FileLocalSource(file), scope = scope)
+    return sessions.openLocal(FileLocalSource(file), scope = scope, tar = tar)
 }
 
 /* A family folder's invalidation count (0 until a forget): a download or a listing captures it before it begins. */

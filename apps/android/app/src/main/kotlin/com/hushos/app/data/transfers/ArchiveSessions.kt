@@ -148,6 +148,8 @@ class ArchiveSessions {
         scope: ArchiveScope? = null,
         /* Without a scope (tests): the workspace a forget or proof closes it by. */
         workspace: String? = null,
+        /* A tar or tar.gz, as its name says (ArchiveTree.isTar): never told by sniffing its bytes. */
+        tar: Boolean = false,
     ): OpenArchive {
         val archive = OpenArchive(this, current, watchdogMillis, pollMillis, clock)
         archive.stands = stands
@@ -158,7 +160,9 @@ class ArchiveSessions {
             // The content (which carries the key) is the core's from here; nothing in Kotlin keeps it.
             // Handed to the archive on the call's thread, so a result its caller never hears (a
             // cancel, a sign-out, the watchdog) is still closed with the archive.
-            archive.call { control -> archive.adopt(ZipArchiveSession.open(source, content, control)) }
+            archive.call { control ->
+                archive.adopt(if (tar) ZipArchiveSession.openTar(source, content, control) else ZipArchiveSession.open(source, content, control))
+            }
             if (archive.closed) throw CancellationException("Closed.")
             return archive
         } catch (error: Throwable) {
@@ -181,13 +185,16 @@ class ArchiveSessions {
         workspace: String? = null,
         /* The node it is a copy of, from its kept record: a purge of that node closes it. */
         node: String? = null,
+        tar: Boolean = false,
     ): OpenArchive {
         val archive = OpenArchive(this, CallControl(), watchdogMillis, pollMillis, clock)
         archive.stands = stands
         archive.place(scope, workspace, node)
         try {
             admit(archive)
-            archive.call { control -> archive.adopt(ZipArchiveSession.openLocal(source, control)) }
+            archive.call { control ->
+                archive.adopt(if (tar) ZipArchiveSession.openLocalTar(source, control) else ZipArchiveSession.openLocal(source, control))
+            }
             if (archive.closed) throw CancellationException("Closed.")
             return archive
         } catch (error: Throwable) {
@@ -594,11 +601,12 @@ suspend fun Vault.openArchive(item: Opened, sessions: ArchiveSessions = ArchiveS
     // (noteFamilyWorkspaces, ArchiveSessions.closeWorkspaces), idle or not.
     // Taken before the key is: a forget or a proof from here on is seen by the registry when it admits the archive.
     val scope = archiveScope(item.node.workspaceId, item.id)
+    val tar = ArchiveTree.isTar(item.name, item.metadata.mime)
     Offline.localCopy(context, item)?.let { kept ->
         // Held to every revocation the session holds, not only those since this tap: a share's folder let go of before
         // (its count moved then) keeps its copy shut, and a family's opens only through its ledger, as openVersion asks.
         if (!keptAdmits(workspace = item.node.workspaceId, node = item.id, viaFamily = true)) throw FamilyFailure(FamilyWords.OPEN_AGAIN)
-        return sessions.openLocal(FileLocalSource(kept), scope = scope)
+        return sessions.openLocal(FileLocalSource(kept), scope = scope, tar = tar)
     }
     val opened = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { openVersion(item) }
     val current = CallControl()
@@ -607,7 +615,7 @@ suspend fun Vault.openArchive(item: Opened, sessions: ArchiveSessions = ArchiveS
         online = { Resumable.online(context) },
         metered = { context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered ?: false },
     )
-    return sessions.open(source, opened.content, current, signedIn = api.session, scope = scope)
+    return sessions.open(source, opened.content, current, signedIn = api.session, scope = scope, tar = tar)
 }
 
 /*

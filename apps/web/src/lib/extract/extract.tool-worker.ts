@@ -4,8 +4,8 @@ import { MANIFEST, type ExtractInput, type InspectSummary, type Manifest } from 
 
 /*
  * The extraction's worker (docs/file-tools-design.md, feature (d)): a tools worker, so it runs
- * under a policy that names no source and is bundled as one file with zip.js inside, zip.js's own
- * workers off (zip-archive.ts configures it). It reads the archive only by range, through the page; the password the dialog
+ * under a policy that names no source and is bundled as one file with zip.js and fflate inside,
+ * zip.js's own workers off (zip-archive.ts configures it). It reads the archive only by range, through the page; the password the dialog
  * passed lives here for the run and goes when the page terminates it.
  *
  * - `inspect` (a viewer's look): what the dialog shows, or the refusal before anything is made.
@@ -22,10 +22,13 @@ serveTool<ExtractInput, InspectSummary | { files: number }>(async (input, contex
     const source = context.sources[0];
     if (!source || context.sources.length !== 1) throw new ToolError('damaged');
     try {
-        const { archive, plan } = await openForExtraction({
-            size: source.size,
-            read: (offset, length) => source.read(offset, length),
-        });
+        const { archive, plan } = await openForExtraction(
+            {
+                size: source.size,
+                read: (offset, length) => source.read(offset, length),
+            },
+            input.format === 'tar' ? 'tar' : 'zip',
+        );
         if (input.kind === 'inspect') {
             let password: InspectSummary['password'] = plan.locked ? 'needed' : 'none';
             if (plan.locked && input.password) {

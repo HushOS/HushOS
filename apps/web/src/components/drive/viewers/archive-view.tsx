@@ -39,10 +39,11 @@ import {
 import { archiveWords } from '@/lib/archives/words';
 import { madeRows, rowsOf, type Row } from '@/lib/archives/rows';
 import { asksFirst } from '@/lib/archives/zip-format';
+import { archiveFormatOf } from '@/lib/archives/format';
 import { previewKind } from '@/lib/viewers/previews';
 
 /*
- * A zip in the viewer (docs/file-tools-design.md, section 1 (a)): the list of what is inside it,
+ * A zip or a tar in the viewer (docs/file-tools-design.md, section 1 (a) and (g)): the list of what is inside it,
  * a breadcrumb over its folders, and each file with its size and date, opening in the viewer's
  * own renderers or downloading on its own. Only the archive's directory and the entries asked
  * for are read; the archive's worker holds a password while the viewer is open and nothing
@@ -102,7 +103,11 @@ export function ArchiveView({ node, onDownload }: { node: DriveNode; onDownload:
                     void reader.close?.();
                     return;
                 }
-                current = openArchive(reader, archiveWorker);
+                current = openArchive(
+                    reader,
+                    archiveWorker,
+                    archiveFormatOf(node.name, node.metadata?.mime) ?? 'zip',
+                );
                 setSession(current);
                 const read = await current.listing;
                 if (active) setListing(read);

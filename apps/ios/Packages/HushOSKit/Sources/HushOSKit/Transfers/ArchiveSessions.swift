@@ -596,8 +596,10 @@ public final class OpenArchive: @unchecked Sendable {
         let born = ArchiveSessions.generation
         let family = await vault.isFamilyWorkspace(item.node.workspaceId)
         let gate = vault.copyGate(familyWorkspace: family ? item.node.workspaceId : nil)
+        // A tar or tar.gz by its name, as on the web: never by sniffing its bytes, so a file that is both reads as one.
+        let tar = ArchiveEntries.isTar(name: item.name, mime: item.metadata.mime)
         if let url = Offline.localCopy(of: item), let copy = try? KeptCopy(url: url) {
-            let archive = try await open(local: copy, born: born, watchdog: watchdog, poll: poll)
+            let archive = try await open(local: copy, tar: tar, born: born, watchdog: watchdog, poll: poll)
             archive.gate = gate
             try archive.mark(item.node.workspaceId, node: item.id, family: family)
             try archive.stands()
@@ -609,7 +611,9 @@ public final class OpenArchive: @unchecked Sendable {
         let source = archiveSource(api: vault.api, versionId: opened.versionId, workspaceId: current.node.workspaceId)
         let content = opened.content
         let session = try await call(watchdog: watchdog, poll: poll) { control in
-            try ZipArchiveSession.open(source: source, content: content, control: control)
+            tar
+                ? try ZipArchiveSession.openTar(source: source, content: content, control: control)
+                : try ZipArchiveSession.open(source: source, content: content, control: control)
         }
         let archive = try OpenArchive(session: session, born: born, watchdog: watchdog, poll: poll)
         archive.row = current
@@ -639,33 +643,38 @@ public final class OpenArchive: @unchecked Sendable {
      * record names, so a proof that the workspace is a family's (which purges the kept copy) closes
      * it, its copy's handle with it.
      */
-    public static func openKept(_ url: URL, workspace: String? = nil, node: String? = nil, watchdog: Duration = .milliseconds(Int(toolWatchdogMillis())), poll: Duration = .seconds(1)) async throws -> OpenArchive {
+    /* `tar`: what the kept file's name says it is (ArchiveEntries.isTar). */
+    public static func openKept(_ url: URL, workspace: String? = nil, node: String? = nil, tar: Bool = false, watchdog: Duration = .milliseconds(Int(toolWatchdogMillis())), poll: Duration = .seconds(1)) async throws -> OpenArchive {
         // The sign-out generation first, before the copy's file is opened: a sign-out from here on is seen as the
         // archive registers, never the old account's file registered under the next one's generation.
         let born = ArchiveSessions.generation
         let copy: KeptCopy
         do { copy = try KeptCopy(url: url) } catch { throw ArchiveFailure(code: nil, message: ErrorWords.generic) }
-        let archive = try await open(local: copy, born: born, watchdog: watchdog, poll: poll)
+        let archive = try await open(local: copy, tar: tar, born: born, watchdog: watchdog, poll: poll)
         try archive.mark(workspace, node: node, family: false)
         try archive.stands()
         return archive
     }
 
     /* An archive over any source (the tests' sealed fixtures). */
-    static func open(source: ObjectSource, content: Content, watchdog: Duration, poll: Duration = .seconds(1), registered: Bool = true) async throws -> OpenArchive {
+    static func open(source: ObjectSource, content: Content, tar: Bool = false, watchdog: Duration, poll: Duration = .seconds(1), registered: Bool = true) async throws -> OpenArchive {
         let born = ArchiveSessions.generation
         let session = try await call(watchdog: watchdog, poll: poll, registered: registered) { control in
-            try ZipArchiveSession.open(source: source, content: content, control: control)
+            tar
+                ? try ZipArchiveSession.openTar(source: source, content: content, control: control)
+                : try ZipArchiveSession.open(source: source, content: content, control: control)
         }
         return try OpenArchive(session: session, born: born, watchdog: watchdog, poll: poll, registered: registered)
     }
 
     /* An archive over a copy kept on the phone (or a test's bytes). */
     /* `born`: the generation the caller took before it opened anything of the copy (its file); taken here otherwise. */
-    static func open(local: LocalSource, born: UInt64? = nil, watchdog: Duration, poll: Duration = .seconds(1), registered: Bool = true) async throws -> OpenArchive {
+    static func open(local: LocalSource, tar: Bool = false, born: UInt64? = nil, watchdog: Duration, poll: Duration = .seconds(1), registered: Bool = true) async throws -> OpenArchive {
         let born = born ?? ArchiveSessions.generation
         let session = try await call(watchdog: watchdog, poll: poll, registered: registered) { control in
-            try ZipArchiveSession.openLocal(source: local, control: control)
+            tar
+                ? try ZipArchiveSession.openLocalTar(source: local, control: control)
+                : try ZipArchiveSession.openLocal(source: local, control: control)
         }
         return try OpenArchive(session: session, born: born, kept: true, watchdog: watchdog, poll: poll, registered: registered)
     }
@@ -1008,10 +1017,32 @@ public final class ArchiveTree: @unchecked Sendable {
 }
 
 public enum ArchiveEntries {
-    /* Whether a file opens as an archive's list: a zip, by its type or its name. */
+    /* The recorded type alone, without its parameters ("; charset=binary"). */
+    private static func type(_ mime: String?) -> String {
+        (mime ?? "").lowercased().split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+    }
+
+    /* A zip, by its type or its name. */
+    public static func isZip(name: String, mime: String?) -> Bool {
+        let type = type(mime)
+        return type == "application/zip" || type == "application/x-zip-compressed" || name.lowercased().hasSuffix(".zip")
+    }
+
+    /*
+     * A tar or tar.gz, by its type or its name (`.tar`, `.tar.gz`, `.tgz`), as the web's
+     * archiveFormatOf: the core tells a tar.gz by its first two bytes. Not `.tar.bz2`, `.tar.xz`
+     * or `.tar.zst`, which aren't opened in this milestone, nor a `.gz` that isn't a tar.
+     */
+    public static func isTar(name: String, mime: String?) -> Bool {
+        if isZip(name: name, mime: mime) { return false }
+        let lower = name.lowercased()
+        return ["application/x-tar", "application/x-gtar", "application/x-compressed-tar"].contains(type(mime))
+            || lower.hasSuffix(".tar") || lower.hasSuffix(".tar.gz") || lower.hasSuffix(".tgz")
+    }
+
+    /* Whether a file opens as an archive's list: a zip or a tar. */
     public static func handles(name: String, mime: String?) -> Bool {
-        let type = (mime ?? "").lowercased()
-        return type == "application/zip" || type == "application/x-zip-compressed" || (name as NSString).pathExtension.lowercased() == "zip"
+        isZip(name: name, mime: mime) || isTar(name: name, mime: mime)
     }
 
     /*

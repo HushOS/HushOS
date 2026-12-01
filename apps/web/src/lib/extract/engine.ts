@@ -1,9 +1,10 @@
-import { ZipArchive, type Source } from '@/lib/archives/zip-archive';
+import { openArchiveSource, type Archive, type ArchiveFormat } from '@/lib/archives/tar-archive';
+import type { Source } from '@/lib/archives/zip-archive';
 import { supportOf, ZipError } from '@/lib/archives/zip-format';
 import { EXTRACT_LIMITS, planExtraction, PlanError, type Plan, type PlanEntry } from './plan';
 
 /*
- * Extraction's work on an open zip, as the tools worker runs it (extract.tool-worker.ts) and the
+ * Extraction's work on an open zip or tar, as the tools worker runs it (extract.tool-worker.ts) and the
  * tests run it over the fixtures: the plan from the listing, then each planned file in turn through
  * the archive's counter (an error at the byte past its declared size; its CRC or AES code checked at
  * its end), handed on: whole when it is small enough to hold, else a piece at a time, the last piece
@@ -12,7 +13,7 @@ import { EXTRACT_LIMITS, planExtraction, PlanError, type Plan, type PlanEntry } 
  */
 
 /* What the plan needs of each entry, from the archive's directory and its list. */
-export function planEntries(archive: ZipArchive): PlanEntry[] {
+export function planEntries(archive: Archive): PlanEntry[] {
     const hidden = new Set(archive.listed.filter((item) => item.hidden).map((item) => item.index));
     return archive.entries.map((entry) => ({
         index: entry.index,
@@ -37,9 +38,13 @@ export function codeOf(error: unknown) {
     return null;
 }
 
-/* Opens the archive (every listing cap and refusal of (a)) and plans it. */
-export async function openForExtraction(source: Source) {
-    const archive = await ZipArchive.open(source);
+/*
+ * Opens the archive (every listing cap and refusal of (a), or of (g) for a tar) and plans it. A
+ * tar's entries are all stored and unlocked, so its plan's caps and paths are a zip's; a tar.gz
+ * is read once to list it and once, front to back, to extract it.
+ */
+export async function openForExtraction(source: Source, format: ArchiveFormat = 'zip') {
+    const archive = await openArchiveSource(format, source);
     return { archive, plan: planExtraction(planEntries(archive)) };
 }
 
@@ -49,7 +54,7 @@ export async function openForExtraction(source: Source) {
  * file first (`lockedIndex`), so an entry left out under another password never decides it. An unlock inflates no entry
  * past 16 MiB or the declared ratio, so it never inflates a bomb to prove a password.
  */
-export async function checkPassword(archive: ZipArchive, plan: Plan, password: string | null) {
+export async function checkPassword(archive: Archive, plan: Plan, password: string | null) {
     if (!plan.locked) return;
     if (password === null || password === '') throw new ZipError('password');
     if (!(await archive.unlock(password, plan.lockedIndex ?? undefined)))
@@ -65,7 +70,7 @@ export async function checkPassword(archive: ZipArchive, plan: Plan, password: s
  * those stops the run with its code.
  */
 export async function extractFiles(
-    archive: ZipArchive,
+    archive: Archive,
     plan: Plan,
     password: string | null,
     produce: (file: number, bytes: Uint8Array) => Promise<void>,

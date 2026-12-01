@@ -1,14 +1,14 @@
 import { rangeSource, turns } from '@/lib/tools/worker';
 import { CHUNK_BYTES, type FromArchive, type ToArchive, type WireEntry } from './protocol';
-import { ZipArchive } from './zip-archive';
+import { openArchiveSource, type Archive } from './tar-archive';
 import { ZipError } from './zip-format';
 
 /*
- * The archive viewer's worker: a zip open in the viewer, for as long as it is open. It lists the
+ * The archive viewer's worker: a zip or a tar open in the viewer, for as long as it is open. It lists the
  * archive, previews and downloads entries, and keeps the password the person typed, which never
  * leaves it and goes when the page terminates it (on close, lock or sign-out). A tools worker:
  * its file is `*.tool-worker.ts`, so it runs under a policy that names no source (no fetch, no
- * import, no worker of its own), and it is bundled as one file with zip.js inside, zip.js's own
+ * import, no worker of its own), and it is bundled as one file with zip.js and fflate inside, zip.js's own
  * workers off. It reads the archive only by range, through the page.
  */
 
@@ -18,10 +18,10 @@ type Scope = {
 };
 const scope = self as unknown as Scope;
 
-let archive: ZipArchive | null = null;
+let archive: Archive | null = null;
 /* The archive's size, as the page said when it opened it: a download's own reader reads the same bytes. */
 let archiveSize: number | null = null;
-let opening: Promise<ZipArchive> | null = null;
+let opening: Promise<Archive> | null = null;
 /* Each download in flight: what stops it, and what lets its next chunk go. */
 const running = new Map<number, { stop: AbortController; more: (() => void) | null }>();
 
@@ -32,7 +32,7 @@ const codeOf = (error: unknown) => (error instanceof ZipError ? error.code : 'da
 const fail = (id: number | null, error: unknown) =>
     scope.postMessage({ type: 'fail', id, code: codeOf(error) });
 
-function wire(opened: ZipArchive): WireEntry[] {
+function wire(opened: Archive): WireEntry[] {
     return opened.listed.map((item) => ({
         index: item.index,
         path: item.path,
@@ -128,7 +128,7 @@ scope.onmessage = (event) => {
             if (opening) return;
             archiveSize = msg.size;
             const ranges = rangeSource(msg.size, msg.port, turns());
-            opening = ZipArchive.open({
+            opening = openArchiveSource(msg.format === 'tar' ? 'tar' : 'zip', {
                 size: ranges.size,
                 read: (offset, length) => {
                     moved = true;
