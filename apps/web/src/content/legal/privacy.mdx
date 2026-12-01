@@ -1,6 +1,6 @@
 ---
 title: Privacy Policy
-updated: 2026-11-09
+updated: 2026-12-01
 summary: HushOS is designed so the Service holds as little about you as it can. This page lists exactly what is stored, what is never stored, and how long it is kept.
 ---
 
@@ -60,6 +60,14 @@ does not receive any data from instances it does not run.
             'The plan or referral you chose when creating the account, until it has been used',
         ],
         ['Sessions', 'Session identifiers with creation and expiry times'],
+        [
+            'Devices',
+            'Each browser and phone signed in to your account: the name it gave itself or you gave it (names are not encrypted), its kind, the public key it signs back in with, how it was approved, and when it was added, last active (to the hour) and removed',
+        ],
+        [
+            'Two-step sign-in',
+            'If you turn it on: which methods you use and which is your default, and when each was added and last used; for each passkey or security key, its public key, credential ID, use counter, how it connects, whether it is synced and the name you gave it; your authenticator app’s secret, encrypted at rest but readable by the running Service, as checking a code requires; your backup codes as slow keyed hashes, with when each was used; each request to approve a sign-in on another device, with the devices involved, what was asked and how it ended, and, until the request ends, roughly where the asking device is (city, region and country, where the network in front of the Service reports them); and a log of sign-ins that passed the step, failed steps, backup codes and the recovery phrase used, and changes to the step, each with its time and, where it came from a device you have signed in on, that device',
+        ],
         ['Server logs', 'Timestamps, request IDs and status codes, kept briefly'],
     ]}
 />
@@ -79,7 +87,7 @@ The Service sets a session cookie so you stay signed in, a preference cookie for
 
 ### The iPhone and Android apps
 
-The apps keep on your phone what they need to work: your session, the key that unlocks your account on this phone (in the system keychain), a copy of your folder list as the Service sends it, which stays encrypted, files you opened recently, your recent searches, and any files or folders you choose to keep on the phone. Files you open or keep are stored decrypted in the app's private storage, so they open without a connection. All of it is removed when you sign out, delete your account, or another account signs in on the phone.
+The apps keep on your phone what they need to work: your session, the key that unlocks your account on this phone and the key it signs back in with (in the iPhone’s keychain, or on Android in a file encrypted under a key the Android Keystore holds), a copy of your folder list as the Service sends it, which stays encrypted, files you opened recently, your recent searches, and any files or folders you choose to keep on the phone. Files you open or keep are stored decrypted in the app's private storage, so they open without a connection. All of it is removed when you sign out, delete your account, or another account signs in on the phone.
 
 The apps contain no analytics, advertising, or third-party tracking. They use the camera only when you take a photo, scan a document or scan your recovery kit, and your photo library only when you choose photos to upload or save one. On Android, Scan document opens Google's document scanner, which Google Play services runs on the phone: the pages it captures come back to HushOS as a PDF and are encrypted before they leave the phone, like any upload. The scanner's code in the app would report usage to Google; HushOS switches that off, so the app sends Google nothing. Google Play services itself is Google's software and works under Google's privacy policy. Transfer notifications and the iPhone's Live Activity are made on the phone itself. Saving to HushOS from another app's share sheet uploads the file the same way as in the app, locked on your phone first.
 
@@ -126,6 +134,7 @@ Anyone who can see an item through a share or a link can report it. When they do
 - Server logs are rotated on a short schedule set by the Operator.
 - Files you delete go to the trash and are purged after 30 days, or at once if you delete them forever; a replaced version is kept for 30 days. Encrypted bytes named by an open report are kept until it is closed.
 - Stopped shares and links are removed at once; link use counts go with them.
+- Requests to approve a sign-in on another device are removed after two days. The asking device’s rough location goes sooner, when the request ends; for a request nobody answers, it goes with the request. Entries in the two-step log are removed after 90 days.
 - Notification events are removed after 30 days. A device’s push registration is removed when you turn notifications off for it, sign out of it, or remove it.
 - Report records are kept while the report is open or on hold, and after that for as long as the Operator's obligations require; evidence copies follow the retention set on the evidence store.
 - A family invitation’s email address is forgotten 30 days after the invitation stops being open (accepted, cancelled, or expired).
