@@ -104,7 +104,8 @@ final class DriveStore {
     /* Who can open each of one's own shared items, from /shares/mine, as the web's access index. */
     var sharing: [String: SharingIndex.Entry] = [:]
     /* Whether `sharing` has been loaded in this session: before that (or while every load fails) it says nothing about who can open what. */
-    @ObservationIgnored private(set) var sharingLoaded = false
+    @ObservationIgnored private let sharingReady = SharingReadiness<Vault>()
+    var sharingLoaded: Bool { sharingReady.loaded(for: vault) }
     /* Moves when what `/shares/mine` lists changed (`SharingRefresh.listing`): an open By me reads its list again then. */
     var sharingVersion = 0
     @ObservationIgnored private var listed: Set<String>?
@@ -573,6 +574,8 @@ final class DriveStore {
         // An open editor's text belonged to the last session: emptied, not handed to this one.
         editorWork.drop()?.box.forget()
         imageWork.drop()?.box.forget()
+        // The sharing index was the last session's: nothing about who can open what is known until this one's lands.
+        sharingReady.reset()
         // A new session for this account (signed in again, here or from the Files sheet): the old one's end is no longer news.
         if error == Self.sessionEnded { error = nil }
         // The new session's vault has its own area ledger: families are checked again under it, and nothing the
@@ -755,8 +758,9 @@ final class DriveStore {
     func refreshSharing() async { await sharingLoads.now() }
 
     private func loadSharing() async {
-        guard let index = try? await vault.sharingIndex() else { return }
-        sharingLoaded = true
+        // Kept only if the vault it was asked under is still this store's: a sign-in meanwhile drops it.
+        let started = vault
+        guard let index = try? await started.sharingIndex(), sharingReady.landed(started, current: vault) else { return }
         // The marks only when they differ (the same ones would redraw every row); By me whenever what is
         // listed differs, which the marks can miss (a link replaced by another leaves the count alone).
         if index.entries != sharing { sharing = index.entries }

@@ -19,7 +19,7 @@ import {
 } from './edit-ops';
 import { renderEdit } from './edit-render';
 import { snapCrop } from './edit-screen';
-import { exifHasGps, openBytes, startVips, type Vips as VipsModule } from './engine';
+import { exifHasGps, ImageRefused, openBytes, startVips, type Vips as VipsModule } from './engine';
 import { cropJpeg, jpegGrid, onGrid } from './jpeg-crop';
 import type { ConvertFormat } from './limits';
 
@@ -538,4 +538,24 @@ describe('a crop box kept to a JPEG’s block grid', () => {
             snapCrop({ left: 0, top: 0, width: 64, height: 64 }, { left: 8, top: 0 }, grid, size),
         ).toBeNull();
     });
+});
+
+describe('the screen’s copy', () => {
+    it('is refused in words, before decoding, for a WebP its full-size decode wouldn’t fit', () => {
+        // 4,600 x 4,000 (18 megapixels): libvips decodes a WebP whole, about 24 bytes a pixel.
+        const big = vips.Image.black(4600, 4000, { bands: 3 }).writeToBuffer('.webp', { Q: 10 });
+        const image = openBytes(vips, big, MAX);
+        try {
+            expect(() => image.preview(2048)).toThrow(ImageRefused);
+        } finally {
+            image.close();
+        }
+        // A small one is made.
+        const small = openBytes(vips, fixture('photo.webp'), MAX);
+        try {
+            expect(small.preview(2048).bytes.byteLength).toBeGreaterThan(0);
+        } finally {
+            small.close();
+        }
+    }, 60_000);
 });

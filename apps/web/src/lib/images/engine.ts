@@ -703,6 +703,12 @@ function opened(
             }
         },
         preview(edge) {
+            /*
+             * Held to the plan before a pixel is decoded, as encode is: libvips decodes a WebP (or a
+             * GIF) whole, at full size, even for a small copy.
+             */
+            if (!current && 64 * MiB + info.mapped + decodeBytes(info.kind, size) > PLAN_BYTES)
+                throw new ImageRefused('too-much-memory');
             const longest = Math.max(info.upright.width, info.upright.height);
             const side = Math.max(1, Math.min(edge, longest));
             const options = { height: side, size: 'down', output_profile: 'srgb' } as const;

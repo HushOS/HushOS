@@ -438,6 +438,27 @@ describe('versions', () => {
         ).toBe('ok');
     });
 
+    test('a discard of a version restored since it was listed is refused as moved, not as current', async () => {
+        const first = await upload(1n * MiB);
+        const second = await upload(1n * MiB, {
+            nodeId: first.node.id,
+            keyEpoch: first.node.keyEpoch,
+            expectedVersionId: first.node.currentVersionId,
+        });
+        // Someone restores the very version the purge is about to delete.
+        expect(
+            (await drive.restoreVersion(account.workspaceId, first.node.currentVersionId!)).status,
+        ).toBe('ok');
+        expect(
+            await drive.discardVersion(
+                account.workspaceId,
+                first.node.currentVersionId!,
+                account.userId,
+                second.node.currentVersionId!,
+            ),
+        ).toEqual({ status: 'moved', currentVersionId: first.node.currentVersionId });
+    });
+
     test('a third upload purges the oldest version and gives its bytes back', async () => {
         const first = await upload(1n * MiB);
         const second = await upload(1n * MiB, {

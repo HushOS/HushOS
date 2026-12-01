@@ -559,6 +559,73 @@ public struct ImageSaveState: Equatable, Sendable {
         firstSave = false
         if newFile { writingHeic = false }
     }
+
+    /*
+     * A Replace and delete whose new version landed (`landed`, counted apart from this) and whose purge left an earlier
+     * version (`notAll`: one refused, or stopped by someone else's newer version): the person is told, and the editor
+     * never closes before they acknowledged it.
+     */
+    public private(set) var owesPurgeNotice = false
+
+    public mutating func purged(_ purge: ImagePurge?) { owesPurgeNotice = purge == .notAll }
+    public mutating func acknowledged() { owesPurgeNotice = false }
+
+    /* What a close does now: tell about an unfinished purge first, ask about unsaved changes, or close. */
+    public enum Close: Sendable, Equatable { case acknowledgePurge, askDiscard, close }
+
+    public func close(_ operations: [ImageEditOp]) -> Close {
+        if owesPurgeNotice { return .acknowledgePurge }
+        return changed(operations) ? .askDiscard : .close
+    }
+}
+
+/*
+ * The editor's operations and what Undo took back, with one rule: while a question about them is open (the save's
+ * question, the deletion's confirmation, the stale choices) or their save is on its way, nothing changes them
+ * (a gesture, Undo or Redo from the bar, a menu or a hardware keyboard), and the save renders exactly the list the
+ * question described (`asking`, taken when it opened).
+ */
+public struct ImageEditList: Equatable, Sendable {
+    public private(set) var operations: [ImageEditOp]
+    public private(set) var undone: [ImageEditOp]
+    /* The list a question or a save is about, frozen until it is answered; nil when nothing is asked. */
+    public private(set) var asking: [ImageEditOp]?
+
+    public init(operations: [ImageEditOp] = [], undone: [ImageEditOp] = []) {
+        self.operations = operations
+        self.undone = undone
+    }
+
+    public var frozen: Bool { asking != nil }
+
+    /* Records `operation` (Redo's list cleared); refused while frozen. */
+    @discardableResult public mutating func add(_ operation: ImageEditOp) -> Bool {
+        guard asking == nil else { return false }
+        operations.append(operation)
+        undone = []
+        return true
+    }
+
+    @discardableResult public mutating func undo() -> Bool {
+        guard asking == nil, let last = operations.popLast() else { return false }
+        undone.append(last)
+        return true
+    }
+
+    @discardableResult public mutating func redo() -> Bool {
+        guard asking == nil, let next = undone.popLast() else { return false }
+        operations.append(next)
+        return true
+    }
+
+    /* A question about the list opens (or its save starts): the list as it is now, frozen until `answered`. */
+    public mutating func ask() -> [ImageEditOp] {
+        if let asking { return asking }
+        asking = operations
+        return operations
+    }
+
+    public mutating func answered() { asking = nil }
 }
 
 // MARK: Saving through the save path

@@ -3330,10 +3330,11 @@ export async function discardVersion(
             .from(driveNodes)
             .where(eq(driveNodes.id, version.nodeId))
             .for('update');
-        if (node?.currentVersionId === versionId || !version.supersededAt)
-            return { status: 'current' as const };
+        // The caller's precondition first: a version restored since (now current) is `moved` too.
         if (whileCurrent !== undefined && node?.currentVersionId !== whileCurrent)
             return { status: 'moved' as const, currentVersionId: node?.currentVersionId ?? null };
+        if (node?.currentVersionId === versionId || !version.supersededAt)
+            return { status: 'current' as const };
         await purgeVersion(tx, workspaceId, version);
         return { status: 'ok' as const };
     });

@@ -36,6 +36,7 @@ const FILES = [
     join(EDIT, 'photo.heic'),
     join(CONVERT, 'quadrants.jpg'),
     join(EDIT, 'animated/two.webp'),
+    join(EDIT, 'photo.webp'),
 ];
 const CANARY = Buffer.from('HushCanaryCam');
 const WORKER_POLICY =
@@ -314,6 +315,10 @@ test('Replace and delete the original asks first, then leaves no earlier version
         .getByRole('alertdialog')
         .getByRole('button', { name: 'Replace and delete the original' })
         .click();
+    // Undo pressed under the confirmation changes nothing: what it described is what is saved and purged.
+    await expect(page.getByRole('alertdialog')).toContainText('Delete the original for good?');
+    await page.keyboard.press('ControlOrMeta+z');
+    await page.keyboard.press('ControlOrMeta+z');
     await page.getByRole('alertdialog').getByRole('button', { name: 'Replace and delete' }).click();
     await expect(status(page)).toContainText('Saved. Earlier versions deleted.', {
         timeout: 60_000,
@@ -335,6 +340,54 @@ test('Replace and delete the original asks first, then leaves no earlier version
     for (let y = 34; y < 62; y += 3)
         for (let x = 2; x < 46; x += 3) expect(out.pixel(x, y)).toEqual([255, 255, 255]);
     expect(out.pixel(4, 4)).toEqual([128, 128, 0]);
+});
+
+test('a Replace and delete whose purge doesn’t finish keeps the editor open until it is acknowledged', async () => {
+    await openEditor(page, 'photo.webp');
+    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+    // A plain save first: an earlier version to delete.
+    await dialog(page).getByRole('button', { name: 'Flip vertically' }).click();
+    await save(page).click();
+    await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
+    await dialog(page).getByRole('button', { name: 'Redact' }).click();
+    await drag(page, [0.1, 0.1], [0.5, 0.5]);
+    // Every delete of an earlier version held, then refused.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let asked = 0;
+    await page.route(/\/api\/drive\/versions\/[0-9a-f-]+$/, async (route) => {
+        if (route.request().method() !== 'DELETE') return route.continue();
+        asked++;
+        await held;
+        await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 'unavailable', message: 'Please try again.' }),
+        });
+    });
+    await save(page).click();
+    await page
+        .getByRole('alertdialog')
+        .getByRole('button', { name: 'Replace and delete the original' })
+        .click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Replace and delete' }).click();
+    await expect.poll(() => asked, { timeout: 60_000 }).toBeGreaterThan(0);
+    // Close while the purge is on its way: it waits for the save, which landed, and the purge, which didn't.
+    await dialog(page).getByRole('button', { name: 'Close preview' }).click();
+    release();
+    const note = page.getByRole('alertdialog');
+    await expect(note).toContainText('The original is still in this file’s history', {
+        timeout: 60_000,
+    });
+    await expect(note).toContainText(
+        'Saved. An earlier version couldn’t be deleted: delete it from Versions.',
+    );
+    await expect(stage(page)).toBeVisible();
+    await note.getByRole('button', { name: 'OK' }).click();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await expect(stage(page)).toBeVisible();
+    await closeEditor(page);
+    expect(await earlierVersions(page, 'photo.webp')).toBeGreaterThan(0);
 });
 
 test('an animated image is refused before anything could flatten it', async () => {

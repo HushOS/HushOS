@@ -829,3 +829,88 @@ final class VersionDeleteProtocol: URLProtocol {
         #expect(ImageEditing.preview(source, operations: many) != nil)
     }
 }
+
+// MARK: Review round 2
+
+@MainActor @Suite struct ImageFinishTests {
+    final class Session {}
+
+    /*
+     * The sharing index speaks only for the vault it was loaded under: after a sign-in adopts another vault nothing is
+     * loaded for it, a load begun under the old one that lands afterwards is dropped, and only the new vault's own load
+     * counts. Fails if readiness outlives the vault (a stale "private" answer suppressing the location question).
+     */
+    @Test func sharingReadinessBelongsToTheVaultThatLoadedIt() {
+        let ready = SharingReadiness<Session>()
+        let first = Session(), second = Session()
+        #expect(!ready.loaded(for: first))
+        #expect(ready.landed(first, current: first))
+        #expect(ready.loaded(for: first))
+        // A sign-in adopts the second vault.
+        ready.reset()
+        #expect(!ready.loaded(for: second))
+        // The first vault's load, begun before, lands now: dropped.
+        #expect(!ready.landed(first, current: second))
+        #expect(!ready.loaded(for: second))
+        #expect(ready.landed(second, current: second))
+        #expect(ready.loaded(for: second) && !ready.loaded(for: first))
+    }
+
+    /*
+     * While a question about the operations is open (or their save is on its way), Undo, Redo and every new operation
+     * are refused, from wherever they come, and the save renders the list the question described; answered, the list
+     * changes again. Fails if an Undo under "Save the redacted image" changes what the confirmed save writes.
+     */
+    @Test func aQuestionFreezesTheListItDescribes() {
+        let redact = ImageEditOp.redact(left: 0, top: 0, width: 8, height: 8, colour: .black)
+        var list = ImageEditList()
+        let first = list.add(.rotate(turns: 1)), second = list.add(redact)
+        #expect(first && second)
+        let asked = list.ask()
+        #expect(asked == [.rotate(turns: 1), redact])
+        let undid = list.undo(), added = list.add(.flip(horizontal: true)), redid = list.redo()
+        #expect(!undid && !added && !redid)
+        #expect(list.operations == asked && list.frozen)
+        // Asked again while open (the confirmation after the question): the same list.
+        let again = list.ask()
+        #expect(again == asked)
+        list.answered()
+        let undidNow = list.undo()
+        #expect(undidNow && list.operations == [.rotate(turns: 1)])
+        let redidNow = list.redo()
+        #expect(redidNow && list.operations == asked)
+    }
+
+    /*
+     * A Replace and delete whose version landed but whose purge left an earlier version: the save counts (nothing is
+     * unsaved), yet a close must first have the "couldn’t be deleted" notice acknowledged; acknowledged, it closes.
+     * Fails if the editor can close silently after a partial purge.
+     */
+    @Test func aPartialPurgeIsAcknowledgedBeforeTheEditorCloses() async throws {
+        let bench = TextBench()
+        let file = await bench.add("photo.jpg", "first")
+        _ = await bench.theirs(file.id, "second")
+        let current = await bench.file(file.id)
+        let operations: [ImageEditOp] = [.redact(left: 0, top: 0, width: 8, height: 8, colour: .black)]
+        let edited = try ImageEditing.edit(try EditFixture.data("photo.jpg"), operations: operations)
+        let rows = journal()
+        let (saved, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: current,
+                                                         in: opened("f"), startedFrom: current.node.currentVersion?.id,
+                                                         start: { try await SaveRun.start(writer: bench, targets: $0, results: $1, journal: rows) },
+                                                         confirm: { true },
+                                                         history: ImageSave.History(versions: { await bench.listing(file.id) },
+                                                                                    discard: { _, _ in throw DriveAPIError.transport("offline") }))
+        guard case .saved = saved else { Issue.record("not saved"); return }
+        var state = ImageSaveState(heic: false)
+        state.landed(operations, newFile: false)
+        state.purged(purge)
+        #expect(!state.changed(operations))
+        #expect(state.close(operations) == .acknowledgePurge)
+        state.acknowledged()
+        #expect(state.close(operations) == .close)
+        // A full purge owes nothing; unsaved changes still ask.
+        state.purged(.deleted)
+        #expect(state.close(operations) == .close)
+        #expect(state.close(operations + [.rotate(turns: 1)]) == .askDiscard)
+    }
+}

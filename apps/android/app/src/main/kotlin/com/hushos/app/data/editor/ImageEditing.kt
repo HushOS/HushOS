@@ -295,6 +295,43 @@ object ImageEditing {
         }
     }
 
+    /*
+     * Who could open a file in this account's own drive: the people and links on it and on every folder above it, walked
+     * up by `parentOf` to the drive's root. A walk that doesn't reach the root (a folder above not held here, or past 256
+     * steps) can't say a share above it isn't there: possibly shared, naming "People who can open this folder", never
+     * private. `shares`: an item's people and whether it has a link, or null when it has neither.
+     */
+    fun ownAudience(itemId: String, rootId: String, parentOf: (String) -> String?, held: (String) -> Boolean,
+                    shares: (String) -> Pair<List<String>, Boolean>?): Sharing {
+        val people = mutableListOf<String>()
+        var link = false
+        var at = itemId
+        var reached = false
+        for (step in 0 until 256) {
+            shares(at)?.let { (names, linked) ->
+                people += names
+                if (linked) link = true
+            }
+            if (at.equals(rootId, ignoreCase = true)) {
+                reached = true
+                break
+            }
+            val parent = parentOf(at) ?: break
+            if (!held(parent)) break
+            at = parent
+        }
+        if (!reached) return Sharing(true, PEOPLE_OF_FOLDER)
+        return who(people, link)?.let { Sharing(true, it) } ?: Sharing.NOT_SHARED
+    }
+
+    /*
+     * A new file's name, and the row it comes from (a copy is signed as that row too: copySources' `named`, as the text
+     * editor's copy is): a marked or HEIC name is made from the row the bytes were read from (`source`); a copy under the
+     * same name takes the name of the row being written (`target`, which may be a renamed row a save adopted since).
+     */
+    fun copyName(source: Opened, target: Opened, kind: Kind, mark: EditedMark): Pair<String, Opened> =
+        name(source.name, kind, mark)?.let { it to source } ?: (target.name to target)
+
     /* "Sam", "Sam and anyone with the link", "Sam, Alex and anyone with the link". */
     fun who(people: List<String>, link: Boolean): String? {
         val all = people.distinct() + if (link) listOf(ANYONE_WITH_LINK) else emptyList()
@@ -332,6 +369,56 @@ object ImageEditing {
     fun title(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) LOCATION_TITLE else REDACTED_TITLE
     fun text(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) LOCATION_TEXT else REDACTED_TEXT
     fun confirmText(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) CONFIRM_LOCATION else CONFIRM_REDACTED
+}
+
+/*
+ * The session's operations, Undo and Redo, and the list a save's question holds (`held`): while a question or a
+ * confirmation is open nothing changes the list, and the save it confirms renders exactly the list it described.
+ */
+data class EditList(val operations: List<ImageEditOp> = emptyList(), val redone: List<ImageEditOp> = emptyList(),
+                    val held: List<ImageEditOp>? = null) {
+    val canUndo: Boolean get() = held == null && operations.isNotEmpty()
+    val canRedo: Boolean get() = held == null && redone.isNotEmpty()
+
+    /* One more operation; null (refused) while a question holds the list. */
+    fun add(op: ImageEditOp): EditList? = if (held != null) null else EditList(operations + op, emptyList())
+
+    fun undo(): EditList? = if (!canUndo) null else EditList(operations.dropLast(1), redone + operations.last())
+
+    fun redo(): EditList? = if (!canRedo) null else EditList(operations + redone.last(), redone.dropLast(1))
+
+    /* A question opens: the list it describes, held until it is answered or put away. */
+    fun hold(): EditList = copy(held = operations)
+
+    fun release(): EditList = copy(held = null)
+}
+
+/* What closing the editor does now. */
+enum class CloseStep {
+    /* A save is on its way: wait for it. */
+    WAIT,
+    /* A Replace and delete saved but left earlier versions: say so, and close only once the person has seen it. */
+    ACKNOWLEDGE,
+    /* Changes not saved: ask first. */
+    ASK,
+    CLOSE,
+    /* A close asked for during a save that didn't land: the editor stays, saying why. */
+    STAY,
+}
+
+object ImageClose {
+    /*
+     * Close (Back, the bar's arrow), or a close asked for while a save was on its way once it settled (`landed` given):
+     * never past a save still going, never silently past earlier versions a Replace and delete left (`unacknowledged`),
+     * never past unsaved changes without asking.
+     */
+    fun step(saving: Boolean, edited: Boolean, unacknowledged: Boolean, landed: Boolean? = null): CloseStep = when {
+        landed == false -> CloseStep.STAY
+        saving -> CloseStep.WAIT
+        unacknowledged -> CloseStep.ACKNOWLEDGE
+        edited -> CloseStep.ASK
+        else -> CloseStep.CLOSE
+    }
 }
 
 /* A file's versions as the server lists them now, and deleting one for good (DELETE /api/drive/versions/:id). */

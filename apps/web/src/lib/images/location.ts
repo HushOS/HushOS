@@ -13,9 +13,6 @@ import { heifExtras } from './heif';
  * the image worker on the file's own bytes before anything is decoded.
  */
 
-/* One APP1 segment's Exif, less its "Exif\0\0": what either app carries. */
-const EXIF_MAX = 65_533 - 6;
-
 const ascii = (bytes: Uint8Array, at: number, length: number) =>
     String.fromCharCode(...bytes.subarray(at, at + length));
 const be32 = (b: Uint8Array, at: number) =>
@@ -72,8 +69,11 @@ function riffChunks(bytes: Uint8Array) {
 
 const startsWith = (bytes: Uint8Array, text: string) => ascii(bytes, 0, text.length) === text;
 
-/* The image's EXIF as a TIFF structure, as the core's `image_exif` finds it (before it sets it upright). */
-export function exifTiff(bytes: Uint8Array): Uint8Array | null {
+/*
+ * The image's EXIF block as stored, whatever its size (the core's `exif_block`): a PNG's or WebP's
+ * isn't held to a JPEG segment. Null when there is none or it doesn't start as TIFF does.
+ */
+export function exifBlock(bytes: Uint8Array): Uint8Array | null {
     let tiff: Uint8Array | null = null;
     if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) tiff = jpegExif(bytes);
     else if (startsWith(bytes, '\x89PNG\r\n\x1a\n'))
@@ -85,7 +85,7 @@ export function exifTiff(bytes: Uint8Array): Uint8Array | null {
         const block = heifExtras(bytes).exif;
         tiff = block && block.length >= 6 ? block.subarray(6) : null;
     }
-    if (!tiff || tiff.length < 8 || tiff.length > EXIF_MAX) return null;
+    if (!tiff || tiff.length < 8) return null;
     if (!startsWith(tiff, 'II*\0') && !startsWith(tiff, 'MM\0*')) return null;
     return tiff;
 }
@@ -114,18 +114,26 @@ export function tiffHasGps(tiff: Uint8Array) {
 }
 
 const encoder = new TextEncoder();
+const bytesOf = (text: string) => encoder.encode(text);
+
+/* An XMP packet: its x:xmpmeta wrapper's namespace, or RDF's, by URI (prefixes are only aliases). */
+const XMP_MARKS = [
+    'adobe:ns:meta/',
+    'http://www.w3.org/1999/02/22-rdf-syntax-ns#',
+    'x:xmpmeta',
+    'rdf:RDF',
+].map(bytesOf);
+
+/*
+ * The namespaces whose properties hold a place, by URI, each with its place properties' local
+ * names: GPS coordinates (EXIF's), a city, state or country (Photoshop's), a location (IPTC's).
+ */
 const XMP_PLACES = [
-    'GPSLatitude',
-    'GPSLongitude',
-    'GPSAreaInformation',
-    'photoshop:City',
-    'photoshop:State',
-    'photoshop:Country',
-    'Iptc4xmpCore:Location',
-    'Iptc4xmpCore:CountryCode',
-    'Iptc4xmpExt:LocationCreated',
-    'Iptc4xmpExt:LocationShown',
-].map((name) => encoder.encode(name));
+    ['http://ns.adobe.com/exif/1.0/', ['GPSLatitude', 'GPSLongitude', 'GPSAreaInformation']],
+    ['http://ns.adobe.com/photoshop/1.0/', ['City', 'State', 'Country']],
+    ['http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/', ['Location', 'CountryCode']],
+    ['http://iptc.org/std/Iptc4xmpExt/2008-02-29/', ['LocationCreated', 'LocationShown']],
+] as const;
 
 function contains(haystack: Uint8Array, needle: Uint8Array) {
     const first = needle[0];
@@ -138,11 +146,21 @@ function contains(haystack: Uint8Array, needle: Uint8Array) {
     return false;
 }
 
+/* A local name as XMP writes a property: after a prefix (`ps:City`) or as a default-namespace element (`<City`). */
+const property = (bytes: Uint8Array, local: string) =>
+    contains(bytes, bytesOf(`:${local}`)) || contains(bytes, bytesOf(`<${local}`));
+
+/*
+ * An XMP packet anywhere in the file, and a place property of one of the place namespaces,
+ * whatever prefix the packet bound it to (the core's `xmp_location`).
+ */
 function xmpLocation(bytes: Uint8Array) {
     return (
-        (contains(bytes, encoder.encode('x:xmpmeta')) ||
-            contains(bytes, encoder.encode('rdf:RDF'))) &&
-        XMP_PLACES.some((name) => contains(bytes, name))
+        XMP_MARKS.some((mark) => contains(bytes, mark)) &&
+        XMP_PLACES.some(
+            ([namespace, names]) =>
+                contains(bytes, bytesOf(namespace)) && names.some((name) => property(bytes, name)),
+        )
     );
 }
 
@@ -234,7 +252,8 @@ export function pngUnreadMetadata(bytes: Uint8Array) {
 }
 
 export function hasLocation(bytes: Uint8Array) {
-    const tiff = exifTiff(bytes);
+    // The EXIF block whole, however large: its directories are walked within it.
+    const tiff = exifBlock(bytes);
     return (
         (tiff !== null && tiffHasGps(tiff)) ||
         xmpLocation(bytes) ||

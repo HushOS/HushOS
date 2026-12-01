@@ -293,24 +293,26 @@ pub fn image_has_location(bytes: Vec<u8>) -> bool {
 }
 
 pub(crate) fn location_in(bytes: &[u8]) -> bool {
-    crate::tools::image_convert::image_exif(bytes.to_vec()).is_some_and(|tiff| tiff_has_gps(&tiff))
-        || xmp_location(bytes)
+    // The EXIF block whole, however large (a PNG's or WebP's isn't held to a JPEG segment), as long
+    // as it starts as TIFF does; its directories are walked within it.
+    crate::tools::image_convert::exif_block(bytes).is_some_and(|tiff| {
+        tiff.len() >= 8 && (tiff.starts_with(b"II*\0") || tiff.starts_with(b"MM\0*")) && tiff_has_gps(&tiff)
+    }) || xmp_location(bytes)
         || jpeg_iptc_location(bytes)
         || png_unread_metadata(bytes)
 }
 
-/// The XMP names that hold a place: GPS coordinates, or a city, state, country or location.
-const XMP_PLACES: [&[u8]; 10] = [
-    b"GPSLatitude",
-    b"GPSLongitude",
-    b"GPSAreaInformation",
-    b"photoshop:City",
-    b"photoshop:State",
-    b"photoshop:Country",
-    b"Iptc4xmpCore:Location",
-    b"Iptc4xmpCore:CountryCode",
-    b"Iptc4xmpExt:LocationCreated",
-    b"Iptc4xmpExt:LocationShown",
+/// An XMP packet: its x:xmpmeta wrapper's namespace, or RDF's, by URI (prefixes are only aliases).
+const XMP_MARKS: [&[u8]; 4] =
+    [b"adobe:ns:meta/", b"http://www.w3.org/1999/02/22-rdf-syntax-ns#", b"x:xmpmeta", b"rdf:RDF"];
+
+/// The namespaces whose properties hold a place, by URI, each with its place properties' local
+/// names: GPS coordinates (EXIF's), a city, state or country (Photoshop's), a location (IPTC's).
+const XMP_PLACES: [(&[u8], &[&[u8]]); 4] = [
+    (b"http://ns.adobe.com/exif/1.0/", &[b"GPSLatitude", b"GPSLongitude", b"GPSAreaInformation"]),
+    (b"http://ns.adobe.com/photoshop/1.0/", &[b"City", b"State", b"Country"]),
+    (b"http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/", &[b"Location", b"CountryCode"]),
+    (b"http://iptc.org/std/Iptc4xmpExt/2008-02-29/", &[b"LocationCreated", b"LocationShown"]),
 ];
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -326,11 +328,20 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     false
 }
 
+/// A local name as XMP writes a property: after a prefix (`ps:City`, an element or an attribute)
+/// or as an element in a default namespace (`<City`).
+fn property(bytes: &[u8], local: &[u8]) -> bool {
+    [b":".as_slice(), b"<".as_slice()].iter().any(|lead| contains(bytes, &[lead, local].concat()))
+}
+
 /// An XMP packet anywhere in the file (JPEG's APP1, a PNG's iTXt, a WebP's "XMP " chunk, a HEIF
-/// item: wherever it is, it is in the file as text), and a place named anywhere in the file.
+/// item: wherever it is, it is in the file as text), and a place property of one of the place
+/// namespaces, whatever prefix the packet bound it to.
 fn xmp_location(bytes: &[u8]) -> bool {
-    (contains(bytes, b"x:xmpmeta") || contains(bytes, b"rdf:RDF"))
-        && XMP_PLACES.iter().any(|name| contains(bytes, name))
+    XMP_MARKS.iter().any(|mark| contains(bytes, mark))
+        && XMP_PLACES.iter().any(|(namespace, names)| {
+            contains(bytes, namespace) && names.iter().any(|name| property(bytes, name))
+        })
 }
 
 /// IPTC datasets of record 2 that name a place: content location code and name (26, 27), city

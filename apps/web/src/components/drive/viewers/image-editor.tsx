@@ -195,6 +195,8 @@ export const imageEditorWords = {
     replaceButton: 'Replace and delete',
     purged: 'Saved. Earlier versions deleted.',
     purgeLeft: 'Saved. An earlier version couldn’t be deleted: delete it from Versions.',
+    purgeLeftTitle: 'The original is still in this file’s history',
+    ok: 'OK',
     staleTitle: 'This file changed',
     staleText:
         'Someone saved a newer version while you were editing. Your changes aren’t saved yet.',
@@ -355,11 +357,21 @@ export function ImageEditor({
     const [finishing, setFinishing] = useState(false);
     const [status, setStatus] = useState<string | null>(null);
     const [failure, setFailure] = useState<string | null>(null);
-    const [question, setQuestion] = useState<Exclude<SaveQuestion, null> | null>(null);
+    /*
+     * The question a save asks, and the exact operations it asks about: what is saved (and, for
+     * Replace and delete, purged under) is that list, whatever happens on screen meanwhile.
+     */
+    const [question, setQuestion] = useState<{
+        reason: Exclude<SaveQuestion, null>;
+        ops: EditOp[];
+    } | null>(null);
+    /* A Replace and delete whose save landed and whose purge didn't finish: said until acknowledged. */
+    const [purgeNote, setPurgeNote] = useState(false);
     /* Replace and delete the original, to confirm: why, and (after a stale save) whose version it goes on top of. */
     const [confirming, setConfirming] = useState<{
         reason: Exclude<SaveQuestion, null>;
         onTopOf?: string;
+        ops: EditOp[];
     } | null>(null);
     /* Someone else's version is current: what was being saved, so Save on top saves the same (`saveOnTop`). */
     const [stale, setStale] = useState<{
@@ -596,15 +608,17 @@ export function ImageEditor({
      */
     const save = useCallback(
         async (
-            how:
+            how: (
                 | { mode: 'version'; onTopOf?: string }
                 | { mode: 'file'; mark: 'none' | 'redacted' | 'no-location'; asCopy?: boolean }
-                | { mode: 'replace'; mark: 'redacted' | 'no-location'; onTopOf?: string },
+                | { mode: 'replace'; mark: 'redacted' | 'no-location'; onTopOf?: string }
+            ) & { ops?: EditOp[] },
         ) => {
             const current = opened;
             if (!current || !size || savingNow.current || askedToLeave()) return;
             const taken = token();
-            const list = ops;
+            // A confirmed save renders the list its confirmation described, never one changed since.
+            const list = how.ops ?? ops;
             const heic = current.summary.kind === 'heif';
             const kind = current.summary.kind;
             const outFormat: ConvertFormat = kind === 'heif' ? 'jpeg' : kind;
@@ -616,6 +630,7 @@ export function ImageEditor({
                         : (editedName(current.file.name, heic, how.mark) ?? file.name)
                     : file.name;
             let landed = false;
+            let purgeComplete = true;
             beginSaving();
             setStatus(null);
             setFailure(null);
@@ -723,11 +738,14 @@ export function ImageEditor({
                       ).catch(() => null)
                     : null;
                 if (!live(taken)) return;
-                setStatus(
-                    purged?.status === 'purged'
-                        ? imageEditorWords.purged
-                        : imageEditorWords.purgeLeft,
-                );
+                if (purged?.status === 'purged') setStatus(imageEditorWords.purged);
+                else {
+                    // Saved, but the original may still be in Versions: the editor stays, and says so,
+                    // until the person acknowledges it; a close waiting on this save doesn't go on.
+                    purgeComplete = false;
+                    setStatus(imageEditorWords.purgeLeft);
+                    setPurgeNote(true);
+                }
             } catch (error) {
                 if (!live(taken)) return;
                 if (error instanceof SaveRefused && error.reason === 'no-room' && error.room)
@@ -735,7 +753,7 @@ export function ImageEditor({
                 setFailure(saveFailure(error));
             } finally {
                 rendered?.image.release();
-                endSaving(landed);
+                endSaving(landed && purgeComplete);
             }
         },
         [
@@ -767,12 +785,26 @@ export function ImageEditor({
             location: opened.summary.location,
             whoCanOpen,
         });
-        if (asked) return setQuestion(asked);
+        if (asked) return setQuestion({ reason: asked, ops });
         void save({ mode: 'version' });
     }, [opened, dirty, tool, ops, savedOps, saveCount, whoCanOpen, save]);
 
-    useHotkey('Mod+S', () => requestSave(), { enabled: phase.kind === 'editing' });
-    useHotkey('Enter', () => applyCropNow.current(), { enabled: tool === 'crop' });
+    /*
+     * A dialog owns the keyboard while it is open: no editor shortcut changes the operations under
+     * a question or a confirmation (an Undo there would save, and purge under, an edit the person
+     * didn't confirm).
+     */
+    const dialogOpen =
+        question !== null ||
+        confirming !== null ||
+        stale !== null ||
+        confirmTheirs ||
+        resizing !== null ||
+        texting !== null ||
+        purgeNote;
+    const keys = phase.kind === 'editing' && !dialogOpen;
+    useHotkey('Mod+S', () => requestSave(), { enabled: keys });
+    useHotkey('Enter', () => applyCropNow.current(), { enabled: keys && tool === 'crop' });
     // Escape leaves a tool first (the crop unapplied); only then is it the viewer's Close.
     useEffect(() => {
         onEscape(() => {
@@ -782,8 +814,8 @@ export function ImageEditor({
             return true;
         });
     }, [onEscape]);
-    useHotkey('Mod+Z', () => undo(), { enabled: phase.kind === 'editing' });
-    useHotkey('Mod+Shift+Z', () => redoOne(), { enabled: phase.kind === 'editing' });
+    useHotkey('Mod+Z', () => undo(), { enabled: keys });
+    useHotkey('Mod+Shift+Z', () => redoOne(), { enabled: keys });
 
     const openTheirs = useCallback(async () => {
         const { file } = target.current;
@@ -1259,12 +1291,12 @@ export function ImageEditor({
                 <AlertDialogContent>
                     <AlertDialogHeader>
                         <AlertDialogTitle>
-                            {question === 'location'
+                            {question?.reason === 'location'
                                 ? imageEditorWords.locationTitle
                                 : imageEditorWords.redactedTitle}
                         </AlertDialogTitle>
                         <AlertDialogDescription>
-                            {question === 'location'
+                            {question?.reason === 'location'
                                 ? imageEditorWords.locationText
                                 : imageEditorWords.redactedText}
                         </AlertDialogDescription>
@@ -1274,7 +1306,8 @@ export function ImageEditor({
                         <Button
                             variant="outline"
                             onClick={() => {
-                                if (question) setConfirming({ reason: question });
+                                if (question)
+                                    setConfirming({ reason: question.reason, ops: question.ops });
                                 setQuestion(null);
                             }}
                         >
@@ -1282,9 +1315,11 @@ export function ImageEditor({
                         </Button>
                         <Button
                             onClick={() => {
-                                const mark = question === 'location' ? 'no-location' : 'redacted';
+                                if (!question) return;
+                                const mark =
+                                    question.reason === 'location' ? 'no-location' : 'redacted';
                                 setQuestion(null);
-                                void save({ mode: 'file', mark });
+                                void save({ mode: 'file', mark, ops: question.ops });
                             }}
                         >
                             {imageEditorWords.asNewFile}
@@ -1315,11 +1350,29 @@ export function ImageEditor({
                                 const mark =
                                     confirming.reason === 'location' ? 'no-location' : 'redacted';
                                 setConfirming(null);
-                                void save({ mode: 'replace', mark, onTopOf: confirming.onTopOf });
+                                void save({
+                                    mode: 'replace',
+                                    mark,
+                                    onTopOf: confirming.onTopOf,
+                                    ops: confirming.ops,
+                                });
                             }}
                         >
                             {imageEditorWords.replaceButton}
                         </Button>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+            <AlertDialog open={purgeNote} onOpenChange={(open) => !open && setPurgeNote(false)}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>{imageEditorWords.purgeLeftTitle}</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            {imageEditorWords.purgeLeft}
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <Button onClick={() => setPurgeNote(false)}>{imageEditorWords.ok}</Button>
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
@@ -1370,6 +1423,7 @@ export function ImageEditor({
                                                     ? 'location'
                                                     : 'redacted',
                                             onTopOf: next.how.onTopOf,
+                                            ops: opsNow.current,
                                         });
                                     else void save(next.how);
                                 }}

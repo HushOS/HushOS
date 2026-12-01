@@ -552,4 +552,82 @@ class ImageEditingTest {
             assertEquals(row.toString(), row.getBoolean("location"), ImageEditing.hasLocation(File(fixtures, row.getString("file")).readBytes()))
         }
     }
+
+    /*
+     * Who could open a file in the own drive, walked up to the drive's root: a walk that stops short (a folder above not
+     * held here, or deeper than 256) is possibly shared and names "People who can open this folder"; only a walk that
+     * reaches the root with nothing shared on the way is private. Fails if a missing parent reads as the top (the first
+     * save of a located photo under a shared folder this phone hasn't loaded would then keep the original silently).
+     */
+    @Test fun aWalkThatStopsShortOfTheRootIsPossiblyShared() {
+        val parents = mapOf("photo" to "trip", "trip" to "2026", "2026" to "root")
+        val shares = mapOf("2026" to (listOf("Sam") to false))
+        val all = { id: String -> parents[id] }
+        // Every folder held: Sam, through 2026.
+        assertEquals(ImageEditing.Sharing(true, "Sam"),
+            ImageEditing.ownAudience("photo", "root", all, held = { true }) { shares[it] })
+        // Nothing shared up to the root: private.
+        assertEquals(ImageEditing.Sharing.NOT_SHARED, ImageEditing.ownAudience("photo", "root", all, held = { true }) { null })
+        // 2026 not held here: whatever is shared there or above can't be seen, so possibly shared.
+        assertEquals(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER),
+            ImageEditing.ownAudience("photo", "root", all, held = { it != "2026" }) { shares[it] })
+        // A parent the phone has no row for at all.
+        assertEquals(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER),
+            ImageEditing.ownAudience("photo", "root", { id -> if (id == "photo") "gone" else null }, held = { false }) { null })
+        // Deeper than the walk goes.
+        assertEquals(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER),
+            ImageEditing.ownAudience("f0", "root", { id -> "f" + (id.drop(1).toInt() + 1) }, held = { true }) { null })
+    }
+
+    /*
+     * A copy is signed as the row its name comes from too: the same name as the row being written (a renamed row a save
+     * adopted) names that row; a marked name, the row the bytes were read from. Fails if a copy taking an adopted row's
+     * name were signed only as the row read.
+     */
+    @Test fun aCopyIsSignedAsTheRowItsNameComesFrom() {
+        val bench = Bench()
+        val read = bench.add("photo.png", "original")
+        bench.names[read.id] = "renamed.png"
+        val adopted = bench.file(read.id)
+        assertEquals("renamed.png" to adopted, ImageEditing.copyName(read, adopted, ImageEditing.Kind.PNG, EditedMark.NONE))
+        assertEquals("photo (redacted).png" to read, ImageEditing.copyName(read, adopted, ImageEditing.Kind.PNG, EditedMark.REDACTED))
+    }
+
+    /*
+     * While a save's question or confirmation is open, nothing changes the list (no add, Undo or Redo), and the save it
+     * confirms renders the list it described. Fails if an edit could slip in between the question and its save.
+     */
+    @Test fun aQuestionHoldsTheListItDescribes() {
+        val list = EditList().add(turn)!!.add(redact)!!.add(arrow)!!.undo()!!
+        val held = list.hold()
+        assertEquals(listOf(turn, redact), held.held)
+        assertNull(held.add(box))
+        assertNull(held.undo())
+        assertNull(held.redo())
+        assertFalse(held.canUndo)
+        val free = held.release()
+        assertEquals(listOf(turn, redact, box), free.add(box)!!.operations)
+        assertEquals(listOf(turn, redact, arrow), free.redo()!!.operations)
+    }
+
+    /*
+     * A Replace and delete that saved but left earlier versions (some refused, or stopped stale) never lets the editor close
+     * silently: a close waits for the person's OK, the close asked for while it saved too. Fails if the editor closes past it.
+     */
+    @Test fun aPartialPurgeIsAcknowledgedBeforeTheEditorCloses() {
+        assertEquals(CloseStep.ACKNOWLEDGE, ImageClose.step(saving = false, edited = false, unacknowledged = true))
+        assertEquals(CloseStep.ACKNOWLEDGE, ImageClose.step(saving = false, edited = false, unacknowledged = true, landed = true))
+        assertEquals(CloseStep.ACKNOWLEDGE, ImageClose.step(saving = false, edited = true, unacknowledged = true))
+        assertEquals(CloseStep.CLOSE, ImageClose.step(saving = false, edited = false, unacknowledged = false, landed = true))
+        assertEquals(CloseStep.WAIT, ImageClose.step(saving = true, edited = false, unacknowledged = true))
+        assertEquals(CloseStep.STAY, ImageClose.step(saving = false, edited = true, unacknowledged = false, landed = false))
+        assertEquals(CloseStep.ASK, ImageClose.step(saving = false, edited = true, unacknowledged = false))
+        // What sets it: a purge that didn't take every earlier version.
+        val bench = Bench()
+        val file = bench.add("photo.png", "oldest", "original")
+        bench.refuseDiscard += bench.versions.getValue(file.id)[0].first
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
+        assertTrue(done.saved is TextSaved.Saved)
+        assertEquals(Purged.SOME_LEFT, done.purged)
+    }
 }

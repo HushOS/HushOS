@@ -6269,6 +6269,34 @@
             "location": false
         },
         {
+            "file": "location/xmp-ps-prefix.jpg",
+            "location": true
+        },
+        {
+            "file": "location/xmp-default-namespace.png",
+            "location": true
+        },
+        {
+            "file": "location/xmp-custom-gps.webp",
+            "location": true
+        },
+        {
+            "file": "location/xmp-ps-credit.jpg",
+            "location": false
+        },
+        {
+            "file": "location/big-exif.png",
+            "location": true
+        },
+        {
+            "file": "location/big-exif-no-gps.png",
+            "location": false
+        },
+        {
+            "file": "location/big-exif.webp",
+            "location": true
+        },
+        {
             "file": "photo.jpg",
             "location": true
         },

@@ -225,6 +225,25 @@ XMP_PLAIN = XMP_GPS.replace(b'exif:GPSLatitude="51,30.44N" exif:GPSLongitude="0,
 )
 
 
+def xmp_packet(description):
+    return (
+        b'<?xpacket begin="\xef\xbb\xbf" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        + description
+        + b"</rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
+    )
+
+
+def big_exif(gps):
+    """EXIF larger than one JPEG segment (a long description), GPS in it or not."""
+    data = Image.Exif()
+    data[0x010E] = "x" * 70_000
+    data[0x010F] = CANARY_MAKE
+    if gps:
+        data[0x8825] = {1: "N", 2: (51.0, 30.0, 26.5), 3: "W", 4: (0.0, 7.0, 39.0)}
+    return data.tobytes()
+
+
 def jpeg_with(segment):
     buffer = io.BytesIO()
     grid().save(buffer, format="JPEG", quality=90)
@@ -247,6 +266,18 @@ def png_with(extra):
     info = PngImagePlugin.PngInfo()
     extra(info)
     grid().save(buffer, format="PNG", pnginfo=info)
+    return buffer.getvalue()
+
+
+def png_exif(exif):
+    buffer = io.BytesIO()
+    grid().save(buffer, format="PNG", exif=exif)
+    return buffer.getvalue()
+
+
+def webp_exif(exif):
+    buffer = io.BytesIO()
+    grid().save(buffer, format="WEBP", quality=90, exif=exif)
     return buffer.getvalue()
 
 
@@ -277,6 +308,30 @@ def locations():
         "xmp-gps.webp": (webp_with(XMP_GPS), True),
         "xmp-plain.webp": (webp_with(XMP_PLAIN), False),
         "plain.webp": (webp_with(None), False),
+        # Prefixes are only aliases: the namespace and the local name decide.
+        "xmp-ps-prefix.jpg": (
+            jpeg_with(app(0xE1, b"http://ns.adobe.com/xap/1.0/\x00" + xmp_packet(
+                b'<rdf:Description xmlns:ps="http://ns.adobe.com/photoshop/1.0/" ps:City="London"/>'))),
+            True,
+        ),
+        "xmp-default-namespace.png": (
+            png_with(lambda info: info.add_itxt("XML:com.adobe.xmp", xmp_packet(
+                b'<rdf:Description><City xmlns="http://ns.adobe.com/photoshop/1.0/">London</City></rdf:Description>').decode("utf-8"))),
+            True,
+        ),
+        "xmp-custom-gps.webp": (
+            webp_with(xmp_packet(b'<rdf:Description xmlns:e="http://ns.adobe.com/exif/1.0/" e:GPSLatitude="51,30.44N"/>')),
+            True,
+        ),
+        "xmp-ps-credit.jpg": (
+            jpeg_with(app(0xE1, b"http://ns.adobe.com/xap/1.0/\x00" + xmp_packet(
+                b'<rdf:Description xmlns:ps="http://ns.adobe.com/photoshop/1.0/" ps:Credit="HushOS"/>'))),
+            False,
+        ),
+        # EXIF larger than a JPEG segment, where PNG and WebP allow it.
+        "big-exif.png": (png_exif(big_exif(True)), True),
+        "big-exif-no-gps.png": (png_exif(big_exif(False)), False),
+        "big-exif.webp": (webp_exif(big_exif(True)), True),
     }
     for name, (data, _) in files.items():
         with open(os.path.join(folder, name), "wb") as file:
