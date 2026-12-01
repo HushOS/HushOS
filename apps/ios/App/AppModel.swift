@@ -339,6 +339,7 @@ final class AppModel {
         FamilyWalkTasks.cancel()
         // An open editor's text, held for a rebuild of the screens (DriveStore.editorWork), goes with the session.
         driveStore?.editorWork.drop()?.box.forget()
+        driveStore?.imageWork.drop()?.box.forget()
         driveStore?.resetFamilies()
         driveStore = nil
     }

@@ -1,3 +1,4 @@
+import { mergeAccess } from '@/lib/images/who-can-open';
 import { tagsOf, type DriveNode, type Tag } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHotkey } from '@tanstack/react-hotkeys';
@@ -1106,6 +1107,13 @@ export function HomeView() {
                     <AccessCell access={access.get(node.id)} inherited={inherited(node)} />
                 )}
                 editable={(node) => node.workspaceId === workspaceId}
+                whoCanOpen={(node) =>
+                    mergeAccess(
+                        [node, ...driveClient.ancestorsOf(node.id)].map((item) =>
+                            access.get(item.id),
+                        ),
+                    )
+                }
             />
         </div>
     );

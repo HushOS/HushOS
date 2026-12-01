@@ -171,6 +171,9 @@ export async function saveVersion(
         startedFrom: string | null;
         bytes: Uint8Array;
         session?: { id: string; amends: string | null };
+        /* The image editor's: the saved image's thumbnail, and its type when not the file's own. */
+        thumbnail?: Uint8Array | null;
+        mime?: string | null;
     },
     { stillOn = () => true, pause }: SaveOptions = {},
 ): Promise<TextSaved> {
@@ -178,7 +181,7 @@ export async function saveVersion(
     if (!stillOn()) throw new SessionEnded();
     const run = await start({
         targets: [edit.file],
-        results: [{ size: bytes.byteLength, thumbnail: false }],
+        results: [{ size: bytes.byteLength, thumbnail: Boolean(edit.thumbnail?.byteLength) }],
     });
     // Starting waited (the room check, the run's lock, its record): asked again before any byte goes.
     if (!stillOn()) {
@@ -192,7 +195,8 @@ export async function saveVersion(
         ...(edit.session && { editSession: edit.session }),
         bytes,
         sources: OWN_WRITING,
-        mime: edit.file.metadata?.mime ?? null,
+        mime: edit.mime ?? edit.file.metadata?.mime ?? null,
+        ...(edit.thumbnail?.byteLength && { thumbnail: edit.thumbnail }),
     });
     await endRun(run, pause ? { pause } : {});
     if (saved.status === 'stale') return saved;
@@ -216,7 +220,16 @@ export type CheckNow = (nodes: DriveNode[]) => Promise<Map<string, NodeIntegrity
  */
 export async function saveCopy(
     start: StartRun,
-    edit: { file: DriveNode; source: DriveNode; folder: DriveNode; bytes: Uint8Array },
+    edit: {
+        file: DriveNode;
+        source: DriveNode;
+        folder: DriveNode;
+        bytes: Uint8Array;
+        /* The image editor's: the new file's name (the next free one is taken), type and thumbnail. */
+        name?: string;
+        mime?: string | null;
+        thumbnail?: Uint8Array | null;
+    },
     {
         stillOn = () => true,
         pause,
@@ -267,7 +280,7 @@ export async function saveCopy(
     if (!stillOn()) throw new SessionEnded();
     const run = await start({
         targets: [edit.folder],
-        results: [{ size: bytes.byteLength, thumbnail: false }],
+        results: [{ size: bytes.byteLength, thumbnail: Boolean(edit.thumbnail?.byteLength) }],
     });
     if (!stillOn()) {
         await endRun(run, pause ? { pause } : {});
@@ -275,9 +288,10 @@ export async function saveCopy(
     }
     let versionId: string | null = null;
     const made = await run.file({
-        name: edit.file.name,
+        name: edit.name ?? edit.file.name,
         bytes,
-        mime: edit.file.metadata?.mime ?? null,
+        mime: edit.mime ?? edit.file.metadata?.mime ?? null,
+        ...(edit.thumbnail?.byteLength && { thumbnail: edit.thumbnail }),
         sources: sources.map(({ node }) => ({ node, source: 'drive' as const })),
         into: edit.folder,
         onVersion: (minted) => {

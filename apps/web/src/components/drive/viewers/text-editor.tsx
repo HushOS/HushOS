@@ -201,6 +201,8 @@ export type EditGuard = {
     discarded: boolean;
     deciding?: boolean;
     finishing?: () => Promise<boolean> | null;
+    /* The image editor's: Escape leaves its tool first; true when it did, so the viewer stays open. */
+    escape?: () => boolean;
 };
 type SessionToken = { opening: number; account: number };
 

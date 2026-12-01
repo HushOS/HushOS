@@ -171,7 +171,7 @@ object ImageConvert {
 
     private fun ByteArray.startsWith(text: String) = size >= text.length && text.withIndex().all { (i, c) -> this[i] == c.code.toByte() }
 
-    private fun compress(bitmap: Bitmap, format: ImageFormat, lossless: Boolean, out: java.io.OutputStream): Boolean = when (format) {
+    internal fun compress(bitmap: Bitmap, format: ImageFormat, lossless: Boolean, out: java.io.OutputStream): Boolean = when (format) {
         ImageFormat.JPEG -> onWhite(bitmap).let { flat ->
             try {
                 flat.compress(Bitmap.CompressFormat.JPEG, QUALITY, out)

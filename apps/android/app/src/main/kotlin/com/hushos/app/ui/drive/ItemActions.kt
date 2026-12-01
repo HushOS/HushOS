@@ -9,6 +9,7 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Transform
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.foundation.selection.selectable
 import com.hushos.app.ui.AccessText
 import com.hushos.app.ui.Alpine
@@ -162,6 +163,9 @@ import java.time.temporal.ChronoUnit
 /* Which part of the item sheet opens first: the menu, or one action straight from the selection bar or Info. */
 enum class ItemSheet { MENU, RENAME, MOVE, COLOUR, VERSIONS, TAGS, INFO, SHARE, SEND, REPORT, CONVERT, CONVERT_IMAGES, ONE_PDF, PDF_PAGES, EXTRACT, COMPRESS }
 
+/* An image the image editor opens: by its name and type, at most 64 MiB (ImageEditing); its bytes decide once read. */
+fun editsAsImage(item: Opened) = com.hushos.app.data.editor.ImageEditing.takes(item)
+
 /* A file the text editor opens: text by its name and type, no larger than the editor takes (TextEditing). */
 fun editsAsText(item: Opened) = com.hushos.app.data.editor.TextEditing.opens(item) && (item.size ?: 0L) <= com.hushos.app.data.editor.TextEditing.LIMIT
 
@@ -291,6 +295,8 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
             // file shared on its own: its folder can't be listed, and a save needs it.
             if (can.editTools) {
                 if (editsAsText(item)) SheetRow(EditorWords.EDIT, Icons.Outlined.EditNote) { model.edit(item); dismiss() }
+                // An image (JPEG, PNG, WebP, HEIC) on its current version, as text is.
+                if (editsAsImage(item)) SheetRow(EditorWords.EDIT, Icons.Outlined.Tune) { model.editImage(item); dismiss() }
                 // Convert, then One PDF: a new file beside it.
                 if (com.hushos.app.data.transfers.ImagesPdf.takes(item)) SheetRow("Convert", Icons.Outlined.Transform) { sheet = ItemSheet.CONVERT }
                 // Edit pages: a new version or new files beside it.

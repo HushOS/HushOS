@@ -76,6 +76,8 @@ import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { editableFile, TEXT_EDIT_LIMIT, viewText } from '@/lib/editor/text-edit';
 import { swipeAllowed } from '@/lib/viewers/swipe';
 import { useSwipe } from '@/components/drive/viewers/use-swipe';
+import { editableImage, IMAGE_EDIT_MAX_BYTES } from '@/lib/images/editable';
+import type { WhoCanOpen } from '@/lib/images/who-can-open';
 
 /*
  * The viewer: one file at a time over the folder, with the neighbours a key
@@ -106,6 +108,9 @@ const ArchiveView = lazy(() =>
 // The text editor and CodeMirror come in with the first Edit, never with the drive.
 const loadEditor = () => import('@/components/drive/viewers/text-editor');
 const TextEditor = lazy(() => loadEditor().then((m) => ({ default: m.TextEditor })));
+// The image editor with the first Edit of an image, and libvips's WebAssembly once it opens.
+const loadImageEditor = () => import('@/components/drive/viewers/image-editor');
+const ImageEditor = lazy(() => loadImageEditor().then((m) => ({ default: m.ImageEditor })));
 
 /*
  * A file of no known kind the viewer read and found to be text, by its version id: the viewer offers
@@ -115,7 +120,13 @@ const SniffedText = createContext<((versionId: string) => void) | null>(null);
 
 /* An editing session: the file Edit was pressed on, and the one being written now. */
 /* `read`: the version the editor's text is, and the row it was read from: the marks speak for it (editor-marks.ts). */
-type Editing = { session: number; start: DriveNode; target: DriveNode; read: EditorRead };
+type Editing = {
+    session: number;
+    start: DriveNode;
+    target: DriveNode;
+    read: EditorRead;
+    kind: 'text' | 'image';
+};
 let sessions = 0;
 
 /*
@@ -165,6 +176,7 @@ export function Preview({
     access,
     version,
     editable,
+    whoCanOpen,
 }: {
     files: DriveNode[];
     current: DriveNode | null;
@@ -181,6 +193,11 @@ export function Preview({
      * folder this device may write): its text files then offer Edit. Absent: nothing is edited.
      */
     editable?: (node: DriveNode) => boolean;
+    /*
+     * Who could already have opened a file (the people and links on it and the folders above it,
+     * or others the list can't name): the image editor's question and confirmation say so.
+     */
+    whoCanOpen?: (node: DriveNode) => WhoCanOpen | null;
 }) {
     /*
      * The text editor, over the file it opened on. It stays while it has changes even if the
@@ -255,6 +272,10 @@ export function Preview({
                 if (session !== null && liveSession.current === session)
                     guard.current.finishing = wait;
             },
+            onEscape: (leave: () => boolean) => {
+                if (session !== null && liveSession.current === session)
+                    guard.current.escape = leave;
+            },
             onLeave: () => {
                 if (session === null || liveSession.current !== session) return;
                 liveSession.current = null;
@@ -310,12 +331,20 @@ export function Preview({
         dirtyNow.current = false;
         onChange(null);
     };
+    const canEditText =
+        current !== null &&
+        editableFile(current, sniffed !== null && current.currentVersion?.id === sniffed) &&
+        !((nodeSize(current) ?? 0) > TEXT_EDIT_LIMIT);
+    const canEditImage =
+        current !== null &&
+        !canEditText &&
+        editableImage(current) &&
+        !((nodeSize(current) ?? 0) > IMAGE_EDIT_MAX_BYTES);
     const canEdit =
         !version &&
         !editing &&
         current !== null &&
-        editableFile(current, sniffed !== null && current.currentVersion?.id === sniffed) &&
-        !((nodeSize(current) ?? 0) > TEXT_EDIT_LIMIT) &&
+        (canEditText || canEditImage) &&
         (editable?.(current) ?? false);
     const startEditing = (node: DriveNode) => {
         dirtyNow.current = false;
@@ -327,6 +356,7 @@ export function Preview({
             start: node,
             target: node,
             read: { row: node, versionId: node.currentVersion?.id ?? null },
+            kind: canEditImage ? 'image' : 'text',
         });
     };
 
@@ -350,7 +380,9 @@ export function Preview({
                 const inEditor = target instanceof Element && target.closest('[data-text-editor]');
                 if (
                     details.reason === 'escape-key' &&
-                    (event?.defaultPrevented || (inEditor && inEditor.querySelector('.cm-panel')))
+                    (event?.defaultPrevented ||
+                        (inEditor && inEditor.querySelector('.cm-panel')) ||
+                        guard.current.escape?.())
                 ) {
                     details.cancel();
                     return;
@@ -465,7 +497,9 @@ export function Preview({
                                         variant="outline"
                                         aria-label="Edit"
                                         className="max-sm:size-9 max-sm:px-0 max-sm:pointer-coarse:size-11"
-                                        onPointerEnter={() => void loadEditor()}
+                                        onPointerEnter={() =>
+                                            void (canEditImage ? loadImageEditor() : loadEditor())
+                                        }
                                         onClick={() => startEditing(current)}
                                     >
                                         <PencilIcon />
@@ -554,18 +588,35 @@ export function Preview({
                         )}
                         {editing ? (
                             <Suspense fallback={<Opening />}>
-                                <TextEditor
-                                    key={editing.session}
-                                    node={editing.start}
-                                    actions={actions}
-                                    guard={guard}
-                                    askDiscard={askDiscard}
-                                    onTarget={sessionCalls.onTarget}
-                                    onDirty={sessionCalls.onDirty}
-                                    onLeave={sessionCalls.onLeave}
-                                    onRead={sessionCalls.onRead}
-                                    onFinishing={sessionCalls.onFinishing}
-                                />
+                                {editing.kind === 'image' ? (
+                                    <ImageEditor
+                                        key={editing.session}
+                                        node={editing.start}
+                                        actions={actions}
+                                        guard={guard}
+                                        askDiscard={askDiscard}
+                                        onTarget={sessionCalls.onTarget}
+                                        onDirty={sessionCalls.onDirty}
+                                        onLeave={sessionCalls.onLeave}
+                                        onRead={sessionCalls.onRead}
+                                        onFinishing={sessionCalls.onFinishing}
+                                        onEscape={sessionCalls.onEscape}
+                                        whoCanOpen={whoCanOpen?.(editing.start)}
+                                    />
+                                ) : (
+                                    <TextEditor
+                                        key={editing.session}
+                                        node={editing.start}
+                                        actions={actions}
+                                        guard={guard}
+                                        askDiscard={askDiscard}
+                                        onTarget={sessionCalls.onTarget}
+                                        onDirty={sessionCalls.onDirty}
+                                        onLeave={sessionCalls.onLeave}
+                                        onRead={sessionCalls.onRead}
+                                        onFinishing={sessionCalls.onFinishing}
+                                    />
+                                )}
                             </Suspense>
                         ) : (
                             current && (

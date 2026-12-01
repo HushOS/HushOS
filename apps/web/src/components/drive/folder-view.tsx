@@ -1,3 +1,4 @@
+import { mergeAccess } from '@/lib/images/who-can-open';
 import {
     AccessBanner,
     AccessCell,
@@ -2122,6 +2123,12 @@ export function FolderView({ folderId }: { folderId: string }) {
                                   inherited={inheritedFrom !== null}
                               />
                           )
+                }
+                // Someone else's folder or a family's: others can open it, whom this list can't name.
+                whoCanOpen={(node) =>
+                    shared || area
+                        ? { kind: 'others' }
+                        : mergeAccess([node, ...crumbs].map((item) => access.get(item.id)))
                 }
             />
         </div>

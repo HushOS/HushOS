@@ -12,12 +12,23 @@ import {
     VIPS_KINDS,
     type Vips as VipsModule,
 } from './engine';
-import { CONVERT_MAX_BYTES, convertedName, convertSize, MIME } from './limits';
+import { drawTextTile } from './edit-draw';
+import { EditRefused } from './edit-apply';
+import type { Annotation, Rect } from './edit-ops';
+import { renderEdit } from './edit-render';
+import { jpegGrid } from './jpeg-crop';
+import { CONVERT_MAX_BYTES, convertedName, convertSize, MIME, type ConvertFormat } from './limits';
 import {
+    PREVIEW,
     THUMBNAIL,
     VIPS_MODULE,
     type ConvertInput,
     type ConvertSummary,
+    type EditInput,
+    type EditKind,
+    type EditOpenInput,
+    type EditOpenSummary,
+    type EditSummary,
     type LookInput,
     type LookSummary,
 } from './protocol';
@@ -29,10 +40,13 @@ import {
  * names no source (no fetch, no import, no worker of its own), bundled as one file, the libvips
  * glue inside; the page compiles the WebAssembly and hands the Module in. It holds no keys.
  *
- * Two jobs. `look` reads the start of each image for its stored size (no WebAssembly), for the
+ * Four jobs. `look` reads the start of each image for its stored size (no WebAssembly), for the
  * dialog's large-file card. `convert` converts each image in turn, one decoded at a time, and
  * hands back two results an image: its thumbnail, then the image under its new name. A refusal is
- * a code the page puts into words: `<reason>:<index>`.
+ * a code the page puts into words: `<reason>:<index>`. The image editor's two (editing-design.md,
+ * section 2): `edit-open` makes the screen's copy of one image, and `edit` renders its recorded
+ * operations at full resolution, a crop alone of a JPEG without re-encoding where it can
+ * (jpeg-crop.ts), and hands back its thumbnail and the image; their refusals are plain codes.
  */
 
 /* Each read at most this much, so progress comes as the file arrives and the watchdog hears of it. */
@@ -134,6 +148,128 @@ async function convert(input: ConvertInput, context: ToolContext): Promise<Conve
     return summary;
 }
 
-serveTool<LookInput | ConvertInput, LookSummary | ConvertSummary>(async (input, context) =>
-    input.mode === 'look' ? look(context) : convert(input, context),
-);
+const EDIT_KINDS: ReadonlySet<string> = new Set(['jpeg', 'png', 'webp', 'heif']);
+
+/* One image for the editor, decoded as the conversion decodes it; refused with a plain code. */
+async function openForEdit(context: ToolContext, maxPixels: number) {
+    const module = await engine(context.modules[VIPS_MODULE]);
+    const source = context.sources[0];
+    if (!source || context.sources.length !== 1) throw new ToolError('damaged');
+    if (source.size > CONVERT_MAX_BYTES) throw new ToolError('too-large-source');
+    const bytes = await read(source, source.size, () => context.progress(0, 1));
+    source.close?.();
+    const kind = sniffImage(bytes);
+    if (!EDIT_KINDS.has(kind)) throw new ToolError('damaged');
+    try {
+        if (kind !== 'heif')
+            return {
+                module,
+                bytes,
+                kind: kind as EditKind,
+                image: openBytes(module, bytes, maxPixels),
+            };
+        const pixels = await decodeInBrowser(bytes, true, maxPixels, () =>
+            module.Image.profileLoad('p3'),
+        );
+        return {
+            module,
+            bytes: null,
+            kind: 'heif' as const,
+            image: openPixels(module, pixels, kind, maxPixels),
+        };
+    } catch (error) {
+        if (error instanceof ImageRefused) throw new ToolError(error.reason);
+        if (error instanceof RangeError) throw new ToolError('too-many-pixels');
+        if (error instanceof BrowserCannotDecode) throw new ToolError('heic');
+        throw error;
+    }
+}
+
+async function editOpen(input: EditOpenInput, context: ToolContext): Promise<EditOpenSummary> {
+    const { bytes, kind, image } = await openForEdit(context, input.maxPixels);
+    try {
+        const preview = guarded(() => image.preview(input.edge));
+        const summary: EditOpenSummary = {
+            width: image.upright.width,
+            height: image.upright.height,
+            kind,
+            alpha: image.alpha,
+            location: image.location,
+            grid: kind === 'jpeg' && bytes ? jpegGrid(bytes, image.orientation) : null,
+        };
+        await context.produce(
+            PREVIEW,
+            preview.bytes,
+            preview.format === 'png' ? 'image/png' : 'image/jpeg',
+        );
+        return summary;
+    } finally {
+        image.close();
+    }
+}
+
+function guarded<T>(work: () => T): T {
+    try {
+        return work();
+    } catch (error) {
+        if (error instanceof ImageRefused) throw new ToolError(error.reason);
+        if (error instanceof EditRefused) throw new ToolError(error.reason);
+        throw error;
+    }
+}
+
+/* Text for the save, drawn a tile at a time on one OffscreenCanvas; none where there is no canvas. */
+let textCanvas: OffscreenCanvasRenderingContext2D | null = null;
+function drawText(annotation: Extract<Annotation, { op: 'text' }>, tile: Rect) {
+    if (typeof OffscreenCanvas !== 'function') return null;
+    textCanvas ??= new OffscreenCanvas(512, 512).getContext('2d', { willReadFrequently: true });
+    if (!textCanvas) return null;
+    return drawTextTile(textCanvas, annotation, tile);
+}
+
+async function edit(input: EditInput, context: ToolContext): Promise<EditSummary> {
+    const { module, bytes, kind, image } = await openForEdit(context, input.maxPixels);
+    try {
+        // The source's own format, a HEIC's JPEG: never another (a version that changed format).
+        const format: ConvertFormat = kind === 'heif' ? 'jpeg' : kind;
+        if (input.format !== format) throw new ToolError('invalid');
+        const { made, thumbnail, lossless, size } = guarded(() =>
+            renderEdit(
+                module,
+                {
+                    image,
+                    bytes,
+                    ops: input.ops,
+                    format,
+                    maxPixels: input.maxPixels,
+                    thumbnail: input.thumbnail,
+                },
+                drawText,
+                (fraction) => context.progress(fraction * 0.9, 1),
+            ),
+        );
+        if (made.byteLength > RESULT_MAX_BYTES) throw new ToolError('too-large');
+        await context.produce(THUMBNAIL, thumbnail ?? new Uint8Array(0), 'image/webp');
+        await context.produce(input.name, made, MIME[format]);
+        context.progress(1, 1);
+        return { width: size.width, height: size.height, lossless };
+    } finally {
+        image.close();
+    }
+}
+
+type Input = LookInput | ConvertInput | EditOpenInput | EditInput;
+type Summary = LookSummary | ConvertSummary | EditOpenSummary | EditSummary;
+
+serveTool<Input, Summary>(async (input, context) => {
+    switch (input.mode) {
+        case 'look':
+            return look(context);
+        case 'convert':
+            return convert(input, context);
+        case 'edit-open':
+            return editOpen(input, context);
+        case 'edit':
+            return edit(input, context);
+    }
+});

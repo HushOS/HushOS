@@ -1,0 +1,344 @@
+package com.hushos.app.data.editor
+
+import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.data.transfers.SaveSources
+import com.hushos.app.data.transfers.VersionSaved
+import com.hushos.app.data.vault.EditSessionSave
+import com.hushos.app.data.vault.Opened
+import com.hushos.core.EditColour
+import com.hushos.core.EditedMark
+import com.hushos.core.ImageEditOp
+import com.hushos.core.PlannedResult
+import com.hushos.core.imageConvertLimits
+import com.hushos.core.imageEditRedacts
+import com.hushos.core.imageEditedName
+
+/*
+ * Editing milestone 3 on the phone (docs/editing-design.md section 2, "Images"; the web's lib/images/edit-ops.ts, iOS's
+ * ImageEditing.swift): which images the editor opens, what a save of an edit is (a new version, a new file beside it, or
+ * the person's choice when a version would keep something in the file's history), and the saves over the save path
+ * (SaveRuns.kt), never a second one. The operations, their sizes and the names are the core's (image_edit.rs); the pixels
+ * are drawn by ImageRender.
+ */
+object ImageEditing {
+    /* What the editor opens, by the bytes (never the name): anything else isn't editable here. */
+    enum class Kind { JPEG, PNG, WEBP, HEIC }
+
+    /* The most pixels any phone edits: the web's and iOS's cap. */
+    const val MAX_PIXELS = 100_000_000L
+
+    /* The largest file the editor opens (64 MiB, the conversion's). */
+    val MAX_BYTES: Long get() = imageConvertLimits(0uL).maxBytes.toLong()
+
+    /* The most pixels this phone decodes whole: the lower of 100 megapixels and its own cap (a sixty-fourth of its memory). */
+    fun maxPixels(deviceMemory: Long): Long = minOf(MAX_PIXELS, imageConvertLimits(deviceMemory.toULong()).maxPixels.toLong())
+
+    private val EXTENSIONS = setOf("jpg", "jpeg", "jpe", "jfif", "png", "webp", "heic", "heif")
+    private val TYPES = setOf("image/jpeg", "image/pjpeg", "image/png", "image/webp", "image/heic", "image/heif")
+
+    /*
+     * Whether Edit is offered for a file: an image of a kind the editor takes by its recorded type or its name, with a
+     * current version, at most 64 MiB. The bytes decide once it is read (`kind`).
+     */
+    fun takes(item: Opened): Boolean {
+        if (item.isFolder || item.node.currentVersion == null || (item.size ?: 0L) > MAX_BYTES) return false
+        item.metadata.mime?.lowercase()?.let { if (it in TYPES) return true }
+        return item.name.substringAfterLast('.', "").lowercase() in EXTENSIONS
+    }
+
+    private fun ByteArray.at(offset: Int, text: String) =
+        size >= offset + text.length && text.withIndex().all { (i, c) -> this[offset + i] == c.code.toByte() }
+
+    private val HEIC_BRANDS = setOf("heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs")
+
+    /* The image's kind from its first bytes: JPEG, PNG, WebP, or HEIC/HEIF by its brands (an AVIF is none of them). */
+    fun kind(bytes: ByteArray): Kind? = when {
+        bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> Kind.JPEG
+        bytes.size >= 8 && byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A).withIndex().all { (i, b) -> bytes[i] == b } -> Kind.PNG
+        bytes.at(0, "RIFF") && bytes.at(8, "WEBP") -> Kind.WEBP
+        bytes.at(4, "ftyp") -> heif(bytes)
+        else -> null
+    }
+
+    private fun heif(bytes: ByteArray): Kind? {
+        val box = if (bytes.size >= 4) ((bytes[0].toInt() and 255) shl 24) or ((bytes[1].toInt() and 255) shl 16) or
+            ((bytes[2].toInt() and 255) shl 8) or (bytes[3].toInt() and 255) else 0
+        if (box < 16 || box > bytes.size || box > 4096) return null
+        val brands = (8 until box step 4).filter { it != 12 && it + 4 <= box }.map { String(bytes, it, 4, Charsets.ISO_8859_1) }
+        // The major brand first: an AVIF names "avif" there even when it lists mif1.
+        return when {
+            brands.first() in HEIC_BRANDS -> Kind.HEIC
+            brands.first() == "avif" || brands.first() == "avis" -> null
+            brands.any { it in HEIC_BRANDS } -> Kind.HEIC
+            else -> null
+        }
+    }
+
+    /* Whether a WebP is lossless (its image is VP8L), so its edit saves lossless too. */
+    fun losslessWebp(bytes: ByteArray): Boolean {
+        var at = 12
+        while (at + 8 <= bytes.size && at < 1 shl 20) {
+            val kind = String(bytes, at, 4, Charsets.ISO_8859_1)
+            if (kind == "VP8L") return true
+            if (kind == "VP8 ") return false
+            val length = (bytes[at + 4].toLong() and 255) or ((bytes[at + 5].toLong() and 255) shl 8) or
+                ((bytes[at + 6].toLong() and 255) shl 16) or ((bytes[at + 7].toLong() and 255) shl 24)
+            at += 8 + length.toInt() + (length.toInt() and 1)
+        }
+        return false
+    }
+
+    /* The type a save is recorded with: a HEIC's edit is a JPEG. */
+    fun mime(kind: Kind): String = when (kind) {
+        Kind.JPEG, Kind.HEIC -> "image/jpeg"
+        Kind.PNG -> "image/png"
+        Kind.WEBP -> "image/webp"
+    }
+
+    /* The colours a redaction may be, and the default of each tool (the contract's). */
+    val REDACT_COLOURS = listOf(EditColour.BLACK, EditColour.WHITE)
+    val COLOURS = listOf(EditColour.RED, EditColour.YELLOW, EditColour.BLUE, EditColour.BLACK, EditColour.WHITE)
+
+    /* Default sizes at full resolution, from the image's shorter side when the tool is picked. */
+    fun stroke(shorter: Int): UInt = maxOf(2, Math.round(shorter / 150.0).toInt()).toUInt()
+    fun highlighter(shorter: Int): UInt = maxOf(8, Math.round(shorter / 30.0).toInt()).toUInt()
+    fun textSize(shorter: Int): UInt = maxOf(16, Math.round(shorter / 18.0).toInt()).toUInt()
+
+    /* What Save does with an edit. */
+    sealed interface SaveMode {
+        /* A new version of the same file, in the editing session. */
+        data object Version : SaveMode
+        /* A new file beside it, always (a HEIC's JPEG), marked as the name says. */
+        data class NewFile(val mark: EditedMark) : SaveMode
+        /* The person chooses: a new file (the default) or a version with every earlier one deleted. */
+        data class Ask(val mark: EditedMark) : SaveMode
+    }
+
+    /*
+     * What this editing session has saved: the operations as last saved (the list a save rendered) and how many saves
+     * landed. `after`: a save of `operations` that counts (one that landed where the editor writes from then on).
+     */
+    data class SaveRecord(val operations: List<ImageEditOp> = emptyList(), val saves: Int = 0) {
+        val first: Boolean get() = saves == 0
+
+        /* The operations after the longest start `now` shares with the list as last saved: what this session hasn't saved. */
+        fun since(now: List<ImageEditOp>): List<ImageEditOp> {
+            var at = 0
+            while (at < now.size && at < operations.size && now[at] == operations[at]) at++
+            return now.drop(at)
+        }
+
+        /* A save that doesn't count (a new file that couldn't be found again where the editor writes) changes nothing. */
+        fun after(saved: List<ImageEditOp>, counts: Boolean): SaveRecord = if (counts) SaveRecord(saved, saves + 1) else this
+    }
+
+    /*
+     * The save an edit gets, as the web's saveQuestion decides it. While the editor writes to a HEIC: always a new JPEG
+     * beside it, never asked, marked "(redacted)" when it holds a redaction. Otherwise a redaction recorded since this
+     * session's last save asks (the version that save left in the history doesn't have it; one already saved is in the
+     * file); a shared photo's location asks at the session's first save only (once saved, the current version carries
+     * none); anything else is a new version.
+     */
+    fun mode(writing: Kind, operations: List<ImageEditOp>, saved: SaveRecord, hasLocation: Boolean, shared: Boolean): SaveMode = when {
+        writing == Kind.HEIC -> SaveMode.NewFile(if (imageEditRedacts(operations)) EditedMark.REDACTED else EditedMark.NONE)
+        imageEditRedacts(saved.since(operations)) -> SaveMode.Ask(EditedMark.REDACTED)
+        saved.first && hasLocation && shared -> SaveMode.Ask(EditedMark.NO_LOCATION)
+        else -> SaveMode.Version
+    }
+
+    /* A new file's name beside its source (the save path takes the next free one); null: a new version of the same file. */
+    fun name(source: String, kind: Kind, mark: EditedMark): String? = imageEditedName(source, kind == Kind.HEIC, mark)
+
+    /* The person's answer to the save's question. */
+    enum class Answer { NEW_FILE, REPLACE, CANCEL }
+
+    /* What a save does, once decided. */
+    sealed interface Plan {
+        data object Version : Plan
+        data class NewFile(val mark: EditedMark) : Plan
+        /* A new version, then every earlier version deleted: only once the deletion was confirmed. */
+        data object ReplaceAndPurge : Plan
+    }
+
+    /*
+     * The save to make, or null while there is none yet: a question unanswered, Cancel, or Replace and delete not yet
+     * confirmed. Never Replace and delete without its confirmation, and never for a HEIC.
+     */
+    fun plan(mode: SaveMode, answer: Answer?, confirmed: Boolean): Plan? = when (mode) {
+        SaveMode.Version -> Plan.Version
+        is SaveMode.NewFile -> Plan.NewFile(mode.mark)
+        is SaveMode.Ask -> when (answer) {
+            null, Answer.CANCEL -> null
+            Answer.NEW_FILE -> Plan.NewFile(mode.mark)
+            Answer.REPLACE -> if (confirmed) Plan.ReplaceAndPurge else null
+        }
+    }
+
+    /*
+     * Who could open the file as this phone knows it: shared or not, and who to name. `purges`: whether this phone may
+     * delete the file's earlier versions (a family folder's can't be, from a phone), so Replace and delete is offered.
+     */
+    data class Sharing(val shared: Boolean, val who: String?, val purges: Boolean = true) {
+        companion object {
+            val NOT_SHARED = Sharing(false, null)
+        }
+    }
+
+    /* "Sam", "Sam and anyone with the link", "Sam, Alex and anyone with the link". */
+    fun who(people: List<String>, link: Boolean): String? {
+        val all = people.distinct() + if (link) listOf(ANYONE_WITH_LINK) else emptyList()
+        return when (all.size) {
+            0 -> null
+            1 -> all[0]
+            else -> all.dropLast(1).joinToString(", ") + " and " + all.last()
+        }
+    }
+
+    const val ANYONE_WITH_LINK = "anyone with the link"
+    const val PEOPLE_OF_FOLDER = "People who can open this folder"
+
+    // The editor's words (the contract's, the web's and iOS's).
+    const val TOO_LARGE = "This image is too large to edit here."
+    const val FAILED = "This image couldn’t be opened for editing."
+    const val METADATA_NOTE = "Location and camera details are removed when you save."
+    const val HEIC_NOTE = "Saved as a new JPEG beside the original."
+    const val REDACTED_TITLE = "Save the redacted image"
+    const val REDACTED_TEXT = "A new version would keep the unredacted original in this file’s history, where anyone who can open the file can see it."
+    const val LOCATION_TITLE = "Save without the location"
+    const val LOCATION_TEXT = "A new version would keep the original, with its location, in this file’s history, where anyone who can open the file can see it."
+    const val SAVE_NEW_FILE = "Save as a new file"
+    const val REPLACE = "Replace and delete the original"
+    const val CONFIRM_TITLE = "Delete the original for good?"
+    const val CONFIRM_REDACTED = "The unredacted original and its earlier versions are deleted for good."
+    const val CONFIRM_LOCATION = "The original, with its location and camera details, and its earlier versions are deleted for good."
+    /* A sentence of its own after the confirmation's text: "Anyone with the link could …" when a link is all there is. */
+    fun alreadyOpened(who: String) = "${who.replaceFirstChar { it.uppercaseChar() }} could already have opened or kept it."
+    const val REPLACE_CONFIRM = "Replace and delete"
+    const val PURGED = "Saved. Earlier versions deleted."
+    const val PURGE_LEFT = "Saved. An earlier version couldn’t be deleted: delete it from Versions."
+
+    fun title(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) LOCATION_TITLE else REDACTED_TITLE
+    fun text(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) LOCATION_TEXT else REDACTED_TEXT
+    fun confirmText(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) CONFIRM_LOCATION else CONFIRM_REDACTED
+}
+
+/* A file's versions as the server lists them now, and deleting one for good (DELETE /api/drive/versions/:id). */
+interface ImageVersions {
+    fun list(): List<VersionListView>
+    fun discard(versionId: String)
+}
+
+/* How Replace and delete's deletion went. */
+enum class Purged {
+    /* Every earlier version is gone. */
+    ALL,
+    /* One or more couldn't be deleted (or the listing failed): the person deletes them from Versions. */
+    SOME_LEFT,
+    /* The current version isn't the one this save published (someone saved since, or it couldn't be told): nothing deleted. */
+    NOT_CURRENT,
+}
+
+/* A save of an edited image: what it published, and for Replace and delete, how the deletion went. */
+data class ImageSaved(val saved: TextSaved, val purged: Purged? = null)
+
+/*
+ * The image editor's saves over the save path (TextSave's runs): a version in the editing session, a new file beside the
+ * source signed as its source, or a version followed by the deletion of every earlier one. Each plans its thumbnail.
+ */
+object ImageSave {
+    /*
+     * A new version of `file` holding `bytes` and its thumbnail, unless someone saved since `startedFrom`; in the editing
+     * session (`session`) a later save amends the session's version. Signed as the person's own writing.
+     */
+    fun version(bytes: ByteArray, thumbnail: ByteArray?, mime: String, file: Opened, folder: Opened, startedFrom: String?,
+                start: TextSave.Start, stillOn: () -> Boolean = { true }, pause: (Int) -> Unit = { Thread.sleep(250L * it) },
+                session: EditSessionSave? = null): TextSaved {
+        if (!stillOn()) throw TextEditing.SessionEnded()
+        val run = start.run(listOf(file), listOf(PlannedResult.Known(bytes.size.toULong(), thumbnail != null)))
+        if (!stillOn()) {
+            TextSave.end(run, pause = pause)
+            throw TextEditing.SessionEnded()
+        }
+        // Its completion asks the session too: an edit whose editor went while its bytes went up never lands.
+        run.holdTo(stillOn)
+        val saved = run.version(bytes, file, folder, startedFrom, SaveSources.OwnWriting, mime, thumbnail, editSession = session)
+        TextSave.end(run, pause = pause)
+        return when (saved) {
+            is VersionSaved.Saved -> TextSaved.Saved(saved.item, saved.versionId)
+            is VersionSaved.Stale -> TextSaved.Stale(saved.currentVersionId)
+        }
+    }
+
+    /* Stopped (the editor closed, the session ended) after a new file landed: the run's cancel removes it. */
+    class StoppedAfterLanding : Exception("Stopped.")
+
+    /*
+     * A new file `name` (the next free one) beside the source in `folder`, signed as the source (`sources`); the original is
+     * untouched. One that lands after the editor went is removed by the run's clean-up: nothing stays of a save stopped.
+     */
+    fun newFile(bytes: ByteArray, thumbnail: ByteArray?, name: String, mime: String, folder: Opened, sources: SaveSources,
+                start: TextSave.Start, stillOn: () -> Boolean = { true }, pause: (Int) -> Unit = { Thread.sleep(250L * it) }): TextCopy {
+        if (!stillOn()) throw TextEditing.SessionEnded()
+        val run = start.run(listOf(folder), listOf(PlannedResult.Known(bytes.size.toULong(), thumbnail != null)))
+        if (!stillOn()) {
+            TextSave.end(run, pause = pause)
+            throw TextEditing.SessionEnded()
+        }
+        val minted = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        try {
+            run.holdTo(stillOn)
+            val made = run.file(bytes, name, mime, sources, thumbnail, folder, minted)
+            if (!stillOn()) throw StoppedAfterLanding()
+            TextSave.end(run, pause = pause)
+            return TextCopy(made, minted.get())
+        } catch (error: Throwable) {
+            val how = run.cancel()
+            throw if (error is StoppedAfterLanding) how else error
+        }
+    }
+
+    /*
+     * Replace and delete (after the person confirmed it): the new version, then every earlier version deleted, only when
+     * the version current now is the one this save published. A stale save deletes nothing.
+     */
+    fun replaceAndPurge(bytes: ByteArray, thumbnail: ByteArray?, mime: String, file: Opened, folder: Opened, startedFrom: String?,
+                        start: TextSave.Start, versions: ImageVersions, stillOn: () -> Boolean = { true },
+                        pause: (Int) -> Unit = { Thread.sleep(250L * it) }, session: EditSessionSave? = null): ImageSaved {
+        val saved = version(bytes, thumbnail, mime, file, folder, startedFrom, start, stillOn, pause, session)
+        if (saved !is TextSaved.Saved) return ImageSaved(saved)
+        return ImageSaved(saved, purgeEarlier(saved.versionId, versions, stillOn))
+    }
+
+    /*
+     * Every version but the current one deleted for good, only when the current one is `savedVersionId` (the version just
+     * saved): a version someone else saved since, or one that can't be told, deletes nothing.
+     */
+    fun purgeEarlier(savedVersionId: String?, versions: ImageVersions, stillOn: () -> Boolean = { true }): Purged {
+        if (savedVersionId == null) return Purged.NOT_CURRENT
+        val listed = try {
+            versions.list()
+        } catch (_: Exception) {
+            return Purged.SOME_LEFT
+        }
+        if (listed.singleOrNull { it.current }?.id != savedVersionId) return Purged.NOT_CURRENT
+        var left = false
+        for (version in listed.filter { !it.current }) {
+            if (!stillOn()) return Purged.SOME_LEFT
+            try {
+                versions.discard(version.id)
+            } catch (_: Exception) {
+                left = true
+            }
+        }
+        return if (left) Purged.SOME_LEFT else Purged.ALL
+    }
+
+    /* What a finished save says. */
+    fun status(saved: ImageSaved, copyName: String? = null): String? = when {
+        copyName != null -> "Saved as “$copyName”"
+        saved.saved !is TextSaved.Saved -> null
+        saved.purged == Purged.ALL -> ImageEditing.PURGED
+        saved.purged != null -> ImageEditing.PURGE_LEFT
+        else -> "Saved"
+    }
+}

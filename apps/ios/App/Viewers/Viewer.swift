@@ -32,6 +32,10 @@ struct FileViewer: View {
     /* How far the content follows a finger swiping across it (SwipeAcross), or comes in from after a swipe. */
     @State private var dragX: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /* The image editor over the file on screen (ImageEditorScreen). */
+    @State private var imageEditing: Opened?
+    /* The file on screen (id and version) whose bytes are an image the editor takes (ImageEditing.kind): offered Edit. */
+    @State private var readAsImage: String?
     /* Moved on when something asks the viewer to go (a link): the editor asks about its changes, then closes. */
     @State private var leaveAsked = 0
     /* The file on screen (id and version) read as text although its name says nothing: offered Edit too. */
@@ -68,6 +72,7 @@ struct FileViewer: View {
             Button {
                 // An editor work left without its screen (DriveStore.editorWork) goes with the viewer.
                 store.editorWork.release(key: current.ref)?.box.forget()
+                store.imageWork.release(key: current.ref)?.box.forget()
                 dismiss()
             } label: { HeaderWord(text: "Done") }
         }
@@ -76,13 +81,13 @@ struct FileViewer: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 // Text and code, for whoever may change the file: an owner, an editor of the share, a
                 // family folder this phone may write. Never an earlier version.
-                if editable {
+                if editable || imageEditable {
                     Button {
                         // Work an unfold left waiting is taken back first: a new editor never opens over it.
-                        if presentHeldEditor() { return }
+                        if presentHeldEditor() || presentHeldImageEditor() { return }
                         // From here a link waits for the editor (DriveStore.route) instead of replacing the screens under it.
                         store.editorOpen = true
-                        editing = current
+                        if editable { editing = current } else { imageEditing = current }
                     } label: { HeaderIcon(symbol: "pencil") }
                         .accessibilityLabel(EditorWords.edit)
                 }
@@ -145,14 +150,22 @@ struct FileViewer: View {
                 attempt += 1
             }).environment(store)
         }
+        // The image editor over the file on screen (an image of at most 64 MB this person may change, its current version).
+        .fullScreenCover(item: $imageEditing) { file in
+            ImageEditorScreen(item: file, leaveAsked: leaveAsked, onStay: { store.dropRoute() }, onSaved: { landed in
+                guard landed.id == current.id, landed.ref == current.ref else { return }
+                current = landed
+                attempt += 1
+            }).environment(store)
+        }
         // Somewhere else was asked for (a link, a notification, Info's Folder row): get out of its way.
         .onChange(of: store.route) { _, link in
-            if link != nil, editing == nil { dismiss() }
+            if link != nil, editing == nil, imageEditing == nil { dismiss() }
         }
         // While the editor is open a link is held at the store (DriveStore.route) and the editor asked first (with
         // changes, Discard or Keep editing); the viewer goes once it has closed, the link released then.
         .onChange(of: store.editorLeaveAsked) { _, _ in
-            if editing != nil { leaveAsked += 1 }
+            if editing != nil || imageEditing != nil { leaveAsked += 1 }
         }
         // Keyed on the session's vault too: a new session (the same account signed in again from Files) cancels a copy
         // under way, and the copy starts again under the new one rather than waiting on a cancelled one.
@@ -178,6 +191,12 @@ struct FileViewer: View {
                 let text = await Task.detached { TextEditing.readsAsText(fileAt: url) }.value
                 if text, sniffKey(current) == key { readAsText = key }
             }
+            // An image the editor takes, by its bytes (not its name): offered Edit. The editor reads and checks it again.
+            if let url, version == nil, !TextEditing.opens(current), (current.size ?? 0) <= ImageEditing.maxBytes {
+                let key = sniffKey(current)
+                let kind = await Task.detached { ImageEditing.kind(fileAt: url) }.value
+                if kind != nil, sniffKey(current) == key { readAsImage = key }
+            }
         }
         // A family's file that failed while its family wasn't open yet (a new session's vault, before the family is checked
         // again): asked again once the family has been shown anew. The fetch lists the file's folder itself when the vault
@@ -190,21 +209,28 @@ struct FileViewer: View {
         }
         // Moved or deleted elsewhere: an editor with the person's text stays over it (Save as a copy keeps it).
         .onChange(of: movedAway) { _, gone in
-            if gone, editing == nil { dismiss() }
+            if gone, editing == nil, imageEditing == nil { dismiss() }
         }
         // A family's removal takes everything with it, an open editor and its text included, whatever moved before.
         .onChange(of: familyGone) { _, gone in
             guard gone else { return }
             store.editorWork.release(key: current.ref)?.box.forget()
+            store.imageWork.release(key: current.ref)?.box.forget()
             editing = nil
+            imageEditing = nil
             dismiss()
         }
         // Presented again after an unfold or a resize tore the screens down (DriveStore.editorWork): the editor that was
         // open over this file comes back with its text, cursor and scroll.
-        .onAppear { presentHeldEditor() }
+        .onAppear {
+            if !presentHeldEditor() { presentHeldImageEditor() }
+        }
         // What the editor held goes on when its own screen has gone (TextEditorScreen's onDisappear), never when
         // this viewer is covered by it: a link released then reaches .onChange(of: store.route) above.
         .onChange(of: editing == nil) { _, closed in
+            if closed, removed || store.route != nil { dismiss() }
+        }
+        .onChange(of: imageEditing == nil) { _, closed in
             if closed, removed || store.route != nil { dismiss() }
         }
     }
@@ -263,12 +289,37 @@ struct FileViewer: View {
         return true
     }
 
+    /*
+     * The image editor whose work an unfold or a resize left waiting (DriveStore.imageWork), presented again over its
+     * file, as the text editor's is. Work for a file this person can no longer edit is emptied and its close finished.
+     */
+    @discardableResult private func presentHeldImageEditor() -> Bool {
+        guard editing == nil, imageEditing == nil,
+              let (key, work) = store.imageWork.waiting(owner: store.vault, access: { _, work in store.imageAccess(work) },
+                                                        dropped: { work in
+                                                            work.box.forget()
+                                                            store.editorClosed()
+                                                        }) else { return false }
+        if let page = items.first(where: { $0.ref == key }) { current = page }
+        store.editorOpen = true
+        imageEditing = work.file
+        return true
+    }
+
     private func sniffKey(_ item: Opened) -> String { "\(item.id)-\(item.node.currentVersion?.id ?? "")" }
 
     /* Whether the file on screen offers Edit: text by its name and type, small enough, and this person may change it. */
     private var editable: Bool {
         version == nil && (TextEditing.opens(current) || readAsText == sniffKey(current)) && (current.size ?? 0) <= TextEditing.limit
             && store.capabilities(of: current).editTools
+    }
+
+    /*
+     * Whether the file on screen offers the image editor: its bytes are a JPEG, PNG, WebP or HEIC (read once it came
+     * down), at most 64 MB, its current version, and this person may change it (the text editor's rule).
+     */
+    private var imageEditable: Bool {
+        version == nil && readAsImage == sniffKey(current) && (current.size ?? 0) <= ImageEditing.maxBytes && store.mayEdit(current)
     }
 
     /* How many times the file's family was shown (FamilySync's checks): nil for a file in no family. */

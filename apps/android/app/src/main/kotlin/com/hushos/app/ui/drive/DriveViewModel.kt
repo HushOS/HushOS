@@ -177,6 +177,8 @@ data class DriveState(
     val viewing: com.hushos.app.ui.viewers.Viewing? = null,
     /* The text editor open over every screen (TextEditorScreen), by the id of the file it opened on. */
     val editing: String? = null,
+    /* The image editor open over every screen (ImageEditorScreen), by the id of the file it opened on. */
+    val editingImage: String? = null,
     /* An alert's words: a title, what to do, and the raw detail for Details only. */
     val error: com.hushos.app.data.platform.Problem? = null,
     val busy: Boolean = false,
@@ -406,7 +408,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endFamilyCleanups()
         // The editor open under the last session goes with it: its text dropped, nothing of it saved under this one.
         endTextEdit()
-        _state.update { it.copy(editing = null) }
+        _state.update { it.copy(editing = null, editingImage = null) }
         vault?.close()
         vault?.areaLedger?.clear()
         families.reset()
@@ -2788,6 +2790,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     override fun closeArchiveIn(workspaces: Set<String>, nodes: Set<String>) {
         // A family file open in the editor goes with the family's other plaintext.
         textEdit?.let { open -> if (workspaces.any { it.equals(open.target.node.workspaceId, ignoreCase = true) }) closeEditor(gone = true) }
+        imageEdit?.let { open -> if (workspaces.any { it.equals(open.target.node.workspaceId, ignoreCase = true) }) closeImageEditor() }
         val subject = state.value.archive ?: return
         // By its workspace when it has one; by its node only when it has none (a kept copy whose record predates its
         // workspace's): another workspace's node that shares its id never closes it.
@@ -2803,6 +2806,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Edit: a text file this person may change opens in the editor, read afresh from the server. */
     fun edit(item: Opened) {
+        closeImageEditor()
         textEdit?.end()
         // Bound to the vault it opens under: a save never runs under a vault a later sign-in made.
         val opening = vault ?: return
@@ -2810,6 +2814,30 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         textEdit = TextEdit(item, context, viewModelScope, opening, current = { vault }, saved = { parent -> parent?.let { refresh(it) } },
             refused = ::archiveRefused).also { it.load() }
         _state.update { it.copy(editing = item.id) }
+    }
+
+    /* The image editor's session (ImageEdit): held here, so a rotation keeps the edit; nothing of it outlives the session. */
+    var imageEdit: com.hushos.app.ui.viewers.ImageEdit? = null
+        private set
+
+    /* Edit: an image this person may change opens in the image editor, read afresh from the server into memory. */
+    fun editImage(item: Opened) {
+        // One editor at a time; the text editor's draft stays (its own close would remove it).
+        textEdit?.end()
+        textEdit = null
+        _state.update { it.copy(editing = null) }
+        imageEdit?.end()
+        val opening = vault ?: return
+        imageEdit = com.hushos.app.ui.viewers.ImageEdit(item, context, viewModelScope, opening, current = { vault },
+            saved = { parent -> parent?.let { refresh(it) } }, refused = ::archiveRefused).also { it.load() }
+        _state.update { it.copy(editingImage = item.id) }
+    }
+
+    /* The person closed the image editor (Discard, nothing to keep, saved), or the file's family cleared out. */
+    fun closeImageEditor() {
+        imageEdit?.end()
+        imageEdit = null
+        _state.update { it.copy(editingImage = null) }
     }
 
     /*
@@ -3337,6 +3365,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun endTextEdit() {
         textEdit?.end()
         textEdit = null
+        // The image editor too: every path that ends a session ends both, the image's bytes dropped.
+        imageEdit?.end()
+        imageEdit = null
     }
 
     /* Every path that ends a session ends the archive open in it: its sessions closed, its downloads stopped, nothing kept. */

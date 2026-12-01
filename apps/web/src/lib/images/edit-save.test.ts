@@ -1,0 +1,312 @@
+import type { NodeView } from '@hushos/drive/api';
+import type { DriveNode } from '@hushos/drive/client';
+import {
+    OWN_WRITING,
+    RunStopped,
+    type ProducedFile,
+    type ProducedVersion,
+    type RunPlan,
+    type SaveRun,
+} from '@hushos/drive/save-runs';
+import { describe, expect, test } from 'vitest';
+import { saveCopy, saveVersion } from '@/lib/editor/text-save';
+import { editedName, type EditOp } from './edit-ops';
+import {
+    purgeEarlierVersions,
+    saveQuestion,
+    whoCouldHaveIt,
+    type VersionsClient,
+} from './edit-save';
+import { mergeAccess } from './who-can-open';
+
+/*
+ * How an edited image is saved, over stand-ins that keep a folder's files and each file's versions
+ * as the server does: the question a save asks first, the redacted image's default (a new file
+ * beside the original, which keeps every byte and version it had), and Replace and delete the
+ * original, which deletes every earlier version, and only while the version it saved is current.
+ */
+
+const redact: EditOp = { op: 'redact', left: 0, top: 0, width: 4, height: 4, colour: 'black' };
+const turn: EditOp = { op: 'rotate', turns: 1 };
+const own = mergeAccess([]);
+const sam = mergeAccess([{ people: [{ id: 'u1', name: 'Sam Lee' }], links: 0 }]);
+
+describe('the question a save asks first', () => {
+    test('a redaction asks, at the first save and at any later one that adds one', () => {
+        const ask = (sinceSave: EditOp[], firstSave: boolean) =>
+            saveQuestion({ heic: false, sinceSave, firstSave, location: false, whoCanOpen: own });
+        expect(ask([turn, redact], true)).toBe('redacted');
+        // The version the last save left in the history doesn't have this redaction.
+        expect(ask([redact], false)).toBe('redacted');
+        expect(ask([turn], false)).toBeNull();
+        expect(ask([turn], true)).toBeNull();
+    });
+
+    test('a shared photo with a location asks at its first save; an unshared one, or a later save, does not', () => {
+        const ask = (
+            location: boolean,
+            whoCanOpen: Parameters<typeof saveQuestion>[0]['whoCanOpen'],
+            firstSave = true,
+        ) => saveQuestion({ heic: false, sinceSave: [turn], firstSave, location, whoCanOpen });
+        expect(ask(true, sam)).toBe('location');
+        expect(ask(true, mergeAccess([{ people: [], links: 1 }]))).toBe('location');
+        expect(ask(true, { kind: 'others' })).toBe('location');
+        // Not known (a list that can't say): taken as shared.
+        expect(ask(true, undefined)).toBe('location');
+        expect(ask(true, own)).toBeNull();
+        expect(ask(false, sam)).toBeNull();
+        expect(ask(true, sam, false)).toBeNull();
+    });
+
+    test('a HEIC never asks: it always saves a new JPEG beside the original', () => {
+        expect(
+            saveQuestion({
+                heic: true,
+                sinceSave: [redact],
+                firstSave: true,
+                location: true,
+                whoCanOpen: sam,
+            }),
+        ).toBeNull();
+    });
+
+    test('names who could already have it, people then the link', () => {
+        expect(
+            whoCouldHaveIt(
+                mergeAccess([
+                    { people: [{ id: 'u1', name: 'Sam' }], links: 0 },
+                    // The same person on a folder above is said once.
+                    {
+                        people: [
+                            { id: 'u1', name: 'Sam' },
+                            { id: 'u2', name: 'Alex' },
+                        ],
+                        links: 1,
+                    },
+                ]),
+            ),
+        ).toBe('Sam, Alex and anyone with the link');
+        expect(whoCouldHaveIt(mergeAccess([{ people: [], links: 2 }]))).toBe(
+            'Anyone with the link',
+        );
+        expect(whoCouldHaveIt({ kind: 'others' })).toBe('People who can open this folder');
+        expect(whoCouldHaveIt(own)).toBeNull();
+    });
+});
+
+type Version = { id: string; bytes: number[]; thumbnail: number[] | null; mime: string | null };
+type Stored = { id: string; name: string; versions: Version[] };
+
+/* A folder as the server keeps it, and its versions client (list, delete). */
+function bench() {
+    const files = new Map<string, Stored>();
+    const plans: RunPlan[] = [];
+    const signed: unknown[] = [];
+    let ids = 0;
+    const folder = { id: 'folder', kind: 'folder', workspaceId: 'w' } as DriveNode;
+    const add = (name: string, bytes: number[]) => {
+        const id = `n${++ids}`;
+        files.set(id, {
+            id,
+            name,
+            versions: [{ id: `v${++ids}`, bytes, thumbnail: null, mime: 'image/jpeg' }],
+        });
+        return id;
+    };
+    const current = (id: string) => files.get(id)!.versions.at(-1)!.id;
+    const asNode = (id: string) =>
+        ({
+            id,
+            kind: 'file',
+            name: files.get(id)!.name,
+            workspaceId: 'w',
+            parentId: folder.id,
+            metadata: { mime: 'image/jpeg' },
+            integrity: null,
+            currentVersion: { id: current(id) },
+        }) as unknown as DriveNode;
+    const view = (id: string) => ({ id, currentVersion: { id: current(id) } }) as NodeView;
+    const start = async (plan: RunPlan): Promise<SaveRun> => {
+        plans.push(plan);
+        return {
+            id: `run${plans.length}`,
+            folder: () => Promise.reject(new Error('not asked')),
+            file: async (result: ProducedFile) => {
+                signed.push(result.sources);
+                const taken = new Set([...files.values()].map((file) => file.name));
+                let name = result.name;
+                for (let n = 2; taken.has(name); n++)
+                    name = result.name.replace(/(\.[^.]+)?$/, ` (${n})$1`);
+                const id = `n${++ids}`;
+                const minted = `v${++ids}`;
+                files.set(id, {
+                    id,
+                    name,
+                    versions: [
+                        {
+                            id: minted,
+                            bytes: [...(result.bytes as Uint8Array)],
+                            thumbnail: result.thumbnail ? [...result.thumbnail] : null,
+                            mime: result.mime,
+                        },
+                    ],
+                });
+                result.onVersion?.(minted);
+                return view(id);
+            },
+            version: async (result: ProducedVersion) => {
+                signed.push(result.sources);
+                const stored = files.get(result.file.id)!;
+                if (current(stored.id) !== result.startedFrom)
+                    return { status: 'stale', currentVersionId: current(stored.id) };
+                stored.versions.push({
+                    id: `v${++ids}`,
+                    bytes: [...(result.bytes as Uint8Array)],
+                    thumbnail: result.thumbnail ? [...result.thumbnail] : null,
+                    mime: result.mime ?? null,
+                });
+                return { status: 'saved', node: view(stored.id), versionId: current(stored.id) };
+            },
+            finish: async () => {},
+            cancel: async () => new RunStopped('cancelled', 'Cancelled.', 'nothing', 1),
+            release: () => {},
+            waiting: () => 0,
+        };
+    };
+    const deleted: string[] = [];
+    const versions: VersionsClient & { refuse: Set<string> } = {
+        refuse: new Set(),
+        async versions(node) {
+            const list = files.get(node.id)!.versions;
+            return list
+                .map((version, index) => ({ id: version.id, current: index === list.length - 1 }))
+                .reverse();
+        },
+        async discardVersion(node, versionId) {
+            if (versions.refuse.has(versionId)) throw new Error('refused');
+            const stored = files.get(node.id)!;
+            if (stored.versions.at(-1)!.id === versionId)
+                throw new Error('the current version is never deleted');
+            stored.versions = stored.versions.filter((version) => version.id !== versionId);
+            deleted.push(versionId);
+        },
+    };
+    return { files, plans, signed, folder, add, asNode, start, current, versions, deleted };
+}
+
+describe('saving a redacted image', () => {
+    test('the default is a new file beside the original, which keeps every byte and version it had', async () => {
+        const b = bench();
+        const id = b.add('photo.jpg', [1, 2, 3]);
+        const file = b.asNode(id);
+        const name = editedName(file.name, false, 'redacted')!;
+        const made = await saveCopy(b.start, {
+            file,
+            source: file,
+            folder: b.folder,
+            bytes: Uint8Array.from([9, 9]),
+            name,
+            mime: 'image/jpeg',
+            thumbnail: Uint8Array.from([7]),
+        });
+        const copy = b.files.get(made.node!.id)!;
+        expect(copy.name).toBe('photo (redacted).jpg');
+        expect(copy.versions).toEqual([
+            { id: made.versionId, bytes: [9, 9], thumbnail: [7], mime: 'image/jpeg' },
+        ]);
+        // The original untouched: one version, its own bytes.
+        expect(b.files.get(id)!.versions).toEqual([
+            { id: file.currentVersion!.id, bytes: [1, 2, 3], thumbnail: null, mime: 'image/jpeg' },
+        ]);
+        // Planned with its thumbnail's room, and signed as made from the original.
+        expect(b.plans[0]!.results).toEqual([{ size: 2, thumbnail: true }]);
+        expect(b.signed[0]).toEqual([{ node: expect.objectContaining({ id }), source: 'drive' }]);
+    });
+
+    test('a new version carries the saved image’s thumbnail and type, signed as the person’s own writing', async () => {
+        const b = bench();
+        const id = b.add('photo.png', [1]);
+        const file = b.asNode(id);
+        await saveVersion(b.start, {
+            file,
+            folder: b.folder,
+            startedFrom: file.currentVersion!.id,
+            bytes: Uint8Array.from([5, 5, 5]),
+            mime: 'image/png',
+            thumbnail: Uint8Array.from([4, 4]),
+        });
+        expect(b.files.get(id)!.versions.at(-1)).toMatchObject({
+            bytes: [5, 5, 5],
+            thumbnail: [4, 4],
+            mime: 'image/png',
+        });
+        expect(b.plans[0]!.results).toEqual([{ size: 3, thumbnail: true }]);
+        expect(b.signed[0]).toBe(OWN_WRITING);
+    });
+});
+
+describe('Replace and delete the original', () => {
+    test('deletes every earlier version once the saved one is current, and nothing else', async () => {
+        const b = bench();
+        const id = b.add('photo.jpg', [1]);
+        const file = b.asNode(id);
+        // Two versions from before the edit, then the redacted save.
+        b.files
+            .get(id)!
+            .versions.push({ id: 'v-earlier', bytes: [2], thumbnail: null, mime: 'image/jpeg' });
+        const saved = await saveVersion(b.start, {
+            file,
+            folder: b.folder,
+            startedFrom: 'v-earlier',
+            bytes: Uint8Array.from([0]),
+        });
+        if (saved.status !== 'saved' || !saved.versionId) throw new Error('saved');
+        const purged = await purgeEarlierVersions(b.versions, file, saved.versionId);
+        expect(purged).toEqual({ status: 'purged', deleted: 2 });
+        expect(b.files.get(id)!.versions.map((version) => version.bytes)).toEqual([[0]]);
+    });
+
+    test('deletes nothing when someone else’s version is current', async () => {
+        const b = bench();
+        const id = b.add('photo.jpg', [1]);
+        const file = b.asNode(id);
+        const saved = await saveVersion(b.start, {
+            file,
+            folder: b.folder,
+            startedFrom: file.currentVersion!.id,
+            bytes: Uint8Array.from([0]),
+        });
+        if (saved.status !== 'saved' || !saved.versionId) throw new Error('saved');
+        // Their save landed between ours and the purge.
+        b.files
+            .get(id)!
+            .versions.push({ id: 'theirs', bytes: [8], thumbnail: null, mime: 'image/jpeg' });
+        expect(await purgeEarlierVersions(b.versions, file, saved.versionId)).toEqual({
+            status: 'not-current',
+        });
+        expect(b.deleted).toEqual([]);
+        expect(b.files.get(id)!.versions).toHaveLength(3);
+    });
+
+    test('goes on past a version that won’t go, and says one is left', async () => {
+        const b = bench();
+        const id = b.add('photo.jpg', [1]);
+        const file = b.asNode(id);
+        b.files
+            .get(id)!
+            .versions.push({ id: 'v-stuck', bytes: [2], thumbnail: null, mime: 'image/jpeg' });
+        b.files
+            .get(id)!
+            .versions.push({ id: 'v-new', bytes: [3], thumbnail: null, mime: 'image/jpeg' });
+        b.versions.refuse.add('v-stuck');
+        expect(await purgeEarlierVersions(b.versions, file, 'v-new')).toEqual({
+            status: 'partial',
+            deleted: 1,
+            left: 1,
+        });
+        expect(b.files.get(id)!.versions.map((version) => version.id)).toEqual([
+            'v-stuck',
+            'v-new',
+        ]);
+    });
+});
