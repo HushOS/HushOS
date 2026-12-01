@@ -28,6 +28,8 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
     gh workflow run ios-release.yml --ref vX.Y.Z -f action=submit -f whats-new="…"
     ```
 
+    If the previous version is still waiting for review, add `-f supersede=true`: it is withdrawn and this release takes its place, its What's New kept after this one's.
+
 ## Documents and scripts
 
 | Document                                 | What it's for                                                                                                                                                                       |

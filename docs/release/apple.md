@@ -125,7 +125,7 @@ After the upload, App Store Connect > **TestFlight** shows the build as **Proces
 gh workflow run ios-release.yml --ref vX.Y.Z -f action=submit -f whats-new="Make your account in the app. …"
 ```
 
-`apps/ios/scripts/submit-review.ts` waits for the build to finish processing, makes the App Store version if there isn't one (released automatically once approved), writes What's New on each of its languages, attaches the tag's build and submits it. It stops, changing nothing, while another version is in review. `-f action=dry-run` archives and exports without uploading and reads what a submit would do; `-f action=ipa` rebuilds only the IPA.
+`apps/ios/scripts/submit-review.ts` waits for the build to finish processing, makes the App Store version if there isn't one (released automatically once approved), writes What's New on each of its languages, attaches the tag's build and submits it. It stops, changing nothing, while another version is in review. Add `-f supersede=true` to replace a version that is still only waiting for review (or one withdrawn or rejected earlier): it withdraws it, gives it this release's number, and keeps its What's New after this release's, since nobody got that release. A version App Review has started on is never touched. `-f action=dry-run` archives and exports without uploading and reads what a submit would do; `-f action=ipa` rebuilds only the IPA.
 
 The App Store jobs run in the **app-store** environment, which only `v*` tags may use, with `APPLE_TEAM_ID` as a variable. They need an App Store Connect API key:
 

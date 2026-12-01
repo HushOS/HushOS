@@ -14,9 +14,14 @@
  * WHATS_NEW may be left out only when the version already carries it. DRY_RUN=1 reads everything
  * and says what it would do, changing nothing.
  *
- * It stops, changing nothing, when the version is already in review or released, or when another
- * version is in review: App Store Connect takes one submission at a time, and which to withdraw is
- * a person's choice.
+ * It stops, changing nothing, when the version is already released or another is in review: App
+ * Store Connect takes one submission at a time. SUPERSEDE=1 (ios-release.yml's supersede input)
+ * replaces a version that is still only waiting for review, never one App Review has started:
+ * it withdraws that version's submission and makes it this release's version by changing its
+ * number, since App Store Connect makes no new version beside an unreleased one. The same goes for
+ * a version withdrawn or rejected earlier. That version never reached the App Store, so its What's
+ * New is kept after WHATS_NEW (its lines not already there), and WHATS_NEW is then required.
+ * Without SUPERSEDE it stops in both cases and says so.
  */
 import { createPrivateKey, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -37,6 +42,7 @@ const version = need('VERSION');
 const build = need('BUILD');
 const whatsNew = process.env.WHATS_NEW?.trim() ?? '';
 const dryRun = process.env.DRY_RUN === '1';
+const supersede = process.env.SUPERSEDE === '1';
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`VERSION ${version} is not X.Y.Z.`);
 if (!/^\d+$/.test(build)) throw new Error(`BUILD ${build} is not a number.`);
 if (whatsNew.length > 4000)
@@ -122,10 +128,12 @@ if (!uploaded || text(uploaded, 'processingState') !== 'VALID')
 const buildId = uploaded.id;
 console.log(`Build ${version} (${build}) is ready.`);
 
-// One submission at a time: a version already in review is for a person to withdraw or wait for.
+// One submission at a time. A version still waiting for review is replaced only under SUPERSEDE;
+// one App Review has started on, or that is approved, is for a person to wait for.
 const versions = await list(`/v1/apps/${app.id}/appStoreVersions?filter[platform]=IOS&limit=200`);
 // appVersionState, or the older appStoreState where Apple sends only that; their names differ.
 const state = (v: Resource) => text(v, 'appVersionState') || text(v, 'appStoreState');
+const named = (v: Resource) => text(v, 'versionString');
 const IN_REVIEW = [
     'WAITING_FOR_REVIEW',
     'IN_REVIEW',
@@ -135,15 +143,62 @@ const IN_REVIEW = [
     'PROCESSING_FOR_DISTRIBUTION',
     'PROCESSING_FOR_APP_STORE',
 ];
+// Versions that can still be changed and were never released: a new one can't be made beside them.
+const EDITABLE = [
+    'PREPARE_FOR_SUBMISSION',
+    'DEVELOPER_REJECTED',
+    'REJECTED',
+    'METADATA_REJECTED',
+    'INVALID_BINARY',
+];
 const busy = versions.find((v) => IN_REVIEW.includes(state(v)));
-if (busy)
+if (busy && !(supersede && state(busy) === 'WAITING_FOR_REVIEW'))
     throw new Error(
-        `Version ${text(busy, 'versionString')} is ${state(busy)}; withdraw it or wait before submitting ${version}.`,
+        state(busy) === 'WAITING_FOR_REVIEW'
+            ? `Version ${named(busy)} is WAITING_FOR_REVIEW; wait for it, or run with SUPERSEDE=1 (-f supersede=true) to withdraw it and submit ${version} in its place.`
+            : `Version ${named(busy)} is ${state(busy)}; wait for it before submitting ${version} (only a version still waiting for review can be superseded).`,
     );
 
-let target = versions.find((v) => text(v, 'versionString') === version);
+// The waiting version's submission, withdrawn below. It must hold that version and nothing else:
+// withdrawing it withdraws everything in it.
+let waiting: Resource | undefined;
+if (busy) {
+    const submissions = await list(
+        `/v1/reviewSubmissions?filter[app]=${app.id}&filter[platform]=IOS&filter[state]=WAITING_FOR_REVIEW&limit=20`,
+    );
+    for (const submission of submissions) {
+        const items = await list(
+            `/v1/reviewSubmissions/${submission.id}/items?include=appStoreVersion`,
+        );
+        if (!items.some((item) => item.relationships?.appStoreVersion?.data?.id === busy.id))
+            continue;
+        if (items.length !== 1)
+            throw new Error(
+                `Version ${named(busy)}'s review submission holds ${items.length - 1} other item(s); withdraw it in App Store Connect.`,
+            );
+        waiting = submission;
+    }
+    if (!waiting)
+        throw new Error(
+            `No waiting review submission holds version ${named(busy)}; withdraw it in App Store Connect.`,
+        );
+}
+
+let target = versions.find((v) => named(v) === version);
 if (target && ['READY_FOR_SALE', 'READY_FOR_DISTRIBUTION'].includes(state(target)))
     throw new Error(`Version ${version} is already released.`);
+// Another unreleased version (the one superseded, or one withdrawn or rejected earlier) becomes
+// this release's: App Store Connect refuses a new version beside it.
+const stale = target ? undefined : (busy ?? versions.find((v) => EDITABLE.includes(state(v))));
+if (stale && !supersede)
+    throw new Error(
+        `Version ${named(stale)} is ${state(stale)}, and App Store Connect makes no new version beside it; run with SUPERSEDE=1 (-f supersede=true) to make it ${version}, or remove it in App Store Connect.`,
+    );
+if (stale && !whatsNew)
+    throw new Error(
+        `Version ${named(stale)} becomes ${version}: set WHATS_NEW to ${version}'s changes (${named(stale)}'s are kept after them).`,
+    );
+const planned = target ?? stale;
 
 // A draft submission of this app's (one left from App Store Connect, say), or the one App Review
 // sent back (UNRESOLVED_ISSUES, resubmitted with the new build), is reused. It may already
@@ -156,14 +211,75 @@ const draftItems = draft
     ? await list(`/v1/reviewSubmissions/${draft.id}/items?include=appStoreVersion`)
     : [];
 const others = draftItems.filter(
-    (item) => !target || item.relationships?.appStoreVersion?.data?.id !== target.id,
+    (item) => !planned || item.relationships?.appStoreVersion?.data?.id !== planned.id,
 );
 if (others.length)
     throw new Error(
         `The draft review submission holds ${others.length} other item(s); remove them in App Store Connect or submit it there.`,
     );
 // A new version has no What's New to keep, so it must be given one: refused here, before any change.
-if (!target && !whatsNew) throw new Error(`Version ${version} is new: set WHATS_NEW.`);
+if (!planned && !whatsNew) throw new Error(`Version ${version} is new: set WHATS_NEW.`);
+
+// What's New for every language the version has (en-US today). A superseded version's own lines
+// follow WHATS_NEW, those not already in it: people never got that release.
+const localizations = planned
+    ? await list(`/v1/appStoreVersions/${planned.id}/appStoreVersionLocalizations`)
+    : [];
+if (!whatsNew && localizations.some((l) => !text(l, 'whatsNew').trim()))
+    throw new Error(`Version ${version} has no What's New yet: set WHATS_NEW.`);
+const given = new Set(whatsNew.split('\n').map((line) => line.trim()));
+const notes = (localization: Resource) => {
+    if (!stale) return whatsNew;
+    const kept = text(localization, 'whatsNew')
+        .split('\n')
+        .filter((line) => line.trim() && !given.has(line.trim()));
+    return [whatsNew, ...kept].join('\n');
+};
+let pending = whatsNew
+    ? (localizations.length
+          ? localizations
+          : [{ id: '(new)', type: 'appStoreVersionLocalizations', attributes: { locale: 'en-US' } }]
+      ).map((localization) => ({ localization, notes: notes(localization) }))
+    : [];
+for (const { localization, notes } of pending)
+    if (notes.length > 4000)
+        throw new Error(
+            `What's New (${text(localization, 'locale') || 'en-US'}) with ${named(stale!)}'s lines kept is ${notes.length} characters, over App Store Connect's 4,000: shorten WHATS_NEW.`,
+        );
+
+// Everything is checked; the changes start here.
+if (busy && waiting) {
+    await write(
+        `withdraw version ${named(busy)} from App Review`,
+        'PATCH',
+        `/v1/reviewSubmissions/${waiting.id}`,
+        { data: { type: 'reviewSubmissions', id: waiting.id, attributes: { canceled: true } } },
+    );
+    // The version leaves WAITING_FOR_REVIEW (for DEVELOPER_REJECTED) a moment after the withdrawal.
+    for (let attempt = 1; !dryRun; attempt++) {
+        const now = (await call('GET', `/v1/appStoreVersions/${busy.id}`)).data as Resource;
+        if (state(now) !== 'WAITING_FOR_REVIEW') break;
+        if (attempt >= 24)
+            throw new Error(
+                `Version ${named(busy)} is still WAITING_FOR_REVIEW two minutes after its withdrawal; check App Store Connect and run this again.`,
+            );
+        await Bun.sleep(5_000);
+    }
+}
+if (stale)
+    target =
+        (await write(
+            `make version ${named(stale)} into ${version}`,
+            'PATCH',
+            `/v1/appStoreVersions/${stale.id}`,
+            {
+                data: {
+                    type: 'appStoreVersions',
+                    id: stale.id,
+                    attributes: { versionString: version },
+                },
+            },
+        )) ?? stale;
 target ??= await write(`make version ${version}`, 'POST', '/v1/appStoreVersions', {
     data: {
         type: 'appStoreVersions',
@@ -171,29 +287,27 @@ target ??= await write(`make version ${version}`, 'POST', '/v1/appStoreVersions'
         relationships: { app: { data: { type: 'apps', id: app.id } } },
     },
 });
+// A version made just now has its languages only from now on (under DRY_RUN there is none).
+if (!planned && target)
+    pending = (await list(`/v1/appStoreVersions/${target.id}/appStoreVersionLocalizations`)).map(
+        (localization) => ({ localization, notes: whatsNew }),
+    );
 
-// What's New, on every language the version has (en-US today).
-const localizations = target
-    ? await list(`/v1/appStoreVersions/${target.id}/appStoreVersionLocalizations`)
-    : [];
-if (!whatsNew && localizations.some((l) => !text(l, 'whatsNew').trim()))
-    throw new Error(`Version ${version} has no What's New yet: set WHATS_NEW.`);
-if (whatsNew) {
-    for (const localization of localizations.length
-        ? localizations
-        : [{ id: '(new)', type: 'appStoreVersionLocalizations', attributes: { locale: 'en-US' } }])
-        await write(
-            `write What's New (${text(localization, 'locale') || 'en-US'})`,
-            'PATCH',
-            `/v1/appStoreVersionLocalizations/${localization.id}`,
-            {
-                data: {
-                    type: 'appStoreVersionLocalizations',
-                    id: localization.id,
-                    attributes: { whatsNew },
-                },
+for (const { localization, notes } of pending) {
+    if (dryRun && stale)
+        console.log(`What's New (${text(localization, 'locale') || 'en-US'}):\n${notes}`);
+    await write(
+        `write What's New (${text(localization, 'locale') || 'en-US'})`,
+        'PATCH',
+        `/v1/appStoreVersionLocalizations/${localization.id}`,
+        {
+            data: {
+                type: 'appStoreVersionLocalizations',
+                id: localization.id,
+                attributes: { whatsNew: notes },
             },
-        );
+        },
+    );
 }
 
 if (target)
