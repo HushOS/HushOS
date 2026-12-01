@@ -1,0 +1,24 @@
+apps/web/vitest.config.ts
+  s_dbc68c15e776a0::t_2e675d64af841b 45-48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c56dd616a38ccf5b95051dd195cb2d12ef79db5b",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  },
+  "sessions": {
+    "s_dbc68c15e776a0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ce34fb8d-d06b-4372-99ea-9bb4c0107fea",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
