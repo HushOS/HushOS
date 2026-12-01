@@ -1,0 +1,53 @@
+DESIGN.md
+  s_566b8e0c4467a4::t_9a689dce526bac 330
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_566b8e0c4467a4::t_00b1f51f8930df 105,457,459-464,467-472
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_566b8e0c4467a4::t_3471f953bdadc4 122,461,592
+apps/android/app/src/test/kotlin/com/hushos/app/ui/SortItemsTest.kt
+  s_566b8e0c4467a4::t_06775f73fd4f69 1-60
+apps/ios/App/Drive/BrowseView.swift
+  s_566b8e0c4467a4::t_ad2dea38ea6845 500
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/SortKey.swift
+  s_566b8e0c4467a4::t_a07a35eb1fe417 1-72
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/SortKeyTests.swift
+  s_566b8e0c4467a4::t_15b6a97f8a2092 1-50
+apps/web/src/components/drive/folder-view.tsx
+  s_566b8e0c4467a4::t_182ff6936d00a2 82-83,105,129,529,533-534,642-644,1554-1559,1700-1741,2400,2439-2465,2468,2470,2473-2518
+apps/web/src/lib/drive/drive.ts
+  s_566b8e0c4467a4::t_181b4449538df7 5,362,364,367-372,374-379,381,390-391
+apps/web/src/lib/drive/sort.test.ts
+  s_c60e24772e04af::t_76aae2f648b298 69-130
+crates/hushos-core/src/drive/colour.rs
+  s_566b8e0c4467a4::t_3c30e279fe5545 131-216,219,222-242,394-395,401-419,421,423,427,429-451,453-482,495
+e2e/drive.spec.ts
+  s_566b8e0c4467a4::t_06a079fc0b873c 92-131
+packages/drive/src/colour.test.ts
+  s_566b8e0c4467a4::t_b085780896f7f3 2-10,77-78,81
+packages/drive/src/colour.ts
+  s_566b8e0c4467a4::t_c19855510038c1 85-104,106,108-113,115-117,120-170,173-175,177-189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aba11287c0c7584c049240144f2f1920e7f24d0d",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
