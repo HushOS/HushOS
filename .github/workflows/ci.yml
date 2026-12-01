@@ -136,17 +136,29 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
+                  # Anything this step cannot find, read or confirm leaves every output unset, so
+                  # every suite runs: a missing record costs a run, never a skipped one.
+                  miss() {
+                      echo "$1: every suite runs."
+                      exit 0
+                  }
                   name="ci-passed-$(git rev-parse 'HEAD^{tree}')-$(git rev-parse HEAD^1)"
                   # A run for a pull request from this repository: a fork's run can upload any name.
                   found=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
-                      --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id)][0] | select(.) | "\(.id) \(.workflow_run.id)"')
-                  if [ -z "$found" ]; then
-                      echo "No pull request run passed this tree on this parent: every suite runs."
-                      exit 0
-                  fi
+                      --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id)][0] | select(.) | "\(.id) \(.workflow_run.id)"') ||
+                      miss "The records could not be listed"
+                  [ -n "$found" ] || miss "No pull request run passed this tree on this parent"
                   read -r id run <<< "$found"
-                  gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/passed.zip"
-                  unzip -p "$RUNNER_TEMP/passed.zip" passed > "$RUNNER_TEMP/passed"
+                  # This workflow, for a pull request, and passed as a whole in its latest attempt:
+                  # a record left by an attempt a re-run then failed is not trusted.
+                  verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.path) \(.event) \(.conclusion)"') ||
+                      miss "Run $run could not be read"
+                  [ "$verdict" = ".github/workflows/ci.yml pull_request success" ] ||
+                      miss "Run $run is not a passed pull request run of this workflow ($verdict)"
+                  gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/passed.zip" ||
+                      miss "The record of run $run could not be downloaded"
+                  unzip -p "$RUNNER_TEMP/passed.zip" passed > "$RUNNER_TEMP/passed" ||
+                      miss "The record of run $run could not be read"
                   for suite in app browser rust; do
                       if grep -qx "$suite=true" "$RUNNER_TEMP/passed"; then
                           echo "$suite=true" >> "$GITHUB_OUTPUT"
@@ -835,7 +847,11 @@ jobs:
     deploy:
         name: Deploy production
         needs: latest
-        if: needs.latest.outputs.current == 'true' && vars.DEPLOY_ENABLED == 'true'
+        # Explicit: the default success() also reads the jobs before latest, and a suite skipped
+        # because a pull request run passed it (Changed paths) would skip the deploy with it.
+        if: >-
+            !cancelled() && needs.latest.result == 'success' &&
+            needs.latest.outputs.current == 'true' && vars.DEPLOY_ENABLED == 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 15
         concurrency:
@@ -957,8 +973,10 @@ jobs:
             # Every suite that ran passed: record which, under the merge commit's tree and parent,
             # for the push to main that lands the same tree there (Changed paths, "Suites this
             # tree already passed"). Not a fork's run, which that step would not trust anyway.
+            # Best effort: a record that fails to write costs a run on main, not this check.
             - name: Record the suites this tree passed
               id: record
+              continue-on-error: true
               if: >-
                   github.event_name == 'pull_request' &&
                   github.event.pull_request.head.repo.full_name == github.repository &&
@@ -977,6 +995,7 @@ jobs:
                   echo "name=ci-passed-$tree-$parent" >> "$GITHUB_OUTPUT"
             - uses: actions/upload-artifact@v7
               if: steps.record.outcome == 'success'
+              continue-on-error: true
               with:
                   name: ${{ steps.record.outputs.name }}
                   path: ${{ runner.temp }}/passed
