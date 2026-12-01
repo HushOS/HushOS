@@ -24,13 +24,10 @@ public enum Extract {
      */
     static let streamBytes: UInt64 = 24 << 20
 
-    private static let types: Set<String> = ["application/zip", "application/x-zip-compressed"]
-
-    /* A zip, by its recorded type or its name: as the web's isExtractable. tar joins with (g). */
+    /* A zip, a tar or a tar.gz, by its recorded type or its name: as the web's isExtractable. */
     public static func takes(_ item: Opened) -> Bool {
         guard !item.isFolder else { return false }
-        if let mime = item.metadata.mime?.lowercased(), types.contains(mime) { return true }
-        return (item.name as NSString).pathExtension.lowercased() == "zip"
+        return ArchiveEntries.handles(name: item.name, mime: item.metadata.mime)
     }
 
     /* The new folder's name: the archive's without its extension. */
@@ -149,7 +146,9 @@ public enum Extract {
     public static func inspect(vault: Vault, archive: Opened, password: String?) async throws -> Inspection {
         // The archive's gate is taken before its key, and it is registered (OpenArchive.open): a family's forget or
         // proof closes it, and with it this look.
-        let open = try await OpenArchive.open(archive, vault: vault)
+        // Extract is the decision to read all of it: no large-file card (the viewer's), as on the web and Android.
+        // The row read is still the resolved one, its format chosen from it (OpenArchive.reader).
+        let open = try await OpenArchive.open(archive, vault: vault, allowLarge: true)
         defer { open.close() }
         let kept = Kept()
         do {
@@ -239,7 +238,9 @@ public enum Extract {
         let sources = try await vault.copySources(of: archive)
         // The archive's gate is taken before its key, and it is registered (OpenArchive.open): a family's forget or
         // proof closes it, ends the run, and what the run made is removed.
-        let open = try await OpenArchive.open(archive, vault: vault)
+        // Extract is the decision to read all of it: no large-file card (the viewer's), as on the web and Android.
+        // The row read is still the resolved one, its format chosen from it (OpenArchive.reader).
+        let open = try await OpenArchive.open(archive, vault: vault, allowLarge: true)
         defer { open.close() }
         let kept = Kept()
         let saving = Saving()

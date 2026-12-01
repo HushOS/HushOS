@@ -38,7 +38,8 @@ import { TARGETS, type Target } from './verdicts';
  * Rust run is cargo-fuzz as for the rest, seeded with the zips of
  * e2e/fixtures/archives; its "js" run is the web against the core on the
  * same bytes (apps/web/src/lib/archives/differential.ts) for the same time,
- * replaying the Rust corpus first.
+ * replaying the Rust corpus first. `tar` is the same for tar and tar.gz: the
+ * web's TarArchive against the core, seeded with e2e/fixtures/archives/tar.
  */
 
 const root = repository();
@@ -55,9 +56,12 @@ if (!Number.isInteger(seconds) || seconds < 1 || seconds > cap)
     throw new Error(`--time is 1 to ${cap} seconds${process.env.CI ? '' : ' locally'}.`);
 const [engine = 'all', which = 'all'] = args;
 if (!['rust', 'js', 'all'].includes(engine)) throw new Error('The engine is rust, js or all.');
-/* Every target: the twins', and `archive`, whose other side is the web's zip reader. */
-type RunTarget = Target | 'archive';
-const RUN_TARGETS: RunTarget[] = [...TARGETS, 'archive'];
+/* Every target: the twins', and `archive` and `tar`, whose other side is the web's zip or tar reader. */
+type RunTarget = Target | 'archive' | 'tar';
+const WEB_TARGETS = ['archive', 'tar'] as const;
+const RUN_TARGETS: RunTarget[] = [...TARGETS, ...WEB_TARGETS];
+const isWeb = (target: RunTarget): target is (typeof WEB_TARGETS)[number] =>
+    (WEB_TARGETS as readonly string[]).includes(target);
 if (which !== 'all' && !RUN_TARGETS.includes(which as RunTarget))
     throw new Error(`The target is one of ${RUN_TARGETS.join(', ')} or all.`);
 const targets = which === 'all' ? RUN_TARGETS : [which as RunTarget];
@@ -83,6 +87,8 @@ const MAX_LEN: Record<RunTarget, number> = {
     area_ledger: 16384,
     // A zip with a few entries; the fixtures larger than this are cut, which is itself a test.
     archive: 65536,
+    // A tar's headers are 512 bytes and its records 10 KiB: a few entries, or a tar.gz of a few.
+    tar: 65536,
 };
 
 /* Waits (up to two minutes) until at least a fifth of memory is free: a heavy run beside another once took the machine down. */
@@ -219,19 +225,24 @@ async function js(target: Target) {
     return status;
 }
 
-/* The archive fixtures, as the `archive` target's seeds (named by their hash, as the rest). */
-function seedArchive() {
-    const fixtures = join(root, 'e2e/fixtures/archives');
-    const corpus = join(root, 'crates/hushos-core/fuzz/corpus/archive');
+/* The archive fixtures, as the `archive` (zips) or `tar` target's seeds (named by their hash, as the rest). */
+function seedArchive(target: 'archive' | 'tar') {
+    const fixtures = join(
+        root,
+        target === 'tar' ? 'e2e/fixtures/archives/tar' : 'e2e/fixtures/archives',
+    );
+    const corpus = join(root, `crates/hushos-core/fuzz/corpus/${target}`);
+    const seed = (file: string) =>
+        target === 'tar' ? /\.(tar|tar\.gz|tgz)$/.test(file) : file.endsWith('.zip');
     mkdirSync(corpus, { recursive: true });
-    for (const name of readdirSync(fixtures).filter((file) => file.endsWith('.zip'))) {
+    for (const name of readdirSync(fixtures).filter(seed)) {
         const seed = readFileSync(join(fixtures, name));
         writeFileSync(join(corpus, createHash('sha1').update(seed).digest('hex')), seed);
     }
 }
 
-/* The web's zip reader against the core's on the same bytes, for `seconds`: the archive target's other side. */
-function webArchive() {
+/* The web's zip or tar reader against the core's on the same bytes, for `seconds`: the target's other side. */
+function webArchive(target: 'archive' | 'tar') {
     if (merge) return 0;
     // From the fuzz crate's own folder, so its pinned nightly (rust-toolchain.toml) builds it, as cargo-fuzz does.
     const built = run(
@@ -243,7 +254,13 @@ function webArchive() {
     if (built !== 0) return built;
     return run(
         'bun',
-        ['apps/web/src/lib/archives/differential.ts', '--time', String(seconds)],
+        [
+            'apps/web/src/lib/archives/differential.ts',
+            '--target',
+            target,
+            '--time',
+            String(seconds),
+        ],
         root,
     );
 }
@@ -252,12 +269,12 @@ const failed: string[] = [];
 for (const target of targets) {
     // Seeds are named by their hash: writing them again adds what changed in the fixtures, nothing twice.
     if (!merge) {
-        if (target === 'archive') seedArchive();
+        if (isWeb(target)) seedArchive(target);
         else writeSeeds(target);
     }
     if (engine !== 'js' && rust(target) !== 0) failed.push(`rust ${target}`);
     if (engine !== 'rust') {
-        const status = target === 'archive' ? webArchive() : await js(target);
+        const status = isWeb(target) ? webArchive(target) : await js(target);
         if (status !== 0) failed.push(`js ${target}`);
     }
 }

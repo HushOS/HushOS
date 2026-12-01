@@ -60,6 +60,8 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         // Not in TARGETS: its twin is the web's archive reader, compared by
         // apps/web/src/lib/archives/differential.ts rather than packages/crypto.
         "archive" => archive(data),
+        // Not in TARGETS either: its twin is the web's tar reader (differential.ts --target tar).
+        "tar" => tar(data),
         _ => return None,
     })
 }
@@ -2249,17 +2251,37 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// a path could hold; every entry in a folder that exists; a preview or a download never other
 /// than the size the entry declares.
 pub fn archive(data: &[u8]) -> Value {
+    listed_archive(data, false)
+}
+
+/// Any bytes as a tar or tar.gz, the way a phone opens one (docs/file-tools-design.md, (g)):
+/// the archive verdict without what a tar does not have (a recorded method and CRC, a password).
+/// The web's verdict is TarArchive's, by the same runner (differential.ts --target tar).
+pub fn tar(data: &[u8]) -> Value {
+    listed_archive(data, true)
+}
+
+fn listed_archive(data: &[u8], tar: bool) -> Value {
     let control = || RunControl::new(60_000, None);
-    let session =
-        match ZipArchiveSession::open_local(std::sync::Arc::new(ArchiveBytes(data.to_vec())), control()) {
-            Ok(session) => session,
-            Err(error) => return ok(json!({ "listing": archive_code::<()>(Err(error)).1 })),
-        };
-    let records: std::collections::HashMap<u32, (u16, u32)> = fuzzing::zip_records(data)
-        .expect("a zip the session lists, listed again")
-        .into_iter()
-        .map(|(index, method, crc)| (index, (method, crc)))
-        .collect();
+    let source = std::sync::Arc::new(ArchiveBytes(data.to_vec()));
+    let opened = if tar {
+        ZipArchiveSession::open_local_tar(source, control())
+    } else {
+        ZipArchiveSession::open_local(source, control())
+    };
+    let session = match opened {
+        Ok(session) => session,
+        Err(error) => return ok(json!({ "listing": archive_code::<()>(Err(error)).1 })),
+    };
+    let records: std::collections::HashMap<u32, (u16, u32)> = if tar {
+        Default::default()
+    } else {
+        fuzzing::zip_records(data)
+            .expect("a zip the session lists, listed again")
+            .into_iter()
+            .map(|(index, method, crc)| (index, (method, crc)))
+            .collect()
+    };
     let entries = session.entries();
     let folders = session.take_folders();
     assert_eq!(folders.parents.len() % 4, 0, "parents are u32s");
@@ -2313,14 +2335,18 @@ pub fn archive(data: &[u8]) -> Value {
         .enumerate()
         .map(|(n, entry)| {
             assert!((entry.folder as usize) < parents.len(), "entry in a folder that exists");
-            let (method, crc) = records[&entry.index];
             let mut out = json!({
                 "index": entry.index, "path": entry.path, "at": at(entry.folder), "name": entry.name,
                 "directory": entry.directory, "hidden": entry.hidden, "lock": entry.lock, "support": entry.support,
-                "size": entry.size, "packed": entry.packed, "method": method, "crc": crc, "stored": entry.stored,
+                "size": entry.size, "packed": entry.packed, "stored": entry.stored,
                 "link": entry.link, "nested": entry.nested, "dos": entry.dos, "mtime": entry.mtime_millis,
                 "saveName": entry.save_name,
             });
+            if !tar {
+                let (method, crc) = records[&entry.index];
+                out["method"] = json!(method);
+                out["crc"] = json!(crc);
+            }
             if n < ARCHIVE_PREVIEWS && !entry.directory {
                 out["preview"] = preview(entry.index, entry.size);
                 if entry.size <= ARCHIVE_DOWNLOAD_MAX {
@@ -2330,6 +2356,9 @@ pub fn archive(data: &[u8]) -> Value {
             out
         })
         .collect();
+    if tar {
+        return ok(json!({ "listing": "ok", "hidden": session.hidden(), "entries": listed }));
+    }
     let (unlocked, code) = archive_code(session.unlock(ARCHIVE_PASSWORD.into(), None, control()));
     let mut after = Vec::new();
     // Each locked entry previewed, then downloaded (to 4 MiB), under the password: where a
@@ -2396,6 +2425,37 @@ mod tests {
             seen += 1;
         }
         assert!(seen > 30, "only {seen} fixtures");
+    }
+
+    /* Every tar fixture through the tar verdict: none panics, each refusal is the table's, and
+    every file listed downloads to the bytes make-tar.ts wrote. */
+    #[test]
+    fn the_tar_verdict_holds_to_every_fixture() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../e2e/fixtures/archives/tar");
+        let table: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("tar.json")).unwrap()).unwrap();
+        let mut files = 0;
+        for (name, expected) in table["fixtures"].as_object().unwrap() {
+            let verdict = tar(&std::fs::read(dir.join(name)).unwrap());
+            let out = &verdict["out"];
+            let Some(list) = expected["list"].as_array() else {
+                assert_eq!(out["listing"], expected["list"]["refused"], "{name}: listing");
+                continue;
+            };
+            assert_eq!(out["listing"], "ok", "{name}: listing");
+            assert!(out.get("unlock").is_none(), "{name}: a tar has no password");
+            let entries = out["entries"].as_array().unwrap();
+            for wanted in list.iter().filter(|wanted| wanted["sha256"].is_string()) {
+                let entry =
+                    entries.iter().find(|entry| entry["path"] == wanted["path"]).unwrap_or_else(|| {
+                        panic!("{name}: {} not listed", wanted["path"]);
+                    });
+                assert_eq!(entry["size"], wanted["size"], "{name}: {} size", wanted["path"]);
+                assert_eq!(entry["download"]["sha256"], wanted["sha256"], "{name}: {} bytes", wanted["path"]);
+                files += 1;
+            }
+        }
+        assert!(files > 20, "only {files} files");
     }
 
     /* The session oracle over the join histories: statements decide, never their signatures. */

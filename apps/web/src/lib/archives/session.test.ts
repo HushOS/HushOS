@@ -46,6 +46,19 @@ describe('reading the worker’s listing', () => {
         expect([0, 1, 2].map((k) => folderName(read!.folders, k))).toEqual(['', 'docs', 'notes']);
     });
 
+    it('holds a tar’s folder names to its own 32 MiB bound, and a zip’s to 16 MiB', () => {
+        // 18 MiB of folder names: within what a tar's listing may hold, past a zip's directory.
+        const named = (mib: number) =>
+            message([entry()], {
+                parents: Uint32Array.of(0, 0, 1),
+                names: `${'a'.repeat(mib * 1024 * 1024)}/notes/`,
+            });
+        expect(readListing(named(18), 100, 'tar')).not.toBeNull();
+        expect(readListing(named(18), 100, 'zip')).toBeNull();
+        expect(readListing(named(18), 100)).toBeNull();
+        expect(readListing(named(33), 100, 'tar')).toBeNull();
+    });
+
     it('refuses folders that aren’t a tree, or names no path could hold', () => {
         const refused = (parents: unknown, names: unknown) =>
             readListing(message([entry()], { parents, names }), 100);

@@ -2,6 +2,7 @@ import type { DriveNode, NodeKind } from '@hushos/drive/client';
 import type { FileReader } from '@hushos/drive/downloads';
 import { downloadWorker } from '@/lib/drive/transfers/download-sinks';
 import { downloads } from '@/lib/drive/transfers/downloads';
+import { archiveFormatOf } from '@/lib/archives/format';
 import { languageFor } from '@/lib/viewers/highlight';
 import { officeKind } from '@/lib/viewers/office';
 
@@ -114,8 +115,7 @@ export function previewKindOf(name: string, recorded: string | null | undefined)
     if (mime === 'text/markdown' || ext === 'md' || ext === 'markdown' || ext === 'mdx')
         return 'markdown';
     if (officeKind(name, mime)) return 'office';
-    if (mime === 'application/zip' || mime === 'application/x-zip-compressed' || ext === 'zip')
-        return 'archive';
+    if (archiveFormatOf(name, mime)) return 'archive';
     if (
         mime.startsWith('text/') ||
         mime === 'application/json' ||

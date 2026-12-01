@@ -2,7 +2,7 @@ import { formatBytes } from '@/lib/platform/format';
 import { ZIP_LIMITS } from './zip-format';
 
 /*
- * What the archive viewer says (docs/file-tools-design.md, section 1 (a), whose strings are used
+ * What the archive viewer says (docs/file-tools-design.md, section 1 (a) and (g), whose strings are used
  * as written). The phones say the same (HushOSKit/Transfers/ArchiveWords.swift, data/transfers/ArchiveWords.kt):
  * change them together.
  */
@@ -47,7 +47,7 @@ const ITEM_DAMAGED = 'This item is damaged, or isn’t something HushOS can read
 
 /* Why an archive or an entry was refused, in the person's words. Anything else is the tools' TOOL_FAILED. */
 export const refusalWords: Record<string, string> = {
-    damaged: 'This archive is damaged, or isn’t a zip archive HushOS can read.',
+    damaged: 'This archive is damaged, or isn’t an archive HushOS can read.',
     'directory-too-large':
         'This archive’s list of contents is too large to open here. Download it to open it on your computer.',
     'too-many-entries': `This archive has more than ${ZIP_LIMITS.entries.toLocaleString('en-US')} items, too many to list here. Download it to open it on your computer.`,
@@ -70,6 +70,8 @@ export const refusalWords: Record<string, string> = {
     'too-large': 'This item is too large to preview here. Download it to open it in another app.',
     ratio: 'This item expands far more than ordinary files do, which is how some zip bombs work. HushOS stopped reading it.',
     nested: archiveWords.nested,
+    'gzip-ratio':
+        'This archive expands far more than ordinary files do, which is how some archive bombs work. HushOS won’t open it.',
     unreadable: 'Couldn’t read this archive. Check your connection, then try again.',
 };
 

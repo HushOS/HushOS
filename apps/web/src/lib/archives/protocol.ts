@@ -1,6 +1,6 @@
 /*
- * What the page and the archive's tools worker say to each other while a zip is open in the
- * viewer (docs/file-tools-design.md, section 1 (a)). Browsing is a viewer, not a run: it never
+ * What the page and the archive's tools worker say to each other while a zip or a tar is open in
+ * the viewer (docs/file-tools-design.md, section 1 (a) and (g)). Browsing is a viewer, not a run: it never
  * takes the one-run slot (lib/tools/run.ts), but it keeps the harness's rules. The worker holds no
  * keys and reads the archive only by range through the page (lib/tools/ranges.ts); it holds the
  * password, if one was typed, until the page terminates it. The page trusts nothing it says:
@@ -10,8 +10,11 @@
  */
 
 export type ToArchive =
-    /* Once, first: the archive's size and the port its ranges are read over. */
-    | { type: 'open'; size: number; port: MessagePort }
+    /*
+     * Once, first: the archive's size, the port its ranges are read over, and what its name says it
+     * is (lib/archives/format.ts): a zip, or a tar (the worker tells a tar.gz by its first bytes).
+     */
+    | { type: 'open'; size: number; port: MessagePort; format: 'zip' | 'tar' }
     /* `index`: the entry whose password this is, tried first. */
     | { type: 'unlock'; id: number; password: string; index: number | null }
     /* The entry inflated whole, at most `limit` bytes; or, for a stored one, where it is. */

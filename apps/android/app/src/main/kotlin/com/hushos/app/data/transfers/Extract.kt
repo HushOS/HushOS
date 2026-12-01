@@ -44,13 +44,10 @@ object Extract {
      */
     const val STREAM_BYTES = 24L shl 20
 
-    private val types = setOf("application/zip", "application/x-zip-compressed")
-
-    /* A zip, by its recorded type or its name: as the web's isExtractable. tar joins with (g). */
+    /* A zip, a tar or a tar.gz, by its recorded type or its name: as the web's isExtractable. */
     fun takes(item: Opened): Boolean {
         if (item.isFolder) return false
-        if (item.metadata.mime?.lowercase() in types) return true
-        return item.name.substringAfterLast('.', "").lowercase() == "zip" && item.name.contains('.')
+        return ArchiveTree.isArchive(item.name, item.metadata.mime)
     }
 
     /* The new folder's name: the archive's without its extension. */

@@ -63,6 +63,8 @@ export type ZipRefusal =
     | 'link'
     | 'directory'
     | 'too-large'
+    /* A tar.gz's stream past 200:1 as a whole (tar-archive.ts): the whole archive, not one item. */
+    | 'gzip-ratio'
     /* The archive's bytes couldn't be read (the network, the store): nothing said of the archive or a password. */
     | 'unreadable';
 

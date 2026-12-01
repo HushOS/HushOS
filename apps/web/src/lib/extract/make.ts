@@ -11,6 +11,7 @@ import { OUTPUT_MIN_CHARGE, TOOL_FAILED } from '@/lib/tools/protocol';
 import { startToolRun, ToolCancelled, type ToolOutput } from '@/lib/tools/run';
 import { toolBudget } from '@/lib/tools/budget';
 import { driveSource } from '@/lib/tools/sources';
+import { archiveFormatOf } from '@/lib/archives/format';
 import { DESTINATION_MISMATCH, isArchiveFolder } from './entry';
 import { EXTRACT_LIMITS } from './plan';
 import { ExtractLedger, ExtractMismatch, fitsBelow, readManifest } from './ledger';
@@ -56,7 +57,11 @@ export function inspectArchive(node: DriveNode, password: string | null) {
     const run = startToolRun<ExtractInput, InspectSummary>({
         label: extractWords.reading,
         worker: extractWorker,
-        input: { kind: 'inspect', password },
+        input: {
+            kind: 'inspect',
+            password,
+            format: archiveFormatOf(node.name, node.metadata?.mime) ?? 'zip',
+        },
         sources: [driveSource(node)],
         viewer: true,
         maxOutputs: 1,
@@ -193,7 +198,11 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
         const run = startToolRun<ExtractInput, { files: number }>({
             label: extractWords.rowTitle(job.archive.name),
             worker: extractWorker,
-            input: { kind: 'extract', password: job.password },
+            input: {
+                kind: 'extract',
+                password: job.password,
+                format: archiveFormatOf(job.archive.name, job.archive.metadata?.mime) ?? 'zip',
+            },
             sources: [driveSource(job.archive)],
             // The plan, then every file (a streamed one in pieces): the page's own caps, whatever the worker says.
             maxOutputs:

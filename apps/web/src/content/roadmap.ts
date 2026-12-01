@@ -289,7 +289,7 @@ export const sections: RoadmapSection[] = [
                 status: 'now',
                 area: 'Drive',
                 title: 'File tools',
-                body: 'Open zip and tar archives without downloading them, extract them, or compress files into one. Turn photos into a PDF, merge or split PDFs, and convert images, HEIC included, all on your device. Zip archives already open as a list you can browse, preview and download from, a selection of photos already becomes one PDF, with location and camera details left out, PDFs can have their pages turned, reordered, removed, split or merged, or be saved as images, and a zip extracts into a new folder beside it, on the web, iPhone and Android, large files inside it included.',
+                body: 'Open zip and tar archives without downloading them, extract them, or compress files into one. Turn photos into a PDF, merge or split PDFs, and convert images, HEIC included, all on your device. Zip, tar and tar.gz archives already open as a list you can browse, preview and download from, a selection of photos already becomes one PDF, with location and camera details left out, PDFs can have their pages turned, reordered, removed, split or merged, or be saved as images, and a zip, tar or tar.gz extracts into a new folder beside it, on the web, iPhone and Android, large files inside it included.',
                 links: [
                     { kind: 'docs', path: 'docs/file-tools-design.md', label: 'Read the design' },
                 ],

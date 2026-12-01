@@ -38,7 +38,23 @@ import kotlin.coroutines.cancellation.CancellationException
  * opened from "On this phone" by its record alone has none), for Send a copy of the archive.
  */
 /* `workspace`: the workspace it was opened from (a kept copy's record may predate its workspace's: null then). */
-data class ArchiveSubject(val id: String, val name: String, val item: Opened? = null, val kept: java.io.File? = null, val workspace: String? = item?.node?.workspaceId) {
+data class ArchiveSubject(
+    val id: String,
+    val name: String,
+    val item: Opened? = null,
+    val kept: java.io.File? = null,
+    val workspace: String? = item?.node?.workspaceId,
+    /* Its size, for the large-file card a tar past 512 MiB waits behind. */
+    val size: Long? = item?.size,
+    /* Its type: a kept copy's from its record, which has no row to read it from. */
+    val mime: String? = item?.metadata?.mime,
+) {
+    /* A tar or tar.gz, by its name or type: listing reads all of it. */
+    val tar: Boolean get() = com.hushos.app.data.transfers.ArchiveTree.isTar(name, mime)
+
+    /* Behind the large-file card until the person asks: a tar past 512 MiB. */
+    val large: Boolean get() = tar && (size ?: 0L) > com.hushos.app.data.transfers.ArchiveWords.TAR_CARD_BYTES
+
     companion object {
         fun of(item: Opened) = ArchiveSubject(item.id, item.name, item)
     }
@@ -132,7 +148,28 @@ class ArchiveBrowse(
     @Volatile var closed = false
         private set
 
+    /*
+     * A tar past 512 MiB waits behind the large-file card until the person asks: nothing is read
+     * before. Judged on the subject tapped, then again on the one resolved (a family's file another
+     * member replaced may have grown, or become a tar), before that one is opened.
+     */
+    var held by mutableStateOf(subject.large)
+        private set
+    /* The person asked to list it after all: the card is not shown again for this screen. */
+    private var allowLarge = false
+
+    /* Thrown from `resolved` to stop the open before anything is read: the card shows instead. */
+    private class Held : Exception()
+
     init {
+        if (!held) load()
+    }
+
+    /* The card's Continue: list it after all. */
+    fun listAnyway() {
+        if (!held) return
+        held = false
+        allowLarge = true
         load()
     }
 
@@ -148,7 +185,10 @@ class ArchiveBrowse(
         loading = scope.launch {
             var opened: OpenArchive? = null
             try {
-                opened = open { now -> if (!closed) subject = now }
+                opened = open { now ->
+                    if (!closed) subject = now
+                    if (now.large && !allowLarge) throw Held()
+                }
                 if (closed) return@launch
                 // Read across the FFI off the main thread too: up to 100,000 entries are made into objects.
                 val (entries, folders) = withContext(Dispatchers.IO) { opened.entries to opened.takeFolders() }
@@ -163,6 +203,8 @@ class ArchiveBrowse(
                 tree = built
             } catch (error: CancellationException) {
                 throw error
+            } catch (_: Held) {
+                held = true
             } catch (error: Throwable) {
                 failure = failed(error)
             } finally {

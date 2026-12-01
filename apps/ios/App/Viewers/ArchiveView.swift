@@ -22,6 +22,9 @@ struct ArchiveScreen: View {
     /* The kept copy's workspace and node, from its offline record: a proof that the workspace is a family's closes it. */
     var keptWorkspace: String?
     var keptNode: String?
+    /* The kept copy's size and type, from its offline record: what the large-file card says, and which reader. */
+    var keptSize: UInt64?
+    var keptMime: String?
     let name: String
     /*
      * Hears of the row the archive opened when it is newer than `item` (a family's file another
@@ -54,6 +57,10 @@ struct ArchiveScreen: View {
     @State private var pending: UUID?
     /* Every download running or failed, a row each: a second never hides the first. */
     @State private var downloads: [ArchiveDownload] = []
+    /* A tar past 512 MiB is listed only once the person asks (the large-file card): listing reads all of it. */
+    @State private var listAnyway = false
+    /* The size of a tar found past 512 MiB only once its current row was resolved (a family's replacement). */
+    @State private var resolvedLarge: UInt64?
 
     init(item: Opened, adopted: ((Opened) -> Void)? = nil) {
         self.item = item
@@ -62,22 +69,30 @@ struct ArchiveScreen: View {
         self.adopted = adopted
     }
 
-    init(kept url: URL, name: String, workspace: String? = nil, node: String? = nil) {
+    init(kept url: URL, name: String, workspace: String? = nil, node: String? = nil, size: UInt64? = nil, mime: String? = nil) {
         item = nil
         kept = url
         self.name = name
         keptWorkspace = workspace
         keptNode = node
+        keptSize = size
+        keptMime = mime
     }
 
     private var title: String { archive?.row?.name ?? name }
+    /* A tar or tar.gz by its name, as the core is told when it opens it. */
+    private var isTar: Bool { ArchiveEntries.isTar(name: item?.name ?? name, mime: item?.metadata.mime ?? keptMime) }
+    private var archiveSize: UInt64? { item?.contentSize ?? keptSize }
+    private var held: Bool { isTar && (archiveSize ?? 0) > ArchiveWords.tarCardBytes && !listAnyway }
+    /* The size the large-file card names: the tapped row's, or the resolved row's (OpenArchive.open's ArchiveListConfirm). */
+    private var cardSize: UInt64? { listAnyway ? nil : held ? archiveSize : resolvedLarge }
     private var key: String {
         if let item { return key(of: item) }
-        return "kept-\(kept?.path ?? "")-\(attempt)"
+        return "kept-\(kept?.path ?? "")-\(attempt)-\(listAnyway)"
     }
 
     private func key(of row: Opened) -> String {
-        "\(row.id)-\(row.node.currentVersion?.id ?? "")-\(attempt)-\(ObjectIdentifier(store.vault).hashValue)"
+        "\(row.id)-\(row.node.currentVersion?.id ?? "")-\(attempt)-\(ObjectIdentifier(store.vault).hashValue)-\(listAnyway)"
     }
 
     var body: some View {
@@ -104,10 +119,18 @@ struct ArchiveScreen: View {
                     ProgressView().tint(Alpine.primary).padding(.top, 48).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
                 ForEach(downloads) { downloadBar($0) }
+            } else if let size = cardSize {
+                VStack(spacing: Alpine.Space.s3) {
+                    Text(ArchiveWords.archiveLarge(formatBytes(Int64(size)))).font(.title3.weight(.bold)).foregroundStyle(Alpine.ink)
+                    Text(ArchiveWords.archiveLargeRisk).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
+                    Button(ArchiveWords.openAnyway) { listAnyway = true }.buttonStyle(SecondaryCapsuleStyle())
+                }
+                .padding(Alpine.Space.s6).frame(maxWidth: 360)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: Alpine.Space.s3) {
                     if let item { FileMark(item: item, box: 72) } else {
-                        PageGlyph(label: "ZIP", name: name).frame(width: 48, height: 48 * 54 / 44)
+                        PageGlyph(label: isTar ? "TAR" : "ZIP", name: name).frame(width: 48, height: 48 * 54 / 44)
                     }
                     Text(name).font(Theme.Text.headline).foregroundStyle(Alpine.ink).multilineTextAlignment(.center)
                     ProgressView().tint(Alpine.primary)
@@ -143,13 +166,19 @@ struct ArchiveScreen: View {
             passwordFor = nil
             // The last open's failure and downloads go too: a new tree is never shown under an old error.
             failure = nil
+            resolvedLarge = nil
             for download in downloads { download.task?.cancel() }
             downloads = []
+            // Behind the large-file card: nothing is read until the person asks.
+            if held { return }
             let open: OpenArchive
             do {
-                if let item { open = try await OpenArchive.open(item, vault: store.vault) } else if let kept {
-                    open = try await OpenArchive.openKept(kept, workspace: keptWorkspace, node: keptNode)
+                if let item { open = try await OpenArchive.open(item, vault: store.vault, allowLarge: listAnyway) } else if let kept {
+                    open = try await OpenArchive.openKept(kept, workspace: keptWorkspace, node: keptNode, tar: isTar)
                 } else { return }
+            } catch let large as ArchiveListConfirm {
+                if !Task.isCancelled { resolvedLarge = large.size }
+                return
             } catch {
                 if !Task.isCancelled { failure = failureWords(error, store: store) }
                 return

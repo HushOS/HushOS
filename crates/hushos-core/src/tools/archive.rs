@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::tools::tar::{open_tar, read_entry, Cursor, TarFormat};
 use crate::tools::tools::{FetchError, ObjectSource, RunControl, VersionReader};
 use crate::{Content, CoreError};
 
@@ -102,6 +103,8 @@ pub enum Refusal {
     Link,
     Directory,
     TooLarge,
+    /* A tar.gz's stream past 200:1 as a whole (tar.rs): the whole archive, not one item. */
+    GzipRatio,
 }
 
 impl Refusal {
@@ -128,6 +131,7 @@ impl Refusal {
             Refusal::Link => "link",
             Refusal::Directory => "directory",
             Refusal::TooLarge => "too-large",
+            Refusal::GzipRatio => "gzip-ratio",
         }
     }
 }
@@ -1665,6 +1669,10 @@ struct Held {
 /// its own listing record (its offset, method, flags, CRC and sizes): no second parser reads the
 /// directory, so an entry can't be read under any other record.
 pub(crate) struct Zip {
+    /* A tar or tar.gz listed into the zip's records (tar.rs), whose entries are read by tar.rs alone. */
+    pub(crate) tar: Option<TarFormat>,
+    /* A tar.gz's stream kept between reads (extraction reads its files in order). */
+    cursor: Cursor,
     listing: Mutex<Option<Arc<Listing>>>,
     /* The list's folders until the app takes them: nothing here reads them, so none are kept after. */
     folders: Mutex<Option<ArchiveFolders>>,
@@ -1688,6 +1696,35 @@ impl Zip {
         drop(bytes);
         let (listed, folders) = list_entries(&mut entries)?;
         Ok(Zip {
+            tar: None,
+            cursor: Cursor::default(),
+            listing: Mutex::new(Some(Arc::new(Listing { entries, listed }))),
+            folders: Mutex::new(Some(folders)),
+            life: Mutex::new(Lifecycle::default()),
+            held: Arc::new(Mutex::new(Held::default())),
+            sibling: false,
+            closed: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// Lists a tar or tar.gz (tar.rs) into the zip's records: the same list, plan and rules. An
+    /// entry of a tar.gz has no range of its own, so none is listed as stored, and the whole
+    /// archive is what opening one reads (its `packed`).
+    pub fn open_tar(source: &dyn RangeRead) -> Result<Zip> {
+        let (mut entries, format) = open_tar(source, zip_entries_max())?;
+        let (mut listed, folders) = list_entries(&mut entries)?;
+        if format == TarFormat::Gzip {
+            for entry in entries.iter_mut() {
+                entry.packed = source.size();
+            }
+            for item in listed.iter_mut() {
+                item.stored = false;
+                item.packed = source.size();
+            }
+        }
+        Ok(Zip {
+            tar: Some(format),
+            cursor: Cursor::default(),
             listing: Mutex::new(Some(Arc::new(Listing { entries, listed }))),
             folders: Mutex::new(Some(folders)),
             life: Mutex::new(Lifecycle::default()),
@@ -1751,6 +1788,24 @@ impl Zip {
     ) -> Result<()> {
         if self.is_closed() {
             return Err(closed_error());
+        }
+        if let Some(format) = self.tar {
+            // Nothing in a tar is locked, compressed per entry or checked per entry.
+            if check_only {
+                return Ok(());
+            }
+            let mut written = 0u64;
+            read_entry(source, format, &self.cursor, entry, &|| self.is_closed(), &mut |piece| {
+                written += piece.len() as u64;
+                if written > entry.size {
+                    return refused(Refusal::Size);
+                }
+                write(piece)
+            })?;
+            if written != entry.size {
+                return refused(Refusal::Short);
+            }
+            return Ok(());
         }
         let start = data_start(source, entry)?;
         if entry.lock != Lock::None && password.is_none() {
@@ -2077,6 +2132,8 @@ impl Zip {
             return Err(closed_error());
         }
         Ok(Zip {
+            tar: self.tar,
+            cursor: Cursor::default(),
             listing: Mutex::new(Some(listing)),
             // A sibling reads entries, never lists: its app has the folders already.
             folders: Mutex::new(None),
@@ -2131,6 +2188,7 @@ impl Zip {
             }
         }
         self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        lock(&self.cursor).take();
         lock(&self.listing).take();
         lock(&self.folders).take();
     }
@@ -2284,6 +2342,44 @@ impl ZipArchiveSession {
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn open_local(source: Arc<dyn LocalSource>, control: Arc<RunControl>) -> Result<Arc<Self>> {
         let zip = Zip::open(&LocalRead { source: source.clone(), control: control.clone() })?;
+        control.check()?;
+        Ok(Arc::new(ZipArchiveSession {
+            zip,
+            reader: Mutex::new(Some(Backing::Local(source))),
+            turn: Mutex::new(()),
+        }))
+    }
+
+    /// A tar or tar.gz (docs/file-tools-design.md, section 1 (g)), as its name says it is: listed
+    /// a header at a time by range, or a tar.gz decompressed once to its end, with every cap and
+    /// refusal of section 3. Every other call is the same as for a zip.
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
+    pub fn open_tar(
+        source: Arc<dyn ObjectSource>,
+        content: Content,
+        control: Arc<RunControl>,
+    ) -> Result<Arc<Self>> {
+        let reader = VersionReader::open_session(source, content)?;
+        reader.rearm(control.clone());
+        let zip = match Zip::open_tar(&VersionSource(reader.clone())) {
+            Ok(zip) => zip,
+            Err(error) => {
+                reader.wipe();
+                return Err(error);
+            }
+        };
+        control.check()?;
+        Ok(Arc::new(ZipArchiveSession {
+            zip,
+            reader: Mutex::new(Some(Backing::Version(reader))),
+            turn: Mutex::new(()),
+        }))
+    }
+
+    /// A tar or tar.gz this phone keeps (offline), read by range from its copy.
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
+    pub fn open_local_tar(source: Arc<dyn LocalSource>, control: Arc<RunControl>) -> Result<Arc<Self>> {
+        let zip = Zip::open_tar(&LocalRead { source: source.clone(), control: control.clone() })?;
         control.check()?;
         Ok(Arc::new(ZipArchiveSession {
             zip,

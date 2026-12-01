@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
+import { TarArchive } from './tar-archive';
 import { ZipArchive } from './zip-archive';
 import { entryRefusalWords } from './words';
 import { ZipError } from './zip-format';
@@ -16,7 +17,12 @@ import { ZipError } from './zip-format';
  * of crates/hushos-core/fuzz (targets.rs), served by its `verdicts` example; the cargo-fuzz target
  * `archive` fuzzes that verdict alone, with every invariant asserted.
  *
- *     bun apps/web/src/lib/archives/differential.ts [--time <seconds>] [--seed <n>] [--invert]
+ *     bun apps/web/src/lib/archives/differential.ts [--target archive|tar] [--time <seconds>] [--seed <n>] [--invert]
+ *
+ * `--target tar` runs the same comparison for tar and tar.gz (docs/file-tools-design.md, (g)): the
+ * web's TarArchive against the core's `tar` verdict, seeded with e2e/fixtures/archives/tar, its
+ * corpus and artifacts under `tar` and `tar-diff`. A tar has no recorded method or CRC and no
+ * password, so those parts are left out on both sides.
  *
  * Inputs: every committed fixture of e2e/fixtures/archives, the cargo-fuzz corpus
  * (crates/hushos-core/fuzz/corpus/archive, when there is one), then edits of the fixtures (bytes
@@ -38,10 +44,17 @@ import { ZipError } from './zip-format';
  * crates/hushos-core/fuzz/artifacts/archive-diff/<hash>.zip and counted. Exits 1 if any.
  */
 
+const args = process.argv.slice(2);
+const targetAt = args.indexOf('--target');
+const target = targetAt >= 0 ? args[targetAt + 1] : 'archive';
+if (target !== 'archive' && target !== 'tar') throw new Error('The target is archive or tar.');
+const tar = target === 'tar';
+
 const root = join(import.meta.dirname, '../../../../..');
-const fixtures = join(root, 'e2e/fixtures/archives');
-const corpus = join(root, 'crates/hushos-core/fuzz/corpus/archive');
-const artifacts = join(root, 'crates/hushos-core/fuzz/artifacts/archive-diff');
+const fixtures = join(root, tar ? 'e2e/fixtures/archives/tar' : 'e2e/fixtures/archives');
+const corpus = join(root, `crates/hushos-core/fuzz/corpus/${target}`);
+const artifacts = join(root, `crates/hushos-core/fuzz/artifacts/${target}-diff`);
+const extension = tar ? '.bin' : '.zip';
 const binary = join(root, 'crates/hushos-core/fuzz/target/release/examples/verdicts');
 const PASSWORD = 'correct horse battery';
 /* A password past ASCII (a 4-byte character in it), tried after: its UTF-8 bytes key both ciphers. */
@@ -51,7 +64,6 @@ const PREVIEWS = 32;
 const PREVIEW_LIMIT = 1 << 20;
 const DOWNLOAD_MAX = 4 << 20;
 
-const args = process.argv.slice(2);
 const option = (name: string, fallback: number) => {
     const at = args.indexOf(name);
     return at >= 0 ? Number(args[at + 1]) : fallback;
@@ -65,18 +77,19 @@ const invert = args.includes('--invert');
 const handBack = (bytes: Uint8Array) => (invert ? bytes.map((byte) => byte ^ 0xff) : bytes);
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(handBack(bytes)).digest('hex');
 
-/* The web's verdict: the same JSON as the core's `archive` verdict. */
+/* The web's verdict: the same JSON as the core's `archive` (or `tar`) verdict. */
 async function web(bytes: Uint8Array) {
     const code = (error: unknown) =>
         error instanceof ZipError
             ? error.code
             : `failed: ${error instanceof Error ? error.message : typeof error}`;
-    let archive: ZipArchive;
+    let archive: ZipArchive | TarArchive;
     try {
-        archive = await ZipArchive.open({
+        const source = {
             size: bytes.length,
-            read: async (offset, length) => bytes.slice(offset, offset + length),
-        });
+            read: async (offset: number, length: number) => bytes.slice(offset, offset + length),
+        };
+        archive = tar ? await TarArchive.open(source) : await ZipArchive.open(source);
     } catch (error) {
         return { ok: true, out: { listing: code(error) } };
     }
@@ -112,7 +125,6 @@ async function web(bytes: Uint8Array) {
     };
     const entries = [];
     for (const [n, item] of archive.listed.entries()) {
-        const record = archive.entries[item.index]!;
         const out: Record<string, unknown> = {
             index: item.index,
             path: item.path,
@@ -124,8 +136,6 @@ async function web(bytes: Uint8Array) {
             support: item.support,
             size: item.size,
             packed: item.packed,
-            method: record.lock === 'aes' ? (record.aes?.method ?? 0xffff) : record.method,
-            crc: record.crc,
             stored: item.stored,
             link: item.link,
             nested: item.nested,
@@ -133,12 +143,18 @@ async function web(bytes: Uint8Array) {
             mtime: item.mtime,
             saveName: item.saveName,
         };
+        if (archive instanceof ZipArchive) {
+            const record = archive.entries[item.index]!;
+            out.method = record.lock === 'aes' ? (record.aes?.method ?? 0xffff) : record.method;
+            out.crc = record.crc;
+        }
         if (n < PREVIEWS && !item.directory) {
             out.preview = await preview(item.index);
             if (item.size <= DOWNLOAD_MAX) out.download = await download(item.index, item.size);
         }
         entries.push(out);
     }
+    if (tar) return { ok: true, out: { listing: 'ok', hidden: archive.hidden, entries } };
     let unlock: unknown;
     try {
         unlock = await archive.unlock(PASSWORD);
@@ -210,7 +226,7 @@ const rust = (data: Uint8Array) =>
         if (coreGone) return reject(coreGone);
         waiting.push({ resolve, reject });
         core.stdin.write(
-            `${JSON.stringify({ target: 'archive', data: Buffer.from(data).toString('base64url') })}\n`,
+            `${JSON.stringify({ target, data: Buffer.from(data).toString('base64url') })}\n`,
         );
     });
 
@@ -232,7 +248,8 @@ function edit(seeds: Uint8Array[]) {
     const view = new DataView(out.buffer);
     for (let edits = 1 + below(4); edits > 0; edits--) {
         const at = below(out.length);
-        switch (below(6)) {
+        // A tar's numbers are octal text: a tar also gets edge values written as octal digits.
+        switch (below(tar ? 7 : 6)) {
             case 0:
                 out[at] = below(256);
                 break;
@@ -256,6 +273,11 @@ function edit(seeds: Uint8Array[]) {
                 out.set(other.subarray(from, from + length), at);
                 break;
             }
+            case 6: {
+                const digits = new TextEncoder().encode(EDGES[below(EDGES.length)]!.toString(8));
+                out.set(digits.subarray(0, out.length - at), at);
+                break;
+            }
         }
     }
     return out;
@@ -268,7 +290,7 @@ const read = (dir: string) =>
               .map((name) => new Uint8Array(readFileSync(join(dir, name))))
         : [];
 const seeds = readdirSync(fixtures)
-    .filter((name) => name.endsWith('.zip'))
+    .filter((name) => (tar ? /\.(tar|tar\.gz|tgz)$/.test(name) : name.endsWith('.zip')))
     .map((name) => new Uint8Array(readFileSync(join(fixtures, name))));
 const replayed = read(corpus);
 
@@ -277,6 +299,19 @@ const judged = (verdict: unknown) =>
     JSON.parse(JSON.stringify(verdict), (key, value: unknown) =>
         key === 'code' && typeof value === 'string' ? (entryRefusalWords[value] ?? value) : value,
     ) as unknown;
+
+/*
+ * The one race left between the tar readers (docs/file-tools-design.md, As built (g), "Counted
+ * alike"): a gzip stream that passes 200:1 and breaks inside the same 16 KiB piece is a bomb to the
+ * core, which counted what came out before the break, and may be damaged to the web, whose
+ * DecompressionStream drops what it decoded when it errors and whose fflate hands back nothing of
+ * a piece it breaks in. Both refuse; only that pair, in that direction, is let pass. A core that
+ * says damaged where the web says bomb is still a divergence.
+ */
+const raced = (ours: unknown, theirs: unknown) =>
+    tar &&
+    (ours as { out?: { listing?: unknown } })?.out?.listing === 'damaged' &&
+    (theirs as { out?: { listing?: unknown } })?.out?.listing === 'gzip-ratio';
 
 let compared = 0;
 let found = 0;
@@ -289,7 +324,7 @@ async function compare(bytes: Uint8Array) {
         // The core went while this input was with it: the input is kept, and the run fails now.
         mkdirSync(artifacts, { recursive: true });
         const name = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
-        writeFileSync(join(artifacts, `${name}.zip`), bytes);
+        writeFileSync(join(artifacts, `${name}${extension}`), bytes);
         console.log(
             `core lost on ${name}: ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -299,10 +334,11 @@ async function compare(bytes: Uint8Array) {
     const theirsPanicked = typeof theirs === 'object' && theirs !== null && 'panic' in theirs;
     const oursFailed = JSON.stringify(ours).includes('"failed: ');
     if (!theirsPanicked && !oursFailed && isDeepStrictEqual(judged(ours), judged(theirs))) return;
+    if (raced(ours, theirs)) return;
     found++;
     mkdirSync(artifacts, { recursive: true });
     const name = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
-    writeFileSync(join(artifacts, `${name}.zip`), bytes);
+    writeFileSync(join(artifacts, `${name}${extension}`), bytes);
     writeFileSync(
         join(artifacts, `${name}.json`),
         JSON.stringify({ web: ours, core: theirs }, null, 1),
@@ -314,7 +350,7 @@ async function compare(bytes: Uint8Array) {
 
 const started = Date.now();
 console.log(
-    `seed ${seed}: ${seeds.length} fixtures, ${replayed.length} corpus inputs, then edits for ${seconds} s`,
+    `${target}, seed ${seed}: ${seeds.length} fixtures, ${replayed.length} corpus inputs, then edits for ${seconds} s`,
 );
 for (const bytes of [...seeds, ...replayed]) await compare(bytes);
 while (Date.now() - started < seconds * 1000) await compare(edit(seeds));

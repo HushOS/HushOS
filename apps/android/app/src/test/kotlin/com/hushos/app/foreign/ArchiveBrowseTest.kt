@@ -282,4 +282,36 @@ class ArchiveBrowseTest {
         browse.close()
         scope.cancel()
     }
+
+    /*
+     * The large-file card is judged on the file as it is when opened, not only as it was tapped: a
+     * family's zip another member replaced with a 600 MiB tar waits behind the card, nothing read,
+     * until the person asks; then it lists. A kept tar known only by its record's type is held too.
+     */
+    @Test fun aTarThatGrewPastTheCardOnceResolvedWaitsBehindIt() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val sessions = ArchiveSessions()
+        val reads = java.util.concurrent.atomic.AtomicInteger(0)
+        val browse = ArchiveBrowse(ArchiveSubject("a", "photos.zip", size = 1L shl 20), scope, open = { resolved ->
+            resolved(ArchiveSubject("a", "photos.tar", size = 600L shl 20))
+            reads.incrementAndGet()
+            sessions.openLocal(kept("tar/basic.tar"), tar = true)
+        })
+        withTimeout(10_000) { while (!browse.held && browse.tree == null && browse.failure == null) kotlinx.coroutines.delay(20) }
+        assertTrue(browse.held)
+        assertEquals(0, reads.get())
+        assertNull(browse.failure)
+        assertEquals(600L shl 20, browse.subject.size)
+        browse.listAnyway()
+        withTimeout(10_000) { while (browse.tree == null && browse.failure == null) kotlinx.coroutines.delay(20) }
+        assertNull(browse.failure)
+        assertEquals(1, reads.get())
+        assertFalse(browse.held)
+        browse.close()
+
+        val kept = ArchiveSubject("k", "download", kept = File("download"), size = 600L shl 20, mime = "application/x-tar")
+        assertTrue(kept.tar)
+        assertTrue(ArchiveBrowse(kept, scope, open = { error("read before the person asked") }).held)
+        scope.cancel()
+    }
 }

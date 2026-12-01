@@ -88,7 +88,7 @@ jobs:
                   bun-version: 1.4.5
             - run: bun install --frozen-lockfile
               timeout-minutes: 5
-            # Both engines: the js one builds the core's verdicts for the archive target's web side.
+            # Both engines: the js one builds the core's verdicts for the archive and tar targets' web side.
             - uses: Swatinem/rust-cache@v2
               with:
                   workspaces: crates/hushos-core/fuzz -> target
@@ -182,6 +182,8 @@ jobs:
                     - area_ledger
                     # Its "TypeScript" run is the web's zip reader against the core (differential.ts).
                     - archive
+                    # The same for tar and tar.gz: the web's tar reader against the core.
+                    - tar
         steps:
             - uses: actions/checkout@v7
             - uses: oven-sh/setup-bun@v2
@@ -230,8 +232,8 @@ jobs:
               run: bun run fuzz js ${{ matrix.target }} --time "$SECONDS_PER_TARGET"
             - name: Replay both corpora in the other twin
               id: differential
-              # The archive target's replay is its "TypeScript" run (the web against the core).
-              if: matrix.target != 'archive'
+              # The archive and tar targets' replay is their "TypeScript" run (the web against the core).
+              if: matrix.target != 'archive' && matrix.target != 'tar'
               continue-on-error: true
               # Anchored, so roster does not also run roster_build.
               run: bun run fuzz:diff -t "twins agree > ${{ matrix.target }} > on "

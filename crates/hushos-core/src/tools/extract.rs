@@ -139,6 +139,8 @@ pub(crate) struct PlanEntry {
     pub locked: bool,
     pub dos: u32,
     pub mtime: Option<i64>,
+    /// A tar's sparse or multi-volume entry: the run can't be made without it, wherever it sits.
+    pub stops: bool,
 }
 
 fn plan_refused<T>(code: &str) -> Result<T, ArchiveError> {
@@ -267,6 +269,11 @@ pub(crate) fn shown_path(path: &str) -> String {
 pub(crate) fn plan_extraction(entries: &[PlanEntry]) -> Result<ExtractPlan, ArchiveError> {
     if entries.len() as u64 > EXTRACT_MAX_ENTRIES {
         return plan_refused("too-many-entries");
+    }
+    // Before any path is left out: a sparse or multi-volume entry stops the run even where the
+    // plan would have left it out (a Mac resource folder, a path outside the folder).
+    if entries.iter().any(|entry| entry.stops) {
+        return plan_refused("method");
     }
     let mut left = Vec::new();
     let mut mac = 0u32;
@@ -403,7 +410,8 @@ pub(crate) fn plan_extraction(entries: &[PlanEntry]) -> Result<ExtractPlan, Arch
 }
 
 /// What the plan needs of each entry of an open archive, in the directory's order.
-pub(crate) fn plan_entries(listing: &Listing) -> Vec<PlanEntry> {
+/// `tar`: a tar's listing, whose unsupported entries (sparse, multi-volume) stop the run.
+pub(crate) fn plan_entries(listing: &Listing, tar: bool) -> Vec<PlanEntry> {
     let listed: HashMap<u32, (&str, bool)> =
         listing.listed.iter().map(|item| (item.index, (item.path.as_str(), item.hidden))).collect();
     listing
@@ -425,6 +433,7 @@ pub(crate) fn plan_entries(listing: &Listing) -> Vec<PlanEntry> {
                 locked: entry.lock != Lock::None,
                 dos: entry.dos,
                 mtime: entry.mtime,
+                stops: tar && entry.method == super::tar::UNSUPPORTED_METHOD,
             }
         })
         .collect()
@@ -434,7 +443,7 @@ impl Zip {
     /// The plan for extracting this archive.
     pub(crate) fn extraction_plan(&self) -> Result<ExtractPlan, ArchiveError> {
         let listing = self.listing()?;
-        plan_extraction(&plan_entries(&listing))
+        plan_extraction(&plan_entries(&listing, self.tar.is_some()))
     }
 }
 

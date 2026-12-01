@@ -16,7 +16,7 @@ export { PREVIEW_LIMITS };
  * viewer-parts); past its ceiling it isn't offered at all. PDF and media have
  * neither: they stream by range. Everything still decrypts into memory only.
  */
-export type LargeFileKind = 'colour' | 'text' | 'image' | 'office';
+export type LargeFileKind = 'colour' | 'text' | 'image' | 'office' | 'archive';
 export type LargeFileStage = 'fine' | 'offer' | 'ceiling';
 
 const MiB = 1024 * 1024;
@@ -34,6 +34,14 @@ export const TEXT_CEILING = 32 * MiB;
  * inflates many times over); at 64 MB a CSV already takes about a gigabyte.
  */
 export const OFFICE_CEILING = 64 * MiB;
+
+/*
+ * A tar is listed past 512 MiB only once the person asks: listing reads every header, spread
+ * through the file, and a tar.gz is decompressed whole (docs/file-tools-design.md, section 3,
+ * "Limits"). No ceiling: the list's own caps (100,000 entries, 32 GiB decompressed) refuse past
+ * what is listed here. A zip reads only its directory, so it has no card.
+ */
+export const ARCHIVE_THRESHOLD = 512 * MiB;
 
 /*
  * Images open up to 300 MB, less where the browser says the device has little
@@ -76,6 +84,8 @@ export function largeFileLimits(kind: LargeFileKind, device: Device = thisDevice
             return { threshold: PREVIEW_LIMITS.image, ceiling: imageCeiling(device) };
         case 'office':
             return { threshold: OFFICE_LIMIT, ceiling: OFFICE_CEILING };
+        case 'archive':
+            return { threshold: ARCHIVE_THRESHOLD, ceiling: Infinity };
     }
 }
 

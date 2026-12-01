@@ -2549,7 +2549,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* A zip opens as its list in the app (ArchiveScreen); false for anything else, which opens as before. */
     fun showArchive(item: Opened): Boolean {
-        if (item.isFolder || !com.hushos.app.data.transfers.ArchiveTree.isZip(item.name, item.metadata.mime)) return false
+        if (item.isFolder || !com.hushos.app.data.transfers.ArchiveTree.isArchive(item.name, item.metadata.mime)) return false
         // A family file as it is now (another member may have replaced it): read again before the
         // session opens, and the screen then names and sends that row, never the stale one tapped.
         return showArchive(ArchiveSubject.of(item)) { resolved ->
@@ -2564,15 +2564,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * by range into memory, offline included; never handed to another app.
      */
     fun showKeptArchive(entry: Offline.Entry): Boolean {
-        if (!com.hushos.app.data.transfers.ArchiveTree.isZip(entry.name, entry.mime)) return false
+        if (!com.hushos.app.data.transfers.ArchiveTree.isArchive(entry.name, entry.mime)) return false
         val file = Offline.file(context, entry)
-        return showArchive(ArchiveSubject(entry.id, entry.name, kept = file, workspace = entry.workspaceId)) {
+        return showArchive(ArchiveSubject(entry.id, entry.name, kept = file, workspace = entry.workspaceId, size = entry.size, mime = entry.mime)) {
             // Its workspace and node from its record: a proof that the workspace is a family's (which purges the copy)
             // closes it, and the screen drops what it showed.
             // Refused against every revocation the session holds, then scoped to it, as a drive row's zip is: a forget or a
             // proof the registry sees closes it, however late.
             val vault = vault ?: throw kotlin.coroutines.cancellation.CancellationException("Signed out.")
-            vault.openKeptArchive(file, entry.workspaceId, entry.id)
+            vault.openKeptArchive(file, entry.workspaceId, entry.id, tar = com.hushos.app.data.transfers.ArchiveTree.isTar(entry.name, entry.mime))
         }
     }
 

@@ -810,7 +810,7 @@ import Testing
         #expect(ArchiveWords.refusal("something new") == toolFailedMessage())
         // An item's damage is the item's, not the archive's, which still lists.
         #expect(ArchiveWords.refusal("damaged", scope: .entry) == "This item is damaged, or isn’t something HushOS can read.")
-        #expect(ArchiveWords.refusal("damaged") == "This archive is damaged, or isn’t a zip archive HushOS can read.")
+        #expect(ArchiveWords.refusal("damaged") == "This archive is damaged, or isn’t an archive HushOS can read.")
         #expect(ArchiveWords.refusal("crc", scope: .entry) == ArchiveWords.refusal("crc"))
     }
 

@@ -43,12 +43,16 @@ public enum ArchiveWords {
     public static func large(_ size: String) -> String { "This file is \(size)." }
     public static let largeRisk = "Opening it uses a lot of memory and may be slow on this device."
     public static let openAnyway = "Open anyway"
+    /* A tar past this is listed only once the person asks (the large-file card): listing reads all of it. */
+    public static let tarCardBytes: UInt64 = 512 << 20
+    public static func archiveLarge(_ size: String) -> String { "This archive is \(size)." }
+    public static let archiveLargeRisk = "Listing what’s inside reads all of it, which may be slow."
 
     static let itemDamaged = "This item is damaged, or isn’t something HushOS can read."
 
     /* Why an archive or an entry was refused, by the core's code (archive.rs, `Refusal::code`). */
     public static let refusals: [String: String] = [
-        "damaged": "This archive is damaged, or isn’t a zip archive HushOS can read.",
+        "damaged": "This archive is damaged, or isn’t an archive HushOS can read.",
         "directory-too-large": "This archive’s list of contents is too large to open here. Download it to open it on your computer.",
         "too-many-entries": "This archive has more than \(Int(zipEntriesMax()).formatted()) items, too many to list here. Download it to open it on your computer.",
         "encrypted-directory": encryptedDirectory,
@@ -71,6 +75,7 @@ public enum ArchiveWords {
         "too-large": "This item is too large to preview here. Download it to open it in another app.",
         "ratio": "This item expands far more than ordinary files do, which is how some zip bombs work. HushOS stopped reading it.",
         "nested": nested,
+        "gzip-ratio": "This archive expands far more than ordinary files do, which is how some archive bombs work. HushOS won’t open it.",
     ]
 
     /* An item's own refusal: "damaged" says the item is, not the archive, which still lists. */
