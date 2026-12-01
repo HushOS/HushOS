@@ -1,0 +1,19 @@
+apps/web/src/routes/family-cloud-storage/route.tsx
+  s_1cb98e4561352d::t_638cd8f81083a1 95,264,285
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6fa6e0e5f6a01eb5d06848ad47fc22876a5601b9",
+  "prompts": {},
+  "sessions": {
+    "s_1cb98e4561352d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "018114dc-ddf1-405e-8029-e3059c3d6c85",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
