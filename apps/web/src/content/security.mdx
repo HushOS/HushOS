@@ -502,7 +502,7 @@ Anyone who can see something through a share or a link can report it. Reporting 
         ['Who can report', 'Anyone with access through a share or a link'],
         [
             'What is sealed',
-            'The reported item’s key, sealed on the reporter’s device to each operator’s X25519 and ML-KEM-768 keys together when the operator has an ML-KEM key; otherwise, to their X25519 key alone, until they next sign in. The operators and their keys come from the server',
+            'The reported item’s key, sealed on the reporter’s device to each operator’s X25519 and ML-KEM-768 keys together. If an operator has no ML-KEM key yet, nothing is sealed and the report waits until they sign in once; it is never sealed to X25519 alone. The operators and their keys come from the server',
         ],
         [
             'What is kept',
@@ -561,7 +561,7 @@ An operator opens a report under their own identity. Which operators a report is
         ],
         [
             'Later, with a quantum computer',
-            'Shares and reports are sealed with X25519 and ML-KEM-768 together, so opening one still needs the ML-KEM private key even if X25519 is broken, and the signatures that decide whose keys to trust (identities, their replacements, shares) need ML-DSA-65 too. Reports filed before reports became hybrid, and reports to an operator who has no ML-KEM key yet, are sealed under X25519 alone, and file and folder signatures are still Ed25519 alone.',
+            'Shares and reports are sealed with X25519 and ML-KEM-768 together, so opening one still needs the ML-KEM private key even if X25519 is broken, and the signatures that decide whose keys to trust (identities, their replacements, shares) need ML-DSA-65 too. Reports filed before reports became hybrid are sealed under X25519 alone, and file and folder signatures are still Ed25519 alone.',
         ],
     ]}
 />
@@ -615,7 +615,7 @@ Every page carries a Content Security Policy: scripts run only from the app’s 
 - Two-step sign-in is a rule the server keeps. It stops a stolen password at an honest server; it does nothing against someone who controls the server, or a device already signed in. A fake sign-in page can ask for your authenticator code too and use it within seconds, and it can show you the real code for another device to approve. It cannot use a passkey or security key, which answers only to hushos.com, but it can ask you to use another way instead: a passkey stops it only when the passkey is what you use.
 - Whoever runs the server chooses which operator keys a report is sealed to, so they can open anything reported to them.
 - Replacing sharing keys with stolen keys would look like a real replacement to the people you share with, and their devices follow it. Comparing twelve words again, from Check it’s them, shows the new keys’ words.
-- Signatures say who wrote an item, not that it is the newest version: the server could still serve an older, signed state of it. A report to an operator without a post-quantum key, and any report filed before reports became hybrid, is sealed under X25519 alone.
+- Signatures say who wrote an item, not that it is the newest version: the server could still serve an older, signed state of it. A report filed before reports became hybrid is sealed under X25519 alone.
 
 </Section>
 

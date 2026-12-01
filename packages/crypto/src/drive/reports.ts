@@ -25,8 +25,8 @@ import {
  * body key is HKDF over both secrets, salted with the KEM ciphertext, and the
  * body is XChaCha20-Poly1305 over the node key and the digest with the suite 2
  * context as associated data. The envelope is the ephemeral public key, the
- * KEM ciphertext, the nonce, then the body. Suite 1 is still opened, and still
- * made for an operator who has no KEM key yet; never when the key is known.
+ * KEM ciphertext, the nonce, then the body. Suite 1 is still opened but no
+ * longer made: an operator who has no KEM key yet is refused, not sealed to.
  */
 
 export const REPORT_KEY_BYTES = 32;

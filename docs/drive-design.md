@@ -121,8 +121,8 @@ The code lives in `packages/drive`, `packages/db/src/drive.ts` and `packages/cry
     - Empty trash purges roots in batches of 100 per request, with the client calling until none remain.
 - **Report key escrow** goes to the operators' own identity keys rather than to a separate moderation key. So there is no key to generate or keep offline, and an operator opens a report under the identity they already hold.
     - There is one envelope per current operator:
-        - 1224 bytes, a hybrid seal with an ML-KEM-768 ciphertext beside the X25519 box, used whenever the operator's KEM key is known;
-        - otherwise a 112-byte box to the X25519 key alone.
+        - 1224 bytes, a hybrid seal with an ML-KEM-768 ciphertext beside the X25519 box;
+        - an operator with no KEM key yet is refused rather than sealed to. The 112-byte box to the X25519 key alone (suite 1) is still opened, but no longer made.
     - The report snapshots the reported subtree (up to 2,000 live nodes), so it outlives the owner's deletions.
     - The deletion outbox skips objects an open or held report names.
     - An operator's removal trashes the node beyond the owner's restore, and revokes its shares and links.
