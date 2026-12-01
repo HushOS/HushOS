@@ -111,9 +111,9 @@ export type NodeActions = {
     onRename: ((node: DriveNode) => void) | null;
     onMove: ((nodes: DriveNode[]) => void) | null;
     onCopy: ((nodes: DriveNode[]) => void) | null;
-    /* Absent where earlier versions are not offered (docs/folder-capabilities.md). */
+    /* Versions and Info are absent where an item is listed away from its folder's page (a family folder's item on Home). */
     onVersions: ((node: DriveNode) => void) | null;
-    onInfo: (node: DriveNode) => void;
+    onInfo: ((node: DriveNode) => void) | null;
     /* Absent for a node in someone else's workspace: tags are sealed with one's own registry. */
     onTags: ((nodes: DriveNode[]) => void) | null;
     /* A folder's colour, where its record may be changed (as a rename). */
@@ -267,18 +267,18 @@ export function nodeEntries(
             onSelect: () => actions.onColour?.(targets),
         });
     const about: MenuEntry[] = [];
-    const { onVersions } = actions;
+    const { onVersions, onInfo } = actions;
     if (!many && node.kind === 'file' && onVersions)
         about.push({
             label: 'Versions',
             icon: HistoryIcon,
             onSelect: () => onVersions(node),
         });
-    if (!many)
+    if (!many && onInfo)
         about.push({
             label: 'Info',
             icon: InfoIcon,
-            onSelect: () => actions.onInfo(node),
+            onSelect: () => onInfo(node),
             shortcut: 'I',
         });
     const groups = [open, organise, about];
@@ -511,9 +511,9 @@ export function NodeSelectionBar({
     onRename: ((node: DriveNode) => void) | null;
     onTags: (() => void) | null;
     onTrash: (() => void) | null;
-    /* Absent where earlier versions are not offered (docs/folder-capabilities.md). */
+    /* Absent where an item is listed away from its folder's page (a family folder's item on Home). */
     onVersions: ((node: DriveNode) => void) | null;
-    onInfo: () => void;
+    onInfo: (() => void) | null;
     onSelectAll: () => void;
     onClear: () => void;
     /* Absent where nothing may be changed here. */
@@ -550,7 +550,7 @@ export function NodeSelectionBar({
         Boolean(extract) ||
         Boolean(compress) ||
         canColour ||
-        items.length === 1 ||
+        (items.length === 1 && Boolean(onInfo)) ||
         !allSelected;
     return (
         <SelectionBar label={`${items.length} selected`} onClear={onClear}>
@@ -682,7 +682,7 @@ export function NodeSelectionBar({
                             <HistoryIcon aria-hidden="true" /> Versions
                         </DropdownMenuItem>
                     )}
-                    {single && (
+                    {single && onInfo && (
                         <DropdownMenuItem onClick={onInfo}>
                             <InfoIcon aria-hidden="true" />
                             {infoOpen ? 'Hide info' : 'Info'}

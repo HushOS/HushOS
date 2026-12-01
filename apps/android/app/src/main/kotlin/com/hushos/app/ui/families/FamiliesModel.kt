@@ -18,6 +18,7 @@ import com.hushos.app.data.families.GroupDetail
 import com.hushos.app.data.families.GroupSummary
 import com.hushos.app.data.families.GroupsApiError
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.indexAreas
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.vault.Opened
@@ -1010,6 +1011,23 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      */
     fun familyNameOf(workspaceId: String): String? = folders.groupOfWorkspace(workspaceId)?.let(::name)
 
+    /*
+     * The family folders search and Recent look through (AreaIndex.kt), each to its family: every openable folder of a
+     * family accepted now, or still shown while its last check got no answer (what was opened stays). Nothing of a family
+     * refused, forked or removed.
+     */
+    fun indexable(): Map<String, String> = buildMap {
+        for ((groupId, view) in shown) {
+            val state = states[groupId]
+            val areas = when {
+                state is FamilyState.Accepted -> state.view.areas
+                state is FamilyState.Failed && state.words == FamilyWords.NO_ANSWER -> view.areas
+                else -> continue
+            }
+            for (area in areas) if (area.openable) put(area.workspaceId, groupId)
+        }
+    }
+
     fun writableTops(): List<Pair<Opened, String>> = shown.flatMap { (groupId, view) ->
         view.areas.filter { writable(it.workspaceId) }.mapNotNull { area -> topFolder(area.workspaceId)?.let { it to name(groupId) } }
     }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.first.name })
@@ -1043,8 +1061,41 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* Every family mark judged again (a sync accepted, pins changed): what is on screen now, under a new trust generation. */
     fun rejudge(groupId: String? = null, session: FamilySession? = null) {
         verdicts.moved(groupId)
-        judge(model.state.value.folders.values.flatten().filter { isFamilyItem(it) }, session)
+        // Recent's rows and Search's hits too: a family folder's file shown there from a folder never browsed keeps its mark.
+        val state = model.state.value
+        judge((state.folders.values.flatten() + state.recents + outside).filter { isFamilyItem(it) }
+            .distinctBy { it.node.workspaceId.lowercase() + "|" + it.id + "|" + it.node.changeSeq }, session)
     }
+
+    /*
+     * Recent's rows as a read of them may publish them (`own`: this account's workspace): this drive's, and family folders'
+     * only while their family is shown (`indexable`). A read begun before a removal, a fork or a refusal finishes after
+     * its clear and never puts the family's names back.
+     */
+    fun stillShown(rows: List<Opened>, own: String?): List<Opened> {
+        val admitted = indexable().keys.map { it.lowercase() }.toSet()
+        return rows.filter { row -> row.node.workspaceId.equals(own, ignoreCase = true) || row.node.workspaceId.lowercase() in admitted }
+    }
+
+    /*
+     * The family folders' indexes (AreaIndex.kt) built or pulled for the session the pass began in: whether anything
+     * changed; null when nothing changed, it failed, or that session ended or changed meanwhile, whose answer and errors
+     * (a 401 included) are dropped, never the session now's.
+     */
+    suspend fun index(session: FamilySession? = null): Boolean? {
+        val s = session ?: begin() ?: return null
+        val areas = indexable()
+        val result = gate.run(s) { s.owner.indexAreas(areas) } ?: return null
+        return result.getOrElse { error ->
+            error.rethrowIfCancelled()
+            if (error is NotAuthenticated && gate.current(s)) model.lostSession()
+            null
+        }
+    }
+
+    /* Family rows on screen outside any folder listing and Recent (Search's hits): judged again with them. */
+    @Volatile private var outside: List<Opened> = emptyList()
+    fun showing(rows: List<Opened>) { outside = rows }
 
     /*
      * Route 2, then every family checked. A pass within a minute is reused unless `force` (a pull, a removed folder asked
@@ -1385,9 +1436,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val ids = folders.cleared(groupId, model.state.value.folders, roots)
         val items = folders.wipeIds(groupId, model.state.value.folders, s.owner.familyNodes)
         val workspaces = folders.workspacesOf(groupId)
+        val spaces = workspaces.map { it.lowercase() }.toSet()
+        // Home's Recent and search's latest rows of its folders (AreaIndex.kt) go in the same step, names and all.
+        val theirs = { item: Opened -> item.node.workspaceId.lowercase() in spaces || item.id.lowercase() in items }
         model.updateState { st ->
             st.copy(
                 folders = st.folders.filterKeys { it.lowercase() !in ids }, thumbnails = st.thumbnails.filterKeys { thumbnailItem(it) !in items && thumbnailItem(it) !in ids }, failedFolders = st.failedFolders - ids,
+                recents = st.recents.filterNot(theirs), latest = st.latest.filterNot(theirs),
                 // A Markdown file of the family's open in the viewer closes with the rest; its copy is deleted below.
                 reading = st.reading?.takeUnless { r -> r.workspace in workspaces || r.node?.lowercase()?.let { it in items || it in ids } == true },
             )
@@ -1651,9 +1706,13 @@ fun outOfReach(workspaceId: String, own: String?, shares: List<String>?, family:
     return workspaceId != own && workspaceId !in listed
 }
 
-/* What search looks through: this drive's rows and the family rows listed this session, each once (the lists key rows by id). */
-fun searchableRows(base: List<Opened>, folders: Map<String, List<Opened>>, family: (Opened) -> Boolean): List<Opened> =
-    (base + folders.values.flatten().filter(family)).distinctBy { it.id }
+/*
+ * What search looks through: this drive's rows and the family rows listed this session, each once (the lists key rows by
+ * id). A listed row of a family folder with an index (`indexed`, lowercase workspaces) is left to the index, which `base`
+ * carries: a listing kept from earlier would bring back a file someone has since deleted or trashed.
+ */
+fun searchableRows(base: List<Opened>, folders: Map<String, List<Opened>>, indexed: Set<String> = emptySet(), family: (Opened) -> Boolean): List<Opened> =
+    (base + folders.values.flatten().filter { family(it) && it.node.workspaceId.lowercase() !in indexed }).distinctBy { it.id }
 
 /*
  * How long a run waits before this screen walks it again after its walk ended (the web's backoffDelay): 30 s, twice as long

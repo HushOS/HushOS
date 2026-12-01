@@ -302,6 +302,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* One sync or build at a time; the maps below are read from many threads while one of them writes. */
     internal val syncLock = Any()
     internal val catalogueChildren = ConcurrentHashMap<String, MutableSet<String>>()
+    /* Each family folder's index for search and Recent, by lowercase workspace (AreaIndex.kt); one build or pull at a time. */
+    internal val areaIndexes = ConcurrentHashMap<String, com.hushos.app.data.drive.AreaIndex>()
+    internal val areaIndexLock = Any()
     /* Node keys and rows by (workspace, node): a share's keys never answer for this account's own nodes (NodeCache). */
     internal val nodes = NodeCache { workspace?.workspaceId }
     /*
@@ -1813,8 +1816,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* What changed lately (`Recents`); from the tail of the change feed until the catalogue can answer. */
-    fun recents(limit: Int = 60, keep: (Opened) -> Boolean = { true }): Recents {
-        catalogueRecents(limit, keep)?.let { return it }
+    /* `families`: the family folders indexed here (AreaIndex.kt) too, as Home's Recent shows them; the Files app's stays personal. */
+    fun recents(limit: Int = 60, families: Boolean = false, keep: (Opened) -> Boolean = { true }): Recents {
+        catalogueRecents(limit, keep, families)?.let { return it }
         val view = loadWorkspace()
         val feed = api.changes(view.workspaceId, maxOf(0, view.changeSeq - 400), 400)
         val latest = LinkedHashMap<String, NodeView>()

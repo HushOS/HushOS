@@ -1,11 +1,10 @@
 import { cn } from 'cn';
-import type { CatalogueHit } from '@hushos/drive/client';
 import { Link } from '@tanstack/react-router';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { useState } from 'react';
 import type { DriveNode } from '@hushos/drive/client';
 import { RotateCcwIcon } from 'lucide-react';
-import { AccessCell, useAccessIndex } from '@/components/drive/sharing/access';
+import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sharing/access';
 import { useDrive } from '@/components/drive/drive-shell';
 import { LIST_COLUMN } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
@@ -21,15 +20,20 @@ import {
     formatBytes,
     formatWhen,
     nodeSize,
+    searchBuilding,
+    searchEverywhere,
     useCatalogueState,
+    useCataloguesVersion,
 } from '@/lib/drive/drive';
+import type { PlacedHit } from '@/lib/drive/everywhere';
 
 /*
- * The full list of matches for a query, from the catalogue: every folder and
+ * The full list of matches for a query, from the catalogues: every folder and
  * file whose name, extension, kind ("photos"), tags or path the words land on, best first,
- * opened where it lives. Nothing is asked of the server, and the answer is as
- * complete as the build is; while rows are still opening the footer says so.
- * Shared folders are not part of the catalogue yet, so they are not searched.
+ * in My files and in every family folder opened on this device, opened where it lives.
+ * Nothing is asked of the server, and the answer is as complete as the builds are; while
+ * rows are still opening the footer says so. Shared folders are not part of a catalogue
+ * yet, so they are not searched.
  */
 
 const LIMIT = 200;
@@ -37,15 +41,16 @@ const LIMIT = 200;
 export function SearchView({ query }: { query: string }) {
     const catalogue = useCatalogueState();
     const { workspaceId } = useDrive();
-    const { open, folderLink } = useOpenNode();
+    const { open, nodeLink } = useOpenNode();
     const access = useAccessIndex(true);
     const inherited = (node: DriveNode) =>
         driveClient.ancestorsOf(node.id).some((ancestor) => access.has(ancestor.id));
     const [focus, setFocus] = useState<{ query: string; index: number }>({ query, index: 0 });
     // A new query starts at the top; the index is kept per query, without an effect.
     const focused = focus.query === query ? focus.index : 0;
-    // The catalogue state is read above, so this recomputes as rows open.
-    const hits: CatalogueHit[] = query ? driveClient.search(query, LIMIT, nodeKind) : [];
+    // Read with every catalogue's state, so this recomputes as rows open, family folders' too.
+    useCataloguesVersion();
+    const hits: PlacedHit[] = query ? searchEverywhere(query, LIMIT, nodeKind) : [];
 
     const enabled = hits.length > 0;
     useHotkey(
@@ -58,12 +63,13 @@ export function SearchView({ query }: { query: string }) {
     });
     useHotkey('Enter', () => hits[focused] && open(hits[focused].node), { enabled });
 
-    const building = catalogue.phase === 'pulling' || catalogue.phase === 'opening';
+    // One's own catalogue, a family folder's, or family folders yet to open: a partial answer.
+    const building = searchBuilding();
     return (
         // Columns by the list's own width, as in a folder (LIST_COLUMN).
         <div className="@container/list flex flex-col">
             <PageHeader
-                title={query ? <>Results for “{query}”</> : 'Search My files'}
+                title={query ? <>Results for “{query}”</> : 'Search your files'}
                 description="Names, tags, folders and file types, matched word by word on this device. Shared folders are not searched yet."
             />
             {!query && (
@@ -121,17 +127,9 @@ export function SearchView({ query }: { query: string }) {
                         </tr>
                     </thead>
                     <tbody>
-                        {hits.map(({ node, path }, index) => {
+                        {hits.map(({ node, path, groupId }, index) => {
                             const size = nodeSize(node);
-                            const target =
-                                node.kind === 'folder'
-                                    ? folderLink(node.id)
-                                    : node.parentId
-                                      ? {
-                                            ...folderLink(node.parentId),
-                                            search: { preview: node.id },
-                                        }
-                                      : { to: '/app/drive' as const };
+                            const target = nodeLink(node) ?? { to: '/app/drive' as const };
                             return (
                                 <tr
                                     key={node.id}
@@ -159,10 +157,14 @@ export function SearchView({ query }: { query: string }) {
                                         </span>
                                     </td>
                                     <td className={cn(LIST_COLUMN.access, 'min-w-0 pr-4')}>
-                                        <AccessCell
-                                            access={access.get(node.id)}
-                                            inherited={inherited(node)}
-                                        />
+                                        {groupId ? (
+                                            <FamilyAccess node={node} />
+                                        ) : (
+                                            <AccessCell
+                                                access={access.get(node.id)}
+                                                inherited={inherited(node)}
+                                            />
+                                        )}
                                     </td>
                                     <td
                                         className={cn(

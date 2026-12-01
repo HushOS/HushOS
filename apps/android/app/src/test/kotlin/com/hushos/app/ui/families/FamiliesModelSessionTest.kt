@@ -168,4 +168,35 @@ class FamiliesModelSessionTest {
         assertEquals("the old account's 401 signed the new session out", 0, host.lost)
         assertFalse(host.state.value.folders.containsKey(family.rootId))
     }
+    /*
+     * The family folders' index pass goes out for one account, and another signs in before the server answers it with a
+     * 401 (the old session ended). The answer is dropped: the new session is never signed out by the old one's 401. Fails
+     * if the pass reports its 401 to whichever session is current when it lands.
+     */
+    @Test
+    fun anIndexPassOfAnEndedSessionNeverSignsOutTheNewOne() {
+        val host = Host(vault())
+        val model = FamiliesModel(host)
+        runBlocking { model.refreshFamilies() }
+        assertTrue(model.states[family.groupId] is FamilyState.Accepted)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.joinToString("/") == "drive/workspaces/${family.workspaceId}/changes") {
+                started.countDown()
+                release.await(10, TimeUnit.SECONDS)
+                401 to org.json.JSONObject().put("message", "Sign in")
+            } else inner(method, segments, query, body)
+        }
+        val done = CountDownLatch(1)
+        thread { runBlocking { model.index() }; done.countDown() }
+        assertTrue("the index pass never went out", started.await(10, TimeUnit.SECONDS))
+        host.vault = vault()
+        model.reset()
+        host.state.value = DriveState()
+        release.countDown()
+        assertTrue(done.await(10, TimeUnit.SECONDS))
+        assertEquals("the old session's 401 signed the new one out", 0, host.lost)
+    }
 }

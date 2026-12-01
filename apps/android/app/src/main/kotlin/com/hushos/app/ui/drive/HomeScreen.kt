@@ -99,6 +99,50 @@ enum class TypeFilter(val label: String, val kind: ItemKind?) {
     fun matches(item: Opened): Boolean = kind == null || ItemKind.of(item) == kind
 }
 
+/*
+ * Where a search hit says it is: for a family folder's item, its family, the family folder and each folder below it down
+ * to its own (`family`, top down); otherwise its own folder's name, "Files" for the top.
+ */
+fun placeLine(parentId: String?, rootId: String?, family: List<String>?, nameOf: (String) -> String?): String =
+    family?.joinToString(" › ") ?: parentId?.let { if (it == rootId) "Files" else nameOf(it) } ?: "Files"
+
+/*
+ * Home's page for a folder opened from Recent (`screen`, "folder:<id>"): a family folder's names its workspace too
+ * ("folder:<id>:<workspace>"), so it opens as that family folder's row, as the family's own page opens its folders,
+ * never as another workspace's row with the same id.
+ */
+fun folderScreen(item: Opened, family: Boolean): String = if (family) "folder:${item.id}:${item.node.workspaceId}" else "folder:${item.id}"
+
+/* The folder and, for a family folder, its workspace, from Home's page; null when the page is no folder's. */
+fun folderOfScreen(screen: String): Pair<String, String?>? {
+    if (!screen.startsWith("folder:")) return null
+    val parts = screen.removePrefix("folder:").split(':')
+    return when (parts.size) {
+        1 -> parts[0] to null
+        2 -> parts[0] to parts[1].ifEmpty { null }
+        else -> null
+    }
+}
+
+private fun searchWords(query: String) = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+
+/*
+ * What search finds among `rows` (this drive's and the family folders', alike): every row each query word lands in, by its
+ * name, its tags (`tagNames`) or its kind of file ("PDF document", "PNG image"), or a kind word ("photos") naming its kind;
+ * folders first, then by name, at most 200.
+ */
+fun searchHits(rows: List<Opened>, query: String, filter: TypeFilter, tagNames: (String) -> List<String>): List<Opened> {
+    val words = searchWords(query)
+    if (words.isEmpty()) return emptyList()
+    val kinds = words.map(ItemKind::named)
+    return rows.filter { item ->
+        if (!filter.matches(item)) return@filter false
+        val text = (listOf(item.name, kindOf(item)) + tagNames(item.id)).joinToString(" ").lowercase()
+        val kind = if (kinds.any { it != null }) ItemKind.of(item) else null
+        words.indices.all { text.contains(words[it]) || (kinds[it] != null && kinds[it] == kind) }
+    }.sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }).take(200)
+}
+
 /* Search's type chips: All, Folders, Images, Videos, Documents. */
 @Composable
 private fun TypeChips(value: TypeFilter, onChange: (TypeFilter) -> Unit) {
@@ -121,7 +165,12 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
         screen == "search" -> { SearchScreen(model, state) { go("home") }; return }
         screen == "phone" -> { OnThisPhoneScreen(model, state) { go("home") }; return }
         screen.startsWith("folder:") -> {
-            RestoredFolder(model, screen.removePrefix("folder:"), onGone = { go("home") }) { folder -> BrowseScreen(model, state, start = folder, onLeave = { go("home") }) }
+            val (id, workspace) = folderOfScreen(screen) ?: run { LaunchedEffect(screen) { go("home") }; return }
+            if (workspace != null) {
+                // A family folder: its own workspace's row only, as the family opened it; gone (a removal, a restart) back to Home.
+                val folder = model.currentVault?.item(workspace, id)
+                if (folder == null) LaunchedEffect(screen) { go("home") } else BrowseScreen(model, state, start = folder, onLeave = { go("home") })
+            } else RestoredFolder(model, id, onGone = { go("home") }) { folder -> BrowseScreen(model, state, start = folder, onLeave = { go("home") }) }
             return
         }
     }
@@ -219,7 +268,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                         // Offline, a file that isn't on this phone can't open: it dims and says so.
                         val away = state.unreachable && !item.isFolder && item.id !in kept
                         NodeRow(model, state, item, away = away, recent = true,
-                            onClick = { if (item.isFolder) go("folder:${item.id}") else if (!model.showArchive(item)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } } },
+                            onClick = { if (item.isFolder) go(folderScreen(item, model.families.isFamilyItem(item))) else if (!model.showArchive(item)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } } },
                             onLongClick = { selected = item }, onMore = { selected = item })
                     }
                 }
@@ -276,15 +325,11 @@ fun SearchScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
         return
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-    val kinds = words.map(ItemKind::named)
-    val hits = if (words.isEmpty()) emptyList() else model.searchable().filter { item ->
-        if (!filter.matches(item)) return@filter false
-        // Names, tags and the kind of file ("PDF document", "PNG image") are what search looks at.
-        val text = (listOf(item.name, kindOf(item)) + state.tags.tagsOf(item.id).map { it.name }).joinToString(" ").lowercase()
-        val kind = if (kinds.any { it != null }) ItemKind.of(item) else null
-        words.indices.all { text.contains(words[it]) || (kinds[it] != null && kinds[it] == kind) }
-    }.sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }).take(200)
+    val words = searchWords(query)
+    val hits = if (words.isEmpty()) emptyList() else searchHits(model.searchable(), query, filter) { id -> state.tags.tagsOf(id).map { it.name } }
+    // A family folder's hits carry its family's marks, as in the family folder itself.
+    LaunchedEffect(hits.map { it.id to it.node.changeSeq }) { model.families.showing(hits); model.families.judge(hits) }
+    DisposableEffect(Unit) { onDispose { model.families.showing(emptyList()) } }
     Column(Modifier.fillMaxSize().background(alpine.surface).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(72.dp).padding(horizontal = AlpineSpace.S1), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
@@ -320,8 +365,7 @@ fun SearchScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
                 ) { if (filter != TypeFilter.ALL) TextButton(onClick = { filter = TypeFilter.ALL }) { Text("Search all types") } }
             }
             items(hits, key = { it.id }) { item ->
-                val where = item.node.parentId?.let { if (it == state.rootId) "Files" else model.item(it)?.name } ?: "Files"
-                NodeRow(model, state, item, note = "In $where",
+                NodeRow(model, state, item, note = "In ${model.placeOf(item)}",
                     onClick = {
                         model.rememberSearch(query)
                         if (item.isFolder) folder = item else if (!model.showArchive(item)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } }

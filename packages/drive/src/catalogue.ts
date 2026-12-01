@@ -20,6 +20,11 @@ export type CatalogueQuery = {
     query: string;
     limit?: number;
     kindOf?: (node: DriveNode) => NodeKind | null;
+    /*
+     * What the top folder is called in a hit's path, and searched as path words: nothing to
+     * search for one's own ("My files" names every file), a family folder's family and own name.
+     */
+    top?: (root: DriveNode) => string[];
 };
 export type CatalogueHit = { node: DriveNode; score: number; path: string[] };
 
@@ -322,13 +327,30 @@ export class Catalogue {
         keep: (node: DriveNode) => boolean = () => true,
         fresher: Iterable<DriveNode> = [],
     ) {
+        return collapseRecent(this.recentNodes(keep, fresher), limit, (id) => this.parentOf(id));
+    }
+
+    /*
+     * What Recent picks from, before any folder stands in for what it holds: live nodes below
+     * the top folder that `keep` lets through, `fresher` rows in place of their own. Recent across
+     * several workspaces collapses the union of these (`recentAcross`).
+     */
+    recentNodes(
+        keep: (node: DriveNode) => boolean = () => true,
+        fresher: Iterable<DriveNode> = [],
+    ) {
         const isLive = this.liveCheck();
         const found = new Map<string, DriveNode>();
         for (const node of this.nodes.values())
             if (node.parentId && isLive(node) && keep(node)) found.set(node.id, node);
         for (const node of fresher)
             if (node.parentId && !node.trashedAt && keep(node)) found.set(node.id, node);
-        return collapseRecent(found.values(), limit, (id) => this.nodes.get(id)?.parentId);
+        return [...found.values()];
+    }
+
+    /* A node's parent as the catalogue holds it; undefined for a node not here. */
+    parentOf(id: string) {
+        return this.nodes.get(id)?.parentId;
     }
 
     /* How many live nodes carry each tag, for the sidebar. */
@@ -350,7 +372,7 @@ export class Catalogue {
      * Every live node every query word lands on (none inside a trashed folder), best first; folders
      * above files at a tie, then by name. A word in `KIND_WORDS` also lands on every node of its kind.
      */
-    search({ query, limit = 50, kindOf = folderOnly }: CatalogueQuery): CatalogueHit[] {
+    search({ query, limit = 50, kindOf = folderOnly, top }: CatalogueQuery): CatalogueHit[] {
         const words = tokenize(query);
         if (!words.length) return [];
         const hits: CatalogueHit[] = [];
@@ -366,9 +388,9 @@ export class Catalogue {
                 tokenize(this.tagNames.get(id) ?? ''),
             );
             const chain = this.ancestors(node.id);
-            const path = chain.flatMap((ancestor) =>
-                ancestor.parentId ? tokenize(ancestor.name) : [],
-            );
+            const named = (ancestor: DriveNode) =>
+                ancestor.parentId ? [ancestor.name] : top ? top(ancestor) : [];
+            const path = chain.flatMap((ancestor) => named(ancestor).flatMap(tokenize));
             let score = 0;
             for (const [index, word] of words.entries()) {
                 const found = Math.max(
@@ -387,17 +409,59 @@ export class Catalogue {
                 hits.push({
                     node,
                     score,
-                    path: chain.map((ancestor) => (ancestor.parentId ? ancestor.name : ROOT_LABEL)),
+                    path: chain.flatMap((ancestor) =>
+                        ancestor.parentId || top ? named(ancestor) : [ROOT_LABEL],
+                    ),
                 });
         }
-        hits.sort(
-            (a, b) =>
-                b.score - a.score ||
-                (a.node.kind === b.node.kind ? 0 : a.node.kind === 'folder' ? -1 : 1) ||
-                a.node.name.localeCompare(b.node.name),
-        );
+        hits.sort(compareHits);
         return hits.slice(0, limit);
     }
+}
+
+/* Best first; folders above files at a tie, then by name: one order for every workspace's hits. */
+export function compareHits(a: CatalogueHit, b: CatalogueHit) {
+    return (
+        b.score - a.score ||
+        (a.node.kind === b.node.kind ? 0 : a.node.kind === 'folder' ? -1 : 1) ||
+        a.node.name.localeCompare(b.node.name)
+    );
+}
+
+/*
+ * Several workspaces' hits as one answer (one's own Drive and each family folder): each list is
+ * already its workspace's best `limit`, so the best `limit` of them all is among them.
+ */
+export function mergeHits<H extends CatalogueHit>(lists: readonly (readonly H[])[], limit: number) {
+    return lists.flat().sort(compareHits).slice(0, limit);
+}
+
+/*
+ * Recent across several workspaces (one's own Drive and each family folder): the union of what
+ * each would pick from (`Catalogue.recentNodes`), collapsed once under `collapseRecent`'s rules,
+ * so the window of `limit` rows is the same one window over everything. Collapsing each tree on
+ * its own first would let a tree's older folder take in a file the shared window shows alone.
+ * Node ids are unique across workspaces, so a parent is asked of whichever source knows it.
+ */
+export function recentAcross(
+    sources: readonly {
+        nodes: Iterable<DriveNode>;
+        parentOf: (id: string) => string | null | undefined;
+    }[],
+    limit: number,
+) {
+    const parentOf = (id: string) => {
+        for (const source of sources) {
+            const parent = source.parentOf(id);
+            if (parent !== undefined) return parent;
+        }
+        return undefined;
+    };
+    return collapseRecent(
+        sources.flatMap((source) => [...source.nodes]),
+        limit,
+        parentOf,
+    );
 }
 
 /*

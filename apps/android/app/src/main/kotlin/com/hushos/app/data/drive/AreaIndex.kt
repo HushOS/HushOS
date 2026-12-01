@@ -1,0 +1,199 @@
+package com.hushos.app.data.drive
+
+import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.familyEpoch
+import com.hushos.app.data.vault.isFamilyWorkspace
+import java.util.concurrent.ConcurrentHashMap
+
+/*
+ * Family folders in search and Recent (the web's family catalogues, one per family folder): every node of each family
+ * folder this phone opened, from that folder's own change feed, opened through the family's area ledger (Vault.open), so
+ * search and Home's Recent find a family's files as they find this account's own. In memory only: the mirror keeps one
+ * workspace per device (a build clears any other), and what a family let go of must leave with its keys.
+ *
+ * An index stands only while its folder does: a forget (a removal, a fork, a refusal) moves the folder's invalidation
+ * count, and an index built under another count answers nothing and is built again; the rows it names come from the
+ * vault's cache, which the same forget empties. A sign-out takes the vault, and the indexes with it.
+ */
+internal class AreaIndex(val workspaceId: String, val groupId: String, val epoch: Long) {
+    @Volatile var cursor = 0
+    /* Node id to the workspace its row is kept under (the feed's own spelling of it). */
+    val ids = ConcurrentHashMap<String, String>()
+    /*
+     * Rows the feed brought that didn't open yet (their folder's key not held: a folder the feed hasn't brought, or one
+     * that didn't open either), tried again parents first with every later pull: the cursor has passed them.
+     */
+    val pending = ConcurrentHashMap<String, NodeView>()
+}
+
+private const val AREA_FEED_PAGE = 500
+
+/* Whether an index still speaks for its folder: the session open, the folder a family's, and no forget since it was built. */
+private fun Vault.stands(index: AreaIndex): Boolean =
+    !closed && isFamilyWorkspace(index.workspaceId) && familyEpoch(index.workspaceId) == index.epoch
+
+/*
+ * Every family folder in `areas` (workspace to family: the openable folders of the families accepted now) indexed, or
+ * brought up to date from its feed; every other index dropped. One folder failing leaves the others. Returns whether
+ * anything an index answers changed.
+ */
+fun Vault.indexAreas(areas: Map<String, String>): Boolean = synchronized(areaIndexLock) {
+    // Keyed lowercase, as the families key their folders; asked of the server as route 25 spelled them.
+    val wanted = areas.keys.map { it.lowercase() }.toSet()
+    var changed = false
+    for (key in areaIndexes.keys.toList()) if (key !in wanted || areaIndexes[key]?.let(::stands) != true) {
+        areaIndexes.remove(key)
+        changed = true
+    }
+    for ((workspaceId, groupId) in areas) {
+        if (!isFamilyWorkspace(workspaceId)) continue
+        val held = areaIndexes[workspaceId.lowercase()]
+        changed = try {
+            if (held != null && held.groupId.equals(groupId, ignoreCase = true)) pullArea(held) || changed
+            else { areaIndexes[workspaceId.lowercase()] = buildArea(workspaceId, groupId, previous = held); true }
+        } catch (error: NotAuthenticated) {
+            throw error
+        } catch (error: Exception) {
+            // No answer, a refusal: what was indexed stays (its rows stand or fall with the folder), tried at the next sync.
+            android.util.Log.w("HushOSAreas", "family folder index: ${error.javaClass.simpleName}")
+            changed
+        }
+    }
+    changed
+}
+
+/*
+ * The whole feed of one family folder, opened parents first through its family's ledger. Over a `previous` index (a
+ * cursor the server no longer remembers): a refill names no deletion, so a row that index held which the whole feed no
+ * longer names, last changed at or before where the feed now stands, was deleted for good and goes, marked gone, as its
+ * tombstone would have had it (the catalogue's rule); one changed later can't be judged yet and stays.
+ */
+private fun Vault.buildArea(workspaceId: String, groupId: String, previous: AreaIndex? = null): AreaIndex {
+    val index = AreaIndex(workspaceId, groupId, familyEpoch(workspaceId))
+    val latest = LinkedHashMap<String, NodeView>()
+    var cursor = 0
+    while (true) {
+        val page = api.changes(workspaceId, cursor, AREA_FEED_PAGE)
+        for (change in page.changes) when (change.kind) {
+            "node" -> change.node?.let { latest[it.id] = it }
+            "tombstone" -> change.nodeId?.let { latest.remove(it) }
+        }
+        cursor = page.nextCursor
+        if (!page.hasMore) break
+    }
+    fileArea(index, latest.values.toList())
+    index.cursor = cursor
+    if (!stands(index)) throw FamilyIndexStale()
+    if (previous != null) for ((id, ws) in previous.ids) {
+        if (id in latest) continue
+        val seq = item(ws, id)?.node?.changeSeq
+        if (seq != null && seq <= cursor) remove(ws, id)
+    }
+    return index
+}
+
+/* What changed in one family folder since its index's cursor; a cursor the server no longer remembers starts it over. */
+private fun Vault.pullArea(index: AreaIndex): Boolean {
+    if (!stands(index)) throw FamilyIndexStale()
+    val rows = ArrayList<NodeView>()
+    val gone = ArrayList<String>()
+    var cursor = index.cursor
+    var first = true
+    while (true) {
+        val page = api.changes(index.workspaceId, cursor, AREA_FEED_PAGE)
+        if (first && page.resync && cursor > 0) {
+            areaIndexes[index.workspaceId.lowercase()] = buildArea(index.workspaceId, index.groupId, previous = index)
+            return true
+        }
+        first = false
+        for (change in page.changes) when (change.kind) {
+            "node" -> change.node?.let { rows.add(it) }
+            "tombstone" -> change.nodeId?.let { gone.add(it) }
+        }
+        cursor = page.nextCursor
+        if (!page.hasMore) break
+    }
+    fileArea(index, lastCopies(rows))
+    for (id in gone) {
+        index.pending.remove(id)
+        index.ids.remove(id)?.let { remove(it, id) }
+    }
+    index.cursor = cursor
+    return rows.isNotEmpty() || gone.isNotEmpty()
+}
+
+/* Rows opened through the ledger, parents first; one that won't open (no key for its folder yet) stays out until it does. */
+private fun Vault.fileArea(index: AreaIndex, rows: List<NodeView>) {
+    // What waited from earlier pulls first, each at its newest copy: this batch may bring the folder it waited for.
+    val fresh = rows.filter { it.workspaceId.equals(index.workspaceId, ignoreCase = true) }
+    val batch = LinkedHashMap<String, NodeView>()
+    for (row in index.pending.values) batch[row.id] = row
+    for (row in fresh) { batch.remove(row.id); batch[row.id] = row }
+    val (ordered, orphans) = parentsFirst(batch.values.toList()) { id -> index.ids.containsKey(id) }
+    for (row in ordered + orphans) {
+        runCatching { open(row) }
+            .onSuccess { index.ids[row.id] = row.workspaceId; index.pending.remove(row.id) }
+            .onFailure { index.pending[row.id] = row }
+    }
+}
+
+/* Each node of a batch once, at its last copy (it changed again between two pages of one pull). */
+private fun lastCopies(rows: List<NodeView>): List<NodeView> {
+    val byId = LinkedHashMap<String, NodeView>()
+    for (row in rows) { byId.remove(row.id); byId[row.id] = row }
+    return byId.values.toList()
+}
+
+private class FamilyIndexStale : Exception("This family folder was let go of meanwhile.")
+
+/*
+ * Every live row of every family folder indexed: not trashed, and every folder above it up to the folder's top held and
+ * live (a folder purged takes what was in it, whose own tombstones come later). The folders' tops are in it, so search
+ * finds a family folder by its name; Recent leaves them out, as it does this account's top folder.
+ */
+fun Vault.areaAll(): List<Opened> {
+    val out = ArrayList<Opened>()
+    for (index in areaIndexes.values) {
+        if (!stands(index)) continue
+        val live = HashMap<String, Boolean>()
+        fun row(id: String): Opened? = index.ids[id]?.let { item(it, id) }
+        fun isLive(item: Opened, depth: Int = 0): Boolean = live[item.id] ?: run {
+            val parent = item.node.parentId
+            val value = item.node.trashedAt == null && depth < 256 &&
+                (parent == null || row(parent)?.let { isLive(it, depth + 1) } == true)
+            value.also { live[item.id] = it }
+        }
+        for (id in index.ids.keys) row(id)?.takeIf { isLive(it) }?.let(out::add)
+    }
+    return out
+}
+
+/* The family folders (lowercase workspaces) an index answers for now: what their rows are is the index's word. */
+fun Vault.indexedAreas(): Set<String> = areaIndexes.filterValues { stands(it) }.keys.toSet()
+
+/* A family folder row's parent, as its index holds it. */
+internal fun Vault.areaParent(id: String): String? {
+    for (index in areaIndexes.values) index.ids[id]?.let { ws -> return item(ws, id)?.node?.parentId }
+    return null
+}
+
+/*
+ * Where a family folder's row is, top down: the folder's own name, then each folder below it down to the row's own
+ * folder. Null for a row no index holds.
+ */
+fun Vault.areaPath(item: Opened): List<String>? {
+    val index = areaIndexes[item.node.workspaceId.lowercase()]?.takeIf { stands(it) && it.ids.containsKey(item.id) } ?: return null
+    val names = ArrayList<String>()
+    var parent = item.node.parentId
+    var steps = 0
+    while (parent != null && steps++ < 256) {
+        val folder = index.ids[parent]?.let { item(it, parent!!) } ?: return null
+        names.add(0, folder.name)
+        parent = folder.node.parentId
+    }
+    return names
+}
+
+/* The family a family folder's row belongs to, as its index was built for. */
+fun Vault.areaGroup(item: Opened): String? = areaIndexes[item.node.workspaceId.lowercase()]?.takeIf { stands(it) && it.ids.containsKey(item.id) }?.groupId

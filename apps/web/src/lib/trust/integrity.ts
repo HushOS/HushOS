@@ -1,7 +1,7 @@
 import type { Signer } from '@hushos/drive/api';
 import type { QueryClient } from '@tanstack/react-query';
 import { contactKeys, followServedKeys, forgetSettingsRead } from '@/lib/trust/contacts';
-import { driveClient, driveKeys } from '@/lib/drive/drive';
+import { driveClient, driveKeys, recheckAllIntegrity } from '@/lib/drive/drive';
 
 /*
  * What happens when the people a person trusts change, and the ways out a
@@ -19,14 +19,14 @@ export {
 
 /*
  * After the people this person trusts changed (someone checked, removed, or
- * followed to new keys): every listing is checked again, and the catalogue
- * behind Home, search and tags too.
+ * followed to new keys): every listing is checked again, and the catalogues
+ * behind Home, search and tags too, every family folder's included.
  */
 export function afterTrustChanged(queryClient: QueryClient) {
     void queryClient.invalidateQueries({
         predicate: (query) => query.queryKey[0] === 'drive' && query.queryKey[1] !== 'open',
     });
-    void driveClient.recheckIntegrity().catch(() => {});
+    void recheckAllIntegrity();
 }
 
 /*

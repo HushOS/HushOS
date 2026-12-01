@@ -40,19 +40,18 @@ struct SearchView: View {
         query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
-    /* The whole drive once the catalogue is built; until then, only what this phone has listed. */
-    private var pool: [Opened] { store.catalogueReady ? Array(store.catalogue.values) : store.everything }
+    /*
+     * The whole drive and every family folder once the catalogue is built (the family folders' indexes follow it in);
+     * until then, only what this phone has listed.
+     */
+    private var pool: [Opened] {
+        store.catalogueReady ? Array(store.catalogue.values) + Array(store.familyIndexed.values) : store.everything
+    }
+
+    private var familyHits: [Opened] { hits.filter { store.isFamily($0) } }
 
     private var hits: [Opened] {
-        guard !words.isEmpty else { return [] }
-        let kinds = words.map(ItemKind.named)
-        return pool.filter { item in
-            guard filter.matches(item), item.id != store.rootId else { return false }
-            let text = ([item.name] + store.tags.tags(of: item.id).map(\.name)).joined(separator: " ").lowercased()
-            let kind = kinds.contains { $0 != nil } ? ItemKind.of(item) : nil
-            return zip(words, kinds).allSatisfy { word, named in text.contains(word) || (named != nil && named == kind) }
-        }
-        .sorted(by: Opened.byName)
+        SearchHits.of(pool, query: query, tags: { store.tags.tags(of: $0).map(\.name) }, include: { filter.matches($0) && $0.id != store.rootId })
     }
 
     var body: some View {
@@ -112,6 +111,13 @@ struct SearchView: View {
             }
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: hits, store: store)
+            // A family folder's results carry its family's marks, judged as they are shown, and again whenever a row
+            // changes or its family's trust moves (`marksKey`); they are also among what a rejudge covers (`searchShown`).
+            .task(id: store.familyBook.marksKey(familyHits.map(\.node)) { store.familyAreaGroups[$0.workspaceId.lowercased()] }) {
+                store.searchShown = familyHits
+                await store.judgeFamilyItems(familyHits)
+            }
+            .onDisappear { store.searchShown = [] }
             .task(id: store.sessionKey) {
                 _ = await store.loadRoot()
                 if store.tags.tags.isEmpty { await store.refreshTags() }

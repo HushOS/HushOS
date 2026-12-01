@@ -2,8 +2,12 @@ package com.hushos.app.ui.families
 
 import com.hushos.app.UnconfinedScopes
 import com.hushos.app.data.drive.DriveApi
+import com.hushos.app.data.drive.areaAll
+import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.drive.indexAreas
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.freshMirror
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.families.checkCode
@@ -164,6 +168,69 @@ class FamiliesModelRacesTest {
         assertEquals(FamilyState.Failed(FamilyWords.NO_ANSWER, transient = true), model.states[family.groupId])
         assertTrue("the rows left the screen", host.state.value.folders.containsKey(family.rootId))
         assertEquals("the mark vanished on no answer", warned, model.verdict(row))
+    }
+
+    /*
+     * Files from outside the family, shown in Home's Recent and in Search's hits from a folder never browsed (the family
+     * folder's index), carry their marks; the family is checked again and accepted, which drops every verdict of the
+     * family. The marks are judged again for those rows too. Fails if only browsed folders' rows are judged again: the
+     * warnings would silently go.
+     */
+    @Test
+    fun marksInRecentAndSearchAreJudgedAgainAfterACheck() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val note = server.fileAs(newPerson(), family.rootId, "Note.txt", "not from the family".toByteArray())
+        val memo = server.fileAs(newPerson(), family.rootId, "Memo.txt", "not from the family either".toByteArray())
+        freshMirror()
+        val vault = vault()
+        val host = Host(vault)
+        val model = FamiliesModel(host)
+        runBlocking { model.refreshFamilies() }
+        assertTrue(model.states[family.groupId] is FamilyState.Accepted)
+        vault.buildCatalogue()
+        vault.indexAreas(model.indexable())
+        val rows = vault.areaAll()
+        val recent = rows.single { it.id == note }
+        val hit = rows.single { it.id == memo }
+        assertTrue(host.state.value.folders.isEmpty())
+        host.state.update { it.copy(recents = listOf(recent)) }
+        model.showing(listOf(hit))
+        model.judge(listOf(recent, hit))
+        eventually("the rows were never judged") { model.verdict(recent)?.mark != null && model.verdict(hit)?.mark != null }
+        runBlocking { model.refreshFamily(family.summary) }
+        eventually("a mark in Recent or Search went with the check") { model.verdict(recent)?.mark != null && model.verdict(hit)?.mark != null }
+    }
+
+    /*
+     * Home's Recent and search's latest rows hold a family folder's file (its index) beside this account's own; the
+     * server then says this account is not in the family. The family's rows leave both lists in the clear itself, this
+     * account's stay, and a Recent read begun before the clear never publishes the family's rows again (`stillShown`).
+     * Fails if the clear leaves Recent's rows, or a late read puts them back.
+     */
+    @Test
+    fun aRemovalTakesTheFamilysRowsOutOfRecentAndAReadBegunBeforeIt() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val notes = server.file(server.root, "Notes.txt", "mine".toByteArray())
+        freshMirror()
+        val vault = vault()
+        val host = Host(vault)
+        val model = FamiliesModel(host)
+        runBlocking { model.refreshFamilies() }
+        assertTrue(model.states[family.groupId] is FamilyState.Accepted)
+        vault.buildCatalogue()
+        assertEquals(true, runBlocking { model.index() })
+        // A Recent read made while the family stood, published only after the clear below.
+        val read = vault.recents(families = true).rows
+        assertTrue("Recent read ${read.map { it.name to it.id }}, wanted Notes.txt $notes and Recipes.txt ${family.fileId} (catalogue ${vault.catalogueState})",
+            notes in read.map { it.id } && family.fileId in read.map { it.id })
+        val mine = read.map { it.id }.filter { it != family.fileId }
+        host.state.update { it.copy(recents = read, latest = read) }
+        family.notMember = true
+        runBlocking { model.refreshFamily(family.summary) }
+        assertEquals(FamilyState.Wiped, model.states[family.groupId])
+        assertEquals(mine, host.state.value.recents.map { it.id })
+        assertEquals(mine, host.state.value.latest.map { it.id })
+        assertEquals(mine, model.stillShown(read, vault.ownWorkspaceId).map { it.id })
     }
 
     /*

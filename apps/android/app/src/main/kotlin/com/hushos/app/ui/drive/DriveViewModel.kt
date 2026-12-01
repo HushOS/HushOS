@@ -21,7 +21,11 @@ import com.hushos.app.data.vault.familyWordsSince
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.isFamilyWorkspace
 import com.hushos.app.data.drive.olderThan
+import com.hushos.app.data.drive.areaAll
+import com.hushos.app.data.drive.areaGroup
+import com.hushos.app.data.drive.areaPath
 import com.hushos.app.data.drive.catalogueAll
+import com.hushos.app.data.drive.indexedAreas
 import com.hushos.app.data.drive.saveFromLink
 import com.hushos.app.data.transfers.openArchive
 import com.hushos.app.data.account.BillingSummary
@@ -1203,7 +1207,26 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         buildCatalogue()
         // The account's families (none on a server without them): Account's section and any family folder on screen.
         // On their own, not as part of this job: Home's rows and its loading state never wait for every family's pass.
-        viewModelScope.launch { families.refreshFamilies() }
+        viewModelScope.launch { families.refreshFamilies(); indexFamilies() }
+    }
+
+    private var indexingAreas = false
+
+    /*
+     * The family folders' indexes for search and Recent (AreaIndex.kt), built or brought up to date in the background once
+     * this drive's catalogue is ready, so Home's first rows never wait on a family; Recent is read again when they changed.
+     */
+    private fun indexFamilies() {
+        if (indexingAreas || vault?.catalogueState != CatalogueState.READY) return
+        indexingAreas = true
+        viewModelScope.launch {
+            try {
+                // Through the family session gate: a pass of a session that ended drops its answer and its 401.
+                if (families.index() == true) loadRecents()
+            } finally {
+                indexingAreas = false
+            }
+        }
     }
 
     /* Builds the catalogue once, then redraws every list from it. */
@@ -1260,6 +1283,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         if (state.value.gate != Gate.SIGNED_IN) return
         viewModelScope.launch { sharingLoads.afterSync(touched, restored) }
+        // The family folders' feeds with this drive's: what changed there reaches search and Recent too.
+        indexFamilies()
     }
 
     private val refreshingKept = HashSet<String>()
@@ -1336,6 +1361,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         refreshTrust(join = true)
         // And a family changed elsewhere (a removal), at most once a minute.
         families.refreshFamilies()
+        indexFamilies()
     }
 
     /* Retry on a file that couldn't be kept: its folder's failed files are tried again now. */
@@ -1351,8 +1377,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Family folders are listed through their family (its guards), never merged here.
         val plain = families.relist(folderIds)
         val fresh = withContext(Dispatchers.IO) { plain.associateWith { runCatching { vault.listChildren(it) }.getOrNull() } }
-        val loaded = withContext(Dispatchers.IO) { runCatching { vault.recents() }.getOrNull() }
-        _state.update { s -> s.copy(folders = s.folders + fresh.filterValues { it != null }.mapValues { it.value!! }, recents = loaded?.rows ?: s.recents, latest = loaded?.latest ?: s.latest) }
+        val loaded = withContext(Dispatchers.IO) { runCatching { vault.recents(families = true) }.getOrNull() }
+        val own = vault.ownWorkspaceId
+        _state.update { s -> s.copy(folders = s.folders + fresh.filterValues { it != null }.mapValues { it.value!! },
+            recents = loaded?.rows?.let { families.stillShown(it, own) } ?: s.recents, latest = loaded?.latest?.let { families.stillShown(it, own) } ?: s.latest) }
     }
 
     fun refresh(folderId: String, pulled: Boolean = false) = viewModelScope.launch {
@@ -1418,10 +1446,23 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun firstName(name: String, email: String) = name.trim().split(' ').firstOrNull { it.isNotEmpty() } ?: email.substringBefore('@')
 
     /* Everything search can look through: the whole drive once the catalogue is built, else what this session opened. */
-    fun searchable(): List<Opened> =
-        // Family folders are not in this drive's catalogue: what this session listed of them is searched in place, each row once.
-        searchableRows(vault?.takeIf { it.catalogueState == CatalogueState.READY }?.catalogueAll()?.takeIf { it.isNotEmpty() } ?: state.value.everything,
-            state.value.folders) { families.isFamilyItem(it) }
+    fun searchable(): List<Opened> {
+        val ready = vault?.takeIf { it.catalogueState == CatalogueState.READY }
+        // The family folders indexed here (AreaIndex.kt) beside this drive's catalogue, and what this session listed of
+        // family folders not indexed yet, each row once.
+        return searchableRows((ready?.catalogueAll()?.takeIf { it.isNotEmpty() } ?: state.value.everything) + ready?.areaAll().orEmpty(),
+            state.value.folders, ready?.indexedAreas().orEmpty()) { families.isFamilyItem(it) }
+    }
+
+    /*
+     * Where search says an item is (`placeLine`): its folder, or for a family folder's item the family, the family folder
+     * and the folders below it.
+     */
+    fun placeOf(item: Opened): String {
+        val vault = vault
+        val family = vault?.areaGroup(item)?.let { group -> vault.areaPath(item)?.let { listOf(families.name(group)) + it } }
+        return placeLine(item.node.parentId, state.value.rootId, family) { id -> item(id)?.name }
+    }
 
     /* Whether search covers every folder (the catalogue is built) or only the ones opened here. */
     fun searchesEverything(): Boolean = vault?.catalogueState == CatalogueState.READY
@@ -1874,8 +1915,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Home's Recent, a recent folder standing in for what it holds (`collapseRecents`), and the newest changes for search. */
     private suspend fun loadRecents() {
-        io { vault -> vault.recents() }?.let { loaded ->
-            _state.update { it.copy(latest = loaded.latest, recents = loaded.rows) }
+        io { vault -> vault.recents(families = true) to vault.ownWorkspaceId }?.let { (loaded, own) ->
+            // Read off the main thread: a family cleared meanwhile keeps its rows out (`stillShown`, checked where they land).
+            _state.update { it.copy(latest = families.stillShown(loaded.latest, own), recents = families.stillShown(loaded.rows, own)) }
+            // A family folder's rows carry its family's marks, as in the family folder itself.
+            families.judge(loaded.rows)
         }
     }
 

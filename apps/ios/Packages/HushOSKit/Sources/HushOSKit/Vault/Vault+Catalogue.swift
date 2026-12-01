@@ -76,7 +76,7 @@ extension Vault {
     }
 
     /* Rows in an order every parent precedes its children; rows whose parent is missing come back separately. */
-    private func parentsFirst(_ rows: [NodeView], known: (String) -> Bool = { _ in false }) -> (ordered: [NodeView], orphans: [NodeView]) {
+    func parentsFirst(_ rows: [NodeView], known: (String) -> Bool = { _ in false }) -> (ordered: [NodeView], orphans: [NodeView]) {
         let byId = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var children: [String: [NodeView]] = [:]
         var roots: [NodeView] = []
@@ -336,11 +336,15 @@ extension Vault {
         return opened.values.filter { $0.node.workspaceId == ws && isLive($0) }
     }
 
-    /* What changed most recently below the top folder, folders included (as the web's Recent), from the catalogue (`Recents`). */
+    /*
+     * What changed most recently below the top folder, folders included (as the web's Recent), from the catalogue (`Recents`),
+     * with the family folders' indexes: one walk over all of them, so a family file changed after an own one comes first and
+     * a folder stands in for what it holds by the same rules on either side.
+     */
     public func catalogueRecents(limit: Int = 60) -> Recents? {
         guard catalogueState == .ready else { return nil }
-        let found = catalogueAll().filter { $0.node.parentId != nil && ($0.isFolder || $0.node.currentVersion != nil) }
-        return Recents(found, limit: limit) { own($0)?.node.parentId }
+        let found = (catalogueAll() + familyIndexed()).filter { $0.node.parentId != nil && ($0.isFolder || $0.node.currentVersion != nil) }
+        return Recents(found, limit: limit) { own($0)?.node.parentId ?? self.familyParent(of: $0) }
     }
 
     /* Trashed rows, with whether their parent is trashed too; newest first, as the server lists them. */

@@ -5,7 +5,8 @@ import { cn } from 'cn';
 import type { Access } from '@/components/shared/access-cell';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { mySharingQueryOptions } from '@/lib/drive/drive';
+import type { DriveNode } from '@hushos/drive/client';
+import { familySpaceOf, mySharingQueryOptions } from '@/lib/drive/drive';
 
 /*
  * Who can open one's own items, from everything this person shares: the people
@@ -141,3 +142,12 @@ export function AccessMarker({
 
 /* The row's cell lives in access-cell.tsx, which public pages can load without the drive. */
 export { AccessCell, type Access } from '@/components/shared/access-cell';
+
+/* Who can open a family folder's item, where it shows beside one's own (search, Recent): its family. */
+export function FamilyAccess({ node }: { node: Pick<DriveNode, 'workspaceId'> }) {
+    return (
+        <span className="block truncate text-[13px] text-muted-foreground">
+            {familySpaceOf(node)?.family ?? 'Your family'}
+        </span>
+    );
+}

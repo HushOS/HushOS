@@ -102,13 +102,19 @@ export async function syncFamilies(
         // marked left and a walk finished without anyone opening the family's pages, and members
         // walk too, so a waiting upload does not hang on a manager's device.
         const summary = groups.find((group) => group.id === groupId);
-        if (result.status === 'accepted' && summary?.state === 'active')
+        if (result.status === 'accepted' && summary?.state === 'active') {
             void import('@/lib/families/family-work').then(({ startFamilyWork }) =>
                 startFamilyWork(userId, groupId, result, {
                     manager: canManage(summary.roles),
                     onChanged: options.onChanged ?? (() => {}),
                 }),
             );
+            // Its folders in search and Home's Recent, opened in the background once one's own
+            // files are in (lib/families/spaces.ts openForSearch).
+            void import('@/lib/families/spaces').then(({ openForSearch }) =>
+                openForSearch(userId, groupId, summary.name, result.areas),
+            );
+        }
     }
     return { results, notices };
 }
@@ -198,13 +204,18 @@ export function useFamilySync(
                     ? walkPollDelay(walkingSince.current, now, options.pollWhileWalking)
                     : false;
             // What is due, and the walks, in the background (lib/families/family-work.ts, family pages only).
-            if (result.status === 'accepted' && summary?.state === 'active')
+            if (result.status === 'accepted' && summary?.state === 'active') {
                 void import('@/lib/families/family-work').then(({ startFamilyWork }) =>
                     startFamilyWork(userId, groupId, result, {
                         manager: canManage(summary.roles),
                         onChanged: () => void afterFamilyChange(queryClient, userId),
                     }),
                 );
+                // A folder made or let go of since the app-wide pass reaches search and Recent now.
+                void import('@/lib/families/spaces').then(({ openForSearch }) =>
+                    openForSearch(userId, groupId, summary.name, result.areas),
+                );
+            }
             const notices = [
                 ...dropped,
                 ...resumed.notices.filter(

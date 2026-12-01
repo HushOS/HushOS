@@ -114,6 +114,8 @@ extension DriveStore {
         familyShown = [:]
         familyDetails = [:]
         familyNames = [:]
+        // The family folders' rows in search and Recent were the ended session's index: the new vault indexes them again.
+        dropFamilyIndexed(Set(familyIndexed.values.map { $0.node.workspaceId.lowercased() }))
         familySyncing = []
         familyBook.reset()
         familyCheckedAt = [:]
@@ -237,7 +239,7 @@ extension DriveStore {
         familyBook.moved(groupId)
         // The version lists of that family still on screen are judged again under the new trust.
         let lists = familyVersions.moved(groupId)
-        let shown = folders.values.flatMap { $0 }.filter { isFamily($0) }
+        let shown = (folders.values.flatMap { $0 } + recents + searchShown).filter { isFamily($0) }
         await judgeFamilyItems(shown, session: session)
         for list in lists where current(session) {
             await judgeFamilyVersions(list.versions, ref: list.ref, node: list.node, session: session)
@@ -408,6 +410,8 @@ extension DriveStore {
             // A key change this phone saw re-key a top folder: walked from here, as any member's device does.
             guard stillShown() else { return }
             startWalks(view, summary: summary, session: session)
+            // Its folders in search and Recent, in the background.
+            Task { await self.indexFamilies(session) }
         } else if case .failed(let message) = state, message == FamilyWords.noAnswer {
             // No answer: what this phone opened before stays on screen, read only.
         } else {
@@ -489,6 +493,44 @@ extension DriveStore {
         familyBook.moved(groupId)
         familyShown[groupId] = nil
         if details { familyDetails[groupId] = nil }
+        // Off search and Recent too: nothing of a family that isn't accepted is found or listed.
+        dropFamilyIndexed(areas)
+    }
+
+    /* The family folders' rows in these workspaces, off search and Recent. */
+    func dropFamilyIndexed(_ workspaces: Set<String>) {
+        guard !workspaces.isEmpty else { return }
+        func gone(_ item: Opened) -> Bool { workspaces.contains(item.node.workspaceId.lowercased()) }
+        familyIndexed = familyIndexed.filter { !gone($0.value) }
+        recents.removeAll(where: gone)
+        latest.removeAll(where: gone)
+        catalogueVersion += 1
+    }
+
+    /*
+     * The family folders in search and Recent (Vault+FamilyIndex): every accepted family's folders that opened are
+     * indexed from their feeds, after the own catalogue, so Home's first rows never wait on families; then Recent is read
+     * again over both and the family rows it shows are judged. One at a time: a call while one runs asks for another pass.
+     */
+    func indexFamilies(_ session: Session? = nil) async {
+        guard catalogueReady, let session = session ?? beginSession(), current(session) else { return }
+        if familyIndexing { familyIndexAgain = true; return }
+        familyIndexing = true
+        defer { familyIndexing = false }
+        repeat {
+            familyIndexAgain = false
+            let areas = familyShown.values.flatMap(\.areas).filter(\.openable).map(\.workspaceId)
+            guard (try? await inSession(session, { await $0.indexFamilyAreas(areas) })) != nil, current(session),
+                  let all = try? await inSession(session, { await $0.familyIndexed() }), current(session) else { return }
+            // Only families still shown: one cleared while the pull was out stays off.
+            let shown = Set(familyShown.values.flatMap(\.areas).map { $0.workspaceId.lowercased() })
+            familyIndexed = Dictionary(all.filter { shown.contains($0.node.workspaceId.lowercased()) }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            try? await loadRecents(session)
+            guard current(session) else { return }
+            recents.removeAll { isFamily($0) && !shown.contains($0.node.workspaceId.lowercased()) }
+            catalogueVersion += 1
+            await judgeFamilyItems(recents, session: session)
+        } while familyIndexAgain && current(session)
     }
 
     /* Which family a folder on screen belongs to: a top folder by route 25, anything else by its workspace. */

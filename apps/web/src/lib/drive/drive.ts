@@ -5,6 +5,7 @@ import {
     fileKindRank,
     type DriveClient,
     type DriveNode,
+    type NodeKind,
     type TrashItem,
 } from '@hushos/drive/client';
 import { ROOT_LABEL } from '@hushos/drive/protocol';
@@ -27,6 +28,13 @@ import { driveApi, linkApi, reportApi } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
 import { purgeBatch, restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
+import {
+    buildingAcross,
+    pathOf,
+    recentAcrossSpaces,
+    recheckAcross,
+    searchAcross,
+} from '@/lib/drive/everywhere';
 
 /*
  * The browser's Drive client and its query layer. Folder listings live in the
@@ -58,7 +66,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     ledger: sharingLedger(() => authClient.store.getState().unlockedUserId),
 });
 // Another tab continued, checked or added someone: the catalogue's verdicts are judged again.
-onGuardMovedElsewhere(() => void driveClient.recheckIntegrity().catch(() => {}));
+onGuardMovedElsewhere(() => void recheckAllIntegrity());
 
 /*
  * Family folders each have a Drive client of their own (lib/families/spaces.ts, loaded
@@ -91,6 +99,10 @@ export const stopSpaces = spaces.stopAll;
 /* A family wiped from this device, or a folder it no longer has: its client goes, and stays gone. */
 export const forgetSpace = spaces.forget;
 export const pruneSpaces = spaces.prune;
+/* Every family folder registered here, for search and Recent across them (lib/drive/everywhere.ts). */
+export const spaceEntries = spaces.entries;
+/* Told when a family folder's client is registered or forgotten. */
+export const onSpacesChanged = spaces.subscribe;
 
 /* Shown while a key change walks a family folder: adding to a folder it has not reached waits. */
 export const FINISHING_KEY_CHANGE = 'Finishing a key change…';
@@ -432,5 +444,98 @@ export function useCatalogueState() {
         driveClient.subscribeCatalogue,
         () => driveClient.catalogueState,
         () => idleCatalogue,
+    );
+}
+
+/*
+ * Search and Recent over one's own Drive and every family folder opened on this device
+ * (lib/drive/everywhere.ts): a family folder's hits and rows merge in as its catalogue builds.
+ */
+export function searchEverywhere(
+    query: string,
+    limit: number,
+    kindOf?: (node: DriveNode) => NodeKind | null,
+) {
+    return searchAcross(driveClient, spaces.entries(), query, limit, kindOf);
+}
+export function recentEverywhere(
+    limit: number,
+    keep?: (node: DriveNode) => boolean,
+    fresher?: DriveNode[],
+) {
+    return recentAcrossSpaces(driveClient, spaces.entries(), limit, keep, fresher);
+}
+/* Every catalogue's records judged again, one's own and each family folder's (`recheckAcross`). */
+export function recheckAllIntegrity() {
+    return recheckAcross(driveClient, spaces.entries());
+}
+/* Which family folders search may read changed (a sync accepted, forked, or lost a key). */
+export function familyFoldersChanged() {
+    bumpCatalogues();
+}
+/* Families whose folders are being opened for search and Recent (lib/families/spaces.ts openForSearch). */
+const familiesOpening = new Set<string>();
+export function familyFoldersOpening(groupId: string, opening: boolean) {
+    if (opening) familiesOpening.add(groupId);
+    else familiesOpening.delete(groupId);
+    bumpCatalogues();
+}
+/* Whether search or Recent may still grow: an empty answer is then "not yet", not "no matches". */
+export function searchBuilding() {
+    return buildingAcross(driveClient, spaces.entries(), familiesOpening.size > 0);
+}
+/* The family folder a node is in, with its family's name; null for one's own Drive and shares. */
+export function familySpaceOf(node: Pick<DriveNode, 'workspaceId'>) {
+    return spaces.entries().find((entry) => entry.workspaceId === node.workspaceId) ?? null;
+}
+/* The folders above a node, top first, as words ("My files", or the family and its folder). */
+export function placeOf(node: DriveNode) {
+    const space = familySpaceOf(node);
+    return pathOf(space?.client ?? driveClient, node, space);
+}
+
+/* Bumped whenever any catalogue (one's own, a family folder's) or the set of family folders changes. */
+let cataloguesVersion = 0;
+const versionWatchers = new Set<() => void>();
+let unwire: (() => void) | null = null;
+function bumpCatalogues() {
+    cataloguesVersion++;
+    for (const watcher of versionWatchers) watcher();
+}
+function wireCatalogues() {
+    let perSpace: (() => void)[] = [];
+    const rewire = () => {
+        for (const stop of perSpace) stop();
+        perSpace = spaces.entries().map((entry) => entry.client.subscribeCatalogue(bumpCatalogues));
+    };
+    rewire();
+    const own = driveClient.subscribeCatalogue(bumpCatalogues);
+    const registry = spaces.subscribe(() => {
+        rewire();
+        bumpCatalogues();
+    });
+    return () => {
+        own();
+        registry();
+        for (const stop of perSpace) stop();
+    };
+}
+function subscribeCatalogues(watcher: () => void) {
+    versionWatchers.add(watcher);
+    unwire ??= wireCatalogues();
+    return () => {
+        versionWatchers.delete(watcher);
+        if (versionWatchers.size === 0) {
+            unwire?.();
+            unwire = null;
+        }
+    };
+}
+/* For a view that reads every catalogue (searchEverywhere, recentEverywhere): it renders again as any changes. */
+export function useCataloguesVersion() {
+    return useSyncExternalStore(
+        subscribeCatalogues,
+        () => cataloguesVersion,
+        () => 0,
     );
 }
