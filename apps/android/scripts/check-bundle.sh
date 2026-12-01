@@ -49,6 +49,15 @@ if [[ $verified -ne 0 && $verified -ne 4 ]]; then
     echo "$AAB has entries its signature does not cover, or a signature that does not verify (jarsigner -verify -strict exits $verified)." >&2
     exit 1
 fi
+# And every entry the signature names still there: jarsigner only warns about a missing one.
+# The manifest wraps long names onto continuation lines that start with a space.
+signed=$(unzip -p "$AAB" META-INF/MANIFEST.MF | tr -d '\r' | awk '/^ /{name = name substr($0, 2); next} {if (name != "") print name; name = ""} /^Name: /{name = substr($0, 7)} END {if (name != "") print name}' | sort)
+present=$(unzip -Z1 "$AAB" | sort)
+missing=$(comm -23 <(printf '%s\n' "$signed") <(printf '%s\n' "$present"))
+if [[ -z "$signed" || -n "$missing" ]]; then
+    echo "$AAB lacks entries its signature names: ${missing:-the manifest names none}" >&2
+    exit 1
+fi
 
 # The base module as an APK aapt2 can read: a bundle keeps the manifest and resources as
 # protobuf under base/, which `aapt2 convert` turns into an ordinary binary APK.

@@ -84,7 +84,7 @@ unset store_password key_password
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/hushos-apk.XXXXXX")
 SRC=$WORK/src
 cleanup() {
-    [[ -z "$AAB" ]] && git -C "$ROOT" worktree remove --force "$SRC" 2> /dev/null || true
+    [[ -n "$AAB" ]] || git -C "$ROOT" worktree remove --force "$SRC" 2> /dev/null || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -92,6 +92,9 @@ trap cleanup EXIT
 # The version code the Play bundle has: the commit count at the tag.
 BUILD=$("$ROOT/scripts/build-number.sh" --store "$TAG")
 if [[ -n "$AAB" ]]; then
+    # A private copy, so the bundle signed below is the one checked, whatever happens to the original.
+    cp "$AAB" "$WORK/app-release.aab"
+    AAB=$WORK/app-release.aab
     # bundletool, once per version, kept only if its SHA-256 is the one pinned above.
     JAR=${XDG_CACHE_HOME:-$HOME/.cache}/hushos/bundletool-all-$BUNDLETOOL_VERSION.jar
     if [[ ! -f "$JAR" ]] || [[ "$(shasum -a 256 "$JAR" | cut -d ' ' -f 1)" != "$BUNDLETOOL_SHA256" ]]; then
