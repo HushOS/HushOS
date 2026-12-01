@@ -1,0 +1,154 @@
+apps/web/src/lib/images/limits.test.ts
+  s_c60e24772e04af::t_29fca0357d0926 1-88
+apps/web/src/lib/images/protocol.ts
+  s_c60e24772e04af::t_acdc93c40c2ea2 1-36
+apps/web/src/components/drive/folder-view.tsx
+  s_c60e24772e04af::t_7de0a762c0c03e 163-167,566-567,623,1397,1422,1832,1883-1903
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageConvertTests.swift
+  s_c60e24772e04af::t_74395ca91de2c2 1-150
+  s_c60e24772e04af::t_4a405f41aae21b 151-154
+apps/web/src/lib/images/convert.ts
+  s_c60e24772e04af::t_90447cccda35ca 262-278
+  s_c60e24772e04af::t_bf0f76316c4648 1-261
+  s_c60e24772e04af::t_0d219853b08266 279-302
+vendor/wasm-vips/patches/wasm-vips-single-thread.patch
+  s_c60e24772e04af::t_b71559553e31db 1-76
+apps/web/src/lib/images/limits.ts
+  s_c60e24772e04af::t_fae7ea5ab73425 1-112
+e2e/fixtures/images/convert/make.py
+  s_c60e24772e04af::t_96137f87b88a6d 1-135
+apps/web/src/components/drive/node-actions.tsx
+  s_c60e24772e04af::t_9f824f1e12a7a5 128-129,155,159,161-176,213,481,507-508,524
+apps/web/src/lib/images/ledger.ts
+  s_c60e24772e04af::t_9e61b7f037a2a4 1-53
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_c60e24772e04af::t_2fa6b1374de7e3 654,986,1029,2707-2778
+docs/file-tools-design.md
+  s_c60e24772e04af::t_633dbd711bcb1b 338-351,526,708-739,755
+crates/hushos-core/fuzz/Cargo.lock
+  s_c60e24772e04af::t_8b29ae63bef736 679-684,738,768-774,867-877,1066-1071
+apps/web/src/lib/images/engine.test.ts
+  s_c60e24772e04af::t_e860377b9eea93 279-326
+  s_c60e24772e04af::t_926aeb25fd5f24 1-278
+crates/hushos-core/src/lib.rs
+  s_c60e24772e04af::t_92027ddfbbf810 60-67
+vendor/wasm-vips/Dockerfile
+  s_c60e24772e04af::t_007eaaba61e966 1-44
+Cargo.lock
+  s_c60e24772e04af::t_18f122f05ac15a 1412,1449-1455,1808-1818
+apps/web/src/lib/images/images.tool-worker.ts
+  s_c60e24772e04af::t_1d42b862cc45bf 149-152
+  s_c60e24772e04af::t_440ea5dd6adb93 1-148
+apps/web/src/lib/images/vips-module.ts
+  s_c60e24772e04af::t_0ada3546705117 1-19
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ConvertImagesSheet.kt
+  s_c60e24772e04af::t_1c2ffd98bb8421 1-140
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_c60e24772e04af::t_6ba77133a96322 115,259,537-541
+crates/hushos-core/src/tools/image_convert/tests.rs
+  s_c60e24772e04af::t_61982e64cec67f 1-313
+crates/hushos-core/Cargo.toml
+  s_c60e24772e04af::t_b83d4d49bfd088 67-72
+apps/web/src/lib/images/heif.ts
+  s_c60e24772e04af::t_2adc9397832c4c 1-261
+  s_c60e24772e04af::t_17479baded3a79 262-273
+apps/web/src/lib/images/browser-decode.ts
+  s_c60e24772e04af::t_a7a67c96dbd95f 1-119
+  s_c60e24772e04af::t_5109182c80227d 120-123
+vendor/wasm-vips/build.sh
+  s_c60e24772e04af::t_7caf4d0ec92984 1-232
+vendor/wasm-vips/patches/emscripten-wasm-vips-6.0.10.patch
+  s_c60e24772e04af::t_e4a66c8e16937b 1-387
+apps/web/src/components/drive/dialogs/convert-images-dialog.tsx
+  s_c60e24772e04af::t_eb9cacc7225b24 1-225
+  s_c60e24772e04af::t_bfaee683192ea4 226-227
+apps/web/src/components/drive/home-view.tsx
+  s_c60e24772e04af::t_94675abe3876b8 9,97-101,162-166,210,420-421,443-445,447-451,460,468,814-817,869-890
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImagesPdfSheet.kt
+  s_c60e24772e04af::t_bd3410d382d3fc 19,244,246,249
+e2e/images-convert.spec.ts
+  s_c60e24772e04af::t_3871dc4d16ff0e 1-406
+  s_c60e24772e04af::t_329f5ca873adcf 407-430
+apps/ios/App/Drive/NodeActions.swift
+  s_c60e24772e04af::t_6999aa72498b54 23-24,41,111,246
+vendor/wasm-vips/patches/libvips-wasm-vips-8.18.7.patch
+  s_c60e24772e04af::t_b86d218d6668da 1-3940
+apps/android/AGENTS.md
+  s_c60e24772e04af::t_e82778afb2db1a 700-705
+package.json
+  s_c60e24772e04af::t_392ded71368e4d 79
+crates/hushos-core/src/tools.rs
+  s_c60e24772e04af::t_d4b6f72045399a 1,5
+e2e/fixtures/images/convert/convert.json
+  s_c60e24772e04af::t_90ad2070ae5dae 1-210
+apps/web/src/lib/images/heif.test.ts
+  s_c60e24772e04af::t_e318f7d6bce879 1-107
+apps/android/app/src/androidTest/kotlin/com/hushos/app/ImageConvertDeviceTest.kt
+  s_c60e24772e04af::t_32841619be800e 1-150
+vendor/wasm-vips/.gitignore
+  s_c60e24772e04af::t_665d5fe1c32080 1
+apps/ios/App/Viewers/ConvertImagesSheet.swift
+  s_c60e24772e04af::t_29217d972293bf 1-166
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_89cd51f93b6320 744-750
+vendor/wasm-vips/patches/libvips-single-thread.patch
+  s_c60e24772e04af::t_a57cc6b4fb6cc9 1-145
+apps/ios/App/Drive/BrowseView.swift
+  s_c60e24772e04af::t_e2590c3eb5541d 639
+crates/hushos-webp/src/lib.rs
+  s_c60e24772e04af::t_0e55c8ba3c3358 1-64
+crates/hushos-webp/build.rs
+  s_c60e24772e04af::t_81a70c850ab5cf 1-23
+vendor/wasm-vips/sources.txt
+  s_c60e24772e04af::t_89a9f5ee92e508 1-12
+apps/android/app/build.gradle.kts
+  s_c60e24772e04af::t_779b5a592d65b7 166-167
+apps/web/src/lib/images/ledger.test.ts
+  s_c60e24772e04af::t_6ef421c3581276 1-64
+crates/hushos-webp/Cargo.toml
+  s_c60e24772e04af::t_d2d433433551c3 1-11
+apps/web/scripts/check-worker-code.ts
+  s_c60e24772e04af::t_eff5e0a4548fd1 30
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImageConvertTest.kt
+  s_c60e24772e04af::t_7c1160c403037c 1-70
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageConvert.swift
+  s_c60e24772e04af::t_7a99df5031dda3 1-332
+bun.lock
+  s_c60e24772e04af::t_65f3099c96c3a6 19,118,2281-2282,2353-2354
+vendor/wasm-vips/make.sh
+  s_c60e24772e04af::t_7abd89ec7b34d1 1-73
+apps/web/package.json
+  s_c60e24772e04af::t_6be04760b2702a 111
+apps/web/src/lib/images/engine.ts
+  s_c60e24772e04af::t_d77e28b3a9230e 325-391
+  s_c60e24772e04af::t_e2212ba077e06c 1-324
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ImageConvert.kt
+  s_c60e24772e04af::t_06267a9c32b024 1-236
+apps/web/src/content/roadmap.ts
+  s_c60e24772e04af::t_3351d2e689cf3a 292
+vendor/wasm-vips/patches/libjpeg-turbo-a60fb46.patch
+  s_c60e24772e04af::t_39c7b413cd1c16 1-73
+crates/hushos-core/src/tools/image_convert.rs
+  s_c60e24772e04af::t_ff9bb7fef5bb2e 1-121
+  s_c60e24772e04af::t_5ed163afffce8e 122-581
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_c60e24772e04af::t_9e2cec0db7f0f0 37,162,374-375
+vendor/wasm-vips/patches/glib-wasm-vips-2.90.0.patch
+  s_c60e24772e04af::t_2f7c4141e2e2be 1-5494
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0919e5649dee624bd6b3c2a5c485f09ae6e57dfe",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
