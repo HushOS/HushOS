@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BrowserCannotDecode, decodeInBrowser } from './browser-decode';
+import { BrowserCannotDecode, decodeInBrowser, dropAlpha } from './browser-decode';
 
 /*
  * The browser's decoder allocates the whole picture before anyone can look at its size, so the
@@ -69,5 +69,17 @@ describe('decoding through the browser', () => {
             decodeInBrowser(heicDeclaring(48, 64), true, 100_000_000, () => new Uint8Array()),
         ).rejects.toBeInstanceOf(BrowserCannotDecode);
         expect(decoder).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('an opaque image', () => {
+    it('is made RGB in the buffer it was read into, never a second full-size copy', () => {
+        const pixels = 5;
+        const rgba = new Uint8Array(pixels * 4);
+        for (let i = 0; i < pixels; i++) rgba.set([i * 10, i * 10 + 1, i * 10 + 2, 255], i * 4);
+        const rgb = dropAlpha(rgba, pixels);
+        // 48 MP read back is 195 MB: a second 146 MB array beside it is what this avoids.
+        expect(rgb.buffer).toBe(rgba.buffer);
+        expect([...rgb]).toEqual([0, 1, 2, 10, 11, 12, 20, 21, 22, 30, 31, 32, 40, 41, 42]);
     });
 });

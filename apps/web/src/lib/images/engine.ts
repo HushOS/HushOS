@@ -1,4 +1,5 @@
 import type VipsFactory from 'wasm-vips';
+import { RESULT_MAX_BYTES } from '@/lib/tools/protocol';
 
 /*
  * The image module (docs/file-tools-design.md, section 2, "The image module: one engine, two
@@ -152,6 +153,8 @@ export type Operation =
 
 export type EncodeOptions = {
     format: ImageFormat;
+    /* The most the result may be (a tool run's RESULT_MAX_BYTES by default): refused as too large past it. */
+    maxBytes?: number;
     /* Keep the EXIF, XMP and IPTC (orientation reset to upright), or only the colour profile. */
     metadata: 'keep' | 'profile-only';
 };
@@ -225,24 +228,57 @@ function release(scope: Scope) {
     }
 }
 
-/* Encoded straight out to JavaScript as libvips writes it, never gathered in the heap. */
-function writeOut(vips: Vips, image: Image, suffix: string, options: object) {
+type Growable = ArrayBuffer & {
+    resize(length: number): void;
+    transferToFixedLength(): ArrayBuffer;
+};
+const GROWABLE =
+    typeof (ArrayBuffer.prototype as Partial<Growable>).resize === 'function' &&
+    typeof (ArrayBuffer.prototype as Partial<Growable>).transferToFixedLength === 'function';
+
+/*
+ * Encoded straight out to JavaScript as libvips writes it, never gathered in the heap, and never
+ * past `maxBytes`: a write that would cross it stops the encoder, refused as too large, so a PNG
+ * that would be 400 MB is never held. Gathered in one buffer reserved up to the limit and grown in
+ * place (no second copy of the result), where the browser has those; in pieces otherwise.
+ */
+function writeOut(vips: Vips, image: Image, suffix: string, options: object, maxBytes: number) {
+    let over = false;
+    const growable = GROWABLE
+        ? (new (ArrayBuffer as unknown as new (
+              length: number,
+              options: { maxByteLength: number },
+          ) => Growable)(0, { maxByteLength: maxBytes }) as Growable)
+        : null;
     const chunks: Uint8Array[] = [];
     let size = 0;
     const target = new vips.TargetCustom();
     try {
         target.onWrite = (data: Uint8Array) => {
-            chunks.push(data.slice());
+            if (data.byteLength > maxBytes - size) {
+                over = true;
+                return -1;
+            }
+            if (growable) {
+                growable.resize(size + data.byteLength);
+                new Uint8Array(growable, size).set(data);
+            } else chunks.push(data.slice());
             size += data.byteLength;
             return data.byteLength;
         };
-        image.writeToTarget(target, suffix, options);
+        try {
+            image.writeToTarget(target, suffix, options);
+        } catch (error) {
+            if (over) throw new ImageRefused('too-large');
+            throw error;
+        }
     } finally {
         target.delete();
     }
+    if (growable) return new Uint8Array(growable.transferToFixedLength());
     const out = new Uint8Array(size);
     let at = 0;
-    for (const chunk of chunks) {
+    for (const chunk of chunks.splice(0)) {
         out.set(chunk, at);
         at += chunk.byteLength;
     }
@@ -439,6 +475,8 @@ function opened(
     const sourceBytes = size.width * size.height * size.bands * size.sampleBytes;
     // What is decoded into memory whole besides: the file's pixels, for a turn or an edit.
     let heldBytes = 0;
+    // What encode made: its size and whether it was put on white. The thumbnail shows no more than that.
+    let made: { width: number; height: number; flattened: boolean } | null = null;
     /*
      * Shrinking pixels held whole with transparency (premultiplied, in floating point) took about
      * 4 bytes a source pixel more than the same image read in order.
@@ -524,6 +562,7 @@ function opened(
                     lossless: info.lossless,
                 }) + Math.max(shrinkBytes(), decodeBytes(info.kind, size));
             if (plan > PLAN_BYTES) throw new ImageRefused('too-much-memory');
+            made = { width: image.width, height: image.height, flattened: flatten };
             if (flatten) {
                 // White at full scale: 65,535 for 16-bit samples, where 255 is nearly black.
                 const white = image.format === 'ushort' ? 65_535 : 255;
@@ -548,14 +587,18 @@ function opened(
                     onProgress(percent / 100);
                 };
             const keep = options.metadata === 'keep' ? 'all' : 'icc';
+            const maxBytes = options.maxBytes ?? RESULT_MAX_BYTES;
             const encoded = guard(() => {
                 if (options.format === 'jpeg')
-                    return writeOut(vips, image, '.jpg', {
-                        Q: QUALITY,
-                        subsample_mode: info.subsampleJpeg ? 'on' : 'off',
-                        keep,
-                    });
-                if (options.format === 'png') return writeOut(vips, image, '.png', { keep });
+                    return writeOut(
+                        vips,
+                        image,
+                        '.jpg',
+                        { Q: QUALITY, subsample_mode: info.subsampleJpeg ? 'on' : 'off', keep },
+                        maxBytes,
+                    );
+                if (options.format === 'png')
+                    return writeOut(vips, image, '.png', { keep }, maxBytes);
                 // Effort 2 of 6: the same size as libwebp's default (4) for photos, two to five times faster single-threaded.
                 return writeOut(
                     vips,
@@ -564,6 +607,7 @@ function opened(
                     info.lossless
                         ? { lossless: true, effort: 2, keep }
                         : { Q: QUALITY, effort: 2, keep },
+                    maxBytes,
                 );
             });
             if (sequential) {
@@ -575,21 +619,37 @@ function opened(
         },
         thumbnail(edge, maxBytes) {
             try {
-                // From the file again, shrinking as it decodes, when the result was read in order
-                // (once only); from what is held otherwise.
-                const options = { height: edge, size: 'down', output_profile: 'srgb' } as const;
+                /*
+                 * The result as encode made it, small: never larger than the result (a picture
+                 * made smaller shows no more detail in its thumbnail than in itself), and on white
+                 * when it was. From the file again, shrinking as it decodes, when the result was
+                 * read in order (once only); from what is held otherwise.
+                 */
+                const longest = made
+                    ? Math.max(made.width, made.height)
+                    : Math.max(info.upright.width, info.upright.height);
+                const side = Math.max(1, Math.min(edge, longest));
+                const options = { height: side, size: 'down', output_profile: 'srgb' } as const;
                 const file = info.file;
-                const small = track(
+                let small = track(
                     scope,
                     guard(() =>
                         sequential && file
-                            ? vips.Image.thumbnailSource(sourceOf(vips, scope, file), edge, {
+                            ? vips.Image.thumbnailSource(sourceOf(vips, scope, file), side, {
                                   ...options,
                                   fail_on: 'truncated',
                               })
-                            : base(true).thumbnailImage(edge, options),
+                            : base(true).thumbnailImage(side, options),
                     ),
                 );
+                if (made?.flattened && small.hasAlpha()) {
+                    const shown: Image = small;
+                    const white = shown.format === 'ushort' ? 65_535 : 255;
+                    small = track(
+                        scope,
+                        guard(() => shown.flatten({ background: [white, white, white] })),
+                    );
+                }
                 for (const Q of [80, 60, 40]) {
                     const bytes = guard(() => small.writeToBuffer('.webp', { Q, keep: 'none' }));
                     if (bytes.byteLength <= maxBytes) return bytes;

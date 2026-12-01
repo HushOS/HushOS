@@ -195,6 +195,9 @@ import UniformTypeIdentifiers
         #expect(ImageConvert.stopped(reason, clean) as? ImageConvertRefused == reason)
         // A cancel says how the clean-up ended, whatever it was.
         #expect(ImageConvert.stopped(ToolCancelled(), left) as? SaveRunStopped == left)
+        // A 401 under a later image stays a 401 when the clean-up was inconclusive, so the app signs out.
+        let lost = ImageConvert.stopped(DriveAPIError.notAuthenticated(session: "s1"), left)
+        #expect(endsSession(lost))
     }
 
     @Test func customSidesAreWholePixelsWithinBounds() {

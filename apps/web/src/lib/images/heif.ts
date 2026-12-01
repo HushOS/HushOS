@@ -11,8 +11,8 @@
  * Pure; it runs in the image worker.
  */
 
-const BOXES_MAX = 1_024;
-const ITEMS_MAX = 4_096;
+export const BOXES_MAX = 1_024;
+export const ITEMS_MAX = 4_096;
 /* The most extents `iloc` may list across all its items: zero-width fields could otherwise make millions of steps of a few bytes. */
 const EXTENTS_MAX = 4_096;
 const BLOCK_MAX = 1024 * 1024;

@@ -102,14 +102,17 @@ export async function decodeInBrowser(
     }
 }
 
-function dropAlpha(rgba: Uint8Array, pixels: number) {
-    const rgb = new Uint8Array(pixels * 3);
+/*
+ * An opaque image's RGBA made RGB where it lies (each pixel moves down, never past one not yet
+ * read), handed on as the front of the same buffer: no second full-size array beside the first.
+ */
+export function dropAlpha(rgba: Uint8Array, pixels: number) {
     for (let i = 0, j = 0; i < pixels; i++, j += 3) {
-        rgb[j] = rgba[i * 4]!;
-        rgb[j + 1] = rgba[i * 4 + 1]!;
-        rgb[j + 2] = rgba[i * 4 + 2]!;
+        rgba[j] = rgba[i * 4]!;
+        rgba[j + 1] = rgba[i * 4 + 1]!;
+        rgba[j + 2] = rgba[i * 4 + 2]!;
     }
-    return rgb;
+    return rgba.subarray(0, pixels * 3);
 }
 
 let p3: boolean | null = null;

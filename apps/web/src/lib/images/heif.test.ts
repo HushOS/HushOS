@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { imageSize } from '@/lib/images-pdf/dimensions';
 import { describesDisplayP3, heifExtras } from './heif';
+import { box, full, heifWith, u16 } from './heif.testkit';
 
 /*
  * The colour profile and Exif of a HEIC made by Apple's own encoder (sips, as an iPhone's), and a
@@ -15,58 +16,6 @@ const heic = new Uint8Array(
 );
 const ascii = (bytes: Uint8Array | null, text: string) =>
     Boolean(bytes && Buffer.from(bytes).includes(text));
-
-const box = (type: string, ...parts: Uint8Array[]) => {
-    const body = Buffer.concat(parts);
-    const head = Buffer.alloc(8);
-    head.writeUInt32BE(8 + body.length);
-    head.write(type, 4, 'latin1');
-    return Buffer.concat([head, body]);
-};
-const full = (version: number, ...parts: Uint8Array[]) =>
-    Buffer.concat([Buffer.from([version, 0, 0, 0]), ...parts]);
-const u16 = (n: number) => Buffer.from([n >> 8, n & 255]);
-const u32 = (n: number) => Buffer.from([n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255]);
-const tiff = (text: string) =>
-    Buffer.concat([u32(0), Buffer.from(`MM\0*\0\0\0\x08${text}`, 'latin1')]);
-
-/*
- * A HEIF whose primary item is 1, with Exif items each described (`cdsc`) as another item's,
- * stored in the file after the boxes. `extra` lengthens the last item's extent past its bytes.
- */
-function heifWith(items: { id: number; describes: number; text: string }[], extra = 0) {
-    const payloads = items.map((item) => tiff(item.text));
-    const build = (at: number) => {
-        let offset = at;
-        const locations = items.map((item, i) => {
-            const here = offset;
-            offset += payloads[i]!.length;
-            const length = payloads[i]!.length + (i === items.length - 1 ? extra : 0);
-            return Buffer.concat([u16(item.id), u16(0), u16(0), u16(1), u32(here), u32(length)]);
-        });
-        const meta = box(
-            'meta',
-            full(0),
-            box('pitm', full(0, u16(1))),
-            box(
-                'iinf',
-                full(0, u16(items.length)),
-                ...items.map((item) =>
-                    box('infe', full(2, u16(item.id), u16(0), Buffer.from('Exif'))),
-                ),
-            ),
-            box(
-                'iref',
-                full(0),
-                ...items.map((item) => box('cdsc', u16(item.id), u16(1), u16(item.describes))),
-            ),
-            box('iloc', full(1, Buffer.from([0x44, 0x00]), u16(items.length), ...locations)),
-        );
-        return Buffer.concat([box('ftyp', Buffer.from('heic\0\0\0\0heic')), meta]);
-    };
-    const head = build(0).length;
-    return new Uint8Array(Buffer.concat([build(head), ...payloads]));
-}
 
 describe('HEIF extras', () => {
     it('finds the Display P3 profile and the Exif block, GPS and camera included', () => {
@@ -138,6 +87,32 @@ describe('HEIF extras', () => {
         expect(imageSize(cut)).toEqual({ width: 64, height: 48 });
         // A cut inside `meta` itself still says nothing.
         expect(imageSize(heic.slice(0, 500))).toBeNull();
+    });
+
+    it('measures a HEIC with the same bounds as it reads one: thousands of boxes are refused', () => {
+        // The fixture with 2,000 eight-byte `free` boxes after its `ftyp`: each one an object and a
+        // string to a walk without a bound, and a 64 MB file could hold eight million of them.
+        const ftyp = new DataView(heic.buffer, heic.byteOffset).getUint32(0);
+        const padding = new Uint8Array(2_000 * 8);
+        for (let i = 0; i < 2_000; i++) {
+            new DataView(padding.buffer).setUint32(i * 8, 8);
+            padding.set([0x66, 0x72, 0x65, 0x65], i * 8 + 4);
+        }
+        const padded = new Uint8Array(heic.length + padding.length);
+        padded.set(heic.subarray(0, ftyp));
+        padded.set(padding, ftyp);
+        padded.set(heic.subarray(ftyp), ftyp + padding.length);
+        expect(imageSize(padded)).toBeNull();
+        // A few are an ordinary file.
+        expect(
+            imageSize(
+                new Uint8Array([
+                    ...heic.subarray(0, ftyp),
+                    ...padding.subarray(0, 80),
+                    ...heic.subarray(ftyp),
+                ]),
+            ),
+        ).toEqual({ width: 64, height: 48 });
     });
 
     it('does not take an sRGB profile for Display P3', () => {

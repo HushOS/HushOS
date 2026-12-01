@@ -335,6 +335,8 @@ extension ImageConvert {
     static func stopped(_ error: Error, _ stopped: SaveRunStopped) -> Error {
         if error is ToolCancelled || error is CancellationError { return stopped }
         if stopped.refusedSession != nil { return stopped }
+        // A lost session stays itself, whatever the clean-up did: the app's session check must see it.
+        if endsSession(error) { return error }
         guard stopped.cleanup == .left else { return error }
         let reason = (error as? ImageConvertRefused)?.message ?? (error as? ToolFailed)?.message ?? ErrorWords.say(error) ?? toolFailedMessage()
         return ImageConvertRefused("\(reason) \(stopped.message)")

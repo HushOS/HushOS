@@ -214,6 +214,33 @@ describe('the image module', () => {
         }
     });
 
+    it('makes a thumbnail that shows no more than the result: no larger, and on white when it is', () => {
+        // 300 x 200 made 30 x 20: its thumbnail is no larger than the file it stands for.
+        const wide = openBytes(vips, fixture('wide.png'), MAX);
+        let small: Uint8Array | null;
+        try {
+            wide.apply([{ op: 'resize', width: 30, height: 20 }]);
+            wide.encode({ format: 'png', metadata: 'keep' });
+            small = wide.thumbnail(512, 65_536);
+        } finally {
+            wide.close();
+        }
+        const shown = decode(small!);
+        expect([shown.image.width, shown.image.height]).toEqual([30, 20]);
+        // A JPEG put on white has a thumbnail on white, not the transparency it no longer has.
+        const clear = openBytes(vips, fixture('transparent.png'), MAX);
+        let flat: Uint8Array | null;
+        try {
+            clear.encode({ format: 'jpeg', metadata: 'keep' });
+            flat = clear.thumbnail(512, 65_536);
+        } finally {
+            clear.close();
+        }
+        const thumb = decode(flat!);
+        expect(thumb.image.hasAlpha()).toBe(false);
+        near(thumb.pixel(4, 16), [255, 255, 255], 6);
+    });
+
     it('puts 16-bit transparency on white too, not on near-black', () => {
         // A 16-bit RGBA PNG, transparent all over, as a scanner or an editor saves one.
         const clear = vips.Image.black(16, 16, { bands: 4 })
@@ -379,6 +406,25 @@ describe('the heap', () => {
                 .add(grain()),
         ]).cast('uchar');
         photo = rgb.writeToBuffer('.jpg', { Q: 92 });
+    }, 120_000);
+
+    it('stops the encoder at the result limit rather than holding all of a result past it', async () => {
+        // The 48 MP photo as PNG is about 136 MB: held to 64 MiB here (256 MiB in a run), it is refused while written.
+        const fresh = await startVips(Vips, WASM);
+        const image = openBytes(fresh, photo, MAX);
+        try {
+            expect(() =>
+                image.encode({ format: 'png', metadata: 'keep', maxBytes: 64 * 1024 * 1024 }),
+            ).toThrow(expect.objectContaining({ reason: 'too-large' }));
+        } finally {
+            image.close();
+        }
+        const after = openBytes(fresh, fixture('quadrants-420.jpg'), MAX);
+        try {
+            expect(after.encode({ format: 'png', metadata: 'keep' }).byteLength).toBeGreaterThan(0);
+        } finally {
+            after.close();
+        }
     }, 120_000);
 
     it.each([

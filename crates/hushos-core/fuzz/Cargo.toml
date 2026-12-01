@@ -43,6 +43,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "heif_exif"
+path = "fuzz_targets/heif_exif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "canonical"
 path = "fuzz_targets/canonical.rs"
 test = false

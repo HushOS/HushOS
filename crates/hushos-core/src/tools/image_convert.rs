@@ -290,12 +290,23 @@ pub fn image_exif(bytes: Vec<u8>) -> Option<Vec<u8>> {
         heif_exif(&bytes)
     } else {
         None
-    }?;
-    if tiff.len() > EXIF_MAX || !(tiff.starts_with(b"II*\0") || tiff.starts_with(b"MM\0*")) {
-        return None;
     }
+    .filter(|tiff| exif_fits(tiff))?;
     upright(&mut tiff);
     Some(tiff)
+}
+
+/// A TIFF structure HushOS carries: within one APP1 segment, starting as TIFF does, with room for
+/// its header's first-directory offset (the web reads no shorter one).
+fn exif_fits(tiff: &[u8]) -> bool {
+    (8..=EXIF_MAX).contains(&tiff.len()) && (tiff.starts_with(b"II*\0") || tiff.starts_with(b"MM\0*"))
+}
+
+/// HEIF's Exif TIFF as `image_exif` reads it, before its orientation is set upright: the fuzz
+/// crate's side of the web's `heifExtras` (apps/web/src/lib/images/differential.ts).
+#[cfg(feature = "fuzzing")]
+pub(crate) fn heif_tiff(bytes: &[u8]) -> Option<Vec<u8>> {
+    heif_exif(bytes).filter(|tiff| exif_fits(tiff))
 }
 
 /// `encoded` (a JPEG, PNG or WebP Bitmap.compress made) with `exif` (a TIFF structure) put in.

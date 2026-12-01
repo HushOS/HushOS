@@ -11,6 +11,9 @@ on:
             - crates/**
             - apps/web/src/lib/archives/**
             - e2e/fixtures/archives/**
+            - apps/web/src/lib/images/heif*.ts
+            - apps/web/src/lib/images/differential.ts
+            - e2e/fixtures/images/convert/**
             - .github/workflows/fuzz.yml
     schedule:
         # Nightly, at an hour nothing else runs.
@@ -63,7 +66,7 @@ jobs:
                           continue
                       fi
                       case "$file" in
-                          packages/crypto/* | crates/* | apps/web/src/lib/archives/* | e2e/fixtures/archives/* | .github/workflows/fuzz.yml) fuzz=true ;;
+                          packages/crypto/* | crates/* | apps/web/src/lib/archives/* | e2e/fixtures/archives/* | apps/web/src/lib/images/heif*.ts | apps/web/src/lib/images/differential.ts | e2e/fixtures/images/convert/* | .github/workflows/fuzz.yml) fuzz=true ;;
                       esac
                   done < "$RUNNER_TEMP/files"
                   echo "fuzz=$fuzz" >> "$GITHUB_OUTPUT"
@@ -184,6 +187,8 @@ jobs:
                     - archive
                     # The same for tar and tar.gz: the web's tar reader against the core.
                     - tar
+                    # Its "TypeScript" run is the web's HEIF reader against the core (images/differential.ts).
+                    - heif_exif
         steps:
             - uses: actions/checkout@v7
             - uses: oven-sh/setup-bun@v2
@@ -232,8 +237,8 @@ jobs:
               run: bun run fuzz js ${{ matrix.target }} --time "$SECONDS_PER_TARGET"
             - name: Replay both corpora in the other twin
               id: differential
-              # The archive and tar targets' replay is their "TypeScript" run (the web against the core).
-              if: matrix.target != 'archive' && matrix.target != 'tar'
+              # The web targets' replay is their "TypeScript" run (the web against the core).
+              if: matrix.target != 'archive' && matrix.target != 'tar' && matrix.target != 'heif_exif'
               continue-on-error: true
               # Anchored, so roster does not also run roster_build.
               run: bun run fuzz:diff -t "twins agree > ${{ matrix.target }} > on "

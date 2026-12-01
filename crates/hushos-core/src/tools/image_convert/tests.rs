@@ -312,6 +312,26 @@ mod exif {
     }
 }
 
+/// Found by the HEIF differential against the web: a TIFF too short for its own header.
+mod review_round_2 {
+    use super::super::*;
+
+    #[test]
+    fn an_exif_too_short_for_a_tiff_header_is_none() {
+        let jpeg = |tiff: &[u8]| {
+            let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+            out.extend_from_slice(&u16::try_from(2 + 6 + tiff.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(b"Exif\0\0");
+            out.extend_from_slice(tiff);
+            out.extend_from_slice(&[0xFF, 0xD9]);
+            out
+        };
+        assert_eq!(image_exif(jpeg(b"MM\0*")), None);
+        assert_eq!(image_exif(jpeg(b"MM\0*\0\0\0")), None);
+        assert!(image_exif(jpeg(b"MM\0*\0\0\0\x08")).is_some());
+    }
+}
+
 mod review_round_1 {
     use super::*;
 

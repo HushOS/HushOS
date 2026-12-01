@@ -32,9 +32,9 @@ import { vipsModule } from './vips-module';
 /*
  * Image conversion on the page (docs/file-tools-design.md, feature (e)): a save run into the
  * images' folder (room checked as the images' total plus 1%, the run recorded before anything is
- * made), then a tool run in the image worker over the images in turn. Each result is saved beside
- * its image as it comes, under the next free name, signed as its own image is; the worker makes
- * the next only once the budget has room. It runs as a row in the transfers panel; Cancel, a
+ * made), then a tool run for each image in turn, in an image worker given that image alone. Each
+ * result is saved beside its image as it comes, under the next free name, signed as its own image
+ * is; the next image waits for the budget's room. It runs as a row in the transfers panel; Cancel, a
  * refusal, a lock or a sign-out leaves nothing (the save run deletes what it published).
  */
 
@@ -159,103 +159,110 @@ export async function convertImages(queryClient: QueryClient, job: ConvertJob) {
         // The WebAssembly is fetched now, the first time; a failure stops the run (its record goes with it).
         const module = await vipsModule();
         if (cancelled) throw new ToolCancelled();
-        const names = job.images.map((node) => node.name);
-        const ledger = new ConvertLedger(
-            names,
-            job.format,
-            job.longest !== null,
-            THUMBNAIL_MAX_BYTES,
-        );
-        let thumbnail: Uint8Array | null = null;
         const saving: Promise<NodeView | null>[] = [];
         let saved = 0;
-        tool = startToolRun<ConvertInput, ConvertSummary>({
-            label: title,
-            worker: imagesWorker,
-            input: {
-                mode: 'convert',
-                names,
-                format: job.format,
-                longest: job.longest,
-                strip: job.strip,
-                maxPixels: CONVERT_MAX_PIXELS,
-                thumbnail: { edge: THUMBNAIL_EDGE, maxBytes: THUMBNAIL_MAX_BYTES },
-            },
-            modules: { [VIPS_MODULE]: module },
-            sources: job.images.map(driveSource),
-            maxOutputs: count * 2,
-            maxTotalBytes: count * (RESULT_MAX_BYTES + THUMBNAIL_MAX_BYTES),
-            refusals: convertRefusals(names),
-            onOutput: (output) => {
-                let expected;
-                try {
-                    expected = ledger.take(output.name, output.mime, output.size);
-                } catch (error) {
-                    output.release();
-                    throw error;
-                }
-                if (expected.kind === 'thumbnail') {
-                    // Kept as a copy (an empty one is none); the image it belongs to comes next.
-                    thumbnail = output.size ? new Uint8Array(output.bytes).slice() : null;
-                    output.release();
-                    return;
-                }
-                const source = job.images[expected.index]!;
-                let queued: string | null = null;
-                const saved$ = run
-                    .file({
-                        name: expected.name,
-                        bytes: new Uint8Array(output.bytes),
-                        mime: expected.mime,
-                        // Signed as its own image is: a tool never launders a file's mark.
-                        sources: [{ node: source, source: 'drive' }],
-                        thumbnail,
-                        into: job.folder,
-                        onQueued: (uploadId) => {
-                            queued = uploadId;
-                            claims.add(uploadId);
-                        },
-                    })
-                    .then((view) => {
-                        // Landed: its upload leaves the panel's list, the run's row says it.
-                        if (queued) {
-                            claims.delete(queued);
-                            transfers.remove(queued);
-                        }
-                        saved++;
-                        return view;
-                    })
-                    .finally(() => output.release());
-                thumbnail = null;
-                saved$.catch((error: unknown) => {
-                    if (uploadFailed !== null) return;
-                    uploadFailed = error;
-                    tool?.cancel();
-                });
-                saving.push(saved$);
-            },
-        });
-        const show = (state: ToolRunState) => {
-            if (cancelled) return;
-            if (state.status === 'waiting')
-                row.update({
-                    phase: 'waiting',
-                    line: `Waiting for ${lower(state.behind)} to finish`,
-                });
-            if (state.status === 'running') {
-                const done = Math.min(Math.floor(state.done), count);
-                row.update({
-                    phase: 'making',
-                    line: `${done} of ${count} ${count === 1 ? 'image' : 'images'}`,
-                    progress: { value: state.done, max: state.total ?? count },
-                });
-            }
-        };
-        // As it is now (waiting behind another run, perhaps), then as it changes.
-        show(tool.getState());
-        tool.subscribe(show);
-        const summary = await tool.result;
-        if (!ledger.complete || summary.images?.length !== count) throw new Error(TOOL_FAILED);
+        /*
+         * One worker an image, each given that image alone: what it hands back can only be made
+         * from it, so each result is signed as its own image is, never another's mark laundered
+         * onto it (a worker given the whole batch could put an unverified image's pixels under a
+         * verified one's name). Each also starts with a fresh heap, as the memory plan assumes.
+         */
+        for (const [index, source] of job.images.entries()) {
+            if (cancelled) throw new ToolCancelled();
+            const ledger = new ConvertLedger(
+                [source.name],
+                job.format,
+                job.longest !== null,
+                THUMBNAIL_MAX_BYTES,
+            );
+            let thumbnail: Uint8Array | null = null;
+            const one = startToolRun<ConvertInput, ConvertSummary>({
+                label: title,
+                worker: imagesWorker,
+                input: {
+                    mode: 'convert',
+                    names: [source.name],
+                    format: job.format,
+                    longest: job.longest,
+                    strip: job.strip,
+                    maxPixels: CONVERT_MAX_PIXELS,
+                    thumbnail: { edge: THUMBNAIL_EDGE, maxBytes: THUMBNAIL_MAX_BYTES },
+                },
+                modules: { [VIPS_MODULE]: module },
+                sources: [driveSource(source)],
+                maxOutputs: 2,
+                maxTotalBytes: RESULT_MAX_BYTES + THUMBNAIL_MAX_BYTES,
+                refusals: convertRefusals([source.name]),
+                onOutput: (output) => {
+                    let expected;
+                    try {
+                        expected = ledger.take(output.name, output.mime, output.size);
+                    } catch (error) {
+                        output.release();
+                        throw error;
+                    }
+                    if (expected.kind === 'thumbnail') {
+                        // Kept as a copy (an empty one is none); the image it belongs to comes next.
+                        thumbnail = output.size ? new Uint8Array(output.bytes).slice() : null;
+                        output.release();
+                        return;
+                    }
+                    let queued: string | null = null;
+                    const saved$ = run
+                        .file({
+                            name: expected.name,
+                            bytes: new Uint8Array(output.bytes),
+                            mime: expected.mime,
+                            // Signed as its own image is, the one its worker was given.
+                            sources: [{ node: source, source: 'drive' }],
+                            thumbnail,
+                            into: job.folder,
+                            onQueued: (uploadId) => {
+                                queued = uploadId;
+                                claims.add(uploadId);
+                            },
+                        })
+                        .then((view) => {
+                            // Landed: its upload leaves the panel's list, the run's row says it.
+                            if (queued) {
+                                claims.delete(queued);
+                                transfers.remove(queued);
+                            }
+                            saved++;
+                            return view;
+                        })
+                        .finally(() => output.release());
+                    thumbnail = null;
+                    saved$.catch((error: unknown) => {
+                        if (uploadFailed !== null) return;
+                        uploadFailed = error;
+                        tool?.cancel();
+                    });
+                    saving.push(saved$);
+                },
+            });
+            tool = one;
+            const show = (state: ToolRunState) => {
+                if (cancelled || tool !== one) return;
+                if (state.status === 'waiting')
+                    row.update({
+                        phase: 'waiting',
+                        line: `Waiting for ${lower(state.behind)} to finish`,
+                    });
+                if (state.status === 'running')
+                    row.update({
+                        phase: 'making',
+                        line: `${index} of ${count} ${count === 1 ? 'image' : 'images'}`,
+                        progress: { value: index + Math.min(state.done, 1), max: count },
+                    });
+            };
+            // As it is now (waiting behind another run, perhaps), then as it changes.
+            show(one.getState());
+            one.subscribe(show);
+            const summary = await one.result;
+            if (!ledger.complete || summary.images?.length !== 1) throw new Error(TOOL_FAILED);
+            if (uploadFailed !== null) throw uploadFailed;
+        }
         row.update({ phase: 'saving', line: 'Saving', progress: null });
         await Promise.all(saving);
         // Saved either way: a record this device wouldn't retire only means the next open asks about it.

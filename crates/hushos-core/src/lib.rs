@@ -103,6 +103,12 @@ pub use trust::rollback_marks::*;
 pub mod fuzzing {
     use serde_json::Value;
 
+    /// HEIF's Exif for the primary image, as a TIFF structure, before its orientation is set
+    /// upright; none when the file has none HushOS would carry.
+    pub fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {
+        crate::tools::image_convert::heif_tiff(bytes)
+    }
+
     /// Each entry of a zip as its central directory records it, by index: its method (inside
     /// AES, the real one) and its CRC. None when the archive doesn't list.
     pub fn zip_records(bytes: &[u8]) -> Option<Vec<(u32, u16, u32)>> {
