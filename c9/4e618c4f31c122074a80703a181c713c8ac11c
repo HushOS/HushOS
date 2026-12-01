@@ -1,0 +1,67 @@
+apps/web/src/lib/images/convert.test.ts
+  s_c60e24772e04af::t_33d124593f35b1 1-109
+  s_c60e24772e04af::t_560c847e28daa5 110-119
+apps/web/src/lib/images/differential.ts
+  s_c60e24772e04af::t_d36d367cc36346 1-191
+  s_c60e24772e04af::t_774e72b3d800e2 192-195
+.github/workflows/fuzz.yml
+  s_c60e24772e04af::t_f928c5a8384b37 14-16,69,188-189,238-239
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_22c71d3138d022 748
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageConvert.swift
+  s_c60e24772e04af::t_c502c830baab0a 338-339
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageConvertTests.swift
+  s_c60e24772e04af::t_25777b9751c269 198-200
+apps/web/src/lib/images-pdf/dimensions.ts
+  s_c60e24772e04af::t_2bee3f82f837ab 1-2,86-88,99,149
+apps/web/src/lib/images/browser-decode.test.ts
+  s_c60e24772e04af::t_7bb870519c444d 4,74-85
+apps/web/src/lib/images/browser-decode.ts
+  s_c60e24772e04af::t_848dd0a2ab1b40 105-109,111-113,115
+apps/web/src/lib/images/convert.ts
+  s_c60e24772e04af::t_e84aa26b9d3997 35-37,164-265
+apps/web/src/lib/images/engine.test.ts
+  s_c60e24772e04af::t_26dd13e8275d53 217-243,411-429
+apps/web/src/lib/images/engine.ts
+  s_c60e24772e04af::t_4784c84d9cfcc5 2,156-157,231-252,258-265,269-274,278,281,478-479,565,590,593-601,610,622-632,634,638,642,645-652
+apps/web/src/lib/images/heif.test.ts
+  s_c60e24772e04af::t_b592d79e5938e7 6,92-117
+apps/web/src/lib/images/heif.testkit.ts
+  s_c60e24772e04af::t_fbb5dc1ae126c9 1-56
+apps/web/src/lib/images/heif.ts
+  s_c60e24772e04af::t_78d70591866cd7 14-15
+crates/hushos-core/AGENTS.md
+  s_c60e24772e04af::t_48786490fa4dca 1381,1404
+crates/hushos-core/fuzz/Cargo.toml
+  s_c60e24772e04af::t_8766affc80019e 38-44
+crates/hushos-core/fuzz/fuzz_targets/heif_exif.rs
+  s_c60e24772e04af::t_bf13ec1515933d 1-3
+crates/hushos-core/fuzz/src/targets.rs
+  s_c60e24772e04af::t_3ca548480e6f39 63-65,2254-2266,2389-2400
+crates/hushos-core/src/lib.rs
+  s_c60e24772e04af::t_78bd87623be4f8 97-102
+crates/hushos-core/src/tools/image_convert.rs
+  s_c60e24772e04af::t_5988a4b6421137 294,299-311
+crates/hushos-core/src/tools/image_convert/tests.rs
+  s_c60e24772e04af::t_c408cfb403f3ca 315-334
+docs/file-tools-design.md
+  s_c60e24772e04af::t_01b53add085dd2 705-706,709,717,732-733
+packages/crypto/fuzz/run.ts
+  s_c60e24772e04af::t_91a78e81e01f82 41-42,59-74,100-101,238-241,243-244,249-250,260,267,272
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c94e618c4f31c122074a80703a181c713c8ac11c",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
