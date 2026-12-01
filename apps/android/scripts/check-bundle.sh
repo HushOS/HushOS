@@ -38,6 +38,17 @@ if [[ "$signers" != "$UPLOAD_CERT_SHA256" ]]; then
     exit 1
 fi
 echo "Signed with the upload key only: $UPLOAD_CERT_SHA256"
+# Every entry covered by that signature: keytool lists the signers of the signed entries only,
+# so a file added afterwards would pass above. jarsigner -strict exits 0, or 4 for the upload
+# certificate's self-signed chain alone; 16 is an unsigned entry, and anything else a failure.
+set +e
+"$JAVA_HOME/bin/jarsigner" -verify -strict "$AAB" > /dev/null 2>&1
+verified=$?
+set -e
+if [[ $verified -ne 0 && $verified -ne 4 ]]; then
+    echo "$AAB has entries its signature does not cover, or a signature that does not verify (jarsigner -verify -strict exits $verified)." >&2
+    exit 1
+fi
 
 # The base module as an APK aapt2 can read: a bundle keeps the manifest and resources as
 # protobuf under base/, which `aapt2 convert` turns into an ordinary binary APK.
