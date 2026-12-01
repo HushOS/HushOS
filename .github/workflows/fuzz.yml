@@ -35,11 +35,46 @@ concurrency:
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+    # Whether a pull request changes anything under the paths above besides the product version
+    # in crates/hushos-core (its Cargo.toml and the fuzz crate's lockfile, scripts/version-only.sh).
+    # That version is all the release pull request changes here, and it is rebuilt after every
+    # merge; the nightly fuzzes main's code.
+    changes:
+        name: Changed paths
+        if: github.event_name == 'pull_request'
+        runs-on: ubuntu-latest
+        outputs:
+            fuzz: ${{ steps.paths.outputs.fuzz }}
+        steps:
+            # A pull request checks out its merge commit: the first parent is the base.
+            - uses: actions/checkout@v7
+              with:
+                  fetch-depth: 2
+            - name: Classify the changed files
+              id: paths
+              run: |
+                  # NUL-separated, so a path git would quote (a non-ASCII name, say) still matches
+                  # below; into a file, so a failed diff fails this step (bash -e).
+                  git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/files"
+                  # A diff with no files: run, as for a diff that cannot be classified.
+                  fuzz=$([ -s "$RUNNER_TEMP/files" ] && echo false || echo true)
+                  while IFS= read -r -d '' file; do
+                      if scripts/version-only.sh HEAD^1 HEAD "$file"; then
+                          continue
+                      fi
+                      case "$file" in
+                          packages/crypto/* | crates/* | apps/web/src/lib/archives/* | e2e/fixtures/archives/* | .github/workflows/fuzz.yml) fuzz=true ;;
+                      esac
+                  done < "$RUNNER_TEMP/files"
+                  echo "fuzz=$fuzz" >> "$GITHUB_OUTPUT"
+                  echo "fuzz smoke and differential: $fuzz"
+
     # On a pull request: every target for 30 s per engine, one job per engine (about ten
     # minutes each, side by side).
     smoke:
         name: Fuzz smoke (${{ matrix.engine }})
-        if: github.event_name == 'pull_request'
+        needs: changes
+        if: needs.changes.outputs.fuzz == 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 30
         strategy:
@@ -90,7 +125,8 @@ jobs:
     # fuzzers grew, replayed in the other twin.
     differential:
         name: Differential (TypeScript vs Rust)
-        if: github.event_name == 'pull_request'
+        needs: changes
+        if: needs.changes.outputs.fuzz == 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 20
         steps:

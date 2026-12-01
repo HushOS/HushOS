@@ -36,6 +36,11 @@ jobs:
     # request once the release exists. That run would test main's commit again, so this job,
     # check and build skip on a closed pull request, everything after them skips with them, and
     # `CI ok` passes.
+    # The release pull request is main's code with the version written into its copies, and it
+    # is rebuilt after every merge: a copy whose only change is the version counts as nothing to
+    # test (scripts/version-only.sh), and check's `Versions agree` reads it. Any other change to
+    # those files, or any other file, classifies as usual, and the merge is a push to main, which
+    # runs everything before anything deploys.
     changes:
         name: Changed paths
         if: github.event_name != 'pull_request' || github.event.pull_request.state == 'open'
@@ -77,6 +82,11 @@ jobs:
                       app=true
                   fi
                   while IFS= read -r file; do
+                      # A copy of the product version where nothing but the version changed (the
+                      # phone files and CHANGELOG.md are skipped below in any case).
+                      if scripts/version-only.sh HEAD^1 HEAD "$file"; then
+                          continue
+                      fi
                       case "$file" in
                           # Served at /design.md, and the suite's own fixtures. In a case
                           # pattern `*` crosses `/`, so these come before the prose patterns.
