@@ -393,8 +393,32 @@
         {
             "file": "encrypted-inflating.pdf",
             "note": "A password and a stream past 64 MiB: the password is said first.",
-            "sha256": "0e21e0e56503730ed3e340abe65250939b90ec19d059906bda4a2e5adb7a643a",
+            "sha256": "eb8a51d7d23f564cdf6e08c64a9e5ae800c315e938c545bddce7e20b9b01907c",
             "outcome": "encrypted"
+        },
+        {
+            "file": "inflating-control.pdf",
+            "note": "encrypted-inflating.pdf without its password: too complex.",
+            "sha256": "445c753333d140213945994a6edfd9d1aedd2e3ec989c303d87841b16692c779",
+            "outcome": "too-complex"
+        },
+        {
+            "file": "encrypted-xref-inflating.pdf",
+            "note": "A password named in a cross-reference stream met after a stream past 64 MiB: the password is said.",
+            "sha256": "f26b33f631f019dc0d24ec812d3e3bf731b75de9df1720638455a06a27bc9cee",
+            "outcome": "encrypted"
+        },
+        {
+            "file": "encrypted-escaped.pdf",
+            "note": "A password whose trailer name is spelled /Encr#79pt: still a password.",
+            "sha256": "b8192eb436756191b44451b7747eb351f5495af27c1390a626db059a299af8c8",
+            "outcome": "encrypted"
+        },
+        {
+            "file": "inflate-superseded.pdf",
+            "note": "Three revisions' cross-reference streams of 50 MiB, all object 20: too complex.",
+            "sha256": "78758788b4545481c670d1ee47cc1ccfd163a2fa8750c30a1211a5ed48640de9",
+            "outcome": "too-complex"
         },
         {
             "file": "inflate-hidden.pdf",

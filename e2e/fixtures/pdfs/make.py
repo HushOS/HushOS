@@ -263,7 +263,9 @@ def object_key(key, number):
     return hashlib.md5(key + struct.pack("<I", number)[:3] + b"\x00\x00").digest()[:16]
 
 
-def encrypted():
+def encrypted(extra=None, encrypt_key="/Encrypt"):
+    """`extra` objects go in beside the rest, in the table; `encrypt_key` is how the trailer spells /Encrypt
+    (None for no password at all: the same file otherwise)."""
     sizes = [LETTER, A4]
     p = -3904  # print and copy refused: the kind of PDF people meet
     o = owner_value(b"owner-secret", b"")
@@ -283,7 +285,10 @@ def encrypted():
         20,
         f"<< /Filter /Standard /V 2 /R 3 /Length 128 /P {p} /O <{o.hex()}> /U <{user_value(key).hex()}> >>",
     )
-    trailer = f"/Root 1 0 R /Encrypt 20 0 R /ID [<{FILE_ID.hex()}> <{FILE_ID.hex()}>]"
+    for number, body in (extra or {}).items():
+        pdf.add(number, body)
+    password = f" {encrypt_key} 20 0 R" if encrypt_key else ""
+    trailer = f"/Root 1 0 R{password} /ID [<{FILE_ID.hex()}> <{FILE_ID.hex()}>]"
     return pdf.write(trailer), [page_entry(s) for s in sizes]
 
 
@@ -567,21 +572,85 @@ def inflate_xref():
     return bytes(out), None
 
 
-def encrypted_inflating():
-    """A password (encrypted.pdf's) and an object stream unpacking past 64 MiB: the password is said."""
-    data, _ = encrypted()
+def inflating_object_stream():
+    """An object stream unpacking past 64 MiB (a header, one null, spaces), deflated twice."""
     head = b"90 0\n"
     packed = zlib.compress(zlib.compress(head + b"null" + b" " * (65 * MiB), 9), 9)
-    body = (
-        b"30 0 obj\n"
-        + stream(f"/Type /ObjStm /N 1 /First {len(head)} /Filter [/FlateDecode /FlateDecode]".encode(), packed)
-        + b"\nendobj\n"
+    return stream(f"/Type /ObjStm /N 1 /First {len(head)} /Filter [/FlateDecode /FlateDecode]".encode(), packed)
+
+
+def encrypted_inflating():
+    """A password (encrypted.pdf's) and an object stream unpacking past 64 MiB, in the table: the password
+    is said. `inflating-control.pdf` is the same file without the password, and is too complex."""
+    data, _ = encrypted(extra={30: inflating_object_stream()})
+    return data, None
+
+
+def inflating_control():
+    data, _ = encrypted(extra={30: inflating_object_stream()}, encrypt_key=None)
+    return data, None
+
+
+def encrypted_escaped():
+    """encrypted.pdf with its trailer's /Encrypt spelled /Encr#79pt, as a PDF name may be: still a password."""
+    data, _ = encrypted(encrypt_key="/Encr#79pt")
+    return data, None
+
+
+def encrypted_xref_inflating():
+    """Its trailer lives in a cross-reference stream naming /Encrypt, met after an object stream past 64 MiB:
+    the password is still said, from the stream's dictionary, without unpacking anything more."""
+    pdf, _ = simple([LETTER])
+    pdf.add(20, "<< /Filter /Standard /V 2 /R 3 /Length 128 /P -3904 /O <" + "00" * 32 + "> /U <" + "00" * 32 + "> >>")
+    pdf.add(30, inflating_object_stream())
+    out, offsets = pdf.body()
+    size = 32
+    offset = len(out)
+    rows = bytearray()
+    for n in range(size):
+        if n == 31:
+            rows += struct.pack(">BIH", 1, offset, 0)
+        elif n in offsets:
+            rows += struct.pack(">BIH", 1, offsets[n], 0)
+        else:
+            rows += struct.pack(">BIH", 0, 0, 65535 if n == 0 else 0)
+    out += b"31 0 obj\n"
+    out += stream(
+        f"/Type /XRef /Size {size} /W [1 4 2] /Root 1 0 R /Encrypt 20 0 R /ID [<{FILE_ID.hex()}> <{FILE_ID.hex()}>] /Filter /FlateDecode".encode(),
+        zlib.compress(bytes(rows), 9),
     )
-    # The object stream goes in just before the cross-reference table: every object keeps its offset, and
-    # only startxref moves.
-    cut = data.rindex(b"xref\n")
-    table = data[cut:].replace(f"startxref\n{cut}\n".encode(), f"startxref\n{cut + len(body)}\n".encode())
-    return data[:cut] + body + table, None
+    out += f"\nendobj\nstartxref\n{offset}\n%%EOF\n".encode()
+    return bytes(out), None
+
+
+def inflate_superseded():
+    """Three revisions, each with its own cross-reference stream as object 20, 50 MiB unpacked each: only the
+    newest is in the final table, but every one is read, so together they pass 128 MiB."""
+    pdf, _ = simple([LETTER])
+    out, offsets = pdf.body()
+    size = 21
+    previous = None
+    for _ in range(3):
+        offset = len(out)
+        rows = bytearray()
+        for n in range(size):
+            if n == 20:
+                rows += struct.pack(">BIH", 1, offset, 0)
+            elif n in offsets:
+                rows += struct.pack(">BIH", 1, offsets[n], 0)
+            else:
+                rows += struct.pack(">BIH", 0, 0, 65535 if n == 0 else 0)
+        data = bytes(rows) + bytes(50 * MiB - len(rows))
+        prev = f" /Prev {previous}" if previous is not None else ""
+        out += b"20 0 obj\n"
+        out += stream(
+            f"/Type /XRef /Size {size} /W [1 4 2] /Root 1 0 R /Info 4 0 R{prev} /Filter [/FlateDecode /FlateDecode]".encode(),
+            zlib.compress(zlib.compress(data, 9), 9),
+        )
+        out += b"\nendobj\n"
+        previous = offset
+    out += f"startxref\n{previous}\n%%EOF\n".encode()
+    return bytes(out), None
 
 
 def inflate_hidden():
@@ -732,6 +801,10 @@ FILES = {
     "inflate-document.pdf": (inflate_document, "Object streams unpacking past 128 MiB together: refused as too complex."),
     "inflate-xref.pdf": (inflate_xref, "Cross-reference streams unpacking past 128 MiB together: refused as too complex."),
     "encrypted-inflating.pdf": (encrypted_inflating, "A password and a stream past 64 MiB: the password is said first."),
+    "inflating-control.pdf": (inflating_control, "encrypted-inflating.pdf without its password: too complex."),
+    "encrypted-xref-inflating.pdf": (encrypted_xref_inflating, "A password named in a cross-reference stream met after a stream past 64 MiB: the password is said."),
+    "encrypted-escaped.pdf": (encrypted_escaped, "A password whose trailer name is spelled /Encr#79pt: still a password."),
+    "inflate-superseded.pdf": (inflate_superseded, "Three revisions' cross-reference streams of 50 MiB, all object 20: too complex."),
     "inflate-hidden.pdf": (inflate_hidden, "A stream past 64 MiB met only when the file is read again from a scan: too complex."),
     "crop-no-media.pdf": (crop_no_media, "A CropBox and no MediaBox: Letter, cropped to 300 by 400."),
     "user-unit.pdf": (user_unit, "A page in units of two points: its size is twice its MediaBox."),
@@ -758,6 +831,10 @@ REFUSED = {
     "inflate-document.pdf": "too-complex",
     "inflate-xref.pdf": "too-complex",
     "encrypted-inflating.pdf": "encrypted",
+    "inflating-control.pdf": "too-complex",
+    "encrypted-escaped.pdf": "encrypted",
+    "encrypted-xref-inflating.pdf": "encrypted",
+    "inflate-superseded.pdf": "too-complex",
     "inflate-hidden.pdf": "too-complex",
 }
 

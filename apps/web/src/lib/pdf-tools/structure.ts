@@ -175,7 +175,7 @@ function isNullIn(context: PDFContext, value: PDFObject) {
  * the parse turns into `too-complex`.
  */
 function boundParse(parser: PDFParser) {
-    const state = { left: INFLATED_DOCUMENT_MAX, over: false };
+    const state = { left: INFLATED_DOCUMENT_MAX, over: false, encrypted: false };
     const target = parser as unknown as {
         parseObject(ref?: PDFRef): PDFObject;
         parseIndirectObject(): Promise<PDFRef>;
@@ -200,6 +200,9 @@ function boundParse(parser: PDFParser) {
         if (!(object instanceof PDFRawStream)) return object;
         const type = object.dict.lookup(name('Type'));
         if (type !== name('ObjStm') && type !== name('XRef')) return object;
+        // A cross-reference stream's dictionary is a trailer: its /Encrypt counts even when the stream is
+        // never unpacked (past a bound), so the password is still what is said.
+        if (type === name('XRef') && object.dict.has(name('Encrypt'))) state.encrypted = true;
         // pdf-lib takes a throw here for one damaged object and carries on, so the refusal is kept
         // aside (and every later such stream refused unread) for the parse's end to see.
         if (state.over) throw new TooInflated();
@@ -250,7 +253,7 @@ export async function readPdf(
         clearInterval(ticker);
     }
     // A password first, as the core says it: the parse went on past the stream that passed a bound.
-    if (context.trailerInfo.Encrypt) throw new PdfRefused('encrypted');
+    if (context.trailerInfo.Encrypt || inflation.encrypted) throw new PdfRefused('encrypted');
     if (inflation.over) throw new PdfRefused('too-complex');
     const catalog = resolve(context, context.trailerInfo.Root);
     if (!(catalog instanceof PDFDict)) throw new PdfRefused('damaged');

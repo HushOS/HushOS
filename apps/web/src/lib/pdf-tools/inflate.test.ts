@@ -48,3 +48,20 @@ test('an empty filter array is no filter at all, as pdf-lib takes it', () => {
     // And still held to its bound.
     expect(() => boundedDecode(stream(text, []), 16)).toThrow(TooInflated);
 });
+
+test('a stream of its zlib header alone is refused, never read as empty content', () => {
+    // pdf-lib's decoder fails on it; read as empty, a page's resources would be pruned to nothing.
+    const header = new Uint8Array(deflateSync(text)).subarray(0, 2);
+    expect(() => boundedDecode(stream(header, ['FlateDecode']), 1 << 20)).toThrow();
+});
+
+test('padding after the last block is not fed to the inflater', () => {
+    // 8 MiB of padding after a complete stream: fed a KiB at a time, fflate would copy what it holds with
+    // every piece, gigabytes in all, before the end of the data.
+    const whole = new Uint8Array(deflateSync(text));
+    const padded = new Uint8Array(whole.length + (8 << 20));
+    padded.set(whole);
+    const started = performance.now();
+    expect(boundedDecode(stream(padded, ['FlateDecode']), 1 << 20)).toEqual(text);
+    expect(performance.now() - started).toBeLessThan(1_000);
+});

@@ -40,10 +40,15 @@ function join(parts: Uint8Array[], length: number) {
     return out;
 }
 
+/* fflate's inflater state, as far as telling whether the last deflate block has been read. */
+type InflaterState = { s?: { f?: number; l?: unknown } };
+
 /*
- * zlib data inflated as pdf-lib's Flate decoder takes it: refused when cut short, its checksum and
- * anything after the last block not looked at. fflate's last push drops the four bytes it takes for the
- * checksum, so four of its own go last: a stream without a checksum still ends where its blocks end.
+ * zlib data inflated as pdf-lib's Flate decoder takes it: refused unless its last deflate block is read
+ * (pdf-lib's decoder fails on one cut short, and a page whose content can't be read is never pruned as if
+ * it drew nothing), its checksum and anything after the last block not looked at. Fed a KiB at a time and
+ * no further once the last block is read: fflate keeps what it hasn't consumed and copies it with every
+ * new piece, so feeding it padding after the end would cost time squared in the padding.
  */
 function inflate(input: Uint8Array, limit: number) {
     const parts: Uint8Array[] = [];
@@ -53,9 +58,15 @@ function inflate(input: Uint8Array, limit: number) {
         if (made > limit) throw new TooInflated();
         if (chunk.length) parts.push(chunk);
     });
-    for (let at = 0; at < input.length; at += FEED)
+    // The last block read: its final bit seen, and no block left open.
+    const state = (inflater as unknown as InflaterState).s;
+    const ended = () => Boolean(state?.f) && !state?.l;
+    for (let at = 0; at < input.length && !ended(); at += FEED)
         inflater.push(input.subarray(at, at + FEED), false);
-    inflater.push(new Uint8Array(4), true);
+    // A stream too short to start on (fflate waits for six bytes) or without its checksum: the last push
+    // drops four bytes it takes for a checksum, so four of its own go there.
+    if (!ended()) inflater.push(new Uint8Array(4), true);
+    if (!ended()) throw new Error('A Flate stream ends before its last block.');
     return join(parts, made);
 }
 

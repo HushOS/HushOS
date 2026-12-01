@@ -333,21 +333,22 @@ struct Inflation {
 
 thread_local! {
     static INFLATION: std::cell::Cell<Option<Inflation>> = const { std::cell::Cell::new(None) };
+    /* The cross-reference streams the chain already charged, by object number: not charged twice. */
+    static CHARGED: std::cell::RefCell<HashSet<u32>> = std::cell::RefCell::new(HashSet::new());
 }
 
 /*
  * lopdf's object filter, called for each object as it loads (on the loading thread: lopdf runs without
- * rayon here). Each object stream and cross-reference stream is counted against what is left of the PDF's
- * allowance; an object stream past it is dropped unread, before lopdf unpacks it (the load is then
- * refused). lopdf bounds each stream alone, and unpacks the cross-reference streams it follows before any
- * object comes here, so those are charged as soon as their objects come by: this bounds them all
- * together. Objects found inside object streams come back through here too, and are kept as they are; a
- * stream is never one of them, so the value handed back for a stream (which lopdf discards for a
- * top-level object) needn't be a copy.
+ * rayon here). Each object stream, and each cross-reference stream the chain (`chain.rs`) didn't already
+ * charge, is counted against what is left of the PDF's allowance; an object stream past it is dropped
+ * unread, before lopdf unpacks it (the load is then refused). Objects found inside object streams come
+ * back through here too, and are kept as they are; a stream is never one of them, so the value handed
+ * back for a stream (which lopdf discards for a top-level object) needn't be a copy.
  */
 fn count_inflation(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
     let Object::Stream(stream) = object else { return Some((id, object.clone())) };
-    if stream.dict.has_type(b"ObjStm") || stream.dict.has_type(b"XRef") {
+    let charged = stream.dict.has_type(b"XRef") && CHARGED.with(|cell| cell.borrow().contains(&id.0));
+    if stream.dict.has_type(b"ObjStm") || (stream.dict.has_type(b"XRef") && !charged) {
         let mut kept = true;
         INFLATION.with(|cell| {
             let Some(mut inflation) = cell.get() else { return };
@@ -373,34 +374,27 @@ fn count_inflation(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Objec
     Some((id, Object::Null))
 }
 
-/* The name a password hangs on, and what it is spelled as for the first look: as long, so no offset moves. */
-const ENCRYPT_NAME: &[u8] = b"/Encrypt";
-const ENCRYPT_HIDDEN: &[u8] = b"/HushEnc";
-
 /*
  * Parses `bytes`, a password refused first (it takes precedence over every other refusal, as on the web).
- * lopdf opens a PDF whose user password is empty while it loads it, unpacking its object streams outside
- * the document's allowance, and its metadata reader unpacks with no allowance at all. So a PDF that names
- * /Encrypt anywhere is first loaded with that name spelled otherwise: lopdf reads it as unencrypted,
- * counted like any other, decrypting nothing, and the trailer it read says whether it had a password.
- * Then the file as written: each stream lopdf unpacks held to `max_stream`, and all the object and
- * cross-reference streams together to `max_document`.
+ * The cross-reference chain is read first (`chain.rs`): a trailer naming /Encrypt, however its name is
+ * spelled, refuses the PDF before lopdf decrypts anything, and every cross-reference stream in the chain,
+ * superseded revisions included, is unpacked and charged there, before lopdf unpacks them again. Then
+ * lopdf loads the file: each stream it unpacks held to `max_stream`, and its object streams (and any
+ * cross-reference stream the chain didn't reach) charged against what is left of `max_document`.
  */
 fn load(bytes: &[u8], max_stream: u64, max_document: u64) -> Result<Document, PdfRefusal> {
-    if bytes.windows(ENCRYPT_NAME.len()).any(|window| window == ENCRYPT_NAME) {
-        let mut probe = Zeroizing::new(bytes.to_vec());
-        let mut at = 0;
-        while let Some(found) = probe[at..].windows(ENCRYPT_NAME.len()).position(|w| w == ENCRYPT_NAME) {
-            probe[at + found..at + found + ENCRYPT_NAME.len()].copy_from_slice(ENCRYPT_HIDDEN);
-            at += found + ENCRYPT_NAME.len();
-        }
-        if let Ok((doc, _)) = read_counted(&probe, max_stream, max_document) {
-            if doc.trailer.has(&ENCRYPT_HIDDEN[1..]) {
-                return Err(PdfRefusal::Encrypted);
-            }
-        }
+    let chain = chain::read_chain(bytes, max_stream, max_document);
+    if chain.encrypted {
+        return Err(PdfRefusal::Encrypted);
     }
-    let (doc, over) = read_counted(bytes, max_stream, max_document)?;
+    if chain.over {
+        return Err(PdfRefusal::TooComplex);
+    }
+    CHARGED.with(|cell| *cell.borrow_mut() = chain.charged);
+    let read = read_counted(bytes, max_stream, max_document.saturating_sub(chain.spent));
+    CHARGED.with(|cell| cell.borrow_mut().clear());
+    let (doc, over) = read?;
+    // lopdf's own view, should it have found a password the chain didn't (a file read again from a scan).
     if doc.trailer.has(b"Encrypt") || doc.encryption_state.is_some() {
         return Err(PdfRefusal::Encrypted);
     }
@@ -1586,6 +1580,8 @@ impl PdfPagesWriter {
         state.sources.clear();
     }
 }
+
+mod chain;
 
 #[cfg(test)]
 mod tests;
