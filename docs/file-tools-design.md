@@ -651,7 +651,7 @@ On the web, the Rust core, iOS and Android together.
     - The phones read in a tool run, so reading waits behind another run there; the web's look never does.
     - lopdf's parsed document can't be wiped when dropped, as the core's own buffers are; the input and the output are.
     - Android has no drag in the page list (buttons and TalkBack actions only).
-    - Not run: WebKit's e2e. The iPhone sheet was run end to end against an isolated server with the follow-ups (2026-12-01): a new version with pages turned, moved and removed, a merge, a split, Save as images of `cropped.pdf`, the 2,000-page refusal across two PDFs and `inflate-stream.pdf`'s refusal. The Android sheet was not run again after the follow-ups (the shared database and emulators were down); its unit suite was.
+    - Not run: WebKit's e2e. The iPhone sheet was run end to end against an isolated server with the follow-ups (2026-12-01): a new version with pages turned, moved and removed, a merge, a split, Save as images of `cropped.pdf`, the 2,000-page refusal across two PDFs and `inflate-stream.pdf`'s refusal. The Android sheet was run the same way against an isolated server after the review fixes: a new version with pages turned, moved and removed, Save as images of `cropped.pdf` (1125×1500, 833×625, 833×1250), and both refusals. Android's sheet thumbnail of a page whose CropBox misses its MediaBox is blank (PdfRenderer draws nothing of it); its saved image is right, drawn from the page the core makes to draw.
 
 ## As built: (d) Extract (2026-11-29)
 
