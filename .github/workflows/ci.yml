@@ -37,9 +37,10 @@ jobs:
     # check and build skip on a closed pull request, everything after them skips with them, and
     # `CI ok` passes.
     # The release pull request is main's code with the version written into its copies, and it
-    # is rebuilt after every merge: its version-only files count as nothing to test, and check's
-    # `Versions agree` reads them. Other files on its branch classify as usual, and its merge is a
-    # push to main, which runs everything before anything deploys.
+    # is rebuilt after every merge: a copy whose only change is the version counts as nothing to
+    # test (scripts/version-only.sh), and check's `Versions agree` reads it. Any other change to
+    # those files, or any other file, classifies as usual, and the merge is a push to main, which
+    # runs everything before anything deploys.
     changes:
         name: Changed paths
         if: github.event_name != 'pull_request' || github.event.pull_request.state == 'open'
@@ -58,8 +59,6 @@ jobs:
               env:
                   EVENT: ${{ github.event_name }}
                   FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
-                  # Opened by the release app from this repository, not a fork's branch of the same name.
-                  RELEASE: ${{ github.event.pull_request.user.login == 'hushos-release[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--') }}
               run: |
                   files=''
                   # Both sides of a rename: a file moved out of the app into docs/ is an app change.
@@ -83,12 +82,10 @@ jobs:
                       app=true
                   fi
                   while IFS= read -r file; do
-                      # The copies release-please-config.json writes the version into (the phone
-                      # files and CHANGELOG.md are skipped below for everyone).
-                      if [ "$RELEASE" = true ]; then
-                          case "$file" in
-                              package.json | .release-please-manifest.json | Cargo.lock | crates/hushos-core/Cargo.toml | crates/hushos-core/fuzz/Cargo.lock) continue ;;
-                          esac
+                      # A copy of the product version where nothing but the version changed (the
+                      # phone files and CHANGELOG.md are skipped below in any case).
+                      if scripts/version-only.sh HEAD^1 HEAD "$file"; then
+                          continue
                       fi
                       case "$file" in
                           # Served at /design.md, and the suite's own fixtures. In a case
