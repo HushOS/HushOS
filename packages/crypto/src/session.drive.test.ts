@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import { createDeviceKey, rememberAccountKey } from './account/device';
-import { createCryptoSession } from './session';
+import { createCryptoSession, PART_HEARTBEAT_MS, PART_SILENCE_MS } from './session';
 import { createWorkspaceGrant } from './drive/workspace';
 import { createIdentity } from './account/identity';
 import {
@@ -841,7 +841,7 @@ function captureUploads() {
 }
 
 describe('a lock that begins while uploads wait', () => {
-    test('stops them in the worker: the one sending is aborted, one queued never sends, a draft seal still runs', async () => {
+    test('stops them in the worker: every part sending is aborted, one asked for after never sends, a draft seal still runs', async () => {
         const { session, call, grant } = await unlockedSession();
         await call('driveOpenWorkspace', { userId: USER, grant });
         await call('driveCreateNodes', {
@@ -878,7 +878,7 @@ describe('a lock that begins while uploads wait', () => {
         expect(prepared.chunkCount).toBe(2);
         await call('driveUploadEncrypt', { objectId: D, file, index: 0 });
         await call('driveUploadEncrypt', { objectId: D, file, index: 1 });
-        // A store that never answers: the first part hangs in flight, the second waits its turn.
+        // A store that never answers: both parts hang in flight.
         const sends: string[] = [];
         let aborted = 0;
         class Hanging {
@@ -917,15 +917,53 @@ describe('a lock that begins while uploads wait', () => {
                 index: 1,
                 url: 'https://store/part/1',
             });
-            const seal = call('driveDraftSlot', { userId: USER, workspaceId: WS, nodeId: B });
-            await vi.waitFor(() => expect(sends).toEqual(['https://store/part/0']));
+            await vi.waitFor(() =>
+                expect(sends).toEqual(['https://store/part/0', 'https://store/part/1']),
+            );
+            // Behind a chunk read whose bytes have not come, a send waits its turn.
+            let release = () => {};
+            const gate = new Promise<void>((resolve) => (release = resolve));
+            let readBegun = false;
+            class Stalled extends Blob {
+                override slice(start?: number, end?: number) {
+                    const part = file.slice(start, end);
+                    return {
+                        arrayBuffer: () => {
+                            readBegun = true;
+                            return gate.then(() => part.arrayBuffer());
+                        },
+                    } as unknown as Blob;
+                }
+            }
+            const reading = call('driveUploadEncrypt', {
+                objectId: D,
+                file: new Stalled([new Uint8Array(size)]),
+                index: 1,
+            });
+            const queued = call('driveUploadSend', {
+                objectId: D,
+                index: 1,
+                url: 'https://store/part/1-queued',
+            });
+            await vi.waitFor(() => expect(readBegun).toBe(true));
             session.lockBegins();
-            expect(aborted).toBe(1);
-            await first;
-            await expect(second).rejects.toThrow('locked');
+            expect(aborted).toBe(2);
+            await expect(first).resolves.toMatchObject({ ok: false, cancelled: true });
+            await expect(second).resolves.toMatchObject({ ok: false, cancelled: true });
+            release();
+            await reading;
+            // Queued before the lock began, its turn came after: it never reaches the store.
+            await expect(queued).rejects.toThrow('locked');
+            // Nothing asked for once the lock began goes out, or runs.
+            const late = call('driveUploadSend', {
+                objectId: D,
+                index: 0,
+                url: 'https://store/part/0-again',
+            });
+            const seal = call('driveDraftSlot', { userId: USER, workspaceId: WS, nodeId: B });
+            await expect(late).rejects.toThrow('locked');
             await expect(seal).rejects.toThrow('locked');
-            // The part queued before the lock never went out.
-            expect(sends).toEqual(['https://store/part/0']);
+            expect(sends).toEqual(['https://store/part/0', 'https://store/part/1']);
             // Only the draft seal still runs while the worker drains.
             await expect(
                 call('driveDraftSeal', {
@@ -953,7 +991,7 @@ describe('a lock that begins while uploads wait', () => {
 });
 
 describe('a cancel while a part is sending on a slow line', () => {
-    test('aborts that PUT at once, the part queued before it never sends, one asked for after it does', async () => {
+    test('aborts every PUT out at once, and a part asked for after it still sends', async () => {
         const { call, grant } = await unlockedSession();
         await call('driveOpenWorkspace', { userId: USER, grant });
         await call('driveCreateNodes', {
@@ -989,7 +1027,7 @@ describe('a cancel while a part is sending on a slow line', () => {
         });
         await call('driveUploadEncrypt', { objectId: D, file, index: 0 });
         await call('driveUploadEncrypt', { objectId: D, file, index: 1 });
-        // The store never answers the first PUT; once the cancel is in, it answers the rest.
+        // The store answers no PUT until the cancel is in, then answers the rest.
         const sends: string[] = [];
         let aborted = 0;
         let answering = false;
@@ -1027,26 +1065,31 @@ describe('a cancel while a part is sending on a slow line', () => {
                 index: 0,
                 url: 'https://store/part/0',
             });
-            const queued = call('driveUploadSend', {
+            const second = call('driveUploadSend', {
                 objectId: D,
                 index: 1,
                 url: 'https://store/part/1',
             });
-            await vi.waitFor(() => expect(sends).toEqual(['https://store/part/0']));
+            await vi.waitFor(() =>
+                expect(sends).toEqual(['https://store/part/0', 'https://store/part/1']),
+            );
             answering = true;
-            // Answered while the first PUT is still out: it is never stuck behind it.
+            // Answered while both PUTs are still out: it is never stuck behind them.
             await expect(call('driveUploadCancel', { objectId: D })).resolves.toEqual({
-                cancelled: 1,
+                cancelled: 2,
             });
-            expect(aborted).toBe(1);
+            expect(aborted).toBe(2);
             await expect(first).resolves.toMatchObject({ ok: false, cancelled: true });
-            await expect(queued).resolves.toMatchObject({ ok: false, cancelled: true });
-            expect(sends).toEqual(['https://store/part/0']);
+            await expect(second).resolves.toMatchObject({ ok: false, cancelled: true });
             // A resume sends the part again: the cancel holds back only what came before it.
             await expect(
                 call('driveUploadSend', { objectId: D, index: 1, url: 'https://store/part/1' }),
             ).resolves.toMatchObject({ ok: true });
-            expect(sends).toEqual(['https://store/part/0', 'https://store/part/1']);
+            expect(sends).toEqual([
+                'https://store/part/0',
+                'https://store/part/1',
+                'https://store/part/1',
+            ]);
         } finally {
             vi.unstubAllGlobals();
         }
@@ -1092,7 +1135,7 @@ describe('a cancel that overtakes a queued prepare', () => {
         await call('driveUploadEncrypt', { objectId: D, file, index: 1 });
         const sends: string[] = [];
         let answering = false;
-        class Slow {
+        class SlowStore {
             upload = { onprogress: null };
             status = 0;
             timeout = 0;
@@ -1118,14 +1161,31 @@ describe('a cancel that overtakes a queued prepare', () => {
                 queueMicrotask(() => this.onload?.());
             }
         }
-        vi.stubGlobal('XMLHttpRequest', Slow);
+        vi.stubGlobal('XMLHttpRequest', SlowStore);
         try {
-            // The worker is busy with a PUT; behind it, the upload is prepared afresh, a chunk
-            // sealed and its send asked for. Then the cancel, out of band.
+            // A PUT is out, and the worker is busy reading a chunk whose bytes have not come; behind
+            // that read, the upload is prepared afresh, a chunk sealed and its send asked for. Then
+            // the cancel, out of band.
             const busy = call('driveUploadSend', {
                 objectId: D,
                 index: 1,
                 url: 'https://store/part/1',
+            });
+            await vi.waitFor(() => expect(sends).toEqual(['https://store/part/1']));
+            let release = () => {};
+            const gate = new Promise<void>((resolve) => (release = resolve));
+            class Slow extends Blob {
+                override slice(start?: number, end?: number) {
+                    const part = file.slice(start, end);
+                    return {
+                        arrayBuffer: () => gate.then(() => part.arrayBuffer()),
+                    } as unknown as Blob;
+                }
+            }
+            const reading = call('driveUploadEncrypt', {
+                objectId: D,
+                file: new Slow([new Uint8Array(size)]),
+                index: 0,
             });
             const again = call('driveUploadPrepare', prepare);
             const sealed = call('driveUploadEncrypt', { objectId: D, file, index: 0 });
@@ -1134,16 +1194,382 @@ describe('a cancel that overtakes a queued prepare', () => {
                 index: 0,
                 url: 'https://store/part/0',
             });
-            await vi.waitFor(() => expect(sends).toEqual(['https://store/part/1']));
             answering = true;
             await call('driveUploadCancel', { objectId: D });
             await expect(busy).resolves.toMatchObject({ ok: false, cancelled: true });
+            release();
+            await reading;
             await again;
             await sealed;
             // Asked for before the cancel: it goes nowhere, though the prepare ran after the cancel.
             await expect(queued).resolves.toMatchObject({ ok: false, cancelled: true });
             expect(sends).toEqual(['https://store/part/1']);
         } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+});
+
+describe('a part on its way to the store', () => {
+    test('holds up nothing else in the worker: the next part is sealed and sent while it is out', async () => {
+        const { call, grant } = await unlockedSession();
+        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveCreateNodes', {
+            workspaceId: WS,
+            nodes: [
+                {
+                    id: A,
+                    kind: 'folder',
+                    parentId: WS,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 1,
+                    metadata: meta('Drive'),
+                },
+                {
+                    id: B,
+                    kind: 'file',
+                    parentId: A,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 2,
+                    metadata: meta('big.bin'),
+                },
+            ],
+        });
+        const size = CHUNK_SIZE + 3;
+        const file = new Blob([new Uint8Array(size).fill(5)]);
+        await call('driveUploadPrepare', {
+            workspaceId: WS,
+            nodeId: B,
+            versionId: C,
+            objectId: D,
+            plaintextSize: size,
+            thumbnail: null,
+        });
+        await call('driveUploadEncrypt', { objectId: D, file, index: 0 });
+        // A slow line: no PUT is answered until the test says so.
+        const out = new Map<string, () => void>();
+        class Uplink {
+            upload = { onprogress: null };
+            status = 0;
+            timeout = 0;
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            ontimeout: (() => void) | null = null;
+            onabort: (() => void) | null = null;
+            private url = '';
+            open(_method: string, url: string) {
+                this.url = url;
+            }
+            setRequestHeader() {}
+            getResponseHeader(name: string) {
+                return name === 'ETag' ? `"${this.url}"` : null;
+            }
+            abort() {
+                this.onabort?.();
+            }
+            send() {
+                out.set(this.url, () => {
+                    this.status = 200;
+                    this.onload?.();
+                });
+            }
+        }
+        vi.stubGlobal('XMLHttpRequest', Uplink);
+        try {
+            const first = call('driveUploadSend', {
+                objectId: D,
+                index: 0,
+                url: 'https://store/part/0',
+            });
+            await vi.waitFor(() => expect([...out.keys()]).toEqual(['https://store/part/0']));
+            // With the first PUT still out: the next part is sealed, its PUT goes out beside it,
+            // and the folder's keys answer, none of them waiting for the store.
+            await call('driveUploadEncrypt', { objectId: D, file, index: 1 });
+            const second = call('driveUploadSend', {
+                objectId: D,
+                index: 1,
+                url: 'https://store/part/1',
+            });
+            await vi.waitFor(() =>
+                expect([...out.keys()]).toEqual(['https://store/part/0', 'https://store/part/1']),
+            );
+            await call('driveDraftSlot', { userId: USER, workspaceId: WS, nodeId: B });
+            // Each answers with its own part, in the order the store does.
+            out.get('https://store/part/1')!();
+            await expect(second).resolves.toEqual({
+                ok: true,
+                etag: '"https://store/part/1"',
+                bytes: expect.any(Number),
+            });
+            out.get('https://store/part/0')!();
+            await expect(first).resolves.toMatchObject({
+                ok: true,
+                etag: '"https://store/part/0"',
+            });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+});
+
+describe('a part that cannot go out as asked', () => {
+    async function preparedTwoParts() {
+        const opened = await unlockedSession();
+        const { call, grant } = opened;
+        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveCreateNodes', {
+            workspaceId: WS,
+            nodes: [
+                {
+                    id: A,
+                    kind: 'folder',
+                    parentId: WS,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 1,
+                    metadata: meta('Drive'),
+                },
+                {
+                    id: B,
+                    kind: 'file',
+                    parentId: A,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 2,
+                    metadata: meta('big.bin'),
+                },
+            ],
+        });
+        const size = CHUNK_SIZE + 3;
+        const file = new Blob([new Uint8Array(size).fill(5)]);
+        await call('driveUploadPrepare', {
+            workspaceId: WS,
+            nodeId: B,
+            versionId: C,
+            objectId: D,
+            plaintextSize: size,
+            thumbnail: null,
+        });
+        await call('driveUploadEncrypt', { objectId: D, file, index: 0 });
+        return opened;
+    }
+
+    test('a second send of a part already on its way is refused, and a cancel still reaches the first', async () => {
+        const { call } = await preparedTwoParts();
+        const sends: string[] = [];
+        let aborted = 0;
+        class Hanging {
+            upload = { onprogress: null };
+            status = 0;
+            timeout = 0;
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            ontimeout: (() => void) | null = null;
+            onabort: (() => void) | null = null;
+            private url = '';
+            open(_method: string, url: string) {
+                this.url = url;
+            }
+            setRequestHeader() {}
+            getResponseHeader() {
+                return null;
+            }
+            abort() {
+                aborted += 1;
+                this.onabort?.();
+            }
+            send() {
+                sends.push(this.url);
+            }
+        }
+        vi.stubGlobal('XMLHttpRequest', Hanging);
+        try {
+            const first = call('driveUploadSend', {
+                objectId: D,
+                index: 0,
+                url: 'https://store/part/0',
+            });
+            await vi.waitFor(() => expect(sends).toEqual(['https://store/part/0']));
+            await expect(
+                call('driveUploadSend', {
+                    objectId: D,
+                    index: 0,
+                    url: 'https://store/part/0-twice',
+                }),
+            ).rejects.toThrow('already on its way');
+            await expect(call('driveUploadCancel', { objectId: D })).resolves.toEqual({
+                cancelled: 1,
+            });
+            expect(aborted).toBe(1);
+            await expect(first).resolves.toMatchObject({ ok: false, cancelled: true });
+            expect(sends).toEqual(['https://store/part/0']);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    test('an address the browser will not open fails the send, and the part may be sent again', async () => {
+        const { call } = await preparedTwoParts();
+        const sent: string[] = [];
+        class Picky {
+            upload = { onprogress: null };
+            status = 0;
+            timeout = 0;
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            ontimeout: (() => void) | null = null;
+            onabort: (() => void) | null = null;
+            private url = '';
+            open(_method: string, url: string) {
+                if (!url.startsWith('https://')) throw new SyntaxError('Invalid URL');
+                this.url = url;
+            }
+            setRequestHeader() {}
+            getResponseHeader(name: string) {
+                return name === 'ETag' ? '"etag"' : null;
+            }
+            abort() {
+                this.onabort?.();
+            }
+            send() {
+                sent.push(this.url);
+                this.status = 200;
+                queueMicrotask(() => this.onload?.());
+            }
+        }
+        vi.stubGlobal('XMLHttpRequest', Picky);
+        try {
+            // Answered, not left waiting (which the page would take for a stalled worker).
+            await expect(
+                call('driveUploadSend', { objectId: D, index: 0, url: 'not a url' }),
+            ).rejects.toThrow('could not be sent');
+            await expect(
+                call('driveUploadSend', { objectId: D, index: 0, url: 'https://store/part/0' }),
+            ).resolves.toMatchObject({ ok: true });
+            expect(sent).toEqual(['https://store/part/0']);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+});
+
+describe('a part on a line that is slow or silent', () => {
+    test('the worker says it is alive while the PUT is out, waits as long as bytes move, and gives up after a silence', async () => {
+        const { session, call, grant } = await unlockedSession();
+        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveCreateNodes', {
+            workspaceId: WS,
+            nodes: [
+                {
+                    id: A,
+                    kind: 'folder',
+                    parentId: WS,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 1,
+                    metadata: meta('Drive'),
+                },
+                {
+                    id: B,
+                    kind: 'file',
+                    parentId: A,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 2,
+                    metadata: meta('big.bin'),
+                },
+            ],
+        });
+        const size = CHUNK_SIZE + 3;
+        await call('driveUploadPrepare', {
+            workspaceId: WS,
+            nodeId: B,
+            versionId: C,
+            objectId: D,
+            plaintextSize: size,
+            thumbnail: null,
+        });
+        await call('driveUploadEncrypt', {
+            objectId: D,
+            file: new Blob([new Uint8Array(size).fill(5)]),
+            index: 0,
+        });
+        let line: { progress: (loaded: number) => void } | null = null;
+        let aborted = 0;
+        class Line {
+            upload: { onprogress: ((event: { loaded: number }) => void) | null } = {
+                onprogress: null,
+            };
+            status = 0;
+            timeout = 0;
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            ontimeout: (() => void) | null = null;
+            onabort: (() => void) | null = null;
+            open() {}
+            setRequestHeader() {}
+            getResponseHeader() {
+                return null;
+            }
+            abort() {
+                aborted += 1;
+                this.onabort?.();
+            }
+            send() {
+                line = { progress: (loaded) => this.upload.onprogress?.({ loaded }) };
+            }
+        }
+        vi.stubGlobal('XMLHttpRequest', Line);
+        vi.useFakeTimers({
+            toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+        });
+        try {
+            const heard: number[] = [];
+            const heardAt: number[] = [];
+            const sentAt = Date.now();
+            let settled = false;
+            const sending = session
+                .handle(
+                    {
+                        id: 1_000,
+                        operation: 'driveUploadSend',
+                        input: { objectId: D, index: 0, url: 'https://store/part/0' },
+                    },
+                    {
+                        progress: (value) => {
+                            heard.push((value as { loaded: number }).loaded);
+                            heardAt.push(Date.now());
+                        },
+                    },
+                )
+                .finally(() => (settled = true));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(line).not.toBeNull();
+            // Nothing moves yet (the browser may hold it for a connection): the worker still speaks.
+            await vi.advanceTimersByTimeAsync(PART_HEARTBEAT_MS);
+            expect(heard).toEqual([0]);
+            // Bytes move just before the silence would end it: the wait starts again from there.
+            await vi.advanceTimersByTimeAsync(PART_SILENCE_MS - PART_HEARTBEAT_MS - 1_000);
+            line!.progress(4_096);
+            await vi.advanceTimersByTimeAsync(PART_SILENCE_MS - 1_000);
+            expect(settled).toBe(false);
+            expect(aborted).toBe(0);
+            expect(heard.at(-1)).toBe(4_096);
+            // Then a whole silence: given up as a timeout, to be tried again, not as a pause.
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(aborted).toBe(1);
+            await expect(sending).resolves.toEqual({
+                ok: false,
+                status: 0,
+                retryable: true,
+                message: 'The storage server timed out.',
+            });
+            // All along, the page never went as long as its watch (120 s) without hearing from it.
+            const times = [sentAt, ...heardAt, Date.now()];
+            const gaps = times.slice(1).map((at, i) => at - times[i]!);
+            expect(Math.max(...gaps)).toBeLessThan(120_000);
+            // Answered: the worker says nothing more about it.
+            const said = heard.length;
+            await vi.advanceTimersByTimeAsync(PART_HEARTBEAT_MS * 3);
+            expect(heard).toHaveLength(said);
+        } finally {
+            vi.useRealTimers();
             vi.unstubAllGlobals();
         }
     });
