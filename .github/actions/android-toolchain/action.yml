@@ -5,6 +5,13 @@ description: >-
     core must be built with too), build-tools for apksigner and aapt2, Rust's Android targets and
     cargo-ndk. The runner's Android SDK, its accepted licences and its stable Rust are used as
     they come; Gradle fetches the platform it compiles against. Run after actions/checkout.
+    With native false (release-apk.sh from a bundle, which builds nothing), only the JDK, Bun
+    and build-tools.
+
+inputs:
+    native:
+        description: The NDK, Rust's Android targets and cargo-ndk, for building the app and its core.
+        default: 'true'
 
 runs:
     using: composite
@@ -21,7 +28,14 @@ runs:
         # the core would be built with one NDK and stripped by AGP with another.
         - name: NDK and build-tools
           shell: bash
+          env:
+              NATIVE: ${{ inputs.native }}
           run: |
+              if [[ "$NATIVE" != true ]]; then
+                  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;37.0.0" > /dev/null
+                  echo "build-tools 37.0.0"
+                  exit 0
+              fi
               ndk=$(sed -n 's/^[[:space:]]*ndkVersion = "\([0-9.]*\)".*/\1/p' apps/android/app/build.gradle.kts)
               [[ -n "$ndk" ]] || { echo "::error::No ndkVersion in apps/android/app/build.gradle.kts"; exit 1; }
               "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" "build-tools;37.0.0" "platforms;android-37.2" > /dev/null
@@ -34,6 +48,7 @@ runs:
               echo "NDK $ndk, build-tools 37.0.0, platform 37.2"
         # No build cache on purpose: what these jobs build is signed and shipped.
         - name: Rust Android targets and cargo-ndk
+          if: inputs.native == 'true'
           shell: bash
           run: |
               rustup target add aarch64-linux-android x86_64-linux-android

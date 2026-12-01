@@ -26,19 +26,19 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
 
 ## Documents and scripts
 
-| Document                                 | What it's for                                                                                                                                                 |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [checklist.md](checklist.md)             | The list for the first submission, done; kept as a reference.                                                                                                 |
-| [apple.md](apple.md)                     | Apple, click by click: enrollment, signing, App Store Connect, TestFlight, review.                                                                            |
-| [google.md](google.md)                   | Google Play, click by click: developer account, app content, internal testing, production.                                                                    |
-| [signing.md](signing.md)                 | Certificates, bundle IDs, the app group, the Android upload key, and where the Team ID and fingerprints go.                                                   |
-| [store-listing.md](store-listing.md)     | Ready-to-paste copy, the screenshot plan, and what the apps may say about plans.                                                                              |
-| [privacy-answers.md](privacy-answers.md) | Apple App Privacy and Google Data safety answers, each with its reason from the code; the iOS privacy manifest.                                               |
-| [google-play-ci.md](google-play-ci.md)   | The Android release workflow: each release's bundle to Google Play internal testing, promotion to production, and its one-time setup.                         |
-| `scripts/release-wizard.sh`              | Walks you through the steps only you can do, one at a time, and checks what a Mac can check. Run it again any time.                                           |
-| `scripts/store-screenshots.sh`           | Takes the store screenshots from the simulator and emulator, guided.                                                                                          |
-| `bun run ios:archive`                    | Archives and uploads the iPhone app (`apps/ios/scripts/archive.sh`), at package.json's version and the commit's build number.                                 |
-| `bun run android:bundle`                 | Builds the signed Android App Bundle (`apps/android/scripts/bundle-release.sh`), versioned the same way.                                                      |
-| `bun run android:release-apk vX.Y.Z`     | After the bundle: builds the tag's APK with the same key and version code and attaches it to the GitHub release (`apps/android/scripts/release-apk.sh`).      |
-| `bun run ios:release-ipa vX.Y.Z`         | Builds the tag's unsigned IPA for sideloading tools (AltStore, SideStore, iloader) and attaches it to the GitHub release (`apps/ios/scripts/release-ipa.sh`). |
-| `bun run --cwd apps/web store:graphics`  | Remakes the Play icon and feature graphic in `assets/`.                                                                                                       |
+| Document                                 | What it's for                                                                                                                                                                       |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [checklist.md](checklist.md)             | The list for the first submission, done; kept as a reference.                                                                                                                       |
+| [apple.md](apple.md)                     | Apple, click by click: enrollment, signing, App Store Connect, TestFlight, review.                                                                                                  |
+| [google.md](google.md)                   | Google Play, click by click: developer account, app content, internal testing, production.                                                                                          |
+| [signing.md](signing.md)                 | Certificates, bundle IDs, the app group, the Android upload key, and where the Team ID and fingerprints go.                                                                         |
+| [store-listing.md](store-listing.md)     | Ready-to-paste copy, the screenshot plan, and what the apps may say about plans.                                                                                                    |
+| [privacy-answers.md](privacy-answers.md) | Apple App Privacy and Google Data safety answers, each with its reason from the code; the iOS privacy manifest.                                                                     |
+| [google-play-ci.md](google-play-ci.md)   | The Android release workflow: each release's bundle to Google Play internal testing, promotion to production, and its one-time setup.                                               |
+| `scripts/release-wizard.sh`              | Walks you through the steps only you can do, one at a time, and checks what a Mac can check. Run it again any time.                                                                 |
+| `scripts/store-screenshots.sh`           | Takes the store screenshots from the simulator and emulator, guided.                                                                                                                |
+| `bun run ios:archive`                    | Archives and uploads the iPhone app (`apps/ios/scripts/archive.sh`), at package.json's version and the commit's build number.                                                       |
+| `bun run android:bundle`                 | Builds the signed Android App Bundle (`apps/android/scripts/bundle-release.sh`), versioned the same way.                                                                            |
+| `bun run android:release-apk vX.Y.Z`     | After the bundle: makes the tag's APK (from the bundle, if given) with the same key and version code and attaches it to the GitHub release (`apps/android/scripts/release-apk.sh`). |
+| `bun run ios:release-ipa vX.Y.Z`         | Builds the tag's unsigned IPA for sideloading tools (AltStore, SideStore, iloader) and attaches it to the GitHub release (`apps/ios/scripts/release-ipa.sh`).                       |
+| `bun run --cwd apps/web store:graphics`  | Remakes the Play icon and feature graphic in `assets/`.                                                                                                                             |

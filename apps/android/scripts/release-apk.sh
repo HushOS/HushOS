@@ -2,14 +2,19 @@
 # Builds the Android APK of a release and attaches it to the GitHub release, for phones without
 # Google Play. Run it after the Play bundle of the same tag (CONTRIBUTING.md, Releasing):
 #
-#   apps/android/scripts/release-apk.sh v1.2.3      # or: bun run android:release-apk v1.2.3
+#   apps/android/scripts/release-apk.sh v1.2.3 app-release.aab   # from the tag's Play bundle
+#   apps/android/scripts/release-apk.sh v1.2.3                   # or: build the tag again
+#   (bun run android:release-apk v1.2.3 [app-release.aab])
 #
 # .github/workflows/android-release.yml runs it on Linux once Google Play has the bundle, with
-# the key in the HUSHOS_UPLOAD_* variables (no keychain) and the runner's ANDROID_HOME.
+# that bundle, the key in the HUSHOS_UPLOAD_* variables (no keychain) and the runner's ANDROID_HOME.
 #
-# It builds in a temporary worktree at the tag, the Rust core included, whatever this checkout
-# has checked out, and refuses a tag whose package.json names another version. versionName is
-# that version and versionCode is scripts/build-number.sh --store at the tag, the Play bundle's.
+# Given the bundle, it makes the universal APK from it with bundletool (the version pinned below,
+# fetched once and checked by its SHA-256), signed with the upload key: the same code and
+# resources Play got, in about a minute. Without one, it builds the tag in a temporary worktree,
+# the Rust core included, whatever this checkout has checked out. Either way it refuses a tag
+# whose package.json names another version, and an APK whose versionName is not that version or
+# whose versionCode is not scripts/build-number.sh --store at the tag, the Play bundle's.
 # The upload key comes as for bundle-release.sh: storeFile and keyAlias from this checkout's
 # apps/android/keystore.properties (or the HUSHOS_UPLOAD_* variables), the password from
 # HUSHOS_UPLOAD_STORE_PASSWORD or the keychain item "hushos-android-upload". Nothing secret is
@@ -20,12 +25,19 @@
 # the Android section of the release's notes (scripts/release-notes-section.sh; the iOS section is
 # apps/ios/scripts/release-ipa.sh's), so it can run again. The files stay in apps/android/build/release-apk.
 set -euo pipefail
+BUNDLETOOL_VERSION=1.18.3
+BUNDLETOOL_SHA256=a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
 UPLOAD_CERT_SHA256=1B:FD:E7:01:A4:DE:68:3E:BD:7A:3F:18:2E:C6:6C:04:5D:D9:9D:5D:76:BE:67:AD:8F:44:5E:0B:84:BC:FD:F3
 PLAY_URL='https://play.google.com/store/apps/details?id=com.hushos.app'
 
-[[ $# -eq 1 && "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "usage: $0 <vX.Y.Z>" >&2; exit 1; }
+[[ ( $# -eq 1 || $# -eq 2 ) && "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "usage: $0 <vX.Y.Z> [<the tag's app-release.aab>]" >&2; exit 1; }
 TAG=$1
 VERSION=${TAG#v}
+AAB=
+if [[ $# -eq 2 ]]; then
+    [[ -s "$2" ]] || { echo "$2 does not exist or is empty" >&2; exit 1; }
+    AAB=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+fi
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 ANDROID=$ROOT/apps/android
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@21}"
@@ -72,21 +84,54 @@ unset store_password key_password
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/hushos-apk.XXXXXX")
 SRC=$WORK/src
 cleanup() {
-    git -C "$ROOT" worktree remove --force "$SRC" 2> /dev/null || true
+    [[ -n "$AAB" ]] || git -C "$ROOT" worktree remove --force "$SRC" 2> /dev/null || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
-git -C "$ROOT" worktree add --quiet --detach "$SRC" "$TAG"
 
-# Every copy of the version agrees with package.json, and the version code is the bundle's.
-(cd "$SRC" && bun scripts/check-versions.ts)
-BUILD=$("$SRC/scripts/build-number.sh" --store)
-echo "Building the HushOS $VERSION ($BUILD) APK from $TAG"
-"$SRC/apps/android/scripts/build-core.sh"
-# No daemons left behind: this is a one-off build in a directory that is about to go.
-(cd "$SRC/apps/android" && ./gradlew :app:assembleRelease -q --no-daemon \
-    -Pkotlin.compiler.execution.strategy=in-process -PbuildNumber="$BUILD")
-BUILT=$SRC/apps/android/app/build/outputs/apk/release/app-release.apk
+# The version code the Play bundle has: the commit count at the tag.
+BUILD=$("$ROOT/scripts/build-number.sh" --store "$TAG")
+if [[ -n "$AAB" ]]; then
+    # A private copy, so the bundle signed below is the one checked, whatever happens to the original.
+    cp "$AAB" "$WORK/app-release.aab"
+    AAB=$WORK/app-release.aab
+    # bundletool, once per version, kept only if its SHA-256 is the one pinned above.
+    JAR=${XDG_CACHE_HOME:-$HOME/.cache}/hushos/bundletool-all-$BUNDLETOOL_VERSION.jar
+    if [[ ! -f "$JAR" ]] || [[ "$(shasum -a 256 "$JAR" | cut -d ' ' -f 1)" != "$BUNDLETOOL_SHA256" ]]; then
+        mkdir -p "$(dirname "$JAR")"
+        curl -fsSL --retry 3 -o "$WORK/bundletool.jar" \
+            "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
+        got=$(shasum -a 256 "$WORK/bundletool.jar" | cut -d ' ' -f 1)
+        [[ "$got" == "$BUNDLETOOL_SHA256" ]] || { echo "bundletool $BUNDLETOOL_VERSION has SHA-256 $got, not $BUNDLETOOL_SHA256: not used." >&2; exit 1; }
+        mv "$WORK/bundletool.jar" "$JAR"
+    fi
+    # Only a release bundle of this tag: the upload key alone, the Firebase options, this
+    # version and versionCode, the 64-bit ABIs. bundletool would sign anything with the upload key.
+    "$ROOT/apps/android/scripts/check-bundle.sh" "$AAB" "$VERSION" "$BUILD"
+    echo "Making the HushOS $VERSION ($BUILD) APK from $(basename "$AAB") with bundletool $BUNDLETOOL_VERSION"
+    # The passwords go in files readable by this user only, never on a command line.
+    (
+        umask 077
+        printf '%s' "$HUSHOS_UPLOAD_STORE_PASSWORD" > "$WORK/store-pass"
+        printf '%s' "${HUSHOS_UPLOAD_KEY_PASSWORD:-$HUSHOS_UPLOAD_STORE_PASSWORD}" > "$WORK/key-pass"
+    )
+    java -jar "$JAR" build-apks --mode=universal --bundle="$AAB" --output="$WORK/app.apks" \
+        --ks="$HUSHOS_UPLOAD_STORE_FILE" --ks-key-alias="$HUSHOS_UPLOAD_KEY_ALIAS" \
+        --ks-pass="file:$WORK/store-pass" --key-pass="file:$WORK/key-pass"
+    rm -f "$WORK/store-pass" "$WORK/key-pass"
+    unzip -p "$WORK/app.apks" universal.apk > "$WORK/universal.apk"
+    BUILT=$WORK/universal.apk
+else
+    git -C "$ROOT" worktree add --quiet --detach "$SRC" "$TAG"
+    # Every copy of the version agrees with package.json.
+    (cd "$SRC" && bun scripts/check-versions.ts)
+    echo "Building the HushOS $VERSION ($BUILD) APK from $TAG"
+    "$SRC/apps/android/scripts/build-core.sh"
+    # No daemons left behind: this is a one-off build in a directory that is about to go.
+    (cd "$SRC/apps/android" && ./gradlew :app:assembleRelease -q --no-daemon \
+        -Pkotlin.compiler.execution.strategy=in-process -PbuildNumber="$BUILD")
+    BUILT=$SRC/apps/android/app/build/outputs/apk/release/app-release.apk
+fi
 
 # Only the upload key, and only this release's version.
 certs=$("$BUILD_TOOLS/apksigner" verify --print-certs "$BUILT")

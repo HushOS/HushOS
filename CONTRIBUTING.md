@@ -861,7 +861,7 @@ When the release is published, `.github/workflows/android-release.yml`:
 1. builds the signed bundle at the tag (`bundle-release.sh`);
 2. checks its signer, version and supported phones against the previous release's APK (`apps/android/scripts/check-bundle.sh`);
 3. puts it on Google Play's internal testing track (`apps/android/scripts/play-publish.sh`, androidpublisher edits through curl);
-4. runs `release-apk.sh` for the APK and the notes' Android section.
+4. runs `release-apk.sh` with that same checked bundle: bundletool makes the APK from it, and the notes get their Android section.
 
 The API skips Play Console's device-count review. So a change in supported phones stops at step 2, unless the workflow runs again with `-f accept-device-change=true`.
 
@@ -900,12 +900,13 @@ gh workflow run android-release.yml --ref vX.Y.Z -f action=promote
 After the tag and the GitHub release exist, in this order:
 
 1. **Store builds.** The Play bundle, unless the Android release workflow sent it: `git checkout vX.Y.Z`, `bun run android:bundle`, then upload to Google Play (docs/release/google.md). The iPhone archive the same way, with `bun run ios:archive`, unless the iOS release workflow uploaded it.
-2. **The APK.** The workflow attaches it. By hand: `bun run android:release-apk vX.Y.Z` from any up-to-date checkout of `main`.
+2. **The APK.** The workflow attaches it. By hand: `bun run android:release-apk vX.Y.Z app-release.aab` with the tag's Play bundle, or without the bundle to build the tag again, from any up-to-date checkout of `main`.
 3. **The unsigned IPA** for sideloading (AltStore, SideStore, iloader), unless the iOS release workflow attached it: `bun run ios:release-ipa vX.Y.Z`.
 
 `android:release-apk`:
 
-- builds the tag in a temporary worktree, and refuses a tag whose `package.json` names another version;
+- given the bundle, makes the universal APK from it with bundletool (pinned by version and SHA-256), so the APK carries the code Play got; without it, builds the tag in a temporary worktree;
+- refuses a tag whose `package.json` names another version, and an APK with another version name or code;
 - signs with the upload key (as `android:bundle` gets it), at the Play bundle's version code, and refuses any other signing certificate;
 - uploads `HushOS-X.Y.Z.apk` and its `.sha256` to the release, replacing earlier ones;
 - writes the notes' **Android** section: the APK, its SHA-256, the upload certificate's SHA-256, how to check them, and why switching between Play and the APK needs an uninstall (different signing keys).
