@@ -31,7 +31,7 @@ import {
     readCatalogue,
 } from '@/lib/billing/billing';
 import { createIsomorphicFn } from '@tanstack/react-start';
-import { type HomeQuote, quoteWithin } from '@/lib/billing/home-quote';
+import { type HomeQuote, quoteWithin, type StartingPrice } from '@/lib/billing/home-quote';
 import { moneyFontLinks } from '@/lib/platform/fonts';
 
 /* The price line's box, the same while it loads: two lines on a phone, where it wraps, one above. */
@@ -349,7 +349,7 @@ function LandingPage() {
                                     {(quote) =>
                                         quote ? (
                                             <>
-                                                <PriceLine quote={quote} />
+                                                {quote.price && <PriceLine price={quote.price} />}
                                                 <SeedCatalogue quote={quote} />
                                             </>
                                         ) : null
@@ -554,7 +554,7 @@ function LandingPage() {
                                           a: (
                                               <Suspense fallback={item.a}>
                                                   <Await promise={price}>
-                                                      {(quote) => costAnswer(quote?.line)}
+                                                      {(quote) => costAnswer(quote?.price?.line)}
                                                   </Await>
                                               </Suspense>
                                           ),
@@ -564,7 +564,7 @@ function LandingPage() {
                         />
                         <Suspense fallback={null}>
                             <Await promise={price}>
-                                {(quote) => <FaqData price={quote?.line} />}
+                                {(quote) => <FaqData price={quote?.price?.line} />}
                             </Await>
                         </Suspense>
                     </div>
@@ -595,12 +595,12 @@ function LandingPage() {
 }
 
 /* The hero's price line. Its currency glyph (₹, say) is preloaded as on /pricing. */
-function PriceLine({ quote }: { quote: HomeQuote }) {
-    for (const link of moneyFontLinks(quote.currency))
+function PriceLine({ price }: { price: StartingPrice }) {
+    for (const link of moneyFontLinks(price.currency))
         preload(link.href, { as: 'font', type: link.type, crossOrigin: link.crossOrigin });
     return (
         <p className={cn(PRICE_LINE, 'text-foreground max-sm:text-center')}>
-            {quote.paid}{' '}
+            {price.paid}{' '}
             <Link
                 to="/pricing"
                 className="font-semibold text-primary underline-offset-4 hover:text-primary-hover hover:underline"
