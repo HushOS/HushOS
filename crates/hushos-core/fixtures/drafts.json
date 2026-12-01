@@ -108,5 +108,28 @@
             "openedText": "same",
             "offer": "same"
         }
-    ]
+    ],
+    "tableDraft": {
+        "frame": {
+            "baseVersionId": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+            "encoding": "utf-8-bom",
+            "lineEnding": "crlf",
+            "mixed": true,
+            "savedAt": 1763650440000
+        },
+        "text": "Name;Note\nApple;\"two\nlines\"\n",
+        "selection": {
+            "from": 5,
+            "to": 9
+        },
+        "sourceVersionId": "4e3d2c1b-0a9f-4e8d-9c7b-6a5f4e3d2c1b",
+        "table": {
+            "delimiter": ";",
+            "quote": "\"",
+            "recordBreak": "crlf",
+            "cellBreak": "lf",
+            "breaksKept": true
+        }
+    },
+    "tableRecord": "{\"v\":1,\"savedAt\":1763650440000,\"sealed\":\"AaChoqOkpaanqKmqq6ytrq-wsbKztLW2txq4OntlIoykt_rr25VAb96GT88knyionYIIcQvXQCUND-A8YWzwaD9KBwABDMF-too7kset4jyezXsnuxRIS5QUiA2gWJnlQ3ohrMx8uJNVNH9c3SpQgZmHtYc_ZU0l4AMir2JcKiTB698PcnNRPk4CoSg1JGdzug_91-iguHlDPyfdd2hFdiMMLBs_T3WyJid1ND_gzyoT8us0E20SaVQ\"}"
 }

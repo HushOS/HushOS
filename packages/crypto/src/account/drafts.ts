@@ -31,8 +31,9 @@ import { decode, encode } from '../primitives/keys';
  * (device-store.ts). Plaintext: a 32-bit big-endian length, then that many bytes of header, the
  * compact JSON [base,encoding,lineEnding,mixed,from,to,source] (the version the text started
  * from, the session's save format, the selection's ends as UTF-16 offsets with 0xFFFFFFFF for
- * none, and the version the session first read its text from, "" for none), then the text in
- * UTF-8.
+ * none, and the version the session first read its text from, "" for none), and for a table
+ * an eighth: its dialect as five letters (tableCode), then the text in UTF-8. A draft of plain
+ * text has seven, as before.
  *
  * Runs in the crypto worker (session.ts, driveDraftSeal and friends): the root never reaches
  * the page.
@@ -78,12 +79,71 @@ export type DraftFrame = {
 /* UTF-16 offsets, as CodeMirror, UITextView and EditText count them. */
 export type DraftSelection = { from: number; to: number };
 
+/*
+ * A table's dialect, as the session found it when the file opened (the editor's table-edit.ts
+ * TableDialect): restored with the draft, so a draft saved after the file changed elsewhere is still
+ * written, and read, the way it was typed.
+ */
+export type DraftTable = {
+    delimiter: string;
+    quote: string;
+    recordBreak: DraftLineEnding;
+    cellBreak: DraftLineEnding;
+    breaksKept: boolean;
+};
+/*
+ * In the header as five letters, since its strings are plain printable ASCII without quotes: the
+ * delimiter (c comma, s semicolon, t tab, p pipe), the quote (d double, s single), the row break and
+ * the in-cell break (l LF, c CRLF), and 1 or 0 for whether each break is kept.
+ */
+const TABLE_DELIMITERS: Record<string, string> = { ',': 'c', ';': 's', '\t': 't', '|': 'p' };
+const TABLE_QUOTES: Record<string, string> = { '"': 'd', "'": 's' };
+const letterOf = (table: Record<string, string>, value: string) =>
+    Object.hasOwn(table, value) ? table[value]! : null;
+const valueOf = (table: Record<string, string>, letter: string | undefined) =>
+    Object.keys(table).find((value) => table[value] === letter) ?? null;
+
+function tableCode(table: DraftTable) {
+    const delimiter = letterOf(TABLE_DELIMITERS, table.delimiter);
+    const quote = letterOf(TABLE_QUOTES, table.quote);
+    if (!delimiter || !quote) throw new CryptoError('Invalid table.');
+    if (
+        !DRAFT_LINE_ENDINGS.includes(table.recordBreak) ||
+        !DRAFT_LINE_ENDINGS.includes(table.cellBreak)
+    )
+        throw new CryptoError('Invalid table.');
+    const brk = (ending: DraftLineEnding) => (ending === 'crlf' ? 'c' : 'l');
+    return `${delimiter}${quote}${brk(table.recordBreak)}${brk(table.cellBreak)}${table.breaksKept ? 1 : 0}`;
+}
+
+function tableOf(code: string): DraftTable {
+    const [d, q, row, cell, kept] = code.split('');
+    const delimiter = valueOf(TABLE_DELIMITERS, d);
+    const quote = valueOf(TABLE_QUOTES, q);
+    const ending = (c: string | undefined): DraftLineEnding => {
+        if (c === 'l') return 'lf';
+        if (c === 'c') return 'crlf';
+        throw unreadable();
+    };
+    if (code.length !== 5 || !delimiter || !quote || (kept !== '0' && kept !== '1'))
+        throw unreadable();
+    return {
+        delimiter,
+        quote,
+        recordBreak: ending(row),
+        cellBreak: ending(cell),
+        breaksKept: kept === '1',
+    };
+}
+
 /* `sourceVersionId`: the version the session first read its text from, what a copy is signed from. */
 export type Draft = {
     frame: DraftFrame;
     text: string;
     selection: DraftSelection | null;
     sourceVersionId: string | null;
+    /* A table's dialect; absent for plain text. */
+    table?: DraftTable;
 };
 
 /* A draft that does not open: another account's, another file's, damaged or changed. */
@@ -186,6 +246,7 @@ function header(draft: Draft, frame: DraftFrame) {
         draft.selection ? offset(draft.selection.from) : NO_OFFSET,
         draft.selection ? offset(draft.selection.to) : NO_OFFSET,
         source,
+        ...(draft.table ? [tableCode(draft.table)] : []),
     ]);
 }
 
@@ -291,8 +352,9 @@ export async function openDraft(root: Uint8Array, where: DraftPlace, record: str
         } catch {
             throw unreadable();
         }
-        if (parts.length !== 7) throw unreadable();
-        const [base, encoding, lineEnding, mixed, from, to, source] = parts;
+        if (parts.length !== 7 && parts.length !== 8) throw unreadable();
+        const [base, encoding, lineEnding, mixed, from, to, source, table] = parts;
+        if (parts.length === 8 && typeof table !== 'string') throw unreadable();
         if (mixed !== 0 && mixed !== 1) throw unreadable();
         if (
             typeof from !== 'number' ||
@@ -330,6 +392,7 @@ export async function openDraft(root: Uint8Array, where: DraftPlace, record: str
             selection: from === NO_OFFSET ? null : { from, to },
             sourceVersionId: source || null,
         };
+        if (typeof table === 'string') draft.table = tableOf(table);
         return draft;
     } finally {
         plaintext.fill(0);

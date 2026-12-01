@@ -27,6 +27,7 @@ const NAMES = [
     'long.md',
     'scroll.md',
     'diagram.md',
+    'people.tsv',
 ];
 const FILES = NAMES.length;
 
@@ -66,7 +67,9 @@ async function editAndClose(p: Page, name: string) {
 }
 
 /* The editor's own modules (production chunk names): none of them may come before an Edit. */
-const EDITOR_ONLY = ['text-editor', 'editor-preview', 'text-check.worker'].map(appModule);
+const EDITOR_ONLY = ['text-editor', 'editor-preview', 'text-check.worker', 'table-grid'].map(
+    appModule,
+);
 
 test('the editor’s code comes whole with the first Edit, the same for every kind of file, and nothing after', async ({
     browserName,
@@ -88,7 +91,7 @@ test('the editor’s code comes whole with the first Edit, the same for every ki
     // A later Edit of any other kind fetches nothing the first didn't, so what a device fetches
     // never says which kind was edited.
     const known = new Set([...preloaded, ...first]);
-    for (const name of ['settings.yaml', 'main.rs', 'Cargo.toml', 'preview.md']) {
+    for (const name of ['settings.yaml', 'main.rs', 'Cargo.toml', 'preview.md', 'people.tsv']) {
         const fetched = await scriptsDuring(page, () => editAndClose(page, name));
         expect(
             [...fetched].filter((url) => !known.has(url)),

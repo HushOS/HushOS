@@ -33,6 +33,7 @@ use crate::primitives::bytes::{decode, encode, random, NONCE_BYTES, TAG_BYTES};
 use crate::primitives::canonical::{encode_statement, parse_statement, uuid};
 use crate::primitives::envelope::{open_with_nonce, seal_with_nonce};
 use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::tools::table_edit::TableDialect;
 use crate::tools::text_edit::{LineEnding, TextEncoding, TextFormat};
 use crate::trust::contacts::hkdf;
 use serde_json::{json, Value};
@@ -109,6 +110,52 @@ pub struct Draft {
     /// The version the session first read its text from: what a copy is signed
     /// from. `None` when it couldn't be told.
     pub source_version_id: Option<String>,
+    /// A table's dialect, as the session found it when the file opened: restored
+    /// with the draft, so a draft saved after the file changed elsewhere is still
+    /// read and written the way it was typed. `None` for plain text.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub table: Option<TableDialect>,
+}
+
+/*
+ * A table's dialect in the header as five letters (its strings are plain printable ASCII without
+ * quotes): the delimiter (c comma, s semicolon, t tab, p pipe), the quote (d double, s single), the
+ * row break and the in-cell break (l LF, c CRLF), and 1 or 0 for whether each break is kept.
+ */
+const TABLE_DELIMITERS: [(&str, char); 4] = [(",", 'c'), (";", 's'), ("\t", 't'), ("|", 'p')];
+const TABLE_QUOTES: [(&str, char); 2] = [("\"", 'd'), ("'", 's')];
+
+fn table_code(table: &TableDialect) -> CoreResult<String> {
+    let letter = |list: &[(&str, char)], value: &str| list.iter().find(|(v, _)| *v == value).map(|(_, l)| *l);
+    let delimiter = letter(&TABLE_DELIMITERS, &table.delimiter).ok_or_else(|| input("Invalid table."))?;
+    let quote = letter(&TABLE_QUOTES, &table.quote).ok_or_else(|| input("Invalid table."))?;
+    let brk = |ending: LineEnding| if ending == LineEnding::Crlf { 'c' } else { 'l' };
+    let kept = if table.breaks_kept { '1' } else { '0' };
+    Ok([delimiter, quote, brk(table.record_break), brk(table.cell_break), kept].iter().collect())
+}
+
+fn table_of(code: &str) -> Option<TableDialect> {
+    let letters: Vec<char> = code.chars().collect();
+    let [d, q, row, cell, kept] = letters.as_slice() else { return None };
+    let value = |list: &[(&str, char)], letter: char| {
+        list.iter().find(|(_, l)| *l == letter).map(|(v, _)| v.to_string())
+    };
+    let ending = |letter: char| match letter {
+        'l' => Some(LineEnding::Lf),
+        'c' => Some(LineEnding::Crlf),
+        _ => None,
+    };
+    Some(TableDialect {
+        delimiter: value(&TABLE_DELIMITERS, *d)?,
+        quote: value(&TABLE_QUOTES, *q)?,
+        record_break: ending(*row)?,
+        cell_break: ending(*cell)?,
+        breaks_kept: match kept {
+            '1' => true,
+            '0' => false,
+            _ => return None,
+        },
+    })
 }
 
 struct Place {
@@ -276,7 +323,7 @@ fn header(draft: &Draft, frame: &DraftFrame) -> CoreResult<Vec<u8>> {
         }
         None => String::new(),
     };
-    encode_statement(&[
+    let mut parts = vec![
         json!(frame.base_version_id),
         json!(encoding_name(frame.format.encoding)),
         json!(line_ending_name(frame.format.line_ending)),
@@ -284,7 +331,12 @@ fn header(draft: &Draft, frame: &DraftFrame) -> CoreResult<Vec<u8>> {
         json!(from),
         json!(to),
         json!(source),
-    ])
+    ];
+    // A draft of plain text has seven, as before tables.
+    if let Some(table) = &draft.table {
+        parts.push(json!(table_code(table)?));
+    }
+    encode_statement(&parts)
 }
 
 fn plaintext(draft: &Draft, frame: &DraftFrame) -> CoreResult<Zeroizing<Vec<u8>>> {
@@ -333,6 +385,7 @@ fn seal_draft_with_nonce(account_key: &[u8], at: &Place, draft: &Draft, nonce: &
 ///     text: "Unsaved words".into(),
 ///     selection: Some(DraftSelection { from: 3, to: 3 }),
 ///     source_version_id: Some("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d".into()),
+///     table: None,
 /// };
 /// let record = draft_seal(key.clone(), user.into(), workspace.into(), node.into(), draft.clone())?;
 /// assert!(!record.contains(node) && !record.contains("9a8b7c6d"));
@@ -420,9 +473,13 @@ pub fn draft_open(
     let length = u32::from_be_bytes([body[0], body[1], body[2], body[3]]) as usize;
     let head = body.get(4..4 + length).ok_or_else(refused)?;
     let parts = parse_statement(head, "draft").map_err(|_| refused())?;
-    if parts.len() != 7 {
+    if parts.len() != 7 && parts.len() != 8 {
         return Err(refused());
     }
+    let table = match parts.get(7) {
+        Some(code) => Some(table_of(code.as_str().ok_or_else(refused)?).ok_or_else(refused)?),
+        None => None,
+    };
     let format = TextFormat {
         encoding: encoding_of(text_field(&parts, 1)?).ok_or_else(refused)?,
         line_ending: line_ending_of(text_field(&parts, 2)?).ok_or_else(refused)?,
@@ -455,6 +512,7 @@ pub fn draft_open(
         selection: (from != u64::from(NO_OFFSET))
             .then_some(DraftSelection { from: from as u32, to: to as u32 }),
         source_version_id,
+        table,
     })
 }
 
@@ -566,6 +624,7 @@ mod tests {
             text: text.into(),
             selection: None,
             source_version_id: Some("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d".into()),
+            table: None,
         }
     }
 
@@ -596,6 +655,13 @@ mod tests {
                 to: selection["to"].as_u64().unwrap() as u32,
             }),
             source_version_id: value["sourceVersionId"].as_str().map(str::to_owned),
+            table: value["table"].as_object().map(|table| TableDialect {
+                delimiter: table["delimiter"].as_str().unwrap().into(),
+                quote: table["quote"].as_str().unwrap().into(),
+                record_break: line_ending_of(table["recordBreak"].as_str().unwrap()).unwrap(),
+                cell_break: line_ending_of(table["cellBreak"].as_str().unwrap()).unwrap(),
+                breaks_kept: table["breaksKept"].as_bool().unwrap(),
+            }),
         }
     }
 
@@ -649,6 +715,31 @@ mod tests {
                 .unwrap();
         assert_eq!(opened, draft);
         assert_eq!(draft_saved_at(s(&f, "record")), Some(draft.frame.saved_at));
+    }
+
+    /// A table's draft carries the dialect the session found, so it is restored as
+    /// it was typed even after the file changed elsewhere; plain text's has none.
+    #[test]
+    fn a_tables_draft_carries_its_dialect_byte_for_byte_with_the_web() {
+        let f = fixture();
+        let root = decode("key", &s(&f, "accountKey"), Some(32)).unwrap();
+        let nonce = decode("nonce", &s(&f, "nonce"), Some(NONCE_BYTES)).unwrap();
+        let draft = fixture_draft(&f["tableDraft"]);
+        assert!(draft.table.is_some());
+        let at = place(&s(&f, "userId"), &s(&f, "workspaceId"), &s(&f, "nodeId")).unwrap();
+        assert_eq!(seal_draft_with_nonce(&root, &at, &draft, &nonce).unwrap(), s(&f, "tableRecord"));
+        let opened = draft_open(
+            root.clone(),
+            s(&f, "userId"),
+            s(&f, "workspaceId"),
+            s(&f, "nodeId"),
+            s(&f, "tableRecord"),
+        )
+        .unwrap();
+        assert_eq!(opened, draft);
+        let plain = draft_open(root, s(&f, "userId"), s(&f, "workspaceId"), s(&f, "nodeId"), s(&f, "record"))
+            .unwrap();
+        assert_eq!(plain.table, None);
     }
 
     #[test]

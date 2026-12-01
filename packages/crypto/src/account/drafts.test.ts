@@ -48,6 +48,8 @@ const fixture = JSON.parse(
     associatedData: string;
     nonce: string;
     record: string;
+    tableDraft: Draft;
+    tableRecord: string;
     refusals: Refusal[];
     offers: {
         name: string;
@@ -109,6 +111,16 @@ describe('sealing and opening', () => {
         );
         expect(await openDraft(root, place, fixture.record)).toEqual(fixture.draft);
         expect(draftSavedAt(fixture.record)).toBe(fixture.draft.frame.savedAt);
+    });
+
+    // A table's draft carries the dialect the session found, so it is restored as it was typed even
+    // after the file changed elsewhere (another delimiter, LF where it was CRLF).
+    test('a table’s draft carries its dialect, byte for byte with the core', async () => {
+        expect(await sealDraft(root, place, fixture.tableDraft, decode(fixture.nonce, 24))).toBe(
+            fixture.tableRecord,
+        );
+        expect(await openDraft(root, place, fixture.tableRecord)).toEqual(fixture.tableDraft);
+        expect((await openDraft(root, place, fixture.record)).table).toBeUndefined();
     });
 
     test('a draft moved to another account, file or time, or changed, does not open', async () => {

@@ -5,8 +5,8 @@ import { expect, type Browser, type Page } from '@playwright/test';
 import { grip, landedOnHome, newContext, registerAccount } from './helpers';
 
 /*
- * What the editing specs share (editing-files, editing-preview, editing-conflicts and
- * editing-access): the steps a person takes in the editor, and the files they edit. Each spec
+ * What the editing specs share (editing-files, editing-preview, editing-conflicts,
+ * editing-access and editing-tables): the steps a person takes in the editor, and the files they edit. Each spec
  * makes its own account and uploads only the files its tests use, so the four run on workers
  * of their own and CI's shards can balance them; one serial file of them all was the longest
  * file of the suite.
@@ -24,10 +24,13 @@ export const write = (name: string, bytes: string | Uint8Array) => {
     return path;
 };
 
+export const grid = (p: Page) => p.getByRole('grid', { name: /^Table of / });
+
+/* Opens `name` in the editor: its text, or for a table named as one, its Table tab. */
 export async function openEditor(p: Page, name: string) {
     await row(p, name).getByRole('link', { name, exact: true }).click();
     await dialog(p).getByRole('button', { name: 'Edit', exact: true }).click();
-    await expect(editor(p)).toBeVisible({ timeout: 60_000 });
+    await expect(editor(p).or(grid(p))).toBeVisible({ timeout: 60_000 });
 }
 
 /* Replaces the whole text, as a person selecting everything and typing would. */
@@ -128,6 +131,28 @@ const FIXTURES: Record<string, (origin: string) => string | Uint8Array> = {
     'main.rs': () => 'fn main() {\n    println!("hi");\n}\n',
     'Cargo.toml': () => '[package]\nname = "hushos"\n',
     'scroll.md': () => scrollText(),
+    // Tables (editing-tables): Excel's semicolons with a byte order mark, CRLF rows and an LF inside
+    // a quoted cell, a formula-looking cell; quoted cells with doubled quotes and delimiters; an
+    // uneven TSV; one past the Table tab's 100,000 rows; plain text that reads as a table.
+    'prices.csv': () =>
+        Uint8Array.from([
+            0xef,
+            0xbb,
+            0xbf,
+            ...Buffer.from(
+                'Name;Price;Note\r\nApple;1,50;"Red; sweet"\r\nPear;2,25;\r\nCherry;3,00;"Two\nlines"\r\nTotal;=SUM(B2:B4);@risky\r\n',
+            ),
+        ]),
+    'quoted.csv': () =>
+        'id,note,amount\r\n1,"He said ""hi""\nand left",10\r\n2,"a, b, c",20\r\n3,plain,30\r\n',
+    'people.tsv': () => 'name\tcity\tage\nAnn\tOslo\t31\nBob\tRome\n',
+    'rows.csv': () => `a,b\n${'1,2\n'.repeat(100_001)}`,
+    'export.txt': () => 'a;b\nc;d\ne;f\n',
+    'typed.csv': () => 'a,b\nc,d\n',
+    'pasted.csv': () => 'a,b\nc,d\n',
+    'nogrid.csv': () => 'a,b\nc,d\n',
+    'held.csv': () => 'a,b\nc,d\n',
+    'composed.csv': () => 'a,b\nc,d\n',
     // A flowchart whose node links to the app's own origin, and a type outside the twelve pele
     // is fetched with.
     'diagram.md': (origin) => {

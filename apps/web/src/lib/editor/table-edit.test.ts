@@ -1,0 +1,353 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, test } from 'vitest';
+import {
+    columnName,
+    decodedAsIs,
+    encodeTable,
+    looksLikeFormula,
+    openTable,
+    restoredTable,
+    TABLE_MAX_COLUMNS,
+    tableFits,
+    TableDoc,
+    type TableChange,
+    type TableDialect,
+} from '@/lib/editor/table-edit';
+import { openText } from '@/lib/editor/text-edit';
+
+/*
+ * The table editor's model, held to the core's (crates/hushos-core/fixtures/table-edit-cases.json,
+ * crates/hushos-core/tests/table_edit.rs): a case that differs is a file one client opens as
+ * another table than the phones do, or saves with bytes changed that nobody touched.
+ */
+
+type Part = { hex?: string; utf8?: string; repeat?: number };
+type Expected = {
+    delimiter: string;
+    quote: string;
+    recordBreak: string;
+    cellBreak: string;
+    breaksKept: boolean;
+    byName: boolean;
+    fits: boolean;
+    rows: number;
+    columns: number;
+};
+const cases = JSON.parse(
+    readFileSync(
+        join(
+            import.meta.dirname,
+            '../../../../../crates/hushos-core/fixtures/table-edit-cases.json',
+        ),
+        'utf8',
+    ),
+) as {
+    open: {
+        name: string;
+        file: string;
+        mime?: string;
+        bytes: Part[];
+        withinMs?: number;
+        table: Expected | null;
+    }[];
+    cells: {
+        name: string;
+        text: string;
+        delimiter?: string;
+        quote?: string;
+        rows: string[][];
+        columns: number;
+        formulas?: [number, number][];
+    }[];
+    formulas: { value: string; formula: boolean }[];
+    edits: {
+        name: string;
+        text: string;
+        delimiter: string;
+        quote: string;
+        op: string;
+        args: (number | string)[];
+        change: TableChange | null;
+        after: string;
+    }[];
+    saves: {
+        name: string;
+        file: string;
+        bytes: Part[];
+        ops: (number | string)[][];
+        saved: Part[];
+    }[];
+    fits: {
+        name: string;
+        text: { text: string; repeat?: number }[];
+        delimiter: string;
+        quote: string;
+        maxColumns: number;
+        fits: boolean;
+    }[];
+};
+
+function bytesOf(parts: Part[]) {
+    const pieces = parts.map((part) => {
+        const one =
+            part.hex !== undefined
+                ? Uint8Array.from(part.hex.match(/../g) ?? [], (pair) => parseInt(pair, 16))
+                : new TextEncoder().encode(part.utf8);
+        const out = new Uint8Array(one.length * (part.repeat ?? 1));
+        for (let at = 0; at < out.length; at += one.length) out.set(one, at);
+        return out;
+    });
+    const all = new Uint8Array(pieces.reduce((sum, piece) => sum + piece.length, 0));
+    let at = 0;
+    for (const piece of pieces) {
+        all.set(piece, at);
+        at += piece.length;
+    }
+    return all;
+}
+
+const same = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
+
+/* A file as the editor opens it: its text, the session's format and its table. */
+function opened(file: string, mime: string | undefined, bytes: Uint8Array) {
+    const text = openText(bytes);
+    if (!text.editable) return null;
+    const table = openTable(
+        file,
+        mime,
+        text.format,
+        text.text,
+        decodedAsIs(bytes, text.format),
+        bytes.length,
+    );
+    return table && { format: text.format, text: text.text, table };
+}
+
+const dialectOf = (delimiter = ',', quote = '"') => ({ delimiter, quote });
+
+function run(doc: TableDoc, op: string, args: (number | string)[]) {
+    const [a, b, c] = args;
+    switch (op) {
+        case 'set':
+            return doc.set(a as number, b as number, c as string);
+        case 'insertRow':
+            return doc.insertRow(a as number);
+        case 'removeRow':
+            return doc.removeRow(a as number);
+        case 'insertColumn':
+            return doc.insertColumn(a as number);
+        case 'removeColumn':
+            return doc.removeColumn(a as number);
+    }
+    throw new Error(op);
+}
+
+describe('opening', () => {
+    // A file that must fall back to Text is read without a cell index: no typed array the size of its
+    // cells is made while it opens (the index parse keeps is made of them), however fast that would be.
+    test('a file of millions of cells is read without indexing them', () => {
+        const heavy = cases.open.filter((c) => c.withinMs !== undefined);
+        expect(heavy.length).toBeGreaterThan(0);
+        const Real = globalThis.Int32Array;
+        let largest = 0;
+        globalThis.Int32Array = new Proxy(Real, {
+            construct(target, args) {
+                const made = Reflect.construct(target, args) as Int32Array;
+                largest = Math.max(largest, made.length);
+                return made;
+            },
+        });
+        try {
+            for (const c of heavy) opened(c.file, c.mime, bytesOf(c.bytes));
+        } finally {
+            globalThis.Int32Array = Real;
+        }
+        expect(largest).toBeLessThanOrEqual(64);
+    });
+
+    test.each(cases.open.map((c) => [c.name, c] as const))('%s', (_, c) => {
+        const bytes = bytesOf(c.bytes);
+        const started = performance.now();
+        const found = opened(c.file, c.mime, bytes);
+        const took = performance.now() - started;
+        if (c.withinMs !== undefined)
+            expect(took, `opened in ${took} ms`).toBeLessThanOrEqual(c.withinMs);
+        if (!c.table) return expect(found).toBeNull();
+        expect(found).not.toBeNull();
+        const { dialect, byName, fits, rows, columns } = found!.table;
+        expect({ ...dialect, byName, fits, rows, columns }).toEqual(c.table);
+    });
+
+    // Every table whose breaks are kept, written back from its text alone (the encoder, not the
+    // save state's shortcut), is its own bytes: the bytes a save after Undo writes, and the ground
+    // every edit stands on.
+    test('every table that keeps its breaks encodes back to its own bytes', () => {
+        let kept = 0;
+        for (const c of cases.open) {
+            const bytes = bytesOf(c.bytes);
+            const found = opened(c.file, c.mime, bytes);
+            if (!found?.table.dialect.breaksKept) continue;
+            expect(
+                same(encodeTable(found.format, found.table.dialect, found.text), bytes),
+                c.name,
+            ).toBe(true);
+            kept++;
+        }
+        expect(kept).toBeGreaterThanOrEqual(20);
+    });
+});
+
+describe('a one-cell edit changes only that cell', () => {
+    // Every cell of every small table in the fixture, changed alone (to a value that needs quoting):
+    // the saved bytes differ from the file's only inside that cell's own bytes.
+    test('across the fixture', () => {
+        let checked = 0;
+        for (const c of cases.open) {
+            const bytes = bytesOf(c.bytes);
+            const found = opened(c.file, c.mime, bytes);
+            if (
+                !found ||
+                !found.table.dialect.breaksKept ||
+                !found.table.fits ||
+                found.table.rows > 50
+            )
+                continue;
+            const { format, text, table } = found;
+            const encode = (part: string) => encodeTable(format, table.dialect, part);
+            const original = new TableDoc(text, table.dialect);
+            for (let row = 0; row < original.rows; row++)
+                for (let column = 0; column < original.width(row); column++) {
+                    const edited = original.set(
+                        row,
+                        column,
+                        `${original.value(row, column)}, "changed"\n`,
+                    );
+                    expect(edited).not.toBeNull();
+                    const saved = encode(edited!.doc.text);
+                    const start = encode(text.slice(0, edited!.change.from)).length;
+                    const end = encode(text.slice(0, edited!.change.to)).length;
+                    let head = 0;
+                    while (head < saved.length && saved[head] === bytes[head]) head++;
+                    let tail = 0;
+                    while (
+                        tail < saved.length &&
+                        tail < bytes.length &&
+                        saved[saved.length - 1 - tail] === bytes[bytes.length - 1 - tail]
+                    )
+                        tail++;
+                    expect(head, `${c.name} (${row}, ${column}) before`).toBeGreaterThanOrEqual(
+                        start,
+                    );
+                    expect(tail, `${c.name} (${row}, ${column}) after`).toBeGreaterThanOrEqual(
+                        bytes.length - end,
+                    );
+                    checked++;
+                }
+        }
+        expect(checked).toBeGreaterThanOrEqual(60);
+    });
+});
+
+describe('cells', () => {
+    test.each(cases.cells.map((c) => [c.name, c] as const))('%s', (_, c) => {
+        const doc = new TableDoc(c.text, dialectOf(c.delimiter, c.quote));
+        expect(doc.rows).toBe(c.rows.length);
+        expect(doc.columns).toBe(c.columns);
+        const formulas = new Set((c.formulas ?? []).map(([row, column]) => `${row}/${column}`));
+        c.rows.forEach((values, row) => {
+            const cells = doc.row(row);
+            expect(cells.map((cell) => cell.value)).toEqual(values);
+            cells.forEach((cell, column) =>
+                expect(cell.formula, `${row}/${column}`).toBe(formulas.has(`${row}/${column}`)),
+            );
+        });
+    });
+
+    test.each(cases.formulas.map((c) => [c.value, c.formula] as const))(
+        'formula %j: %s',
+        (value, formula) => expect(looksLikeFormula(value)).toBe(formula),
+    );
+});
+
+describe('edits', () => {
+    test.each(cases.edits.map((c) => [c.name, c] as const))('%s', (_, c) => {
+        const doc = new TableDoc(c.text, dialectOf(c.delimiter, c.quote));
+        const edited = run(doc, c.op, c.args);
+        expect(edited?.change ?? null).toEqual(c.change);
+        // The change, made to the editor's text, is the table's own text.
+        if (edited) {
+            const { from, to, insert } = edited.change;
+            expect(c.text.slice(0, from) + insert + c.text.slice(to)).toBe(edited.doc.text);
+        }
+        expect(edited?.doc.text ?? c.text).toBe(c.after);
+    });
+});
+
+describe('saves', () => {
+    test.each(cases.saves.map((c) => [c.name, c] as const))('%s', (_, c) => {
+        const found = opened(c.file, undefined, bytesOf(c.bytes))!;
+        let doc = new TableDoc(found.text, found.table.dialect);
+        for (const [op, ...args] of c.ops) {
+            const edited = run(doc, op as string, args)!;
+            doc = edited.doc;
+        }
+        const saved = encodeTable(found.format, found.table.dialect, doc.text);
+        expect(new TextDecoder().decode(saved)).toBe(new TextDecoder().decode(bytesOf(c.saved)));
+        expect(same(saved, bytesOf(c.saved))).toBe(true);
+    });
+
+    // The text editor's encoder writes every break as the majority: in an Excel file with line
+    // breaks inside cells, that rewrote every other cell's breaks on any edit.
+    test('an Excel file with line breaks in cells keeps them where the text encoder would not', () => {
+        const bytes = new TextEncoder().encode('id,note\r\n1,"one\ntwo"\r\n2,x\r\n');
+        const found = opened('notes.csv', undefined, bytes)!;
+        const dialect: TableDialect = { ...found.table.dialect, breaksKept: false };
+        expect(new TextDecoder().decode(encodeTable(found.format, dialect, found.text))).toBe(
+            'id,note\r\n1,"one\r\ntwo"\r\n2,x\r\n',
+        );
+        expect(same(encodeTable(found.format, found.table.dialect, found.text), bytes)).toBe(true);
+    });
+});
+
+// Whether a text, as it is after an edit, still shows as a table: rows, width and size, counted
+// without indexing it.
+describe('fits', () => {
+    test.each(cases.fits.map((c) => [c.name, c] as const))('%s', (_, c) => {
+        const text = c.text.map((part) => part.text.repeat(part.repeat ?? 1)).join('');
+        expect(tableFits(text, dialectOf(c.delimiter, c.quote), c.maxColumns)).toBe(c.fits);
+    });
+});
+
+test('column names run A to Z, then AA', () => {
+    expect([0, 25, 26, 27, 51, 52, 701, 702].map(columnName)).toEqual([
+        'A',
+        'Z',
+        'AA',
+        'AB',
+        'AZ',
+        'BA',
+        'ZZ',
+        'AAA',
+    ]);
+});
+
+describe('restoring a draft', () => {
+    const lf = { encoding: 'utf-8', lineEnding: 'lf', mixed: false } as const;
+    const csv = openTable('prices.csv', null, lf, 'a,b\nc,d\n', 'a,b\nc,d\n', 8)!;
+
+    test('a draft of plain text restores no table, whatever the version open now is', () => {
+        // Saved on top of a version that opened as a table: written as the draft's plain text.
+        expect(restoredTable(undefined, csv, 'line one\r\nline two')).toBeNull();
+        expect(restoredTable(null, csv, 'line one\r\nline two')).toBeNull();
+    });
+
+    test('a table draft restores its own dialect, its limits asked of its own text', () => {
+        const own = { ...csv.dialect, delimiter: ';', recordBreak: 'crlf' as const };
+        const restored = restoredTable(own, csv, 'a;b\nc;d\n');
+        expect(restored?.dialect).toEqual(own);
+        expect(restored?.fits).toBe(true);
+        const wide = restoredTable(own, csv, ';'.repeat(TABLE_MAX_COLUMNS) + '\n');
+        expect(wide?.fits).toBe(false);
+    });
+});

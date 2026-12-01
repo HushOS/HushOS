@@ -1113,6 +1113,11 @@
             "editable": true
         },
         {
+            "name": "table.tab",
+            "mime": null,
+            "editable": true
+        },
+        {
             "name": "export",
             "mime": "text/csv; charset=utf-8",
             "editable": true
