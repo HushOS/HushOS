@@ -1,0 +1,38 @@
+apps/web/src/content/security.mdx
+  s_c60e24772e04af::t_fdb5baa9e71769 142,275,279,659
+apps/web/src/lib/site/compare.ts
+  s_edf0cff311c880::t_c35e3a48017479 170,349,698
+apps/web/src/routes/index.tsx
+  s_edf0cff311c880::t_89ff40575d4aac 109
+apps/web/src/routes/llms[.]txt.ts
+  s_edf0cff311c880::t_470f7a2db874c2 53,55,57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c7a08706753de481104494b2e682483e031c6630",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  },
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_edf0cff311c880": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd54cb6d-c356-455d-ad50-1cbd8f43dfb5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
