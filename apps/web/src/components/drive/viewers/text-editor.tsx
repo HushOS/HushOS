@@ -118,7 +118,7 @@ import {
 import {
     decodedAsIs,
     openTable,
-    tableFits,
+    restoredTable,
     tableSaveBytes,
     TOO_LARGE_WORDS,
     type TableChange,
@@ -710,14 +710,30 @@ export function TextEditor({
     // By the name's language, or the recorded type when the name gives none (an extensionless JSON file).
     const checks = structuredKindOf(language, loadFrom.metadata?.mime);
 
+    /*
+     * Anything not saved: the text changed, or a cell typed into and not yet kept. The one check
+     * for the viewer, the leave questions, a save landing under a held move, and Save.
+     */
+    const changedNow = useCallback(
+        () => dirtyNow.current || pendingChange() !== null,
+        [pendingChange],
+    );
+    /* Told to the viewer (its close question) as it changes: the text, or a cell being typed. */
+    const reported = useRef(false);
+    const report = useCallback(() => {
+        const value = changedNow();
+        if (reported.current === value) return;
+        reported.current = value;
+        onDirty(value);
+    }, [changedNow, onDirty]);
     const markDirty = useCallback(
         (value: boolean) => {
             if (dirtyNow.current === value) return;
             dirtyNow.current = value;
             setDirty(value);
-            onDirty(value);
+            report();
         },
-        [onDirty],
+        [report],
     );
 
     // Read the version afresh: the bytes saved later are these, edited. Whoever asks for a
@@ -1216,14 +1232,8 @@ export function TextEditor({
 
     // Leaving the page with changes asks first; a lock or a sign-out (no account unlocked) never waits on it.
     useEffect(
-        () =>
-            holdPageWhile(
-                () =>
-                    (dirtyNow.current || pendingChange() !== null) &&
-                    !guard.current.discarded &&
-                    !sessionEnding(),
-            ),
-        [guard, pendingChange],
+        () => holdPageWhile(() => changedNow() && !guard.current.discarded && !sessionEnding()),
+        [guard, changedNow],
     );
     /* A save or a copy begins: nothing else saves, and a close waits on it from here. */
     const beginSaving = useCallback(() => {
@@ -1263,7 +1273,7 @@ export function TextEditor({
         // A move let through ends the session: Back that drops the viewer's address closes it.
         shouldBlockFn: () => {
             if (
-                (!dirtyNow.current && !savingNow.current && pendingChange() === null) ||
+                (!changedNow() && !savingNow.current) ||
                 guard.current.discarded ||
                 sessionEnding()
             ) {
@@ -1293,7 +1303,8 @@ export function TextEditor({
                 const landed = await finishing;
                 if (held.status !== 'blocked') return;
                 if (!landed) return held.reset();
-                if (!dirtyNow.current) {
+                // Typed meanwhile, a cell not yet kept included: asked first.
+                if (!changedNow()) {
                     leaving.current();
                     return held.proceed();
                 }
@@ -1303,7 +1314,7 @@ export function TextEditor({
             if (discard) held.proceed();
             else held.reset();
         })();
-    }, [blocked, askDiscard, waitForSave]);
+    }, [blocked, askDiscard, waitForSave, changedNow]);
 
     const start: StartRun = useCallback((plan) => startSaveRun(queryClient, plan), [queryClient]);
 
@@ -1613,18 +1624,12 @@ export function TextEditor({
         saveState.current = { ...state, format };
         setTextFormat(format);
         // A table's draft brings the dialect it was typed under: the file may have changed since.
-        if (draft.table) {
-            const dialect = draft.table;
-            const opened: TableOpened = {
-                dialect,
-                byName: tableNow.current?.byName ?? true,
-                fits: tableFits(draft.text, dialect),
-                rows: tableNow.current?.rows ?? 0,
-                columns: tableNow.current?.columns ?? 0,
-            };
-            tableNow.current = opened;
-            setTable(opened);
-        }
+        // The draft's own dialect, or none: a draft of plain text is never saved in the dialect of
+        // the version open now.
+        const restored = restoredTable(draft.table, tableNow.current, draft.text);
+        tableNow.current = restored;
+        setTable(restored);
+        if (!restored) setTab('text');
         if (shown.kind === 'stale')
             target.current = { ...target.current, startedFrom: draft.frame.baseVersionId };
         // Its text is this session's from here, and the draft too (Discard changes then removes it).
@@ -1650,7 +1655,7 @@ export function TextEditor({
             userEvent: 'input.restore',
         });
         if (shown.kind === 'stale') setStale({ currentVersionId: shown.openedVersionId });
-    }, [closeOffer, onRead, setTable]);
+    }, [closeOffer, onRead, setTable, setTab]);
     /* The offer takes the keyboard when it shows, as the editor would have: Restore is one key away. */
     const restoreButton = useRef<HTMLButtonElement>(null);
     useEffect(() => {
@@ -1673,7 +1678,7 @@ export function TextEditor({
         () => {
             if (
                 editable &&
-                (dirtyNow.current || pendingChange() !== null) &&
+                changedNow() &&
                 !endedNow.current &&
                 !savingNow.current &&
                 !staleNow.current &&
@@ -1693,8 +1698,9 @@ export function TextEditor({
     /* A cell typed into, kept or dropped: dirty while it holds a change, and kept as a draft as typing is. */
     const cellChanged = useCallback(() => {
         setCellTyped(pendingCell.current?.() != null);
+        report();
         writer.current?.changed();
-    }, [pendingCell, setCellTyped]);
+    }, [pendingCell, setCellTyped, report]);
 
     const format = useFormatForDisplay();
     const tableShown =

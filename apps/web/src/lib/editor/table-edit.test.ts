@@ -7,6 +7,8 @@ import {
     encodeTable,
     looksLikeFormula,
     openTable,
+    restoredTable,
+    TABLE_MAX_COLUMNS,
     tableFits,
     TableDoc,
     type TableChange,
@@ -41,7 +43,14 @@ const cases = JSON.parse(
         'utf8',
     ),
 ) as {
-    open: { name: string; file: string; mime?: string; bytes: Part[]; table: Expected | null }[];
+    open: {
+        name: string;
+        file: string;
+        mime?: string;
+        bytes: Part[];
+        withinMs?: number;
+        table: Expected | null;
+    }[];
     cells: {
         name: string;
         text: string;
@@ -135,8 +144,35 @@ function run(doc: TableDoc, op: string, args: (number | string)[]) {
 }
 
 describe('opening', () => {
+    // A file that must fall back to Text is read without a cell index: no typed array the size of its
+    // cells is made while it opens (the index parse keeps is made of them), however fast that would be.
+    test('a file of millions of cells is read without indexing them', () => {
+        const heavy = cases.open.filter((c) => c.withinMs !== undefined);
+        expect(heavy.length).toBeGreaterThan(0);
+        const Real = globalThis.Int32Array;
+        let largest = 0;
+        globalThis.Int32Array = new Proxy(Real, {
+            construct(target, args) {
+                const made = Reflect.construct(target, args) as Int32Array;
+                largest = Math.max(largest, made.length);
+                return made;
+            },
+        });
+        try {
+            for (const c of heavy) opened(c.file, c.mime, bytesOf(c.bytes));
+        } finally {
+            globalThis.Int32Array = Real;
+        }
+        expect(largest).toBeLessThanOrEqual(64);
+    });
+
     test.each(cases.open.map((c) => [c.name, c] as const))('%s', (_, c) => {
-        const found = opened(c.file, c.mime, bytesOf(c.bytes));
+        const bytes = bytesOf(c.bytes);
+        const started = performance.now();
+        const found = opened(c.file, c.mime, bytes);
+        const took = performance.now() - started;
+        if (c.withinMs !== undefined)
+            expect(took, `opened in ${took} ms`).toBeLessThanOrEqual(c.withinMs);
         if (!c.table) return expect(found).toBeNull();
         expect(found).not.toBeNull();
         const { dialect, byName, fits, rows, columns } = found!.table;
@@ -170,7 +206,13 @@ describe('a one-cell edit changes only that cell', () => {
         for (const c of cases.open) {
             const bytes = bytesOf(c.bytes);
             const found = opened(c.file, c.mime, bytes);
-            if (!found || !found.table.dialect.breaksKept || found.table.rows > 50) continue;
+            if (
+                !found ||
+                !found.table.dialect.breaksKept ||
+                !found.table.fits ||
+                found.table.rows > 50
+            )
+                continue;
             const { format, text, table } = found;
             const encode = (part: string) => encodeTable(format, table.dialect, part);
             const original = new TableDoc(text, table.dialect);
@@ -288,4 +330,24 @@ test('column names run A to Z, then AA', () => {
         'ZZ',
         'AAA',
     ]);
+});
+
+describe('restoring a draft', () => {
+    const lf = { encoding: 'utf-8', lineEnding: 'lf', mixed: false } as const;
+    const csv = openTable('prices.csv', null, lf, 'a,b\nc,d\n', 'a,b\nc,d\n', 8)!;
+
+    test('a draft of plain text restores no table, whatever the version open now is', () => {
+        // Saved on top of a version that opened as a table: written as the draft's plain text.
+        expect(restoredTable(undefined, csv, 'line one\r\nline two')).toBeNull();
+        expect(restoredTable(null, csv, 'line one\r\nline two')).toBeNull();
+    });
+
+    test('a table draft restores its own dialect, its limits asked of its own text', () => {
+        const own = { ...csv.dialect, delimiter: ';', recordBreak: 'crlf' as const };
+        const restored = restoredTable(own, csv, 'a;b\nc;d\n');
+        expect(restored?.dialect).toEqual(own);
+        expect(restored?.fits).toBe(true);
+        const wide = restoredTable(own, csv, ';'.repeat(TABLE_MAX_COLUMNS) + '\n');
+        expect(wide?.fits).toBe(false);
+    });
 });

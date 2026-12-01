@@ -299,6 +299,11 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     var tableRevision by mutableStateOf(0); private set
     /* A table edit is being made to the buffer: its own change never counts as typing in the Text tab. */
     private var applyingTable = false
+    /*
+     * The cell being typed into in the grid's dialog, with what was typed: kept here, in memory with the session, so a
+     * rotation or a fold keeps it until Done or Cancel; never in the instance state.
+     */
+    var cellEdit by mutableStateOf<CellEdit?>(null)
 
     /*
      * Whether the text, as it was last asked, is within what the grid shows (100,000 rows, 8 MiB, the columns it draws):
@@ -316,6 +321,13 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
      */
     private fun recheckTable(): Boolean {
         val opened = table ?: return false
+        // Half a character in the text: Text stays, to fix it there (the core is never asked of it); the Table tab stays offered.
+        if (!TextEditing.writable(buffer)) {
+            tableDoc = null
+            if (showTable) failure = EditorWords.HALF_CHARACTER
+            showTable = false
+            return false
+        }
         tableFitsNow = TableEditing.fits(buffer.toString(), opened.dialect)
         if (!tableFitsNow) {
             tableDoc = null
@@ -900,8 +912,11 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         contentUnknown = !sourceKnown
         sourceVersionId = draft.sourceVersionId
         buffer.replace(0, buffer.length, draft.text)
-        // A table's draft brings the dialect it was typed under: the file may have changed since.
-        draft.table?.let { dialect -> table = TableOpened(dialect, table?.byName ?: true, true, 0u, 0u) }
+        // A table's draft brings the dialect it was typed under (the file may have changed since); a draft without one is
+        // plain text, never saved in the dialect of the version open now.
+        table = TableEditing.restored(draft.table, table)
+        if (table == null) showTable = false
+        cellEdit = null
         tableDoc = null
         tableFitsNow = table != null
         if (recheckTable() && showTable) currentTable()
@@ -1085,7 +1100,8 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                                 if (side || edit.previewing) MarkdownPreview(edit.preview, listState, divided = side, unavailable = edit.previewTooLong)
                             }
                             val doc = edit.tableDoc
-                            if (tableShown && doc != null) TableGrid(doc, edit.tableRevision, editable = edit.offer == null && !edit.saving, onEdit = edit::tableEdit)
+                            if (tableShown && doc != null) TableGrid(doc, edit.tableRevision, editable = edit.offer == null && !edit.saving,
+                                cellEdit = edit.cellEdit, onCellEdit = { edit.cellEdit = it }, onEdit = edit::tableEdit)
                         }
                     }
                 }

@@ -20,7 +20,7 @@ private struct Expected: Decodable {
     let delimiter: String; let quote: String; let recordBreak: String; let cellBreak: String
     let breaksKept: Bool; let byName: Bool; let fits: Bool; let rows: Int; let columns: Int
 }
-private struct OpenCase: Decodable { let name: String; let file: String; let mime: String?; let bytes: [Part]; let table: Expected? }
+private struct OpenCase: Decodable { let name: String; let file: String; let mime: String?; let bytes: [Part]; let withinMs: Int?; let table: Expected? }
 private struct Change: Decodable, Equatable { let from: Int; let to: Int; let insert: String }
 private enum Arg: Decodable {
     case number(Int), text(String)
@@ -92,7 +92,13 @@ private func dialect(_ delimiter: String, _ quote: String) -> TableDialect {
 @Test func everyFileOpensAsTheFixtureSays() {
     #expect(cases.open.count >= 25)
     for c in cases.open {
-        let found = TableEditing.open(name: c.file, mime: c.mime, data: bytes(c.bytes))
+        let data = bytes(c.bytes)
+        let started = ContinuousClock.now
+        let found = TableEditing.open(name: c.file, mime: c.mime, data: data)
+        if let within = c.withinMs {
+            // A file that must fall back to Text is read without indexing its cells: quickly.
+            #expect(ContinuousClock.now - started <= .milliseconds(within), "\(c.name)")
+        }
         guard let expected = c.table else {
             #expect(found == nil, "\(c.name)")
             continue
@@ -178,4 +184,13 @@ private func dialect(_ delimiter: String, _ quote: String) -> TableDialect {
         let text = c.text.map { String(repeating: $0.text, count: $0.repeatCount ?? 1) }.joined()
         #expect(tableFits(text: text, dialect: dialect(c.delimiter, c.quote), maxColumns: c.maxColumns) == c.fits, "\(c.name)")
     }
+}
+
+/* A restored draft's table is its own: none for a draft of plain text, whatever the version open now opened as. */
+@Test func aRestoredDraftBringsItsOwnDialectOrNone() {
+    let opened = TableEditing.open(name: "prices.csv", mime: nil, data: Data("a,b\nc,d\n".utf8))!
+    #expect(TableEditing.restored(nil, over: opened) == nil)
+    let own = dialect(";", "\"")
+    #expect(TableEditing.restored(own, over: opened)?.dialect == own)
+    #expect(TableEditing.restored(own, over: nil)?.dialect == own)
 }

@@ -151,6 +151,8 @@ const FIXTURES: Record<string, (origin: string) => string | Uint8Array> = {
     'typed.csv': () => 'a,b\nc,d\n',
     'pasted.csv': () => 'a,b\nc,d\n',
     'nogrid.csv': () => 'a,b\nc,d\n',
+    'held.csv': () => 'a,b\nc,d\n',
+    'composed.csv': () => 'a,b\nc,d\n',
     // A flowchart whose node links to the app's own origin, and a type outside the twelve pele
     // is fetched with.
     'diagram.md': (origin) => {

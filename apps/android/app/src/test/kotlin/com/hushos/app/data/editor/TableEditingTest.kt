@@ -61,7 +61,14 @@ class TableEditingTest {
             val case = list.getJSONObject(i)
             val name = case.getString("name")
             val mime = if (case.has("mime")) case.getString("mime") else null
-            val found = TableEditing.open(case.getString("file"), mime, bytes(case.getJSONArray("bytes")))
+            val data = bytes(case.getJSONArray("bytes"))
+            val started = System.nanoTime()
+            val found = TableEditing.open(case.getString("file"), mime, data)
+            if (case.has("withinMs")) {
+                // A file that must fall back to Text is read without indexing its cells: quickly.
+                val took = (System.nanoTime() - started) / 1_000_000
+                assertTrue("$name: opened in $took ms", took <= case.getLong("withinMs"))
+            }
             if (case.isNull("table")) {
                 assertNull(name, found)
                 continue
@@ -159,5 +166,26 @@ class TableEditingTest {
 
     @Test fun columnNamesRunAToZThenAA() {
         assertEquals(listOf("A", "Z", "AA", "AB", "AZ", "BA", "ZZ", "AAA"), listOf(0, 25, 26, 27, 51, 52, 701, 702).map(TableEditing::columnName))
+    }
+
+    /* A restored draft's table is its own: none for a draft of plain text, whatever the version open now opened as. */
+    @Test fun aRestoredDraftBringsItsOwnDialectOrNone() {
+        val opened = TableEditing.open("prices.csv", null, "a,b\nc,d\n".toByteArray())!!
+        assertNull(TableEditing.restored(null, opened))
+        val own = TableDialect(";", "\"", LineEnding.CRLF, LineEnding.CRLF, true)
+        assertEquals(own, TableEditing.restored(own, opened)!!.dialect)
+        assertEquals(own, TableEditing.restored(own, null)!!.dialect)
+    }
+
+    /*
+     * Half a character (a surrogate without its pair, typed in the Text tab or a cell) never reaches the core, whose string
+     * conversion would throw on the main thread: no grid for it, and no formula verdict.
+     */
+    @Test fun halfACharacterNeverReachesTheCore() {
+        val dialect = TableDialect(",", "\"", LineEnding.LF, LineEnding.LF, true)
+        assertTrue(TableEditing.fits("a,b\nc,d\n", dialect))
+        assertEquals(false, TableEditing.fits("a,\uD83D\nc,d\n", dialect))
+        assertEquals(false, TableEditing.formula("=SUM(\uD83D)"))
+        assertTrue(TableEditing.formula("=SUM(A1)"))
     }
 }

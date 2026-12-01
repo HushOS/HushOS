@@ -5,6 +5,7 @@ import com.hushos.core.TableDialect
 import com.hushos.core.TableOpened
 import com.hushos.core.tableEncode
 import com.hushos.core.tableFits
+import com.hushos.core.tableFormula
 import com.hushos.core.tableOpen
 
 /*
@@ -30,7 +31,20 @@ object TableEditing {
     fun open(name: String, mime: String?, bytes: ByteArray): TableOpened? = tableOpen(name, mime, bytes)
 
     /* Whether `text`, as it is now, is within what this phone's grid shows: counted by the core without indexing it. */
-    fun fits(text: String, dialect: TableDialect): Boolean = tableFits(text, dialect, COLUMNS_DRAWN)
+    fun fits(text: String, dialect: TableDialect): Boolean =
+        // Half a character never reaches the core (it would throw in the call, on the main thread): no grid for it.
+        TextEditing.writable(text) && tableFits(text, dialect, COLUMNS_DRAWN)
+
+    /* Whether a value may be run as a formula elsewhere (the core's verdict); half a character is asked of nobody. */
+    fun formula(value: String): Boolean = TextEditing.writable(value) && tableFormula(value)
+
+    /*
+     * The table a restored draft opens as: the draft's own dialect (its limits asked again of its text), or none for a draft
+     * kept without one (plain text, or kept before tables), whatever the version open now is: a save then writes the draft's
+     * text as plain text in the draft's format, never in another version's dialect.
+     */
+    fun restored(dialect: TableDialect?, current: TableOpened?): TableOpened? =
+        dialect?.let { TableOpened(it, current?.byName ?: true, true, 0u, 0u) }
 
     /* Column letters as spreadsheets name them: A to Z, then AA, AB and on. */
     fun columnName(column: Int): String {

@@ -63,7 +63,17 @@ fn every_file_opens_as_the_fixture_says() {
         let name = &case["name"];
         let bytes = bytes_of(&case["bytes"]);
         let file = case["file"].as_str().expect("file");
-        let found = table_open(file.into(), case["mime"].as_str().map(str::to_owned), bytes);
+        let size = bytes.len();
+        let started = std::time::Instant::now();
+        let (found, peak) = counting::peak_during(|| {
+            table_open(file.into(), case["mime"].as_str().map(str::to_owned), bytes)
+        });
+        if let Some(within) = case["withinMs"].as_u64() {
+            let took = started.elapsed().as_millis();
+            assert!(took <= within as u128, "{name}: opened in {took} ms, more than {within}");
+            // No cell index: the file, its text and its raw text, and little else.
+            assert!(peak <= size * 6, "{name}: {peak} bytes held at once for a file of {size}");
+        }
         let expected = &case["table"];
         let Some(found) = found else {
             assert!(expected.is_null(), "{name}: not a table");
@@ -116,7 +126,7 @@ fn a_one_cell_edit_changes_only_that_cells_bytes() {
         else {
             continue;
         };
-        if !table.dialect.breaks_kept || table.rows > 50 {
+        if !table.dialect.breaks_kept || !table.fits || table.rows > 50 {
             continue;
         }
         let original = TableDocument::new(text.clone(), table.dialect.clone());
@@ -282,5 +292,53 @@ fn every_text_fits_as_the_fixture_says() {
         let fits =
             table_fits(text_of(&case["text"]), dialect(case), case["maxColumns"].as_u64().unwrap() as u32);
         assert_eq!(fits, case["fits"].as_bool().unwrap(), "{}", case["name"]);
+    }
+}
+
+/// What a test thread holds at most while it runs one call: an allocator that counts
+/// each thread's live bytes, so a parse that indexes every cell shows however fast it is.
+mod counting {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    struct Counting;
+
+    thread_local! {
+        static LIVE: Cell<isize> = const { Cell::new(0) };
+        static PEAK: Cell<isize> = const { Cell::new(0) };
+    }
+
+    fn moved(by: isize) {
+        let live = LIVE.with(|live| {
+            live.set(live.get() + by);
+            live.get()
+        });
+        PEAK.with(|peak| peak.set(peak.get().max(live)));
+    }
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let at = unsafe { System.alloc(layout) };
+            if !at.is_null() {
+                moved(layout.size() as isize);
+            }
+            at
+        }
+
+        unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(at, layout) };
+            moved(-(layout.size() as isize));
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    /// What `run` returns, and the most it held at once above what was live before it.
+    pub fn peak_during<T>(run: impl FnOnce() -> T) -> (T, usize) {
+        let before = LIVE.with(Cell::get);
+        PEAK.with(|peak| peak.set(before));
+        let out = run();
+        (out, (PEAK.with(Cell::get) - before).max(0) as usize)
     }
 }

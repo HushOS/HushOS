@@ -52,7 +52,6 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import com.hushos.app.ui.Alpine
 import com.hushos.core.TableChange
 import com.hushos.core.TableDocument
-import com.hushos.core.tableFormula
 import com.hushos.tokens.AlpineSpace
 
 /*
@@ -69,15 +68,17 @@ private val ROW_HEIGHT = 44.dp
 
 private data class CellAt(val row: Int, val column: Int)
 
+/* A cell being typed into and what was typed, held by the editor's session (TextEdit.cellEdit) so a rotation keeps it. */
+data class CellEdit(val row: Int, val column: Int, val value: String)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, onEdit: ((TableDocument) -> TableChange?) -> Unit) {
+fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, cellEdit: CellEdit?, onCellEdit: (CellEdit?) -> Unit,
+              onEdit: ((TableDocument) -> TableChange?) -> Unit) {
     val alpine = Alpine.colors
     val rows = doc.rows().toInt()
     val columns = maxOf(doc.columns().toInt(), 1)
     var chosen by remember(doc) { mutableStateOf<CellAt?>(null) }
-    var editing by remember { mutableStateOf<CellAt?>(null) }
-    var value by remember { mutableStateOf("") }
     var menuAt by remember { mutableStateOf<CellAt?>(null) }
     val numbers = maxOf(40, rows.toString().length * 9 + 20).dp
     val horizontal = rememberScrollState()
@@ -129,8 +130,7 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, onEdit: ((Ta
                                 .combinedClickable(
                                     onClick = {
                                         chosen = at
-                                        value = cell?.value.orEmpty()
-                                        if (editable) editing = at
+                                        if (editable) onCellEdit(CellEdit(row, column, cell?.value.orEmpty()))
                                     },
                                     onLongClick = { chosen = at; if (editable) menuAt = at },
                                 )
@@ -163,30 +163,33 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, onEdit: ((Ta
             }
         }
     }
-    editing?.let { at ->
+    cellEdit?.let { at ->
+        val whole = TextEditing.writable(at.value)
         AlertDialog(
-            onDismissRequest = { editing = null },
+            onDismissRequest = { onCellEdit(null) },
             title = { Text("${TableEditing.columnName(at.column)}${at.row + 1}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                     // As the Text tab's field: no suggestions, and nothing typed learned by the keyboard.
                     EditorInput {
-                        OutlinedTextField(value = value, onValueChange = { value = TextEditing.lineFeeds(it).toString() },
+                        OutlinedTextField(value = at.value, onValueChange = { onCellEdit(at.copy(value = TextEditing.lineFeeds(it).toString())) },
                             label = { Text(TableWords.VALUE) }, minLines = 3,
                             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                             modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp))
                     }
-                    if (tableFormula(value)) Text(TableEditing.FORMULA, style = MaterialTheme.typography.bodySmall, color = alpine.warning)
+                    // Half a character is never written (nor asked of the core): Done waits until it is fixed.
+                    if (!whole) Text(EditorWords.HALF_CHARACTER, style = MaterialTheme.typography.bodySmall, color = alpine.danger)
+                    else if (TableEditing.formula(at.value)) Text(TableEditing.FORMULA, style = MaterialTheme.typography.bodySmall, color = alpine.warning)
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val keep = value
-                    editing = null
+                TextButton(enabled = whole, onClick = {
+                    val keep = at.value
+                    onCellEdit(null)
                     onEdit { it.set(at.row.toUInt(), at.column.toUInt(), keep) }
                 }) { Text(TableWords.DONE) }
             },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text(EditorWords.CANCEL) } },
+            dismissButton = { TextButton(onClick = { onCellEdit(null) }) { Text(EditorWords.CANCEL) } },
         )
     }
 }

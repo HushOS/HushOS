@@ -193,15 +193,17 @@ struct Span {
  * inside a quoted cell a doubled quote is one quote and line breaks belong to the cell; whatever
  * follows the closing quote up to the next delimiter is kept in the cell. A row ends at LF (a CR
  * before it belongs to the break); the text's final line break ends the last row and starts none.
- * A quote never closed runs to the end. Each cell goes to `cell`, each row to `row`, which says
- * whether to go on; nothing is kept, so a text can be counted without being indexed. Returns
- * whether the text ends inside a quote never closed.
+ * A quote never closed runs to the end. Each cell goes to `cell` with whether it is quoted whole
+ * (opened and closed by a quote, nothing after it; `'a''` is not: its last quote is half of a
+ * doubled one), each row to `row`, which says whether to go on; nothing is kept, so a text can be
+ * counted, and its dialect found, without being indexed. Returns whether the text ends inside a
+ * quote never closed.
  */
 fn scan(
     text: &[u8],
     delimiter: u8,
     quote: u8,
-    mut cell: impl FnMut(usize, usize),
+    mut cell: impl FnMut(usize, usize, bool),
     mut row: impl FnMut(Span) -> bool,
 ) -> bool {
     let n = text.len();
@@ -217,7 +219,8 @@ fn scan(
         loop {
             let first = at;
             open = false;
-            if at < n && text[at] == quote {
+            let quoted = at < n && text[at] == quote;
+            if quoted {
                 at += 1;
                 loop {
                     match text[at..].iter().position(|&byte| byte == quote) {
@@ -245,7 +248,7 @@ fn scan(
             if at < n && text[at] == b'\n' && at > unquoted && text[at - 1] == b'\r' {
                 stop_at = at - 1;
             }
-            cell(first, stop_at);
+            cell(first, stop_at, quoted && !open && stop_at == unquoted);
             count += 1;
             if at < n && text[at] == delimiter {
                 at += 1;
@@ -277,7 +280,7 @@ fn parse(text: &[u8], delimiter: u8, quote: u8, stop: Option<usize>) -> Parsed {
         text,
         delimiter,
         quote,
-        |start, end| cells.push(Cell { start, end }),
+        |start, end, _| cells.push(Cell { start, end }),
         |span| {
             width = width.max(span.count);
             records.push(Record {
@@ -304,7 +307,7 @@ fn measure(text: &[u8], delimiter: u8, quote: u8, max_rows: usize, max_columns: 
         text,
         delimiter,
         quote,
-        |_, _| {},
+        |_, _, _| {},
         |span| {
             rows += 1;
             width = width.max(span.count);
@@ -449,7 +452,7 @@ fn shape_of(raw: &str, delimiter: u8, quote: u8, fallback: LineEnding) -> Shape 
         bytes,
         delimiter,
         quote,
-        |_, _| {},
+        |_, _, _| {},
         |span| {
             rows += 1;
             width = width.max(span.count);
@@ -496,21 +499,28 @@ struct Fit {
 }
 
 fn fit(text: &[u8], delimiter: u8, quote: u8) -> Option<Fit> {
-    let parsed = parse(text, delimiter, quote, Some(SAMPLE_RECORDS));
-    let widths: Vec<usize> =
-        parsed.records.iter().filter(|record| record.end > record.start).map(|record| record.count).collect();
-    if widths.is_empty() {
-        return None;
-    }
+    // Streamed, nothing indexed: a first row of millions of delimiters costs one pass, not a cell index.
     let mut tally: Vec<(usize, usize)> = Vec::new();
-    for width in &widths {
-        match tally.iter_mut().find(|(seen, _)| seen == width) {
-            Some((_, count)) => *count += 1,
-            None => tally.push((*width, 1)),
-        }
-    }
+    let (mut read, mut rows) = (0, 0);
+    scan(
+        text,
+        delimiter,
+        quote,
+        |_, _, _| {},
+        |span| {
+            read += 1;
+            if span.end > span.start {
+                rows += 1;
+                match tally.iter_mut().find(|(seen, _)| *seen == span.count) {
+                    Some((_, count)) => *count += 1,
+                    None => tally.push((span.count, 1)),
+                }
+            }
+            read < SAMPLE_RECORDS
+        },
+    );
     let (width, agree) = tally.into_iter().max_by_key(|&(width, count)| (count, width))?;
-    (width >= 2).then_some(Fit { delimiter, agree, rows: widths.len() })
+    (width >= 2).then_some(Fit { delimiter, agree, rows })
 }
 
 /// Every comma in the text, quoted ones aside, sits between two digits: a decimal
@@ -558,18 +568,35 @@ fn delimiter_of(text: &[u8], quote: u8, tab: bool) -> Option<Fit> {
 /// `'` only for a file whose sample has cells quoted with it, every one closed,
 /// and none quoted with `"`.
 fn quote_of(text: &[u8], tab: bool) -> u8 {
+    // Streamed over the sample like `fit`: no cell is kept, however many a row has.
+    let sample = |delimiter: u8, quote: u8, cell: &mut dyn FnMut(usize, bool)| {
+        let mut read = 0;
+        scan(
+            text,
+            delimiter,
+            quote,
+            |start, _, whole| cell(start, whole),
+            |_| {
+                read += 1;
+                read < SAMPLE_RECORDS
+            },
+        );
+    };
     let double = delimiter_of(text, b'"', tab).map_or(b',', |fit| fit.delimiter);
-    let parsed = parse(text, double, b'"', Some(SAMPLE_RECORDS));
-    let raw = |cell: &Cell| &text[cell.start..cell.end];
-    if parsed.cells.iter().any(|cell| raw(cell).first() == Some(&b'"')) {
+    let mut doubled = false;
+    sample(double, b'"', &mut |start, _| doubled |= text.get(start) == Some(&b'"'));
+    if doubled {
         return b'"';
     }
     let single = delimiter_of(text, b'\'', tab).map_or(double, |fit| fit.delimiter);
-    let parsed = parse(text, single, b'\'', Some(SAMPLE_RECORDS));
-    let quoted: Vec<&[u8]> =
-        parsed.cells.iter().map(raw).filter(|cell| cell.first() == Some(&b'\'')).collect();
-    let closed = |cell: &&[u8]| cell.len() >= 2 && cell.last() == Some(&b'\'');
-    if !quoted.is_empty() && quoted.iter().all(closed) {
+    let (mut quoted, mut closed) = (0, true);
+    sample(single, b'\'', &mut |start, whole| {
+        if text.get(start) == Some(&b'\'') {
+            quoted += 1;
+            closed &= whole;
+        }
+    });
+    if quoted > 0 && closed {
         b'\''
     } else {
         b'"'
@@ -679,7 +706,7 @@ pub fn table_encode(format: TextFormat, dialect: TableDialect, text: String) -> 
         text.as_bytes(),
         delimiter,
         quote,
-        |_, _| {},
+        |_, _, _| {},
         |span| {
             // Every LF before the row's own break is inside a cell: delimiters are never LF.
             for (index, piece) in text[span.start..span.end].split('\n').enumerate() {

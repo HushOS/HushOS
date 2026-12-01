@@ -48,6 +48,16 @@ public enum TableEditing {
         }.value
     }
 
+    /*
+     * The table a restored draft opens as: the draft's own dialect (its limits asked again of the draft's text), or none
+     * for a draft kept without one (plain text, or kept before tables), whatever the version open now is: a save then
+     * writes the draft's text as plain text in the draft's format, never in another version's dialect.
+     */
+    public static func restored(_ dialect: TableDialect?, over current: TableOpened?) -> TableOpened? {
+        guard let dialect else { return nil }
+        return TableOpened(dialect: dialect, byName: current?.byName ?? true, fits: true, rows: 0, columns: 0)
+    }
+
     /* Column letters as spreadsheets name them: A to Z, then AA, AB and on. */
     public static func columnName(_ column: Int) -> String {
         var name = ""

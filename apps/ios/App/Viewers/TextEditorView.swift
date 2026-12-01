@@ -812,8 +812,6 @@ struct TextEditorScreen: View {
                     guard session.live(token, current: store.vault) else { return }
                     found = answered(looked, file: file, text: text, versionId: file.node.currentVersion?.id)
                 }
-                draft = found
-                offering = found != nil
                 textSource = TextSource(versionId: file.node.currentVersion?.id, known: true)
                 editor.open(text)
                 savedText = text
@@ -830,6 +828,10 @@ struct TextEditorScreen: View {
                 tableRevision += 1
                 showTable = table?.byName == true && tableFitsNow
                 phase = .editing
+                // Offered only now, the table and its dialect installed: a Restore answered while the table was still being
+                // read would be overwritten by the opened version's.
+                draft = found
+                offering = found != nil
                 if sideBySide { render() }
             case .readOnly(let reason, let text):
                 saveState = nil
@@ -1131,10 +1133,10 @@ extension TextEditorScreen {
         textSource = TextSource(versionId: found.sourceVersionId,
                                 known: found.sourceVersionId != nil && found.sourceVersionId == textSource.versionId)
         editor.replaceAll(found.text, selection: found.selection)
-        // A table's draft brings the dialect it was typed under: the file may have changed since.
-        if let dialect = found.table {
-            table = TableOpened(dialect: dialect, byName: table?.byName ?? true, fits: true, rows: 0, columns: 0)
-        }
+        // A table's draft brings the dialect it was typed under (the file may have changed since); a draft without one is
+        // plain text, never saved in the dialect of the version open now.
+        table = TableEditing.restored(found.table, over: table)
+        if table == nil { showTable = false }
         tableDoc = nil
         tableFitsNow = table != nil
         if recheckTable(), showTable { _ = currentTable() }
@@ -1276,9 +1278,10 @@ private extension View {
     /* Moved on by every replacement of the whole text (open, Open theirs, a drop): line indexes of the old text are stale. */
     private(set) var changes = 0
 
+    /* A version's text in the view (the first open, Open theirs): written as it is (TextStorageWrite), nothing to undo. */
     func open(_ text: String) {
         opening = text
-        view?.text = text
+        if let view { TextStorageWrite.set(view, text) }
         changes += 1
     }
 
@@ -1289,11 +1292,8 @@ private extension View {
             changes += 1
             return
         }
-        if let all = view.textRange(from: view.beginningOfDocument, to: view.endOfDocument) {
-            view.replace(all, withText: text)
-        } else {
-            view.text = text
-        }
+        // Written as it is (TextStorageWrite): the input system never curls a restored file's quotes.
+        TextStorageWrite.replace(view, NSRange(location: 0, length: view.textStorage.length), with: text)
         changes += 1
         guard let selection else { return }
         let length = (view.text as NSString).length
@@ -1318,27 +1318,7 @@ private extension View {
             opening = TableEditing.applied(change, to: opening)
             return
         }
-        write(view, TableEditing.range(of: change), change.insert)
-    }
-
-    /*
-     * Written to the text storage as it is, never through the text input system (`replace(_:withText:)`): on an iPhone
-     * that had been typed in, that path turned a table's straight quotes into curly ones, which end no quoted cell, so a
-     * cell's line break became a row's. One step of the view's undo (its redo too), told to the delegate as typing is.
-     */
-    private func write(_ view: UITextView, _ range: NSRange, _ text: String) {
-        let storage = view.textStorage
-        guard NSMaxRange(range) <= storage.length else { return }
-        let before = storage.attributedSubstring(from: range).string
-        storage.beginEditing()
-        storage.replaceCharacters(in: range, with: NSAttributedString(string: text, attributes: view.typingAttributes))
-        storage.endEditing()
-        let written = NSRange(location: range.location, length: (text as NSString).length)
-        view.selectedRange = NSRange(location: NSMaxRange(written), length: 0)
-        view.undoManager?.registerUndo(withTarget: view) { [weak self] view in
-            MainActor.assumeIsolated { self?.write(view, written, before) }
-        }
-        view.delegate?.textViewDidChange?(view)
+        TextStorageWrite.replace(view, TableEditing.range(of: change), with: change.insert)
     }
 
     /* Emptied, the view kept (Open theirs puts their text in it). */

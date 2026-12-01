@@ -141,6 +141,12 @@ function CellEditor({
             className="block size-full resize-none bg-background px-2 py-[7px] text-[13px] leading-[18px] text-foreground outline-2 -outline-offset-2 outline-ring"
             onChange={(event) => type(event.target.value)}
             onKeyDown={(event) => {
+                // An input method composing (Enter picks a candidate, Escape cancels it): its keys are
+                // its own, never the grid's, and nothing stops its default.
+                if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                    event.stopPropagation();
+                    return;
+                }
                 // Shift or Alt+Enter is a line break in the cell, never the grid's Enter (which closes it).
                 if (event.key === 'Enter' && (event.shiftKey || event.altKey)) {
                     event.preventDefault();

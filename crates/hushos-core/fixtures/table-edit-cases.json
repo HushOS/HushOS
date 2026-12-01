@@ -1,5 +1,5 @@
 {
-    "_about": "Table editing (docs/editing-design.md section 1, Tables: CSV and TSV): hand-written outcomes every client is held to. Bytes are parts, each utf8 text or hex, repeated `repeat` times. `open`: what a file opens as (table null: not a table). `cells`: values by row, in the dialect given (comma and double quote unless said). `edits`: one edit of a text, the change in UTF-16 units and the text after. `saves`: bytes opened, edited and saved. `fits`: whether a text (parts of text, repeated) shows as a table at most `maxColumns` wide (100,000 rows and 8 MiB of UTF-8 for all).",
+    "_about": "Table editing (docs/editing-design.md section 1, Tables: CSV and TSV): hand-written outcomes every client is held to. Bytes are parts, each utf8 text or hex, repeated `repeat` times. `open`: what a file opens as (table null: not a table), within `withinMs` where given: a file that must fall back to Text without being indexed (where a client can count memory, as the core's tests do, it holds no more than a few copies of the file). `cells`: values by row, in the dialect given (comma and double quote unless said). `edits`: one edit of a text, the change in UTF-16 units and the text after. `saves`: bytes opened, edited and saved. `fits`: whether a text (parts of text, repeated) shows as a table at most `maxColumns` wide (100,000 rows and 8 MiB of UTF-8 for all).",
     "open": [
         {
             "name": "Excel semicolons with a byte order mark and CRLF",
@@ -579,6 +579,51 @@
                 "fits": false,
                 "rows": 1,
                 "columns": 1001
+            }
+        },
+        {
+            "name": "millions of delimiters in the first row read without indexing them, and fall back to Text",
+            "file": "wide.csv",
+            "bytes": [
+                {
+                    "utf8": ",",
+                    "repeat": 3000000
+                },
+                {
+                    "utf8": "\n1,2\n"
+                }
+            ],
+            "withinMs": 4000,
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": false,
+                "rows": 2,
+                "columns": 3000001
+            }
+        },
+        {
+            "name": "an apostrophe doubled at the end is half of an escaped pair, not a closing quote: double quotes",
+            "file": "apostrophes.csv",
+            "bytes": [
+                {
+                    "utf8": "a,b\n1,'two''"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 2,
+                "columns": 2
             }
         }
     ],

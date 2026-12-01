@@ -97,6 +97,27 @@ export function tableFits(
     return rows <= TABLE_MAX_ROWS && width <= max;
 }
 
+/*
+ * The table a restored draft opens as: the draft's own dialect, its limits asked of the draft's
+ * text. None for a draft kept without one (plain text, or kept before tables), whatever the version
+ * open now is: a save then writes the draft's text as plain text in the draft's format, never in
+ * another version's dialect.
+ */
+export function restoredTable(
+    dialect: TableDialect | null | undefined,
+    current: TableOpened | null,
+    text: string,
+): TableOpened | null {
+    if (!dialect) return null;
+    return {
+        dialect,
+        byName: current?.byName ?? true,
+        fits: tableFits(text, dialect),
+        rows: current?.rows ?? 0,
+        columns: current?.columns ?? 0,
+    };
+}
+
 /* One edit of the text, in UTF-16 code units: replace from..to with insert. Always one change, so one step of undo. */
 export type TableChange = { from: number; to: number; insert: string };
 
@@ -170,15 +191,17 @@ type Span = { start: number; end: number; next: number; count: number };
  * inside a quoted cell a doubled quote is one quote and line breaks belong to the cell; whatever
  * follows the closing quote up to the next delimiter is kept in the cell. A row ends at LF (a CR
  * before it belongs to the break); the text's final line break ends the last row and starts none.
- * A quote never closed runs to the end. Each cell goes to `cell`, each row to `row`, which says
- * whether to go on; nothing is kept, so a text can be counted without being indexed. Returns
- * whether the text ends inside a quote never closed.
+ * A quote never closed runs to the end. Each cell goes to `cell` with whether it is quoted whole
+ * (opened and closed by a quote, nothing after it; `'a''` is not: its last quote is half of a
+ * doubled one), each row to `row`, which says whether to go on; nothing is kept, so a text can be
+ * counted, and its dialect found, without being indexed. Returns whether the text ends inside a
+ * quote never closed.
  */
 function scan(
     text: string,
     delimiter: number,
     quote: number,
-    cell: ((start: number, end: number) => void) | null,
+    cell: ((start: number, end: number, whole: boolean) => void) | null,
     row: (span: Span) => boolean,
 ) {
     const n = text.length;
@@ -193,7 +216,8 @@ function scan(
         for (;;) {
             const first = at;
             open = false;
-            if (at < n && text.charCodeAt(at) === quote) {
+            const quoted = at < n && text.charCodeAt(at) === quote;
+            if (quoted) {
                 at++;
                 for (;;) {
                     const found = text.indexOf(quoteChar, at);
@@ -224,7 +248,7 @@ function scan(
                 text.charCodeAt(at - 1) === 13
             )
                 stopAt = at - 1;
-            cell?.(first, stopAt);
+            cell?.(first, stopAt, quoted && !open && stopAt === unquoted);
             count++;
             if (at < n && text.charCodeAt(at) === delimiter) {
                 at++;
@@ -393,17 +417,22 @@ const CANDIDATES = [',', ';', '\t', '|'];
 
 type Fit = { delimiter: string; agree: number; rows: number };
 
-/* How well one delimiter reads the sample: how many rows have the width most rows have (two or more), of how many read (blank lines aside). */
+/*
+ * How well one delimiter reads the sample: how many rows have the width most rows have (two or
+ * more), of how many read (blank lines aside). Streamed, nothing indexed: a first row of millions
+ * of delimiters costs one pass, not a cell index.
+ */
 function fit(text: string, delimiter: string, quote: string): Fit | null {
-    const parsed = parse(text, delimiter.charCodeAt(0), quote.charCodeAt(0), SAMPLE_RECORDS);
     const tally = new Map<number, number>();
-    let rows = 0;
-    for (let row = 0; row < parsed.rows; row++) {
-        if (parsed.ends[row] === parsed.starts[row]) continue;
-        rows++;
-        const width = parsed.counts[row]!;
-        tally.set(width, (tally.get(width) ?? 0) + 1);
-    }
+    let [read, rows] = [0, 0];
+    scan(text, delimiter.charCodeAt(0), quote.charCodeAt(0), null, ({ start, end, count }) => {
+        read++;
+        if (end > start) {
+            rows++;
+            tally.set(count, (tally.get(count) ?? 0) + 1);
+        }
+        return read < SAMPLE_RECORDS;
+    });
     let best: [number, number] | null = null;
     for (const [width, count] of tally)
         if (!best || count > best[1] || (count === best[1] && width > best[0]))
@@ -449,22 +478,39 @@ function delimiterOf(text: string, quote: string, tab: boolean) {
     return tied[0] ?? null;
 }
 
-/* `'` only for a file whose sample has cells quoted with it, every one closed, and none quoted with `"`. */
+/*
+ * `'` only for a file whose sample has cells quoted with it, every one closed, and none quoted with
+ * `"`. Streamed over the sample like fit: no cell is kept, however many a row has.
+ */
 function quoteOf(text: string, tab: boolean) {
-    const cellsOf = (delimiter: string, quote: string) => {
-        const parsed = parse(text, delimiter.charCodeAt(0), quote.charCodeAt(0), SAMPLE_RECORDS);
-        const out: string[] = [];
-        for (let at = 0; at < parsed.cells.length; at += 2)
-            out.push(text.slice(parsed.cells[at], parsed.cells[at + 1]));
-        return out;
+    const sample = (
+        delimiter: string,
+        quote: string,
+        cell: (start: number, whole: boolean) => void,
+    ) => {
+        let read = 0;
+        scan(
+            text,
+            delimiter.charCodeAt(0),
+            quote.charCodeAt(0),
+            (start, _end, whole) => cell(start, whole),
+            () => ++read < SAMPLE_RECORDS,
+        );
     };
     const double = delimiterOf(text, '"', tab)?.delimiter ?? ',';
-    if (cellsOf(double, '"').some((cell) => cell.startsWith('"'))) return '"';
+    let doubled = false;
+    sample(double, '"', (start) => {
+        doubled ||= text[start] === '"';
+    });
+    if (doubled) return '"';
     const single = delimiterOf(text, "'", tab)?.delimiter ?? double;
-    const quoted = cellsOf(single, "'").filter((cell) => cell.startsWith("'"));
-    return quoted.length > 0 && quoted.every((cell) => cell.length >= 2 && cell.endsWith("'"))
-        ? "'"
-        : '"';
+    let [quoted, closed] = [0, true];
+    sample(single, "'", (start, whole) => {
+        if (text[start] !== "'") return;
+        quoted++;
+        closed &&= whole;
+    });
+    return quoted > 0 && closed ? "'" : '"';
 }
 
 /*

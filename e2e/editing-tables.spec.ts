@@ -9,6 +9,7 @@ import {
     grid,
     openEditor,
     row,
+    slowListings,
 } from './editing';
 
 /*
@@ -35,6 +36,8 @@ test.beforeAll(async ({ browser }) => {
         'export.txt',
         'typed.csv',
         'pasted.csv',
+        'held.csv',
+        'composed.csv',
     ]));
 });
 test.afterAll(async () => {
@@ -165,6 +168,54 @@ test('a value still being typed is saved with the rest, and Shift+Enter breaks t
     await expect(typing).toHaveCount(0);
     await close(page);
     expect((await downloaded(page, 'typed.csv')).toString()).toBe('"x\ny",b\nc,d\n');
+});
+
+test('a cell typed while a save is on its way is asked about when Back lands after it', async () => {
+    await openEditor(page, 'held.csv');
+    await typeInto(page, 1, 1, 'kept');
+    const restore = await slowListings(page, 4_000);
+    await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
+    // Typed into another cell, not yet kept, while the save is on its way; then Back.
+    await cell(page, 2, 1).click();
+    await page.keyboard.type('typed');
+    await expect(page.getByRole('textbox', { name: 'Cell value' })).toHaveValue('typed');
+    await page.goBack();
+    // The save lands; the cell being typed is still unsaved, so the move asks instead of leaving.
+    const ask = page.getByRole('alertdialog');
+    await expect(ask).toContainText('Discard your changes?', { timeout: 60_000 });
+    await restore();
+    await ask.getByRole('button', { name: 'Keep editing' }).click();
+    await save(page);
+    await close(page);
+    expect((await downloaded(page, 'held.csv')).toString()).toBe('kept,b\ntyped,d\n');
+});
+
+test('an input method’s Enter and Escape while composing are its own, not the grid’s', async () => {
+    await openEditor(page, 'composed.csv');
+    await cell(page, 1, 1).click();
+    await page.keyboard.type('ka');
+    const typing = page.getByRole('textbox', { name: 'Cell value' });
+    await expect(typing).toHaveValue('ka');
+    // What a browser sends while an input method composes: the cell's editor stays open, its text whole.
+    for (const key of ['Enter', 'Escape']) {
+        await typing.evaluate((area, key) => {
+            area.dispatchEvent(
+                new KeyboardEvent('keydown', {
+                    key,
+                    isComposing: true,
+                    bubbles: true,
+                    cancelable: true,
+                }),
+            );
+        }, key);
+        await expect(typing, key).toHaveValue('ka');
+    }
+    // Composition over, Enter is the grid's again: the value is kept.
+    await page.keyboard.press('Enter');
+    await expect(typing).toHaveCount(0);
+    await save(page);
+    await close(page);
+    expect((await downloaded(page, 'composed.csv')).toString()).toBe('ka,b\nc,d\n');
 });
 
 test('a paste goes into the selected cell, and a copy in a cell’s editor is what is selected there', async ({
