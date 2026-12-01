@@ -46,6 +46,13 @@ export function groupWriteMinimums(
     return out;
 }
 
+/* The family-write number a client sent in GROUP_WRITE_HEADER, or null for none or anything else. */
+export function groupWriteNumber(header: string | null | undefined) {
+    if (header === null || header === undefined || !/^[1-9]\d{0,8}$/.test(header.trim()))
+        return null;
+    return Number(header.trim());
+}
+
 /*
  * Whether a client may change a family under the rules this server follows:
  * a web client must send GROUP_WRITE_HEADER at `minimum` or above (none, or
@@ -58,7 +65,5 @@ export function followsGroupWrites(
     minimum: number = GROUP_WRITE_PROTOCOL,
 ) {
     if (client !== 'web') return true;
-    if (header === null || header === undefined || !/^[1-9]\d{0,8}$/.test(header.trim()))
-        return false;
-    return Number(header.trim()) >= minimum;
+    return (groupWriteNumber(header) ?? 0) >= minimum;
 }

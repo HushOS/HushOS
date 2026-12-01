@@ -46,17 +46,10 @@ import {
 } from '@/lib/families/families';
 import { removeBlocker } from '@/lib/families/family-leave';
 import {
-    clearInvitedRole,
-    clearPendingRoles,
-    pendingRolesOf,
-    savePendingRoles,
-    tidiedPendingRoles,
-} from '@/lib/families/family-pending';
-import {
     continueMembers,
+    invitedRolesFor,
     letInWithoutWords,
     memberStandings,
-    needsCheckFor,
     type MemberStanding,
 } from '@/lib/families/family-trust';
 import { GroupApiError, groupsApi } from '@/lib/groups/api';
@@ -67,7 +60,6 @@ import {
     type OutboxEntry,
     type StageOutcome,
 } from '@/lib/groups/outbox';
-import { syncGroup } from '@/lib/groups/sync';
 import { cue } from '@/lib/platform/sounds';
 import { SeatHelp, SeatNote } from './family-billing';
 import { FamilyCheckDialog, type FamilyMemberRef } from './family-check';
@@ -80,8 +72,8 @@ import { RemoveDialog } from './remove-dialog';
  * words, and at the right whether this person checked them), and open
  * invitations. Rows are at least 56px with 36px marks. Anyone's row menu
  * offers Check it's Sam; a manager's also changes roles and, last, removes
- * them. Managing the family and being its organizer are given only to someone
- * this person checked (3.6): unchecked, the change asks for the check first.
+ * them. No role waits for a check (the manager rule was dropped 2026-12-01,
+ * 3.6): checking stays optional, in the row menu.
  */
 
 /* A list on the family page, in the page's one section pattern (SettingsGroup); `footer` ends it. */
@@ -234,6 +226,27 @@ function seatOf(data: unknown) {
     };
 }
 
+/*
+ * Whose Let them in a "waiting to join" notification opens (6.8): the person
+ * it names, or for `next` whoever has waited longest (route 16 lists them
+ * oldest first) and can be let in now. Nobody when the one named is not
+ * waiting any more (another manager let them in): the page shows as it is.
+ */
+export function letInTarget(pending: readonly PendingPerson[], opening: string | undefined) {
+    if (!opening) return null;
+    if (opening === 'next') return pending.find((person) => !person.inFamily)?.userId ?? null;
+    return pending.find((person) => person.userId.toLowerCase() === opening)?.userId ?? null;
+}
+
+/*
+ * Whether a "waiting to join" notification's deep link is about family `groupId`, the one the
+ * account is in: one naming another family (an older family's event) opens nothing here. Links
+ * from before they named the family are taken as this one's.
+ */
+export function notificationIsFor(groupId: string, letInGroup: string | undefined) {
+    return letInGroup === undefined || letInGroup.toLowerCase() === groupId.toLowerCase();
+}
+
 /* "Waiting to join": accepted, not let in. */
 export function PendingList({
     userId,
@@ -243,6 +256,8 @@ export function PendingList({
     names,
     blocked = null,
     waitingForPlan = false,
+    opening,
+    onOpened,
 }: {
     userId: string;
     groupId: string;
@@ -253,7 +268,37 @@ export function PendingList({
     blocked?: string | null;
     /* No live plan where plans are sold: admission would be refused, so it isn't offered. */
     waitingForPlan?: boolean;
+    /* From a notification: whose Let them in to open (an account id, or `next`). */
+    opening?: string;
+    /* Called once `opening` was acted on, opened or not. */
+    onOpened?: () => void;
 }) {
+    const queryClient = useQueryClient();
+    const target = letInTarget(pending, opening);
+    // Nobody of that id in the list held here: route 16 is asked again before that is believed
+    // (the list may be from before they accepted).
+    const [refetched, setRefetched] = useState<string | null>(null);
+    useEffect(() => {
+        if (!opening || target !== null || refetched === opening) return;
+        let live = true;
+        void queryClient
+            .fetchQuery({ ...pendingQueryOptions(userId, groupId), staleTime: 0 })
+            .catch(() => null)
+            .finally(() => live && setRefetched(opening));
+        return () => {
+            live = false;
+        };
+    }, [opening, target, refetched, queryClient, userId, groupId]);
+    // Settled once the row has opened its dialog (it can be let in now), or nobody of that id
+    // waits on the list just read: then the notification's ask is forgotten. A family still
+    // waiting for a plan (or whose plan is still loading) keeps it until Let them in can be offered.
+    const settled =
+        opening !== undefined && (target === null ? refetched === opening : !waitingForPlan);
+    useEffect(() => {
+        if (settled) onOpened?.();
+        // Once per notification: the ask is read on the render that settles it.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [settled]);
     if (pending.length === 0) return null;
     return (
         <Section title="Waiting to join">
@@ -267,6 +312,7 @@ export function PendingList({
                     names={names}
                     blocked={blocked}
                     waitingForPlan={waitingForPlan}
+                    openAtFirst={target === person.userId}
                 />
             ))}
         </Section>
@@ -274,13 +320,15 @@ export function PendingList({
 }
 
 /*
- * One person waiting (6.8): Let them in, one click, the screen's blue button;
- * Not now; and in the row's menu, Check it's Sam first (their twelve words,
- * 6.6, which the entry is then built from). Letting someone in pins them as
- * first seen when this account has no pin of them, and a manager asked for at
- * invitation joins as a member until they are checked (3.2, 3.6). A change of
- * their account met on the way is the changed-account notice, and the
- * admission runs once that is settled.
+ * One person waiting (6.8): Let them in, the screen's blue button, opens the
+ * Let them in dialog, which says plainly what will happen ("Sam will manage
+ * the family" when the invitation asked for it and its signed statement holds
+ * here); Not now; and in the row's menu, Check it's Sam first (their twelve
+ * words, 6.6, which the entry is then built from). Letting someone in pins
+ * them as first seen when this account has no pin of them, and applies the
+ * roles their invitation's statement gives in the same admission (3.2). A
+ * change of their account met on the way is the changed-account notice, and
+ * the admission runs once that is settled.
  */
 function PendingRow({
     userId,
@@ -290,6 +338,7 @@ function PendingRow({
     names,
     blocked,
     waitingForPlan,
+    openAtFirst = false,
 }: {
     userId: string;
     groupId: string;
@@ -298,6 +347,8 @@ function PendingRow({
     names: Record<string, string>;
     blocked: string | null;
     waitingForPlan: boolean;
+    /* A notification asked for this person's Let them in: it opens with the row. */
+    openAtFirst?: boolean;
 }) {
     const queryClient = useQueryClient();
     const ctx = familyContext(userId);
@@ -309,10 +360,35 @@ function PendingRow({
     const [keptOther, setKeptOther] = useState<OutboxEntry | null>(null);
     const [flow, setFlow] = useState<{ start: FlowStart; after?: 'let-in' } | null>(null);
     const [confirmingDecline, setConfirmingDecline] = useState(false);
+    const offered = !person.inFamily && !waitingForPlan;
+    const [asking, setAsking] = useState(false);
+    // A notification asked for this person: the dialog opens once Let them in can be offered,
+    // once (set while rendering, as React adjusts state to a prop that changed).
+    const [askedFor, setAskedFor] = useState(false);
+    if (openAtFirst && offered && !askedFor) {
+        setAskedFor(true);
+        setAsking(true);
+    }
+    // What their invitation gives, as this device checks it: said in the dialog before Let them in.
+    const invited = useQuery({
+        queryKey: [
+            ...familyKeys.pending(userId, groupId),
+            'invited',
+            person.userId,
+            person.invitation?.id ?? null,
+        ],
+        queryFn: () => invitedRolesFor(ctx, groupId, person),
+        enabled: asking,
+        staleTime: Infinity,
+        retry: false,
+    });
     const roles =
         useQuery(familiesQueryOptions(userId)).data?.find((at) => at.id === groupId)?.roles ?? [];
+    // The roles the dialog said they get, kept from the press for the admission (and for one that
+    // waits on a changed account's notice): a staged admission giving others is never sent.
+    const [shown, setShown] = useState<GroupRole[]>([]);
 
-    async function letThemIn() {
+    async function letThemIn(expectRoles: readonly GroupRole[] = shown) {
         setBusy('send');
         setError('');
         setSeat(null);
@@ -326,13 +402,15 @@ function PendingRow({
                 ).find((at) => at.userId === person.userId);
                 if (!fresh?.identity) {
                     // Let in meanwhile (another manager, or a send this device never heard back from).
-                    if (attempt > 0) return landed([]);
+                    if (attempt > 0) return landed(false);
                     throw new Error(`${first} isn’t waiting to join any more.`);
                 }
                 const result = await letInWithoutWords(queryClient, userId, ctx, groupId, {
                     userId: person.userId,
                     email: person.email,
                     identity: fresh.identity,
+                    invitation: fresh.invitation,
+                    expectRoles,
                 });
                 if (result.outcome === 'changed') {
                     // 6.7 takes the row's place; the admission runs once it is settled.
@@ -340,6 +418,12 @@ function PendingRow({
                     return;
                 }
                 const { staged } = result;
+                if (staged.status === 'roles-changed') {
+                    void invited.refetch();
+                    throw new Error(
+                        `What ${first}’s invitation gives has changed. Open Let them in again.`,
+                    );
+                }
                 if (staged.status === 'kept-other-keys') {
                     setKeptOther(staged.entry);
                     return;
@@ -354,7 +438,7 @@ function PendingRow({
                 void afterMembershipChange(queryClient, userId);
                 switch (outcome.status) {
                     case 'landed':
-                        return landed(result.heldBack);
+                        return landed(manages(outcome.sync));
                     case 'stale':
                         // Dropped and synced by the outbox: signed again over the new head.
                         continue;
@@ -392,14 +476,22 @@ function PendingRow({
         }
     }
 
-    function landed(heldBack: readonly string[]) {
+    /* Whether the member list this device took after the admission says they manage the family. */
+    function manages(sync: { status: string; view?: GroupView } | null) {
+        return Boolean(
+            sync?.status === 'accepted' &&
+            sync.view?.members
+                .find((entry) => entry.userId === person.userId)
+                ?.roles.includes('members'),
+        );
+    }
+
+    function landed(manager: boolean) {
         cue('success');
         toast.add({
             type: 'success',
             title: `${first} is in ${family}`,
-            description: heldBack.includes('members')
-                ? `${first} can manage the family once you’ve checked it’s ${first}.`
-                : undefined,
+            description: manager ? `${first} manages the family.` : undefined,
         });
     }
 
@@ -448,7 +540,7 @@ function PendingRow({
         }
     }
 
-    const offered = !person.inFamily && !waitingForPlan;
+    const willManage = invited.data?.roles.includes('members') ?? false;
     return (
         <>
             <Row
@@ -535,7 +627,7 @@ function PendingRow({
                             // A departure to finish first: the server would refuse the admission.
                             disabled={busy !== null || Boolean(blocked) || Boolean(keptOther)}
                             title={blocked ?? undefined}
-                            onClick={() => void letThemIn()}
+                            onClick={() => setAsking(true)}
                         >
                             <PendingLabel
                                 pending={busy === 'send'}
@@ -586,6 +678,59 @@ function PendingRow({
                     if (flow?.after === 'let-in') void letThemIn();
                 }}
             />
+            <AlertDialog open={asking} onOpenChange={setAsking}>
+                <AlertDialogContent data-let-in={person.email}>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Let {first} in?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            {person.name} ({person.email}) joins {family} and gets the family
+                            folders.
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    {willManage && (
+                        <p className="text-sm" data-will-manage>
+                            {first} will manage the family.
+                        </p>
+                    )}
+                    {blocked && (
+                        <p role="alert" className="text-[13px] text-destructive">
+                            {blocked}
+                        </p>
+                    )}
+                    {invited.isError && !invited.isFetching && (
+                        <div className="flex items-center gap-3" data-invitation-unchecked>
+                            <p role="alert" className="text-[13px] text-muted-foreground">
+                                HushOS couldn’t check this invitation right now.
+                            </p>
+                            <Button variant="outline" onClick={() => void invited.refetch()}>
+                                Try again
+                            </Button>
+                        </div>
+                    )}
+                    <AlertDialogFooter>
+                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+                        <Button
+                            // Only once this device has checked what the invitation gives: what it
+                            // says is what is sent.
+                            disabled={
+                                busy !== null ||
+                                Boolean(blocked) ||
+                                Boolean(keptOther) ||
+                                !invited.isSuccess ||
+                                invited.isFetching
+                            }
+                            onClick={() => {
+                                const roles = invited.data?.roles ?? [];
+                                setShown(roles);
+                                setAsking(false);
+                                void letThemIn(roles);
+                            }}
+                        >
+                            Let them in
+                        </Button>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
             <AlertDialog open={confirmingDecline} onOpenChange={setConfirmingDecline}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
@@ -656,24 +801,13 @@ export function MemberList({
 }) {
     const queryClient = useQueryClient();
     const [confirming, setConfirming] = useState<RoleChange | null>(null);
-    // A role that needs a check first, asked about (6.9): the check, then the change.
-    const [checkFirst, setCheckFirst] = useState<RoleChange | null>(null);
     const [removing, setRemoving] = useState<FamilyMember | null>(null);
     const [busy, setBusy] = useState(false);
-    const [checkingWith, setCheckingWith] = useState<{
-        member: FamilyMember;
-        after?: RoleChange;
-    } | null>(null);
-    // Their own twelve words (6.10), with the role change waiting on the check, if one is.
-    const [words, setWords] = useState<{ member: FamilyMember; after?: RoleChange } | null>(null);
+    const [checkingWith, setCheckingWith] = useState<FamilyMember | null>(null);
+    // Their own twelve words (6.10).
+    const [words, setWords] = useState<FamilyMember | null>(null);
     const standings = useMemberStandings(userId, groupId, view);
     const settings = useQuery(settingsQueryOptions(userId));
-    // The manager role this account asked for at invitation, waiting for a check (6.8): read only
-    // from its own settings, never from the server's invitation roles.
-    const invitedToManage = (member: FamilyMember) =>
-        pendingRolesOf(settings.data?.settings, groupId, member.userId).includes('members');
-    // Answered here (Let them manage it, Not now) while the save that clears it is on its way.
-    const [answered, setAnswered] = useState<readonly string[]>([]);
     // Roles as the member list this device checked says, where it has one; else the server's.
     const rolesOf = (member: FamilyMember, at: GroupView | null = view): GroupRole[] =>
         (at?.members.find((entry) => entry.userId === member.userId)?.roles ??
@@ -703,70 +837,10 @@ export function MemberList({
         const record = settings.data?.settings.familyChecks?.[groupId];
         return Boolean(record && 'with' in record && record.with === member.userId);
     };
-    function check(member: FamilyMember, after?: RoleChange) {
+    function check(member: FamilyMember) {
         if (changed(member) || (checkedFamilyWith(member) && standingOf(member) !== 'verified'))
-            setWords({ member, after });
-        else setCheckingWith({ member, after });
-    }
-
-    /*
-     * A role change that waited on a check of their own words (DESIGN.md, Members: "Check
-     * it's Sam first"), once they match. Someone whose account changed goes back into the
-     * family folders first, as on Continue, so the role is given over the keys just checked;
-     * while someone else's account change waits too, the change waits for Continue.
-     */
-    async function resume(change: RoleChange) {
-        const { member } = change;
-        if (!needsCheck.includes(member.userId)) return apply(change);
-        const who = firstName(member.name);
-        const others = active
-            .filter(
-                (other) =>
-                    other.userId !== member.userId &&
-                    other.userId !== userId &&
-                    needsCheck.includes(other.userId),
-            )
-            .map((other) => firstName(other.name));
-        if (others.length > 0) {
-            cue('error');
-            toast.add({
-                type: 'error',
-                title: 'Couldn’t change that',
-                description: `${
-                    others.length === 1
-                        ? `${others[0]}’s account`
-                        : `${namesInWords(others.map((other) => `${other}’s`))} accounts`
-                } changed too. Continue first, then try again.`,
-            });
-            return;
-        }
-        setBusy(true);
-        try {
-            const staged = await continueMembers(
-                queryClient,
-                userId,
-                familyContext(userId),
-                groupId,
-                [refOf(member)],
-                names,
-            );
-            const failed = stageFailure(staged, { family, person: who, names });
-            if (failed) throw new Error(failed);
-            const kept =
-                staged.status === 'sent' && staged.outcome.status === 'landed'
-                    ? staged.outcome.sync
-                    : null;
-            await apply(change, kept?.status === 'accepted' ? kept.view : view);
-        } catch (cause) {
-            cue('error');
-            toast.add({
-                type: 'error',
-                title: 'Couldn’t change that',
-                description: errorCopy(cause, { family, person: who, names }),
-            });
-            setBusy(false);
-            void afterFamilyChange(queryClient, userId);
-        }
+            setWords(member);
+        else setCheckingWith(member);
     }
 
     /*
@@ -813,16 +887,8 @@ export function MemberList({
         }
     }
 
-    /*
-     * `at`: the member list to build on, when it is newer than the page's (after a Continue).
-     * `invited`: the manager role asked for at invitation (6.8), whose waiting record goes once
-     * given; given meanwhile from another tab or device, it ends quietly.
-     */
-    async function apply(
-        change: RoleChange,
-        at: GroupView | null = view,
-        { invited = false }: { invited?: boolean } = {},
-    ) {
+    /* A role change, built on the member list this device checked. */
+    async function apply(change: RoleChange, at: GroupView | null = view) {
         const ctx = familyContext(userId);
         const { member, kind } = change;
         const who = firstName(member.name);
@@ -836,14 +902,6 @@ export function MemberList({
                     : kind === 'stop'
                       ? withRole(roles, 'members', false)
                       : withRole(roles, 'billing', true);
-            // The manager rule, read again now (3.6): nothing is signed for someone not checked.
-            if (needsCheckFor(roles, next) && at) {
-                const now = await memberStandings(userId, at);
-                if (now.get(member.userId) !== 'verified') {
-                    setCheckFirst(change);
-                    return;
-                }
-            }
             const first = await stageChange(ctx, groupId, {
                 kind: 'roles',
                 userId: member.userId,
@@ -874,17 +932,7 @@ export function MemberList({
                           ? `${who} no longer manages the family`
                           : `${who} is the organizer`,
             });
-            if (kind === 'manage')
-                await clearPendingRoles(queryClient, userId, groupId, [member.userId]).catch(
-                    () => false,
-                );
         } catch (cause) {
-            if (invited && (await managesNow(member))) {
-                await clearPendingRoles(queryClient, userId, groupId, [member.userId]).catch(
-                    () => false,
-                );
-                return;
-            }
             cue('error');
             toast.add({
                 type: 'error',
@@ -895,81 +943,6 @@ export function MemberList({
             setBusy(false);
             void afterFamilyChange(queryClient, userId);
         }
-    }
-
-    /* Whether `member` manages the family on the member list as it is now (another device gave it). */
-    async function managesNow(member: FamilyMember) {
-        const synced = await syncGroup(familyContext(userId), groupId).catch(() => null);
-        return Boolean(
-            synced?.status === 'accepted' &&
-            synced.view.members
-                .find((entry) => entry.userId === member.userId)
-                ?.roles.includes('members'),
-        );
-    }
-
-    /*
-     * The member this account invited to manage the family, now Verified here, from whatever
-     * check (on this device or another of this account's): asked whether to give the role, once,
-     * while this account manages the family, they don't have it yet, and nothing else is open.
-     */
-    const askInvited =
-        manager &&
-        !busy &&
-        !checking &&
-        !confirming &&
-        !checkFirst &&
-        !removing &&
-        !checkingWith &&
-        !words
-            ? (active.find(
-                  (member) =>
-                      member.userId !== userId &&
-                      invitedToManage(member) &&
-                      !answered.includes(member.userId) &&
-                      standingOf(member) === 'verified' &&
-                      !changed(member) &&
-                      !rolesOf(member).includes('members'),
-              ) ?? null)
-            : null;
-    function answerInvited(member: FamilyMember, give: boolean) {
-        setAnswered((list) => [...list, member.userId]);
-        if (give) void apply({ member, kind: 'manage' }, view, { invited: true });
-        else
-            void clearPendingRoles(queryClient, userId, groupId, [member.userId]).catch(
-                () => false,
-            );
-    }
-
-    // This account's records of Invite someone, kept up to date with what it sees: tied to the
-    // member let in with the address typed, and gone once nothing waits (they left, were
-    // removed, manage the family now, or the invitation was cancelled or expired), on whichever
-    // of its devices sees it first; doing it twice is harmless.
-    const checkedRoles = (id: string) => view?.members.find((entry) => entry.userId === id)?.roles;
-    const held = settings.data?.settings;
-    const tidied = held
-        ? // oxlint-disable-next-line react/purity -- an invitation expires with time, not with any input: each render checks against now
-          tidiedPendingRoles(held, groupId, members, checkedRoles, new Date())
-        : undefined;
-    const tidy = tidied && tidied !== held ? JSON.stringify(tidied.pendingRoles ?? null) : '';
-    useEffect(() => {
-        if (!tidy) return;
-        void savePendingRoles(queryClient, userId, (settings) =>
-            tidiedPendingRoles(settings, groupId, members, checkedRoles, new Date()),
-        ).catch(() => false);
-        // Run again only when what it would save changes.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [tidy]);
-
-    /* A role change that needs a check: asked first, unless this person checked them already. */
-    function ask(change: RoleChange) {
-        const next =
-            change.kind === 'manage'
-                ? withRole(rolesOf(change.member), 'members', true)
-                : withRole(rolesOf(change.member), 'billing', true);
-        if (needsCheckFor(rolesOf(change.member), next) && standingOf(change.member) !== 'verified')
-            setCheckFirst(change);
-        else setConfirming(change);
     }
 
     return (
@@ -988,15 +961,7 @@ export function MemberList({
                         data={{ 'data-member': member.email ?? member.userId }}
                         line={member.email ?? ''}
                         badges={<RoleBadges roles={roles} />}
-                        note={
-                            self
-                                ? undefined
-                                : changed(member)
-                                  ? 'Account changed'
-                                  : invitedToManage(member) && !roles.includes('members')
-                                    ? 'Will manage the family once checked'
-                                    : undefined
-                        }
+                        note={!self && changed(member) ? 'Account changed' : undefined}
                     >
                         {!self && <CheckedLabel standing={standingOf(member)} />}
                         {!self && (
@@ -1033,7 +998,10 @@ export function MemberList({
                                                     <DropdownMenuItem
                                                         disabled={checking}
                                                         onClick={() =>
-                                                            ask({ member, kind: 'manage' })
+                                                            setConfirming({
+                                                                member,
+                                                                kind: 'manage',
+                                                            })
                                                         }
                                                     >
                                                         Let them manage the family
@@ -1045,7 +1013,10 @@ export function MemberList({
                                                     <DropdownMenuItem
                                                         disabled={checking}
                                                         onClick={() =>
-                                                            ask({ member, kind: 'organizer' })
+                                                            setConfirming({
+                                                                member,
+                                                                kind: 'organizer',
+                                                            })
                                                         }
                                                     >
                                                         Make them the organizer
@@ -1104,80 +1075,22 @@ export function MemberList({
                     )}
                 </AlertDialogContent>
             </AlertDialog>
-            <AlertDialog
-                open={askInvited !== null}
-                onOpenChange={(open) => !open && askInvited && answerInvited(askInvited, false)}
-            >
-                <AlertDialogContent data-invited-to-manage>
-                    {askInvited && (
-                        <>
-                            <AlertDialogHeader>
-                                <AlertDialogTitle>
-                                    {firstName(askInvited.name)} was invited to manage the family
-                                </AlertDialogTitle>
-                            </AlertDialogHeader>
-                            <AlertDialogFooter>
-                                <AlertDialogCancel>Not now</AlertDialogCancel>
-                                <Button onClick={() => answerInvited(askInvited, true)}>
-                                    Let them manage it
-                                </Button>
-                            </AlertDialogFooter>
-                        </>
-                    )}
-                </AlertDialogContent>
-            </AlertDialog>
-            <AlertDialog
-                open={checkFirst !== null}
-                onOpenChange={(open) => !open && setCheckFirst(null)}
-            >
-                <AlertDialogContent data-check-first>
-                    {checkFirst && (
-                        <>
-                            <AlertDialogHeader>
-                                <AlertDialogTitle>
-                                    Check it’s {firstName(checkFirst.member.name)} first
-                                </AlertDialogTitle>
-                                <AlertDialogDescription>
-                                    Managers can let people in and change the family, so check it’s{' '}
-                                    {firstName(checkFirst.member.name)} first.
-                                </AlertDialogDescription>
-                            </AlertDialogHeader>
-                            <AlertDialogFooter>
-                                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                                <Button
-                                    onClick={() => {
-                                        const change = checkFirst;
-                                        setCheckFirst(null);
-                                        check(change.member, change);
-                                    }}
-                                >
-                                    Check it’s {firstName(checkFirst.member.name)}
-                                </Button>
-                            </AlertDialogFooter>
-                        </>
-                    )}
-                </AlertDialogContent>
-            </AlertDialog>
             {checkingWith && (
                 <FamilyCheckDialog
                     userId={userId}
                     groupId={groupId}
                     family={family}
-                    member={refOf(checkingWith.member)}
+                    member={refOf(checkingWith)}
                     me={myName}
                     organizer={theOrganizer ? firstName(theOrganizer.name) : null}
                     onClose={() => setCheckingWith(null)}
                     onCheckWords={() => {
-                        // Their own words instead, the role change still waiting on them.
-                        const { member, after } = checkingWith;
+                        // Their own words instead.
+                        const member = checkingWith;
                         setCheckingWith(null);
-                        setWords({ member, after });
+                        setWords(member);
                     }}
-                    onChecked={({ verified }) => {
-                        // Once checked, the role change goes ahead (6.9).
-                        const after = checkingWith.after;
-                        if (after && verified) void apply(after);
-                    }}
+                    onChecked={() => {}}
                 />
             )}
             <ContactFlowDialog
@@ -1186,17 +1099,15 @@ export function MemberList({
                     words
                         ? {
                               kind: 'check',
-                              person: { email: words.member.email ?? '', name: words.member.name },
+                              person: { email: words.email ?? '', name: words.name },
                           }
                         : null
                 }
                 onOpenChange={(open) => !open && setWords(null)}
                 onResolved={() => {
-                    // They match: the role change waiting on the check goes ahead (6.9); someone
-                    // whose account changed, and the only one, goes back in as on Continue.
-                    const after = words?.after;
-                    if (after) void resume(after);
-                    else if (words) void backIn(words.member);
+                    // They match: someone whose account changed, and the only one, goes back in
+                    // as on Continue.
+                    if (words) void backIn(words);
                     else void afterFamilyChange(queryClient, userId);
                 }}
             />
@@ -1223,8 +1134,9 @@ export function MemberList({
  * every member, so no one of them can be let back in while another waits.
  * Continue is the notice's only button, at every width: Check it's Sam is in
  * Sam's row menu (MemberList), where a check of Sam's own words lets Sam back
- * in as Continue does when Sam is the only one. A manager among them manages
- * the family again only once checked (3.6).
+ * in as Continue does when Sam is the only one. A manager among them is let
+ * back in as a member: any manager can let them manage the family again, with
+ * no check first.
  */
 export function ChangedMembers({
     userId,
@@ -1295,9 +1207,9 @@ export function ChangedMembers({
                 title: `${who} ${list.length === 1 ? 'has' : 'have'} the family folders again`,
                 description:
                     waiting.length === 1
-                        ? `${waiting[0]} can manage the family again once you’ve checked it’s ${waiting[0]}.`
+                        ? `You can let ${waiting[0]} manage the family again from ${waiting[0]}’s row.`
                         : waiting.length > 1
-                          ? `${namesInWords(waiting)} can manage the family again once you’ve checked it’s them.`
+                          ? `You can let ${namesInWords(waiting)} manage the family again from their rows.`
                           : undefined,
             });
         } catch (cause) {
@@ -1426,8 +1338,6 @@ export function InvitationList({
         setBusy(invitation.id);
         try {
             await groupsApi.revokeInvitation(groupId, invitation.id);
-            // This account's record of it, if it asked them to manage the family, goes too.
-            await clearInvitedRole(queryClient, userId, groupId, invitation.id).catch(() => false);
             cue('close');
             toast.add({
                 type: 'success',

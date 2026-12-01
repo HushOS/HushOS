@@ -381,32 +381,103 @@ class FamilyManageModelTest {
     }
 
     /*
-     * Let them manage the family from a member's row: not verified on this phone, it asks for the check first and signs
-     * nothing; the core refuses it the same way when the screen thought otherwise; once Maya's words check of Grace is
-     * in, it lands and says so. Fails if a manager is made, or the role change sent, before a check.
+     * Let them manage the family from a member's row, for Grace whom this phone never checked: confirmed once, with no
+     * check asked first, it lands and says so. Fails if a promotion still waits for a check of their words.
      */
     @Test
-    fun managingTheFamilyAsksForACheckFirstThenSaysItLanded() {
+    fun managingTheFamilyIsConfirmedOnceAndLandsWithoutACheck() {
         assertEquals(LetIn.Landed, host.vault.families.letIn(family.summary, grace))
         runBlocking { model.refreshFamilies(force = true) }
         val ref = com.hushos.app.data.families.FamilyMemberRef(server.grace.id, "grace@example.org", "Grace Hopper")
         val manage = RoleAsk(family.groupId, ref, RoleKind.MANAGE)
-        model.askRole(manage, verified = false)
-        assertEquals(manage, model.checkFirst)
-        assertEquals(null, model.roleAsk)
-        model.dismissCheckFirst()
-        // The screen thought them checked; the core's manager rule still asks.
-        model.askRole(manage, verified = true)
-        model.confirmRole()
-        until("the core asked for the check") { model.checkFirst == manage }
-        assertTrue(family.memberCalls.isEmpty())
-        model.dismissCheckFirst()
-        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
-        model.askRole(manage, verified = true)
+        model.askRole(manage)
+        assertEquals(manage, model.roleAsk)
         model.confirmRole()
         until("it landed") { model.roleBusy == null && host.shown != null }
         assertEquals(listOf("Grace can manage the family"), host.read())
         assertEquals(1, family.memberCalls.size)
+    }
+
+    /*
+     * Invite someone with Let them manage the family on, then Let them in on their row: the dialog says they will manage
+     * the family (their invitation's statement checked here), and once it lands, that they're in and manage it. Fails if
+     * the switch is dropped on the way to route 11, or the dialog or the notice promises a role the admission didn't give.
+     */
+    @Test
+    fun anInvitationToManageIsSaidBeforeAndAfterLettingThemIn() {
+        model.askInvite(family.groupId)
+        model.typeInvite("grace@example.org")
+        model.inviteManages(true)
+        model.sendInvite()
+        until("the invitation was sent") { model.inviting == null }
+        family.accepted(server.grace, family.served(family.invites.single()))
+        runBlocking { model.loadManaged(family.groupId) }
+        val row = model.waiting[family.groupId]!!.single()
+        model.askLetIn(family.groupId, row)
+        until("the invitation was checked") { model.lettingIn?.manages != null }
+        assertEquals(true, model.lettingIn?.manages)
+        model.confirmLetIn()
+        until("Let them in landed") { host.shown?.text?.startsWith("Grace is in") == true }
+        assertEquals(listOf("Grace is in Lindqvist family. Grace manages the family."), host.read())
+        assertTrue("members" in (model.states[family.groupId] as FamilyState.Accepted).view.members.single { it.userId.equals(row.userId, ignoreCase = true) }.roles)
+    }
+
+    /*
+     * The invitation can't be checked (route 6 doesn't answer): the dialog says so with Try again and Let them in does
+     * nothing, never guessing a plain member; Try again once route 6 answers shows what it gives and lets them in. Fails if
+     * a failed check is shown as "no role" and Let them in goes ahead on it.
+     */
+    @Test
+    fun aFailedInvitationCheckHoldsLetInBackUntilTryAgainAnswers() {
+        model.askInvite(family.groupId)
+        model.typeInvite("grace@example.org")
+        model.inviteManages(true)
+        model.sendInvite()
+        until("the invitation was sent") { model.inviting == null }
+        family.accepted(server.grace, family.served(family.invites.single()))
+        runBlocking { model.loadManaged(family.groupId) }
+        val row = model.waiting[family.groupId]!!.single()
+        family.identityReadsLeft = 0
+        model.askLetIn(family.groupId, row)
+        until("the check failed") { model.lettingIn?.failed == true }
+        assertEquals(null, model.lettingIn?.roles)
+        model.confirmLetIn()
+        assertTrue("Let them in went ahead on a failed check", family.callBodies.isEmpty())
+        assertTrue(model.lettingIn != null)
+        family.identityReadsLeft = -1
+        model.retryLetIn()
+        until("Try again answered") { model.lettingIn?.roles != null }
+        assertEquals(false, model.lettingIn?.failed)
+        assertEquals(true, model.lettingIn?.manages)
+        model.confirmLetIn()
+        until("Let them in landed") { host.shown?.text?.startsWith("Grace is in") == true }
+        assertEquals(1, family.callBodies.size)
+    }
+
+    /* A notice for a family this account isn't in keeps no Let them in to open later. */
+    @Test
+    fun aNoticeForAnotherFamilyOpensNoLetIn() {
+        model.openLetIn(UUID.randomUUID().toString(), server.grace.id)
+        assertEquals(null, model.letInOpening)
+        assertEquals(null, model.lettingIn)
+    }
+
+    /*
+     * A tapped "waiting to join" notice naming Grace: her Let them in opens once the family's waiting list is read, saying
+     * nothing of managing (her invitation gave no role); one naming someone who isn't waiting any more opens nothing and
+     * is let go of. Fails if the notice opens nothing, the wrong person, or an ask that lingers for a later list.
+     */
+    @Test
+    fun aTappedWaitingNoticeOpensLetInForWhoItNames() {
+        model.openLetIn(family.groupId, server.grace.id.uppercase())
+        until("Let them in opened") { model.lettingIn?.manages != null }
+        assertEquals(server.grace.id.lowercase(), model.lettingIn?.person?.userId?.lowercase())
+        assertEquals(false, model.lettingIn?.manages)
+        assertEquals(null, model.letInOpening)
+        model.dismissLetIn()
+        model.openLetIn(family.groupId, UUID.randomUUID().toString())
+        until("the list was read") { model.letInOpening == null }
+        assertEquals(null, model.lettingIn)
     }
 
     /*

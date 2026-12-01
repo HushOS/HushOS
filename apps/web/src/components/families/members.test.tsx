@@ -1,10 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { GroupView } from '@hushos/crypto';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type { FamilyMember } from '@/lib/families/families';
-import type * as Pending from '@/lib/families/family-pending';
 import type * as Copy from '@/lib/groups/copy';
 
 /*
@@ -35,29 +34,17 @@ const continueMembers = vi.fn(async (..._args: unknown[]) => {
 const toastAdd = vi.fn();
 /* This account's settings, as the settings query reads them. */
 let settingsDoc: Record<string, unknown> = { version: 2, contacts: {} };
-/* What clearing a waiting role saves: the same change, on the settings above. */
-/*
- * The change is made when the call is, never after an await: a write landing later would reach
- * the next test's settings, which beforeEach has just set (it did, under load).
- */
-const { withoutPendingRoles } = await vi.importActual<typeof Pending>(
-    '@/lib/families/family-pending',
-);
-const clearPendingRoles = vi.fn(
-    (_queryClient: unknown, _userId: string, groupId: string, userIds: string[] | 'all') => {
-        settingsDoc = withoutPendingRoles(settingsDoc as never, groupId, userIds) as never;
-        return Promise.resolve(true);
-    },
-);
 /* Who route 16 says waits, with the roles the server keeps for their invitation. */
 let waitingPeople: unknown[] = [];
+/* Each read of route 16. */
+const pendingReads = vi.fn();
 const letInWithoutWords = vi.fn(async (..._args: unknown[]) => ({
     outcome: 'staged',
-    staged: { status: 'sent', outcome: { status: 'landed' } },
-    heldBack: [],
+    staged: { status: 'sent', outcome: { status: 'landed', sync: null } },
 }));
-/* The family as a sync reads it now: Sam managing it, when another device gave the role. */
-let syncedView: GroupView | null = null;
+/* What this device's worker makes of a waiting person's invitation (invitedRolesFor). */
+let invitedRoles: { roles: string[]; refused: boolean } = { roles: [], refused: false };
+const invitedRolesFor = vi.fn(async (..._args: unknown[]) => invitedRoles);
 
 vi.mock('@/components/drive/sharing/contact-flow', () => ({
     ContactFlowDialog: ({
@@ -143,12 +130,16 @@ vi.mock('@/lib/families/families', () => ({
     }),
     pendingQueryOptions: (userId: string, groupId: string) => ({
         queryKey: ['pending', userId, groupId],
-        queryFn: async () => waitingPeople,
+        queryFn: async () => {
+            pendingReads();
+            return waitingPeople;
+        },
     }),
     familyContext: () => ({}),
     familyKeys: {
         family: (userId: string, groupId: string) => ['family', userId, groupId],
         invitations: (userId: string, groupId: string) => ['invitations', userId, groupId],
+        pending: (userId: string, groupId: string) => ['pending', userId, groupId],
     },
     firstName: (name: string) => name.split(' ')[0],
     rolesLine: () => '',
@@ -159,14 +150,12 @@ vi.mock('@/lib/families/family-leave', () => ({ removeBlocker: () => null }));
 vi.mock('@/lib/families/family-trust', () => ({
     continueMembers: (...args: unknown[]) => continueMembers(...args),
     letInWithoutWords: (...args: unknown[]) => letInWithoutWords(...args),
+    invitedRolesFor: (...args: unknown[]) => invitedRolesFor(...args),
     memberStandings: async () =>
         new Map([
             [SAM, matched ? 'verified' : 'not-verified'],
             [ANA, 'not-verified'],
         ]),
-    needsCheckFor: (roles: string[], next: string[]) =>
-        (next.includes('members') && !roles.includes('members')) ||
-        (next.includes('billing') && !roles.includes('billing')),
 }));
 const revokeInvitation = vi.fn(async (..._args: unknown[]) => ({ revoked: true }));
 vi.mock('@/lib/groups/api', () => ({
@@ -177,45 +166,13 @@ vi.mock('@/lib/groups/outbox', () => ({
     dropKeptAdmission: vi.fn(),
     stageChange: (...args: unknown[]) => stageChange(...args),
 }));
-vi.mock('@/lib/families/family-pending', async (original) => ({
-    ...(await original<typeof Pending>()),
-    clearPendingRoles: (...args: Parameters<typeof clearPendingRoles>) =>
-        clearPendingRoles(...args),
-    // A save of this account's settings, as compare-and-set makes it: the change over what's there.
-    clearInvitedRole: async (
-        _queryClient: unknown,
-        _userId: string,
-        groupId: string,
-        id: string,
-    ) => {
-        const held = { ...(settingsDoc.pendingRoles as Record<string, Record<string, unknown>>) };
-        const group = { ...held[groupId] };
-        delete group[id];
-        if (Object.keys(group).length) held[groupId] = group;
-        else delete held[groupId];
-        settingsDoc = { ...settingsDoc, pendingRoles: Object.keys(held).length ? held : undefined };
-        return true;
-    },
-    savePendingRoles: async (
-        queryClient: { invalidateQueries: () => Promise<void> } | undefined,
-        _userId: string,
-        change: (settings: never) => never,
-    ) => {
-        settingsDoc = change(settingsDoc as never);
-        await queryClient?.invalidateQueries();
-        return true;
-    },
-}));
-vi.mock('@/lib/groups/sync', () => ({
-    syncGroup: async () => (syncedView ? { status: 'accepted', view: syncedView } : null),
-}));
 vi.mock('@/lib/groups/copy', async (original) => ({
     ...(await original<typeof Copy>()),
     errorCopy: (cause: Error) => cause.message,
     outcomeCopy: () => null,
 }));
-const { ChangedMembers, InvitationList, MemberList, PendingList } = await import('./members');
-const { pendingRolesOf } = await import('@/lib/families/family-pending');
+const { ChangedMembers, MemberList, PendingList, letInTarget, notificationIsFor } =
+    await import('./members');
 
 const person = (userId: string, name: string, roles: string[] = []): FamilyMember =>
     ({
@@ -258,13 +215,6 @@ function list(needsCheck: string[]) {
     );
 }
 
-/* Let them manage the family, on Sam's row, then the check it asks for first. */
-async function askToManageSam(user: ReturnType<typeof userEvent.setup>) {
-    await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
-    await user.click(await screen.findByRole('menuitem', { name: 'Let them manage the family' }));
-    await user.click(await screen.findByRole('button', { name: 'Check it’s Sam' }));
-}
-
 const promotedSam = () =>
     stageChange.mock.calls.some(
         ([, , op]) =>
@@ -274,72 +224,59 @@ const promotedSam = () =>
     );
 
 /*
- * A role that waits on a check (DESIGN.md, Members: "Check it's Sam first"):
- * when the check goes through someone's own twelve words, whether straight
- * away (their account changed) or because the family check can't be done on
- * this device, They match must still finish the role change, and someone
- * whose account changed goes back into the family folders first, so the role
- * is given over the keys just checked.
+ * No role waits for a check (the manager rule, dropped 2026-12-01,
+ * docs/optional-verification.md 3.6): Let them manage the family and Make them
+ * the organizer ask only to confirm, for someone nobody checked too, and
+ * nothing asks for words first.
  */
-describe('a role change that waits on a check of their own words', () => {
+describe('giving a role', () => {
     beforeEach(() => {
         matched = false;
-        order.length = 0;
         stageChange.mockClear();
         continueMembers.mockClear();
         toastAdd.mockClear();
+        settingsDoc = { version: 2, contacts: {} };
     });
 
-    test('for someone whose account changed: They match lets them back in, then gives the role', async () => {
-        const user = userEvent.setup();
-        list([SAM]);
-        await askToManageSam(user);
-        // Their account changed, so straight to their own words; nothing is signed before.
-        await user.click(
-            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
-                'button',
-            )!,
-        );
-        await waitFor(() => expect(promotedSam()).toBe(true));
-        expect(order).toEqual(['continue', 'roles']);
-        expect(continueMembers.mock.calls[0]![4]).toEqual([
-            { userId: SAM, name: 'Sam Holm', email: 'sam@example.com' },
-        ]);
-    });
-
-    test('when the family check falls back to their words: They match still gives the role', async () => {
+    test('Let them manage the family, for someone nobody checked: confirmed once and signed, no check asked', async () => {
         const user = userEvent.setup();
         list([]);
-        await askToManageSam(user);
-        await user.click(await screen.findByRole('button', { name: 'Check Sam’s words' }));
+        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
         await user.click(
-            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
-                'button',
-            )!,
+            await screen.findByRole('menuitem', { name: 'Let them manage the family' }),
         );
+        const confirm = await screen.findByRole('alertdialog', {
+            name: 'Let Sam manage the family?',
+        });
+        expect(screen.queryByText(/check it’s Sam first/i)).toBeNull();
+        await user.click(within(confirm).getByRole('button', { name: 'Let them manage' }));
         await waitFor(() => expect(promotedSam()).toBe(true));
-        // Their account didn't change: no one is let back in on the way.
-        expect(continueMembers).not.toHaveBeenCalled();
+        expect(screen.queryByRole('dialog', { name: /Their words/ })).toBeNull();
+        expect(screen.queryByRole('dialog', { name: 'Family check' })).toBeNull();
     });
 
-    test('while someone else’s account change waits too, nothing is signed and the page says why', async () => {
-        const user = userEvent.setup();
-        list([SAM, ANA]);
-        await askToManageSam(user);
-        await user.click(
-            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
-                'button',
-            )!,
-        );
-        await waitFor(() =>
-            expect(toastAdd).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    type: 'error',
-                    description: 'Ana’s account changed too. Continue first, then try again.',
-                }),
-            ),
-        );
-        expect(continueMembers).not.toHaveBeenCalled();
+    test('the old “was invited to manage” question never comes, whatever an older version left in the settings', async () => {
+        // What the 2026-10-28 design kept: Sam invited to manage, tied, and checked since.
+        settingsDoc = {
+            version: 2,
+            contacts: {},
+            pendingRoles: {
+                g: {
+                    'a0000000-0000-4000-8000-0000000000a1': {
+                        email: 'sam@example.com',
+                        roles: ['members'],
+                        since: '2026-11-01T00:00:00.000Z',
+                        userId: SAM,
+                    },
+                },
+            },
+        };
+        matched = true;
+        list([]);
+        await screen.findByRole('button', { name: 'More for Sam Holm' });
+        await waitFor(() => expect(screen.getAllByText('Verified').length).toBeGreaterThan(0));
+        expect(screen.queryByText(/was invited to manage the family/)).toBeNull();
+        expect(screen.queryByText('Will manage the family once checked')).toBeNull();
         expect(stageChange).not.toHaveBeenCalled();
     });
 });
@@ -470,308 +407,179 @@ describe('the notice for accounts that changed', () => {
 });
 
 /*
- * The manager role this account asked for at invitation (6.8), held back at
- * Let them in: kept only in its own settings, shown only here as "Will manage
- * the family once checked", and offered once Sam reads Verified, from any
- * check. Never from anything the server says.
- */
-describe('a manager role held back at Let them in', () => {
-    /* Alice's record of Invite someone, tied to Sam (let in under the address she typed). */
-    const invited = (tied = true) =>
-        (settingsDoc = {
-            version: 2,
-            contacts: {},
-            pendingRoles: {
-                g: {
-                    'invitation-1': {
-                        email: 'sam@example.com',
-                        roles: ['members'],
-                        since: '2026-10-28T00:00:00Z',
-                        ...(tied ? { userId: SAM } : {}),
-                    },
-                },
-            },
-        });
-    let client: QueryClient;
-    function page(options: { manager?: boolean; members?: FamilyMember[]; userId?: string } = {}) {
-        client = new QueryClient();
-        render(
-            <QueryClientProvider client={client}>
-                <MemberList
-                    userId={options.userId ?? ALICE}
-                    groupId="g"
-                    family="Holm family"
-                    members={
-                        options.members ?? [
-                            person(ALICE, 'Alice Holm', ORGANIZER),
-                            person(SAM, 'Sam Holm'),
-                            person(ANA, 'Ana Holm'),
-                        ]
-                    }
-                    view={viewWith([])}
-                    manager={options.manager ?? true}
-                    names={{ [SAM]: 'Sam', [ANA]: 'Ana' }}
-                />
-            </QueryClientProvider>,
-        );
-    }
-    const prompt = () => screen.queryByRole('alertdialog', { name: /was invited to manage/ });
-    const samRow = () => document.querySelector('[data-member="sam@example.com"]')!;
-    async function checkSamInTheFamily(user: ReturnType<typeof userEvent.setup>) {
-        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
-        await user.click(await screen.findByRole('menuitem', { name: 'Check it’s Sam' }));
-    }
-
-    beforeEach(() => {
-        matched = false;
-        syncedView = null;
-        settingsDoc = { version: 2, contacts: {} };
-        stageChange.mockClear();
-        clearPendingRoles.mockClear();
-        toastAdd.mockClear();
-    });
-
-    test('says so under Sam on this account’s devices, and asks after a family check', async () => {
-        const user = userEvent.setup();
-        invited();
-        page();
-        await waitFor(() =>
-            expect(samRow().textContent).toContain('Will manage the family once checked'),
-        );
-        expect(prompt()).toBeNull();
-        await checkSamInTheFamily(user);
-        await user.click(await screen.findByRole('button', { name: 'Family words match' }));
-        await screen.findByRole('alertdialog', {
-            name: 'Sam was invited to manage the family',
-        });
-        // Let them manage it: the role, and nothing waits any more.
-        await user.click(screen.getByRole('button', { name: 'Let them manage it' }));
-        await waitFor(() => expect(promotedSam()).toBe(true));
-        await waitFor(() =>
-            expect(clearPendingRoles).toHaveBeenCalledWith(expect.anything(), ALICE, 'g', [SAM]),
-        );
-    });
-
-    test('asks after a check of Sam’s own words', async () => {
-        const user = userEvent.setup();
-        invited();
-        page();
-        await checkSamInTheFamily(user);
-        await user.click(await screen.findByRole('button', { name: 'Check Sam’s words' }));
-        await user.click(
-            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
-                'button',
-            )!,
-        );
-        expect(
-            await screen.findByRole('alertdialog', {
-                name: 'Sam was invited to manage the family',
-            }),
-        ).toBeTruthy();
-    });
-
-    test('asks after a check on another of this account’s devices; Not now clears it and gives nothing', async () => {
-        const user = userEvent.setup();
-        invited();
-        page();
-        await waitFor(() =>
-            expect(samRow().textContent).toContain('Will manage the family once checked'),
-        );
-        // Checked elsewhere: this device only reads it.
-        matched = true;
-        await client.invalidateQueries();
-        await screen.findByRole('alertdialog', { name: 'Sam was invited to manage the family' });
-        await user.click(screen.getByRole('button', { name: 'Not now' }));
-        await waitFor(() =>
-            expect(clearPendingRoles).toHaveBeenCalledWith(expect.anything(), ALICE, 'g', [SAM]),
-        );
-        expect(stageChange).not.toHaveBeenCalled();
-        await waitFor(() => expect(prompt()).toBeNull());
-        await client.invalidateQueries();
-        await waitFor(() =>
-            expect(samRow().textContent).not.toContain('Will manage the family once checked'),
-        );
-    });
-
-    test('never comes from the server: no waiting role here, no line and no question, however Sam was invited', async () => {
-        matched = true;
-        page({
-            members: [
-                person(ALICE, 'Alice Holm', ORGANIZER),
-                // What route 3 and the invitation say: Sam asked to manage it.
-                { ...person(SAM, 'Sam Holm'), invitationRoles: ['members'] } as FamilyMember,
-                person(ANA, 'Ana Holm'),
-            ],
-        });
-        await waitFor(() => expect(samRow().textContent).toContain('Verified'));
-        expect(samRow().textContent).not.toContain('Will manage the family once checked');
-        expect(prompt()).toBeNull();
-    });
-
-    test('asks only while this account manages the family', async () => {
-        invited();
-        matched = true;
-        page({ manager: false });
-        await waitFor(() => expect(samRow().textContent).toContain('Verified'));
-        expect(prompt()).toBeNull();
-    });
-
-    test('given meanwhile from another device, Let them manage it ends quietly', async () => {
-        const user = userEvent.setup();
-        invited();
-        matched = true;
-        page();
-        await screen.findByRole('alertdialog', { name: 'Sam was invited to manage the family' });
-        stageChange.mockRejectedValueOnce(new Error('Sam already manages the family.'));
-        syncedView = viewWith([SAM]);
-        await user.click(screen.getByRole('button', { name: 'Let them manage it' }));
-        await waitFor(() =>
-            expect(clearPendingRoles).toHaveBeenCalledWith(expect.anything(), ALICE, 'g', [SAM]),
-        );
-        expect(toastAdd).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
-    });
-
-    test('goes when Sam is removed or leaves', async () => {
-        invited();
-        page({
-            members: [
-                person(ALICE, 'Alice Holm', ORGANIZER),
-                { ...person(SAM, 'Sam Holm'), state: 'removed' } as unknown as FamilyMember,
-                person(ANA, 'Ana Holm'),
-            ],
-        });
-        await waitFor(() => expect(settingsDoc.pendingRoles).toBeUndefined());
-    });
-
-    test('Alice invited Sam to manage it and Ana let him in: only Alice’s device asks', async () => {
-        matched = true;
-        const everyone = [
-            person(ALICE, 'Alice Holm', ORGANIZER),
-            person(SAM, 'Sam Holm'),
-            person(ANA, 'Ana Holm', ['members']),
-        ];
-        // Ana's device: she pressed Let them in, and holds no record of anyone's intent.
-        page({ userId: ANA, members: everyone });
-        await waitFor(() => expect(samRow().textContent).toContain('Verified'));
-        expect(samRow().textContent).not.toContain('Will manage the family once checked');
-        expect(prompt()).toBeNull();
-        cleanup();
-        // Alice's device: her record of Invite someone asks.
-        invited();
-        page({ members: everyone });
-        expect(
-            await screen.findByRole('alertdialog', {
-                name: 'Sam was invited to manage the family',
-            }),
-        ).toBeTruthy();
-    });
-
-    test('already checked when the inviter lets him in: asked straight away, and the role only on Let them manage it', async () => {
-        const user = userEvent.setup();
-        // Just let in (as a member), checked before, under the address Alice typed.
-        invited(false);
-        matched = true;
-        page();
-        await screen.findByRole('alertdialog', { name: 'Sam was invited to manage the family' });
-        expect(stageChange).not.toHaveBeenCalled();
-        await user.click(screen.getByRole('button', { name: 'Let them manage it' }));
-        await waitFor(() => expect(promotedSam()).toBe(true));
-    });
-
-    test('is tied to Sam only once he is let in under the address Alice typed', async () => {
-        invited(false);
-        // Let in under another address: never him.
-        page({
-            members: [
-                person(ALICE, 'Alice Holm', ORGANIZER),
-                { ...person(SAM, 'Sam Holm'), email: 'sam.other@example.com' } as FamilyMember,
-                person(ANA, 'Ana Holm'),
-            ],
-        });
-        await waitFor(() =>
-            expect(document.querySelector('[data-member="sam.other@example.com"]')).not.toBeNull(),
-        );
-        expect(document.body.textContent).not.toContain('Will manage the family once checked');
-        expect(pendingRolesOf(settingsDoc as never, 'g', SAM)).toEqual([]);
-        cleanup();
-        // Let in under the address she typed: tied, and the line shows.
-        invited(false);
-        page();
-        await waitFor(() =>
-            expect(samRow().textContent).toContain('Will manage the family once checked'),
-        );
-        expect(pendingRolesOf(settingsDoc as never, 'g', SAM)).toEqual(['members']);
-    });
-
-    test('goes with its invitation, cancelled on this device', async () => {
-        const user = userEvent.setup();
-        invited(false);
-        render(
-            <QueryClientProvider client={new QueryClient()}>
-                <InvitationList
-                    userId={ALICE}
-                    groupId="g"
-                    invitations={[
-                        {
-                            id: 'invitation-1',
-                            email: 'sam@example.com',
-                            roles: ['members'],
-                            invitedBy: ALICE,
-                            expiresAt: '2026-11-04T00:00:00.000Z',
-                        } as never,
-                    ]}
-                    members={[person(ALICE, 'Alice Holm', ORGANIZER)]}
-                />
-            </QueryClientProvider>,
-        );
-        await user.click(screen.getByRole('button', { name: 'Cancel invitation' }));
-        await user.click(
-            within(await screen.findByRole('alertdialog')).getByRole('button', {
-                name: 'Cancel invitation',
-            }),
-        );
-        await waitFor(() => expect(revokeInvitation).toHaveBeenCalledWith('g', 'invitation-1'));
-        await waitFor(() => expect(settingsDoc.pendingRoles).toBeUndefined());
-    });
-});
-
-/*
- * Let them in (6.8, 3.6): always as a plain member. The roles the server
- * keeps for the invitation never reach the admission, whatever they say.
+ * Let them in (6.8): the button opens a dialog that says plainly what will
+ * happen, "Sam will manage the family" only when this device's worker finds
+ * the invitation's signed statement gives it (never the server's roles alone),
+ * and the admission is handed the invitation route 16 serves now. A
+ * notification about someone waiting opens that dialog with the page.
  */
 describe('Let them in', () => {
-    test('passes on none of the roles the server keeps for the invitation', async () => {
-        const user = userEvent.setup();
-        const sam = {
-            userId: SAM,
-            name: 'Sam Holm',
-            email: 'sam@example.com',
-            // Altered by the server: nobody ticked "Let them manage the family".
-            roles: ['members', 'billing'],
-            acceptedAt: '2026-10-28T00:00:00.000Z',
-            identity: { keyVersion: 1 },
-            inFamily: false,
-        };
-        waitingPeople = [sam];
-        letInWithoutWords.mockClear();
+    const sam = {
+        userId: SAM,
+        name: 'Sam Holm',
+        email: 'sam@example.com',
+        roles: ['members'],
+        acceptedAt: '2026-10-28T00:00:00.000Z',
+        identity: { keyVersion: 1 },
+        inFamily: false,
+        invitation: {
+            id: 'b1b1b1b1-0000-4000-8000-000000000001',
+            invitedBy: ALICE,
+            statement: 'st',
+            signature: 'sig',
+        },
+    };
+    const ana = {
+        ...sam,
+        userId: ANA,
+        name: 'Ana Holm',
+        email: 'ana@example.com',
+        roles: [],
+        acceptedAt: '2026-10-27T00:00:00.000Z',
+        invitation: null,
+    };
+    function waiting(
+        people: (typeof sam | typeof ana)[],
+        opening?: string,
+        onOpened: () => void = () => {},
+    ) {
+        waitingPeople = people;
         render(
             <QueryClientProvider client={new QueryClient()}>
                 <PendingList
                     userId={ALICE}
                     groupId="g"
                     family="Holm family"
-                    pending={[sam] as never}
-                    names={{ [SAM]: 'Sam' }}
+                    pending={people as never}
+                    names={{ [SAM]: 'Sam', [ANA]: 'Ana' }}
+                    opening={opening}
+                    onOpened={onOpened}
                 />
             </QueryClientProvider>,
         );
+    }
+    beforeEach(() => {
+        letInWithoutWords.mockClear();
+        invitedRolesFor.mockClear();
+        invitedRoles = { roles: [], refused: false };
+    });
+
+    test('says Sam will manage the family when the statement gives it, and lets him in with his invitation', async () => {
+        const user = userEvent.setup();
+        invitedRoles = { roles: ['members'], refused: false };
+        waiting([sam]);
         await user.click(await screen.findByRole('button', { name: 'Let them in' }));
+        const dialog = await screen.findByRole('alertdialog', { name: 'Let Sam in?' });
+        expect(await within(dialog).findByText('Sam will manage the family.')).toBeTruthy();
+        expect(letInWithoutWords).not.toHaveBeenCalled();
+        await user.click(within(dialog).getByRole('button', { name: 'Let them in' }));
         await waitFor(() => expect(letInWithoutWords).toHaveBeenCalledTimes(1));
-        const person = letInWithoutWords.mock.calls[0]![4] as Record<string, unknown>;
-        expect(person).toEqual({
+        expect(letInWithoutWords.mock.calls[0]![4]).toEqual({
             userId: SAM,
             email: 'sam@example.com',
             identity: { keyVersion: 1 },
+            invitation: sam.invitation,
+            expectRoles: ['members'],
         });
+    });
+
+    test('says nothing of managing when the statement gives nothing, whatever roles the server keeps', async () => {
+        const user = userEvent.setup();
+        // The server says members; the worker found no statement that holds.
+        invitedRoles = { roles: [], refused: true };
+        waiting([sam]);
+        await user.click(await screen.findByRole('button', { name: 'Let them in' }));
+        const dialog = await screen.findByRole('alertdialog', { name: 'Let Sam in?' });
+        await waitFor(() => expect(invitedRolesFor).toHaveBeenCalled());
+        await waitFor(() =>
+            expect(within(dialog).getByRole('button', { name: 'Let them in' })).toBeEnabled(),
+        );
+        expect(within(dialog).queryByText(/will manage the family/)).toBeNull();
+    });
+
+    test('a notification naming Sam opens his dialog with the page, once', async () => {
+        const onOpened = vi.fn();
+        waiting([ana, sam], SAM, onOpened);
+        expect(await screen.findByRole('alertdialog', { name: 'Let Sam in?' })).toBeTruthy();
+        expect(screen.queryByRole('alertdialog', { name: 'Let Ana in?' })).toBeNull();
+        expect(onOpened).toHaveBeenCalledTimes(1);
+        expect(letInWithoutWords).not.toHaveBeenCalled();
+    });
+
+    test('while the family’s plan is still being read, the notification waits, and opens Sam’s dialog once Let them in is offered', async () => {
+        const onOpened = vi.fn();
+        waitingPeople = [sam];
+        const client = new QueryClient();
+        const page = (waitingForPlan: boolean) => (
+            <QueryClientProvider client={client}>
+                <PendingList
+                    userId={ALICE}
+                    groupId="g"
+                    family="Holm family"
+                    pending={[sam] as never}
+                    names={{ [SAM]: 'Sam' }}
+                    opening={SAM}
+                    onOpened={onOpened}
+                    waitingForPlan={waitingForPlan}
+                />
+            </QueryClientProvider>
+        );
+        const { rerender } = render(page(true));
+        await screen.findByText('Can join once there’s a plan');
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expect(onOpened).not.toHaveBeenCalled();
+        rerender(page(false));
+        expect(await screen.findByRole('alertdialog', { name: 'Let Sam in?' })).toBeTruthy();
+        expect(onOpened).toHaveBeenCalledTimes(1);
+    });
+
+    test('until what the invitation gives is checked, Let them in stays off; a failed check says so and offers Try again', async () => {
+        const user = userEvent.setup();
+        invitedRolesFor.mockRejectedValueOnce(new Error('route 6 down'));
+        waiting([sam]);
+        await user.click(await screen.findByRole('button', { name: 'Let them in' }));
+        const dialog = await screen.findByRole('alertdialog', { name: 'Let Sam in?' });
+        expect(
+            await within(dialog).findByText('HushOS couldn’t check this invitation right now.'),
+        ).toBeTruthy();
+        expect(within(dialog).getByRole('button', { name: 'Let them in' })).toBeDisabled();
+        invitedRoles = { roles: ['members'], refused: false };
+        await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
+        expect(await within(dialog).findByText('Sam will manage the family.')).toBeTruthy();
+        await waitFor(() =>
+            expect(within(dialog).getByRole('button', { name: 'Let them in' })).toBeEnabled(),
+        );
+        await user.click(within(dialog).getByRole('button', { name: 'Let them in' }));
+        await waitFor(() => expect(letInWithoutWords).toHaveBeenCalledTimes(1));
+        // The admission carries the roles the dialog showed, so one giving others isn't sent.
+        expect(letInWithoutWords.mock.calls[0]![4]).toMatchObject({ expectRoles: ['members'] });
+    });
+
+    test('a notification for someone missing from the list held here asks route 16 again before giving up', async () => {
+        pendingReads.mockClear();
+        const onOpened = vi.fn();
+        // The list this page held before Sam accepted.
+        waiting([], SAM, onOpened);
+        await waitFor(() => expect(onOpened).toHaveBeenCalledTimes(1));
+        expect(pendingReads).toHaveBeenCalled();
+        expect(pendingReads.mock.invocationCallOrder[0]!).toBeLessThan(
+            onOpened.mock.invocationCallOrder[0]!,
+        );
+    });
+
+    test('a notification about another family opens nothing here; one naming no family is this one’s', () => {
+        expect(notificationIsFor('g', 'h')).toBe(false);
+        expect(notificationIsFor('g', 'G')).toBe(true);
+        expect(notificationIsFor('g', undefined)).toBe(true);
+    });
+
+    test('one naming someone no longer waiting opens nothing; one naming nobody opens whoever waited longest', () => {
+        expect(letInTarget([ana, sam] as never, LEE)).toBeNull();
+        expect(letInTarget([ana, sam] as never, 'next')).toBe(ANA);
+        // Someone in another family can't be let in now: the next one waiting is.
+        expect(letInTarget([{ ...ana, inFamily: true }, sam] as never, 'next')).toBe(SAM);
+        expect(letInTarget([] as never, 'next')).toBeNull();
+        expect(letInTarget([ana, sam] as never, undefined)).toBeNull();
+        expect(letInTarget([ana, sam] as never, SAM.toUpperCase().toLowerCase())).toBe(SAM);
     });
 });

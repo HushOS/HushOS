@@ -233,9 +233,26 @@ async function noWords(page: Page) {
 }
 
 /*
- * Let them in (docs/optional-verification.md 6.8): the newcomer waits, the manager clicks the
- * row's Let them in once, and the newcomer's page moves on to the family by itself, with no
- * words on either screen.
+ * Let them in from a waiting person's row (6.8): the row's button opens the Let them in dialog,
+ * whose own Let them in sends the admission. `manages` says whether the dialog said they will
+ * manage the family. Returns the dialog's words.
+ */
+async function pressLetIn(admin: Person, newcomer: Person) {
+    const first = newcomer.name.split(' ')[0]!;
+    const row = admin.page.locator(`[data-pending="${newcomer.email}"]`);
+    await row.getByRole('button', { name: 'Let them in' }).click();
+    const dialog = admin.page.getByRole('alertdialog', { name: `Let ${first} in?` });
+    const confirm = dialog.getByRole('button', { name: 'Let them in' });
+    await expect(confirm).toBeEnabled({ timeout: 30_000 });
+    const said = (await dialog.textContent()) ?? '';
+    await confirm.click();
+    return said;
+}
+
+/*
+ * Let them in (docs/optional-verification.md 6.8): the newcomer waits, the manager lets them in
+ * from their row, and the newcomer's page moves on to the family by itself, with no words on
+ * either screen.
  */
 async function letThemIn(admin: Person, newcomer: Person, family: string) {
     const first = newcomer.name.split(' ')[0]!;
@@ -246,13 +263,14 @@ async function letThemIn(admin: Person, newcomer: Person, family: string) {
     const row = admin.page.locator(`[data-pending="${newcomer.email}"]`);
     await expect(row).toBeVisible({ timeout: 30_000 });
     await noWords(admin.page);
-    await row.getByRole('button', { name: 'Let them in' }).click();
+    const said = await pressLetIn(admin, newcomer);
     await expect(admin.page.getByText(`${first} is in ${family}`)).toBeVisible({ timeout: 90_000 });
     await expect(row).toHaveCount(0, { timeout: 60_000 });
     await expect(newcomer.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
         timeout: 90_000,
     });
     await noWords(newcomer.page);
+    return said;
 }
 
 /* Check it's Sam, from a member's row menu (6.10): the dialog, once its words are there. */
@@ -1347,7 +1365,7 @@ test.describe.serial('a member’s account changes', () => {
         test.setTimeout(420_000);
         const familyPath = '/app/family';
         await openFamilyPage(maya, familyPath, family);
-        // Invited to manage the family, checked first, so let in as a manager.
+        // Invited to manage the family: let in as a manager, with no check.
         await maya.page.getByRole('button', { name: 'Invite someone' }).click();
         const invited = maya.page.getByRole('dialog', { name: 'Invite someone' });
         await invited.getByLabel('Email').fill(leo.email);
@@ -1355,21 +1373,7 @@ test.describe.serial('a member’s account changes', () => {
         await invited.getByRole('button', { name: 'Send invitation' }).click();
         await expect(maya.page.locator(`[data-invitation="${leo.email}"]`)).toBeVisible();
         await accept(leo, family);
-        const row = maya.page.locator(`[data-pending="${leo.email}"]`);
-        await expect(row).toBeVisible({ timeout: 60_000 });
-        await row.getByRole('button', { name: `More for ${leo.name}` }).click();
-        await maya.page.getByRole('menuitem', { name: 'Check it’s Leo first' }).click();
-        const words = maya.page.getByRole('dialog', { name: 'Check it’s Leo' });
-        await expect(words.locator('[data-fingerprint-words]')).toBeVisible({ timeout: 60_000 });
-        await words.getByRole('button', { name: 'They match' }).click();
-        await expect(maya.page.getByText('Leo verified')).toBeVisible({ timeout: 60_000 });
-        await letThemIn(maya, leo, family);
-        // Let in as a member, always; checked already, so Maya is asked straight away.
-        const asked = maya.page.locator('[data-invited-to-manage]');
-        await expect(asked).toContainText('Leo was invited to manage the family', {
-            timeout: 90_000,
-        });
-        await asked.getByRole('button', { name: 'Let them manage it' }).click();
+        expect(await letThemIn(maya, leo, family)).toContain('Leo will manage the family.');
         const leoRow = maya.page.locator(`[data-member="${leo.email}"]`);
         await expect(leoRow.locator('[data-roles] [data-slot=badge]')).toHaveText(
             'Manages the family',
@@ -1399,7 +1403,7 @@ test.describe.serial('a member’s account changes', () => {
             timeout: 120_000,
         });
         await expect(
-            maya.page.getByText('Leo can manage the family again once you’ve checked it’s Leo.'),
+            maya.page.getByText('You can let Leo manage the family again from Leo’s row.'),
         ).toBeVisible();
         // One call, on POST rosters, which takes the role from an entry with new keys; it landed.
         const writes = answers.filter((answer) => answer.method !== 'GET');
@@ -1508,7 +1512,7 @@ test.describe.serial('a member’s account changes', () => {
     });
 });
 
-test.describe.serial('a manager role asked for at Invite someone', () => {
+test.describe.serial('Invite someone with Let them manage the family', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
     let maya: Person;
     let sam: Person;
@@ -1523,7 +1527,7 @@ test.describe.serial('a manager role asked for at Invite someone', () => {
         for (const who of [maya, sam]) await who?.page.context().close();
     });
 
-    test('invited to manage it, let in by the inviter: a member until checked, then the inviter is asked', async () => {
+    test('invited to manage it: Let them in says so and lets them in as a manager, with no second question', async () => {
         test.setTimeout(420_000);
         await createFamily(maya, family);
         await maya.page.getByRole('button', { name: 'Invite someone' }).click();
@@ -1533,42 +1537,39 @@ test.describe.serial('a manager role asked for at Invite someone', () => {
         await dialog.getByRole('button', { name: 'Send invitation' }).click();
         await expect(maya.page.locator(`[data-invitation="${sam.email}"]`)).toBeVisible();
         await accept(sam, family);
-        await letThemIn(maya, sam, family);
-        // A member, and on Maya's device the line saying what waits.
-        const row = maya.page.locator(`[data-member="${sam.email}"]`);
-        await expect(row).toContainText('Will manage the family once checked', { timeout: 90_000 });
-        await expect(row.locator('[data-roles]')).toHaveCount(0);
-        await expect(maya.page.locator('[data-invited-to-manage]')).toHaveCount(0);
-        // Sam's own page never says it: only the inviter's devices know.
-        await sam.page.goto('/app/family');
-        await expect(sam.page.locator(`[data-member="${maya.email}"]`)).toBeVisible({
+        // Tapping "Someone is waiting to join your family" (an event from before it named who
+        // waits): the family page, with Let them in open for whoever waited longest.
+        await maya.page.goto('/app/family?letIn=next');
+        const letIn = maya.page.getByRole('alertdialog', { name: 'Let Sam in?' });
+        await expect(letIn.locator('[data-will-manage]')).toHaveText(
+            'Sam will manage the family.',
+            { timeout: 90_000 },
+        );
+        await letIn.getByRole('button', { name: 'Let them in' }).click();
+        await expect(maya.page.getByText('Sam is in Berg family')).toBeVisible({
             timeout: 90_000,
         });
-        await expect(sam.page.getByText('Will manage the family once checked')).toHaveCount(0);
-        // They check each other; Maya is asked, and the role goes ahead.
-        const mayaCheck = await openCheck(maya, sam);
-        const samCheck = await openCheck(sam, maya);
-        await samCheck.getByRole('button', { name: 'They match' }).click();
-        await mayaCheck.getByRole('button', { name: 'They match' }).click();
-        const asked = maya.page.locator('[data-invited-to-manage]');
-        await expect(asked).toBeVisible({ timeout: 90_000 });
-        await expect(asked).toContainText('Sam was invited to manage the family');
-        await asked.getByRole('button', { name: 'Let them manage it' }).click();
-        await expect(maya.page.getByText('Sam can manage the family')).toBeVisible({
-            timeout: 120_000,
-        });
+        await expect(maya.page).toHaveURL(/\/app\/family$/);
+        // A manager from that one admission, with nobody checked and nothing asked.
+        const row = maya.page.locator(`[data-member="${sam.email}"]`);
         await expect(row.locator('[data-roles] [data-slot=badge]')).toHaveText(
             'Manages the family',
             { timeout: 90_000 },
         );
-        await expect(row).not.toContainText('Will manage the family once checked');
-        // Asked once: a reload asks nothing more.
+        await expect(row.locator('[data-checked]')).toHaveText('Not verified');
+        await expect(maya.page.getByText(/was invited to manage the family/)).toHaveCount(0);
+        await expect(maya.page.getByText('Will manage the family once checked')).toHaveCount(0);
+        // Sam's own page: he manages it, so he can invite someone himself.
+        await sam.page.goto('/app/family');
+        await expect(sam.page.getByRole('button', { name: 'Invite someone' })).toBeVisible({
+            timeout: 90_000,
+        });
         await maya.page.reload();
         await expect(row.locator('[data-roles] [data-slot=badge]')).toHaveText(
             'Manages the family',
             { timeout: 90_000 },
         );
-        await expect(maya.page.locator('[data-invited-to-manage]')).toHaveCount(0);
+        await expect(maya.page.getByText(/was invited to manage the family/)).toHaveCount(0);
     });
 });
 
@@ -1634,10 +1635,7 @@ test.describe.serial('three people', () => {
             admits.push(response.status());
             await route.fulfill({ response });
         });
-        await maya.page
-            .locator(`[data-pending="${ana.email}"]`)
-            .getByRole('button', { name: 'Let them in' })
-            .click();
+        await pressLetIn(maya, ana);
         await held;
 
         // Meanwhile the other device lets Ben in, on the same member list.
@@ -2828,7 +2826,7 @@ test.describe.serial('declining a pending join', () => {
         // Maya lets Sam in from the family's page (Sam's own page isn't watched: it stays as it loaded).
         const pending = maya.page.locator(`[data-pending="${sam.email}"]`);
         await expect(pending).toBeVisible({ timeout: 60_000 });
-        await pending.getByRole('button', { name: 'Let them in' }).click();
+        await pressLetIn(maya, sam);
         await expect(maya.page.getByText('Sam is in Berg family')).toBeVisible({ timeout: 90_000 });
         await page.getByRole('button', { name: 'Decline invitation to Berg family' }).click();
         const ask = sam.page.getByRole('alertdialog');

@@ -1,5 +1,8 @@
 import Foundation
 import HushOSCore
+import os
+
+private let manageLog = Logger(subsystem: "com.hushos.app", category: "family")
 
 /*
  * A manager's side of joining (docs/groups-mobile-plan.md iOS 5a, Android's #265, the web's
@@ -53,8 +56,6 @@ enum Staged {
     case call(StagedCall)
     case refused(String)
     case wiped
-    /* The manager rule: a promotion over keys this phone hasn't checked. */
-    case checkFirst
     /* The core found nothing to change (`UNCHANGED`). */
     case unchanged
     /* An earlier change kept here is unresolved: nothing was staged (the gate). */
@@ -63,9 +64,6 @@ enum Staged {
 
 /* A refusal a build met before anything was signed, in its words. */
 struct StageRefused: Error { let words: String }
-
-/* A promotion whose person isn't verified on this phone now (guard included): their words first. */
-struct CheckFirstNeeded: Error {}
 
 public enum ManageWords {
     public static let keptOnDevice = "Kept on this device."
@@ -85,9 +83,14 @@ public enum ManageWords {
     /* The gate's words (Android #281's): an earlier change of this phone's is still unresolved. */
     public static func earlierWaiting(_ family: String) -> String { "An earlier change to \(family) hasn’t reached the server yet. Try again once it has." }
     /* The core's and the web's words (roster_calls.rs). */
-    static let checkManagerFirst = "Check it’s them first. Managers are checked before they get the role."
+    /* NO_ACCOUNT: the ledger hasn't had the account opened in it (no family sync since this process started). */
+    static let unlockFirst = "Unlock your account first."
     static let unchanged = "That doesn’t change their roles."
     static let organizerFirst = "Make someone else the organizer first."
+    /* The roles the admission would give aren't what Let them in showed: nothing was sent. */
+    public static func invitationChanged(_ first: String?) -> String {
+        "What \(first.map { "\($0)’s" } ?? "their") invitation gives has changed. Open Let them in again."
+    }
     public static func notWaiting(_ first: String?) -> String {
         first.map { "\($0) isn’t waiting to join any more." } ?? "They aren’t waiting to join any more."
     }
@@ -96,9 +99,9 @@ public enum ManageWords {
      * What Let them in says in passing: in, or kept on this device with why it isn't in yet (the
      * words the outbox gave, as Android #265 says them). Nil for outcomes said elsewhere.
      */
-    public static func letIn(_ outcome: LetIn, first: String, family: String) -> String? {
+    public static func letIn(_ outcome: LetIn, first: String, family: String, manages: Bool = false) -> String? {
         switch outcome {
-        case .landed: return "\(first) is in \(family)"
+        case .landed: return manages ? "\(first) is in \(family). \(first) manages the family." : "\(first) is in \(family)"
         case .pending(let reason): return "Saved on this device. \(reason)"
         default: return nil
         }
@@ -184,6 +187,13 @@ public enum ManageWords {
 extension FamilySync {
     /* The pause before a resend: half a second times the sends so far (tests: none). */
     @TaskLocal static var resendPause: Duration = .milliseconds(500)
+    /* This phone's clock, for an invitation's expiry and whether a statement is past it (tests: a fixed one). */
+    @TaskLocal static var clock: @Sendable () -> Date = { Date() }
+    /* How long an invitation is open (the server's and the core's INVITATION_DAYS). */
+    static let invitationDays: UInt64 = 7
+
+    /* This phone's clock now, in whole seconds since the epoch. */
+    static var nowSeconds: UInt64 { UInt64(max(0, clock().timeIntervalSince1970.rounded(.down))) }
     static let sendsPerCall = 3
     static let fixesPerCall = 3
 
@@ -193,6 +203,39 @@ extension FamilySync {
 
     /* Route 16: who waits to join. */
     public func waitingToJoin(_ groupId: String) async throws -> [PendingPerson] { try await notMemberLetsGo(groupId) { try await self.api.pending(groupId) } }
+
+    /*
+     * Whose Let them in a tapped "waiting to join" notice opens (the web's letInTarget): the person
+     * it names, or with none named (an event from before it named anyone) whoever has waited longest
+     * and can be let in now (route 16 lists them oldest first). Someone in another family can't be let
+     * in, so never opens. Nil when the one named isn't waiting any more (another manager let them in):
+     * the page shows as it is.
+     */
+    /* Where a tapped "waiting to join" notice lands. */
+    public enum WaitingLanding: Sendable, Equatable {
+        /* Its family is the one this account is in: its page, Let them in opened there. */
+        case letIn(groupId: String)
+        /* Another family than the one this account is in now: that one's page, nothing opened. */
+        case family(groupId: String)
+        /* No family: Account. */
+        case account
+    }
+
+    /*
+     * A notice names the family it is about; the person waiting is looked for only when that is the
+     * family this account is in (active) now (the web's family link). A notice about a family left
+     * since, or another account's, never opens anyone's Let them in.
+     */
+    public static func waitingLanding(_ groupId: String, families: [GroupSummary]) -> WaitingLanding {
+        let mine = families.first { $0.state == "active" } ?? families.first
+        guard let mine else { return .account }
+        return mine.state == "active" && mine.id.lowercased() == groupId.lowercased() ? .letIn(groupId: mine.id) : .family(groupId: mine.id)
+    }
+
+    public static func letInTarget(_ pending: [PendingPerson], waiting: String?) -> PendingPerson? {
+        guard let waiting else { return pending.first { !$0.inFamily } }
+        return pending.first { $0.userId.lowercased() == waiting.lowercased() && !$0.inFamily }
+    }
 
     /* Route 12: the invitations still open. */
     public func openInvitations(_ groupId: String) async throws -> [FamilyInvitation] {
@@ -204,9 +247,111 @@ extension FamilySync {
         try await notMemberLetsGo(groupId) { try await self.api.rename(groupId, name: name.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
-    /* Route 11: an invitation to `email`, as typed (trimmed). */
-    public func invite(_ groupId: String, email: String) async throws {
-        try await notMemberLetsGo(groupId) { try await self.api.invite(groupId, email: email.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    /*
+     * Route 11: an invitation to `email`, as typed (trimmed), with the roles it asks for (`manages`:
+     * managing the family) in this account's signed statement of it (the web's signedInvitation, 6.8):
+     * the id is picked here, the statement signed by the core as a manager on the committed member
+     * list (synced first when none is committed here), and sent with it. Whoever lets them in applies
+     * those roles in the admission, with no second question.
+     */
+    public func invite(_ summary: GroupSummary, email: String, manages: Bool) async throws {
+        families[summary.id] = summary.name
+        summaries[summary.id] = summary
+        let groupId = summary.id
+        let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let roles: [GroupRole] = manages ? [.members] : []
+        let invitationId = UUID().uuidString.lowercased()
+        // Once per send, from this phone's clock: the server takes it within five minutes of its own now + 7 days.
+        let expiresAt = Self.nowSeconds + Self.invitationDays * 86_400
+        try await exclusive(groupId) {
+            do {
+                try await self.inviteInTurn(summary, email: address, roles: roles, invitationId: invitationId, expiresAt: expiresAt)
+            } catch let error as GroupsAPIError where error.isNotMember {
+                _ = await self.removedInTurn(groupId)
+                throw error
+            }
+        }
+    }
+
+    /*
+     * The statement signed and sent, in the family's turn. The family is synced first when no member
+     * list is committed here, or (a cold start, Android's order) no sync has opened the account in the
+     * ledger yet.
+     */
+    private func inviteInTurn(_ summary: GroupSummary, email: String, roles: [GroupRole], invitationId: String, expiresAt: UInt64) async throws {
+        let groupId = summary.id
+        for attempt in 0 ..< 2 {
+            let answer: InvitationSigned
+            do {
+                answer = try ledger.invitationSign(me: try await vault.ownIdentities(), identity: try await vault.currentIdentityEnvelope(),
+                                                   groupId: groupId, invitationId: invitationId, email: email, roles: roles, expiresAt: expiresAt)
+            } catch let error as CoreError where attempt == 0 && FamilyWords.message(of: error) == ManageWords.unlockFirst {
+                // A cold start: no family sync has opened the account in the ledger yet. Synced first, as for no member list.
+                answer = .syncFirst
+            }
+            switch answer {
+            case .signed(let signed):
+                try await api.invite(groupId, email: email, roles: roles, invitationId: invitationId, signed: signed)
+                return
+            case .syncFirst:
+                guard attempt == 0 else { break }
+                let state = await syncInTurn(groupId)
+                // A 401 the sync met is the lost session.
+                if case .failed? = state, let ended = endedBy {
+                    if case DriveAPIError.notAuthenticated = ended { throw ended }
+                    if case AuthError.sessionEnded = ended { throw ended }
+                }
+                switch state {
+                case .accepted?: continue
+                case .wiped?: throw FamilyFailure.notInFamily
+                case .failed(let words)?: throw FamilyFailure(message: words)
+                default: throw FamilyFailure(message: ManageWords.couldntCheck(summary.name))
+                }
+            }
+        }
+        throw FamilyFailure(message: ManageWords.couldntCheck(summary.name))
+    }
+
+    /*
+     * The invitation `person` accepted, as the core takes it for Let them in: route 16's id and
+     * signed statement, the inviter's ML-DSA key as route 6 serves it, and their address as the page
+     * shows it. Nil with no signed invitation, or no inviter to check it against (their account is
+     * gone): they are let in as a plain member.
+     */
+    static func admitInvitation(_ person: PendingPerson, identities: [String: MemberIdentity], now: UInt64) -> AdmitInvitation? {
+        guard let invitation = person.invitation, let inviter = invitation.invitedBy?.lowercased(),
+              let mlDsa = identities[inviter]?.identity?.mlDsaPublicKey else { return nil }
+        return AdmitInvitation(invitationId: invitation.id.lowercased(), statement: invitation.statement, signature: invitation.signature,
+                               inviterMlDsaPublicKey: mlDsa, email: person.email, now: now)
+    }
+
+    /*
+     * The roles a staged admission's member list gives `userId` (its `roster.statement`, parsed by the
+     * core); nil when the body doesn't hold one for them.
+     */
+    static func admittedRoles(body: String, userId: String) -> [GroupRole]? {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+              let roster = object["roster"] as? [String: Any], let statement = roster["statement"] as? String,
+              let bytes = try? base64urlDecode(value: statement), let parsed = try? rosterParse(statement: bytes) else { return nil }
+        return parsed.members.first { $0.userId.lowercased() == userId.lowercased() }?.roles
+    }
+
+    /*
+     * What Let them in will give `person`, as this device checks their invitation's statement on the
+     * member list it committed (the web's invitedRolesFor): the roles it gives, none without a signed
+     * invitation. A statement that doesn't check out (signed by no manager here, for another family,
+     * invitation or address, changed since, or past its expiry by this phone's clock) gives none: they go in as a plain member, nothing
+     * alarming is said, and it is logged as the integrity failure it is. The admission checks it again.
+     */
+    public func invitedRoles(_ groupId: String, _ person: PendingPerson) async throws -> [GroupRole] {
+        guard person.invitation != nil else { return [] }
+        let identities = try await notMemberLetsGo(groupId) { try await self.fetchIdentities(groupId) }
+        guard let invitation = Self.admitInvitation(person, identities: identities, now: Self.nowSeconds) else { return [] }
+        guard let roles = ledger.invitedRoles(groupId: groupId, invitation: invitation) else {
+            manageLog.error("An invitation’s statement did not check out on this device: let in as a plain member (invitation \(invitation.invitationId, privacy: .public)).")
+            return []
+        }
+        return roles
     }
 
     /*
@@ -479,7 +624,14 @@ extension FamilySync {
      * the family's turn any kept admission of theirs is sent before anything new is signed, and
      * only then is a new one staged and sent, signed again over whatever change landed first.
      */
-    public func letIn(_ summary: GroupSummary, _ person: PendingPerson, trustMoved: (@Sendable () async -> Void)? = nil) async throws -> LetIn {
+    /*
+     * `expected`: the roles Let them in showed (`invitedRoles`). A newly staged admission whose member
+     * list gives the newcomer other roles (the invitation or the chain changed since, or its expiry
+     * passed) is never written to the outbox nor sent, and is said as changed; nil checks nothing. A
+     * kept one sent again isn't judged: it was checked before it was kept.
+     */
+    public func letIn(_ summary: GroupSummary, _ person: PendingPerson, expected: [GroupRole]? = nil,
+                      trustMoved: (@Sendable () async -> Void)? = nil) async throws -> LetIn {
         families[summary.id] = summary.name
         summaries[summary.id] = summary
         // Pinning them can move trust (a new pin, a followed succession): told before anything else, as the Contacts
@@ -491,7 +643,7 @@ extension FamilySync {
         }
         return try await exclusive(summary.id) {
             do {
-                return try await self.letInTurn(summary, person)
+                return try await self.letInTurn(summary, person, expected: expected)
             } catch let error as GroupsAPIError where error.isNotMember {
                 _ = await self.removedInTurn(summary.id)
                 return .wiped
@@ -499,7 +651,7 @@ extension FamilySync {
         }
     }
 
-    private func letInTurn(_ summary: GroupSummary, _ person: PendingPerson) async throws -> LetIn {
+    private func letInTurn(_ summary: GroupSummary, _ person: PendingPerson, expected: [GroupRole]?) async throws -> LetIn {
         let groupId = summary.id
         let first = person.name.split(whereSeparator: \.isWhitespace).first.map(String.init)
         for kept in try records.outboxList(userId: userId, groupId: groupId) {
@@ -513,11 +665,11 @@ extension FamilySync {
             }
         }
         for _ in 0 ..< 3 {
-            switch try await stageAdmit(summary, person, first: first) {
+            switch try await stageAdmit(summary, person, first: first, expected: expected) {
             case .wiped: return .wiped
             case .refused(let words): return .refused(words)
             case .waiting: return .refused(ManageWords.earlierWaiting(summary.name))
-            case .checkFirst, .unchanged: return .refused(ManageWords.keepsChanging(summary.name))
+            case .unchanged: return .refused(ManageWords.keepsChanging(summary.name))
             case .call(let call):
                 switch try await sendKept(groupId, outboxId: call.outboxId, entry: call.entry, only: nil) {
                 case .landed: return .landed
@@ -551,17 +703,34 @@ extension FamilySync {
     }
 
     /*
-     * The admission: staged as every call is (stageCall), with their keys as route 16 serves them
-     * now (a row drawn before their account changed and this phone's Continue holds the old ones).
+     * The admission: staged as every call is (stageCall), with their keys and invitation as route 16
+     * serves them now (a row drawn before their account changed and this phone's Continue holds the
+     * old ones). Roles are never asked for here: the core applies only what their invitation's
+     * signed statement gives on the committed member list (and seals the family's key to a new
+     * manager in the same call); one that doesn't check out admits a plain member.
      */
-    func stageAdmit(_ summary: GroupSummary, _ person: PendingPerson, first: String?) async throws -> Staged {
-        try await stageCall(summary) { _, revision, kems in
+    func stageAdmit(_ summary: GroupSummary, _ person: PendingPerson, first: String?, expected: [GroupRole]? = nil) async throws -> Staged {
+        // Never kept when its member list gives them other roles than Let them in showed (`expected`): refused before the outbox write.
+        let check: ((StagedCall) throws -> Void)? = expected.map { expected in
+            { call in
+                if Set(Self.admittedRoles(body: call.body, userId: person.userId) ?? []) != Set(expected) {
+                    throw StageRefused(words: ManageWords.invitationChanged(first))
+                }
+            }
+        }
+        return try await stageCall(summary, check: check) { _, revision, kems in
             guard let now = try await self.api.pending(summary.id).first(where: { $0.userId == person.userId.lowercased() }) else {
                 throw StageRefused(words: ManageWords.notWaiting(first))
             }
             guard let served = now.identity else { throw StageRefused(words: ManageWords.keysUnread) }
-            return try self.ledger.admitBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(), groupId: summary.id,
-                                             expectedRevision: revision, userId: person.userId.lowercased(), served: served, roles: [], kems: kems)
+            let identities = now.invitation == nil ? [:] : try await self.fetchIdentities(summary.id)
+            let me = try await self.vault.ownIdentities()
+            let envelope = try await self.vault.currentIdentityEnvelope()
+            // The clock read here, in the family's turn after every sync and key opening, right before the core judges the expiry.
+            let invitation = Self.admitInvitation(now, identities: identities, now: Self.nowSeconds)
+            return try self.ledger.admitBody(me: me, identity: envelope, groupId: summary.id,
+                                             expectedRevision: revision, userId: person.userId.lowercased(), served: served, roles: [],
+                                             invitation: invitation, kems: kems)
         }
     }
 
@@ -629,7 +798,11 @@ extension FamilySync {
      * call is kept before anything is sent (`kept` hears it, after the put). A sync that fails is a
      * refusal or the lost session, never a landing or an absence.
      */
-    func stageCall(_ summary: GroupSummary, operation: RoleOperation? = nil, kept: (() throws -> Void)? = nil,
+    /* Tests: runs right after a staged call is written to the outbox, as a process stopped there (throw to stop). */
+    @TaskLocal static var afterKeeping: (@Sendable () throws -> Void)?
+
+    func stageCall(_ summary: GroupSummary, operation: RoleOperation? = nil, check: ((StagedCall) throws -> Void)? = nil,
+                   kept: (() throws -> Void)? = nil,
                    build: (FamilyView, UInt64, [String: String]) async throws -> RosterCall) async throws -> Staged {
         let groupId = summary.id
         summaries[groupId] = summary
@@ -670,20 +843,24 @@ extension FamilySync {
                 staged = try await build(view, revision, kems)
             } catch let refused as StageRefused {
                 return .refused(refused.words)
-            } catch is CheckFirstNeeded {
-                return .checkFirst
             } catch let error as CoreError {
                 switch FamilyWords.message(of: error) {
-                case ManageWords.checkManagerFirst: return .checkFirst
                 case ManageWords.unchanged: return .unchanged
                 default: return .refused(FamilyWords.error(error))
                 }
             }
             switch staged {
             case .staged(let call):
+                // Judged before anything is written: a call `check` refuses is never kept, so no later resume sends it.
+                do {
+                    try check?(call)
+                } catch let refused as StageRefused {
+                    return .refused(refused.words)
+                }
                 // What it does first, so no entry is ever kept without it.
                 if let operation { try records.outboxNoteOperation(userId: userId, groupId: groupId, outboxId: call.outboxId, operation.rawValue) }
                 try records.outboxPut(userId: userId, groupId: groupId, outboxId: call.outboxId, entry: call.entry)
+                try Self.afterKeeping?()
                 try kept?()
                 return .call(call)
             case .syncFirst, .openFoldersFirst:

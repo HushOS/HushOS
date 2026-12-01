@@ -244,6 +244,15 @@ export const pendingResponse = t.Object({
             acceptedAt: t.Nullable(t.String()),
             identity: t.Nullable(servedIdentity),
             inFamily: t.Boolean(),
+            /* The invitation they accepted, when its inviter signed it (docs/groups-design.md 3.2). */
+            invitation: t.Nullable(
+                t.Object({
+                    id: t.String(),
+                    invitedBy: t.Nullable(t.String()),
+                    statement: t.String(),
+                    signature: t.String(),
+                }),
+            ),
         }),
     ),
 });

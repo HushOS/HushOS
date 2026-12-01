@@ -155,13 +155,18 @@ struct MainView: View {
                         }
                     }
                 }
-                // A tapped notice: Shared for a share, Account for devices (pushed there), two-step sign-in and families, else as it was.
+                // A tapped notice: Shared for a share, Account for devices (pushed there), two-step sign-in and families, someone
+                // waiting to join their family's page with Let them in open, else as it was.
                 .onChange(of: PhonePush.shared.opening, initial: true) { _, target in
                     switch target {
                     case .shared: PhonePush.shared.opening = nil; store.route = .shared(byMe: false)
                     // Account clears it once Devices is pushed; kept editing, it goes without being opened.
                     case .devices: store.whenEditorAllows({ tab = .account }, dropped: { PhonePush.shared.opening = nil })
                     case .families, .account: PhonePush.shared.opening = nil; store.whenEditorAllows { tab = .account }
+                    // The family's page is pushed in Account (familyToOpen), and their Let them in opens once its list is read.
+                    case let .letIn(groupId, waiting):
+                        PhonePush.shared.opening = nil
+                        store.whenEditorAllows { tab = .account; store.openLetIn(groupId, waiting: waiting) }
                     case .app: PhonePush.shared.opening = nil
                     case nil: break
                     }

@@ -1,0 +1,3 @@
+ALTER TABLE "group_invitations" ADD COLUMN "statement" bytea;--> statement-breakpoint
+ALTER TABLE "group_invitations" ADD COLUMN "signature" bytea;--> statement-breakpoint
+ALTER TABLE "group_invitations" ADD CONSTRAINT "group_invitations_statement_valid" CHECK (("statement" is null) = ("signature" is null) and ("statement" is null or octet_length("statement") between 1 and 1024) and ("signature" is null or octet_length("signature") = 3373));

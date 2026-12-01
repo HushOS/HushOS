@@ -4,7 +4,6 @@ import type { ContactIdentity } from '@hushos/auth/api';
 import type { SettingsEnvelope } from '@hushos/crypto';
 import { parseRoster } from '@hushos/crypto/groups';
 import { pinTrust } from '@hushos/crypto/pins';
-import { CHECK_MANAGER_FIRST } from '@hushos/crypto/protocol';
 import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, test, vi } from 'vitest';
 import { createIndexedDbContactGuard, type GuardSealer } from '@/lib/trust/contact-guard';
@@ -61,16 +60,15 @@ vi.mock('@/lib/trust/own-identity', () => ({
 
 const { compareAndSetSettings, readSettingsForFamilies, setContactGuard, contactGuardEntry } =
     await import('@/lib/trust/contacts');
-const { keepInvitedRole, pendingRolesOf, savePendingRoles, tidiedPendingRoles } =
-    await import('./family-pending');
 const {
-    continueMembers,
     familyCheckCode,
     familyCheckMatch,
+    invitedRolesFor,
     letInWithoutWords,
     memberStanding,
     memberStandings,
     olderAppCode,
+    signedInvitation,
 } = await import('./family-trust');
 
 const BOB_EMAIL = `${BOB}@example.com`;
@@ -153,11 +151,15 @@ async function aliceFamily() {
     expect(outcome.status).toBe('landed');
     const queryClient = new QueryClient();
     /* Let them in, as the family page does, with what route 16 serves for Bob now. */
-    const letBobIn = async (identity = server.people[BOB].served) => {
+    const letBobIn = async (
+        identity = server.people[BOB].served,
+        invitation: Parameters<typeof letInWithoutWords>[4]['invitation'] = null,
+    ) => {
         const result = await letInWithoutWords(queryClient, ALICE, ctx, groupId, {
             userId: BOB,
             email: BOB_EMAIL,
             identity,
+            invitation,
         });
         if (result.outcome !== 'staged') throw new Error(result.outcome);
         expect(result.staged).toMatchObject({ status: 'sent', outcome: { status: 'landed' } });
@@ -265,7 +267,7 @@ describe('checking each other in a family', () => {
         });
     });
 
-    test('over a pin taken on the family’s word, They match makes it this person’s own check: Verified, and the manager role goes ahead', async () => {
+    test('over a pin taken on the family’s word, They match makes it this person’s own check: Verified', async () => {
         const f = await aliceFamily();
         await f.letBobIn();
         await bobsWords(f);
@@ -291,9 +293,6 @@ describe('checking each other in a family', () => {
             },
         });
         expect((await memberStandings(ALICE, await f.view())).get(BOB)).toBe('not-verified');
-        await expect(
-            stageChange(f.ctx, f.groupId, { kind: 'roles', userId: BOB, roles: ['members'] }),
-        ).rejects.toThrow(CHECK_MANAGER_FIRST);
         // They match again: the family's word goes, and the check is this person's own.
         expect(await familyCheckMatch(f.queryClient, ALICE, f.ctx, f.groupId, bob, shown)).toEqual({
             checked: true,
@@ -307,10 +306,6 @@ describe('checking each other in a family', () => {
         expect(pin.trustedViaFamily).toBeUndefined();
         expect(await pinTrust(pin as never)).toBe('verified');
         expect((await memberStandings(ALICE, await f.view())).get(BOB)).toBe('verified');
-        // And making Bob a manager goes ahead without asking for another check.
-        expect(
-            await stageChange(f.ctx, f.groupId, { kind: 'roles', userId: BOB, roles: ['members'] }),
-        ).toMatchObject({ status: 'sent', outcome: { status: 'landed' } });
     });
 
     test('the older-app path reads the old join code to the phone and writes nothing on this device, over keys the server planted too', async () => {
@@ -343,112 +338,151 @@ describe('checking each other in a family', () => {
     });
 });
 
-describe('a manager role asked for at Invite someone (6.8)', () => {
-    const INVITATION = 'a0000000-0000-4000-8000-0000000000a1';
-    /* Alice sent Invite someone with "Let them manage the family" ticked, then let Bob in. */
-    async function invitedBob(f: Awaited<ReturnType<typeof aliceFamily>>) {
-        await keepInvitedRole(f.queryClient, ALICE, f.groupId, INVITATION, BOB_EMAIL);
-        await f.letBobIn();
-        // Her device sees him let in, under the address she typed.
-        await savePendingRoles(f.queryClient, ALICE, (settings) =>
-            tidiedPendingRoles(
-                settings,
-                f.groupId,
-                [{ userId: BOB, email: BOB_EMAIL, state: 'active', roles: [] }],
-                () => undefined,
-                new Date(),
-            ),
-        );
-        expect(pendingRolesOf(await f.settings(), f.groupId, BOB)).toEqual(['members']);
+describe('Invite someone with Let them manage the family (docs/groups-design.md 3.2)', () => {
+    /* Alice's signed invitation of Bob, as route 16 serves it with him once he accepted. */
+    async function invitationOf(
+        f: Awaited<ReturnType<typeof aliceFamily>>,
+        roles: ('members' | 'billing' | 'guardian')[],
+    ) {
+        const signed = await signedInvitation(f.ctx, f.groupId, BOB_EMAIL, roles);
+        return { ...signed, invitedBy: ALICE };
     }
-
-    /* Check it's Bob through his words, before he is let in. */
-    async function checkedBob(f: Awaited<ReturnType<typeof aliceFamily>>) {
-        const { addContact, lookupContact, pinContact } = await import('@/lib/trust/contacts');
-        await addContact(f.queryClient, ALICE, BOB_EMAIL);
-        await pinContact(
-            f.queryClient,
-            ALICE,
-            await lookupContact(f.queryClient, ALICE, BOB_EMAIL),
-        );
-    }
-
-    test('someone already checked is let in with no role, whatever the server says, and nothing is owed', async () => {
-        const f = await aliceFamily();
-        await checkedBob(f);
-        // Nothing of what route 16 says Bob was invited as is taken: Let them in has no roles.
-        const result = await f.letBobIn();
-        expect(result.heldBack).toEqual([]);
+    const admitted = (f: Awaited<ReturnType<typeof aliceFamily>>) => {
         const [admit] = f.server.sent('admit');
-        expect(
-            parseRoster(bytes(admit!.roster.statement)).members.find((m) => m.userId === BOB)
+        return {
+            roles: parseRoster(bytes(admit!.roster.statement)).members.find((m) => m.userId === BOB)
                 ?.roles,
-        ).toEqual([]);
-        expect((admit as { keySeal?: unknown }).keySeal).toBeUndefined();
-        expect(f.server.members.get(BOB)?.roles).toEqual([]);
-        expect((await f.settings()).pendingRoles).toBeUndefined();
+            keySeal: (admit as { keySeal?: { holderUserId: string } }).keySeal,
+        };
+    };
+
+    test('Let them in admits Bob as a manager in one admission, with the family’s key, and he can change the family', async () => {
+        const f = await aliceFamily();
+        const invitation = await invitationOf(f, ['members']);
+        // What the Let them in dialog says before anything is sent.
+        await expect(
+            invitedRolesFor(f.ctx, f.groupId, { email: BOB_EMAIL, invitation }),
+        ).resolves.toEqual({ roles: ['members'], refused: false });
+        await f.letBobIn(undefined, invitation);
+        expect(f.server.sent('admit')).toHaveLength(1);
+        expect(f.server.sent('member')).toHaveLength(0);
+        expect(admitted(f)).toMatchObject({ roles: ['members'], keySeal: { holderUserId: BOB } });
+        expect(f.server.members.get(BOB)?.roles).toEqual(['members']);
+        // Bob's own device joins, opens the family's key sealed to him and makes a family folder,
+        // which only someone who manages the family can.
+        f.server.as(BOB);
+        try {
+            const ctx = await f.server.deviceOf(BOB);
+            const { joinStatus } = await import('@/lib/groups/join');
+            expect(await joinStatus(ctx, f.groupId)).toMatchObject({ status: 'joined' });
+            const made = await stageChange(ctx, f.groupId, { kind: 'area', name: 'Photos' });
+            expect(made).toMatchObject({ status: 'sent', outcome: { status: 'landed' } });
+        } finally {
+            f.server.as(ALICE);
+        }
     });
 
-    test('with the inviter’s record, let in as a member all the same: checked, the page asks next; not yet, it says they can once checked', async () => {
+    test('a page opened straight from the notification, before this device synced the family, still says what will happen', async () => {
         const f = await aliceFamily();
-        await keepInvitedRole(f.queryClient, ALICE, f.groupId, INVITATION, BOB_EMAIL);
-        await checkedBob(f);
-        const result = await f.letBobIn();
-        expect(result.heldBack).toEqual([]);
-        expect(f.server.members.get(BOB)?.roles).toEqual([]);
-        // The record is still there for the question to come from.
-        expect((await f.settings()).pendingRoles?.[f.groupId]?.[INVITATION]).toMatchObject({
-            email: BOB_EMAIL.toLowerCase(),
-        });
-        // Not checked: the same admission, and the page says they can manage it once checked.
-        const g = await aliceFamily();
-        await keepInvitedRole(g.queryClient, ALICE, g.groupId, INVITATION, BOB_EMAIL);
-        expect((await g.letBobIn()).heldBack).toEqual(['members']);
-        expect(g.server.members.get(BOB)?.roles).toEqual([]);
-        // With no record of this account's, nothing is said to wait, whatever the server says.
-        const h = await aliceFamily();
-        expect((await h.letBobIn()).heldBack).toEqual([]);
+        const invitation = await invitationOf(f, ['members']);
+        // A new worker session, as a tab the notification opened: no member list committed yet.
+        const fresh = { ...f.ctx, ...(await f.server.device()), settings: f.ctx.settings };
+        await expect(
+            invitedRolesFor(fresh, f.groupId, { email: BOB_EMAIL, invitation }),
+        ).resolves.toEqual({ roles: ['members'], refused: false });
     });
 
-    test('is the inviter’s own, kept by invitation and address, and nothing of it reaches the server', async () => {
+    test('a tab that hasn’t synced the family yet still signs the invitation', async () => {
         const f = await aliceFamily();
-        await invitedBob(f);
-        expect((await f.settings()).pendingRoles?.[f.groupId]?.[INVITATION]).toEqual({
-            email: BOB_EMAIL.toLowerCase(),
-            roles: ['members'],
-            since: expect.any(String),
+        const fresh = { ...f.ctx, ...(await f.server.device()), settings: f.ctx.settings };
+        const signed = await signedInvitation(fresh, f.groupId, BOB_EMAIL, ['members']);
+        await expect(
+            invitedRolesFor(f.ctx, f.groupId, {
+                email: BOB_EMAIL,
+                invitation: { ...signed, invitedBy: ALICE },
+            }),
+        ).resolves.toEqual({ roles: ['members'], refused: false });
+    });
+
+    test('a statement whose signer the family doesn’t serve is refused and reported, not taken as unsigned', async () => {
+        const f = await aliceFamily();
+        const signed = await invitationOf(f, ['members']);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        await expect(
+            invitedRolesFor(f.ctx, f.groupId, {
+                email: BOB_EMAIL,
+                invitation: { ...signed, invitedBy: 'd4d4d4d4-0000-4000-8000-000000000004' },
+            }),
+        ).resolves.toEqual({ roles: [], refused: true });
+        expect(warn).toHaveBeenCalledTimes(1);
+        warn.mockRestore();
+    });
+
+    test('an admission giving other roles than the dialog showed is never sent', async () => {
+        const f = await aliceFamily();
+        const invitation = await invitationOf(f, ['members']);
+        const result = await letInWithoutWords(f.queryClient, ALICE, f.ctx, f.groupId, {
             userId: BOB,
+            email: BOB_EMAIL,
+            identity: f.server.people[BOB].served,
+            invitation,
+            // Shown as a plain member (a preview from before the statement held, say).
+            expectRoles: [],
         });
-        expect(JSON.stringify(f.server.log)).not.toContain('pendingRoles');
+        expect(result).toMatchObject({
+            outcome: 'staged',
+            staged: { status: 'roles-changed', roles: ['members'] },
+        });
+        expect(f.server.sent('admit')).toEqual([]);
+        expect(await f.ctx.store.outbox(ALICE, f.groupId)).toEqual([]);
     });
 
-    test('survives a save by a tab that doesn’t know it: a check of Bob’s words and a sync', async () => {
+    test('expiry is judged by the clock when the admission is signed, not when Let them in was pressed', async () => {
         const f = await aliceFamily();
-        await invitedBob(f);
-        const before = f.stored.version;
-        // An older release's acts, through the very save paths it runs (saveSettings,
-        // compareAndSetSettings, the worker's settingsOpen and settingsSeal, all as on main):
-        // Check it's Bob through his words, then a sync that writes the family's pin.
-        const { lookupContact, pinContact } = await import('@/lib/trust/contacts');
-        await pinContact(
-            f.queryClient,
-            ALICE,
-            await lookupContact(f.queryClient, ALICE, BOB_EMAIL),
-        );
-        await f.view();
-        expect(f.stored.version).toBeGreaterThan(before);
-        expect(pendingRolesOf(await f.settings(), f.groupId, BOB)).toEqual(['members']);
+        const invitation = await invitationOf(f, ['members']);
+        // Pressed a second before the invitation expires; signed after it, past the sync.
+        const expires = f.ctx.now().getTime() + 7 * 86_400_000;
+        let reads = 0;
+        f.ctx.now = () => new Date(reads++ === 0 ? expires - 1000 : expires + 1000);
+        await f.letBobIn(undefined, invitation);
+        expect(admitted(f)).toEqual({ roles: [], keySeal: undefined });
     });
 
-    test('goes with a Continue on Bob’s account change', async () => {
+    test('an invitation nobody signed (an older client’s) lets them in as a plain member', async () => {
         const f = await aliceFamily();
-        await invitedBob(f);
-        const fresh = await account(BOB);
-        f.serve(fresh.served);
-        f.server.serveAs(BOB, fresh.served);
-        const staged = await continueMembers(f.queryClient, ALICE, f.ctx, f.groupId, [bob]);
-        expect(staged).toMatchObject({ status: 'sent', outcome: { status: 'landed' } });
-        expect(pendingRolesOf(await f.settings(), f.groupId, BOB)).toEqual([]);
+        await expect(
+            invitedRolesFor(f.ctx, f.groupId, { email: BOB_EMAIL, invitation: null }),
+        ).resolves.toEqual({ roles: [], refused: false });
+        await f.letBobIn(undefined, null);
+        expect(admitted(f)).toEqual({ roles: [], keySeal: undefined });
+        expect(f.server.members.get(BOB)?.roles).toEqual([]);
+    });
+
+    test('a statement that does not check out lets them in as a plain member, and is reported as refused', async () => {
+        const f = await aliceFamily();
+        const signed = await invitationOf(f, ['members']);
+        const signature = bytes(signed.signature);
+        signature[9]! ^= 1;
+        const tampered = {
+            ...signed,
+            signature: btoa(String.fromCharCode(...signature))
+                .replaceAll('+', '-')
+                .replaceAll('/', '_')
+                .replace(/=+$/, ''),
+        };
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        await expect(
+            invitedRolesFor(f.ctx, f.groupId, { email: BOB_EMAIL, invitation: tampered }),
+        ).resolves.toEqual({ roles: [], refused: true });
+        expect(warn).toHaveBeenCalledTimes(1);
+        warn.mockRestore();
+        // Signed for someone else's address: the same.
+        await expect(
+            invitedRolesFor(f.ctx, f.groupId, { email: 'carol@example.com', invitation: signed }),
+        ).resolves.toMatchObject({ roles: [], refused: true });
+        await f.letBobIn(undefined, tampered);
+        expect(admitted(f)).toEqual({ roles: [], keySeal: undefined });
+        expect(f.server.members.get(BOB)?.roles).toEqual([]);
     });
 });
 

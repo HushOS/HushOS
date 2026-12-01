@@ -150,6 +150,10 @@ export function checkGroupName(name: string): string | null {
  * change, so open tabs are refused family changes only then.
  *
  * 2: newcomers let in over a first-seen pin, the manager rule, Continue.
+ * 3: admissions apply the roles of the inviter's signed invitation statement
+ *    (docs/groups-design.md 3.2), and no role waits for a check. A tab from
+ *    before would let a manager-invitee in as a plain member, so it is sent
+ *    the reload answer instead. Unsigned invitations stay supported.
  */
 export const GROUP_WRITE_HEADER = 'HushOS-Group-Write';
-export const GROUP_WRITE_PROTOCOL = 2;
+export const GROUP_WRITE_PROTOCOL = 3;

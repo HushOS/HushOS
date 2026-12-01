@@ -129,14 +129,11 @@ export type Settings = {
      */
     familyChecksSince?: string;
     /*
-     * Per group, then per invitation id: the manager role this account asked
-     * for when it sent Invite someone (docs/optional-verification.md 3.6,
-     * 6.8), with the address it typed and when, and the member's account id
-     * once one with that address was let in. Only this account's devices
-     * read it, never the server's invitation roles: once that member reads
-     * Verified here, this account is asked whether to give the role. Cleared
-     * when given, declined, or the invitation, the person or the family is
-     * gone.
+     * Retired 2026-12-01 (docs/optional-verification.md 3.6): the manager
+     * role an earlier version kept here when it sent Invite someone, asked
+     * about again once the member was checked. Nothing reads or writes it
+     * now (the invitation statement applies the role at Let them in); it is
+     * kept as every unknown field is, so older clients keep theirs.
      */
     pendingRoles?: Record<
         string,

@@ -544,33 +544,47 @@ public enum PushNotifications {
         return PushContactNames.name(of: granter, session: session)
     }
 
+    /* A notice and what a tap on it opens. */
+    public struct Shown: Sendable {
+        public let notice: PushNotice
+        public let opening: PushOpening
+
+        init(_ notice: PushNotice, event: PushEvent?) {
+            self.notice = notice
+            opening = PushOpening(notice, event: event)
+        }
+
+        static var fallback: Shown { Shown(pushNoticeFallback(), event: nil) }
+    }
+
     /*
      * The notice for a push's payload (`id`, `tag`): the event fetched over the session and put in
      * the core's words, or the fallback whenever anything doesn't hold (a tag that isn't this
      * registration's, another account signed in, a fetch that fails, an event gone). An event read
      * is marked seen, so the app's catch-up doesn't show it again.
      */
-    public static func notice(for userInfo: [AnyHashable: Any]) async -> PushNotice {
+    public static func notice(for userInfo: [AnyHashable: Any]) async -> Shown {
         let registrar = PushRegistrar.shared
         guard let id = userInfo["id"] as? String, isEventId(id), let tag = userInfo["tag"] as? String,
               let session = registrar.keep.session(), let kept = registrar.keep.read(), kept.belongs(to: session),
               pushTagMatches(handle: kept.handle, tag: tag)
-        else { return pushNoticeFallback() }
+        else { return .fallback }
         do {
             let reply = try await registrar.request(session, "/api/notifications/" + id, timeout: 12)
-            guard reply.status == 200 else { return pushNoticeFallback() }
+            guard reply.status == 200 else { return .fallback }
             let event = try pushEventRead(json: String(decoding: reply.data, as: UTF8.self), expectedId: id)
             markSeen([id])
-            return pushNotice(event: event, checkedSender: sender(of: event, session: session))
+            return Shown(pushNotice(event: event, checkedSender: sender(of: event, session: session)), event: event)
         } catch {
-            return pushNoticeFallback()
+            return .fallback
         }
     }
 
-    /* A notice the catch-up found, with the event it is about. */
+    /* A notice the catch-up found, with the event it is about and what a tap on it opens. */
     public struct Pending: Sendable {
         public let id: String
         public let notice: PushNotice
+        public let opening: PushOpening
     }
 
     /*
@@ -592,7 +606,10 @@ public enum PushNotifications {
         let seen = seen()
         let unseen = events.filter { !seen.contains($0.id) }
         markSeen(events.map(\.id))
-        return unseen.suffix(10).map { Pending(id: $0.id, notice: pushNotice(event: $0, checkedSender: sender(of: $0, session: session))) }
+        return unseen.suffix(10).map { event in
+            let notice = pushNotice(event: event, checkedSender: sender(of: event, session: session))
+            return Pending(id: event.id, notice: notice, opening: PushOpening(notice, event: event))
+        }
     }
 }
 

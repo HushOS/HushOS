@@ -3,8 +3,6 @@ package com.hushos.app.data.families
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.drive.sync
-import com.hushos.app.data.trust.ContactGuard
-import com.hushos.app.data.trust.GuardUnreadable
 import com.hushos.core.ChainRoute
 import com.hushos.core.MembersRole
 import org.json.JSONObject
@@ -78,17 +76,14 @@ class FamilyRolesTest {
     private fun grant(phone: FamilyFixture.Phone) = phone.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT)
 
     /*
-     * The manager rule: Let them manage the family over a first-seen pin (Grace was let in without words) is refused
-     * before anything is signed, and asks for a check; once Maya's own words check of Grace is in her settings, it lands
-     * with the family's key sealed to Grace. Fails if a manager is made over keys nobody checked.
+     * No role waits for a check (the manager rule was dropped 2026-12-01): Let them manage the family over a first-seen
+     * pin (Grace was let in without words) lands at once, with the family's key sealed to Grace, and her pin stays
+     * unverified. Fails if a promotion still stops for a check, or a grant goes without the key.
      */
     @Test
-    fun managingTheFamilyWaitsForACheckThenSealsTheKeyToThem() {
+    fun managingTheFamilyNeedsNoCheckAndSealsTheKeyToThem() {
         val phone = phone()
-        assertEquals(RoleEnd.CheckFirst, grant(phone))
-        assertTrue("nothing sent", family.memberCalls.isEmpty())
-        assertTrue(kept(phone).isEmpty())
-        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertTrue("Grace was checked", server.settings().pinOf(server.grace.id)?.verified == false)
         assertEquals(RoleEnd.Landed, grant(phone))
         val body = JSONObject(bodies().single())
         assertEquals(graceId, family.memberCalls.single().first.lowercase())
@@ -475,32 +470,17 @@ class FamilyRolesTest {
     }
 
     /*
-     * Make them the organizer for someone this phone hasn't verified: asked to check first, nothing signed or sent, and
-     * no handover left waiting. Fails if the organizer role is handed to keys nobody checked (the web's needsCheckFor).
+     * Make them the organizer for someone this phone hasn't verified goes ahead too: billing moves to Grace, Maya lets go
+     * of it, and no handover is left waiting. Fails if the organizer role still stops for a check.
      */
     @Test
-    fun theHandoverWaitsForACheckToo() {
+    fun theHandoverNeedsNoCheckEither() {
         val phone = phone(organizer = true)
-        assertEquals(RoleEnd.CheckFirst, phone.sync.handOver(summary, graceId, "Grace"))
-        assertTrue(family.memberCalls.isEmpty())
-        assertTrue(kept(phone).isEmpty())
+        assertTrue("Grace was checked", server.settings().pinOf(server.grace.id)?.verified == false)
+        assertEquals(RoleEnd.Landed, phone.sync.handOver(summary, graceId, "Grace"))
+        assertTrue("billing" in rolesOf(phone, graceId))
+        assertTrue("billing" !in rolesOf(phone, family.member.id))
         assertNull(phone.sync.outbox.handover(family.member.id, family.groupId))
-    }
-
-    /*
-     * Grace is verified in the settings, but this device's guard can't be read: the grant stops before anything is signed
-     * (the guard's own words), whatever the row said. Fails if a manager role is given over a pin the guard didn't vouch for.
-     */
-    @Test
-    fun aGuardThatCantBeReadStopsTheGrant() {
-        val phone = phone()
-        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
-        val guard = java.io.File(RuntimeEnvironment.getApplication().noBackupFilesDir, ContactGuard.FOLDER).listFiles()!!
-            .single { it.name.endsWith(".json") && !it.name.endsWith(".families.json") }
-        guard.writeText("not a guard")
-        val refused = runCatching { grant(phone) }.exceptionOrNull()
-        assertTrue("$refused", refused is GuardUnreadable)
-        assertTrue("nothing sent", family.memberCalls.isEmpty())
         assertTrue(kept(phone).isEmpty())
     }
 

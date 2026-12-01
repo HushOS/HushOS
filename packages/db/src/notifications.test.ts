@@ -138,7 +138,7 @@ describe('pings', () => {
             notifications.recordEvent({
                 userId: owner.userId,
                 kind: 'family-waiting',
-                data: { groupId: owner.workspaceId },
+                data: { groupId: owner.workspaceId, waitingUserId: owner.userId },
                 now: at(seconds),
             });
         expect((await record(0))!.handles).toEqual([handle('A')]);
@@ -160,7 +160,7 @@ describe('pings', () => {
         await notifications.recordEvent({
             userId: owner.userId,
             kind: 'family-waiting',
-            data: { groupId: owner.workspaceId },
+            data: { groupId: owner.workspaceId, waitingUserId: owner.userId },
             now,
         });
         const sent = await notifications.recordEvent({

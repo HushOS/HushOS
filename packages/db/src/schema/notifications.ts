@@ -84,7 +84,8 @@ export type NotificationData = {
     'approval-request': Record<string, never>;
     shared: { granterUserId: string; shareId: string; role: 'viewer' | 'editor' };
     'family-invitation': { groupId: string; invitationId: string };
-    'family-waiting': { groupId: string };
+    /* `waitingUserId`: who waits, so a tap opens Let them in for them (absent on older events). */
+    'family-waiting': { groupId: string; waitingUserId?: string };
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -104,7 +105,7 @@ const DATA_FIELDS: Partial<Record<NotificationKind, Record<string, (value: unkno
             role: (value) => value === 'viewer' || value === 'editor',
         },
         'family-invitation': { groupId: isUuid, invitationId: isUuid },
-        'family-waiting': { groupId: isUuid },
+        'family-waiting': { groupId: isUuid, waitingUserId: isUuid },
     };
 
 /*

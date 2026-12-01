@@ -141,6 +141,8 @@ class FamilyFixture(val server: FakeDrive) {
     val admitAnswers = java.util.concurrent.ConcurrentLinkedQueue<(JSONObject) -> Pair<Int, JSONObject>?>()
     /* Routes 11, 13 and 26 (invite, cancel an invitation, turn down): answered with this while set, else taken. */
     @Volatile var manageAnswer: Pair<Int, JSONObject>? = null
+    /* Every route 11 body, in order (an invitation the server took keeps the id its statement was signed for). */
+    val invites = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
     /* Route 12: the invitations still open, as JSON rows; route 13 takes one away. */
     val invitationRows = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
     /* Route 12's answer instead of the rows (a failure, a lost session), while set. */
@@ -300,7 +302,10 @@ class FamilyFixture(val server: FakeDrive) {
             method == "PUT" && path == "groups/$groupId/areas/$workspaceId/self-grant" -> { selfGrant = body.getJSONObject("grant"); 200 to JSONObject() }
             method == "GET" && path == "groups/$groupId/key-seal" -> keySeal?.let { 200 to it }
                 ?: (409 to JSONObject().put("code", "no-seal").put("message", "Nobody has sealed the current group key to you yet."))
-            method == "POST" && path == "groups/$groupId/invitations" -> manageAnswer ?: (201 to JSONObject())
+            method == "POST" && path == "groups/$groupId/invitations" -> {
+                invites.add(body)
+                manageAnswer ?: (201 to JSONObject().put("id", body.optString("id").ifEmpty { UUID.randomUUID().toString() }).put("expiresAt", "2026-11-09T10:00:00.000Z"))
+            }
             method == "DELETE" && segments.size == 4 && path.startsWith("groups/$groupId/invitations/") -> manageAnswer
                 ?: (200 to JSONObject()).also { invitationRows.removeIf { it.optString("id") == segments[3] } }
             method == "POST" && segments.size == 5 && path.startsWith("groups/$groupId/members/") && segments[4] == "decline" -> manageAnswer ?: (200 to JSONObject())
@@ -660,11 +665,22 @@ class FamilyFixture(val server: FakeDrive) {
             .put("acceptedAt", "2026-11-02T10:00:00.000Z").put("identity", person.served.toJson()).put("inFamily", false))
     }
 
+    /* Route 16 serves `invitation` (id, invitedBy, statement, signature) with `person`'s row: the invitation they accepted. */
+    fun accepted(person: FakeDrive.Person, invitation: JSONObject) {
+        synchronized(pendingRows) { pendingRows.single { it.optString("userId").equals(person.id, ignoreCase = true) }.put("invitation", invitation) }
+    }
+
+    /* Route 16's invitation from what route 11 was sent, invited by Maya (this phone's account). */
+    fun served(sent: JSONObject): JSONObject = JSONObject().put("id", sent.getString("id")).put("invitedBy", member.id.lowercase())
+        .put("statement", sent.getString("statement")).put("signature", sent.getString("signature"))
+
     /* Maya's phone: a vault signed in to the server, its sync over its own records folder (a relaunch passes the same one). */
-    fun phone(records: File = File(RuntimeEnvironment.getApplication().cacheDir, "family-records-" + UUID.randomUUID())): Phone {
+    /* `now`: the phone's clock (an invitation's expiry is judged by it). */
+    fun phone(records: File = File(RuntimeEnvironment.getApplication().cacheDir, "family-records-" + UUID.randomUUID()),
+              now: () -> java.time.Instant = { java.time.Instant.now() }): Phone {
         val context: Context = RuntimeEnvironment.getApplication()
         val vault = Vault(context, DriveApi(Shared.session(context)!!))
-        return Phone(vault, FamilySync(vault, GroupsApi(vault.api.session), FamilyRecords(records)), records)
+        return Phone(vault, FamilySync(vault, GroupsApi(vault.api.session), FamilyRecords(records), now), records)
     }
 
     class Phone(val vault: Vault, val sync: FamilySync, val folder: File) {

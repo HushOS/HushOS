@@ -50,7 +50,7 @@ extension FamilySync {
     /*
      * Each member's standing on this phone (3.8): `verified` only when this account's own verified
      * pin of them (no `trustedVia`) agrees with the guard and its key commitment is their entry's
-     * now, which is also the manager rule (3.6); `changed` when the pin disagrees with the guard;
+     * now; `changed` when the pin disagrees with the guard;
      * anything else not verified. This account's own row has none. A guard that can't be read
      * throws: nobody is shown verified.
      */

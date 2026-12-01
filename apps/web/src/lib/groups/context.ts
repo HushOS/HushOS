@@ -48,6 +48,9 @@ export type GroupOperation =
     /* The family check: the pair code with one member, and what "They match" writes. */
     | 'groupPairCode'
     | 'groupPairMatch'
+    /* Invite someone's signed statement, and what a waiting person's gives at Let them in. */
+    | 'groupInviteSign'
+    | 'groupInvitedRoles'
     /* The family guard an acceptance handed back is stored: writes into the family go on again. */
     | 'groupGuardKept'
     | 'groupStoreSeal'

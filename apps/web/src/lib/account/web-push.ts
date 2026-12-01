@@ -325,13 +325,24 @@ async function noticeFor(id: string): Promise<Notice | null> {
                 body: 'You’re invited to join a family.',
                 url: '/app/family',
             };
+        // A tap opens Let them in for whoever waits (the oldest, on events that name nobody).
         case 'family-waiting':
             return {
                 title: 'Family',
                 body: 'Someone is waiting to join your family.',
-                url: '/app/family',
+                url: familyWaitingUrl(notification.data.groupId, notification.data.waitingUserId),
             };
     }
+}
+
+/*
+ * The family page with Let them in open for `waitingUserId` in family `groupId`, or for whoever
+ * has waited longest when the event names nobody (recorded before it did). Someone let in
+ * meanwhile is simply not there to open, and an event about another family than the one the
+ * account is in opens nothing: the page shows as it is.
+ */
+export function familyWaitingUrl(groupId: string, waitingUserId: string | undefined) {
+    return `/app/family?letIn=${waitingUserId ?? 'next'}&group=${groupId}`;
 }
 
 /* The account this page answers for, and its router; the listener reads them when a message comes. */

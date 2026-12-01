@@ -160,6 +160,20 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
     LaunchedEffect(state.request) {
         // A family to open (an invitation joined, or "Open Lindqvist family"): its page, from Account's top.
         state.request?.takeIf { it.startsWith("family:") }?.let { page = Page.MAIN; familyRoute = FamilyRoute.Page(it.removePrefix("family:")).save(); model.clearRequest() }
+        // A tapped "waiting to join" notice: the family's page, with Let them in open for them once its waiting list is read.
+        // Only for the family this account is in (route 2 read first if it hasn't been): a notice for any other lands on the
+        // family it is in, with no Let them in (noticeLanding).
+        state.request?.takeIf { it.startsWith("letin:") }?.let {
+            com.hushos.app.data.platform.PushOpening.fromRequest(it)?.let { opening ->
+                val families = model.families
+                if (families.list == null) families.refreshFamilies()
+                val landing = com.hushos.app.ui.families.noticeLanding(families.list, opening.groupId)
+                if (landing.letIn) families.openLetIn(opening.groupId, opening.waiting)
+                page = Page.MAIN
+                landing.groupId?.let { group -> familyRoute = FamilyRoute.Page(group).save() }
+            }
+            model.clearRequest()
+        }
         when (state.request) {
             "trash" -> { page = Page.TRASH; model.clearRequest() }
             // A file picker's "Save your recovery words": the words and, while unconfirmed, their check.

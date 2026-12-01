@@ -67,6 +67,8 @@ import {
 
 const ALICE = 'a1a1a1a1-0000-4000-8000-000000000001';
 const BOB = 'b2b2b2b2-0000-4000-8000-000000000002';
+const INVITATION = '1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b';
+const INVITE_EXPIRES = 1_800_000_000;
 const CAROL = 'c3c3c3c3-0000-4000-8000-000000000003';
 const CHILD = 'c4c4c4c4-0000-4000-8000-000000000004';
 const LATER = 'c5c5c5c5-0000-4000-8000-000000000005';
@@ -278,7 +280,15 @@ type Marks = { record: string | null };
  * vouching for the keys her outbox entry made), opens its key and its folder,
  * checks Bob's words and admits him, and Bob joins with the join code.
  */
-async function family(bobRoles: GroupRole[] = []) {
+async function family(
+    bobRoles: GroupRole[] = [],
+    /*
+     * Bob's invitation as Alice signed it (groupInviteSign), passed to the admission:
+     * `tampered` flips a byte of a `members` invitation's signature; `expired` is a `members`
+     * invitation let in the second it expires.
+     */
+    invited: GroupRole[] | 'tampered' | 'expired' | null = null,
+) {
     const alice = await account(ALICE);
     const bob = await account(BOB);
     const created = await alice.call('groupCreate', {
@@ -362,6 +372,26 @@ async function family(bobRoles: GroupRole[] = []) {
     await alice.call('driveOpenNodes', { workspaceId: ws, nodes: [rootListing] });
 
     await checkWords(alice, bob);
+    let invitation = null;
+    if (invited) {
+        const signed = await alice.call('groupInviteSign', {
+            groupId,
+            invitationId: INVITATION,
+            email: `${BOB}@example.com`,
+            roles: typeof invited === 'string' ? ['members'] : invited,
+            expiresAt: INVITE_EXPIRES,
+        });
+        const signature = decode(signed.signature);
+        if (invited === 'tampered') signature[5]! ^= 1;
+        invitation = {
+            ...signed,
+            signature: encode(signature),
+            invitationId: INVITATION,
+            inviterMlDsaPublicKey: alice.served.mlDsaPublicKey,
+            email: `${BOB}@example.com`,
+            now: invited === 'expired' ? INVITE_EXPIRES : INVITE_EXPIRES - 3_600,
+        };
+    }
     const admit = await alice.call('groupStage', {
         groupId,
         expectedRevision: 1,
@@ -370,6 +400,7 @@ async function family(bobRoles: GroupRole[] = []) {
             userId: BOB,
             served: bob.served,
             roles: [],
+            invitation,
         },
         kems: { [BOB]: bob.served.kemPublicKey },
     });
@@ -698,6 +729,67 @@ describe('creating, accepting and opening a family', () => {
             }),
         ).resolves.toMatchObject({ body: { kind: 'family', name: 'Lindqvist' } });
     });
+});
+
+describe('an invitation that asked them to manage the family (docs/groups-design.md 3.2)', () => {
+    test('applies at Let them in: one admission makes them a manager with the family’s key, and they can change the family', async () => {
+        const f = await family([], ['members']);
+        const { bob, groupId, admit, server, marks } = f;
+        if (admit.outboxId === null) throw new Error('nothing staged');
+        expect(admit).toMatchObject({ invitation: 'applied', invited: ['members'] });
+        expect(admit.body.keySeal).toMatchObject({ holderUserId: BOB, groupKeyVersion: 1 });
+        const synced = await f.sync(bob, marks.bob);
+        expect(synced.view.rosterVersion).toBe(2);
+        expect(synced.view.members.find((m) => m.userId === BOB)?.roles).toEqual(['members']);
+        // The seal opens with Bob's own keys, and with it Bob signs a change of his own.
+        await bob.call('groupOpenSeal', {
+            groupId,
+            seal: { ...admit.body.keySeal!, sealerUserId: ALICE },
+            sealerMlDsaPublicKey: f.alice.served.mlDsaPublicKey,
+        });
+        await bob.call('groupOpenArea', {
+            groupId,
+            workspaceId: f.ws,
+            idSeed: f.area.idSeed,
+            servedVersion: 1,
+            grant: {
+                ...admit.body.grants!.find((g) => g.granteeUserId === BOB)!,
+                granterUserId: ALICE,
+            },
+            granterMlDsaPublicKey: f.alice.served.mlDsaPublicKey,
+            selfGrant: null,
+        });
+        const folder = await bob.call('groupStage', {
+            groupId,
+            expectedRevision: 2,
+            op: { kind: 'area', name: 'Photos' },
+            kems: { [ALICE]: f.alice.served.kemPublicKey },
+        });
+        expect(folder.outboxId).not.toBeNull();
+        if (folder.outboxId === null) return;
+        server.store(folder.body);
+        await server.signer(bob);
+        await expect(f.sync(f.alice, marks.alice)).resolves.toMatchObject({
+            view: { rosterVersion: 3 },
+        });
+    });
+
+    test('one whose signature does not hold lets them in as a plain member, with no key sealed to them', async () => {
+        const f = await family([], 'tampered');
+        expect(f.admit).toMatchObject({ invitation: 'refused', invited: [] });
+        if (f.admit.outboxId === null) throw new Error('nothing staged');
+        expect(f.admit.body.keySeal).toBeUndefined();
+        const synced = await f.sync(f.bob, f.marks.bob);
+        expect(synced.view.members.find((m) => m.userId === BOB)?.roles).toEqual([]);
+    });
+
+    test('one past its expiry lets them in as a plain member, with no key sealed to them', async () => {
+        const f = await family([], 'expired');
+        expect(f.admit).toMatchObject({ invitation: 'refused', invited: [] });
+        if (f.admit.outboxId === null) throw new Error('nothing staged');
+        expect(f.admit.body.keySeal).toBeUndefined();
+    });
+    // Giving `members` with no check first, over a first-seen pin: without-words.test.ts in the web app.
 });
 
 describe('who may vouch for a family’s first keys', () => {

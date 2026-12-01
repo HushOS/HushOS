@@ -5,6 +5,7 @@ import {
     type CreateGroupBody,
     type CryptoResults,
     type GroupStageOp,
+    type GroupRole,
     type GroupWriter,
     type RosterCallBody,
 } from '@hushos/crypto';
@@ -782,6 +783,11 @@ export type StageOutcome =
     | { status: 'kept-other-keys'; entry: OutboxEntry }
     /* Nothing to sign (a fold-in where no chain reaches the served keys). */
     | { status: 'nothing'; needsCheck: string[] }
+    /*
+     * An admission whose invitation now gives other roles than the ones the person was
+     * shown (`expectRoles`): dropped before anything was kept or sent. `roles`: what it gives.
+     */
+    | { status: 'roles-changed'; roles: GroupRole[] }
     | { status: 'not-synced'; sync: SyncResult };
 
 /*
@@ -802,7 +808,12 @@ async function stageLocked(
     ctx: GroupContext,
     groupId: string,
     op: GroupStageOp,
-    options: { writers?: GroupWriter[]; walking?: SendMode['walking'] },
+    options: {
+        writers?: GroupWriter[];
+        walking?: SendMode['walking'];
+        /* An admission's roles as the person was shown them: anything else is never sent. */
+        expectRoles?: readonly GroupRole[];
+    },
 ): Promise<StageOutcome> {
     const sync = await syncLocked(ctx, groupId);
     if (sync.status !== 'accepted') return { status: 'not-synced', sync };
@@ -819,14 +830,31 @@ async function stageLocked(
     const kems: Record<string, string> = {};
     for (const [userId, member] of identities)
         if (member.identity) kems[userId] = member.identity.kemPublicKey;
+    // An invitation's expiry is judged by the clock as it is now, when the admission is signed,
+    // not when Let them in was pressed (the sync and key reads above take their time).
+    const signing: GroupStageOp =
+        op.kind === 'admit' && op.invitation
+            ? {
+                  ...op,
+                  invitation: { ...op.invitation, now: Math.floor(ctx.now().getTime() / 1000) },
+              }
+            : op;
     const staged: CryptoResults['groupStage'] = await ctx.rpc('groupStage', {
         groupId,
         expectedRevision: detail.head.revision,
-        op,
+        op: signing,
         kems,
         ...(options.writers ? { writers: options.writers } : {}),
     });
     if (staged.outboxId === null) return { status: 'nothing', needsCheck: staged.needsCheck };
+    if (
+        op.kind === 'admit' &&
+        options.expectRoles &&
+        [...staged.invited].sort().join() !== [...options.expectRoles].sort().join()
+    ) {
+        await ctx.rpc('groupDrop', { outboxId: staged.outboxId });
+        return { status: 'roles-changed', roles: staged.invited };
+    }
     const checked = await refetchReplaced(ctx, groupId, staged.stagedEnvelope, staged);
     if (signedPart(checked.body) !== signedPart(staged.body))
         throw new Error('A rebuilt change must keep its member list.');
@@ -870,6 +898,8 @@ export function letIn(
     op: Extract<GroupStageOp, { kind: 'admit' }>,
     /* The admin's contact pin of them now, to tell a kept admission's keys by their commitment. */
     pin: PinKeys,
+    /* The roles the person was shown: a newly staged admission giving others is never sent. */
+    expectRoles?: readonly GroupRole[],
 ): Promise<StageOutcome> {
     return ctx.lock(groupId, async () => {
         const keys = await keyCommitment(pin);
@@ -892,7 +922,7 @@ export function letIn(
                 needsCheck: [],
             };
         }
-        return stageLocked(ctx, groupId, op, {});
+        return stageLocked(ctx, groupId, op, expectRoles ? { expectRoles } : {});
     });
 }
 

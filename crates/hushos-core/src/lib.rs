@@ -40,6 +40,7 @@ pub use groups::area_open::*;
 pub use groups::group_trust::*;
 pub use groups::group_verdicts::*;
 pub use groups::groups::*;
+pub use groups::invitation::*;
 pub use groups::join::*;
 pub use groups::ledger_settings::*;
 pub use groups::roster_calls::*;

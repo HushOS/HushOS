@@ -47,6 +47,7 @@ use crate::groups::groups::{
     GroupKeySealContext, GroupKeySuccession, GroupRole, MemberStatus, RosterMember, SignedGroupStatement,
     SignerHistory,
 };
+use crate::groups::invitation::{invited_roles_on, sign_invitation, AdmitInvitation, GroupInvitation, SignedInvitation};
 use crate::groups::join::{admitted_at, code_at};
 use crate::groups::ledger_settings::ContactPin;
 use crate::primitives::bytes::{decode, encode, random};
@@ -72,17 +73,15 @@ pub const ORGANIZER_FIRST: &str = "Make someone else the organizer first.";
 pub const NOT_MANAGER: &str = "Only someone who manages the family can change its members.";
 /// An admission for someone this account holds no contact pin of (their words never checked).
 pub const NOT_CHECKED: &str = "Check their words first.";
-/// An admission naming a role: everyone is let in as a plain member, since the roles an
-/// invitation carries are the server's word; a role is a role change afterwards, by a manager
-/// who chose it (docs/optional-verification.md 3.2, 3.6). The worker's `groupStage` twin.
+/// An admission naming a role of its own: the roles an admission gives come only from the
+/// inviter's signed invitation, checked on the committed chain ([`AdmitInvitation`],
+/// docs/groups-design.md 3.2), never from the caller or the server's word. The worker's
+/// `groupStage` twin.
 pub const ADMIT_AS_MEMBER: &str = "Let them in first. Roles are given afterwards.";
 /// A role change that changes nothing (a grant to a holder, a take from a non-holder).
 pub const UNCHANGED: &str = "That doesn’t change their roles.";
 /// Taking `members` from oneself: the succession must be signed by someone who keeps it.
 pub const SELF_TAKE: &str = "Ask another manager to take this role from you.";
-/// The manager rule (docs/optional-verification.md 3.6), the worker's
-/// `CHECK_MANAGER_FIRST`: `members` is given only to keys this account checked.
-pub const CHECK_MANAGER_FIRST: &str = "Check it’s them first. Managers are checked before they get the role.";
 const ALREADY_IN: &str = "This person is in the family already.";
 const NOT_THE_PINNED_KEYS: &str = "These are not the keys whose words were checked.";
 const NOT_IN: &str = "This person is not in the family now.";
@@ -196,6 +195,16 @@ pub enum RosterCall {
     /// A live family folder is not open here (an admission grants each one's
     /// key): open them with [`AreaLedger::open_area`], then build it again.
     OpenFoldersFirst,
+}
+
+/// What [`AreaLedger::invitation_sign`] answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum InvitationSigned {
+    /// Send `invitation` with route 11, under the id it was signed for.
+    Signed { invitation: SignedInvitation },
+    /// No member list is committed for the family here: sync it, then ask again.
+    SyncFirst,
 }
 
 /// Granting or taking away `members` ([`AreaLedger::roles_body`]).
@@ -478,38 +487,6 @@ fn admitted_keys(admits: &serde_json::Map<String, Value>) -> Option<&str> {
     }
 }
 
-/* A contact pin a words check wrote ([`crate::pin_verified`] over its four keys), never a first-seen one. */
-fn pin_is_verified(pin: &crate::groups::ledger_settings::ContactPin) -> bool {
-    let (Some(x), Some(ed), Some(print)) =
-        (pin.encryption_public_key.clone(), pin.signing_public_key.clone(), pin.fingerprint.clone())
-    else {
-        return false;
-    };
-    crate::trust::contacts::pin_verified(
-        x,
-        ed,
-        pin.ml_dsa_public_key_hash.clone(),
-        pin.kem_public_key_hash.clone(),
-        print,
-    )
-}
-
-/* A roster entry's key commitment (the worker's `entryCommitment`): its four keys, the digests as hex. */
-fn entry_commitment(entry: &RosterMember) -> Option<String> {
-    crate::key_commitment(crate::PinKeys {
-        key_version: Some(entry.key_version),
-        encryption_public_key: entry.encryption_public_key.clone(),
-        signing_public_key: entry.signing_public_key.clone(),
-        ml_dsa_public_key_hash: Some(
-            crate::trust::contacts::digest_hex(entry.ml_dsa_public_key_digest.clone()).ok()?,
-        ),
-        kem_public_key_hash: Some(
-            crate::trust::contacts::digest_hex(entry.kem_public_key_digest.clone()).ok()?,
-        ),
-        fingerprint: String::new(),
-    })
-}
-
 /* A contact pin's key commitment ([`crate::key_commitment`]), from the fields the ledger reads. */
 fn pin_commitment(pin: &crate::groups::ledger_settings::ContactPin) -> Option<String> {
     crate::key_commitment(crate::PinKeys {
@@ -661,6 +638,7 @@ enum Change {
         user_id: String,
         served: PublicIdentity,
         roles: Vec<GroupRole>,
+        invitation: Option<AdmitInvitation>,
     },
     Roles {
         user_id: String,
@@ -922,7 +900,7 @@ impl AreaLedger {
                 self_grant_version = Some(account_key_version);
                 (ChainRoute::Areas, None)
             }
-            Change::Admit { user_id, served: newcomer, roles } => {
+            Change::Admit { user_id, served: newcomer, roles, invitation } => {
                 if chain.roster.entry(&user_id).is_some_and(|e| e.active_with(None)) {
                     return Err(input(ALREADY_IN));
                 }
@@ -930,14 +908,17 @@ impl AreaLedger {
                 // keys their words check confirmed (a group's word, or a pin short of a key part,
                 // admits no one, as the worker's newRosterEntry refuses it).
                 let found = self.contact_pin(&user_id).ok_or_else(|| input(NOT_CHECKED))?;
-                // Never with a role, whatever the invitation says ([`ADMIT_AS_MEMBER`]).
+                // Never with a role of the caller's ([`ADMIT_AS_MEMBER`]): only what the inviter signed.
                 if !roles.is_empty() {
                     return Err(input(ADMIT_AS_MEMBER));
                 }
+                // The roles the inviter's statement gives, checked on the committed chain (an
+                // active manager signed it for this family, invitation and address); one that does
+                // not hold gives none, a plain member. A new manager's seal goes in this same call.
+                let roles = invitation.as_ref().and_then(|given| invited_roles_on(&chain.roster, given)).unwrap_or_default();
                 // Let in over a first-seen pin as over a verified one (docs/optional-verification.md
                 // 3.2, the worker's groupStage since #231): roster_entry_new builds from either, never
-                // from a family's word (`checked` refuses a pin trusted via a group). Always as a
-                // plain member: a role is a role change afterwards, under the manager rule (3.6).
+                // from a family's word (`checked` refuses a pin trusted via a group).
                 let pin = found.checked().ok_or_else(|| input(NOT_THE_PINNED_KEYS))?;
                 // The newcomer's ML-KEM key is the one their entry is made from.
                 kems.insert(user_id.clone(), newcomer.kem_public_key.clone());
@@ -970,19 +951,8 @@ impl AreaLedger {
                 {
                     return Err(input(SELF_TAKE));
                 }
-                // The manager rule (docs/optional-verification.md 3.6), the worker's: `members` is
-                // given only to keys this account checked, its own verified pin of them (never a
-                // family's word) over the very keys their entry names now. A check made before their
-                // account changed, and a Continue since, leaves a first-seen pin: no role on it.
-                if after.roles.contains(&GroupRole::Members) && !before.roles.contains(&GroupRole::Members) {
-                    let checked = self
-                        .contact_pin(&user_id)
-                        .filter(|pin| pin.words_checked && pin_is_verified(pin))
-                        .and_then(|pin| pin_commitment(&pin));
-                    if checked.is_none() || checked != entry_commitment(&before) {
-                        return Err(input(CHECK_MANAGER_FIRST));
-                    }
-                }
+                // No check is asked first: the manager rule was dropped 2026-12-01
+                // (docs/optional-verification.md 3.6); checking stays optional and later.
                 // Someone active keeps `billing`: the server refuses a family without an organizer.
                 let others_bill =
                     members.iter().any(|e| e.user_id != user_id && e.active_with(Some(GroupRole::Billing)));
@@ -1590,7 +1560,7 @@ impl AreaLedger {
     /// ledger.open_account(user, base64url_decode(identity.signing_public_key.clone())?, root)?;
     /// let group = "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".to_string();
     /// // No member list committed here: nothing is signed, and nothing is kept to send.
-    /// let first = ledger.admit_body(me, identity, group, 5, "00000002-abcd-4abc-8abc-abcdefabcdef".into(), newcomer, vec![], HashMap::new())?;
+    /// let first = ledger.admit_body(me, identity, group, 5, "00000002-abcd-4abc-8abc-abcdefabcdef".into(), newcomer, vec![], None, HashMap::new())?;
     /// assert_eq!(first, RosterCall::SyncFirst);
     /// # Ok::<(), hushos_core::CoreError>(())
     /// ```
@@ -1604,6 +1574,7 @@ impl AreaLedger {
         user_id: String,
         served: PublicIdentity,
         roles: Vec<GroupRole>,
+        invitation: Option<AdmitInvitation>,
         kems: HashMap<String, String>,
     ) -> CoreResult<RosterCall> {
         let user_id = user_id.to_lowercase();
@@ -1612,7 +1583,64 @@ impl AreaLedger {
             Ok(caller) => caller,
             Err(first) => return Ok(first),
         };
-        self.stage(caller, &group_id, expected_revision, Change::Admit { user_id, served, roles }, kems)
+        self.stage(caller, &group_id, expected_revision, Change::Admit { user_id, served, roles, invitation }, kems)
+    }
+
+    /// The roles a waiting person's invitation gives on the family's committed
+    /// chain, for Let them in to say what will happen (the worker's
+    /// `groupInvitedRoles`): `None` when it gives none, or when no member list
+    /// is committed here. [`AreaLedger::admit_body`] checks it again.
+    pub fn invited_roles(&self, group_id: String, invitation: AdmitInvitation) -> Option<Vec<GroupRole>> {
+        let chain = self.call_state(&group_id).chain?;
+        invited_roles_on(&chain.roster, &invitation)
+    }
+
+    /// Invite someone (the worker's `groupInviteSign`): the invitation
+    /// statement for `invitation_id` (chosen here and sent as the invitation's
+    /// id, route 11) with this account's hybrid identity signature, as a
+    /// manager on the committed chain whose entry names the open identity, at
+    /// that entry's key version, expiring at `expires_at` (whole seconds; the
+    /// invitation route 11 creates must expire then, 7 days on). [`InvitationSigned::SyncFirst`] with no
+    /// member list committed here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn invitation_sign(
+        &self,
+        me: OwnIdentities,
+        identity: IdentityEnvelope,
+        group_id: String,
+        invitation_id: String,
+        email: String,
+        roles: Vec<GroupRole>,
+        expires_at: u64,
+    ) -> CoreResult<InvitationSigned> {
+        let invitation_id = invitation_id.to_lowercase();
+        uuid(&invitation_id, "invitation id")?;
+        let caller = match self.caller(me, identity, &group_id, false)? {
+            Ok(caller) => caller,
+            Err(_) => return Ok(InvitationSigned::SyncFirst),
+        };
+        let me_id = caller.me.user_id.to_lowercase();
+        let entry = caller.chain.roster.entry(&me_id).filter(|e| e.active_with(Some(GroupRole::Members)));
+        let Some(entry) = entry else { return Err(input(NOT_MANAGER)) };
+        if !entry_names(Some(entry), &caller.served) {
+            return Err(input(STALE_ENTRY));
+        }
+        let mut roles = roles;
+        roles.sort();
+        roles.dedup();
+        let signed = sign_invitation(
+            &GroupInvitation {
+                group_id: caller.chain.group_id.clone(),
+                invitation_id,
+                email_digest: crate::groups::invitation::group_invitation_email_digest(email),
+                roles,
+                inviter_user_id: me_id,
+                inviter_key_version: entry.key_version,
+                expires_at,
+            },
+            &caller.keys,
+        )?;
+        Ok(InvitationSigned::Signed { invitation: signed })
     }
 
     /// Granting or taking away `members` (route 18), the worker's `groupStage`

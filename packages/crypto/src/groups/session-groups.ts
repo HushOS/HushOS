@@ -1,6 +1,5 @@
 import { OLDER_CHAIN, type AreaLedger } from './area-ledger';
 import {
-    CHECK_MANAGER_FIRST,
     FAMILY_FORGOTTEN,
     GUARD_NOT_KEPT,
     GUARD_AHEAD,
@@ -9,7 +8,7 @@ import {
     OPEN_SETTINGS,
 } from '../protocol';
 import { areaKeyCommitment } from './area-keys';
-import { encodeStatement, sameBytes, uuid } from '../primitives/canonical';
+import { encodeStatement, integer, sameBytes, uuid } from '../primitives/canonical';
 import {
     DEVICE_STORE_VERSION,
     deriveStoreKey,
@@ -118,11 +117,17 @@ import {
     type SuccessionLink,
 } from '../account/identity';
 import { checkId, newId } from '../primitives/ids';
+import {
+    invitedRoles,
+    invitationEmailDigest,
+    invitationWire,
+    signInvitation,
+    type SignedInvitation,
+} from './invitation';
 import { decode, encode } from '../primitives/keys';
 import {
     checkGroupPin,
     checkTime,
-    entryCommitment,
     guardAfter,
     keyCommitment,
     pinVerified,
@@ -367,22 +372,40 @@ export type AreaRotationInput = {
     documents: RotatedDocumentWire[];
 };
 
+/*
+ * The invitation a waiting person accepted, as route 16 serves it with them:
+ * its id, the inviter's signed statement, the inviter's served ML-DSA key
+ * (route 6), and the address the page shows for the person.
+ */
+export type AdmitInvitation = SignedInvitation & {
+    invitationId: string;
+    inviterMlDsaPublicKey: string;
+    email: string;
+    /* The admitting device's clock, whole seconds since the epoch: a statement past its expiry gives nothing. */
+    now: number;
+};
+
 export type GroupStageOp =
     /*
      * The newcomer's contact pin is the one in the settings this worker last
      * opened (settingsOpen), never the caller's: a verified or a first-seen
      * pin of the served keys, never a family's word (newRosterEntry,
-     * docs/optional-verification.md 3.2). `members` only over a verified pin:
-     * a manager is checked before they get the family's key (3.6).
+     * docs/optional-verification.md 3.2). `roles` stays empty: the roles an
+     * admission gives come only from `invitation`, the inviter's signed
+     * statement, and only when it holds on the committed chain (invitedRoles,
+     * docs/groups-design.md 3.2); one that does not lets them in as a plain
+     * member.
      */
-    | { kind: 'admit'; userId: string; served: ServedIdentity; roles: GroupRole[] }
+    | {
+          kind: 'admit';
+          userId: string;
+          served: ServedIdentity;
+          roles: GroupRole[];
+          invitation?: AdmitInvitation | null;
+      }
     /* `endsLapsed`: the lapsed plans (ids) the person pays for that the remover confirmed end. */
     | { kind: 'remove'; userId: string; rotations: AreaRotationInput[]; endsLapsed?: string[] }
     | { kind: 'markLeft'; userIds: string[]; rotations: AreaRotationInput[] }
-    /*
-     * Giving `members` to someone without it needs a verified contact pin of
-     * them, no family's word, over the very keys of their entry now (3.6).
-     */
     | { kind: 'roles'; userId: string; roles: GroupRole[] }
     | {
           kind: 'foldIn';
@@ -573,6 +596,25 @@ export type GroupRequests = {
      * over the committed chain. `rosters` is route 5 from version 1.
      */
     groupPairCode: { groupId: string; userId: string; rosters: SignedStatementWire[] };
+    /*
+     * Invite someone: the invitation statement for `invitationId` (chosen by
+     * the caller and sent as the invitation's id), signed with this account's
+     * identity, as a manager on the committed chain (invitation.ts).
+     */
+    groupInviteSign: {
+        groupId: string;
+        invitationId: string;
+        email: string;
+        roles: GroupRole[];
+        /* When the invitation expires (route 11 creates it so), whole seconds since the epoch. */
+        expiresAt: number;
+    };
+    /*
+     * The roles a waiting person's invitation gives on the committed chain
+     * (invitedRoles), for Let them in to say what will happen: null when it
+     * gives none. The admission checks it again (groupStage).
+     */
+    groupInvitedRoles: { groupId: string; invitation: AdmitInvitation };
     /*
      * "They match" in a family check (pairMatch) with member `userId`, over
      * the committed chain and the contact pin of them in the settings this
@@ -767,6 +809,13 @@ export type GroupStaged = {
      * built from (the outbox's `admits`; keyCommitment in ./pins).
      */
     admits: { userId: string; keys: string } | null;
+    /*
+     * An admission's invitation: `applied` (its statement held and its roles,
+     * `invited`, are in the entry), `refused` (a statement that did not hold:
+     * a plain member, and an integrity failure to report), or `none`.
+     */
+    invitation: 'applied' | 'refused' | 'none';
+    invited: GroupRole[];
     /* The head the call was built on and its own roster, by digest: whether a kept call landed, or never can. */
     previousRosterDigest: string;
     rosterDigest: string;
@@ -826,6 +875,8 @@ export type GroupResults = {
         | { status: 'record-unreadable' };
     groupPairCode: PairCode;
     groupPairMatch: PairMatch;
+    groupInviteSign: SignedInvitation;
+    groupInvitedRoles: { roles: GroupRole[] | null };
     groupAccept:
         | {
               status: 'accepted';
@@ -3212,6 +3263,54 @@ export function createGroupSession(host: GroupHost) {
         return { version, key, idSeed: area.idSeed };
     }
 
+    /* What an invitation statement gives on `chain` (invitedRoles), null for nothing: never throws. */
+    async function invitationRolesOf(chain: AcceptedRosters, given: AdmitInvitation) {
+        try {
+            return await invitedRoles(
+                chain,
+                { statement: decode(given.statement), signature: decode(given.signature) },
+                decode(given.inviterMlDsaPublicKey),
+                { email: given.email, invitationId: given.invitationId, now: given.now },
+            );
+        } catch {
+            return null;
+        }
+    }
+
+    /*
+     * Invite someone (groupInviteSign): signed only by a manager on the
+     * committed chain whose entry names this device's own keys, at that
+     * entry's key version, so every admitting device can check it there.
+     */
+    async function inviteSign(
+        input: GroupRequests['groupInviteSign'],
+    ): Promise<GroupResults['groupInviteSign']> {
+        // As every write into the family: nothing is signed under an acceptance whose guard
+        // this device has not stored yet (docs/optional-verification.md 2.8).
+        requireGuardKept(input.groupId);
+        const chain = committed(input.groupId);
+        const me = host.identity();
+        const entry = rosterEntry(chain.roster, me.userId);
+        if (!activeWith(entry, 'members')) throw new CryptoError(NOT_MANAGER);
+        if (!(await entryNames(entry, me.served)))
+            throw new CryptoError(
+                'Your entry on the family’s member list is not your current keys. Fold in your new keys first.',
+            );
+        const signed = await signInvitation(
+            {
+                groupId: chain.groupId,
+                invitationId: uuid(input.invitationId, 'invitation id'),
+                emailDigest: await invitationEmailDigest(input.email),
+                roles: [...new Set(input.roles)].sort(),
+                inviterUserId: me.userId,
+                inviterKeyVersion: entry!.keyVersion,
+                expiresAt: integer(input.expiresAt, 'invitation expiry'),
+            },
+            host.hybridKeys(),
+        );
+        return invitationWire(signed);
+    }
+
     async function stage(input: GroupRequests['groupStage']): Promise<GroupResults['groupStage']> {
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
@@ -3245,6 +3344,8 @@ export function createGroupSession(host: GroupHost) {
         let rotations: AreaRotationInput[] = [];
         let newArea: { workspaceId: string; idSeed: string; name: string } | null = null;
         let admits: { userId: string; keys: string } | null = null;
+        let invitation: GroupStaged['invitation'] = 'none';
+        let invited: GroupRole[] = [];
         const needsCheck: string[] = [];
         const folded: string[] = [];
         /* Members let back in on a Continue (foldIn's `continued`): every family folder rotates. */
@@ -3256,13 +3357,20 @@ export function createGroupSession(host: GroupHost) {
                 const pin = contactPin(op.userId);
                 if (!pin) throw new CryptoError(NOT_CHECKED);
                 // Let in over a first-seen pin as over a verified one (docs/optional-verification.md
-                // 3.2; newRosterEntry refuses anything else, a family's word included), and always
-                // as a plain member: the roles an invitation carries are the server's word, so none
-                // is ever signed in on admission. A role is a role change afterwards, by a manager
-                // who chose it, under the manager rule (3.6). The core's admit_body does the same.
+                // 3.2; newRosterEntry refuses anything else, a family's word included). The roles
+                // the server keeps for an invitation are only its word, so none is taken from the
+                // caller: an admission gives only what the inviter signed, checked here on the
+                // committed chain (invitedRoles), in this same roster with the family's key sealed
+                // to a new manager (partsOf). A statement that does not hold is a plain member.
+                // The core's admit_body does the same.
                 if (op.roles.length > 0) throw new CryptoError(ADMIT_AS_MEMBER);
+                if (op.invitation) {
+                    const given = await invitationRolesOf(chain, op.invitation);
+                    invitation = given === null ? 'refused' : 'applied';
+                    invited = given ?? [];
+                }
                 const entry = await newRosterEntry(pin, op.served, {
-                    roles: op.roles,
+                    roles: invited,
                     rosterVersion: next,
                 });
                 if (entry.userId !== op.userId)
@@ -3305,20 +3413,8 @@ export function createGroupSession(host: GroupHost) {
                     )
                 )
                     throw new CryptoError(ORGANIZER_FIRST);
-                // The manager rule (docs/optional-verification.md 3.6): `members` is given only to
-                // keys this account checked, its own verified pin of them (never a family's word)
-                // over the very keys their entry names now. A check made before their account
-                // changed, and a Continue since, leaves a first-seen pin: no role on it.
-                if (op.roles.includes('members') && !before.roles.includes('members')) {
-                    const pin = contactPin(op.userId);
-                    if (
-                        !pin ||
-                        (pin.trustedVia !== undefined && pin.trustedVia !== null) ||
-                        !(await pinVerified(pin)) ||
-                        (await keyCommitment(pin)) !== (await entryCommitment(before))
-                    )
-                        throw new CryptoError(CHECK_MANAGER_FIRST);
-                }
+                // No check is asked first (the manager rule, dropped 2026-12-01,
+                // docs/optional-verification.md 3.6): checking stays optional and later.
                 put({ ...before, roles: [...op.roles] });
                 break;
             }
@@ -3507,6 +3603,8 @@ export function createGroupSession(host: GroupHost) {
                 needsCheck,
                 replaced: parts.replaced,
                 admits,
+                invitation,
+                invited,
                 previousRosterDigest: chain.rosterDigest,
                 rosterDigest: stagedChain.rosterDigest,
             };
@@ -4136,6 +4234,12 @@ export function createGroupSession(host: GroupHost) {
                 return joinFirstUse(message.input);
             case 'groupPairCode':
                 return pairCodeOf(message.input);
+            case 'groupInviteSign':
+                return inviteSign(message.input);
+            case 'groupInvitedRoles': {
+                const chain = committed(message.input.groupId);
+                return { roles: await invitationRolesOf(chain, message.input.invitation) };
+            }
             case 'groupPairMatch':
                 return pairMatchOf(message.input);
             case 'groupOpenSeal':

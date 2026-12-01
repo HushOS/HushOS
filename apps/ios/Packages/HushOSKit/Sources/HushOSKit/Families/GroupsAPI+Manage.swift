@@ -15,6 +15,26 @@ public struct GroupHead: Codable, Sendable, Equatable {
     public let revision: UInt64?
 }
 
+/*
+ * Route 16's invitation a waiting person accepted: its id, who invited them, and the inviter's
+ * signed statement of it (base64url), only the server's word until the core checks it on the
+ * committed member list (`invited_roles`, `admit_body`).
+ */
+public struct PendingInvitation: Sendable, Equatable, Decodable {
+    public let id: String
+    /* Null once the inviter's account is gone. */
+    public let invitedBy: String?
+    public let statement: String
+    public let signature: String
+
+    public init(id: String, invitedBy: String?, statement: String, signature: String) {
+        self.id = id
+        self.invitedBy = invitedBy
+        self.statement = statement
+        self.signature = signature
+    }
+}
+
 /* Route 16: someone who accepted and waits to be let in, with the keys the server serves for them (none: not readable yet). */
 public struct PendingPerson: Sendable, Equatable, Identifiable {
     public let userId: String
@@ -23,14 +43,17 @@ public struct PendingPerson: Sendable, Equatable, Identifiable {
     public let identity: PublicIdentity?
     /* In another family now: they can't be let in until they leave it. */
     public let inFamily: Bool
+    /* The invitation they accepted, with its signed statement; none for one from before invitations were signed. */
+    public let invitation: PendingInvitation?
     public var id: String { userId }
 
-    public init(userId: String, name: String, email: String, identity: PublicIdentity?, inFamily: Bool) {
+    public init(userId: String, name: String, email: String, identity: PublicIdentity?, inFamily: Bool, invitation: PendingInvitation? = nil) {
         self.userId = userId
         self.name = name
         self.email = email
         self.identity = identity
         self.inFamily = inFamily
+        self.invitation = invitation
     }
 }
 
@@ -53,6 +76,13 @@ struct KeySealView: Decodable {
     let envelope: String
 }
 
+/*
+ * The family-write level this build speaks (`HushOS-Group-Write`, the web's GROUP_WRITE): 3 lets in
+ * someone whose signed invitation gives roles. The server refuses such an admission from an older
+ * client with 426 `unsupported` ("Update HushOS to do this.").
+ */
+let groupWriteLevel = "3"
+
 /* A roster call's or grants post's answer as it came: no answer is status 0. Thrown only for a 401. */
 public struct CallAnswer: Sendable, Equatable {
     public let status: Int
@@ -74,6 +104,8 @@ extension GroupsAPI {
     private func exchange(_ method: String, _ path: String, body: Data?) async throws -> (status: Int, data: Data) {
         var request = try drive.apiRequest(path)
         request.httpMethod = method
+        // Every manager route, admissions (17) among them.
+        request.setValue(groupWriteLevel, forHTTPHeaderField: "HushOS-Group-Write")
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
@@ -129,6 +161,7 @@ extension GroupsAPI {
             let email: String
             let identity: Identity?
             var inFamily: Bool? = nil
+            var invitation: PendingInvitation? = nil
         }
         struct Reply: Decodable { let pending: [Row] }
         return try await call("GET", try groupPath(groupId) + "/pending", body: nil, as: Reply.self).pending
@@ -139,7 +172,8 @@ extension GroupsAPI {
                                   PublicIdentity(keyVersion: $0.keyVersion, encryptionPublicKey: $0.encryptionPublicKey, signingPublicKey: $0.signingPublicKey,
                                                  mlDsaPublicKey: $0.mlDsaPublicKey, kemPublicKey: $0.kemPublicKey, keysSignature: $0.keysSignature)
                               },
-                              inFamily: row.inFamily == true)
+                              inFamily: row.inFamily == true,
+                              invitation: row.invitation)
             }
     }
 
@@ -155,10 +189,17 @@ extension GroupsAPI {
         _ = try await call("PATCH", try groupPath(groupId), body: ["name": name], as: Reply.self)
     }
 
-    /* 11: invites `email` (no roles: managing is given once they're in). */
-    func invite(_ groupId: String, email: String) async throws {
+    /*
+     * 11: invites `email` with `roles`, under the id `invitationId` the inviter's statement of it was
+     * signed for (`invitation_sign`); the server checks the statement names exactly this invitation
+     * and its inviter (400 `invalid` otherwise). The id the server answers with.
+     */
+    @discardableResult
+    func invite(_ groupId: String, email: String, roles: [GroupRole], invitationId: String, signed: SignedInvitation) async throws -> String {
         struct Reply: Decodable { let id: String }
-        _ = try await call("POST", try groupPath(groupId) + "/invitations", body: ["email": email, "roles": [String]()], as: Reply.self)
+        let body: [String: Any] = ["email": email, "roles": roles.map(\.wire), "id": invitationId.lowercased(),
+                                   "statement": signed.statement, "signature": signed.signature]
+        return try await call("POST", try groupPath(groupId) + "/invitations", body: body, as: Reply.self).id
     }
 
     /* 13: cancels an open invitation. An id that isn't one names none: gone, as the server says. */
@@ -472,6 +513,19 @@ extension FamilyRecords {
                 try? FileManager.default.removeItem(at: url)
                 if FileManager.default.fileExists(atPath: url.path) { throw GuardError.unsaved }
             }
+        }
+    }
+}
+
+extension GroupRole {
+    /* The role as the server and the statements name it (the core's GroupRole::as_str). */
+    var wire: String {
+        switch self {
+        case .billing: return "billing"
+        case .dataAdmin: return "data_admin"
+        case .guardian: return "guardian"
+        case .members: return "members"
+        case .recovery: return "recovery"
         }
     }
 }

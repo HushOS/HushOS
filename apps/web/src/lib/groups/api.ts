@@ -128,8 +128,13 @@ export function createGroupsApi(client = () => apiClient()) {
             },
         ) => answer(groups(groupId)['key-successions'].post(body(call))),
         /* 11 */
-        invite: (groupId: string, email: string, roles: ('billing' | 'guardian' | 'members')[]) =>
-            answer(groups(groupId).invitations.post({ email, roles })),
+        /* With `signed`, the inviter's statement and the id it was signed for (docs/groups-design.md 3.2). */
+        invite: (
+            groupId: string,
+            email: string,
+            roles: ('billing' | 'guardian' | 'members')[],
+            signed?: { id: string; statement: string; signature: string },
+        ) => answer(groups(groupId).invitations.post({ email, roles, ...signed })),
         /* 12 */
         invitations: (groupId: string) => answer(groups(groupId).invitations.get()),
         /* 13 */

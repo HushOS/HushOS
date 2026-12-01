@@ -109,6 +109,8 @@ class FakeDrive : AutoCloseable {
     var failSettingsOnceWorkListed = false
     /* Each request with the `HushOS-Client` it named, in order. */
     val clients = java.util.Collections.synchronizedList(ArrayList<Pair<String, String?>>())
+    /* Each request with the `HushOS-Group-Write` it named, in order. */
+    val groupWrites = java.util.Collections.synchronizedList(ArrayList<Pair<String, String?>>())
     /* Every settings read fails with a 503 while set (the server or the connection down for that route). */
     @Volatile var failSettingsReads = false
     /* Every settings read answered with this while set (a refusal, not a server down). */
@@ -584,6 +586,7 @@ class FakeDrive : AutoCloseable {
         val raw = exchange.requestBody.readBytes()
         requests.add("$method $path")
         clients.add("$method $path" to exchange.requestHeaders.getFirst("HushOS-Client"))
+        groupWrites.add("$method $path" to exchange.requestHeaders.getFirst("HushOS-Group-Write"))
         try {
             if (path.startsWith("/store/")) return store(exchange, method, path, raw)
             val body = if (raw.isEmpty()) JSONObject() else runCatching { JSONObject(String(raw)) }.getOrDefault(JSONObject())

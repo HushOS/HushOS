@@ -202,6 +202,11 @@ const ORG_ROLES: readonly GroupRole[] = [
     'recovery',
 ];
 
+/* The roles a group of `kind` can have, in the order a roster lists them. */
+export function groupRolesOf(kind: GroupKind): readonly GroupRole[] {
+    return kind === 'family' ? FAMILY_ROLES : ORG_ROLES;
+}
+
 /*
  * One entry: the member's identity as the signer checked it (X25519 and
  * Ed25519 in full, the ML-DSA and ML-KEM keys by their SHA-256), their status

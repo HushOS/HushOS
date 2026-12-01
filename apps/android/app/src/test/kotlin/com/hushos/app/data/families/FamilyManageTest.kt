@@ -92,6 +92,176 @@ class FamilyManageTest {
         val after = phone.sync.sync(summary)
         assertTrue("$after", after is FamilyState.Accepted)
         assertEquals(4uL, (after as FamilyState.Accepted).view.rosterVersion)
+        // No invitation statement served: a plain member, the family's key sealed to nobody.
+        assertEquals(emptyList<String>(), after.view.members.single { it.userId.equals(server.grace.id, ignoreCase = true) }.roles)
+        assertTrue("a plain member was sent the family's key", !JSONObject(family.callBodies.single()).has("keySeal"))
+    }
+
+    /* The phone invites Grace (`manages`: Let them manage the family), the address as typed: route 11's body as it was sent. */
+    private fun inviteGrace(phone: FamilyFixture.Phone, manages: Boolean): JSONObject {
+        phone.sync.invite(summary, "  grace@example.org ", manages)
+        return family.invites.last()
+    }
+
+    /* Grace's route 16 row with `invitation` as served, the rest as it stands. */
+    private fun graceWith(invitation: JSONObject, email: String = "grace@example.org") =
+        PendingPerson.from(JSONObject(family.pendingRows.single().toString()).put("email", email).put("invitation", invitation))
+
+    /*
+     * Invite someone with Let them manage the family, then Let them in (6.8), from a phone that hasn't checked the family
+     * yet (the statement needs the member list committed: synced first). Route 11 carries the address trimmed, `members`, a
+     * fresh lowercase id and Maya's signed statement; served back on route 16, this phone reads it as giving `members`, and
+     * the admission makes Grace a manager with the family's key sealed to her in the same call, with no roles asked for.
+     * Fails if the roles asked for are dropped, the invitation goes unsigned, or a new manager is let in without the key.
+     */
+    @Test
+    fun aSignedInvitationToManageAdmitsAManagerWithTheFamilysKey() {
+        val phone = family.phone()
+        val sent = inviteGrace(phone, manages = true)
+        assertEquals("grace@example.org", sent.getString("email"))
+        assertEquals(listOf("members"), sent.getJSONArray("roles").let { roles -> (0 until roles.length()).map(roles::getString) })
+        val id = sent.getString("id")
+        assertTrue("the invitation's id isn't a lowercase UUID", FamilyRecords.valid(id))
+        assertTrue("the invitation went unsigned", sent.optString("statement").isNotEmpty() && sent.optString("signature").isNotEmpty())
+        family.accepted(server.grace, family.served(sent))
+        val person = phone.sync.pending(family.groupId).single()
+        assertEquals(id, person.invitation?.id)
+        assertEquals(listOf(com.hushos.core.GroupRole.MEMBERS), phone.sync.invitedRoles(family.groupId, person))
+        assertEquals(LetIn.Landed, phone.sync.letIn(summary, person))
+        val body = JSONObject(family.callBodies.single())
+        assertEquals("a new manager was let in without the family's key", server.grace.id.lowercase(),
+            body.getJSONObject("keySeal").getString("holderUserId").lowercase())
+        val view = (phone.sync.sync(summary) as FamilyState.Accepted).view
+        assertEquals("the invitation's role wasn't applied", listOf("members"),
+            view.members.single { it.userId.equals(server.grace.id, ignoreCase = true) }.roles)
+    }
+
+    /*
+     * An invitation whose statement doesn't hold here gives nothing (6.8): its signature changed, shown for another address
+     * (forwarded), or for another invitation; an invitation without managing gives nothing either. Let them in with the
+     * tampered one admits a plain member and seals the family's key to nobody. Fails if the server's word (or a forged
+     * statement) makes someone a manager.
+     */
+    @Test
+    fun anInvitationThatDoesntCheckOutAdmitsAPlainMember() {
+        val phone = phone()
+        val sent = inviteGrace(phone, manages = true)
+        val served = family.served(sent)
+        val signature = com.hushos.core.base64urlDecode(sent.getString("signature"))
+        signature[signature.size / 2] = (signature[signature.size / 2].toInt() xor 1).toByte()
+        val forged = JSONObject(served.toString()).put("signature", com.hushos.core.base64urlEncode(signature))
+        val members = listOf(com.hushos.core.GroupRole.MEMBERS)
+        assertEquals("the untouched statement didn't check out", members, phone.sync.invitedRoles(family.groupId, graceWith(served)))
+        assertEquals("a changed signature gave a role", emptyList<Any>(), phone.sync.invitedRoles(family.groupId, graceWith(forged)))
+        assertEquals("another address's invitation gave a role", emptyList<Any>(),
+            phone.sync.invitedRoles(family.groupId, graceWith(served, email = "mallory@example.org")))
+        assertEquals("another invitation's statement gave a role", emptyList<Any>(),
+            phone.sync.invitedRoles(family.groupId, graceWith(JSONObject(served.toString()).put("id", java.util.UUID.randomUUID().toString()))))
+        // Invited by someone this phone can't name (their account gone): nothing to check it against, so nothing given.
+        assertEquals(emptyList<Any>(), phone.sync.invitedRoles(family.groupId, graceWith(JSONObject(served.toString()).put("invitedBy", JSONObject.NULL))))
+        val plain = inviteGrace(phone, manages = false)
+        assertEquals(0, plain.getJSONArray("roles").length())
+        assertEquals(emptyList<Any>(), phone.sync.invitedRoles(family.groupId, graceWith(family.served(plain))))
+        family.accepted(server.grace, forged)
+        assertEquals(LetIn.Landed, phone.sync.letIn(summary, phone.sync.pending(family.groupId).single()))
+        assertTrue("the family's key was sealed over a forged invitation", !JSONObject(family.callBodies.single()).has("keySeal"))
+        val view = (phone.sync.sync(summary) as FamilyState.Accepted).view
+        assertEquals("a forged invitation made a manager", emptyList<String>(),
+            view.members.single { it.userId.equals(server.grace.id, ignoreCase = true) }.roles)
+    }
+
+    /*
+     * An invitation to manage the family, signed now and open for 7 days, let in at the second it expires: past its expiry
+     * it gives nothing, so Grace goes in as a plain member and the family's key is sealed to nobody; a second before, it
+     * still gives `members`. Fails if a lapsed invitation still makes a manager, or the expiry signed isn't 7 days on.
+     */
+    @Test
+    fun anInvitationAdmittedAtItsExpiryAdmitsAPlainMember() {
+        val signedAt = java.time.Instant.now()
+        var clock = signedAt
+        val phone = family.phone(now = { clock })
+        assertTrue(phone.sync.sync(summary) is FamilyState.Accepted)
+        val sent = inviteGrace(phone, manages = true)
+        family.accepted(server.grace, family.served(sent))
+        val person = phone.sync.pending(family.groupId).single()
+        val expires = signedAt.epochSecond + INVITATION_SECONDS
+        clock = java.time.Instant.ofEpochSecond(expires - 1)
+        assertEquals("still open a second before", listOf(com.hushos.core.GroupRole.MEMBERS), phone.sync.invitedRoles(family.groupId, person))
+        clock = java.time.Instant.ofEpochSecond(expires)
+        assertEquals("a lapsed invitation gave a role", emptyList<Any>(), phone.sync.invitedRoles(family.groupId, person))
+        assertEquals(LetIn.Landed, phone.sync.letIn(summary, person))
+        assertTrue("the family's key was sealed over a lapsed invitation", !JSONObject(family.callBodies.single()).has("keySeal"))
+        val view = (phone.sync.sync(summary) as FamilyState.Accepted).view
+        assertEquals("a lapsed invitation made a manager", emptyList<String>(),
+            view.members.single { it.userId.equals(server.grace.id, ignoreCase = true) }.roles)
+    }
+
+    /*
+     * The dialog said what Grace's invitation gives; by the time the admission is staged it gives something else (the
+     * statement forged since, or a role added since). Read back before the outbox's first write, it is never kept (here
+     * the outbox can't even be written: a call written first, then dropped, fails), never sent, and said. Fails if an
+     * admission giving other roles than the person was shown is sent, or ever written where a resume would send it.
+     */
+    @Test
+    fun anAdmissionGivingOtherRolesThanShownIsNeverSent() {
+        val phone = phone()
+        val sent = inviteGrace(phone, manages = true)
+        val members = listOf(com.hushos.core.GroupRole.MEMBERS)
+        val signature = com.hushos.core.base64urlDecode(sent.getString("signature"))
+        signature[signature.size / 2] = (signature[signature.size / 2].toInt() xor 1).toByte()
+        family.accepted(server.grace, JSONObject(family.served(sent).toString()).put("signature", com.hushos.core.base64urlEncode(signature)))
+        outboxFolder.mkdirs()
+        outboxFolder.setWritable(false)
+        try {
+            assertEquals(LetIn.Refused(invitationChanged("Grace")), phone.sync.letIn(summary, phone.sync.pending(family.groupId).single(), shown = members))
+            family.accepted(server.grace, family.served(sent))
+            assertEquals(LetIn.Refused(invitationChanged("Grace")), phone.sync.letIn(summary, phone.sync.pending(family.groupId).single(), shown = emptyList()))
+        } finally {
+            outboxFolder.setWritable(true)
+        }
+        assertTrue("an admission was sent", family.callBodies.isEmpty())
+        assertTrue("an admission was left kept", kept(phone).isEmpty())
+        // As shown, it goes.
+        assertEquals(LetIn.Landed, phone.sync.letIn(summary, phone.sync.pending(family.groupId).single(), shown = members))
+        assertTrue(JSONObject(family.callBodies.single()).has("keySeal"))
+    }
+
+    /*
+     * The clock is read when the admission is staged, in the family's turn after its sync, never before: an invitation
+     * still open when Let them in was pressed, which expires while the family is synced, admits a plain member. Fails if
+     * the expiry is judged by a clock read before the turn (or when the dialog opened).
+     */
+    @Test
+    fun theClockIsReadWhenTheAdmissionIsStaged() {
+        var clock = java.time.Instant.now()
+        val phone = family.phone(now = { clock })
+        val sent = inviteGrace(phone, manages = true)
+        family.accepted(server.grace, family.served(sent))
+        val person = phone.sync.pending(family.groupId).single()
+        assertEquals(listOf(com.hushos.core.GroupRole.MEMBERS), phone.sync.invitedRoles(family.groupId, person))
+        family.onRosters = { clock = clock.plusSeconds(INVITATION_SECONDS + 60) }
+        assertEquals(LetIn.Landed, phone.sync.letIn(summary, person))
+        family.onRosters = null
+        assertTrue("a lapsed invitation sealed the key", !JSONObject(family.callBodies.single()).has("keySeal"))
+    }
+
+    /*
+     * A tapped "waiting to join" notice opens Let them in for whoever it names, or with none named whoever has waited
+     * longest and can be let in (route 16 lists them oldest first), never someone in another family, and nobody once the
+     * one named isn't waiting any more. Fails if a notice opens the wrong person, or someone who can't be let in.
+     */
+    @Test
+    fun aTappedNoticeOpensLetInForTheRightPerson() {
+        fun row(id: String, inFamily: Boolean = false) = PendingPerson(id, "Someone", "someone@example.org", null, inFamily)
+        val ada = java.util.UUID.randomUUID().toString()
+        val bo = java.util.UUID.randomUUID().toString()
+        val cy = java.util.UUID.randomUUID().toString()
+        val waiting = listOf(row(ada, inFamily = true), row(bo), row(cy))
+        assertEquals(cy, letInTarget(waiting, cy.uppercase())?.userId)
+        assertEquals("the oldest who can be let in", bo, letInTarget(waiting, null)?.userId)
+        assertNull("someone in another family opened", letInTarget(waiting, ada))
+        assertNull("someone no longer waiting opened", letInTarget(waiting, java.util.UUID.randomUUID().toString()))
+        assertNull(letInTarget(emptyList(), null))
     }
 
     /*
@@ -126,6 +296,9 @@ class FamilyManageTest {
         assertTrue(kept(phone).isEmpty())
         // Every send names this app, resends included: the server never buys a place for a phone's admission.
         assertEquals(List(3) { true }, admitClients().map { it?.startsWith("android/") == true })
+        // And the family-write number that lets the server take an invitation's roles from it (426 `unsupported` without).
+        assertEquals(List(3) { "3" }, server.groupWrites.filter { (request, _) -> request.startsWith("POST") && request.endsWith("/admit") }.map { it.second })
+        assertTrue("a group read went without it", server.groupWrites.filter { it.first.startsWith("GET /api/groups") }.let { it.isNotEmpty() && it.all { (_, value) -> value == "3" } })
     }
 
     /*

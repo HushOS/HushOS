@@ -110,6 +110,192 @@ extension OnFakeDrive {
             #expect(m.server.callClients.allSatisfy { $0.hasPrefix("ios/") }, "a call went out without the app's client name")
             guard case .accepted(let view) = await m.phone.sync.sync(m.summary) else { Issue.record("not accepted after the admission"); return }
             #expect(view.rosterVersion == 4)
+            // No invitation statement served: a plain member, the family's key sealed to nobody.
+            #expect(view.members.first { $0.userId.lowercased() == m.grace.userId.lowercased() }?.roles == [])
+            #expect(try Self.sentBody(m)["keySeal"] == nil, "a plain member was sent the family's key")
+        }
+
+        /* The last roster call's body, as sent. */
+        static func sentBody(_ m: Managed) throws -> [String: Any] {
+            try #require(m.server.callBodies.last.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        }
+
+        /* The phone invites Grace (`manages`: Let them manage the family): route 11's body as it was sent. */
+        static func inviteGrace(_ m: Managed, manages: Bool) async throws -> [String: Any] {
+            try await m.phone.sync.invite(m.summary, email: "  \(graceEmail) ", manages: manages)
+            return try #require(m.server.lock.withLock { m.server.manage.invites.last })
+        }
+
+        /* Route 16's invitation for Grace, from what route 11 was sent, invited by this phone's account. */
+        static func served(_ m: Managed, _ sent: [String: Any]) -> [String: Any] {
+            ["id": sent["id"] as Any, "invitedBy": m.me.lowercased(), "statement": sent["statement"] as Any, "signature": sent["signature"] as Any]
+        }
+
+        /*
+         * Invite someone with Let them manage the family, then Let them in (6.8): route 11 carries the
+         * address as typed (trimmed), `members`, a fresh lowercase id and the inviter's signed statement;
+         * served back on route 16, this phone reads it as giving `members`, and the admission makes
+         * Grace a manager with the family's key sealed to her in the same call, with no roles asked for.
+         * Fails if the roles asked for are dropped, the key isn't sealed to the new manager, or the
+         * invitation is sent unsigned.
+         */
+        @Test func aSignedInvitationToManageAdmitsAManagerWithTheFamilysKey() async throws {
+            let m = try await Self.managed()
+            defer { m.phone.done() }
+            let sent = try await Self.inviteGrace(m, manages: true)
+            #expect(sent["email"] as? String == Self.graceEmail)
+            #expect(sent["roles"] as? [String] == ["members"])
+            let id = try #require(sent["id"] as? String)
+            #expect(FamilyRecords.valid(id), "the invitation's id isn't a lowercase UUID")
+            #expect(sent["statement"] is String && sent["signature"] is String, "the invitation went unsigned")
+            m.server.accepted(m.grace.userId, invitation: Self.served(m, sent))
+            let person = try await m.waitingGrace()
+            #expect(person.invitation?.id == id)
+            #expect(try await m.phone.sync.invitedRoles(m.family.groupId, person) == [.members])
+            #expect(try await Self.quickly { try await m.phone.sync.letIn(m.summary, person) } == .landed)
+            #expect(m.server.lock.withLock { m.server.manage.admitGroupWrites } == ["3"], "the admission didn't say family-write 3")
+            #expect(try Self.sentBody(m)["keySeal"] != nil, "a new manager was let in without the family's key")
+            guard case .accepted(let view) = await m.phone.sync.sync(m.summary) else { Issue.record("not accepted after the admission"); return }
+            #expect(view.members.first { $0.userId.lowercased() == m.grace.userId.lowercased() }?.roles == ["members"], "the invitation's role wasn't applied")
+        }
+
+        /*
+         * An invitation is signed to expire seven days after it is sent (the server takes it within five
+         * minutes of that): checked by a phone whose clock is a second short of the expiry it gives
+         * `members`; at the expiry, nothing, and Let them in then admits a plain member with the family's
+         * key sealed to nobody. Fails if an expired statement still makes a manager, or the expiry signed
+         * isn't seven days on.
+         */
+        @Test func anExpiredInvitationAdmitsAPlainMember() async throws {
+            let m = try await Self.managed()
+            defer { m.phone.done() }
+            let sent = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+            let expiry = sent.addingTimeInterval(7 * 86_400)
+            let at = { (date: Date) in { @Sendable () -> Date in date } }
+            let invitation = try await FamilySync.$clock.withValue(at(sent)) { try await Self.inviteGrace(m, manages: true) }
+            m.server.accepted(m.grace.userId, invitation: Self.served(m, invitation))
+            let person = try await m.waitingGrace()
+            let (sync, groupId) = (m.phone.sync, m.family.groupId)
+            #expect(try await FamilySync.$clock.withValue(at(expiry.addingTimeInterval(-1))) { try await sync.invitedRoles(groupId, person) } == [.members],
+                    "the invitation wasn't open until seven days after it was sent")
+            #expect(try await FamilySync.$clock.withValue(at(expiry)) { try await sync.invitedRoles(groupId, person) } == [], "an expired invitation gave a role")
+            // Shown as managing before the expiry, staged after it: the clock is read when staging, so it gives nothing,
+            // which isn't what was shown, and nothing is sent.
+            let sends = m.server.callBodies.count
+            let shown = try await FamilySync.$clock.withValue(at(expiry.addingTimeInterval(60))) {
+                try await Self.quickly { try await sync.letIn(m.summary, person, expected: [.members]) }
+            }
+            #expect(shown == .refused(ManageWords.invitationChanged("Grace")), "an admission staged after the expiry went out as shown before it")
+            #expect(m.server.callBodies.count == sends)
+            let end = try await FamilySync.$clock.withValue(at(expiry.addingTimeInterval(60))) {
+                try await Self.quickly { try await sync.letIn(m.summary, person, expected: []) }
+            }
+            #expect(end == .landed)
+            #expect(try Self.sentBody(m)["keySeal"] == nil, "the family's key was sealed over an expired invitation")
+            guard case .accepted(let view) = await sync.sync(m.summary) else { Issue.record("not accepted after the admission"); return }
+            #expect(view.members.first { $0.userId.lowercased() == m.grace.userId.lowercased() }?.roles == [], "an expired invitation made a manager")
+        }
+
+        /*
+         * Let them in sends only what its dialog showed: a dialog that said Grace joins as a plain member,
+         * over an invitation that makes her a manager, stages an admission giving `members`, which is
+         * dropped unsent and nothing is kept; asked again with what it gives, it lands. Fails if an
+         * admission giving other roles than the person confirmed is sent, or left kept to be sent later.
+         */
+        @Test func anAdmissionGivingOtherRolesThanShownIsNeverSent() async throws {
+            let m = try await Self.managed()
+            defer { m.phone.done() }
+            let sent = try await Self.inviteGrace(m, manages: true)
+            m.server.accepted(m.grace.userId, invitation: Self.served(m, sent))
+            let person = try await m.waitingGrace()
+            let sends = m.server.callBodies.count
+            // As a process stopped right after anything is written to the outbox: nothing may be written first.
+            struct Stopped: Error {}
+            let shown = try await FamilySync.$afterKeeping.withValue({ throw Stopped() }) {
+                try await Self.quickly { try await m.phone.sync.letIn(m.summary, person, expected: []) }
+            }
+            #expect(shown == .refused(ManageWords.invitationChanged("Grace")))
+            #expect(m.server.callBodies.count == sends, "an admission that gives other roles than shown was sent")
+            #expect(try m.kept.isEmpty, "an admission that gives other roles than shown was kept to be sent later")
+            _ = try await Self.quickly { try await m.phone.sync.resumeOutbox(m.family.groupId) }
+            #expect(m.server.callBodies.count == sends, "the next open sent an admission nobody confirmed")
+            #expect(try await Self.quickly { try await m.phone.sync.letIn(m.summary, person, expected: [.members]) } == .landed)
+            #expect(m.server.callBodies.count == sends + 1)
+            guard case .accepted(let view) = await m.phone.sync.sync(m.summary) else { Issue.record("not accepted after the admission"); return }
+            #expect(view.members.first { $0.userId.lowercased() == m.grace.userId.lowercased() }?.roles == ["members"])
+        }
+
+        /*
+         * An admission the server refuses as needing a newer HushOS (426 `unsupported`) is said in the
+         * app's update words and dropped, never resent. Fails if it is retried as no answer, or said as
+         * something else.
+         */
+        @Test func anAdmissionRefusedAsTooOldSaysUpdateHushOS() async throws {
+            let m = try await Self.managed()
+            defer { m.phone.done() }
+            m.server.lock.withLock { m.server.manage.admitAnswers = [answering(426, ["code": "unsupported", "message": "Update HushOS."])] }
+            #expect(try await Self.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .refused("Update HushOS to do this."))
+            #expect(m.server.callBodies.count == 1, "a refusal for an old client was sent again")
+            #expect(try m.kept.isEmpty)
+        }
+
+        /*
+         * Invite someone straight after a cold start: a new process (the same account's records), nothing
+         * of the family synced into its ledger yet, sends an invitation to manage, signed, which a later
+         * Let them in reads as giving `members`. Fails if the invitation is refused ("Unlock your account
+         * first.") because no family sync has opened the account in the ledger yet.
+         */
+        @Test func anInvitationAfterAColdStartIsSigned() async throws {
+            let m = try await Self.managed()
+            m.phone.done()
+            let cold = try await m.family.phone(m.server, records: m.phone.records)
+            defer { cold.done() }
+            try await cold.sync.invite(m.summary, email: Self.graceEmail, manages: true)
+            let sent = try #require(m.server.lock.withLock { m.server.manage.invites.last })
+            #expect(sent["roles"] as? [String] == ["members"])
+            #expect(sent["statement"] is String && sent["signature"] is String, "the invitation went unsigned")
+            m.server.accepted(m.grace.userId, invitation: Self.served(m, sent))
+            let person = try #require(try await cold.sync.waitingToJoin(m.family.groupId).first { $0.userId == m.grace.userId.lowercased() })
+            #expect(try await cold.sync.invitedRoles(m.family.groupId, person) == [.members])
+        }
+
+        /*
+         * An invitation whose statement doesn't hold here gives nothing (6.8): changed after signing,
+         * shown for another address (forwarded), or for another invitation. Let them in with the tampered
+         * one admits a plain member and seals the family's key to nobody. An invitation without managing
+         * gives nothing either. Fails if the server's word (or a forged statement) makes someone a manager.
+         */
+        @Test func anInvitationThatDoesntCheckOutAdmitsAPlainMember() async throws {
+            let m = try await Self.managed()
+            defer { m.phone.done() }
+            let sent = try await Self.inviteGrace(m, manages: true)
+            let served = Self.served(m, sent)
+            let row = try await m.waitingGrace()
+            func person(email: String = Self.graceEmail, _ change: (inout [String: Any]) -> Void = { _ in }) throws -> PendingPerson {
+                var invitation = served
+                change(&invitation)
+                let read = try #require(try? JSONDecoder().decode(PendingInvitation.self, from: JSONSerialization.data(withJSONObject: invitation)))
+                return PendingPerson(userId: row.userId, name: row.name, email: email, identity: row.identity, inFamily: false, invitation: read)
+            }
+            var signature = try base64urlDecode(value: try #require(sent["signature"] as? String))
+            signature[signature.count / 2] ^= 0x01
+            let tampered = base64urlEncode(bytes: signature)
+            let sync = m.phone.sync
+            let groupId = m.family.groupId
+            #expect(try await sync.invitedRoles(groupId, try person()) == [.members], "the untouched statement didn't check out")
+            #expect(try await sync.invitedRoles(groupId, try person { $0["signature"] = tampered }) == [], "a changed signature gave a role")
+            #expect(try await sync.invitedRoles(groupId, try person(email: "mallory@example.com")) == [], "another address's invitation gave a role")
+            #expect(try await sync.invitedRoles(groupId, try person { $0["id"] = UUID().uuidString.lowercased() }) == [], "another invitation's statement gave a role")
+            let plain = try await Self.inviteGrace(m, manages: false)
+            #expect(plain["roles"] as? [String] == [])
+            #expect(try await sync.invitedRoles(groupId, try person { $0 = Self.served(m, plain) }) == [])
+            var forged = served
+            forged["signature"] = tampered
+            m.server.accepted(m.grace.userId, invitation: forged)
+            #expect(try await Self.quickly { try await sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            #expect(try Self.sentBody(m)["keySeal"] == nil, "the family's key was sealed over a forged invitation")
+            guard case .accepted(let view) = await sync.sync(m.summary) else { Issue.record("not accepted after the admission"); return }
+            #expect(view.members.first { $0.userId.lowercased() == m.grace.userId.lowercased() }?.roles == [], "a forged invitation made a manager")
         }
 
         static let noAnswer = answering(503, ["code": "unavailable", "message": "HushOS is temporarily unavailable."])
@@ -907,7 +1093,7 @@ extension OnFakeDrive {
             }
             #expect(await ended { _ = try await m.phone.sync.waitingToJoin(m.family.groupId) })
             #expect(await ended { _ = try await m.phone.sync.openInvitations(m.family.groupId) })
-            #expect(await ended { try await m.phone.sync.invite(m.family.groupId, email: "ada@example.com") })
+            #expect(await ended { try await m.phone.sync.invite(m.summary, email: "ada@example.com", manages: false) })
             #expect(await ended { try await m.phone.sync.turnDown(m.family.groupId, userId: person.userId) })
             #expect(await ended { _ = try await Self.quickly { try await m.phone.sync.letIn(m.summary, person) } })
         }

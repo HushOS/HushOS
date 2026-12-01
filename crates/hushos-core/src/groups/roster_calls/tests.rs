@@ -18,6 +18,10 @@ use crate::primitives::ids::{derive_id, IdKind};
 use crate::trust::contacts::{identity_fingerprint_of_keys, key_digest};
 
 const CHECKED: &str = "2026-10-18T00:00:00.000Z";
+/* The invitation person 5 accepted, its expiry, and the admitting device's clock (an hour before it). */
+const INVITATION: &str = "1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b";
+const EXPIRES: u64 = 1_800_000_000;
+const NOW: u64 = EXPIRES - 3_600;
 /* A second family folder on roster 1, deleted (its tombstone) on roster 2: granted to nobody after. */
 const SECOND: &str = "b0558a81-8dfc-4914-8447-0417b55e2ec5";
 /* A third, live, derived under GROUP from this seed, rotated to key version 2 on roster 2. */
@@ -261,6 +265,16 @@ impl Family {
     }
 
     fn admit(&self, ledger: &AreaLedger, who: usize, roles: Vec<GroupRole>) -> CoreResult<RosterCall> {
+        self.admit_with(ledger, who, roles, None)
+    }
+
+    fn admit_with(
+        &self,
+        ledger: &AreaLedger,
+        who: usize,
+        roles: Vec<GroupRole>,
+        invitation: Option<AdmitInvitation>,
+    ) -> CoreResult<RosterCall> {
         let newcomer = &self.p[who - 1];
         ledger.admit_body(
             self.me(),
@@ -270,8 +284,46 @@ impl Family {
             newcomer.user_id.clone(),
             newcomer.served(),
             roles,
+            invitation,
             HashMap::new(),
         )
+    }
+
+    /* Person `by`'s signed invitation of person `who`'s address, as route 16 serves it with them. */
+    fn invitation(&self, by: usize, who: usize, roles: Vec<GroupRole>) -> AdmitInvitation {
+        self.invitation_of(by, &format!("{who}@example.com"), INVITATION, GROUP, roles)
+    }
+
+    fn invitation_of(
+        &self,
+        by: usize,
+        email: &str,
+        invitation_id: &str,
+        group_id: &str,
+        roles: Vec<GroupRole>,
+    ) -> AdmitInvitation {
+        let inviter = &self.p[by - 1];
+        let signed = crate::groups::invitation::sign_invitation(
+            &GroupInvitation {
+                group_id: group_id.into(),
+                invitation_id: invitation_id.into(),
+                email_digest: crate::group_invitation_email_digest(email.into()),
+                roles,
+                inviter_user_id: inviter.user_id.clone(),
+                inviter_key_version: inviter.keys.key_version,
+                expires_at: EXPIRES,
+            },
+            &inviter.keys,
+        )
+        .unwrap();
+        AdmitInvitation {
+            invitation_id: INVITATION.into(),
+            statement: signed.statement,
+            signature: signed.signature,
+            inviter_ml_dsa_public_key: inviter.served().ml_dsa_public_key,
+            email: email.into(),
+            now: NOW,
+        }
     }
 
     fn roles_as(
@@ -501,16 +553,128 @@ fn an_admission_grants_exactly_each_live_folder_at_its_key_and_is_a_roster_every
 }
 
 #[test]
-fn an_admission_never_carries_a_role_whatever_the_invitation_says() {
+fn an_admission_never_carries_a_role_of_the_callers_own() {
     let f = family();
     let ledger = f.ledger(true, true);
-    // Every role an invitation can carry, over a checked pin: refused before anything is signed.
+    // Every role an invitation can carry, named by the caller over a checked pin: refused before
+    // anything is signed, signed invitation or not. Roles come only from the inviter's statement.
     for role in [GroupRole::Members, GroupRole::Billing, GroupRole::Guardian] {
         assert_eq!(message(f.admit(&ledger, 5, vec![role])), ADMIT_AS_MEMBER);
+        let signed = Some(f.invitation(1, 5, vec![GroupRole::Members]));
+        assert_eq!(message(f.admit_with(&ledger, 5, vec![role], signed)), ADMIT_AS_MEMBER);
     }
-    // As a plain member it goes, with no group key sealed to them.
+    // With no invitation it goes as a plain member, with no group key sealed to them.
     let body = body_of(&staged(f.admit(&ledger, 5, vec![])).unwrap());
     assert_eq!(body["keySeal"], Value::Null);
+}
+
+/* The roles person 5's entry has after the call, and whether its key seal opens to the family's key. */
+fn admitted(f: &Family, call: CoreResult<RosterCall>) -> (Vec<GroupRole>, bool) {
+    let body = body_of(&staged(call).unwrap());
+    let after = after_body(f, &body);
+    let roles = after.roster.entry(&f.p[4].user_id).unwrap().roles.clone();
+    let sealed = !body["keySeal"].is_null();
+    if sealed {
+        // Sealed to them, by person 1, opening with their own keys to the family's current key.
+        assert_eq!(body["keySeal"]["holderUserId"], json!(f.p[4].user_id));
+        let seed = open_seal(f, &after, &body["keySeal"], 5).unwrap();
+        assert_eq!(group_public_key(seed).unwrap(), after.group_key);
+    }
+    (roles, sealed)
+}
+
+#[test]
+fn an_invitation_a_manager_signed_to_manage_lets_them_in_as_a_manager_with_the_familys_key_in_the_same_call() {
+    let f = family();
+    let ledger = f.ledger(true, true);
+    let asked = f.invitation(1, 5, vec![GroupRole::Members]);
+    assert_eq!(ledger.invited_roles(GROUP.into(), asked.clone()), Some(vec![GroupRole::Members]));
+    assert_eq!(admitted(&f, f.admit_with(&ledger, 5, vec![], Some(asked))), (vec![GroupRole::Members], true));
+    // Another manager's invitation counts the same (person 3 holds `members`).
+    let by_three = f.invitation(3, 5, vec![GroupRole::Members]);
+    assert_eq!(admitted(&f, f.admit_with(&ledger, 5, vec![], Some(by_three))), (vec![GroupRole::Members], true));
+    // An invitation that asked for no role: a plain member, no seal.
+    let plain = f.invitation(1, 5, vec![]);
+    assert_eq!(admitted(&f, f.admit_with(&ledger, 5, vec![], Some(plain))), (vec![], false));
+}
+
+#[test]
+fn a_phone_signs_an_invitation_only_as_a_manager_and_any_manager_s_device_then_applies_it() {
+    let f = family();
+    let sign = |by: usize, ledger: &AreaLedger| {
+        ledger.invitation_sign(
+            f.me_of(by),
+            f.p[by - 1].envelope.clone(),
+            GROUP.into(),
+            INVITATION.into(),
+            " 5@Example.com".into(),
+            vec![GroupRole::Members, GroupRole::Members],
+            EXPIRES,
+        )
+    };
+    let InvitationSigned::Signed { invitation } = sign(1, &f.ledger(true, true)).unwrap() else {
+        panic!("not signed")
+    };
+    let parsed = crate::group_invitation_parse(decode("s", &invitation.statement, None).unwrap()).unwrap();
+    assert_eq!(parsed.roles, vec![GroupRole::Members]);
+    assert_eq!(parsed.inviter_user_id, f.p[0].user_id);
+    assert_eq!(parsed.expires_at, EXPIRES);
+    let given = AdmitInvitation {
+        invitation_id: INVITATION.into(),
+        statement: invitation.statement,
+        signature: invitation.signature,
+        inviter_ml_dsa_public_key: f.p[0].served().ml_dsa_public_key,
+        email: "5@example.com".into(),
+        now: NOW,
+    };
+    // Person 3, another manager, applies it on their own device.
+    let three = f.ledger_of(3, f.contacts(), true, true);
+    assert_eq!(three.invited_roles(GROUP.into(), given), Some(vec![GroupRole::Members]));
+    // A member without `members` signs nothing, and with no chain committed it waits for a sync.
+    let member = f.ledger_of(2, HashMap::new(), false, true);
+    assert_eq!(sign(2, &member).unwrap_err().to_string(), NOT_MANAGER);
+    let uncommitted = f.ledger(true, true);
+    uncommitted.uncommit(GROUP.into(), true);
+    assert_eq!(sign(1, &uncommitted).unwrap(), InvitationSigned::SyncFirst);
+}
+
+#[test]
+fn an_invitation_that_does_not_hold_on_the_committed_chain_lets_them_in_as_a_plain_member() {
+    let f = family();
+    let ledger = f.ledger(true, true);
+    let plain = |invitation: AdmitInvitation| {
+        assert_eq!(ledger.invited_roles(GROUP.into(), invitation.clone()), None);
+        assert_eq!(admitted(&f, f.admit_with(&ledger, 5, vec![], Some(invitation))), (vec![], false));
+    };
+    let asked = f.invitation(1, 5, vec![GroupRole::Members]);
+    // The roles changed after signing (the server adding `members` to a plain invitation).
+    let plain_one = f.invitation(1, 5, vec![]);
+    let raised = String::from_utf8(decode("s", &plain_one.statement, None).unwrap())
+        .unwrap()
+        .replacen("[]", r#"["members"]"#, 1);
+    plain(AdmitInvitation { statement: encode(raised.as_bytes()), ..plain_one });
+    // Another family's, another invitation's, another address's statement.
+    plain(f.invitation_of(1, "5@example.com", INVITATION, "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b", vec![GroupRole::Members]));
+    plain(f.invitation_of(1, "5@example.com", "2c2c2c2c-2c2c-4c2c-8c2c-2c2c2c2c2c2c", GROUP, vec![GroupRole::Members]));
+    plain(AdmitInvitation { email: "4@example.com".into(), ..asked.clone() });
+    // Signed by someone the family lists without `members` (person 2), or not at all (person 4).
+    plain(f.invitation(2, 5, vec![GroupRole::Members]));
+    plain(f.invitation(4, 5, vec![GroupRole::Members]));
+    // The inviter's ML-DSA key served as someone else's, and a signature that does not hold.
+    plain(AdmitInvitation { inviter_ml_dsa_public_key: f.p[2].served().ml_dsa_public_key, ..asked.clone() });
+    let mut signature = decode("s", &asked.signature, None).unwrap();
+    signature[10] ^= 1;
+    plain(AdmitInvitation { signature: encode(&signature), ..asked.clone() });
+    // A role no family has, and family roles other than managing it, which Let them in never says.
+    plain(f.invitation(1, 5, vec![GroupRole::Recovery]));
+    plain(f.invitation(1, 5, vec![GroupRole::Billing, GroupRole::Members]));
+    plain(f.invitation(1, 5, vec![GroupRole::Guardian]));
+    // Let in the second it expires, or later: an earlier invitation's statement served again.
+    plain(AdmitInvitation { now: EXPIRES, ..asked.clone() });
+    plain(AdmitInvitation { now: EXPIRES + 30 * 86_400, ..asked.clone() });
+    // A second before, it still gives the role.
+    let last = AdmitInvitation { now: EXPIRES - 1, ..asked.clone() };
+    assert_eq!(ledger.invited_roles(GROUP.into(), last), Some(vec![GroupRole::Members]));
 }
 
 #[test]
@@ -590,6 +754,7 @@ fn a_call_needs_the_account_the_committed_chain_members_the_seed_and_the_open_id
         f.p[3].user_id.clone(),
         f.p[3].served(),
         vec![],
+        None,
         HashMap::new(),
     );
     assert_eq!(message(as_two), NOT_MANAGER);
@@ -669,8 +834,9 @@ fn granting_members_seals_the_current_key_to_them_and_nothing_else_changes() {
 }
 
 #[test]
-fn members_is_given_only_over_this_accounts_own_verified_pin_of_the_keys_their_entry_names() {
-    // The manager rule (docs/optional-verification.md 3.6), the worker's CHECK_MANAGER_FIRST twin.
+fn members_is_given_with_no_check_first_and_seals_the_familys_key_to_their_entry() {
+    // The manager rule was dropped 2026-12-01 (docs/optional-verification.md 3.6): a first-seen pin,
+    // or none at all, gives the role as a verified one does, with the key sealed in the same call.
     let f = family();
     let two = f.p[1].user_id.clone();
     let with = |pin: Option<VerifiedPin>| {
@@ -681,21 +847,15 @@ fn members_is_given_only_over_this_accounts_own_verified_pin_of_the_keys_their_e
         };
         f.ledger_of(1, contacts, true, true)
     };
-    // No pin of them, a first-seen one (no words compared), one trusted via the family, and a
-    // verified pin filed for them over someone else's keys: none gives the role.
-    assert_eq!(message(f.roles(&with(None), 2, MembersRole::Grant)), CHECK_MANAGER_FIRST);
     let seen = VerifiedPin { fingerprint: String::new(), ..pin_of(&f.p[1]) };
-    assert_eq!(message(f.roles(&with(Some(seen.clone())), 2, MembersRole::Grant)), CHECK_MANAGER_FIRST);
-    let via = VerifiedPin { trusted_via: Some(GROUP.into()), ..pin_of(&f.p[1]) };
-    assert_eq!(message(f.roles(&with(Some(via)), 2, MembersRole::Grant)), CHECK_MANAGER_FIRST);
-    let other = VerifiedPin { user_id: two.clone(), ..pin_of(&f.p[3]) };
-    assert_eq!(message(f.roles(&with(Some(other)), 2, MembersRole::Grant)), CHECK_MANAGER_FIRST);
-    // Their own words compared, over the keys their entry names: given.
-    assert!(staged(f.roles(&with(Some(pin_of(&f.p[1]))), 2, MembersRole::Grant)).is_ok());
-    // Taking it away, and billing, ask for no check: a first-seen pin is enough.
-    let first_seen = with(Some(seen));
-    assert!(staged(f.roles(&first_seen, 3, MembersRole::Take)).is_ok());
-    assert!(staged(f.handover(&first_seen, Handover::To { user_id: two })).is_ok());
+    for ledger in [with(None), with(Some(seen)), with(Some(pin_of(&f.p[1])))] {
+        let body = body_of(&staged(f.roles(&ledger, 2, MembersRole::Grant)).unwrap());
+        let after = after_body(&f, &body);
+        assert!(after.roster.entry(&two).unwrap().active_with(Some(GroupRole::Members)));
+        assert_eq!(body["keySeal"]["holderUserId"], json!(two));
+        let seed = open_seal(&f, &after, &body["keySeal"], 2).unwrap();
+        assert_eq!(group_public_key(seed).unwrap(), after.group_key);
+    }
 }
 
 #[test]

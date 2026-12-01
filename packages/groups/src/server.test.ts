@@ -4,6 +4,14 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { Client } from 'pg';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { rosterDigest } from '@hushos/crypto/groups';
+import { INVITATION_DAYS } from '@hushos/groups/protocol';
+import {
+    invitationEmailDigest,
+    invitationWire,
+    parseInvitation,
+    signInvitation,
+    type GroupInvitation,
+} from '@hushos/crypto/invitation';
 import {
     DOCUMENT_ENVELOPE_MAX_BYTES,
     WORKSPACE_DOCUMENT_BYTES,
@@ -29,6 +37,7 @@ import { db } from '../../db/src/client';
 import {
     accountKeys,
     accountIdentityHistory,
+    authRateLimits,
     areaGrants,
     driveLinks,
     driveNodes,
@@ -36,6 +45,8 @@ import {
     driveShares,
     groupChainCaches,
     groupHolds,
+    groupInvitations,
+    groupKeySeals,
     groupKeySuccessions,
     groupMemberships,
     groupRosters,
@@ -838,11 +849,11 @@ describe('invitations', () => {
         const invitee = await member();
         const sent = await groups.invite(fam.organizer.userId, fam.groupId, {
             email: invitee.email,
-            roles: ['guardian'],
+            roles: ['members'],
         });
         const listed = await groups.listInvitations(fam.organizer.userId, fam.groupId);
         expect(listed.invitations).toMatchObject([
-            { id: sent.id, email: invitee.email, roles: ['guardian'] },
+            { id: sent.id, email: invitee.email, roles: ['members'] },
         ]);
         expect(
             await refusal(
@@ -899,6 +910,306 @@ describe('invitations', () => {
         expect(
             pending.pending.find((p) => p.userId === invitee.userId)?.identity?.signingPublicKey,
         ).toBe(invitee.who.served.signingPublicKey);
+    });
+});
+
+/*
+ * The invitation statement (docs/groups-design.md 3.2): route 11 keeps it only when it is exactly
+ * the invitation sent, signed by the caller; route 16 serves it with whoever accepted.
+ */
+describe('signed invitations', () => {
+    async function signedBy(
+        fam: Family,
+        by: Member,
+        email: string,
+        roles: GroupInvitation['roles'],
+        over: Partial<GroupInvitation> = {},
+    ) {
+        const id = randomUUID();
+        const invitation: GroupInvitation = {
+            groupId: fam.groupId,
+            invitationId: id,
+            emailDigest: await invitationEmailDigest(email),
+            roles,
+            inviterUserId: by.userId,
+            inviterKeyVersion: by.who.keyVersion,
+            expiresAt: Math.floor(Date.now() / 1000) + INVITATION_DAYS * 86_400,
+            ...over,
+        };
+        return { id, ...invitationWire(await signInvitation(invitation, by.who.signer)) };
+    }
+
+    test('one signed for exactly this invitation is kept under its id and served with whoever accepts it', async () => {
+        const fam = await family();
+        const invitee = await member();
+        const signed = await signedBy(fam, fam.organizer, invitee.email, ['members']);
+        const sent = await groups.invite(fam.organizer.userId, fam.groupId, {
+            email: ` ${invitee.email.toUpperCase()}`,
+            roles: ['members'],
+            ...signed,
+        });
+        expect(sent.id).toBe(signed.id);
+        const [row] = await db
+            .select()
+            .from(groupInvitations)
+            .where(eq(groupInvitations.id, signed.id));
+        expect(b64(row!.statement!)).toBe(signed.statement);
+        expect(b64(row!.signature!)).toBe(signed.signature);
+        // It expires the very second its statement says.
+        expect(row!.expiresAt.getTime() / 1000).toBe(
+            parseInvitation(Buffer.from(signed.statement, 'base64url')).expiresAt,
+        );
+        // Accepted with the mailed token's twin: the row's own token is the test's.
+        const token = randomBytes(32).toString('base64url');
+        await db
+            .update(groupInvitations)
+            .set({ tokenHash: createHash('sha256').update(token).digest() })
+            .where(eq(groupInvitations.id, signed.id));
+        await groups.acceptInvitation(invitee.userId, token, ADDRESS);
+        const pending = await groups.listPending(fam.organizer.userId, fam.groupId);
+        expect(pending.pending).toMatchObject([
+            {
+                userId: invitee.userId,
+                roles: ['members'],
+                invitation: {
+                    id: signed.id,
+                    invitedBy: fam.organizer.userId,
+                    statement: signed.statement,
+                    signature: signed.signature,
+                },
+            },
+        ]);
+    });
+
+    test('one whose roles are not the invitation’s, or not exactly this invitation, or not the caller’s, is refused and nothing is kept', async () => {
+        const fam = await family();
+        const invitee = await member();
+        const manager = await member();
+        await admitted(fam, manager, ['members']);
+        const plainOne = await signedBy(fam, fam.organizer, invitee.email, []);
+        const asked = await signedBy(fam, fam.organizer, invitee.email, ['members']);
+        const refusals = [
+            // A plain invitation's statement sent with `members`, and a manager's sent with none.
+            { roles: ['members'] as const, ...plainOne },
+            { roles: [] as const, ...asked },
+            // Another id than the one signed for, another address, another family.
+            { roles: ['members'] as const, ...asked, id: randomUUID() },
+            {
+                roles: ['members'] as const,
+                ...(await signedBy(fam, fam.organizer, 'x@example.com', ['members'])),
+            },
+            {
+                roles: ['members'] as const,
+                ...(await signedBy(fam, fam.organizer, invitee.email, ['members'], {
+                    groupId: randomUUID(),
+                })),
+            },
+            // Signed by another manager than the caller, and a signature that does not hold.
+            {
+                roles: ['members'] as const,
+                ...(await signedBy(fam, manager, invitee.email, ['members'])),
+            },
+            {
+                roles: ['members'] as const,
+                ...asked,
+                signature: b64(
+                    Buffer.from(asked.signature, 'base64url').map((b, i) => (i === 7 ? b ^ 1 : b)),
+                ),
+            },
+            // Only part of it.
+            { roles: ['members'] as const, id: asked.id, statement: asked.statement },
+            // An expiry the invitation won't have: a day short, a day long, long gone.
+            ...(await Promise.all(
+                [-86_400, 86_400, -30 * 86_400].map(async (shift) => ({
+                    roles: ['members'] as const,
+                    ...(await signedBy(fam, fam.organizer, invitee.email, ['members'], {
+                        expiresAt: Math.floor(Date.now() / 1000) + INVITATION_DAYS * 86_400 + shift,
+                    })),
+                })),
+            )),
+        ];
+        for (const body of refusals) {
+            // Each its own attempt: the per-address limit is the next test's.
+            await db.delete(authRateLimits);
+            expect(
+                await refusal(
+                    groups.invite(fam.organizer.userId, fam.groupId, {
+                        email: invitee.email,
+                        ...body,
+                        roles: [...body.roles],
+                    }),
+                ),
+            ).toMatchObject({ code: 'invalid', status: 400 });
+        }
+        await db.delete(authRateLimits);
+        const kept = await db
+            .select()
+            .from(groupInvitations)
+            .where(eq(groupInvitations.groupId, fam.groupId));
+        expect(kept.filter((row) => row.normalizedEmail === invitee.email)).toEqual([]);
+        // Unsigned, as an older client sends it: kept, with no statement to apply.
+        const unsigned = await groups.invite(fam.organizer.userId, fam.groupId, {
+            email: invitee.email,
+            roles: ['members'],
+        });
+        const [row] = await db
+            .select()
+            .from(groupInvitations)
+            .where(eq(groupInvitations.id, unsigned.id));
+        expect(row).toMatchObject({ statement: null, signature: null, roles: ['members'] });
+    });
+
+    test('a family invitation asks for managing the family or nothing: organizer or guardian is refused, signed or not', async () => {
+        const fam = await family();
+        const invitee = await member();
+        for (const roles of [['billing'], ['guardian'], ['billing', 'members']] as const) {
+            await db.delete(authRateLimits);
+            expect(
+                await refusal(
+                    groups.invite(fam.organizer.userId, fam.groupId, {
+                        email: invitee.email,
+                        roles: [...roles],
+                    }),
+                ),
+            ).toMatchObject({ code: 'invalid', status: 400 });
+            await db.delete(authRateLimits);
+            expect(
+                await refusal(
+                    groups.invite(fam.organizer.userId, fam.groupId, {
+                        email: invitee.email,
+                        roles: [...roles],
+                        ...(await signedBy(fam, fam.organizer, invitee.email, [...roles])),
+                    }),
+                ),
+            ).toMatchObject({ code: 'invalid', status: 400 });
+        }
+    });
+
+    test('an invited manager is let in only by a client that applies the invitation’s roles', async () => {
+        const fam = await family();
+        /* `who` accepted an invitation with `roles`, signed or not, then their admission as a manager or a plain member. */
+        const waiting = async (roles: 'members'[], signed: boolean) => {
+            const who = await member();
+            const sent = await groups.invite(fam.organizer.userId, fam.groupId, {
+                email: who.email,
+                roles,
+                ...(signed ? await signedBy(fam, fam.organizer, who.email, roles) : {}),
+            });
+            const token = randomBytes(32).toString('base64url');
+            await db
+                .update(groupInvitations)
+                .set({ tokenHash: createHash('sha256').update(token).digest() })
+                .where(eq(groupInvitations.id, sent.id));
+            await groups.acceptInvitation(who.userId, token, ADDRESS);
+            const { at, call } = await nextRoster(fam, fam.organizer, [
+                ...entries(fam.h),
+                who.who.entry(roles),
+            ]);
+            const body = {
+                ...call,
+                grants: [
+                    await grantWire(fam.groupId, fam.areaId, 1, fam.organizer.who, who.who, at),
+                ],
+                keySeal: roles.length
+                    ? await sealWire(fam.groupId, fam.organizer.who, who.who, at, 1)
+                    : undefined,
+            };
+            return (groupWrites: number | null) =>
+                groups.admit(fam.organizer.userId, fam.groupId, who.userId, body, { groupWrites });
+        };
+        // An older app (no number, or 2) can't let an invited manager in: told to update, nothing stored.
+        const manager = await waiting(['members'], true);
+        for (const old of [null, 2])
+            expect(await refusal(manager(old))).toMatchObject({ code: 'unsupported', status: 426 });
+        expect((await head(fam.groupId)).rosterVersion).toBe(1);
+        expect(await manager(3)).toMatchObject({ version: 2 });
+        // Nothing is held back from an older app where no signed role waits.
+        await db.delete(authRateLimits);
+        const plain = await waiting([], true);
+        expect(await plain(null)).toMatchObject({ version: 3 });
+    });
+
+    test('attempts are counted before any signature is checked: past the limit, nothing is verified', async () => {
+        const fam = await family();
+        const invitee = await member();
+        const asked = await signedBy(fam, fam.organizer, invitee.email, ['members']);
+        const forged = {
+            ...asked,
+            signature: b64(
+                Buffer.from(asked.signature, 'base64url').map((b, i) => (i === 7 ? b ^ 1 : b)),
+            ),
+        };
+        const verify = vi.spyOn(groupsRepository, 'identitiesOf');
+        const attempt = () =>
+            refusal(
+                groups.invite(fam.organizer.userId, fam.groupId, {
+                    email: invitee.email,
+                    roles: ['members'],
+                    ...forged,
+                }),
+            );
+        // Three to one address in a day, then the limit, before identities are even loaded.
+        for (let n = 0; n < 3; n++) expect(await attempt()).toMatchObject({ code: 'invalid' });
+        const loaded = verify.mock.calls.length;
+        expect(await attempt()).toMatchObject({ code: 'rate-limited', status: 429 });
+        expect(verify.mock.calls.length).toBe(loaded);
+        verify.mockRestore();
+    });
+
+    test('an admission that gives `members` stores the newcomer’s key seal with the roster, or nothing at all', async () => {
+        const fam = await family();
+        const newcomer = await member();
+        await accepted(fam, newcomer, ['members']);
+        const { at, call } = await nextRoster(fam, fam.organizer, [
+            ...entries(fam.h),
+            newcomer.who.entry(['members']),
+        ]);
+        const grants = [
+            await grantWire(fam.groupId, fam.areaId, 1, fam.organizer.who, newcomer.who, at),
+        ];
+        const sealOf = () =>
+            db
+                .select()
+                .from(groupKeySeals)
+                .where(
+                    and(
+                        eq(groupKeySeals.groupId, fam.groupId),
+                        eq(groupKeySeals.holderUserId, newcomer.userId),
+                    ),
+                );
+        // Without the seal: refused, and neither the roster nor a seal is stored.
+        expect(
+            await refusal(
+                groups.admit(fam.organizer.userId, fam.groupId, newcomer.userId, {
+                    ...call,
+                    grants,
+                }),
+            ),
+        ).toMatchObject({ code: 'invalid', data: { reason: 'holder-seal' } });
+        expect(await sealOf()).toEqual([]);
+        expect((await head(fam.groupId)).rosterVersion).toBe(1);
+        const keySeal = await sealWire(fam.groupId, fam.organizer.who, newcomer.who, at, 1);
+        expect(
+            await groups.admit(fam.organizer.userId, fam.groupId, newcomer.userId, {
+                ...call,
+                grants,
+                keySeal,
+            }),
+        ).toMatchObject({ version: 2 });
+        // Stored with the roster that let them in: their seal at that roster, and them active as a manager.
+        expect(await sealOf()).toMatchObject([
+            { groupKeyVersion: 1, rosterVersion: 2, holderKeyVersion: newcomer.who.keyVersion },
+        ]);
+        const [membership] = await db
+            .select()
+            .from(groupMemberships)
+            .where(
+                and(
+                    eq(groupMemberships.groupId, fam.groupId),
+                    eq(groupMemberships.userId, newcomer.userId),
+                ),
+            );
+        expect(membership).toMatchObject({ state: 'active', roles: ['members'] });
     });
 });
 

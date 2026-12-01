@@ -23,6 +23,7 @@ import {
     type RosterMember,
     type SignedGroupStatement,
 } from '@hushos/crypto/groups';
+import { checkInvitationForServer, parseInvitation } from '@hushos/crypto/invitation';
 import { verifyHybrid } from '@hushos/crypto/signatures';
 import { UNPAID_GROUP_SEATS } from '@hushos/billing/protocol';
 import {
@@ -66,6 +67,7 @@ import type {
 import {
     checkGroupName,
     GROUP_NAME_MAX,
+    GROUP_WRITE_PROTOCOL,
     IDENTITY_PAGE,
     INVITATION_DAYS,
     MAX_GRANTS_PER_CALL,
@@ -154,7 +156,6 @@ const poolFull = () =>
         409,
     );
 
-const FAMILY_ROLES: readonly GroupRoleWire[] = ['billing', 'guardian', 'members'];
 const DAY = 24 * 60 * 60 * 1000;
 
 function b64(bytes: Uint8Array) {
@@ -1808,7 +1809,18 @@ async function requirePlan(groupId: string, name?: string) {
 export async function invite(
     userId: string,
     groupId: string,
-    input: { email: string; roles: GroupRoleWire[] },
+    input: {
+        email: string;
+        roles: GroupRoleWire[];
+        /*
+         * The inviter's signed invitation statement (docs/groups-design.md 3.2) and the id it was
+         * signed for, which the invitation takes. All three or none: an older client sends none,
+         * and its roles then stay only the server's word, which no admission applies.
+         */
+        id?: string;
+        statement?: string;
+        signature?: string;
+    },
 ) {
     const found = await membershipOf(groupId, userId, 'members');
     await requirePlan(groupId, found.group.name);
@@ -1817,12 +1829,17 @@ export async function invite(
     if (normalizedEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail))
         throw new GroupError('invalid', 'Enter a valid email address.');
     const roles = [...new Set(input.roles)].sort();
-    if (roles.some((role) => !FAMILY_ROLES.includes(role)))
+    // A family invitation asks for managing the family or nothing: the only role Let them in
+    // says it gives. Organizer and guardian are given afterwards, by a manager who chose them.
+    if (roles.some((role) => role !== 'members'))
         throw new GroupError('invalid', 'Choose roles a family member can have.');
     await limit(`groups:invite:group:${groupId}`, 30, DAY);
     await limit(`groups:invite:user:${userId}`, 20, 60 * 60 * 1000);
     // Per group and address: one group's invitations never use up another's for that address.
     await limit(`groups:invite:group-email:${groupId}:${normalizedEmail}`, 3, DAY);
+    // Only after the attempt is counted: loading identities and checking a hybrid signature is
+    // the costly part, so a caller can't make the server do it without limit.
+    const signed = await signedInvitation(userId, groupId, normalizedEmail, roles, input);
     // Across groups, an address receives at most so many invitation mails: charged only per mail.
     const mailBucket = hashBucket(`groups:invite:email:${normalizedEmail}`);
     if (!(await authRepository.rateLimitHasRoom(mailBucket, 10)))
@@ -1832,14 +1849,17 @@ export async function invite(
             429,
         );
     const token = randomBytes(32).toString('base64url');
+    const { expiresAt: signedExpiry, ...signedRow } = signed ?? {};
     const created = await groupsRepository.createInvitation({
+        ...signedRow,
         groupId,
         email,
         normalizedEmail,
         tokenHash: createHash('sha256').update(token).digest(),
         roles,
         invitedBy: userId,
-        expiresAt: new Date(Date.now() + INVITATION_DAYS * DAY),
+        // A signed invitation expires exactly when its statement says (checked above).
+        expiresAt: signedExpiry ?? new Date(Date.now() + INVITATION_DAYS * DAY),
     });
     switch (created.status) {
         case 'created':
@@ -1869,6 +1889,65 @@ export async function invite(
     await authRepository.consumeRateLimit(mailBucket, 10, DAY);
     return { id: created.id, expiresAt: created.expiresAt.toISOString() };
 }
+
+/*
+ * Route 11's signed invitation, checked before anything is stored: an id, its statement and
+ * signature come together or not at all, and the statement must be the canonical encoding of
+ * exactly this invitation (this group, that id, the address and roles it is sent with, the caller
+ * as inviter, the expiry it is created with) signed by the caller's current identity
+ * (checkInvitationForServer). The invitation lasts INVITATION_DAYS: a statement whose expiry is
+ * not that, within SIGNED_EXPIRY_SKEW of this server's clock, is refused, and one that is sets
+ * the row's expiry to the very second it names, so an admitting device that refuses a statement
+ * past its expiry refuses it when the invitation ends. A statement that
+ * names other roles than the invitation is refused, so the roles a manager's device applies at
+ * admission are never other than the ones the invitation lists. Null when none is sent.
+ */
+async function signedInvitation(
+    userId: string,
+    groupId: string,
+    email: string,
+    roles: readonly string[],
+    input: { id?: string; statement?: string; signature?: string },
+) {
+    const given = [input.id, input.statement, input.signature].filter((v) => v !== undefined);
+    if (given.length === 0) return null;
+    const refused = () =>
+        new GroupError('invalid', 'This invitation could not be checked. Reload and try again.');
+    if (given.length !== 3) throw refused();
+    const current = ((await groupsRepository.identitiesOf([userId])).get(userId) ?? []).filter(
+        (identity) => identity.current,
+    );
+    let expiresAt: number;
+    try {
+        expiresAt = parseInvitation(Buffer.from(input.statement!, 'base64url')).expiresAt;
+    } catch {
+        throw refused();
+    }
+    const due = (Date.now() + INVITATION_DAYS * DAY) / 1000;
+    if (Math.abs(expiresAt - due) > SIGNED_EXPIRY_SKEW / 1000) throw refused();
+    try {
+        await checkInvitationForServer(
+            { statement: input.statement!, signature: input.signature! },
+            { groupId, invitationId: input.id!, email, roles, inviterUserId: userId, expiresAt },
+            current.map((identity) => ({
+                keyVersion: identity.keyVersion,
+                signingPublicKey: b64(identity.signingPublicKey),
+                mlDsaPublicKey: b64(identity.mlDsaPublicKey),
+            })),
+        );
+    } catch {
+        throw refused();
+    }
+    return {
+        id: input.id!,
+        statement: Buffer.from(input.statement!, 'base64url'),
+        signature: Buffer.from(input.signature!, 'base64url'),
+        expiresAt: new Date(expiresAt * 1000),
+    };
+}
+
+/* How far a signed invitation's expiry may be from INVITATION_DAYS on this server's clock: the inviter's clock and the time the request takes. */
+const SIGNED_EXPIRY_SKEW = 5 * 60 * 1000;
 
 /* Route 12. */
 export async function listInvitations(userId: string, groupId: string) {
@@ -2009,6 +2088,16 @@ export async function listPending(userId: string, groupId: string) {
                 acceptedAt: row.acceptedAt?.toISOString() ?? null,
                 identity: current ? served(current) : null,
                 inFamily: row.inFamily,
+                // The inviter's signed statement, for the admitting device to check and apply.
+                invitation:
+                    row.invitationId && row.statement && row.signature
+                        ? {
+                              id: row.invitationId,
+                              invitedBy: row.invitedBy,
+                              statement: b64(row.statement),
+                              signature: b64(row.signature),
+                          }
+                        : null,
             };
         }),
     };
@@ -2075,7 +2164,18 @@ export async function admit(
     groupId: string,
     targetId: string,
     call: RosterCall & { keySeal?: SealWire },
-    { mayBuy = true }: { mayBuy?: boolean } = {},
+    {
+        mayBuy = true,
+        groupWrites = null,
+    }: {
+        mayBuy?: boolean;
+        /*
+         * The family-write number the client sent (GROUP_WRITE_HEADER), on every client here:
+         * a newcomer whose signed invitation gives roles is let in only by a client that applies
+         * them (3 and up), so an older app never lets an invited manager in as a plain member.
+         */
+        groupWrites?: number | null;
+    } = {},
 ) {
     /*
      * One family per account, then whether the newcomer's own files fit in the pool's free
@@ -2084,6 +2184,15 @@ export async function admit(
      * family or how much they store. The repository asks both again under the locks.
      */
     await membershipOf(groupId, userId, 'members');
+    if (
+        (groupWrites ?? 0) < GROUP_WRITE_PROTOCOL &&
+        (await groupsRepository.signedInvitationRoles(groupId, targetId)).length > 0
+    )
+        throw new GroupError(
+            'unsupported',
+            'This version of HushOS is out of date. Update HushOS to let them in.',
+            426,
+        );
     if (await groupsRepository.waitingButInFamily(groupId, targetId)) throw newcomerInFamily();
     if (!(await groupsRepository.admissionFitsNow(groupId, targetId))) throw poolFull();
     const answer = await writeChain(

@@ -375,6 +375,9 @@ async function makeFamily(maya: Page, jonas: Page, jonasEmail: string) {
     const pending = maya.locator(`[data-pending="${jonasEmail}"]`);
     await expect(pending).toBeVisible({ timeout: 60_000 });
     await pending.getByRole('button', { name: 'Let them in' }).click();
+    // The Let them in dialog (6.8), then its own Let them in.
+    const letIn = maya.getByRole('alertdialog', { name: 'Let Jonas in?' });
+    await letIn.getByRole('button', { name: 'Let them in' }).click();
     await expect(maya.getByText(`Jonas is in ${FAMILY}`)).toBeVisible({ timeout: 90_000 });
     await expect(jonas.getByRole('heading', { level: 1, name: FAMILY })).toBeVisible({
         timeout: 90_000,

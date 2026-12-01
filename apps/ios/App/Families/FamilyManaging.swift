@@ -3,8 +3,9 @@ import SwiftUI
 
 /*
  * A manager's side of joining on the family page (iOS 5a, Android's #265, the web's family
- * page): Invite someone, Waiting to join with Not now and Let them in, and Invitations with
- * Cancel invitation. Every decision is HushOSKit's (FamilyManage.swift); this keeps the lists,
+ * page): Invite someone (with Let them manage the family, signed into the invitation), Waiting to
+ * join with Not now and Let them in (asked once, saying what their invitation gives), and
+ * Invitations with Cancel invitation. Every decision is HushOSKit's (FamilyManage.swift); this keeps the lists,
  * dialogs and notices in the store and draws them. A list that doesn't load keeps its rows and
  * says why; an answer of an older load never lands; a 401 anywhere is the lost session.
  */
@@ -20,8 +21,38 @@ struct WaitingRow: Equatable {
 struct InviteAsk: Equatable {
     let groupId: String
     var email = ""
+    /* Let them manage the family: the invitation's signed statement asks for `members`. */
+    var manages = false
     var busy = false
     var error: String?
+}
+
+/*
+ * Let them in, asked once for someone waiting (the web's Let them in dialog): what their
+ * invitation's signed statement gives as this phone checks it. The dialog shows once the check
+ * answered; Let them in is offered only after one that succeeded, and the admission is sent only if
+ * it gives those same roles.
+ */
+struct LetInAsk: Identifiable, Equatable {
+    enum Preview: Equatable {
+        case checking
+        /* The check couldn't be made (the inviter's keys didn't load): Try again, never Let them in. */
+        case failed
+        case ready([GroupRole])
+    }
+
+    let summary: GroupSummary
+    let person: PendingPerson
+    var preview: Preview = .checking
+    var groupId: String { summary.id }
+    var id: String { "\(summary.id)|\(person.userId.lowercased())" }
+    var manages: Bool { if case .ready(let roles) = preview { roles.contains(.members) } else { false } }
+}
+
+/* A tapped "waiting to join" notice: whose Let them in opens once the family's waiting list is read (nil: whoever waited longest). */
+struct LetInOpening: Equatable {
+    let groupId: String
+    let waiting: String?
 }
 
 /* New family folder on screen: the name as typed, while it is made, and its refusal. */
@@ -53,6 +84,8 @@ struct ManageChangeAsk: Identifiable {
     let change: AccountChange
     let summary: GroupSummary
     let person: PendingPerson
+    /* The roles Let them in showed, checked again once it goes on. */
+    let expected: [GroupRole]?
     var id: AccountChange.ID { change.id }
 }
 
@@ -135,13 +168,6 @@ extension DriveStore {
     private func handed(_ to: String, _ end: RoleEnd, summary: GroupSummary, session: Session) async {
         guard current(session) else { return }
         let who = memberNames(summary.id)[to.lowercased()] ?? "They"
-        if end == .checkFirst {
-            // Their pin was no longer verified when it went on (removed on another device): the same check a fresh
-            // Make them the organizer asks for, then they can be asked again.
-            let member = familyDetails[summary.id]?.members.first { $0.userId.lowercased() == to.lowercased() }
-            let ref = FamilyMemberRef(userId: to, email: member?.email ?? "", name: member?.name ?? who)
-            checkFirstAsk = RoleAsk(groupId: summary.id, member: ref, kind: .organizer)
-        }
         sayRole(end, kind: .organizer, who: who)
         await refreshFamily(summary, session: session)
     }
@@ -160,13 +186,12 @@ extension DriveStore {
     // MARK: Roles
 
     /*
-     * A member's role change from their row: a promotion (managing the family, or its billing) over
-     * someone not verified on this phone asks for a check first (the web's needsCheckFor); the data
-     * layer reads their standing again before anything is signed.
+     * A member's role change from their row, confirmed once (RoleConfirm). No role waits for a check
+     * of their words (the manager rule was dropped 2026-12-01): Check it's {first} stays in the menu.
      */
-    func askRole(_ ask: RoleAsk, verified: Bool) {
+    func askRole(_ ask: RoleAsk) {
         guard roleChanges.busy == nil else { return }
-        if (ask.kind == .manage || ask.kind == .organizer) && !verified { checkFirstAsk = ask } else { roleAsk = ask }
+        roleAsk = ask
     }
 
     /* Finish handing over to {first}: the step the person already asked for, asked again to confirm. */
@@ -218,7 +243,6 @@ extension DriveStore {
                 return
             }
             guard case .answered(let end)? = answer else { return }
-            if end == .checkFirst { checkFirstAsk = ask; return }
             sayRole(end, kind: ask.kind, who: who)
             if end == .wiped { await refreshFamilies(force: true, session: session); return }
             await refreshFamily(summary, session: session)
@@ -236,7 +260,7 @@ extension DriveStore {
             }
         case .pending(let reason): notify("Saved on this device. \(reason)")
         case .refused(let words), .waiting(let words): notify("Couldn’t change that. \(words)")
-        case .checkFirst, .wiped: break
+        case .wiped: break
         }
     }
 
@@ -279,7 +303,10 @@ extension DriveStore {
             report(ended)
             return
         }
-        if let people { waitingToJoin[groupId] = people }
+        if let people {
+            waitingToJoin[groupId] = people
+            openLetIn(from: people, groupId: groupId)
+        }
         if let invitations { familyInvitations[groupId] = invitations }
         // A list that didn't load keeps its rows and says why; the next one that loads clears it.
         managedErrors[groupId] = failures.first.map { FamilyWords.error($0) }
@@ -293,7 +320,7 @@ extension DriveStore {
         if manages(groupId), let summary = familyList?.first(where: { $0.id == groupId }) { await loadManaged(summary) }
     }
 
-    func letIn(_ summary: GroupSummary, _ person: PendingPerson, dropKept: Bool = false) {
+    func letIn(_ summary: GroupSummary, _ person: PendingPerson, expected: [GroupRole]? = nil, dropKept: Bool = false) {
         let key = Self.waitingKey(summary.id, person.userId)
         guard waitingRows[key]?.busy == nil else { return }
         guard let session = beginSession() else { return }
@@ -312,7 +339,7 @@ extension DriveStore {
                 }
                 // Pinning them may have moved trust: what they and anyone else signed is judged again, as after Contacts' add.
                 let trustMoved: @Sendable () async -> Void = { await self.trustMovedByLetIn(session) }
-                answer = try await familyAnswer(session, { try await $0.letIn(summary, person, trustMoved: trustMoved) })
+                answer = try await familyAnswer(session, { try await $0.letIn(summary, person, expected: expected, trustMoved: trustMoved) })
             } catch {
                 failure = error
             }
@@ -328,18 +355,25 @@ extension DriveStore {
                 return
             }
             guard case .answered(let outcome)? = answer else { return }
-            if let words = ManageWords.letIn(outcome, first: first, family: summary.name) { notify(words) }
+            if outcome != .landed, let words = ManageWords.letIn(outcome, first: first, family: summary.name) { notify(words) }
             switch outcome {
             case .landed:
                 await reloadManaged(summary.id, session: session)
                 guard current(session) else { return }
                 await refreshFamily(summary, session: session)
+                guard current(session) else { return }
+                // Whether they manage it, as the member list this phone accepted after the admission says.
+                var manages = false
+                if case .accepted(let view)? = familyStates[summary.id] {
+                    manages = view.members.first { $0.userId.lowercased() == person.userId.lowercased() }?.roles.contains("members") == true
+                }
+                if let words = ManageWords.letIn(outcome, first: first, family: summary.name, manages: manages) { notify(words) }
             case .pending:
                 break
             case .refused(let words):
                 waitingRows[key]?.error = words
             case .changed(let change):
-                manageChange = ManageChangeAsk(change: change, summary: summary, person: person)
+                manageChange = ManageChangeAsk(change: change, summary: summary, person: person, expected: expected)
             case .keptOther:
                 waitingRows[key]?.keptOther = true
             case .wiped:
@@ -552,6 +586,73 @@ extension DriveStore {
         }
     }
 
+    /*
+     * Let them in on a waiting person's row: the dialog, once this phone has checked what their
+     * invitation gives. A check that couldn't be made says so, with Try again, and offers no Let them in.
+     */
+    func askLetIn(_ summary: GroupSummary, _ person: PendingPerson) {
+        guard !person.inFamily, waitingRows[Self.waitingKey(summary.id, person.userId)]?.busy == nil, let session = beginSession() else { return }
+        let ask = LetInAsk(summary: summary, person: person)
+        lettingIn = ask
+        Task {
+            var preview = LetInAsk.Preview.failed
+            do {
+                if let roles = try await inFamily(session, { try await $0.invitedRoles(summary.id, person) }) { preview = .ready(roles) }
+            } catch {
+                if current(session), endsSession(error) {
+                    lettingIn = nil
+                    report(error)
+                    return
+                }
+            }
+            guard current(session), lettingIn?.id == ask.id, lettingIn?.preview == .checking else { return }
+            lettingIn?.preview = preview
+        }
+    }
+
+    /* Try again after a check that couldn't be made: asked afresh once the dialog has gone. */
+    func retryLetIn(_ ask: LetInAsk) {
+        Task { askLetIn(ask.summary, ask.person) }
+    }
+
+    /* Let them in, from the dialog: sent only if the admission gives what the dialog showed. */
+    func confirmLetIn(_ ask: LetInAsk) {
+        lettingIn = nil
+        guard case .ready(let roles) = ask.preview else { return }
+        letIn(ask.summary, ask.person, expected: roles)
+    }
+
+    /*
+     * A tapped "waiting to join" notice: the page of the family this account is in, and Let them in
+     * for whoever it names once its waiting list is read, only when the notice is about that family
+     * (FamilySync.waitingLanding). Families are read first after a cold start.
+     */
+    func openLetIn(_ groupId: String, waiting: String?) {
+        Task {
+            if familyList == nil { await refreshFamilies() }
+            switch FamilySync.waitingLanding(groupId, families: familyList ?? []) {
+            case .letIn(let id):
+                letInOpening = LetInOpening(groupId: id, waiting: waiting)
+                familyToOpen = id
+                // The page may be on screen already, its list read: read again, so the ask is answered either way.
+                if manages(id) { await reloadManaged(id) }
+            case .family(let id):
+                familyToOpen = id
+            case .account:
+                break
+            }
+        }
+    }
+
+    /* The waiting list just read answers a notice's ask once: their Let them in, or (gone meanwhile) the page as it is. */
+    private func openLetIn(from people: [PendingPerson], groupId: String) {
+        guard let opening = letInOpening, opening.groupId == groupId else { return }
+        letInOpening = nil
+        guard let person = FamilySync.letInTarget(people, waiting: opening.waiting),
+              let summary = familyList?.first(where: { $0.id == groupId }) else { return }
+        askLetIn(summary, person)
+    }
+
     func askInvite(_ groupId: String) {
         guard inviting?.busy != true else { return }
         inviting = InviteAsk(groupId: groupId)
@@ -568,19 +669,25 @@ extension DriveStore {
         inviting?.error = nil
     }
 
+    func inviteManages(_ on: Bool) {
+        guard inviting?.busy == false else { return }
+        inviting?.manages = on
+    }
+
     func sendInvite() {
         guard var ask = inviting, !ask.busy else { return }
         let address = ask.email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !address.isEmpty, let session = beginSession() else { return }
+        guard !address.isEmpty, let summary = familyList?.first(where: { $0.id == ask.groupId }), let session = beginSession() else { return }
         ask.busy = true
         ask.error = nil
         inviting = ask
         let groupId = ask.groupId
+        let manages = ask.manages
         _ = managedLoads.begin(groupId)
         Task {
             do {
                 // Dropped (the session ended or changed): never "sent"; the sheet stays as typed, or went with the session.
-                guard case .answered = try await familyAnswer(session, { try await $0.invite(groupId, email: address) }) else {
+                guard case .answered = try await familyAnswer(session, { try await $0.invite(summary, email: address, manages: manages) }) else {
                     if current(session) { inviting?.busy = false }
                     return
                 }
@@ -654,7 +761,7 @@ struct FamilyManageSections: View {
                         store.turningDown = TurnDownAsk(groupId: groupId, family: summary.name, person: person)
                     }
                     .foregroundStyle(Alpine.ink).buttonStyle(.borderless).disabled(row.busy != nil)
-                    Button(row.busy == .send ? "Letting them in" : "Let them in") { store.letIn(summary, person) }
+                    Button(row.busy == .send ? "Letting them in" : "Let them in") { store.askLetIn(summary, person) }
                         .fontWeight(.semibold).foregroundStyle(Alpine.primary).buttonStyle(.borderless)
                         .disabled(row.busy != nil || row.keptOther)
                 }
@@ -733,6 +840,14 @@ struct InviteSheet: View {
                     .disabled(busy)
                 Text("The invitation is open for 7 days.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
             }
+            VStack(alignment: .leading, spacing: Alpine.Space.s1) {
+                Toggle("Let them manage the family", isOn: Binding(get: { store.inviting?.manages ?? false }, set: { store.inviteManages($0) }))
+                    .font(Theme.Text.body).foregroundStyle(Alpine.ink).tint(Alpine.primary)
+                    .disabled(busy)
+                if ask?.manages == true {
+                    Text("They’ll manage the family once they’re in.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                }
+            }
             if let error = ask?.error { Text(error).font(Theme.Text.callout).foregroundStyle(Alpine.danger) }
             Spacer(minLength: 0)
             VStack(spacing: Alpine.Space.s2) {
@@ -810,12 +925,49 @@ struct NewFamilyFolderSheet: View {
     }
 }
 
+/*
+ * Let them in, asked once (the web's Let them in dialog): who joins, where, and only when their
+ * invitation's statement gives it as this phone checks it, that they'll manage the family. Shown
+ * once that check answered; Cancel only closes.
+ */
+struct LetInDialog: ViewModifier {
+    @Environment(DriveStore.self) private var store
+    let groupId: String
+
+    static func message(_ ask: LetInAsk) -> String {
+        let words = "\(ask.person.name) (\(ask.person.email)) joins \(ask.summary.name) and gets the family folders."
+        switch ask.preview {
+        case .failed: return words + "\n\nHushOS couldn’t check this invitation right now."
+        case .ready(let roles) where roles.contains(.members): return words + "\n\n\(firstName(ask.person.name)) will manage the family."
+        default: return words
+        }
+    }
+
+    func body(content: Self.Content) -> some View {
+        content
+            .alert(store.lettingIn.map { "Let \(firstName($0.person.name)) in?" } ?? "",
+                   isPresented: Binding(get: { store.lettingIn?.groupId == groupId && store.lettingIn?.preview != .checking },
+                                        set: { if !$0 { store.lettingIn = nil } }),
+                   presenting: store.lettingIn) { ask in
+                Button("Cancel", role: .cancel) {}
+                if ask.preview == .failed {
+                    Button("Try again") { store.retryLetIn(ask) }
+                } else {
+                    Button("Let them in") { store.confirmLetIn(ask) }
+                }
+            } message: { ask in
+                Text(Self.message(ask))
+            }
+    }
+}
+
 /* What the family page adds for its managers: the dialogs, the changed-account steps and the notices to read. */
 struct FamilyManageDialogs: ViewModifier {
     @Environment(DriveStore.self) private var store
     let groupId: String
     func body(content: Self.Content) -> some View {
         content
+            .modifier(LetInDialog(groupId: groupId))
             .sheet(isPresented: Binding(get: { store.inviting?.groupId == groupId }, set: { if !$0 { store.dismissInvite() } })) {
                 InviteSheet().environment(store)
             }
@@ -849,7 +1001,7 @@ struct FamilyManageDialogs: ViewModifier {
             .sheet(item: Binding(get: { store.manageChange }, set: { store.manageChange = $0 })) { ask in
                 NavigationStack {
                     // Resolved (Continue, or checked): Let them in goes on for them. Closing only closes.
-                    ContactStepView(step: .changed(ask.change), resolved: { store.letIn(ask.summary, ask.person) }, presented: true) { store.manageChange = nil }
+                    ContactStepView(step: .changed(ask.change), resolved: { store.letIn(ask.summary, ask.person, expected: ask.expected) }, presented: true) { store.manageChange = nil }
                 }
                 .environment(store)
             }
@@ -860,21 +1012,14 @@ struct FamilyManageDialogs: ViewModifier {
     }
 }
 
-/* A manager's role dialogs on the family page: RoleConfirm, and the manager rule's check first. */
+/* A manager's role dialogs on the family page: RoleConfirm. */
 struct FamilyRoleDialogs: ViewModifier {
     @Environment(DriveStore.self) private var store
     let groupId: String
-    /* Opens the member's check (Check it's {first}), as their row does. */
-    var check: (FamilyMemberRef) -> Void = { _ in }
 
     private var familyName: String {
         if let name = store.familyNames[groupId] { return name }
         return store.familyList?.first(where: { $0.id == groupId })?.name ?? "the family"
-    }
-
-    private var checkFirstTitle: String {
-        guard let ask = store.checkFirstAsk else { return "" }
-        return "Check it’s \(firstName(ask.member.name)) first"
     }
 
     /* The web's RoleConfirm: what the change means, and its own action (Android #276's words). */
@@ -913,14 +1058,6 @@ struct FamilyRoleDialogs: ViewModifier {
                 Button("Cancel", role: .cancel) {}
             } message: { ask in
                 Text(Self.roleBody(ask, family: familyName))
-            }
-            .alert(checkFirstTitle,
-                   isPresented: Binding(get: { store.checkFirstAsk?.groupId == groupId }, set: { if !$0 { store.checkFirstAsk = nil } }),
-                   presenting: store.checkFirstAsk) { ask in
-                Button("Check it’s \(firstName(ask.member.name))") { store.checkFirstAsk = nil; check(ask.member) }
-                Button("Cancel", role: .cancel) {}
-            } message: { ask in
-                Text("Managers can let people in and change the family, so check it’s \(firstName(ask.member.name)) first.")
             }
     }
 }
