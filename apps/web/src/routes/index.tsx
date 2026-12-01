@@ -25,6 +25,10 @@ import { formatDate, posts } from '@/lib/site/content';
 import { catalogueQueryOptions, localeHintQueryOptions } from '@/lib/billing/billing';
 import { pickCurrency } from '@/lib/billing/currency';
 import { currenciesOf, startingPrice } from '@/lib/billing/plans';
+import { moneyFontLinks } from '@/lib/platform/fonts';
+
+/* How long the home page waits for the plan catalogue before leaving the price line out. */
+const PRICE_WAIT_MS = 1_500;
 import { cue } from '@/lib/platform/sounds';
 
 const commands = [
@@ -191,24 +195,31 @@ const steps = [
 
 export const Route = createFileRoute('/')({
     loader: async ({ context }) => {
-        // The price line in the visitor's currency, as the pricing page picks it; none on a
-        // server that sells nothing, or when the catalogue can't be read.
-        const price = await Promise.all([
-            context.queryClient.ensureQueryData(catalogueQueryOptions),
-            context.queryClient.ensureQueryData(localeHintQueryOptions),
-        ]).then(
-            ([catalogue, hint]) => {
-                const currencies = currenciesOf(catalogue.plans);
-                const currency = pickCurrency({
-                    hint,
-                    available: currencies,
-                    fallback: currencies[0] ?? 'usd',
-                });
-                return startingPrice(catalogue, currency);
-            },
-            () => null,
-        );
-        return { origin: publicOrigin(), price };
+        // The price line in the visitor's currency, as the pricing page picks it. None on a server
+        // that sells nothing, when the catalogue can't be read, or when it takes longer than
+        // PRICE_WAIT_MS: the page never waits on the billing provider for one line.
+        const quote = context.billingEnabled
+            ? await Promise.race([
+                  Promise.all([
+                      context.queryClient.ensureQueryData(catalogueQueryOptions),
+                      context.queryClient.ensureQueryData(localeHintQueryOptions),
+                  ]).then(
+                      ([catalogue, hint]) => {
+                          const currencies = currenciesOf(catalogue.plans);
+                          const currency = pickCurrency({
+                              hint,
+                              available: currencies,
+                              fallback: currencies[0] ?? 'usd',
+                          });
+                          const price = startingPrice(catalogue, currency);
+                          return price && { price, currency };
+                      },
+                      () => null,
+                  ),
+                  new Promise<null>((resolve) => setTimeout(() => resolve(null), PRICE_WAIT_MS)),
+              ])
+            : null;
+        return { origin: publicOrigin(), price: quote?.price ?? null, currency: quote?.currency };
     },
     headers: () => ({ 'Cache-Control': 'private, no-store', Vary: 'Cookie' }),
     head: ({ loaderData }) =>
@@ -218,7 +229,11 @@ export const Route = createFileRoute('/')({
                       ...publicSocialMeta(loaderData.origin),
                       { property: 'og:url', content: loaderData.origin },
                   ],
-                  links: [{ rel: 'canonical', href: loaderData.origin }],
+                  // The price line's currency glyph (₹, say) loads with the page, as on /pricing.
+                  links: [
+                      { rel: 'canonical', href: loaderData.origin },
+                      ...(loaderData.price ? moneyFontLinks(loaderData.currency) : []),
+                  ],
                   scripts: [
                       ...structuredData(loaderData.origin),
                       {

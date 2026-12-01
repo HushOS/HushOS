@@ -77,7 +77,8 @@ export const otherFamilyPlans: OtherFamilyPlan[] = [
 
 export const privacyAnswer: Record<Privacy, string> = {
     no: 'No.',
-    'opt-in': 'Yes, unless everyone turns on Advanced Data Protection.',
+    'opt-in':
+        'Yes, unless you turn on Advanced Data Protection. Shared folders, unless everyone in them has.',
     yes: 'Yes.',
 };
 

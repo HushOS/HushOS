@@ -1152,7 +1152,7 @@ export const comparisons: Comparison[] = [
             'File and folder names are encrypted on your device too, not only on our servers. We can’t see what your files are called.',
             'A family plan for up to 20 people, with everyone’s own files private to them.',
             'Running it yourself is documented step by step, with one Docker Compose file.',
-            'Sharing is sealed with ML-KEM-768, the standardised form of Kyber (FIPS 203), beside X25519, and signed post-quantum too, with ML-DSA-65.',
+            'Sharing between accounts is sealed with ML-KEM-768, the standardised form of Kyber (FIPS 203), beside X25519, and signed post-quantum too, with ML-DSA-65.',
             'Passkeys and security keys for the second step, and four other ways besides.',
         ],
         switching: [

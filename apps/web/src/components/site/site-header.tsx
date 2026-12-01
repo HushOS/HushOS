@@ -300,9 +300,10 @@ export function SiteFooter() {
 function FullFooter() {
     // Read once per mount: render stays pure, and the year cannot change between renders.
     const [year] = useState(() => new Date().getFullYear());
-    const { operatorName, billingEnabled, appStoreUrl, playStoreUrl } = useRouteContext({
-        from: '__root__',
-    });
+    const { operatorName, billingEnabled, familiesSold, appStoreUrl, playStoreUrl } =
+        useRouteContext({
+            from: '__root__',
+        });
     const shown = usePages();
     const columns: { title: string; items: FooterItem[] }[] = [
         {
@@ -324,7 +325,7 @@ function FullFooter() {
             items: [
                 ...comparisons.map((entry) => ({ label: `vs ${entry.name}`, vs: entry.slug })),
                 // Only where this server sells family plans: the page is a 404 elsewhere.
-                ...(billingEnabled
+                ...(familiesSold
                     ? [{ label: 'Family plans compared', to: '/family-cloud-storage' } as const]
                     : []),
             ],

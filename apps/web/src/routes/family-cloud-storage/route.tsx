@@ -2,6 +2,7 @@ import type { FamilyPlan } from '@hushos/billing/api';
 import { createFileRoute, Link, notFound } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { Cover } from '@/components/site/cover';
+import { familyCost } from '@/components/site/pricing/fit-answer';
 import { container, H1, H2, Lede, SitePage, StartFree, TextLink } from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { catalogueQueryOptions } from '@/lib/billing/billing';
@@ -51,6 +52,8 @@ const dollars = (cents: number) => formatMoney(cents, 'usd');
 
 export const Route = createFileRoute('/family-cloud-storage')({
     loader: async ({ context }) => {
+        // Only where family plans are sold, the same flag the footer, sitemap and llms.txt read.
+        if (!context.familiesSold) throw notFound();
         const catalogue = await context.queryClient.ensureQueryData(catalogueQueryOptions);
         const families = catalogue.enabled ? hushosFamilies(catalogue.families) : [];
         if (!families.length) throw notFound();
@@ -81,8 +84,7 @@ function FamilyComparePage() {
     const proton = otherFamilyPlans.find((plan) => plan.plan === 'Proton Family')!;
     const icloud = otherFamilyPlans.find((plan) => plan.plan === 'iCloud+ 2 TB')!;
     // A family of six on the smallest HushOS plan: the base and two more people.
-    const six =
-        first.price.base + Math.max(0, 6 - first.plan.includedMembers) * first.price.perMember;
+    const six = familyCost({ ...first.price, includedMembers: first.plan.includedMembers }, 6);
 
     const rows: Row[] = [
         ...families.map(({ plan, price }) => ({
@@ -90,7 +92,7 @@ function FamilyComparePage() {
             people: `${plan.includedMembers}, up to ${plan.maxMembers} at ${dollars(price.perMember)} a year each`,
             storage: formatQuota(plan.quotaBytes),
             year: dollars(price.base),
-            reads: 'No, never.',
+            reads: 'No.',
             hushos: true,
         })),
         ...otherFamilyPlans.map((plan) => ({
@@ -246,13 +248,20 @@ function FamilyComparePage() {
                                 In HushOS, each person’s own files are locked on their device, and
                                 the family’s shared folders are locked for the family’s members. The
                                 person who pays can’t open anyone else’s files, and neither can we.
+                                Members can check each other with twelve words, any time, from the
+                                family page: until two people have, whoever runs the server could
+                                hand in keys of its own when someone joins.{' '}
+                                <Link to="/security" hash="sees" className="text-link">
+                                    How that works
+                                </Link>
+                                .
                             </p>
                             <p>
                                 A family of six on HushOS {familyTierName(first.plan)} pays{' '}
                                 {dollars(six)} a year for {formatQuota(first.plan.quotaBytes)}. The
                                 same six on iCloud+ 2 TB pay {dollars(icloud.perYear)}, and Apple
-                                can read the files unless every one of them turns on Advanced Data
-                                Protection.
+                                can read each person’s files unless they turn on Advanced Data
+                                Protection, and the shared folders unless all six do.
                             </p>
                             <p>
                                 Sync.com, Tresorit, Filen, Internxt and MEGA keep files private but

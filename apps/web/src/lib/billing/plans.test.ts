@@ -391,6 +391,15 @@ describe('startingPrice', () => {
         ).toBe('200 GB from $5 a month.');
     });
 
+    test('a year dearer than paying monthly never leads: the monthly price does', () => {
+        expect(
+            startingPrice(
+                catalogue([plus('month', { usd: 500 }), plus('year', { usd: 7200 })]),
+                'usd',
+            )?.paid,
+        ).toBe('200 GB from $5 a month.');
+    });
+
     test('a year with no monthly plan and no whole month is said by the year', () => {
         expect(startingPrice(catalogue([plus('year', { usd: 4790 })]), 'usd')?.paid).toBe(
             '200 GB from $47.90 a year.',
@@ -398,7 +407,10 @@ describe('startingPrice', () => {
     });
 
     test('says the price in the visitor’s currency, or the default when the plan has none', () => {
-        const plans = [plus('month', { usd: 500, inr: 19900 }), plus('year', { usd: 4800, inr: 199200 })];
+        const plans = [
+            plus('month', { usd: 500, inr: 19900 }),
+            plus('year', { usd: 4800, inr: 199200 }),
+        ];
         expect(startingPrice(catalogue(plans), 'inr')?.paid).toBe(
             '200 GB from ₹166 a month, billed yearly.',
         );

@@ -1,3 +1,4 @@
+import { readFamiliesSold } from '@/lib/billing/billing';
 import { comparisons } from '@/lib/site/compare';
 import { createFileRoute } from '@tanstack/react-router';
 import { posts } from '@/lib/site/content';
@@ -16,7 +17,6 @@ const pages: { path: string; lastmod?: string }[] = [
     { path: '/' },
     { path: '/about' },
     ...comparisons.map((entry) => ({ path: `/vs/${entry.slug}` })),
-    { path: '/family-cloud-storage' },
     { path: '/blog' },
     ...posts.map((post) => ({ path: `/blog/${post.slug}` })),
     { path: '/security' },
@@ -30,11 +30,15 @@ const pages: { path: string; lastmod?: string }[] = [
 export const Route = createFileRoute('/sitemap.xml')({
     server: {
         handlers: {
-            GET: () => {
+            GET: async () => {
                 const origin = publicOrigin();
+                // The family comparison exists only where family plans are sold.
+                const listed = (await readFamiliesSold())
+                    ? [...pages, { path: '/family-cloud-storage' }]
+                    : pages;
                 const body = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${pages
+${listed
     .map(({ path, lastmod }) =>
         lastmod
             ? `    <url><loc>${origin}${path}</loc><lastmod>${lastmod}</lastmod></url>`

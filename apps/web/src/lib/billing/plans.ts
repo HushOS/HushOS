@@ -109,8 +109,9 @@ export function startingPrice(
     if (!smallest) return null;
     const year = smallest.year && priceOf(smallest.year, currency);
     const month = smallest.month && priceOf(smallest.month, currency);
+    // The year by its month only when that month is whole and no dearer than paying monthly.
     const from =
-        year && splitsIntoMonths(year.amount)
+        year && splitsIntoMonths(year.amount) && (!month || year.amount / 12 <= month.amount)
             ? `${formatMoney(year.amount / 12, year.currency)} a month, billed yearly`
             : month
               ? `${formatMoney(month.amount, month.currency)} a month`
