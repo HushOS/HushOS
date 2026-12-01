@@ -149,12 +149,19 @@ jobs:
                       miss "The records could not be listed"
                   [ -n "$found" ] || miss "No pull request run passed this tree on this parent"
                   read -r id run <<< "$found"
-                  # This workflow, for a pull request, and passed as a whole in its latest attempt:
-                  # a record left by an attempt a re-run then failed is not trusted.
-                  verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.path) \(.event) \(.conclusion)"') ||
+                  # The pull request this commit merged, at the head it was merged from: a record
+                  # another pull request's run uploaded, or any record for a push no pull request
+                  # made, is not trusted.
+                  merged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+                      --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"$GITHUB_SHA\")][0].head.sha // empty") ||
+                      miss "The pull request merged as this commit could not be read"
+                  [ -n "$merged" ] || miss "No pull request was merged as this commit"
+                  # A run of this workflow for that pull request's head, which passed as a whole in
+                  # its latest attempt: a record left by an attempt a re-run then failed is not trusted.
+                  verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.path) \(.event) \(.conclusion) \(.head_sha)"') ||
                       miss "Run $run could not be read"
-                  [ "$verdict" = ".github/workflows/ci.yml pull_request success" ] ||
-                      miss "Run $run is not a passed pull request run of this workflow ($verdict)"
+                  [ "$verdict" = ".github/workflows/ci.yml pull_request success $merged" ] ||
+                      miss "Run $run is not a passed run of this workflow for the merged pull request's head ($verdict)"
                   gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/passed.zip" ||
                       miss "The record of run $run could not be downloaded"
                   unzip -p "$RUNNER_TEMP/passed.zip" passed > "$RUNNER_TEMP/passed" ||
