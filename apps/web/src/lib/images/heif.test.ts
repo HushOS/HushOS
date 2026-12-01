@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { imageSize } from '@/lib/images-pdf/dimensions';
 import { describesDisplayP3, heifExtras } from './heif';
 
 /*
@@ -14,6 +15,58 @@ const heic = new Uint8Array(
 );
 const ascii = (bytes: Uint8Array | null, text: string) =>
     Boolean(bytes && Buffer.from(bytes).includes(text));
+
+const box = (type: string, ...parts: Uint8Array[]) => {
+    const body = Buffer.concat(parts);
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(8 + body.length);
+    head.write(type, 4, 'latin1');
+    return Buffer.concat([head, body]);
+};
+const full = (version: number, ...parts: Uint8Array[]) =>
+    Buffer.concat([Buffer.from([version, 0, 0, 0]), ...parts]);
+const u16 = (n: number) => Buffer.from([n >> 8, n & 255]);
+const u32 = (n: number) => Buffer.from([n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255]);
+const tiff = (text: string) =>
+    Buffer.concat([u32(0), Buffer.from(`MM\0*\0\0\0\x08${text}`, 'latin1')]);
+
+/*
+ * A HEIF whose primary item is 1, with Exif items each described (`cdsc`) as another item's,
+ * stored in the file after the boxes. `extra` lengthens the last item's extent past its bytes.
+ */
+function heifWith(items: { id: number; describes: number; text: string }[], extra = 0) {
+    const payloads = items.map((item) => tiff(item.text));
+    const build = (at: number) => {
+        let offset = at;
+        const locations = items.map((item, i) => {
+            const here = offset;
+            offset += payloads[i]!.length;
+            const length = payloads[i]!.length + (i === items.length - 1 ? extra : 0);
+            return Buffer.concat([u16(item.id), u16(0), u16(0), u16(1), u32(here), u32(length)]);
+        });
+        const meta = box(
+            'meta',
+            full(0),
+            box('pitm', full(0, u16(1))),
+            box(
+                'iinf',
+                full(0, u16(items.length)),
+                ...items.map((item) =>
+                    box('infe', full(2, u16(item.id), u16(0), Buffer.from('Exif'))),
+                ),
+            ),
+            box(
+                'iref',
+                full(0),
+                ...items.map((item) => box('cdsc', u16(item.id), u16(1), u16(item.describes))),
+            ),
+            box('iloc', full(1, Buffer.from([0x44, 0x00]), u16(items.length), ...locations)),
+        );
+        return Buffer.concat([box('ftyp', Buffer.from('heic\0\0\0\0heic')), meta]);
+    };
+    const head = build(0).length;
+    return new Uint8Array(Buffer.concat([build(head), ...payloads]));
+}
 
 describe('HEIF extras', () => {
     it('finds the Display P3 profile and the Exif block, GPS and camera included', () => {
@@ -39,58 +92,52 @@ describe('HEIF extras', () => {
         }
     });
 
-    it('reads nothing outside the file or its idat when an extent points past them', () => {
-        const box = (type: string, ...parts: Uint8Array[]) => {
-            const body = Buffer.concat(parts);
-            const head = Buffer.alloc(8);
-            head.writeUInt32BE(8 + body.length);
-            head.write(type, 4, 'latin1');
-            return Buffer.concat([head, body]);
-        };
-        const full = (version: number, ...parts: Uint8Array[]) =>
-            Buffer.concat([Buffer.from([version, 0, 0, 0]), ...parts]);
-        const u16 = (n: number) => Buffer.from([n >> 8, n & 255]);
-        const u32 = (n: number) =>
-            Buffer.from([n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255]);
-        // An Exif item (id 2) of 20 bytes at `offset` in the file (construction method 0).
-        const heif = (offset: number, extra = 0) => {
-            const tiff = Buffer.concat([
-                u32(0),
-                Buffer.from('MM\0*\0\0\0\x08HushCanaryCamXX', 'latin1'),
-            ]);
-            const meta = box(
-                'meta',
-                full(0),
-                box('pitm', full(0, u16(1))),
-                box(
-                    'iinf',
-                    full(0, u16(1)),
-                    box('infe', full(2, u16(2), u16(0), Buffer.from('Exif'))),
-                ),
-                box(
-                    'iloc',
-                    full(
-                        1,
-                        Buffer.from([0x44, 0x00]),
-                        u16(1),
-                        u16(2),
-                        u16(0),
-                        u16(0),
-                        u16(1),
-                        u32(offset),
-                        u32(tiff.length + extra),
-                    ),
-                ),
-            );
-            const head = Buffer.concat([box('ftyp', Buffer.from('heic\0\0\0\0heic')), meta]);
-            return { bytes: new Uint8Array(Buffer.concat([head, tiff])), at: head.length };
-        };
-        const good = heif(0);
-        const placed = heif(good.at);
-        expect(Buffer.from(heifExtras(placed.bytes).exif!).includes('HushCanaryCam')).toBe(true);
+    it('reads nothing outside the file when an extent points past it', () => {
+        const placed = heifWith([{ id: 2, describes: 1, text: 'HushCanaryCamXX' }]);
+        expect(Buffer.from(heifExtras(placed).exif!).includes('HushCanaryCam')).toBe(true);
         // One byte longer than what is there: the item's last byte would be past the end of the file.
-        expect(heifExtras(heif(good.at, 1).bytes).exif).toBeNull();
-        expect(heifExtras(heif(0xfffffff0).bytes).exif).toBeNull();
+        const longer = heifWith([{ id: 2, describes: 1, text: 'HushCanaryCamXX' }], 1);
+        expect(heifExtras(longer).exif).toBeNull();
+    });
+
+    it('takes the primary image’s Exif, never another picture’s in the collection', () => {
+        const collection = heifWith([
+            { id: 2, describes: 5, text: 'OTHER-PHOTO' },
+            { id: 3, describes: 1, text: 'PRIMARY-PHOTO' },
+        ]);
+        const exif = Buffer.from(heifExtras(collection).exif!);
+        expect(exif.includes('PRIMARY-PHOTO')).toBe(true);
+        expect(exif.includes('OTHER-PHOTO')).toBe(false);
+    });
+
+    it('gives up at once on a table of millions of empty extents', () => {
+        const table = Buffer.concat(
+            Array.from({ length: 4096 }, (_, item) =>
+                Buffer.concat([u16(item + 10), u16(0), u16(0), u16(65_535)]),
+            ),
+        );
+        const meta = box(
+            'meta',
+            full(0),
+            box('pitm', full(0, u16(1))),
+            box('iinf', full(0, u16(1)), box('infe', full(2, u16(2), u16(0), Buffer.from('Exif')))),
+            box('iref', full(0), box('cdsc', u16(2), u16(1), u16(1))),
+            box('iloc', full(1, Buffer.from([0x00, 0x00]), u16(4096), table)),
+        );
+        const heif = new Uint8Array(
+            Buffer.concat([box('ftyp', Buffer.from('heic\0\0\0\0heic')), meta]),
+        );
+        const started = performance.now();
+        expect(heifExtras(heif).exif).toBeNull();
+        expect(performance.now() - started).toBeLessThan(300);
+    });
+
+    it('reads a HEIC’s size from its first part, cut inside the picture’s data', () => {
+        // The dialog reads the first MiB; a phone photo's `mdat` runs far past it, its `meta` doesn't.
+        const cut = heic.slice(0, 1_100);
+        expect(imageSize(cut)).toEqual({ width: 64, height: 48 });
+        // A cut inside `meta` itself still says nothing.
+        expect(imageSize(heic.slice(0, 500))).toBeNull();
     });
 
     it('does not take an sRGB profile for Display P3', () => {

@@ -311,3 +311,226 @@ mod exif {
         assert!(hushos_webp::decode_rgba(&webp).is_some());
     }
 }
+
+mod review_round_1 {
+    use super::*;
+
+    fn be16(n: u16) -> [u8; 2] {
+        n.to_be_bytes()
+    }
+    fn be32(n: u32) -> [u8; 4] {
+        n.to_be_bytes()
+    }
+    fn boxed(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+        let body: Vec<u8> = parts.concat();
+        [&be32(8 + body.len() as u32)[..], kind, &body].concat()
+    }
+    fn full(version: u8, parts: &[&[u8]]) -> Vec<u8> {
+        [&[version, 0, 0, 0][..], &parts.concat()].concat()
+    }
+    fn riff_chunks(webp: &[u8]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut at = 12;
+        while at + 8 <= webp.len() {
+            let size = u32::from_le_bytes(webp[at + 4..at + 8].try_into().unwrap()) as usize;
+            out.push(String::from_utf8_lossy(&webp[at..at + 4]).into_owned());
+            at += 8 + size + (size & 1);
+        }
+        out
+    }
+    fn le_chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = [&kind[..], &(body.len() as u32).to_le_bytes()].concat();
+        out.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+
+    /// A WebP Android's encoder makes for a Display P3 bitmap: VP8X, its profile, the picture.
+    fn webp_with_profile() -> Vec<u8> {
+        // VP8L: signature, then 14 bits width-1, 14 bits height-1 (7 x 7), no alpha.
+        let bits: u32 = 6 | (6 << 14);
+        let vp8l = [&[0x2f][..], &bits.to_le_bytes(), &[0u8; 8]].concat();
+        let mut vp8x = vec![0x20, 0, 0, 0];
+        vp8x.extend_from_slice(&6u32.to_le_bytes()[..3]);
+        vp8x.extend_from_slice(&6u32.to_le_bytes()[..3]);
+        let body = [
+            &b"WEBP"[..],
+            &le_chunk(b"VP8X", &vp8x),
+            &le_chunk(b"ICCP", b"display p3 profile"),
+            &le_chunk(b"VP8L", &vp8l),
+        ]
+        .concat();
+        [&b"RIFF"[..], &(body.len() as u32).to_le_bytes(), &body].concat()
+    }
+
+    #[test]
+    fn exif_added_to_a_webp_keeps_one_profile_before_the_picture() {
+        let exif = b"MM\0*\0\0\0\x08 camera".to_vec();
+        let out = image_add_exif(webp_with_profile(), exif).unwrap();
+        assert_eq!(riff_chunks(&out), ["VP8X", "ICCP", "VP8L", "EXIF"]);
+        assert_eq!(out.windows(18).filter(|w| *w == b"display p3 profile").count(), 1);
+    }
+
+    /// A PNG whose profile chunk holds the bytes "IDAT" before the real image data.
+    fn png_with_idat_in_a_profile() -> Vec<u8> {
+        let png = std::fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/fixtures/images/convert/wide.png"),
+        )
+        .unwrap();
+        let ihdr_end = 8 + 12 + 13;
+        let body = b"icc\0\0 IDAT inside a profile";
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(b"iCCP");
+        crc.update(body);
+        let iccp = [&be32(body.len() as u32)[..], b"iCCP", body, &crc.finalize().to_be_bytes()].concat();
+        [&png[..ihdr_end], &iccp, &png[ihdr_end..]].concat()
+    }
+
+    fn png_chunk_kinds(png: &[u8]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut at = 8;
+        while at + 12 <= png.len() {
+            let length = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+            let mut crc = crc32fast::Hasher::new();
+            crc.update(&png[at + 4..at + 8 + length]);
+            assert_eq!(
+                &png[at + 8 + length..at + 12 + length],
+                &crc.finalize().to_be_bytes(),
+                "a chunk's CRC"
+            );
+            out.push(String::from_utf8_lossy(&png[at + 4..at + 8]).into_owned());
+            at += 12 + length;
+        }
+        assert_eq!(at, png.len(), "the chunks fill the file");
+        out
+    }
+
+    #[test]
+    fn exif_goes_before_the_png_image_data_not_into_a_chunk_naming_it() {
+        let exif = b"II*\0\x08\0\0\0 camera".to_vec();
+        let out = image_add_exif(png_with_idat_in_a_profile(), exif).unwrap();
+        let kinds = png_chunk_kinds(&out);
+        assert_eq!(&kinds[..4], ["IHDR", "iCCP", "eXIf", "IDAT"]);
+    }
+
+    /// A HEIF collection: two Exif items, the first describing item 5, the second the primary (1).
+    fn heif_two_exif() -> Vec<u8> {
+        let tiff = |text: &[u8]| [&be32(0)[..], b"MM\0*\0\0\0\x08", text].concat();
+        let other = tiff(b"OTHER-PHOTO");
+        let primary = tiff(b"PRIMARY-PHOTO");
+        let infe = |id: u16| boxed(b"infe", &[&full(2, &[&be16(id), &be16(0), b"Exif", b"\0"])]);
+        let build = |at_other: u32, at_primary: u32| {
+            let iloc = boxed(
+                b"iloc",
+                &[&full(
+                    1,
+                    &[
+                        &[0x44, 0x00],
+                        &be16(2),
+                        &be16(2),
+                        &be16(0),
+                        &be16(0),
+                        &be16(1),
+                        &be32(at_other),
+                        &be32(other.len() as u32),
+                        &be16(3),
+                        &be16(0),
+                        &be16(0),
+                        &be16(1),
+                        &be32(at_primary),
+                        &be32(primary.len() as u32),
+                    ],
+                )],
+            );
+            let iref = boxed(
+                b"iref",
+                &[&full(
+                    0,
+                    &[
+                        &boxed(b"cdsc", &[&be16(2), &be16(1), &be16(5)]),
+                        &boxed(b"cdsc", &[&be16(3), &be16(1), &be16(1)]),
+                    ],
+                )],
+            );
+            let meta = boxed(
+                b"meta",
+                &[
+                    &full(0, &[]),
+                    &boxed(b"pitm", &[&full(0, &[&be16(1)])]),
+                    &boxed(b"iinf", &[&full(0, &[&be16(2), &infe(2), &infe(3)])]),
+                    &iref,
+                    &iloc,
+                ],
+            );
+            [boxed(b"ftyp", &[b"heic\0\0\0\0heic"]), meta].concat()
+        };
+        let head = build(0, 0).len() as u32;
+        [build(head, head + other.len() as u32), other, primary].concat()
+    }
+
+    #[test]
+    fn heif_exif_is_the_primary_images_not_the_first_one_listed() {
+        let tiff = image_exif(heif_two_exif()).expect("the primary's EXIF");
+        assert!(tiff.windows(13).any(|w| w == b"PRIMARY-PHOTO"));
+        assert!(!tiff.windows(11).any(|w| w == b"OTHER-PHOTO"));
+    }
+
+    #[test]
+    fn a_table_of_empty_extents_is_refused_at_once() {
+        // 4,096 items of 65,535 zero-width extents each: 268 million steps without a total bound.
+        let mut table = Vec::new();
+        for item in 0..4096u16 {
+            table.extend_from_slice(&[&be16(item + 10)[..], &be16(0), &be16(0), &be16(65_535)].concat());
+        }
+        let iloc = boxed(b"iloc", &[&full(1, &[&[0x00, 0x00], &be16(4096), &table])]);
+        let infe = boxed(b"infe", &[&full(2, &[&be16(2), &be16(0), b"Exif", b"\0"])]);
+        let meta = boxed(
+            b"meta",
+            &[
+                &full(0, &[]),
+                &boxed(b"pitm", &[&full(0, &[&be16(1)])]),
+                &boxed(b"iinf", &[&full(0, &[&be16(1), &infe])]),
+                &boxed(b"iref", &[&full(0, &[&boxed(b"cdsc", &[&be16(2), &be16(1), &be16(1)])])]),
+                &iloc,
+            ],
+        );
+        let heif = [boxed(b"ftyp", &[b"heic\0\0\0\0heic"]), meta].concat();
+        let started = std::time::Instant::now();
+        assert_eq!(image_exif(heif), None);
+        assert!(started.elapsed() < std::time::Duration::from_millis(300), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn exif_dimensions_follow_the_picture_they_describe() {
+        // Big-endian TIFF: IFD0 with one entry, the Exif IFD pointer; the Exif IFD with
+        // PixelXDimension as a LONG and PixelYDimension as a SHORT, both saying 8.
+        let mut tiff = b"MM\0*\0\0\0\x08".to_vec();
+        tiff.extend_from_slice(
+            &[&be16(1)[..], &be16(0x8769), &be16(4), &be32(1), &be32(26), &be32(0)].concat(),
+        );
+        tiff.extend_from_slice(
+            &[
+                &be16(2)[..],
+                &be16(0xA002),
+                &be16(4),
+                &be32(1),
+                &be32(8),
+                &be16(0xA003),
+                &be16(3),
+                &be32(1),
+                &be16(8),
+                &be16(0),
+                &be32(0),
+            ]
+            .concat(),
+        );
+        let out = image_exif_resize(tiff.clone(), 6000, 4000);
+        assert_eq!(&out[28 + 8..28 + 12], &be32(6000));
+        assert_eq!(&out[40 + 8..40 + 10], &be16(4000));
+        // Everything else as it was.
+        assert_eq!(out.len(), tiff.len());
+        assert_eq!(&out[..36], &tiff[..36]);
+    }
+}

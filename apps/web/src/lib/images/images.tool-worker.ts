@@ -4,12 +4,11 @@ import { RESULT_MAX_BYTES } from '@/lib/tools/protocol';
 import { serveTool, ToolError, type RangeSource, type ToolContext } from '@/lib/tools/worker';
 import { BrowserCannotDecode, decodeInBrowser } from './browser-decode';
 import {
-    configureVips,
     ImageRefused,
     openBytes,
     openPixels,
     sniffImage,
-    vipsEnvironment,
+    startVips,
     VIPS_KINDS,
     type Vips as VipsModule,
 } from './engine';
@@ -69,19 +68,7 @@ let vips: VipsModule | null = null;
 async function engine(module: WebAssembly.Module | undefined) {
     if (vips) return vips;
     if (!module) throw new Error('No image engine was given.');
-    vips = await Vips({
-        // The page compiled it: nothing is fetched here (the worker's policy allows nothing).
-        instantiateWasm(imports, done) {
-            void WebAssembly.instantiate(module, imports).then((instance) =>
-                done(instance, module),
-            );
-            return {};
-        },
-        preRun: [vipsEnvironment],
-        print: () => {},
-        printErr: () => {},
-    });
-    configureVips(vips);
+    vips = await startVips(Vips, module);
     return vips;
 }
 

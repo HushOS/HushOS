@@ -182,6 +182,7 @@ pub(crate) fn webp_extended(
         return None;
     }
     let mut image = Vec::new();
+    let mut xmp: Option<&[u8]> = None;
     let mut alpha = false;
     let mut at = 12;
     while at + 8 <= simple.len() {
@@ -192,7 +193,12 @@ pub(crate) fn webp_extended(
             return None;
         }
         match kind {
+            // The extended header is made again below; a profile or EXIF already there is replaced,
+            // never written twice (a reader may take either), and XMP keeps its place at the end.
             b"VP8X" => {}
+            b"ICCP" if icc.is_some() => {}
+            b"EXIF" if exif.is_some() => {}
+            b"XMP " => xmp = Some(&simple[at + 8..end]),
             b"ALPH" => {
                 alpha = true;
                 chunk(&mut image, kind, &simple[at + 8..end]);
@@ -216,6 +222,9 @@ pub(crate) fn webp_extended(
     if exif.is_some() {
         flags |= 0x08;
     }
+    if xmp.is_some() {
+        flags |= 0x04;
+    }
     let mut vp8x = vec![flags, 0, 0, 0];
     vp8x.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
     vp8x.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
@@ -227,6 +236,9 @@ pub(crate) fn webp_extended(
     body.extend_from_slice(&image);
     if let Some(exif) = exif {
         chunk(&mut body, b"EXIF", exif);
+    }
+    if let Some(xmp) = xmp {
+        chunk(&mut body, b"XMP ", xmp);
     }
     let mut out = b"RIFF".to_vec();
     out.extend_from_slice(&u32::try_from(body.len()).ok()?.to_le_bytes());
@@ -313,7 +325,7 @@ pub fn image_add_exif(encoded: Vec<u8>, exif: Vec<u8>) -> Result<Vec<u8>, ImageC
     }
     if encoded.starts_with(b"\x89PNG\r\n\x1a\n") {
         // Before the image data, as the PNG extension says eXIf must be.
-        let idat = find(&encoded, b"IDAT").filter(|&at| at >= 12).ok_or_else(|| refused("damaged"))? - 4;
+        let idat = png_idat(&encoded).ok_or_else(|| refused("damaged"))?;
         let mut chunk = Vec::with_capacity(exif.len() + 12);
         chunk.extend_from_slice(&(exif.len() as u32).to_be_bytes());
         chunk.extend_from_slice(b"eXIf");
@@ -339,8 +351,18 @@ pub fn image_add_exif(encoded: Vec<u8>, exif: Vec<u8>) -> Result<Vec<u8>, ImageC
     Err(refused("damaged"))
 }
 
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+/// Where a PNG's first IDAT chunk starts (its length field), walking the chunks by their lengths:
+/// the bytes "IDAT" inside another chunk (a profile, a CRC) are never taken for it.
+fn png_idat(bytes: &[u8]) -> Option<usize> {
+    let mut at = 8;
+    while at + 12 <= bytes.len() {
+        let length = u32::from_be_bytes(bytes[at..at + 4].try_into().ok()?) as usize;
+        if &bytes[at + 4..at + 8] == b"IDAT" {
+            return Some(at);
+        }
+        at = at.checked_add(12)?.checked_add(length)?;
+    }
+    None
 }
 
 /// The TIFF of the first APP1 "Exif\0\0" before the first scan.
@@ -444,17 +466,80 @@ fn upright(tiff: &mut [u8]) {
     }
 }
 
-/// HEIF's `Exif` item (the first one), past its 32-bit offset to the TIFF header.
+/// `tiff` (an EXIF block) with its Exif IFD's PixelXDimension and PixelYDimension (0xA002, 0xA003)
+/// set to the picture it now describes, where they are there: a block copied from the source, or
+/// written by an encoder for another picture, would otherwise give the wrong size.
+///
+/// ```
+/// assert_eq!(hushos_core::image_exif_resize(b"no".to_vec(), 1, 1), b"no".to_vec());
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn image_exif_resize(tiff: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
+    let mut tiff = tiff;
+    let little = tiff.starts_with(b"II");
+    if !(little || tiff.starts_with(b"MM")) {
+        return tiff;
+    }
+    let u16_at = |t: &[u8], at: usize| -> Option<u16> {
+        let b: [u8; 2] = t.get(at..at + 2)?.try_into().ok()?;
+        Some(if little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+    };
+    let u32_at = |t: &[u8], at: usize| -> Option<u32> {
+        let b: [u8; 4] = t.get(at..at + 4)?.try_into().ok()?;
+        Some(if little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+    };
+    let entries = |t: &[u8], ifd: usize| -> Vec<usize> {
+        let count = u16_at(t, ifd).map_or(0, usize::from).min(512);
+        (0..count).map(|entry| ifd + 2 + entry * 12).filter(|&at| at + 12 <= t.len()).collect()
+    };
+    let Some(ifd0) = u32_at(&tiff, 4).map(|at| at as usize) else { return tiff };
+    let Some(exif_ifd) = entries(&tiff, ifd0)
+        .into_iter()
+        .find(|&at| u16_at(&tiff, at) == Some(0x8769))
+        .and_then(|at| u32_at(&tiff, at + 8))
+    else {
+        return tiff;
+    };
+    for at in entries(&tiff, exif_ifd as usize) {
+        let value = match u16_at(&tiff, at) {
+            Some(0xA002) => width,
+            Some(0xA003) => height,
+            _ => continue,
+        };
+        if u32_at(&tiff, at + 4) != Some(1) {
+            continue;
+        }
+        match u16_at(&tiff, at + 2) {
+            // SHORT, left-justified in the value field.
+            Some(3) if value <= u32::from(u16::MAX) => {
+                let bytes = if little { (value as u16).to_le_bytes() } else { (value as u16).to_be_bytes() };
+                tiff[at + 8..at + 10].copy_from_slice(&bytes);
+            }
+            Some(4) => {
+                let bytes = if little { value.to_le_bytes() } else { value.to_be_bytes() };
+                tiff[at + 8..at + 12].copy_from_slice(&bytes);
+            }
+            _ => {}
+        }
+    }
+    tiff
+}
+
+/// HEIF's `Exif` item for the primary image: the one whose `cdsc` reference in `iref` names the
+/// item `pitm` names, so another picture's camera or place in a collection never comes along.
 fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {
     let top = heif_boxes(bytes, 0, bytes.len())?;
     let meta = top.iter().find(|b| &b.0 == b"meta")?;
     let inner = heif_boxes(bytes, meta.1 + 4, meta.2)?;
     let get = |kind: &[u8; 4]| inner.iter().find(|b| &b.0 == kind).copied();
+    let pitm = get(b"pitm")?;
+    let primary = read_be(bytes, pitm.1 + 4, if *bytes.get(pitm.1)? == 0 { 2 } else { 4 }, pitm.2)?;
     let iinf = get(b"iinf")?;
     let iloc = get(b"iloc")?;
+    let iref = get(b"iref")?;
     let version = *bytes.get(iinf.1)?;
     let entries = heif_boxes(bytes, iinf.1 + 4 + if version == 0 { 2 } else { 4 }, iinf.2)?;
-    let mut id = None;
+    let mut exif_items = Vec::new();
     for infe in entries.iter().filter(|b| &b.0 == b"infe") {
         let version = *bytes.get(infe.1)?;
         if version < 2 {
@@ -464,14 +549,27 @@ fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {
         let item = read_be(bytes, infe.1 + 4, width, infe.2)?;
         let kind = bytes.get(infe.1 + 4 + width + 2..infe.1 + 4 + width + 6)?;
         if kind == b"Exif" {
-            id = Some(item);
-            break;
+            exif_items.push(item);
         }
     }
-    let payload = heif_item(bytes, iloc, get(b"idat"), id?)?;
+    // iref: a full box of references, each `from` item to `count` items, ids 16-bit (version 0) or 32.
+    let id_width = if *bytes.get(iref.1)? == 0 { 2 } else { 4 };
+    let id =
+        heif_boxes(bytes, iref.1 + 4, iref.2)?.into_iter().filter(|r| &r.0 == b"cdsc").find_map(|r| {
+            let from = read_be(bytes, r.1, id_width, r.2)?;
+            let count = read_be(bytes, r.1 + id_width, 2, r.2)? as usize;
+            let describes_primary = (0..count)
+                .any(|i| read_be(bytes, r.1 + id_width + 2 + i * id_width, id_width, r.2) == Some(primary));
+            (exif_items.contains(&from) && describes_primary).then_some(from)
+        })?;
+    let payload = heif_item(bytes, iloc, get(b"idat"), id)?;
     let skip = read_be(&payload, 0, 4, payload.len())? as usize;
     payload.get(4usize.checked_add(skip)?..).map(<[u8]>::to_vec)
 }
+
+/// The most extents `iloc` may list across all its items: a table of zero-width fields could
+/// otherwise make millions of steps out of a few bytes.
+const HEIF_EXTENTS_MAX: u64 = 4096;
 
 type HeifBox = ([u8; 4], usize, usize);
 
@@ -530,6 +628,7 @@ fn heif_item(bytes: &[u8], iloc: HeifBox, idat: Option<HeifBox>, id: u64) -> Opt
     if items > 4096 {
         return None;
     }
+    let mut extents_seen = 0u64;
     for _ in 0..items {
         let item = read_be(bytes, at, id_width, end)?;
         at += id_width;
@@ -544,13 +643,21 @@ fn heif_item(bytes: &[u8], iloc: HeifBox, idat: Option<HeifBox>, id: u64) -> Opt
         at += 2 + base_size;
         let extents = read_be(bytes, at, 2, end)?;
         at += 2;
+        extents_seen += extents;
+        if extents_seen > HEIF_EXTENTS_MAX {
+            return None;
+        }
+        let wanted = item == id;
         let mut parts = Vec::new();
         for _ in 0..extents {
             at += index_size;
             let offset = read_be(bytes, at, offset_size, end)?;
             let length = read_be(bytes, at + offset_size, length_size, end)?;
             at += offset_size + length_size;
-            parts.push((base.checked_add(offset)?, length));
+            // Another item's extents are stepped over, never kept.
+            if wanted {
+                parts.push((base.checked_add(offset)?, length));
+            }
         }
         if item != id {
             continue;

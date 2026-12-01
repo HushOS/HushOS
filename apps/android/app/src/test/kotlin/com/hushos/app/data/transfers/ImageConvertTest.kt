@@ -9,6 +9,8 @@ import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -60,6 +62,36 @@ class ImageConvertTest {
             val jpeg = imageAddExif(fixture("quadrants-420.jpg"), exif)
             assertArrayEquals(exif, imageExif(jpeg))
         }
+    }
+
+    @Test
+    fun theEncodersOutputStopsAtItsLimitWithoutGrowingPastIt() {
+        val out = ImageConvert.BoundedBytes(100_000)
+        val piece = ByteArray(30_000) { it.toByte() }
+        repeat(3) { out.write(piece, 0, piece.size) }
+        assertEquals(90_000, out.bytes().size)
+        // One more byte than the limit allows fails, and keeps failing: compress swallows the first.
+        assertThrows(java.io.IOException::class.java) { out.write(piece, 0, 10_001) }
+        assertTrue(out.overflowed)
+        assertThrows(java.io.IOException::class.java) { out.write(1) }
+        // Exactly the limit fits, handed back without a copy past it.
+        val full = ImageConvert.BoundedBytes(65_536 * 3)
+        repeat(3) { full.write(ByteArray(65_536), 0, 65_536) }
+        assertEquals(65_536 * 3, full.bytes().size)
+        assertTrue(!full.overflowed)
+    }
+
+    @Test
+    fun aFailedRunSaysWhatMayStillBeThere() {
+        val reason = ImageConvertRefused("“b.jpg” is damaged, or isn’t an image HushOS can convert.")
+        val left = SaveRunStopped(SaveRunStopped.Reason.FAILED, "Some of what was made may still be there.", SaveCleanup.LEFT)
+        assertEquals("“b.jpg” is damaged, or isn’t an image HushOS can convert. Some of what was made may still be there.",
+            ImageConvert.stoppedWith(reason, left).message)
+        // Cleaned up: the refusal alone.
+        val clean = SaveRunStopped(SaveRunStopped.Reason.FAILED, "Nothing was saved.", SaveCleanup.DELETED)
+        assertSame(reason, ImageConvert.stoppedWith(reason, clean))
+        // A cancel says how the clean-up ended, whatever it was.
+        assertSame(left, ImageConvert.stoppedWith(kotlinx.coroutines.CancellationException(), left))
     }
 
     @Test

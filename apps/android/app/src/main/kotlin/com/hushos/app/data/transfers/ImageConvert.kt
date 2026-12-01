@@ -18,7 +18,8 @@ import com.hushos.core.imageConvertLimits
 import com.hushos.core.imageConvertSize
 import com.hushos.core.imageConvertedName
 import com.hushos.core.imageExif
-import java.io.ByteArrayOutputStream
+import com.hushos.core.imageExifResize
+import com.hushos.core.toolFailedMessage
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicReference
 
@@ -65,6 +66,7 @@ object ImageConvert {
         "too-many-pixels" -> "“$name” is too large to convert on this phone."
         "too-large-source" -> "“$name” is larger than 64 MB, too large to convert here."
         "too-large" -> "“$name” would be larger than 256 MB converted. Choose a smaller size or another format."
+        "too-large-here" -> "“$name” would be too large converted to hold on this phone. Choose a smaller size or another format."
         else -> "“$name” is damaged, or isn’t an image HushOS can convert."
     }
 
@@ -89,7 +91,8 @@ object ImageConvert {
      * One image converted, synchronously (a tool run's work): refused past `maxPixels` by its header,
      * before a pixel is decoded. `check` is called between steps, so a stopped run ends there.
      */
-    fun convert(bytes: ByteArray, format: ImageFormat, longest: UInt?, strip: Boolean, maxPixels: Long, check: () -> Unit = {}): Converted {
+    fun convert(bytes: ByteArray, format: ImageFormat, longest: UInt?, strip: Boolean, maxPixels: Long,
+                maxOutput: Long = RESULT_MAX_BYTES.toLong(), check: () -> Unit = {}): Converted {
         var size: ConvertedSize? = null
         val bitmap = try {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
@@ -108,32 +111,21 @@ object ImageConvert {
         val made = size!!
         try {
             check()
-            val encoded = ByteArrayOutputStream()
-            val ok = when (format) {
-                ImageFormat.JPEG -> onWhite(bitmap).let { flat ->
-                    try {
-                        flat.compress(Bitmap.CompressFormat.JPEG, QUALITY, encoded)
-                    } finally {
-                        if (flat !== bitmap) flat.recycle()
-                    }
-                }
-                ImageFormat.PNG -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, encoded)
-                ImageFormat.WEBP -> {
-                    val lossless = ImagesPdf.Images.isPng(bytes) || bytes.startsWith("GIF8") || bytes.startsWith("BM")
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        bitmap.compress(if (lossless) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY,
-                            if (lossless) 100 else QUALITY, encoded)
-                    } else {
-                        // Android 10: quality 100 is lossless, anything less lossy.
-                        @Suppress("DEPRECATION")
-                        bitmap.compress(Bitmap.CompressFormat.WEBP, if (lossless) 100 else QUALITY, encoded)
-                    }
-                }
+            // Bounded while the encoder writes, not after: the app's heap holds the result, and a copy of it with its Exif.
+            val encoded = BoundedBytes(minOf(maxOutput, RESULT_MAX_BYTES.toLong()).toInt())
+            // Bitmap.compress either swallows the stream's refusal (false) or passes it on: the same either way.
+            val ok = try {
+                compress(bitmap, format, lossless = ImagesPdf.Images.isPng(bytes) || bytes.startsWith("GIF8") || bytes.startsWith("BM"), encoded)
+            } catch (error: java.io.IOException) {
+                if (!encoded.overflowed) throw error
+                false
             }
+            if (encoded.overflowed) throw Refused(if (maxOutput < RESULT_MAX_BYTES) "too-large-here" else "too-large")
             if (!ok) throw Refused("damaged")
             check()
-            var out = encoded.toByteArray()
-            if (!strip) imageExif(bytes)?.let { exif ->
+            var out = encoded.bytes()
+            // The source's Exif, its size made this picture's (upright, perhaps resized).
+            if (!strip) imageExif(bytes)?.let { imageExifResize(it, made.width, made.height) }?.let { exif ->
                 out = try {
                     imageAddExif(out, exif)
                 } catch (_: ImageConvertException) {
@@ -147,7 +139,56 @@ object ImageConvert {
         }
     }
 
+    /*
+     * The encoder's output, never past `limit`: the buffer grows no further than that (so the heap
+     * holds at most twice it while it grows, and again while the result is copied out), and a write
+     * past it fails. Bitmap.compress swallows a stream's exception and returns false, so the overflow
+     * is kept here to say why.
+     */
+    class BoundedBytes(private val limit: Int) : java.io.OutputStream() {
+        private var buffer = ByteArray(minOf(limit, 1 shl 16))
+        private var count = 0
+        var overflowed = false
+            private set
+
+        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (overflowed || len > limit - count) {
+                overflowed = true
+                throw java.io.IOException("Over $limit bytes.")
+            }
+            if (count + len > buffer.size) {
+                buffer = buffer.copyOf(minOf(limit.toLong(), maxOf(buffer.size * 2L, (count + len).toLong())).toInt())
+            }
+            b.copyInto(buffer, count, off, off + len)
+            count += len
+        }
+
+        /* What was written, exactly: the buffer itself when it is full, else one copy. */
+        fun bytes(): ByteArray = if (count == buffer.size) buffer else buffer.copyOf(count)
+    }
+
     private fun ByteArray.startsWith(text: String) = size >= text.length && text.withIndex().all { (i, c) -> this[i] == c.code.toByte() }
+
+    private fun compress(bitmap: Bitmap, format: ImageFormat, lossless: Boolean, out: java.io.OutputStream): Boolean = when (format) {
+        ImageFormat.JPEG -> onWhite(bitmap).let { flat ->
+            try {
+                flat.compress(Bitmap.CompressFormat.JPEG, QUALITY, out)
+            } finally {
+                if (flat !== bitmap) flat.recycle()
+            }
+        }
+        ImageFormat.PNG -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        ImageFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            bitmap.compress(if (lossless) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY,
+                if (lossless) 100 else QUALITY, out)
+        } else {
+            // Android 10: quality 100 is lossless, anything less lossy.
+            @Suppress("DEPRECATION")
+            bitmap.compress(Bitmap.CompressFormat.WEBP, if (lossless) 100 else QUALITY, out)
+        }
+    }
 
     /* A JPEG holds no transparency: drawn on white, in the image's own colour space. */
     private fun onWhite(bitmap: Bitmap): Bitmap {
@@ -198,7 +239,10 @@ object ImageConvert {
                                         reader.readAt(offset.toULong(), length.toULong())
                                     }
                                 }
-                                val converted = convert(bytes, format, longest, strip, maxPixels) { control.progress() }
+                                // A third of the heap for the result, as One PDF's writer: the source has another third.
+                                val converted = convert(bytes, format, longest, strip, maxPixels, maxOutput = heapBytes / 6) {
+                                    control.progress()
+                                }
                                 // Waits while the process holds 512 MB of results not yet uploaded.
                                 lease.take(converted.bytes.size.toULong(), ToolRuns.budget.produce(converted.bytes.size.toULong(), control))
                                 converted
@@ -226,9 +270,22 @@ object ImageConvert {
         } catch (error: Throwable) {
             val how = run.cancel()
             stopped(how)
-            if (error is kotlinx.coroutines.CancellationException || error is ImagesPdf.StoppedWhileSaving) throw how
-            throw error
+            throw stoppedWith(error, how)
         }
+    }
+
+    /*
+     * What a failed run throws: a cancel, how its clean-up ended; a refusal, itself, with what may
+     * still be there when the clean-up couldn't remove everything saved before it.
+     */
+    fun stoppedWith(error: Throwable, how: SaveRunStopped): Throwable {
+        if (error is kotlinx.coroutines.CancellationException || error is ImagesPdf.StoppedWhileSaving) return how
+        if (how.sessionRefused) return how
+        if (error is NotAuthenticated) return error
+        if (how.cleanup != SaveCleanup.LEFT) return error
+        val reason = (error as? ImageConvertRefused)?.message ?: SaveRuns.reason(error) ?: (error as? ToolFailed)?.message
+            ?: toolFailedMessage()
+        return ImageConvertRefused("$reason ${how.message}")
     }
 }
 

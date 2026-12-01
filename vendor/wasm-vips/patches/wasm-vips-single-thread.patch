@@ -19,9 +19,13 @@ diff -ru wa/src/bindings/utils.cpp wb/src/bindings/utils.cpp
  }  // namespace vips
 diff -ru wa/src/meson.build wb/src/meson.build
 --- wa/src/meson.build	2026-12-01 11:29:30
-+++ wb/src/meson.build	2026-12-01 12:17:20
-@@ -88,7 +88,8 @@
-     '-sINITIAL_MEMORY=256MB',
++++ wb/src/meson.build	2026-12-01 16:07:27
+@@ -85,10 +85,11 @@
+     '-sMODULARIZE',
+     '-sEXPORT_NAME=Vips',
+     '-sEXIT_RUNTIME',
+-    '-sINITIAL_MEMORY=256MB',
++    '-sINITIAL_MEMORY=64MB',
      '-sSTACK_SIZE=256KB',
      '-sALLOW_MEMORY_GROWTH',
 -    '-sGROWABLE_ARRAYBUFFERS',
@@ -30,18 +34,20 @@ diff -ru wa/src/meson.build wb/src/meson.build
      '-sALLOW_TABLE_GROWTH',
      '-sTEXTDECODER=2',
      '-sASSERTIONS=@0@'.format(get_option('debug') ? '2' : '0'),
-@@ -97,6 +98,10 @@
+@@ -97,6 +98,12 @@
      '-sEXPORTED_RUNTIME_METHODS=FS,ENV,deletionQueue,addFunction,setAutoDeleteLater,setDelayFunction',
      '-sEXCEPTION_STACK_TRACES',
      '-sBINARYEN_EXTRA_PASSES=--emit-target-features',
 +    # HushOS: no eval or new Function (embind's invokers are made without them),
 +    # so the glue runs where script-src allows only 'wasm-unsafe-eval'.
 +    '-sDYNAMIC_EXECUTION=0',
-+    '-sMAXIMUM_MEMORY=2GB',
++    # HushOS: the heap may never pass a tools run's 512 MiB budget (docs/file-tools-design.md,
++    # section 3, Memory): a malloc past it returns null and the conversion is refused, the tab unharmed.
++    '-sMAXIMUM_MEMORY=512MB',
  ]
  
  if get_option('optimization') not in ['0', 'g']
-@@ -123,14 +128,13 @@
+@@ -123,14 +130,13 @@
      # two concurrent pipelines, we need to double that number. Therefore, build with:
      # `-sPTHREAD_POOL_SIZE='Math.max(navigator.hardwareConcurrency, 6)'`.
      # Only needed on the web, pthreads on Node.js can be spawned synchronously without waiting for an event loop tick.

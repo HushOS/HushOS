@@ -1,4 +1,5 @@
-import type { Pixels } from './engine';
+import { imageSize } from '@/lib/images-pdf/dimensions';
+import { ImageRefused, type Pixels } from './engine';
 import { heifExtras } from './heif';
 
 /*
@@ -27,6 +28,11 @@ export async function decodeInBrowser(
     maxPixels: number,
     p3Profile: () => Uint8Array,
 ): Promise<Pixels> {
+    // The size from the file's own header, before the browser decodes a pixel: past the cap, or
+    // unreadable, the image is refused here; a decoder handed it would allocate it all first.
+    const declared = imageSize(bytes);
+    if (!declared) throw new ImageRefused('damaged');
+    if (declared.width * declared.height > maxPixels) throw new RangeError('too-many-pixels');
     const extras = heif ? heifExtras(bytes) : { icc: null, wide: false, exif: null };
     let bitmap: ImageBitmap;
     try {

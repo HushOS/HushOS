@@ -109,12 +109,16 @@ public enum ImageConvert {
         case .png:
             encoded = try write(image, type: UTType.png, metadata: metadata, quality: nil)
         case .webp:
-            let rgba = try unpremultipliedRGBA(image)
-            let exif = try metadata.flatMap { try exifBlock($0) }
+            // Tagged with the space the pixels were drawn in, never a grey or CMYK source's own.
+            let (rgba, space) = try unpremultipliedRGBA(image)
+            // The tiny JPEG's 8 x 8 written over by this picture's size.
+            let exif = try metadata.flatMap { try exifBlock($0) }.map {
+                imageExifResize(tiff: $0, width: UInt32(image.width), height: UInt32(image.height))
+            }
             do {
                 encoded = try imageWebpEncode(
                     rgba: rgba, width: UInt32(image.width), height: UInt32(image.height), lossless: lossless,
-                    quality: Float(quality * 100), icc: image.colorSpace?.copyICCData() as Data?, exif: exif)
+                    quality: Float(quality * 100), icc: space.copyICCData() as Data?, exif: exif)
             } catch ImageConvertError.Refused(let code) {
                 throw Refused(code: code)
             }
@@ -209,8 +213,11 @@ public enum ImageConvert {
         return drawn
     }
 
-    /* The pixels as libwebp takes them: RGBA, not premultiplied, in the image's own colour space. */
-    static func unpremultipliedRGBA(_ image: CGImage) throws -> Data {
+    /*
+     * The pixels as libwebp takes them: RGBA, not premultiplied, in the image's own colour space
+     * when it is RGB, else sRGB; with the space they were drawn in, which the output is tagged with.
+     */
+    static func unpremultipliedRGBA(_ image: CGImage) throws -> (Data, CGColorSpace) {
         let width = image.width, height = image.height
         let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
         var rgba = Data(count: width * height * 4)
@@ -233,7 +240,7 @@ public enum ImageConvert {
                 }
             }
         }
-        return rgba
+        return (rgba, space)
     }
 }
 
@@ -317,10 +324,20 @@ extension ImageConvert {
             _ = await TextSave.end(run)
             return saved
         } catch {
-            let stopped = await run.cancel()
-            if error is ToolCancelled || error is CancellationError { throw stopped }
-            throw error
+            throw stopped(error, await run.cancel())
         }
+    }
+
+    /*
+     * What a failed run says: a cancel, how its clean-up ended; a refusal, itself, with what may
+     * still be there when the clean-up couldn't remove everything saved before it.
+     */
+    static func stopped(_ error: Error, _ stopped: SaveRunStopped) -> Error {
+        if error is ToolCancelled || error is CancellationError { return stopped }
+        if stopped.refusedSession != nil { return stopped }
+        guard stopped.cleanup == .left else { return error }
+        let reason = (error as? ImageConvertRefused)?.message ?? (error as? ToolFailed)?.message ?? ErrorWords.say(error) ?? toolFailedMessage()
+        return ImageConvertRefused("\(reason) \(stopped.message)")
     }
 
     final class Refusal: @unchecked Sendable {

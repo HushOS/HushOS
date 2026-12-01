@@ -69,6 +69,8 @@ def main():
     )
     # Upright already, sRGB (no profile), 4:2:0.
     quadrants(64, 48).save(os.path.join(HERE, "quadrants-420.jpg"), quality=95, subsampling=2)
+    # And 4:2:2, which libvips can't write: converting it must keep all its chroma (4:4:4), not 4:2:0.
+    quadrants(64, 48).save(os.path.join(HERE, "quadrants-422.jpg"), quality=95, subsampling=1)
     # 300 x 200, for resizing: never enlarged, the aspect kept.
     quadrants(300, 200).save(os.path.join(HERE, "wide.png"))
     # Left half transparent, right half opaque blue.

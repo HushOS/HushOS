@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { S3Client, SQL } from 'bun';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import Vips from 'wasm-vips';
+import { heifExtras } from '../apps/web/src/lib/images/heif';
 import { e2eDatabase, grip, newPersistentContext, registerAccount, rightClick } from './helpers';
 
 /*
@@ -223,7 +224,10 @@ test('HEIC converts where the browser decodes it, and is refused in words elsewh
     expect([out.image.width, out.image.height]).toEqual([48, 64]);
     near(out.pixel(4, 4), BLUE, 40);
     expect(out.field('exif-ifd3-GPSLatitude')).toMatch(/^51\/1 30\/1 /);
-    expect(out.profile()?.includes('Display P3', 0, 'utf16le') ?? false).toBe(true);
+    // The HEIC's own profile, byte for byte: not another one that also happens to be Display P3.
+    const { icc } = heifExtras(new Uint8Array(readFileSync(join(FIXTURES, 'quadrants.heic'))));
+    expect(icc).not.toBeNull();
+    expect(out.profile()?.equals(Buffer.from(icc!))).toBe(true);
 });
 
 test('a header of 400 megapixels is refused before anything is made', async () => {

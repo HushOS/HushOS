@@ -24,9 +24,91 @@ export type SourceKind = 'jpeg' | 'png' | 'webp' | 'gif' | 'heif' | 'bmp' | 'oth
 
 /* Why an image was refused, as a code the page puts into words. */
 export class ImageRefused extends Error {
-    constructor(readonly reason: 'damaged' | 'too-many-pixels' | 'too-large') {
+    constructor(readonly reason: 'damaged' | 'too-many-pixels' | 'too-large' | 'too-much-memory') {
         super(reason);
     }
+}
+
+/*
+ * The WebAssembly heap is capped at a tools run's 512 MiB (vendor/wasm-vips: -sMAXIMUM_MEMORY;
+ * docs/file-tools-design.md, section 3, Memory), so a conversion past it fails rather than taking
+ * the tab with it. Each image is planned before a pixel is decoded, and refused in words when it
+ * would not fit in what the runtime and libvips leave of it (they start in 64 MiB).
+ */
+export const HEAP_CAP_BYTES = 512 * 1024 * 1024;
+export const PLAN_BYTES = 448 * 1024 * 1024;
+const MiB = 1024 * 1024;
+
+export type Plan = {
+    /* What of the input sits in the heap whole: the browser's pixels, or a WebP or GIF file. */
+    inputBytes: number;
+    /* The decoded source held whole, for a turn or an edit; nothing when it is read in order. */
+    heldBytes: number;
+    outPixels: number;
+    /* With alpha or without. */
+    outBands: number;
+    format: ImageFormat;
+    lossless: boolean;
+};
+
+/*
+ * A conversion's peak use of the heap, from what was measured at 12 to 48 megapixels (each figure
+ * at or above it; docs/file-tools-design.md, "As built: (e)"): JPEG and PNG are decoded and written
+ * a strip at a time, straight out to JavaScript, so they take little beyond the pipeline's 64 MiB.
+ * libwebp holds the whole picture: about 12.5 bytes a pixel lossy (15.5 with alpha); lossless took
+ * 300 MiB from a megapixel and a half whatever the size, then about 120 bytes a pixel (80 MiB more
+ * with alpha).
+ */
+export function planBytes(plan: Plan) {
+    const alpha = plan.outBands === 4;
+    const encoder =
+        plan.format !== 'webp'
+            ? 0
+            : plan.lossless
+              ? Math.max(300 * MiB, plan.outPixels * 120) + (alpha ? 80 * MiB : 0)
+              : plan.outPixels * (alpha ? 15.5 : 12.5);
+    return 64 * MiB + plan.inputBytes + plan.heldBytes + encoder;
+}
+
+/* The module's heap, kept when it starts, so the browser's pixels are copied in once. */
+const heaps = new WeakMap<object, WebAssembly.Memory>();
+
+/* What the module's memory has grown to, which it never gives back: the tests hold conversions to the cap by it. */
+export function heapBytes(vips: Vips) {
+    return heaps.get(vips)?.buffer.byteLength ?? 0;
+}
+
+/*
+ * Starts libvips from its compiled WebAssembly (the worker's, compiled on the page; the tests' read
+ * from the package), keeping hold of its memory.
+ */
+export async function startVips(
+    factory: typeof VipsFactory,
+    module: WebAssembly.Module,
+    quiet = true,
+): Promise<Vips> {
+    let memory: WebAssembly.Memory | undefined;
+    const vips = await factory({
+        // Compiled already: nothing is fetched here (the worker's policy allows nothing).
+        instantiateWasm(
+            imports: WebAssembly.Imports,
+            done: (instance: WebAssembly.Instance) => void,
+        ) {
+            void WebAssembly.instantiate(module, imports).then((instance) => {
+                memory = Object.values(instance.exports).find(
+                    (value): value is WebAssembly.Memory => value instanceof WebAssembly.Memory,
+                );
+                done(instance);
+            });
+            return {};
+        },
+        preRun: [vipsEnvironment],
+        ...(quiet ? { print: () => {}, printErr: () => {} } : {}),
+    } as unknown as Parameters<typeof VipsFactory>[0]);
+    if (!memory) throw new Error('libvips started without its memory.');
+    heaps.set(vips, memory);
+    configureVips(vips);
+    return vips;
 }
 
 export function sniffImage(bytes: Uint8Array): SourceKind {
@@ -93,9 +175,38 @@ export function configureVips(vips: Vips) {
 /* JPEG at quality 92, as editing saves (editing-design.md, "The engine"); WebP the same where it is lossy. */
 export const QUALITY = 92;
 
-type Scope = { made: Image[] };
+type Source = InstanceType<Vips['SourceCustom']>;
 
-function track<T extends Image>(scope: Scope, image: T): T {
+/* What one open image made, freed together at close: libvips images, the sources they read, and the pixels copied in. */
+type Scope = { vips: Vips; made: (Image | Source)[]; pixels?: number };
+
+type Allocator = { ___libc_malloc(size: number): number; ___libc_free(pointer: number): void };
+
+/*
+ * The bytes as a source libvips reads a piece at a time (and seeks in), rather than copies in the
+ * heap: a 30 MB photo costs the heap nothing until it is decoded, and a JPEG or PNG read in order
+ * never more than a strip of it. WebP and GIF are decoded from the whole file, which libvips then
+ * reads into the heap once.
+ */
+function sourceOf(vips: Vips, scope: Scope, bytes: Uint8Array) {
+    const source = track(scope, new vips.SourceCustom());
+    let at = 0;
+    source.onRead = (length: number) => {
+        const chunk = bytes.subarray(at, at + length);
+        at += chunk.byteLength;
+        // The end is said with nothing at all: an empty array is read as more to come.
+        return chunk.byteLength ? chunk : undefined;
+    };
+    source.onSeek = (offset: number, whence: number) => {
+        const to = whence === 0 ? offset : whence === 1 ? at + offset : bytes.byteLength + offset;
+        if (to < 0 || to > bytes.byteLength) return -1;
+        at = to;
+        return at;
+    };
+    return source;
+}
+
+function track<T extends Image | Source>(scope: Scope, image: T): T {
     scope.made.push(image);
     return image;
 }
@@ -107,6 +218,35 @@ function release(scope: Scope) {
         } catch {
             // Already scheduled for deletion by embind: nothing left to free here.
         }
+    if (scope.pixels) {
+        // Last: nothing reads them once the images are gone.
+        (scope.vips as unknown as Allocator).___libc_free(scope.pixels);
+        scope.pixels = undefined;
+    }
+}
+
+/* Encoded straight out to JavaScript as libvips writes it, never gathered in the heap. */
+function writeOut(vips: Vips, image: Image, suffix: string, options: object) {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const target = new vips.TargetCustom();
+    try {
+        target.onWrite = (data: Uint8Array) => {
+            chunks.push(data.slice());
+            size += data.byteLength;
+            return data.byteLength;
+        };
+        image.writeToTarget(target, suffix, options);
+    } finally {
+        target.delete();
+    }
+    const out = new Uint8Array(size);
+    let at = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, at);
+        at += chunk.byteLength;
+    }
+    return out;
 }
 
 /*
@@ -133,24 +273,40 @@ export type Opened = {
 export function openBytes(vips: Vips, bytes: Uint8Array, maxPixels: number): Opened {
     const kind = sniffImage(bytes);
     if (!VIPS_KINDS.has(kind)) throw new ImageRefused('damaged');
-    const scope: Scope = { made: [] };
+    /*
+     * WebP and GIF are read whole into a buffer that doubles as it grows (an allocation that ends
+     * the module, not an error, if it fails), then decoded whole: never near the cap at 64 MB.
+     */
+    const mapped = kind === 'webp' || kind === 'gif' ? bytes.byteLength : 0;
+    if (64 * MiB + 3 * mapped > PLAN_BYTES) throw new ImageRefused('too-much-memory');
+    const scope: Scope = { vips, made: [] };
     try {
-        const header = track(scope, openHeader(vips, bytes));
+        const header = track(scope, openHeader(vips, sourceOf(vips, scope, bytes)));
         checkPixels(header.width, header.height, maxPixels);
         const orientation = header.getTypeof('orientation') ? header.getInt('orientation') : 1;
         const swapped = orientation >= 5 && orientation <= 8;
-        const subsample =
-            kind === 'jpeg' && header.getTypeof('jpeg-chroma-subsample')
-                ? header.getString('jpeg-chroma-subsample')
-                : null;
-        return opened(vips, scope, header, {
+        const size = {
+            width: header.width,
+            height: header.height,
+            bands: header.bands,
+            sampleBytes: header.format === 'ushort' ? 2 : 1,
+        };
+        // Read: what libvips made for the header (a WebP's whole canvas, already) goes now.
+        release(scope);
+        return opened(vips, scope, null, size, {
             kind,
-            bytes,
+            file: bytes,
+            mapped,
+            orientation,
             upright: swapped
-                ? { width: header.height, height: header.width }
-                : { width: header.width, height: header.height },
-            // The source's chroma subsampling for a JPEG; 4:2:0 for a lossy WebP-like source, 4:4:4 for a lossless one.
-            subsampleJpeg: subsample ? !subsample.startsWith('4:4:4') : kind === 'webp',
+                ? { width: size.height, height: size.width }
+                : { width: size.width, height: size.height },
+            /*
+             * 4:2:0 only from a 4:2:0 source (a JPEG's own; a WebP's is always 4:2:0). libvips
+             * writes 4:2:0 or 4:4:4 and nothing between, so a 4:2:2 or 4:4:0 JPEG keeps all its
+             * chroma rather than losing a direction of it.
+             */
+            subsampleJpeg: kind === 'jpeg' ? jpegIs420(bytes) : kind === 'webp',
             lossless: kind === 'png' || kind === 'gif',
         });
     } catch (error) {
@@ -167,12 +323,24 @@ export function openPixels(
     maxPixels: number,
 ): Opened {
     checkPixels(pixels.width, pixels.height, maxPixels);
-    const scope: Scope = { made: [] };
+    const scope: Scope = { vips, made: [] };
     try {
+        // Copied into the heap once, and wrapped where they lie (libvips's own copy would be a second).
+        const heap = heaps.get(vips);
+        if (!heap) throw new Error('libvips was started without startVips.');
+        const length = pixels.data.byteLength;
+        if (length !== pixels.width * pixels.height * pixels.bands)
+            throw new ImageRefused('damaged');
+        if (64 * MiB + length > PLAN_BYTES) throw new ImageRefused('too-much-memory');
+        const pointer = (vips as unknown as Allocator).___libc_malloc(length);
+        if (!pointer) throw new ImageRefused('too-much-memory');
+        scope.pixels = pointer;
+        new Uint8Array(heap.buffer, pointer, length).set(pixels.data);
         const raw = track(
             scope,
             vips.Image.newFromMemory(
-                pixels.data,
+                pointer,
+                length,
                 pixels.width,
                 pixels.height,
                 pixels.bands,
@@ -182,9 +350,17 @@ export function openPixels(
         const image = track(scope, raw.copy({ interpretation: 'srgb' }));
         if (pixels.icc) image.setBlob('icc-profile-data', pixels.icc);
         if (pixels.exif) image.setBlob('exif-data', pixels.exif);
-        return opened(vips, scope, image, {
+        const size = {
+            width: pixels.width,
+            height: pixels.height,
+            bands: pixels.bands,
+            sampleBytes: 1,
+        };
+        return opened(vips, scope, image, size, {
             kind: from,
-            bytes: null,
+            file: null,
+            mapped: pixels.data.byteLength,
+            orientation: 1,
             upright: { width: pixels.width, height: pixels.height },
             subsampleJpeg: from === 'heif',
             lossless: from === 'bmp',
@@ -195,13 +371,35 @@ export function openPixels(
     }
 }
 
-function openHeader(vips: Vips, bytes: Uint8Array) {
-    try {
-        // Lazy: the header now, the pixels only when something asks for them.
-        return vips.Image.newFromBuffer(bytes, '', { fail_on: 'truncated' });
-    } catch {
-        throw new ImageRefused('damaged');
+/*
+ * Whether a JPEG's frame is 4:2:0: luma sampled 2 x 2, both chroma 1 x 1. libvips names anything
+ * subsampled "4:2:0", so the frame header is read here.
+ */
+export function jpegIs420(bytes: Uint8Array) {
+    let at = 2;
+    while (at + 4 <= bytes.length && bytes[at] === 0xff) {
+        const marker = bytes[at + 1]!;
+        const length = (bytes[at + 2]! << 8) | bytes[at + 3]!;
+        if (marker === 0xda || marker === 0xd9 || length < 2) return false;
+        const frame =
+            marker >= 0xc0 &&
+            marker <= 0xcf &&
+            marker !== 0xc4 &&
+            marker !== 0xc8 &&
+            marker !== 0xcc;
+        if (frame) {
+            const body = bytes.subarray(at + 4, at + 2 + length);
+            if (body[5] !== 3 || body.length < 15) return false;
+            return body[7] === 0x22 && body[10] === 0x11 && body[13] === 0x11;
+        }
+        at += 2 + length;
     }
+    return false;
+}
+
+function openHeader(vips: Vips, source: Source) {
+    // Lazy: the header now, the pixels only when something asks for them.
+    return guard(() => vips.Image.newFromSource(source, '', { fail_on: 'truncated' }));
 }
 
 function checkPixels(width: number, height: number, maxPixels: number) {
@@ -209,59 +407,131 @@ function checkPixels(width: number, height: number, maxPixels: number) {
     if (width * height > maxPixels) throw new ImageRefused('too-many-pixels');
 }
 
+type Size = { width: number; height: number; bands: number; sampleBytes: number };
+
 function opened(
     vips: Vips,
     scope: Scope,
-    source: Image,
+    // The browser's pixels, held; none for a file, which is read again for each use.
+    pixels: Image | null,
+    size: Size,
     info: {
         kind: SourceKind;
-        bytes: Uint8Array | null;
+        /* The file libvips reads, or none for pixels the browser drew. */
+        file: Uint8Array | null;
+        /* What of the input sits in the heap whole: the browser's pixels, or a file decoded from memory. */
+        mapped: number;
+        orientation: number;
         upright: { width: number; height: number };
         subsampleJpeg: boolean;
         lossless: boolean;
     },
 ): Opened {
     let current: Image | null = null;
-    // Upright first: from the file by libvips's autorot, or as the browser drew it.
-    function base() {
+    // Nothing done to it yet: a resize decodes from the file (shrinking as JPEG decodes), in order.
+    let pristine = true;
+    /*
+     * Read from the file in order, a strip at a time, and never held whole: an upright file only
+     * converted or resized. A turn needs the whole image (libvips decodes it into memory first);
+     * pixels the browser drew are whole already.
+     */
+    let sequential = false;
+    const sourceBytes = size.width * size.height * size.bands * size.sampleBytes;
+    // What is decoded into memory whole besides: the file's pixels, for a turn or an edit.
+    let heldBytes = 0;
+    /*
+     * Shrinking pixels held whole with transparency (premultiplied, in floating point) took about
+     * 4 bytes a source pixel more than the same image read in order.
+     */
+    const shrinkBytes = () =>
+        size.bands === 4 && (pixels || heldBytes) ? 4 * size.width * size.height : 0;
+    function fromFile(file: Uint8Array, access: 'sequential' | 'random') {
+        return vips.Image.newFromSource(sourceOf(vips, scope, file), '', {
+            access,
+            fail_on: 'truncated',
+        });
+    }
+    function base(random: boolean) {
         if (current) return current;
-        current = info.bytes
-            ? track(
-                  scope,
-                  guard(() => source.autorot()),
-              )
-            : source;
+        const file = info.file;
+        if (!file) current = pixels!;
+        else if (info.orientation === 1 && !random) {
+            sequential = true;
+            current = track(
+                scope,
+                guard(() => fromFile(file, 'sequential')),
+            );
+        } else {
+            heldBytes = sourceBytes;
+            const whole = track(
+                scope,
+                guard(() => fromFile(file, 'random')),
+            );
+            current = track(
+                scope,
+                guard(() => whole.autorot()),
+            );
+        }
         return current;
     }
     return {
-        width: source.width,
-        height: source.height,
+        width: size.width,
+        height: size.height,
         kind: info.kind,
         upright: info.upright,
         apply(operations) {
             for (const operation of operations) {
-                const image: Image = base();
+                // A resize of the file as it is reads it again, in order; anything else needs it whole.
+                const file = info.file;
+                if (pristine && operation.op === 'resize' && file) {
+                    const { width, height } = operation;
+                    pristine = false;
+                    if (width === info.upright.width && height === info.upright.height) continue;
+                    current = track(
+                        scope,
+                        guard(() =>
+                            vips.Image.thumbnailSource(sourceOf(vips, scope, file), width, {
+                                height,
+                                size: 'force',
+                                fail_on: 'truncated',
+                            }),
+                        ),
+                    );
+                    // Turned after it is shrunk, so held whole at the new size.
+                    sequential = info.orientation === 1;
+                    if (!sequential) heldBytes = width * height * size.bands * size.sampleBytes;
+                    continue;
+                }
+                const image: Image = base(true);
                 current = track(
                     scope,
-                    guard(() => operate(vips, scope, image, operation, info.bytes)),
+                    guard(() => operate(vips, scope, image, operation)),
                 );
-            }
-            // Made once, in memory: encoding and the thumbnail both read it (a resize from the file is read in order, once).
-            if (operations.length) {
-                const made: Image = base();
-                current = track(
-                    scope,
-                    guard(() => made.copyMemory()),
-                );
+                pristine = false;
             }
         },
         encode(options, onProgress) {
-            let image: Image = base();
-            if (options.format === 'jpeg' && image.hasAlpha())
+            let image: Image = base(false);
+            const flatten = options.format === 'jpeg' && image.hasAlpha();
+            // Before a pixel is decoded: what this would take of the heap, held to the plan's share of it.
+            const plan =
+                planBytes({
+                    inputBytes: info.mapped,
+                    heldBytes,
+                    outPixels: image.width * image.height,
+                    outBands: flatten ? image.bands - 1 : image.bands,
+                    format: options.format,
+                    lossless: info.lossless,
+                }) + Math.max(shrinkBytes(), decodeBytes(info.kind, size));
+            if (plan > PLAN_BYTES) throw new ImageRefused('too-much-memory');
+            if (flatten) {
+                // White at full scale: 65,535 for 16-bit samples, where 255 is nearly black.
+                const white = image.format === 'ushort' ? 65_535 : 255;
                 image = track(
                     scope,
-                    guard(() => image.flatten({ background: [255, 255, 255] })),
+                    guard(() => image.flatten({ background: [white, white, white] })),
                 );
+            }
             if (options.metadata === 'keep') {
                 // The pixels are upright now: the tag says so, whatever the source's said.
                 image = track(
@@ -280,40 +550,55 @@ function opened(
             const keep = options.metadata === 'keep' ? 'all' : 'icc';
             const encoded = guard(() => {
                 if (options.format === 'jpeg')
-                    return image.writeToBuffer('.jpg', {
+                    return writeOut(vips, image, '.jpg', {
                         Q: QUALITY,
                         subsample_mode: info.subsampleJpeg ? 'on' : 'off',
                         keep,
                     });
-                if (options.format === 'png') return image.writeToBuffer('.png', { keep });
+                if (options.format === 'png') return writeOut(vips, image, '.png', { keep });
                 // Effort 2 of 6: the same size as libwebp's default (4) for photos, two to five times faster single-threaded.
-                return image.writeToBuffer(
+                return writeOut(
+                    vips,
+                    image,
                     '.webp',
                     info.lossless
                         ? { lossless: true, effort: 2, keep }
                         : { Q: QUALITY, effort: 2, keep },
                 );
             });
+            if (sequential) {
+                // Read once and spent: freed before the thumbnail reads the file again.
+                release(scope);
+                current = null;
+            }
             return encoded;
         },
         thumbnail(edge, maxBytes) {
             try {
-                const image: Image = base();
+                // From the file again, shrinking as it decodes, when the result was read in order
+                // (once only); from what is held otherwise.
+                const options = { height: edge, size: 'down', output_profile: 'srgb' } as const;
+                const file = info.file;
                 const small = track(
                     scope,
-                    image.thumbnailImage(edge, {
-                        height: edge,
-                        size: 'down',
-                        output_profile: 'srgb',
-                    }),
+                    guard(() =>
+                        sequential && file
+                            ? vips.Image.thumbnailSource(sourceOf(vips, scope, file), edge, {
+                                  ...options,
+                                  fail_on: 'truncated',
+                              })
+                            : base(true).thumbnailImage(edge, options),
+                    ),
                 );
                 for (const Q of [80, 60, 40]) {
-                    const bytes = small.writeToBuffer('.webp', { Q, keep: 'none' });
+                    const bytes = guard(() => small.writeToBuffer('.webp', { Q, keep: 'none' }));
                     if (bytes.byteLength <= maxBytes) return bytes;
                 }
                 return null;
-            } catch {
-                return null;
+            } catch (error) {
+                // None fits, or it couldn't be made: the image goes without. A module that stopped does not.
+                if (error instanceof ImageRefused) return null;
+                throw error;
             }
         },
         close() {
@@ -323,25 +608,21 @@ function opened(
     };
 }
 
-function operate(
-    vips: Vips,
-    scope: Scope,
-    image: Image,
-    operation: Operation,
-    bytes: Uint8Array | null,
-): Image {
+/*
+ * Decoding itself, where it holds more than a strip: libvips decodes a WebP whole, at full size
+ * even when shrinking, into a canvas it then copies out (up to 22 bytes a pixel measured, 30 with
+ * alpha; GIF planned the same, to be safe).
+ */
+function decodeBytes(kind: SourceKind, size: Size) {
+    if (kind !== 'webp' && kind !== 'gif') return 0;
+    return (size.bands === 4 ? 32 : 24) * size.width * size.height;
+}
+
+function operate(vips: Vips, scope: Scope, image: Image, operation: Operation): Image {
     switch (operation.op) {
         case 'resize': {
             const { width, height } = operation;
             if (width === image.width && height === image.height) return image.copy();
-            // From the file when nothing else came first: JPEG shrinks while it decodes, so a
-            // 48 MP photo never needs its full size in memory.
-            if (bytes && image === scope.made[1])
-                return vips.Image.thumbnailBuffer(bytes, width, {
-                    height,
-                    size: 'force',
-                    fail_on: 'truncated',
-                });
             return image.thumbnailImage(width, { height, size: 'force' });
         }
         case 'crop':
@@ -381,11 +662,18 @@ function guard<T>(work: () => T): T {
         return work();
     } catch (error) {
         if (error instanceof ImageRefused) throw error;
-        if (
-            error instanceof Error &&
-            /^(RuntimeError|Aborted)/.test(`${error.name}${error.message}`)
-        )
-            throw error;
+        // libvips's errors come as [type, message], not as an Error.
+        const text = error instanceof Error ? `${error.name}${error.message}` : String(error);
+        /*
+         * The heap's cap reached after all (an allocation past it fails): refused, not damaged.
+         * libwebp says only that it couldn't encode, which past the plan's checks is the heap.
+         */
+        if (/out of memory|unable to allocate|webpsave: unable to encode/i.test(text))
+            throw new ImageRefused('too-much-memory');
+        // A C++ exception that isn't libvips's own is the binding's allocation failing (std::bad_alloc).
+        if (typeof WebAssembly.Exception === 'function' && error instanceof WebAssembly.Exception)
+            throw new ImageRefused('too-much-memory');
+        if (error instanceof Error && /^(RuntimeError|Aborted)/.test(text)) throw error;
         throw new ImageRefused('damaged');
     }
 }

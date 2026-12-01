@@ -77,19 +77,31 @@ export function imageSize(bytes: Uint8Array): Size | null {
 
 type Box = { type: string; start: number; end: number };
 
-/* The boxes between `start` and `end`, each by its own size (32-bit, 64-bit, or to the end). */
-function boxes(bytes: Uint8Array, view: DataView, start: number, end: number): Box[] | null {
+/*
+ * The boxes between `start` and `end`, each by its own size (32-bit, 64-bit, or to the end).
+ * `partial`: the bytes are a file's first part (the dialog's look), so a box running past them
+ * ends the walk with those before it, rather than refusing them: a HEIC's `meta` is whole long
+ * before its `mdat` is.
+ */
+function boxes(
+    bytes: Uint8Array,
+    view: DataView,
+    start: number,
+    end: number,
+    partial = false,
+): Box[] | null {
     const out: Box[] = [];
     for (let at = start; at < end;) {
-        if (at + 8 > end) return null;
+        if (at + 8 > end) return partial ? out : null;
         let size = view.getUint32(at);
         let header = 8;
         if (size === 1) {
-            if (at + 16 > end) return null;
+            if (at + 16 > end) return partial ? out : null;
             size = view.getUint32(at + 8) * 2 ** 32 + view.getUint32(at + 12);
             header = 16;
         } else if (size === 0) size = end - at;
-        if (size < header || at + size > end) return null;
+        if (size < header) return null;
+        if (at + size > end) return partial ? out : null;
         out.push({
             type: String.fromCharCode(...bytes.subarray(at + 4, at + 8)),
             start: at + header,
@@ -106,7 +118,7 @@ function boxes(bytes: Uint8Array, view: DataView, start: number, end: number): B
  * `ispe` is its width and height. Null when any of it is missing or out of place.
  */
 function heifSize(bytes: Uint8Array, view: DataView): Size | null {
-    const top = boxes(bytes, view, 0, bytes.length);
+    const top = boxes(bytes, view, 0, bytes.length, true);
     const meta = top?.find((box) => box.type === 'meta');
     if (!meta || meta.start + 4 > meta.end) return null;
     const inner = boxes(bytes, view, meta.start + 4, meta.end);

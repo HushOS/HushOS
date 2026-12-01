@@ -66,9 +66,9 @@ pub use tools::extract::{
 pub use tools::image_convert::image_webp_encode;
 pub use tools::image_convert::{
     image_add_exif, image_convert_limits, image_convert_size, image_converted_name, image_exif,
-    ConvertedSize, ImageConvertError, ImageConvertLimits, ImageFormat, IMAGE_CONVERT_CARD_PIXELS,
-    IMAGE_CONVERT_LONGEST_MAX, IMAGE_CONVERT_LONGEST_MIN, IMAGE_CONVERT_MAX_BYTES, IMAGE_CONVERT_MAX_IMAGES,
-    IMAGE_CONVERT_MAX_PIXELS,
+    image_exif_resize, ConvertedSize, ImageConvertError, ImageConvertLimits, ImageFormat,
+    IMAGE_CONVERT_CARD_PIXELS, IMAGE_CONVERT_LONGEST_MAX, IMAGE_CONVERT_LONGEST_MIN, IMAGE_CONVERT_MAX_BYTES,
+    IMAGE_CONVERT_MAX_IMAGES, IMAGE_CONVERT_MAX_PIXELS,
 };
 pub use tools::images_pdf::{
     cut_jpeg, images_pdf_limits, images_pdf_max_pixels, jpeg_icc_profile, page_layout, CutJpeg, ImageRefusal,

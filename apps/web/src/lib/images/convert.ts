@@ -70,6 +70,8 @@ export function convertRefusals(names: readonly string[]): Record<string, string
             `“${name}” is larger than 64 MB, too large to convert here.`;
         words[`too-large:${index}`] =
             `“${name}” would be larger than 256 MB converted. Choose a smaller size or another format.`;
+        words[`too-much-memory:${index}`] =
+            `“${name}” is too large to convert to this format in the browser. Choose a smaller size or another format.`;
     });
     return words;
 }

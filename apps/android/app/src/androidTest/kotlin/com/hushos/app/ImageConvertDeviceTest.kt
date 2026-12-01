@@ -147,4 +147,19 @@ class ImageConvertDeviceTest {
             assertEquals("too-many-pixels", refused.code)
         }
     }
+
+    @Test
+    fun aResultPastTheHeapsShareIsRefusedWhileItIsWritten() {
+        // A share of 32 bytes is less than any of the three can write a picture in: the encoder is stopped, in words.
+        for (format in listOf(ImageFormat.PNG, ImageFormat.JPEG, ImageFormat.WEBP)) {
+            try {
+                ImageConvert.convert(fixture("wide.png"), format, null, true, 100_000_000L, maxOutput = 32L)
+                fail("$format was kept past its share")
+            } catch (refused: ImageConvert.Refused) {
+                assertEquals("too-large-here", refused.code)
+            }
+        }
+        // Within it, made as ever.
+        assertTrue(ImageConvert.convert(fixture("wide.png"), ImageFormat.PNG, null, true, 100_000_000L, maxOutput = 1L shl 20).bytes.size > 32)
+    }
 }

@@ -13,6 +13,8 @@
 
 const BOXES_MAX = 1_024;
 const ITEMS_MAX = 4_096;
+/* The most extents `iloc` may list across all its items: zero-width fields could otherwise make millions of steps of a few bytes. */
+const EXTENTS_MAX = 4_096;
 const BLOCK_MAX = 1024 * 1024;
 
 export type HeifExtras = {
@@ -110,7 +112,7 @@ function walk(bytes: Uint8Array): HeifExtras {
             wide ||= view.getUint16(colr.start + 4) === 12;
         }
     }
-    return { icc, wide, exif: exifBlock(bytes, view, inner) };
+    return { icc, wide, exif: exifBlock(bytes, view, inner, primary) };
 }
 
 /* The `type` properties the item `primary` is associated with, in `ipma`'s order. */
@@ -149,8 +151,17 @@ function primaryProperties(
     return found;
 }
 
-/* The first `Exif` item's bytes, from `iloc` (in the file, or in `idat`), as libvips's exif-data. */
-function exifBlock(bytes: Uint8Array, view: DataView, inner: Box[]): Uint8Array | null {
+/*
+ * The primary image's `Exif` item (the one whose `cdsc` reference in `iref` names the primary item),
+ * from `iloc` (in the file, or in `idat`), as libvips's exif-data: in a collection, another picture's
+ * camera or place never comes along.
+ */
+function exifBlock(
+    bytes: Uint8Array,
+    view: DataView,
+    inner: Box[],
+    primary: number,
+): Uint8Array | null {
     const iinf = inner.find((box) => box.type === 'iinf');
     const iloc = inner.find((box) => box.type === 'iloc');
     if (!iinf || !iloc || iinf.start + 4 > iinf.end) return null;
@@ -158,7 +169,7 @@ function exifBlock(bytes: Uint8Array, view: DataView, inner: Box[]): Uint8Array 
     if (count === null) return null;
     const entriesStart = iinf.start + 4 + (bytes[iinf.start] === 0 ? 2 : 4);
     const infes = boxes(bytes, view, entriesStart, iinf.end);
-    let exifId: number | null = null;
+    const exifItems = new Set<number>();
     for (const infe of infes ?? []) {
         if (infe.type !== 'infe' || infe.start + 4 > infe.end) continue;
         const version = bytes[infe.start]!;
@@ -167,11 +178,9 @@ function exifBlock(bytes: Uint8Array, view: DataView, inner: Box[]): Uint8Array 
         const id = fields.uint(version === 2 ? 2 : 4);
         if (id === null || fields.uint(2) === null || fields.at + 4 > infe.end) continue;
         const type = String.fromCharCode(...bytes.subarray(fields.at, fields.at + 4));
-        if (type === 'Exif') {
-            exifId = id;
-            break;
-        }
+        if (type === 'Exif') exifItems.add(id);
     }
+    const exifId = describing(bytes, view, inner, exifItems, primary);
     if (exifId === null) return null;
     const payload = itemBytes(
         bytes,
@@ -192,6 +201,28 @@ function exifBlock(bytes: Uint8Array, view: DataView, inner: Box[]): Uint8Array 
     block.set([0x45, 0x78, 0x69, 0x66, 0, 0]);
     block.set(tiff, 6);
     return block;
+}
+
+/* Which of `items` a `cdsc` reference in `iref` says describes `primary`; null when none does. */
+function describing(
+    bytes: Uint8Array,
+    view: DataView,
+    inner: Box[],
+    items: Set<number>,
+    primary: number,
+): number | null {
+    const iref = inner.find((box) => box.type === 'iref');
+    if (!iref || iref.start + 4 > iref.end || items.size === 0) return null;
+    const width = bytes[iref.start] === 0 ? 2 : 4;
+    for (const reference of boxes(bytes, view, iref.start + 4, iref.end) ?? []) {
+        if (reference.type !== 'cdsc') continue;
+        const fields = new Fields(view, reference.start, reference.end);
+        const from = fields.uint(width);
+        const count = fields.uint(2);
+        if (from === null || count === null || !items.has(from)) continue;
+        for (let i = 0; i < count; i++) if (fields.uint(width) === primary) return from;
+    }
+    return null;
 }
 
 function itemBytes(
@@ -216,6 +247,7 @@ function itemBytes(
     if (![offsetSize, lengthSize, baseSize, indexSize].every(valid)) return null;
     const items = fields.uint(version < 2 ? 2 : 4);
     if (items === null || items > ITEMS_MAX) return null;
+    let extentsSeen = 0;
     for (let item = 0; item < items; item++) {
         const itemId = fields.uint(version < 2 ? 2 : 4);
         const method = version === 0 ? 0 : (fields.uint(2) ?? -1) & 15;
@@ -223,13 +255,17 @@ function itemBytes(
         const base = fields.uint(baseSize);
         const extents = fields.uint(2);
         if (itemId === null || reference === null || base === null || extents === null) return null;
+        extentsSeen += extents;
+        if (extentsSeen > EXTENTS_MAX) return null;
+        const wanted = itemId === id;
         const parts: [number, number][] = [];
         for (let extent = 0; extent < extents; extent++) {
             if (fields.uint(indexSize) === null) return null;
             const offset = fields.uint(offsetSize);
             const length = fields.uint(lengthSize);
             if (offset === null || length === null) return null;
-            parts.push([base + offset, length]);
+            // Another item's extents are stepped over, never kept.
+            if (wanted) parts.push([base + offset, length]);
         }
         if (itemId !== id) continue;
         // In the file (0) or in `idat` (1); a reference to another file or item is not followed.

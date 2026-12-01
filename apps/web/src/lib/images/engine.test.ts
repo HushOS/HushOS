@@ -1,18 +1,21 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import Vips from 'wasm-vips';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
-    configureVips,
+    HEAP_CAP_BYTES,
+    heapBytes,
     ImageRefused,
     openBytes,
     openPixels,
     sniffImage,
-    vipsEnvironment,
+    startVips,
     type ImageFormat,
     type Vips as VipsModule,
 } from './engine';
+import { imageSize } from '@/lib/images-pdf/dimensions';
 import { heifExtras } from './heif';
 
 /*
@@ -31,10 +34,14 @@ const GREEN = [20, 200, 20];
 const BLUE = [20, 20, 230];
 const YELLOW = [240, 240, 20];
 
+// The same vips.wasm the worker compiles, started the way it starts it.
+const WASM = new WebAssembly.Module(
+    readFileSync(createRequire(import.meta.url).resolve('wasm-vips/vips.wasm')),
+);
+
 let vips: VipsModule;
 beforeAll(async () => {
-    vips = await Vips({ preRun: [vipsEnvironment] } as Parameters<typeof Vips>[0]);
-    configureVips(vips);
+    vips = await startVips(Vips, WASM);
 });
 
 function decode(bytes: Uint8Array) {
@@ -188,6 +195,10 @@ describe('the image module', () => {
         expect(decode(convert('quadrants-420.jpg', 'jpeg')).field('jpeg-chroma-subsample')).toMatch(
             /^4:2:0/,
         );
+        // libvips writes 4:2:0 or 4:4:4: a 4:2:2 source keeps all its chroma rather than losing half its rows.
+        expect(decode(convert('quadrants-422.jpg', 'jpeg')).field('jpeg-chroma-subsample')).toMatch(
+            /^4:4:4/,
+        );
     });
 
     it('puts a transparent image on white for JPEG and keeps its transparency otherwise', () => {
@@ -201,6 +212,23 @@ describe('the image module', () => {
             expect(out.image.getpoint(4, 16)[3]).toBe(0);
             expect(out.image.getpoint(28, 16)[3]).toBe(255);
         }
+    });
+
+    it('puts 16-bit transparency on white too, not on near-black', () => {
+        // A 16-bit RGBA PNG, transparent all over, as a scanner or an editor saves one.
+        const clear = vips.Image.black(16, 16, { bands: 4 })
+            .cast('ushort')
+            .copy({ interpretation: 'rgb16' });
+        const png = clear.writeToBuffer('.png');
+        clear.delete();
+        const image = openBytes(vips, png, MAX);
+        let jpeg: Uint8Array;
+        try {
+            jpeg = image.encode({ format: 'jpeg', metadata: 'keep' });
+        } finally {
+            image.close();
+        }
+        near(decode(jpeg).pixel(8, 8), [255, 255, 255], 4);
     });
 
     it.each(['bomb.png', 'bomb.jpg'])(
@@ -323,4 +351,82 @@ describe('pixels the browser decoded', () => {
         // HEIC is 4:2:0; so is the JPEG made from it.
         expect(out.field('jpeg-chroma-subsample')).toMatch(/^4:2:0/);
     });
+});
+
+describe('the heap', () => {
+    /*
+     * A phone's 48-megapixel photo (8064 x 6048), made here: gradients under sensor-like noise, so
+     * it compresses as a photo does (a smooth picture's encoders hold far less, and would prove
+     * nothing). Each conversion runs in a module of its own, as a run's worker starts one, and
+     * either fits under the heap's cap or is refused in words before decoding, the module still
+     * converting afterwards. The old engine copied the file into the heap three times over and
+     * gathered the output there: a PNG of this ended the module.
+     */
+    const WIDTH = 8064;
+    const HEIGHT = 6048;
+    let photo: Uint8Array;
+    beforeAll(async () => {
+        const maker = await startVips(Vips, WASM);
+        const xy = maker.Image.xyz(WIDTH, HEIGHT);
+        const [x, y] = [xy.extractBand(0), xy.extractBand(1)];
+        const grain = () => maker.Image.gaussnoise(WIDTH, HEIGHT, { sigma: 10, mean: 0 });
+        const rgb = maker.Image.bandjoin([
+            x.linear(255 / WIDTH, 0).add(grain()),
+            y.linear(255 / HEIGHT, 0).add(grain()),
+            x
+                .add(y)
+                .linear(255 / (WIDTH + HEIGHT), 0)
+                .add(grain()),
+        ]).cast('uchar');
+        photo = rgb.writeToBuffer('.jpg', { Q: 92 });
+    }, 120_000);
+
+    it.each([
+        ['jpeg', null, 'fits'],
+        ['png', null, 'fits'],
+        ['webp', 2048, 'fits'],
+        ['webp', null, 'too-much-memory'],
+    ] as const)(
+        'converts 48 megapixels to %s at %s, or refuses it: %s',
+        async (format, longest, expected) => {
+            const fresh = await startVips(Vips, WASM);
+            const started = performance.now();
+            const image = openBytes(fresh, photo, MAX);
+            let made: Uint8Array | null = null;
+            let refused: string | null = null;
+            try {
+                if (longest) image.apply([{ op: 'resize', width: longest, height: 1536 }]);
+                made = image.encode({ format, metadata: 'keep' });
+                image.thumbnail(512, 65_536);
+            } catch (error) {
+                if (!(error instanceof ImageRefused)) throw error;
+                refused = error.reason;
+            } finally {
+                image.close();
+            }
+            expect(heapBytes(fresh)).toBeLessThanOrEqual(HEAP_CAP_BYTES);
+            if (expected === 'fits') {
+                expect(refused).toBeNull();
+                // Read by its header here: decoding 136 MB of PNG back is a test of the reader, not this.
+                expect(imageSize(made!)).toEqual(
+                    longest ? { width: 2048, height: 1536 } : { width: WIDTH, height: HEIGHT },
+                );
+                expect(sniffImage(made!)).toBe(format);
+            } else {
+                expect(refused).toBe(expected);
+                // Planned, not tried: refused before a pixel was decoded.
+                expect(performance.now() - started).toBeLessThan(1_000);
+            }
+            // And the module goes on converting.
+            const after = openBytes(fresh, fixture('quadrants-420.jpg'), MAX);
+            try {
+                expect(
+                    after.encode({ format: 'png', metadata: 'keep' }).byteLength,
+                ).toBeGreaterThan(0);
+            } finally {
+                after.close();
+            }
+        },
+        120_000,
+    );
 });

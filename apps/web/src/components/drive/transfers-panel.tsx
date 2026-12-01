@@ -402,20 +402,52 @@ function UploadRow({ item, offline }: { item: UploadItem; offline: boolean }) {
  * A tool's run (docs/file-tools-design.md, "Runs in the transfers panel"): its headline, where it
  * is, and while its result uploads, that upload's bytes, Pause and Resume. Cancel asks first.
  */
+/*
+ * A run's results still on their way, as its row shows them while it saves: one upload as itself,
+ * several as one (their bytes together, each paused or resumed with the rest).
+ */
+function runUploads(uploads: readonly UploadItem[], offline: boolean) {
+    const live = uploads.filter((item) => item.status !== 'done' && item.status !== 'cancelled');
+    if (!live.length) return null;
+    let loaded = 0;
+    let total = 0;
+    for (const item of live) {
+        const shown = fileProgress(item);
+        loaded += shown.loaded;
+        total += shown.total;
+    }
+    const paused = live.every((item) => item.status === 'paused');
+    const sent = `${formatBytes(loaded)} of ${formatBytes(total)} · ${live.length} files`;
+    return {
+        paused,
+        progress: { value: loaded, max: total || 1 },
+        line:
+            live.length === 1
+                ? statusLine(live[0]!, offline)
+                : paused
+                  ? `Paused · ${sent}`
+                  : offline
+                    ? `${WAITING} · ${sent}`
+                    : sent,
+        pausable: live.filter((item) => item.status === 'uploading' || item.status === 'queued'),
+        resumable: live.filter((item) => item.status === 'paused'),
+    };
+}
+
 function RunRowView({
     row,
-    upload,
+    uploads,
     offline,
 }: {
     row: ToolRunRow;
-    upload: UploadItem | null;
+    uploads: readonly UploadItem[];
     offline: boolean;
 }) {
     const [asking, setAsking] = useState(false);
     const over = ended(row.phase);
-    const saving = row.phase === 'saving' && upload !== null;
-    const paused = saving && upload.status === 'paused';
-    const line = saving && !paused ? statusLine(upload, offline) : paused ? 'Paused' : row.line;
+    const sending = row.phase === 'saving' ? runUploads(uploads, offline) : null;
+    const paused = sending?.paused ?? false;
+    const line = sending ? sending.line : row.line;
     return (
         <>
             <Row
@@ -434,27 +466,32 @@ function RunRowView({
                 progress={
                     over || row.phase === 'stopping'
                         ? null
-                        : saving
-                          ? { value: upload.loaded, max: upload.total || 1 }
+                        : sending
+                          ? sending.progress
                           : row.progress
                             ? { value: row.progress.value, max: row.progress.max }
                             : { value: undefined, max: undefined }
                 }
                 actions={
                     <>
-                        {saving &&
-                            (upload.status === 'uploading' || upload.status === 'queued') && (
-                                <IconAction
-                                    label={`Pause ${row.title}`}
-                                    icon={PauseIcon}
-                                    onClick={() => void transfers.pause(upload.id)}
-                                />
-                            )}
-                        {paused && (
+                        {sending && sending.pausable.length > 0 && (
+                            <IconAction
+                                label={`Pause ${row.title}`}
+                                icon={PauseIcon}
+                                onClick={() => {
+                                    for (const item of sending.pausable)
+                                        void transfers.pause(item.id);
+                                }}
+                            />
+                        )}
+                        {sending && paused && (
                             <IconAction
                                 label={`Resume ${row.title}`}
                                 icon={PlayIcon}
-                                onClick={() => void transfers.resume(upload.id)}
+                                onClick={() => {
+                                    for (const item of sending.resumable)
+                                        void transfers.resume(item.id);
+                                }}
                             />
                         )}
                         {over ? (
@@ -713,12 +750,9 @@ export function TransfersPanel() {
                             <RunRowView
                                 key={row.id}
                                 row={row}
-                                upload={
-                                    row.uploadId
-                                        ? (all.uploads.find((item) => item.id === row.uploadId) ??
-                                          null)
-                                        : null
-                                }
+                                uploads={claimedBy(row).flatMap((id) =>
+                                    all.uploads.filter((item) => item.id === id),
+                                )}
                                 offline={offline}
                             />
                         ))}

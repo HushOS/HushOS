@@ -147,6 +147,56 @@ import UniformTypeIdentifiers
         }
     }
 
+    /* A chunk of a WebP's RIFF container, by its four-character type. */
+    static func webpChunk(_ data: Data, _ type: String) -> Data? {
+        let bytes = [UInt8](data)
+        var at = 12
+        while at + 8 <= bytes.count {
+            let size = Int(bytes[at + 4]) | Int(bytes[at + 5]) << 8 | Int(bytes[at + 6]) << 16 | Int(bytes[at + 7]) << 24
+            guard at + 8 + size <= bytes.count else { return nil }
+            if String(decoding: bytes[at..<(at + 4)], as: UTF8.self) == type { return Data(bytes[(at + 8)..<(at + 8 + size)]) }
+            at += 8 + size + (size & 1)
+        }
+        return nil
+    }
+
+    @Test func aWebpSaysItsOwnSizeNotTheEightByEightItsExifWasWrittenWith() throws {
+        let out = Read(try Self.convert("quadrants.jpg", .webp).bytes)
+        let exif = out.properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        #expect(exif?[kCGImagePropertyExifPixelXDimension] as? Int == 48)
+        #expect(exif?[kCGImagePropertyExifPixelYDimension] as? Int == 64)
+        let resized = Read(try Self.convert("quadrants.jpg", .webp, longest: 32).bytes)
+        let small = resized.properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        #expect(small?[kCGImagePropertyExifPixelXDimension] as? Int == 24)
+        #expect(small?[kCGImagePropertyExifPixelYDimension] as? Int == 32)
+    }
+
+    @Test func aGreyImageInWebpIsTaggedWithTheRgbSpaceItWasDrawnIn() throws {
+        let grey = CGColorSpace(name: CGColorSpace.genericGrayGamma2_2)!
+        let context = CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16, space: grey,
+                                bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        context.setFillColor(gray: 0.5, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        let png = try ImageConvert.write(context.makeImage()!, type: .png, metadata: nil, quality: nil)
+        let made = try ImageConvert.convert(png, format: .webp, longest: nil, strip: false, maxPixels: 100_000_000)
+        // RGB samples under a grey profile would be read as nonsense by a colour-managed viewer.
+        let icc = try #require(Self.webpChunk(made.bytes, "ICCP"))
+        #expect(CGColorSpace(iccData: icc as CFData)?.model == .rgb)
+        #expect(Self.near(Read(made.bytes).at(8, 8), [128, 128, 128], 6))
+    }
+
+    @Test func aFailedRunSaysWhatMayStillBeThere() {
+        let reason = ImageConvertRefused("“b.jpg” is damaged, or isn’t an image HushOS can convert.")
+        let left = SaveRunStopped(reason: .failed, message: "Some of what was made may still be there.", cleanup: .left)
+        #expect((ImageConvert.stopped(reason, left) as? ImageConvertRefused)?.message
+            == "“b.jpg” is damaged, or isn’t an image HushOS can convert. Some of what was made may still be there.")
+        // Cleaned up: the refusal alone.
+        let clean = SaveRunStopped(reason: .failed, message: "Nothing was saved.", cleanup: .deleted)
+        #expect(ImageConvert.stopped(reason, clean) as? ImageConvertRefused == reason)
+        // A cancel says how the clean-up ended, whatever it was.
+        #expect(ImageConvert.stopped(ToolCancelled(), left) as? SaveRunStopped == left)
+    }
+
     @Test func customSidesAreWholePixelsWithinBounds() {
         #expect(ImageConvert.parseLongest("1600") == 1600)
         for bad in ["15", "65501", "1e3", "12.5", "-20", "", "٣٠٠"] { #expect(ImageConvert.parseLongest(bad) == nil) }
