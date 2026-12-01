@@ -1,0 +1,75 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Compress.kt
+  s_c60e24772e04af::t_615bc571278cb3 18,58,72-73,104-113,124-125,127,129
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_c60e24772e04af::t_6b619f53c864ed 1129-1137,1631-1634,1636,1638,1663,1666,2691-2693
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/CompressSheet.kt
+  s_c60e24772e04af::t_6779b987551180 61-62,83
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_c60e24772e04af::t_b84b83536cddb5 180-181,187
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/CompressWalkTest.kt
+  s_c60e24772e04af::t_e247e8b6ff6e6b 1-106
+apps/ios/App/Viewers/CompressSheet.swift
+  s_c60e24772e04af::t_bee8180648be8d 44-46,72
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Compress.swift
+  s_c60e24772e04af::t_48fe4a09d1af7c 41,126-158,188-189,220,255,264
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/CompressTests.swift
+  s_c60e24772e04af::t_58c6264ef6a15e 174-215
+apps/web/src/components/drive/dialogs/compress-dialog.tsx
+  s_c60e24772e04af::t_6316ecf43edf1f 13,15-21,83-86,88,98,113-114,123,146,164
+apps/web/src/lib/compress/engine.test.ts
+  s_c60e24772e04af::t_16b500e5c1e04c 297-321
+apps/web/src/lib/compress/engine.ts
+  s_c60e24772e04af::t_7995b30c6c38b9 8-9,151-155
+apps/web/src/lib/compress/format.test.ts
+  s_c60e24772e04af::t_da763e3523dc21 10,119-151
+apps/web/src/lib/compress/format.ts
+  s_c60e24772e04af::t_9ee9794e78cf70 80-85,170-191,227-228,258-261,269
+apps/web/src/lib/compress/make.test.ts
+  s_c60e24772e04af::t_0b946505e01685 405-425
+apps/web/src/lib/compress/make.ts
+  s_c60e24772e04af::t_0666553aa9c968 123-126,237,308
+apps/web/src/lib/compress/selection.test.ts
+  s_c60e24772e04af::t_96d38f10b5eae8 3-5,99-134
+apps/web/src/lib/compress/selection.ts
+  s_c60e24772e04af::t_2d1307d08da8b1 4-5,55-69,73,117,120
+apps/web/src/lib/compress/words.ts
+  s_c60e24772e04af::t_500512685c4d68 16-17,37
+crates/hushos-core/src/lib.rs
+  s_c60e24772e04af::t_38f2b1a0284e77 56-58
+crates/hushos-core/src/tools/compress.rs
+  s_fe732417ee9cdb::t_5c33a36e3d7e15 26,48-51,170-191,242-243,289-300,631-634
+crates/hushos-core/src/tools/compress/tests.rs
+  s_c60e24772e04af::t_6855cf854c94ac 515-562
+docs/file-tools-design.md
+  s_c60e24772e04af::t_708475822f1407 729-735
+e2e/compress.spec.ts
+  s_c60e24772e04af::t_19617851524be9 17,116,237-238,240,250-254,294
+e2e/fixtures/archives/compress.json
+  s_c60e24772e04af::t_37218f94116cfa 399-417
+e2e/fixtures/archives/compress.py
+  s_c60e24772e04af::t_79365646a05008 218-221
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b2ec3037856532a51ceb118f249b095b3d912f71",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fe732417ee9cdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b6666194-df82-46a7-a1ef-33e06788ffe9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
