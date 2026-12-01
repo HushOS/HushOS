@@ -5,18 +5,26 @@ import type { Job, PgBoss } from 'pg-boss';
 import { queues, type JobPayloads } from '../client';
 
 /*
- * Work that happens once per release. On start the worker sends release.published with the
- * build's commit (HUSHOS_RELEASE_SHA), and that job sends one job per task below, each in a
- * queue of its own, so a task's failure and retries are its own. Every job's id is derived
- * from the release and the queue, so a restart, a second worker or a retried fan-out cannot
- * run a task twice for one release (pg-boss refuses a job whose id it already holds). A task
- * must still be harmless to repeat: pg-boss forgets finished jobs after a while.
+ * Work that happens once per release. On start the worker sends one job per release task that
+ * is switched on, for the build's commit (HUSHOS_RELEASE_SHA), each in a queue of its own, so a
+ * task's failure and retries are its own. A job's id is derived from the release and the
+ * queue, so a restart or a second worker cannot run a task twice for one release (pg-boss
+ * skips a job whose id it already holds). A task that is off sends nothing, so switching it on
+ * and restarting the same release still runs it once. A task must still be harmless to
+ * repeat: pg-boss forgets finished jobs after a while.
  *
- * To add a task: a queue and its payload in client.ts, its policy in ensureQueues, its name
- * in RELEASE_TASKS, and its handler registered in worker.ts.
+ * To add a task: a queue and its payload in client.ts, its policy in ensureQueues, an entry
+ * here, and its handler registered in worker.ts.
  */
 
-export const RELEASE_TASKS = [queues.releaseIndexNow] as const;
+type ReleaseTask = { queue: typeof queues.releaseIndexNow; enabled: () => boolean };
+
+export const RELEASE_TASKS: ReleaseTask[] = [
+    {
+        queue: queues.releaseIndexNow,
+        enabled: () => Boolean(indexnowEnv.INDEXNOW_KEY && indexnowEnv.APP_ORIGIN),
+    },
+];
 
 const RELEASE = /^[a-f0-9]{40}$/;
 
@@ -38,23 +46,11 @@ export function releaseJobId(release: string, queue: string): string {
     ].join('-');
 }
 
-export async function sendRelease(boss: PgBoss, release: string) {
-    await boss.send(
-        queues.releasePublished,
-        { release },
-        { id: releaseJobId(release, queues.releasePublished) },
-    );
-}
-
-/* The fan-out: one job per task, for this release. */
-export async function releasePublished(
-    boss: PgBoss,
-    job: Job<JobPayloads[typeof queues.releasePublished]>,
-) {
-    const { release } = job.data;
+/* One job per release task that is on, for this release. */
+export async function sendReleaseTasks(boss: PgBoss, release: string) {
     for (const task of RELEASE_TASKS)
-        await boss.send(task, { release }, { id: releaseJobId(release, task) });
-    return { tasks: RELEASE_TASKS.length };
+        if (task.enabled())
+            await boss.send(task.queue, { release }, { id: releaseJobId(release, task.queue) });
 }
 
 const TIMEOUT_MS = 10_000;
@@ -81,17 +77,26 @@ export async function releaseIndexNow(job: Job<JobPayloads[typeof queues.release
             event.set({ indexnow: 'off' });
             return { sent: 0 };
         }
-        const signal = AbortSignal.timeout(TIMEOUT_MS);
-        const ready = await fetch(`${origin}/api/ready`, { signal, cache: 'no-store' });
+        // Ready, and on this release: /api/ready names its release even when it answers 503.
+        const ready = await fetch(`${origin}/api/ready`, {
+            signal: AbortSignal.timeout(TIMEOUT_MS),
+            cache: 'no-store',
+        });
         const serving = ready.headers.get('x-hushos-release');
         if (serving !== release)
             throw new Retry(`The web app is serving ${serving ?? 'no release'}, not this one yet.`);
+        if (!ready.ok)
+            throw new Retry(`The web app is not ready: /api/ready answered ${ready.status}.`);
 
         const sitemap = await fetch(`${origin}/sitemap.xml?release=${release}`, {
             signal: AbortSignal.timeout(TIMEOUT_MS),
             cache: 'no-store',
         });
         if (!sitemap.ok) throw new Retry(`The sitemap answered ${sitemap.status}.`);
+        // During a rolling deploy this request may reach a server still on the previous release.
+        const listed = sitemap.headers.get('x-hushos-release');
+        if (listed !== release)
+            throw new Retry(`The sitemap came from ${listed ?? 'no release'}, not this one.`);
         const urlList = [...(await sitemap.text()).matchAll(/<loc>([^<]+)<\/loc>/g)]
             .map((match) => match[1]!.trim())
             .filter((url) => url === origin || url.startsWith(`${origin}/`));
