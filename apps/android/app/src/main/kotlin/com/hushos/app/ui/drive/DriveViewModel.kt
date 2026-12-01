@@ -3455,9 +3455,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Why the clipboard cannot go into this folder, or null when it can. */
     fun pasteProblem(folder: String): String? {
-        val items = state.value.clipboard?.first ?: return "Nothing to paste"
+        val (items, cut) = state.value.clipboard ?: return "Nothing to paste"
         val vault = vault
         if (vault != null && items.any { it.isFolder && vault.descends(folder, it.id) }) return "Can’t paste a folder into itself"
+        // A copy stays within its place (docs/folder-capabilities.md): into or out of a family folder only Move crosses.
+        val target = vault?.item(folder)?.node?.workspaceId
+        if (!cut && target != null && items.any { item ->
+                !item.node.workspaceId.equals(target, ignoreCase = true) && (families.isFamilyWorkspace(target) || families.isFamilyWorkspace(item.node.workspaceId))
+            }) return COPY_STAYS
         return if (items.any { it.node.parentId != folder }) null else if (items.size == 1) "It’s already in this folder" else "They’re already in this folder"
     }
 

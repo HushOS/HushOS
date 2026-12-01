@@ -907,7 +907,9 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
     - re-wraps from `rewrap_node`.
 - Records signed again (a rename, a copy, a replacement's name, a copy out of the folder) take their form from `FamilySync.prior` (the core's `copy_form` over the committed chain), never the personal trust set.
 - FamilySync registers itself as the vault's weak `familyJudge` on every sync.
-- Share, links, report, keep, versions and `rotate` still call `refuseFamilyWrite` (`FamilyWriteError.unavailable`, "This isn’t available in family folders.").
+- Share, links, report, keep and `rotate` still call `refuseFamilyWrite` (`FamilyWriteError.unavailable`, "This isn’t available in family folders.").
+- Versions: listed, previewed and sent as anywhere; restoring and deleting an earlier one go through `familyTarget` (`Vault.restoreVersion`, `Vault.discardVersion`). Earlier versions are judged by the family (`FamilySync.verdicts(of:in:groupId:)`, `DriveStore.judgeFamilyVersions`), never by this person's own contacts; `FamilyVersionBook` keeps each verdict for the exact records judged, drops only the moved family's on a sync and judges its open lists again. Tests: `FamilyVersionBookTests`.
+- Copy stays within its place: never between one's own files and a family folder, or two families (`FolderCapabilities.copyCrosses`, checked by paste and by `Vault.copyAcross`); Move crosses.
 - Any other write that meets a key change says "HushOS is finishing a key change for this folder. Try again in a moment." (`FamilyWords.core`).
 - A move between one's own files and a family folder (either way: `Vault.relocate`, `movesAcross`) is the web's `lib/drive/move-across.ts`.
     - Each file is downloaded at the version read and uploaded under the destination's keys with `moveOf` on begin.
@@ -968,8 +970,9 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
     - Members, with roles from the accepted list and names from route 3;
     - Technical details.
 - Each folder is a `FolderView`, read only (no Add, Select, paste bar) unless this device may write there.
-- The screens offer writes only while `DriveStore.familyWritable` (the area is openable and `write == .writable`).
-- Family items read as `.editor` while writable, `.viewer` otherwise, and never as own: no Share, Tags, Versions, Report, Keep or Save a copy; Select's Share and Tags are off.
+- What the folder screen offers for an item or a folder is `FolderCapabilities` (HushOSKit, docs/folder-capabilities.md) of `DriveStore.place(of:)`/`place(ofFolder:)` (`App/Drive/FolderPlaces.swift`); no screen gates an action by its own check. Tests: `FolderCapabilitiesTests`.
+- A family folder is writable while `DriveStore.familyWritable` (the area is openable and `write == .writable`), and waiting while its family's key change (`FamilyArea.rotation.targetEpoch`) is ahead of the folder's key or its parent's (`FamilyAccess.of`, the web's waitsForKeyChange).
+- Family items offer Versions but never Share, Tags, Report, Keep or Save a copy; Copy, Rename, Move, Colour and Trash only while writable; New folder and the file tools only while writable and not waiting; uploads and pastes while writable (an upload waits out the key change in the queue).
 - A family folder that can't be opened (cleared by a fork or refusal, or refused on listing) shows `FolderProblem.family` with FamilyWords' words and Try again (the family checked again). Never "Nothing here yet".
 - A family folder on screen checks its family again when the last check is over three minutes old, and on returning to the foreground at most once a minute.
 - Sign-out calls `FamilySync.forget()`, which drops the session's sync and wipes its ledger.

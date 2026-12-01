@@ -14,12 +14,22 @@ export type PaletteActions = {
     move: () => void;
     copy: () => void;
     versions: () => void;
-    share: () => void;
+    /* Absent where nothing here is shared or tagged (lib/drive/folder-capabilities.ts). */
+    share?: () => void;
     download: () => void;
     trash: () => void;
     tags?: () => void;
     upload?: () => void;
 };
+
+/*
+ * Whether each action is open to the selection now, or (new folder, upload) to the folder:
+ * the folder view's capabilities, so the palette offers what its menus offer.
+ */
+export type PaletteAllowed = Record<
+    'newFolder' | 'upload' | 'rename' | 'move' | 'copy' | 'versions' | 'share' | 'tags' | 'trash',
+    boolean
+>;
 
 export type PaletteContext = {
     folders: DriveNode[];
@@ -31,6 +41,7 @@ export type PaletteContext = {
     selectAll: () => void;
     clearSelection: () => void;
     actions: PaletteActions;
+    allowed: PaletteAllowed;
 };
 
 type State = { open: boolean; query: string; context: PaletteContext | null };

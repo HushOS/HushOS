@@ -330,6 +330,8 @@ final class DriveStore {
     var familyAreaGroups: [String: String] = [:]
     /* Family items' verdicts under each family's trust generation (FamilyVerdictBook). */
     var familyBook = FamilyVerdictBook()
+    /* A family file's versions as its family judged them, for the exact records judged; judged again when the family's trust moves (FamilyVersionBook). */
+    var familyVersions = FamilyVersionBook()
     /* Each family's clears, so a listing that was out never undoes one (FamilyListings). */
     @ObservationIgnored var familyListings = FamilyListings()
     /* Each family's last accepted view: still drawn under "Couldn't check" when only the answer is missing. */
@@ -800,17 +802,6 @@ final class DriveStore {
 
     func isOwn(_ item: Opened) -> Bool { !isFamily(item) && (myWorkspace == nil || item.node.workspaceId == myWorkspace) }
 
-    /* Whose an item is and what this account may do with it: its own, or someone else's it can edit or only view. */
-    enum Role { case owner, editor, viewer }
-    func role(of item: Opened) -> Role {
-        // A family folder's item is never anyone's own (no Share, links or tags); it is changed only while this device may write there.
-        if isFamily(item) { return familyWritable(item) ? .editor : .viewer }
-        if isOwn(item) { return .owner }
-        // Shares are per workspace in practice; the widest one this account holds there decides.
-        let roles = mounts.filter { $0.share.workspaceId == item.node.workspaceId }.map(\.share.role)
-        return roles.contains("editor") ? .editor : .viewer
-    }
-
     /*
      * Whether this person may change `item`'s content here (the text editor): their own, a family folder's
      * while this phone may write it, or a share's through the mount that covers it (the nearest one up the
@@ -819,18 +810,9 @@ final class DriveStore {
      */
     func mayEdit(_ item: Opened) -> Bool {
         if isFamily(item) { return familyWritable(item) }
-        let workspace = item.node.workspaceId.lowercased()
-        var roots: [String: String] = [:]
-        for mount in mounts where mount.share.workspaceId.lowercased() == workspace {
-            guard let root = mount.root else { continue }
-            // Two grants on one folder: the viewer's, as the server picks between them.
-            roots[root.id] = roots[root.id] == "viewer" ? "viewer" : mount.share.role
-        }
+        let (roots, parent) = shareChain(of: item)
         // Own only once the own workspace is known: before it loads, a received share's file is never taken for one's own.
-        return EditRights.mayEdit(itemId: item.id, workspaceId: item.node.workspaceId, own: myWorkspace, roots: roots) { id in
-            let row = id == item.id ? item : self.known(id, in: workspace)
-            return row?.node.parentId
-        }
+        return EditRights.mayEdit(itemId: item.id, workspaceId: item.node.workspaceId, own: myWorkspace, roots: roots, parent: parent)
     }
 
     /*
@@ -904,9 +886,10 @@ final class DriveStore {
         return verdicts.provenance(of: item.node, under: trust)
     }
 
-    /* An earlier version's mark, in the versions list and the viewer. */
+    /* An earlier version's mark, in the versions list and the viewer; a family folder's as its family judged it, nil while being judged. */
     func provenance(of version: VersionListView, in item: Opened) -> Provenance? {
-        trust.provenance(of: version, in: item.node)
+        if isFamily(item) { return familyVersions.verdict(of: item.ref, node: item.node, version: version)?.provenance }
+        return trust.provenance(of: version, in: item.node)
     }
 
     /* Who added an item, first seen and nobody checked them: the way to check them goes by their address, or their family. */
@@ -1340,6 +1323,11 @@ final class DriveStore {
             // A cut into or out of someone's share is refused before anything is read: Copy is the route there.
             if cut, across, !((try? await vault.mayMove(item.id, to: folder)) ?? true) {
                 notify(Vault.shareMoveRefused)
+                continue
+            }
+            if !cut, copyCrosses(item, into: folder) {
+                // Copy stays within its place (the vault refuses it too); Move is the way between them.
+                notify(FolderCapabilities.copyCrossRefused)
                 continue
             }
             if cut && !across {
@@ -1949,7 +1937,7 @@ final class DriveStore {
 
     /* Deletes an earlier version now; the current one is never touched. */
     func discardVersion(_ version: VersionListView, of item: Opened) async -> Bool {
-        await perform(in: nil) { try await vault.api.discardVersion(version.id, workspaceId: item.node.workspaceId) }
+        await perform(in: nil) { try await vault.discardVersion(version, of: item) }
     }
 
     func trash(_ item: Opened) async { await trash([item]) }
@@ -2143,6 +2131,7 @@ final class DriveStore {
     func pasteProblem(into folder: String) -> String? {
         guard let clip = clipboard else { return "Nothing to paste" }
         if clip.items.contains(where: { $0.isFolder && descends(folder, from: $0.id) }) { return "Can’t paste a folder into itself" }
+        if !clip.cut, clip.items.contains(where: { copyCrosses($0, into: folder) }) { return FolderCapabilities.copyCrossRefused }
         return clip.items.contains { $0.node.parentId != folder } ? nil : clip.items.count == 1 ? "It’s already in this folder" : "They’re already in this folder"
     }
 

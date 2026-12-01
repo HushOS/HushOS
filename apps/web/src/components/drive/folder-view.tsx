@@ -6,7 +6,11 @@ import {
     useAccessIndex,
     type Access,
 } from '@/components/drive/sharing/access';
-import { editableThroughShares } from '@/lib/editor/text-edit';
+import {
+    folderCapabilities,
+    placeOf,
+    selectionCapabilities,
+} from '@/lib/drive/folder-capabilities';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
 import { DetailsPanel } from '@/components/drive/details-panel';
@@ -646,18 +650,11 @@ export function FolderView({ folderId }: { folderId: string }) {
     const single = selection.length === 1 ? selection[0]! : null;
     const allSelected = rows.length > 0 && selection.length === rows.length;
     /*
-     * Tags need this workspace's registry, so only items of one's own can be tagged; a family
-     * folder's items are neither tagged nor shared from here yet.
+     * What may be done here and to what is selected: lib/drive/folder-capabilities.ts, the one
+     * place that decides it (docs/folder-capabilities.md). In a family folder nothing is changed
+     * or added unless this device may write there (F9), and nothing new is wrapped under a
+     * folder's key until a key change has reached it (D9).
      */
-    const ownSelection =
-        !area &&
-        selection.length > 0 &&
-        selection.every((node) => node.workspaceId === workspaceId);
-    /*
-     * In a family folder, nothing is changed or added unless this device may write there
-     * (F9), and nothing is added to a folder a key change has not reached yet (D9).
-     */
-    const writable = !area || area.write === 'writable';
     const waiting = listing.data ? waitsForKeyChange(area, listing.data.folder) : false;
     function showInfo(node: DriveNode) {
         if (wide) {
@@ -814,22 +811,6 @@ export function FolderView({ folderId }: { folderId: string }) {
         }
     }
 
-    // Nothing else acts on a selection while part of it is on its way to the trash.
-    const idle = enabled && !trashing;
-    useHotkey('F2', () => writable && selection.length === 1 && setRenaming(selection[0]!), {
-        enabled: idle,
-    });
-    useHotkey('M', () => writable && selection.length > 0 && setMoving(selection), {
-        enabled: idle,
-    });
-    useHotkey('C', () => writable && selection.length > 0 && setCopying(selection), {
-        enabled: idle,
-    });
-    useHotkey('D', () => download(selection), { enabled: idle });
-    useHotkey('I', toggleInfo, { enabled });
-    useHotkey('T', () => ownSelection && setTagging(selection), { enabled: idle });
-    useHotkey('Backspace', () => writable && void trash(selection), { enabled });
-    useHotkey('Delete', () => writable && void trash(selection), { enabled });
     // Enter on a focused link or button in the view is that control's, not the selection's,
     // except a selected row's own name or thumbnail: Enter there opens the row when it is
     // the whole selection, and otherwise keeps the selection the button's click would collapse.
@@ -883,28 +864,81 @@ export function FolderView({ folderId }: { folderId: string }) {
             ? 'My files'
             : crumb.name;
     const shared = crumbs.length > 0 && crumbs[0]!.workspaceId !== workspaceId;
+    const mounts = useQuery({ ...sharedQueryOptions, enabled: shared });
+    /*
+     * Who this person is in a shared folder: the grant nearest an item (its own, then each folder
+     * up) decides, with a folder's grant above it, as editableThroughShares does for editing.
+     * The grants and the path's nearest grant are worked out once, not once per selected row.
+     */
+    const shareRoles = useMemo(() => {
+        const byNode = new Map<string, ('viewer' | 'editor')[]>();
+        for (const mount of mounts.data ?? []) {
+            const key = `${mount.workspaceId}:${mount.node.id}`;
+            byNode.set(key, [...(byNode.get(key) ?? []), mount.role]);
+        }
+        const roleOf = (roles: ('viewer' | 'editor')[]) =>
+            roles.every((role) => role === 'editor') ? 'editor' : 'viewer';
+        // The nearest grant on the folder's own path, the folder on screen first.
+        const nearest = [...crumbs]
+            .reverse()
+            .map((crumb) => byNode.get(`${crumb.workspaceId}:${crumb.id}`))
+            .find((roles) => roles !== undefined);
+        return { byNode, roleOf, path: nearest ? roleOf(nearest) : null };
+    }, [mounts.data, crumbs]);
+    const scope = {
+        family: area ? { writable: area.write === 'writable', waiting } : null,
+        workspaceId,
+        // An item's own grant decides when it has one, else the path's nearest; either way only
+        // with a folder's grant above it (editableThroughShares, which editing uses).
+        editor: (node: DriveNode) => {
+            const own = shareRoles.byNode.get(`${node.workspaceId}:${node.id}`);
+            if (own) return shareRoles.roleOf(own) === 'editor' && shareRoles.path !== null;
+            return shareRoles.path === 'editor';
+        },
+    };
+    const capsOf = (nodes: DriveNode[]) =>
+        selectionCapabilities(nodes.map((node) => placeOf(scope, node)));
+    const can = capsOf(selection);
+    // Nothing else acts on a selection while part of it is on its way to the trash.
+    const idle = enabled && !trashing;
+    useHotkey('F2', () => can.change && selection.length === 1 && setRenaming(selection[0]!), {
+        enabled: idle,
+    });
+    useHotkey('M', () => can.change && selection.length > 0 && setMoving(selection), {
+        enabled: idle,
+    });
+    useHotkey('C', () => can.copy && selection.length > 0 && setCopying(selection), {
+        enabled: idle,
+    });
+    useHotkey('D', () => download(selection), { enabled: idle });
+    useHotkey('I', toggleInfo, { enabled });
+    useHotkey('T', () => can.tags && setTagging(selection), { enabled: idle });
+    useHotkey('Backspace', () => can.change && void trash(selection), { enabled });
+    useHotkey('Delete', () => can.change && void trash(selection), { enabled });
+    /* This folder itself: what may be added to it, and whether Who can open is shown. */
+    const folderNode = crumbs.at(-1);
+    const thisFolder = folderCapabilities(
+        folderNode
+            ? placeOf(scope, folderNode)
+            : scope.family
+              ? { kind: 'family', ...scope.family }
+              : { kind: 'mine' },
+    );
     // Without a Who can open column (a family or shared folder), Changed and Size keep their room longer.
     // The column the list sits in, whose width decides its columns (useListColumns).
     const [listBox, setListBox] = useState<HTMLDivElement | null>(null);
-    const columns = useListColumns(listBox, shared || area !== null);
+    const columns = useListColumns(listBox, !thisFolder.share);
     const changedColumn = columns.changed;
     const sizeColumn = columns.size;
-    /*
-     * Whether things may be added here: one's own folder, or a family folder this device may
-     * write. While a key change has yet to reach it, uploads wait in the queue (D9); anything
-     * else added says so and waits for the person.
-     */
-    const canAdd = !shared && writable;
-    /* A new folder is wrapped under this one's key, so it waits for the key change too. */
-    const canMakeFolder = canAdd && !waiting;
+    const canAdd = thisFolder.add;
+    const canMakeFolder = thisFolder.makeFolder;
     useHotkey('Shift+N', () => canMakeFolder && setCreating(true), { enabled });
     const title = folder ? crumbName(folder) : crumbs.length ? crumbName(crumbs.at(-1)!) : '';
     // Who can open what, from everything this person shares; a folder in the path that is
     // shared means everything here is open to the same people. A family folder is open to
     // the family, which its space page says.
-    const access = useAccessIndex(!shared && !area);
+    const access = useAccessIndex(thisFolder.share);
     const inheritedFrom = [...crumbs].reverse().find((crumb) => access.has(crumb.id)) ?? null;
-    const mounts = useQuery({ ...sharedQueryOptions, enabled: shared });
     const sharedBy = shared
         ? (mounts.data?.find((mount) => mount.node.id === crumbs[0]?.id) ?? null)
         : null;
@@ -930,22 +964,38 @@ export function FolderView({ folderId }: { folderId: string }) {
                 upload: () => canAdd && picker.current?.pickFiles(),
                 // Like the hotkeys: nothing acts on a selection while part of it is being trashed.
                 rename: () =>
-                    !trashing && writable && selection.length === 1 && setRenaming(selection[0]!),
-                move: () => !trashing && writable && selection.length > 0 && setMoving(selection),
-                copy: () => !trashing && writable && selection.length > 0 && setCopying(selection),
+                    !trashing && can.change && selection.length === 1 && setRenaming(selection[0]!),
+                move: () => !trashing && can.change && selection.length > 0 && setMoving(selection),
+                copy: () => !trashing && can.copy && selection.length > 0 && setCopying(selection),
                 versions: () =>
                     !trashing &&
+                    can.versions &&
                     selection.length === 1 &&
                     selection[0]!.kind === 'file' &&
                     setVersionsOf(selection[0]!),
-                share: () =>
-                    !trashing &&
-                    ownSelection &&
-                    selection.length === 1 &&
-                    setSharing(selection[0]!),
-                tags: () => !trashing && ownSelection && setTagging(selection),
+                share: thisFolder.share
+                    ? () =>
+                          !trashing &&
+                          can.share &&
+                          selection.length === 1 &&
+                          setSharing(selection[0]!)
+                    : undefined,
+                tags: thisFolder.tags
+                    ? () => !trashing && can.tags && setTagging(selection)
+                    : undefined,
                 download: () => !trashing && paletteHandlers.current.download(selection),
-                trash: () => writable && void paletteHandlers.current.trash(selection),
+                trash: () => can.change && void paletteHandlers.current.trash(selection),
+            },
+            allowed: {
+                newFolder: canMakeFolder,
+                upload: canAdd,
+                rename: can.change,
+                move: can.change,
+                copy: can.copy,
+                versions: can.versions,
+                share: can.share,
+                tags: can.tags,
+                trash: can.change,
             },
         });
         // `setSelected` is a state setter and never changes.
@@ -955,20 +1005,24 @@ export function FolderView({ folderId }: { folderId: string }) {
         rows,
         folder,
         selection,
-        ownSelection,
+        can.share,
+        can.tags,
+        can.change,
+        can.copy,
+        can.versions,
         view,
         workspaceId,
         canAdd,
         canMakeFolder,
-        writable,
-        area,
+        thisFolder.share,
+        thisFolder.tags,
     ]);
     useEffect(() => () => lendPaletteContext(null), []);
 
     /* Moves dragged rows into a folder row or a crumb further up; with Alt held, copies them. */
     async function moveTo(dragged: string[], destination: DriveNode, copy = false) {
         const nodes = rows.filter((row) => dragged.includes(row.id) && row.id !== destination.id);
-        if (!nodes.length || movingByDrag || !writable) return;
+        if (!nodes.length || movingByDrag || !capsOf(nodes)[copy ? 'copy' : 'change']) return;
         const refused = refuseWrite(destination);
         if (refused) {
             toast.add({ type: 'error', title: 'Couldn’t move', description: refused });
@@ -1053,7 +1107,7 @@ export function FolderView({ folderId }: { folderId: string }) {
      */
     async function moveCrumb(id: string, destination: DriveNode) {
         const node = crumbs.find((crumb) => crumb.id === id);
-        if (!node || movingByDrag || !writable) return;
+        if (!node || movingByDrag || !capsOf([node]).change) return;
         const refused = refuseWrite(destination);
         if (refused) {
             toast.add({ type: 'error', title: 'Couldn’t move', description: refused });
@@ -1412,25 +1466,27 @@ export function FolderView({ folderId }: { folderId: string }) {
      * reported from here, and nothing in one is changed while this device may not write there.
      */
     function entriesFor(node: DriveNode) {
-        const own = !area && node.workspaceId === workspaceId;
         const isSelected = selected.has(node.id);
-        return nodeEntries(node, isSelected && selection.length > 1 ? selection : [node], {
+        const targets = isSelected && selection.length > 1 ? selection : [node];
+        const may = capsOf(targets);
+        return nodeEntries(node, targets, {
             ...actions,
-            onTags: own ? actions.onTags : null,
-            onShare: own ? actions.onShare : null,
-            onSaveCopy: own || area ? null : actions.onSaveCopy,
-            onReport: own || area ? null : actions.onReport,
-            onCopy: writable ? actions.onCopy : null,
-            onRename: writable ? actions.onRename : null,
-            onMove: writable ? actions.onMove : null,
-            onTrash: writable ? actions.onTrash : null,
-            onColour: writable ? setColouring : null,
+            onTags: may.tags ? actions.onTags : null,
+            onShare: may.share ? actions.onShare : null,
+            onSaveCopy: may.saveCopy ? actions.onSaveCopy : null,
+            onReport: may.report ? actions.onReport : null,
+            onCopy: may.copy ? actions.onCopy : null,
+            onRename: may.change ? actions.onRename : null,
+            onMove: may.change ? actions.onMove : null,
+            onTrash: may.change ? actions.onTrash : null,
+            onColour: may.change ? setColouring : null,
+            onVersions: may.versions ? actions.onVersions : null,
             // A result is a new file here: only where files may be added.
-            onImagesPdf: canAdd && !waiting ? actions.onImagesPdf : null,
-            onConvertImages: canAdd && !waiting ? actions.onConvertImages : null,
-            onPdfPages: canAdd && !waiting ? actions.onPdfPages : null,
-            onExtract: canAdd && !waiting ? actions.onExtract : null,
-            onCompress: canAdd && !waiting ? actions.onCompress : null,
+            onImagesPdf: may.tools && thisFolder.tools ? actions.onImagesPdf : null,
+            onConvertImages: may.tools && thisFolder.tools ? actions.onConvertImages : null,
+            onPdfPages: may.tools && thisFolder.tools ? actions.onPdfPages : null,
+            onExtract: may.tools && thisFolder.tools ? actions.onExtract : null,
+            onCompress: may.tools && thisFolder.tools ? actions.onCompress : null,
         });
     }
 
@@ -1660,7 +1716,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                                 )}
                                             </span>
                                         </th>
-                                        {!shared && !area && (
+                                        {thisFolder.share && (
                                             <th
                                                 scope="col"
                                                 className={cn(
@@ -1712,11 +1768,11 @@ export function FolderView({ folderId }: { folderId: string }) {
                                                 {...itemState(node, index, entering, stagger)}
                                                 mobile={mobile}
                                                 registry={registry}
-                                                canTag={node.workspaceId === workspaceId}
+                                                canTag={capsOf([node]).tags}
                                                 access={access.get(node.id)}
                                                 inherited={inheritedFrom !== null}
                                                 accessColumn={
-                                                    !shared && !area ? columns.access : null
+                                                    thisFolder.share ? columns.access : null
                                                 }
                                                 changedColumn={changedColumn}
                                                 sizeColumn={sizeColumn}
@@ -1805,13 +1861,11 @@ export function FolderView({ folderId }: { folderId: string }) {
                         node={single}
                         location={crumbs.map(crumbName).join(' / ')}
                         onTags={
-                            !area && single?.workspaceId === workspaceId
+                            single && capsOf([single]).tags
                                 ? (node) => setTagging([node])
                                 : undefined
                         }
-                        onShare={
-                            !area && single?.workspaceId === workspaceId ? setSharing : undefined
-                        }
+                        onShare={single && capsOf([single]).share ? setSharing : undefined}
                         inherited={inheritedFrom !== null}
                         onClose={() => setDetailsOpen(false)}
                     />
@@ -1821,27 +1875,26 @@ export function FolderView({ folderId }: { folderId: string }) {
             {selecting && (
                 <NodeSelectionBar
                     selection={selection}
-                    own={ownSelection}
                     allSelected={allSelected}
                     trashing={trashing}
                     infoOpen={wide && detailsOpen}
-                    onShare={setSharing}
+                    onShare={can.share ? setSharing : null}
                     onDownload={() => download(selection)}
-                    onMove={writable ? () => setMoving(selection) : null}
-                    onCopy={writable ? () => setCopying(selection) : null}
-                    onRename={writable ? setRenaming : null}
-                    onTags={() => setTagging(selection)}
-                    onTrash={writable ? () => void trash(selection) : null}
-                    onVersions={setVersionsOf}
+                    onMove={can.change ? () => setMoving(selection) : null}
+                    onCopy={can.copy ? () => setCopying(selection) : null}
+                    onRename={can.change ? setRenaming : null}
+                    onTags={can.tags ? () => setTagging(selection) : null}
+                    onTrash={can.change ? () => void trash(selection) : null}
+                    onVersions={can.versions ? setVersionsOf : null}
                     onInfo={toggleInfo}
                     onSelectAll={selectAll}
                     onClear={clear}
-                    onColour={writable ? () => setColouring(selection) : null}
-                    onImagesPdf={canAdd && !waiting ? setPdfImages : null}
-                    onConvertImages={canAdd && !waiting ? setConverting : null}
-                    onPdfPages={canAdd && !waiting ? setPdfPages : null}
-                    onExtract={canAdd && !waiting ? setExtracting : null}
-                    onCompress={canAdd && !waiting ? setCompressing : null}
+                    onColour={can.change ? () => setColouring(selection) : null}
+                    onImagesPdf={can.tools && thisFolder.tools ? setPdfImages : null}
+                    onConvertImages={can.tools && thisFolder.tools ? setConverting : null}
+                    onPdfPages={can.tools && thisFolder.tools ? setPdfPages : null}
+                    onExtract={can.tools && thisFolder.tools ? setExtracting : null}
+                    onCompress={can.tools && thisFolder.tools ? setCompressing : null}
                 />
             )}
             {folder && (
@@ -1978,7 +2031,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             />
             <VersionsDialog
                 node={versionsOf}
-                writable={writable}
+                writable={versionsOf !== null && capsOf([versionsOf]).change}
                 open={versionsOf !== null}
                 onOpenChange={(open) => !open && setVersionsOf(null)}
             />
@@ -1986,7 +2039,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 node={infoOf}
                 location={crumbs.map(crumbName).join(' / ')}
                 onShare={
-                    !area && infoOf && infoOf.workspaceId === workspaceId
+                    infoOf && capsOf([infoOf]).share
                         ? (node) => {
                               setInfoOf(null);
                               setSharing(node);
@@ -1994,7 +2047,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                         : undefined
                 }
                 onTags={
-                    !area && infoOf && infoOf.workspaceId === workspaceId
+                    infoOf && capsOf([infoOf]).tags
                         ? (node) => {
                               setInfoOf(null);
                               setTagging([node]);
@@ -2031,23 +2084,12 @@ export function FolderView({ folderId }: { folderId: string }) {
                 current={previewing}
                 onChange={(node) => showPreview(node, node !== null)}
                 onDownload={(node) => download([node])}
-                onShare={!area && folder?.workspaceId === workspaceId ? setSharing : undefined}
+                onShare={thisFolder.share ? setSharing : undefined}
                 // An owner, a family folder this device may write, or in someone else's folder the
                 // grant nearest the file (its own, then each folder up) when that is an editor's.
-                editable={(node) =>
-                    writable &&
-                    (!shared ||
-                        editableThroughShares(
-                            [node, ...[...crumbs].reverse()],
-                            (mounts.data ?? []).map((mount) => ({
-                                workspaceId: mount.workspaceId,
-                                nodeId: mount.node.id,
-                                role: mount.role,
-                            })),
-                        ))
-                }
+                editable={(node) => capsOf([node]).edit}
                 access={
-                    shared || area
+                    !thisFolder.share
                         ? undefined
                         : (node) => (
                               <AccessCell

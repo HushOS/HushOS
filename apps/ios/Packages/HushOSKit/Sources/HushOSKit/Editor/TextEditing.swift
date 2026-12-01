@@ -392,6 +392,22 @@ public enum EditRights {
     }
 
     /*
+     * The role of the nearest grant on the item's own chain (the item's own first, then each folder up), as the
+     * server picks it: nil when none of the folders known above it is granted. Two shares of one person's drive
+     * are two places: an editor's folder never lends its role to what sits in their viewer's folder.
+     */
+    public static func nearestRole(itemId: String, roots: [String: String], parent: (String) -> String?) -> String? {
+        var cursor: String? = itemId
+        var steps = 0
+        while let id = cursor, steps < 256 {
+            if let role = roots[id] { return role }
+            cursor = parent(id)
+            steps += 1
+        }
+        return nil
+    }
+
+    /*
      * `roots`: the mounts in the item's workspace, by root id, with their roles. `parent`: an item's
      * parent within that same workspace, or nil when not known. True only for an editor's mount that
      * is a folder above the item.

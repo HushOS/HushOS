@@ -110,8 +110,8 @@ struct FolderView: View {
 
     /* A family folder, which checks its family again while it is on screen. */
     private var family: Bool { store.isFamilyFolder(folderId) }
-    /* A family folder this device may not write in now (its keys not checked at the latest version): nothing here adds, pastes or selects for changes. */
-    private var readOnly: Bool { family && !store.familyFolderWritable(folderId) }
+    /* What this folder takes (FolderCapabilities): upload, paste, a new folder, a selection. */
+    private var can: FolderCapabilities { store.capabilities(ofFolder: folderId) }
     /* A folder of a family the server says this account was removed from (shown until the family is accepted again). */
     private var removed: Bool { store.folderProblems[folderId] == .removed }
 
@@ -217,7 +217,7 @@ struct FolderView: View {
         .safeAreaInset(edge: .bottom) {
             if selecting {
                 SelectBar(items: selectedItems, trashing: trashingSelection, action: $action, moving: $movingMany) { endSelecting() }
-            } else if !readOnly, let clip = store.clipboard, let first = clip.items.first {
+            } else if can.upload, let clip = store.clipboard, let first = clip.items.first {
                 PasteBar(
                     text: clip.items.count > 1 ? "Paste \(clip.items.count) items here" : "Paste “\(first.name)” here",
                     reason: store.pasteProblem(into: folderId),
@@ -240,7 +240,7 @@ struct FolderView: View {
         // A quick action for this folder: the + menu's action, once the push has settled (a sheet
         // asked for mid-push is dropped).
         .onChange(of: store.pendingAdd, initial: true) { _, pending in
-            guard let pending, pending.folder == folderId, !readOnly else { return }
+            guard let pending, pending.folder == folderId, pending.action == .newFolder ? can.newFolder : can.upload else { return }
             store.pendingAdd = nil
             Task {
                 try? await Task.sleep(for: .milliseconds(600))
@@ -374,7 +374,7 @@ struct FolderView: View {
                            message: "Search looks in “\(title)” and the folders inside it. Check the spelling, or try fewer words.")
         } else if let tag = filteredOutTag {
             EmptyStateView(title: "Nothing tagged \(tag.name)", message: "Nothing in this folder carries this tag.")
-        } else if readOnly {
+        } else if !can.upload {
             EmptyStateView(title: "Nothing here yet")
         } else {
             EmptyStateView(title: "Nothing here yet",
@@ -455,7 +455,7 @@ struct FolderView: View {
             EmptyView()
         } else {
             // A folder you can only view takes nothing new.
-            if !readOnly, store.known(folderId).map({ store.role(of: $0) != .viewer }) ?? true {
+            if can.upload {
                 Menu { addItems } label: { HeaderIcon(symbol: "plus") }
                     .accessibilityLabel("Add")
             }
@@ -469,9 +469,8 @@ struct FolderView: View {
 
     /* What can be added here (Home's + adds the same), then a paste while the clipboard holds items. */
     @ViewBuilder private var addItems: some View {
-        AddItems(importer: $showingImporter, folder: $showingFolder, photos: $showingPhotos, camera: $showingCamera, scan: $showingScanner) {
-            Rename.newFolder(in: folderId, named: title, store: store)
-        }
+        AddItems(importer: $showingImporter, folder: $showingFolder, photos: $showingPhotos, camera: $showingCamera, scan: $showingScanner,
+                 newFolder: can.newFolder ? { Rename.newFolder(in: folderId, named: title, store: store) } : nil)
         if let clip = store.clipboard, let first = clip.items.first, store.canPaste(into: folderId) {
             Section {
                 Button(clip.items.count > 1 ? "Paste \(clip.items.count) items" : "Paste “\(first.name)”", systemImage: "doc.on.clipboard") {
@@ -483,7 +482,7 @@ struct FolderView: View {
 
     /* Select, then list or grid, then the order with its direction spelled out, then the tags used here. */
     @ViewBuilder private var moreItems: some View {
-        if !readOnly {
+        if can.select {
             Section {
                 Button("Select", systemImage: "checkmark.circle") { selecting = true }
                     .disabled(children.isEmpty)
@@ -559,16 +558,17 @@ struct AddItems: View {
     @Binding var photos: Bool
     @Binding var camera: Bool
     @Binding var scan: Bool
-    let newFolder: () -> Void
+    /* Nil where no folder can be made (a family folder a key change hasn't reached yet): no New folder, and no Upload folder, which makes one. */
+    let newFolder: (() -> Void)?
 
     var body: some View {
         Button("Upload files", systemImage: "doc.badge.plus") { importer = true }
-        Button("Upload folder", systemImage: "arrow.up.folder") { folder = true }
+        if newFolder != nil { Button("Upload folder", systemImage: "arrow.up.folder") { folder = true } }
         // A picker inside a menu never presents; a button and a modifier do.
         Button("Upload photos", systemImage: "photo.badge.plus") { photos = true }
         Button("Take photo", systemImage: "camera") { camera = true }
         Button("Scan document", systemImage: "doc.viewfinder") { scan = true }
-        Button("New folder", systemImage: "folder.badge.plus", action: newFolder)
+        if let newFolder { Button("New folder", systemImage: "folder.badge.plus", action: newFolder) }
     }
 }
 
@@ -609,53 +609,54 @@ private struct SelectBar: View {
     @Binding var moving: Bool
     let done: () -> Void
 
-    /* A family folder's items are never shared or tagged (the web hides both there). */
-    private var family: Bool { items.contains { store.isFamily($0) } }
+    /* What every selected item allows (FolderCapabilities); nothing while none is selected. */
+    private var can: FolderCapabilities? { store.capabilities(of: items) }
 
     var body: some View {
+        let one = items.count == 1 ? items.first : nil
+        let can = self.can
         HStack(spacing: 0) {
-            slot("Share", "person.badge.plus", disabled: items.count != 1 || family || trashing) {
+            slot("Share", "person.badge.plus", disabled: one == nil || can?.share != true || trashing) {
                 if let item = items.first { action = .share(item) }
                 done()
             }
-            slot("Move", "folder", disabled: items.isEmpty || trashing) { moving = true }
-            slot("Copy", "doc.on.doc", disabled: items.isEmpty || trashing) {
+            slot("Move", "folder", disabled: can?.change != true || trashing) { moving = true }
+            slot("Copy", "doc.on.doc", disabled: can?.copy != true || trashing) {
                 // The paste bar that appears is the confirmation; a notice would only cover it.
                 store.copy(items)
                 done()
             }
             Menu {
-                let one = items.count == 1 ? items.first : nil
                 Button("Send a copy", systemImage: "square.and.arrow.up") { if let one { action = .sendCopy(one) }; done() }
-                    .disabled(one == nil || one?.isFolder == true)
+                    .disabled(one == nil || one?.isFolder == true || can?.open != true)
                 Button("Rename", systemImage: "pencil") { if let one { Rename.ask(one, store: store) }; done() }
-                    .disabled(one == nil)
+                    .disabled(one == nil || can?.change != true)
                 Button("Tags", systemImage: "tag") { if let one { action = .tags(one) }; done() }
-                    .disabled(one == nil || family)
+                    .disabled(one == nil || can?.tags != true)
                 Button("Colour", systemImage: "paintpalette") { action = .colour(items); done() }
-                    .disabled(items.contains { !$0.isFolder || store.role(of: $0) == .viewer })
+                    .disabled(items.contains { !$0.isFolder } || can?.change != true)
                 // Convert, then One PDF: every one an image a PDF takes, in a folder this person may add to.
                 Menu("Convert", systemImage: "photo.on.rectangle") {
                     Button("Format or size", systemImage: "photo") { action = .convert(items); done() }
                     Button("One PDF", systemImage: "doc.richtext") { action = .onePdf(items); done() }
                 }
-                .disabled(!items.allSatisfy { ImagesPdf.takes($0) && store.mayEdit($0) })
+                .disabled(!items.allSatisfy(ImagesPdf.takes) || can?.editTools != true)
                 // Edit pages: every one a PDF (several are merged), in a folder this person may add to.
                 Button("Edit pages", systemImage: "square.stack") { action = .editPages(items); done() }
-                    .disabled(items.isEmpty || !items.allSatisfy { PdfPages.takes($0) && store.mayEdit($0) })
+                    .disabled(!items.allSatisfy(PdfPages.takes) || can?.editTools != true)
                 // Extract: one zip, in a folder this person may add to.
                 Button("Extract", systemImage: "archivebox") { if let one { action = .extract(one) }; done() }
-                    .disabled(one == nil || one.map { !Extract.takes($0) || !store.mayEdit($0) } ?? true)
+                    .disabled(one.map { !Extract.takes($0) } ?? true || can?.editTools != true)
                 // Compress: any selection, into a zip in the folder they are in, where this person may add one.
                 Button("Compress", systemImage: "doc.zipper") { action = .compress(items); done() }
-                    .disabled(!Compress.takes(items) || !items.allSatisfy { store.mayEdit($0) })
+                    .disabled(!Compress.takes(items) || can?.editTools != true)
             } label: {
                 label("More", "ellipsis")
             }
             .disabled(items.isEmpty || trashing)
             .foregroundStyle(items.isEmpty || trashing ? Alpine.primary.opacity(0.35) : Alpine.primary)
             // Every slot is the same width, so the pending label and ring move nothing in the bar.
-            slot(trashing ? "Moving to Trash" : "Move to Trash", "trash", disabled: items.isEmpty || trashing, danger: true, pending: trashing) {
+            slot(trashing ? "Moving to Trash" : "Move to Trash", "trash", disabled: can?.change != true || trashing, danger: true, pending: trashing) {
                 let picked = items
                 Task {
                     await store.trash(picked)

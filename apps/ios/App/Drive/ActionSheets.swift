@@ -88,6 +88,9 @@ struct MovePicker: View {
 
     private var refused: Bool { across && (inShare || destination.map { !ownPlace($0) } ?? false) }
 
+    /* The folder shown takes what is moved in (FolderCapabilities.upload): a family folder only while this device may write there. */
+    private var takes: Bool { at.map { store.capabilities(ofFolder: $0).upload } ?? false }
+
     /* From the top down to `at`: the folders a crumb can go back to. */
     private var trail: [(id: String, name: String)] {
         guard let at else { return [] }
@@ -204,8 +207,8 @@ struct MovePicker: View {
                         Text(alreadyHere ? "Already here" : "Move here").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(PrimaryCapsuleStyle())
-                    .disabled(alreadyHere || at == nil || refused)
-                    .opacity(alreadyHere || refused ? 0.45 : 1)
+                    .disabled(alreadyHere || at == nil || refused || !takes)
+                    .opacity(alreadyHere || refused || !takes ? 0.45 : 1)
                 }
                 .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s3).padding(.bottom, Alpine.Space.s2)
                 .background(Alpine.ground)
@@ -366,6 +369,9 @@ struct VersionsSheet: View {
     static let retention = "When you replace a file, the version it replaced stays here for 30 days."
 
     private var current: VersionListView? { versions.first(where: \.current) }
+
+    /* Restore and Delete earlier version: changes to the file (FolderCapabilities.change). */
+    private var changes: Bool { store.capabilities(of: shown).change }
     private var earlier: [VersionListView] { versions.filter { !$0.current && $0.status == "ready" } }
 
     var body: some View {
@@ -390,10 +396,13 @@ struct VersionsSheet: View {
                         ForEach(earlier) { version in
                             Menu {
                                 Button("Preview", systemImage: "eye") { previewing = version }
-                                Button("Restore", systemImage: "arrow.uturn.backward") { restore(version) }
+                                // Restoring or deleting one is a change: only where this person may change the file.
+                                if changes { Button("Restore", systemImage: "arrow.uturn.backward") { restore(version) } }
                                 Button("Send a copy", systemImage: "square.and.arrow.up") { sending = version }
-                                Divider()
-                                Button("Delete earlier version", systemImage: "trash", role: .destructive) { deleting = version }
+                                if changes {
+                                    Divider()
+                                    Button("Delete earlier version", systemImage: "trash", role: .destructive) { deleting = version }
+                                }
                             } label: {
                                 versionRow(version, note: restoring == version.id ? "Restoring…" : earlierNote(version), menu: restoring == nil)
                             }
@@ -433,10 +442,10 @@ struct VersionsSheet: View {
             }
             .sheet(item: $sending) { version in SendCopySheet(item: shown, version: version).environment(store) }
             .fullScreenCover(item: $previewing) { version in
-                FileViewer(items: [shown], start: shown, version: version, versionNote: earlierBanner(version)) {
+                FileViewer(items: [shown], start: shown, version: version, versionNote: earlierBanner(version), onRestore: changes ? {
                     previewing = nil
                     restore(version)
-                }
+                } : nil)
                 .environment(store)
             }
             .task(id: store.sessionKey) { await load() }
@@ -509,6 +518,8 @@ struct VersionsSheet: View {
             if let words = ErrorWords.say(error) { failure = words }
         }
         loaded = true
+        // A family folder's versions are judged by the family's member list, as its rows are.
+        await store.judgeFamilyVersions(versions, of: shown)
         // Sizes are sealed in each version's envelope, so they are opened here rather than read off the list.
         for version in versions where sizes[version.id] == nil {
             if let opened = try? await store.vault.openVersion(shown, version: version) { sizes[version.id] = opened.content.plaintextSize }
@@ -588,16 +599,19 @@ struct InfoSheet: View {
                     }
                 }
                 Section {
-                    if store.isOwn(item) {
+                    let can = store.capabilities(of: item)
+                    if can.share {
                         Button { dismiss(); open(.share(item)) } label: { sentence("Who can open", value: whoCanOpen, chevron: true) }
                             .alpineRow()
+                    } else {
+                        sentence("Who can open", value: whoCanOpen, chevron: false).alpineRow()
+                    }
+                    if can.tags {
                         Button { dismiss(); open(.tags(item)) } label: {
                             let tags = store.tags.tags(of: item.id)
                             link("Tags", value: Text(tags.isEmpty ? "None" : tags.map(\.name).joined(separator: ", ")).foregroundStyle(Alpine.inkMuted))
                         }
                         .alpineRow()
-                    } else {
-                        sentence("Who can open", value: whoCanOpen, chevron: false).alpineRow()
                     }
                 }
             }

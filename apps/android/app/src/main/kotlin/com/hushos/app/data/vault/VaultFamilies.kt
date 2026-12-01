@@ -537,7 +537,7 @@ internal fun Vault.requireFamilyEpoch(workspaceId: String, epoch: Long) {
     familyWordsSince(workspaceId, epoch)?.let { throw FamilyFailure(it) }
 }
 
-/* What family folders don't offer (sharing, links, reports, keeping, versions, copies): refused before anything is sent. */
+/* What family folders don't offer (sharing, links, reports, keeping, copies in or out): refused before anything is sent. */
 internal fun Vault.refuseFamilyWrite(workspaceId: String) {
     heldBarrier(workspaceId)
     if (!isFamilyWorkspace(workspaceId)) {

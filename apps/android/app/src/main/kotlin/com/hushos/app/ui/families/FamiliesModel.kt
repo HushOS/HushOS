@@ -988,6 +988,18 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     fun writable(item: Opened): Boolean = isFamilyItem(item) && writable(item.node.workspaceId)
 
+    /*
+     * Whether the key change route 25 names in this family folder hasn't reached `folder` yet (the web's waitsForKeyChange):
+     * nothing new is wrapped under its key until it has (FolderCapabilities' `waiting`). A folder the walk already re-keyed
+     * waits for nothing, though the walk goes on elsewhere in the family folder.
+     */
+    fun waiting(folder: Opened): Boolean {
+        val groupId = folders.groupOfWorkspace(folder.node.workspaceId) ?: return false
+        val view = (states[groupId] as? FamilyState.Accepted)?.view ?: return false
+        val rotation = view.areas.firstOrNull { it.workspaceId.equals(folder.node.workspaceId, ignoreCase = true) }?.rotation
+        return com.hushos.app.ui.drive.waitsForKeyChange(rotation?.targetEpoch, folder.node)
+    }
+
     /* Whether `workspaceId` is a family folder this session knows of: a place a move may cross to from one's own files. */
     fun isFamilyWorkspace(workspaceId: String): Boolean =
         folders.groupOfWorkspace(workspaceId) != null || model.currentVault?.familyAreas?.containsKey(workspaceId.lowercase()) == true

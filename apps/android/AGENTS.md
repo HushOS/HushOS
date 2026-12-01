@@ -1037,7 +1037,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 
 ### Writes in family folders
 
-- Family folders allow a new folder, an upload, a rename, a move within the folder, a move to or from one's own files, Move to Trash and its Undo (back in place only), and a new version (an upload's Replace).
+- Family folders allow a new folder, an upload, a rename, a move within the folder, a move to or from one's own files, a copy within the folder (`Vault.copy`: keys from the ledger, each record signed as `FamilySync.prior` judges it), Move to Trash and its Undo (back in place only), a new version (an upload's Replace), and an earlier version restored or deleted.
 - A move between one's own files and a family folder, either way, is `Vault.moveAcross` (the web's `lib/drive/move-across.ts`):
     - each file is downloaded at the version read and uploaded under the destination's keys with `moveOf` on begin (`MoveOf`, signed as a copy by `movePrior`);
     - the server deletes the source in the transaction that completes the upload. Nothing goes to the Trash; a source that changed fails `stale` and stays (`movedMeanwhile`);
@@ -1057,8 +1057,8 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - It is asked of the sync that registered itself as the vault's `familyJudge`.
 - A write's answer is kept as the ledger's row (`viaLedger`).
 - What family folders don't offer is refused by `refuseFamilyWrite` (`FamilyUnavailable`, iOS's words):
-    - sharing, links, reports, keeping, versions;
-    - copies in or out (a move in or out is `moveAcross`), a walk;
+    - sharing, links, reports, keeping (Keep on this phone);
+    - copies in or out (a move in or out is `moveAcross`; a copy stays within its family folder), a walk;
     - a restore under the account's top folder.
 
 ### The final write gate
@@ -1119,13 +1119,17 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - Account's section;
     - the family page, with members and Verified/Not verified, and the hard warning;
     - `FamilyRoute` in Account's one saved value;
-    - the folder through `BrowseScreen` with family gates: no add, select, paste or folder menu. A removed folder says so, with no search.
+    - the folder through `BrowseScreen`, its offers from `FolderCapabilities` as any folder's. A removed folder says so, with no search.
 - `ui/families/FamilyJoin.kt` (`InvitationSheet`, `JoinContent`) and `ui/families/FamilyCheck.kt` (`MemberCheckSheet`).
-- A family item is `Owner.EDIT` while `FamiliesModel.writable`: accepted, openable, `AreaWrite.WRITABLE`.
-    - Its menu is Send a copy, Rename, Move, Info and Move to Trash.
-    - Move starts at the family's top folder. All places lists Files and every writable family folder (`FamiliesModel.writableTops`); a share is offered only to items already in it, and items in a share never leave it.
-    - No paste, Copy or Save a copy there.
-- Test: `FamilyWritesTest`.
+- What the folder screen offers is `ui/drive/FolderCapabilities.kt` (docs/folder-capabilities.md), for My files, a family folder and a share alike: the item sheet (one menu), the selection bar, the + menu, the paste bar, Info, Versions and the move picker read it and nothing else turns an action on or off.
+    - `placeOf`: a family item is `Family(writable, waiting)`: `FamiliesModel.writable` (accepted, openable, `AreaWrite.WRITABLE`) and `FamiliesModel.waiting` (route 25's key change hasn't reached the folder yet: its key or its parent's below the run's target, the web's `waitsForKeyChange`; judged at the folder on screen, or at an item's own folder for its tools).
+    - A selection's actions are its items' own (`FolderCapabilities.forSelection`): at the top of an editor's folder share, files chosen there still convert, though the share's top takes nothing beside itself.
+    - Writable: Copy (within the folder), Rename, Move, Colour, Move to Trash, Upload and paste, Restore and delete an earlier version. Not waiting too: New folder, Upload folder, Edit, Convert, Edit pages, Extract, Compress. Always: Send a copy, Info, Versions.
+    - Not offered: Keep on this phone (the table says yes; the removal wipe, `KeepWorker`'s vault and `purgeShareCopies` don't handle family copies yet), Tags, Share, Save a copy, Report.
+    - A copy pasted across a family folder's edge says `COPY_STAYS` in the paste bar; only Move crosses.
+    - Shared keeps Android's answers: Versions for an editor only.
+    - Move starts at the family's top folder. All places lists Files and every family folder that takes the items (`FamiliesModel.writableTops`, then `FolderCapabilities`: files where it takes uploads, folders where it takes a new folder); a share is offered only to items already in it, and items in a share never leave it.
+- Tests: `FolderCapabilitiesTest` (the table, cell for cell), `FamilyWritesTest`, `FamilyCopyVersionsTest`.
 
 ### Leaving a family
 

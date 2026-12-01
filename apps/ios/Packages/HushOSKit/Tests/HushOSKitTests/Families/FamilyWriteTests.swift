@@ -834,6 +834,50 @@ extension OnFakeDrive {
             #expect(server.writes.isEmpty)
         }
 
+        /*
+         * A copy is bound to the places it was checked against: a share's file copied into one's own files is
+         * allowed, but when route 25 proves the share's folder a family's while the copy runs, its write is
+         * refused at the final gate and nothing lands in one's own files. Fails if a copy is checked only once,
+         * at its start (the upload into one's own drive went out).
+         */
+        @Test func aCopyWhoseSourceIsProvenAFamilysMidwayWritesNothing() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            let vault = phone.vault
+            let photo = try await photoAsShare(family, server, vault)
+            _ = try await vault.children(of: family.personalRoot.id)
+            // Before any proof: a share's file copies into one's own files (the path this test stops works).
+            server.clearRequests()
+            _ = try await vault.copyAcross(photo.id, to: family.personalRoot.id)
+            #expect(!server.allBegins.isEmpty)
+            let landed = server.allBegins.count
+
+            let (sync, summary) = (phone.sync, family.summary)
+            let proved = Proved()
+            await vault.setBeforeGate { _ in if proved.first() { _ = await sync.sync(summary) } }
+            server.clearRequests()
+            do {
+                _ = try await vault.copyAcross(photo.id, to: family.personalRoot.id)
+                Issue.record("a copy went on after its source was proven a family's")
+            } catch {
+                guard case DriveAPIError.server(400, let words) = error else { Issue.record("refused with \(error)"); return }
+                #expect(words == FolderCapabilities.copyCrossRefused)
+            }
+            await vault.setBeforeGate(nil)
+            #expect(await vault.isFamilyWorkspace(family.workspaceId))
+            #expect(server.writes.isEmpty, "a copy across went out: \(server.writes)")
+            #expect(server.allBegins.count == landed)
+        }
+
+        /* Once, across the gate's calls. */
+        private final class Proved: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            func first() -> Bool { lock.withLock { defer { done = true }; return !done } }
+        }
+
         /* A trash batch begun on a share's path, its folder proven at the final gate: refused, nothing sent. */
         @Test func aTrashBatchDecidedBeforeAProofIsRefusedAtTheFinalGate() async throws {
             let family = try FamilyFixture()
@@ -1155,13 +1199,14 @@ extension OnFakeDrive {
         @Test func aRootWhoseKeyIsNotTheCommittedOneMakesTheFolderReadOnly() async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
-            server.put(family.docs)
+            server.put(family.docs, family.photo)
             let phone = try await family.phone(server)
             defer { phone.done() }
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
             let vault = phone.vault
             _ = try await vault.children(of: family.rootId)
             let row = try #require(await vault.item(family.fileId))
+            let photo = try #require(await vault.item(family.photo.id))
 
             let planted = try FamilyFixture.node(id: family.rootId, in: family.workspaceId, parent: nil, parentKey: family.areaKey, key: try randomBytes(length: 32),
                                                  kind: .folder, name: "Photos", writer: family.creator, keyEpoch: 9)
@@ -1188,7 +1233,82 @@ extension OnFakeDrive {
             #expect(trashed.allSatisfy { if case .failure = $0 { true } else { false } })
             let back = await vault.restoreMany([row])
             #expect(back.allSatisfy { if case .failure = $0 { true } else { false } })
+            // An earlier version restored or deleted is a change too.
+            let version = try #require(photo.node.currentVersion.map { FamilyWriteTests.listed($0) })
+            await #expect(throws: (any Error).self) { _ = try await vault.restoreVersion(version, of: family.photo.id) }
+            await #expect(throws: (any Error).self) { try await vault.discardVersion(version, of: photo) }
             #expect(server.writes.isEmpty)
+        }
+
+        /*
+         * Versions in a writable family folder, with two of them: the earlier one restored becomes
+         * current and the one it displaced becomes the earlier one, which is then deleted, all in the
+         * family's workspace. Fails if either write is still refused as "not available in family
+         * folders" (the old gate), or lands anywhere but the family's own history.
+         */
+        @Test func anEarlierVersionIsRestoredAndTheDisplacedOneDeletedInAWritableFamilyFolder() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let current = try #require(family.photo.currentVersion)
+            let older = VersionView(id: UUID().uuidString.lowercased(), objectId: current.objectId, contentKeyEnvelope: current.contentKeyEnvelope, status: "ready",
+                                contentSuite: current.contentSuite, chunkCount: current.chunkCount, contentNonce: current.contentNonce,
+                                plaintextSize: nil, ciphertextSize: current.ciphertextSize, readyAt: "2026-10-17T10:00:00.000Z")
+            server.put(family.photo)
+            server.earlier[family.photo.id] = [older]
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted(let view) = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            #expect(view.areas.first?.write == .writable)
+            let vault = phone.vault
+            _ = try await vault.children(of: family.rootId)
+            let before = try await vault.versions(of: family.photo.id)
+            #expect(before.map(\.id) == [current.id, older.id] && before.map(\.current) == [true, false])
+            let earlierOne = try #require(before.first { !$0.current })
+
+            let restored = try await vault.restoreVersion(earlierOne, of: family.photo.id)
+            #expect(restored.node.currentVersion?.id == older.id && restored.node.workspaceId == family.workspaceId)
+            let after = try await vault.versions(of: family.photo.id)
+            #expect(after.map(\.id) == [older.id, current.id] && after.map(\.current) == [true, false])
+
+            let displaced = try #require(after.first { !$0.current })
+            try await vault.discardVersion(displaced, of: restored)
+            #expect(try await vault.versions(of: family.photo.id).map(\.id) == [older.id])
+            #expect(server.sent("/api/drive/versions/\(current.id)", method: "DELETE").first?["workspaceId"] as? String == family.workspaceId)
+        }
+
+        /*
+         * Copy stays within its place: a family folder's file pasted as a copy into one's own files is
+         * refused before anything is read out or sent (only Move crosses). Fails if Copy can carry a
+         * family file out (the vault's copyAcross had no such check).
+         */
+        @Test func aFamilyFileIsNeverCopiedIntoOnesOwnFiles() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let vault = phone.vault
+            _ = try await vault.children(of: family.rootId)
+            _ = try await vault.children(of: family.personalRoot.id)
+            server.clearRequests()
+
+            do {
+                _ = try await vault.copyAcross(family.fileId, to: family.personalRoot.id)
+                Issue.record("a family file was copied into one's own files")
+            } catch {
+                guard case DriveAPIError.server(400, let words) = error else { Issue.record("refused with \(error)"); return }
+                #expect(words == FolderCapabilities.copyCrossRefused)
+            }
+            #expect(server.writes.isEmpty)
+            #expect(server.allBegins.isEmpty)
+        }
+
+        /* A file's version as the versions list serves it. */
+        static func listed(_ version: VersionView, current: Bool = false) -> VersionListView {
+            VersionListView(id: version.id, objectId: version.objectId, contentKeyEnvelope: version.contentKeyEnvelope, status: "ready",
+                            contentSuite: version.contentSuite, contentNonce: version.contentNonce, plaintextSize: version.plaintextSize,
+                            ciphertextSize: version.ciphertextSize, current: current, supersededAt: nil, createdAt: "2026-10-18T10:00:00.000Z",
+                            signer: version.signer, signature: version.signature, rekey: version.rekey)
         }
 
         /*

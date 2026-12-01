@@ -317,38 +317,62 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
                     {!chosen && context && (
                         <>
                             <CommandGroup heading="Here">
-                                <CommandItem onSelect={run(context.actions.newFolder)}>
+                                <CommandItem
+                                    disabled={!context.allowed.newFolder}
+                                    onSelect={run(context.actions.newFolder)}
+                                >
                                     <FolderPlusIcon />
                                     New folder
                                     <Keys id="new-folder" />
                                 </CommandItem>
                                 {context.actions.upload && (
-                                    <CommandItem onSelect={run(context.actions.upload)}>
+                                    <CommandItem
+                                        disabled={!context.allowed.upload}
+                                        onSelect={run(context.actions.upload)}
+                                    >
                                         <UploadIcon />
                                         Upload files
                                     </CommandItem>
                                 )}
-                                <CommandItem disabled={!one} onSelect={run(context.actions.rename)}>
+                                <CommandItem
+                                    disabled={!one || !context.allowed.rename}
+                                    onSelect={run(context.actions.rename)}
+                                >
                                     <PencilIcon />
                                     Rename {one ? `“${selection[0]!.name}”` : ''}
                                     <Keys id="rename" />
                                 </CommandItem>
-                                <CommandItem disabled={!some} onSelect={run(context.actions.move)}>
+                                <CommandItem
+                                    disabled={!some || !context.allowed.move}
+                                    onSelect={run(context.actions.move)}
+                                >
                                     <FolderInputIcon />
                                     Move {some ? `${selection.length} selected` : ''}
                                     <Keys id="move" />
                                 </CommandItem>
-                                <CommandItem disabled={!some} onSelect={run(context.actions.copy)}>
+                                <CommandItem
+                                    disabled={!some || !context.allowed.copy}
+                                    onSelect={run(context.actions.copy)}
+                                >
                                     <CopyIcon />
                                     Copy {some ? `${selection.length} selected` : ''}
                                     <Keys id="copy" />
                                 </CommandItem>
-                                <CommandItem disabled={!one} onSelect={run(context.actions.share)}>
-                                    <Share2Icon />
-                                    Share {one ? `“${selection[0]!.name}”` : ''}
-                                </CommandItem>
+                                {context.actions.share && (
+                                    <CommandItem
+                                        disabled={!one || !context.allowed.share}
+                                        onSelect={run(context.actions.share)}
+                                    >
+                                        <Share2Icon />
+                                        Share {one ? `“${selection[0]!.name}”` : ''}
+                                    </CommandItem>
+                                )}
                                 <CommandItem
-                                    disabled={!one || selection[0]!.kind !== 'file'}
+                                    disabled={
+                                        !one ||
+                                        selection[0]!.kind !== 'file' ||
+                                        !context.allowed.versions
+                                    }
                                     onSelect={run(context.actions.versions)}
                                 >
                                     <HistoryIcon />
@@ -359,7 +383,7 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
                                 </CommandItem>
                                 {context.actions.tags && (
                                     <CommandItem
-                                        disabled={!some}
+                                        disabled={!some || !context.allowed.tags}
                                         onSelect={run(context.actions.tags)}
                                     >
                                         <TagIcon />
@@ -375,7 +399,10 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
                                     Download {some ? `${selection.length} selected` : ''}
                                     <Keys id="download" />
                                 </CommandItem>
-                                <CommandItem disabled={!some} onSelect={run(context.actions.trash)}>
+                                <CommandItem
+                                    disabled={!some || !context.allowed.trash}
+                                    onSelect={run(context.actions.trash)}
+                                >
                                     <Trash2Icon />
                                     Move {some ? `${selection.length} selected` : ''} to trash
                                     <Keys id="trash" />

@@ -602,9 +602,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return api.updateLink(link.id, body)
     }
 
-    /* Deletes an earlier version of a file for good. */
-    fun discardVersion(item: Opened, version: VersionListView) {
-        refuseFamilyWrite(item.node.workspaceId)
+    /* Deletes an earlier version of a file for good: in a family folder only while this device may write there. */
+    fun discardVersion(item: Opened, version: VersionListView) = writing {
+        familyTarget(item.node.workspaceId)
         api.discardVersion(version.id, item.node.workspaceId)
     }
 
@@ -1843,9 +1843,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     /* `result`: a folder a tool makes for its results (SaveRuns.kt), signed by their sources, into a family folder too. */
     /* `onMinted` hears the new folder's id before its creation is sent (a save run records it first); a throw sends nothing. */
+    /* `copyWithin`: a copied folder within its own family folder (copyInside), made through the family's ledger. */
     fun createFolder(parentId: String, name: String, copy: Prior? = null, attributes: Map<String, String> = emptyMap(), moving: Boolean = false,
-                     result: Boolean = false, onMinted: (String) -> Unit = {}): Opened =
-        createFolder(name, copy, attributes, moving, result, onMinted) { resolve(parentId) }
+                     result: Boolean = false, onMinted: (String) -> Unit = {}, copyWithin: Boolean = false): Opened =
+        createFolder(name, copy, attributes, moving || copyWithin, result, onMinted) { resolve(parentId) }
 
     /*
      * Into the very row `held` names, workspace and all, as this process holds it now (a save run's destination, checked by
@@ -1862,8 +1863,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // Shared folders belong to the granter's workspace; an editor writes there, and the id is minted there.
         val parent = findParent()
         val ws = parent.node.workspaceId
-        // A family folder takes a new folder through its ledger, and a moved folder's copy (moveAcross); a plain copy into one
-        // isn't offered.
+        // A family folder takes a new folder through its ledger, a moved folder's copy (moveAcross) and a copy within the folder
+        // (`moving` carries copyInside's too); a copy into one from anywhere else isn't offered.
         val family = if (copy != null && !moving && !result) { refuseFamilyWrite(ws); false } else familyTarget(ws)
         if (!family) nodes.key(parent) ?: throw ApiError(500, "Open the containing folder first.")
         val epoch = api.allocateEpoch(ws)
@@ -1987,15 +1988,21 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val source = resolve(id)
         val parent = resolve(parentId)
         val ws = parent.node.workspaceId
-        refuseFamilyWrite(source.node.workspaceId)
-        refuseFamilyWrite(ws)
-        val parentKey = nodes.key(parent) ?: throw ApiError(500, "Open the containing folder first.")
+        // Within one family folder through its ledger, as iOS copies: keys the ledger makes, each record signed as the family's
+        // member list judges it. A copy never crosses between a family folder and anywhere else (only Move does, moveAcross):
+        // refused before anything is read or sent.
+        val family = familyTarget(ws)
+        if (!source.node.workspaceId.equals(ws, ignoreCase = true)) {
+            refuseFamilyWrite(source.node.workspaceId)
+            if (family) throw FamilyUnavailable()
+        }
+        if (!family) nodes.key(parent) ?: throw ApiError(500, "Open the containing folder first.")
         val newName = typedName(name ?: source.name)
-        val checked = trust ?: trustForWrite()
-        val prior = Prior.of(source.node, checked)
+        val checked = if (family) null else trust ?: trustForWrite()
+        val prior = if (checked != null) Prior.of(source.node, checked) else movePrior(source)
         if (source.isFolder) {
-            val made = createFolder(parent.id, newName, prior, source.metadata.attributes)
-            for (child in listChildren(source.id)) copy(child.id, made.id, null, checked)
+            val made = createFolder(parent.id, newName, prior, source.metadata.attributes, copyWithin = family)
+            for (child in listChildren(source.id, source.node.workspaceId.takeIf { family })) copyInside(child.id, made.id, null, checked)
             return made
         }
         val version = source.node.currentVersion ?: throw NotFound("This file has no content yet.")
@@ -2005,23 +2012,29 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val madeVersion = IdField.VERSION.mint(ws)
         val newId = madeNode.id
         val versionId = madeVersion.id
-        val key = randomBytes(32u)
-        val keyEnvelope = nodeWrap(NodeKeyContext(ws, newId, parent.id, parent.node.keyEpoch, epoch), parentKey, key)
-        val metadata = source.metadata.copy(name = newName)
-        val metadataEnvelope = metadataSeal(MetadataContext(ws, newId, 1uL), key, metadata)
-        val contentKeyEnvelope = versionReseal(
-            VersionContext(ws, newId, versionId, version.objectId), version.contentSuite, key,
-            ContentKey(opened.content.key, opened.content.plaintextSize, opened.content.thumbnailBytes),
-        )
-        // Signed over the copy's node and version, the source version's object and its content suite.
-        sendingIntoFamily(ws)
-        val node = api.copy(source.id, ws, JSONObject().put("sourceVersionId", version.id)
-            .put("node", JSONObject().putId(madeNode).put("parentId", parent.id).put("parentKeyEpoch", parent.node.keyEpoch.toLong()).put("keyEpoch", epoch.toLong())
-                .put("keyEnvelope", base64urlEncode(keyEnvelope)).put("metadataEnvelope", base64urlEncode(metadataEnvelope))
-                .put("metadataSignature", signCopiedMetadata(ws, newId, NodeKind.FILE, metadataEnvelope, prior)))
-            .putId(madeVersion).put("contentKeyEnvelope", base64urlEncode(contentKeyEnvelope))
-            .put("versionSignature", signCopiedVersion(ws, newId, versionId, version.objectId, version.contentSuite, contentKeyEnvelope, prior)))
-        return adoptWritten(node, key, metadata, ws, newId).also { foldersChanged(listOf(parent.id)) }
+        // A family node's key the ledger made (dropped if the server never takes the copy); elsewhere a fresh one under the parent's.
+        val (key, keyEnvelope) = newNodeKey(newId, parent, epoch, family)
+        try {
+            val metadata = source.metadata.copy(name = newName)
+            val metadataEnvelope = metadataSeal(MetadataContext(ws, newId, 1uL), key, metadata)
+            val contentKeyEnvelope = versionReseal(
+                VersionContext(ws, newId, versionId, version.objectId), version.contentSuite, key,
+                ContentKey(opened.content.key, opened.content.plaintextSize, opened.content.thumbnailBytes),
+            )
+            // Signed over the copy's node and version, the source version's object and its content suite.
+            sendingIntoFamily(ws)
+            val node = api.copy(source.id, ws, JSONObject().put("sourceVersionId", version.id)
+                .put("node", JSONObject().putId(madeNode).put("parentId", parent.id).put("parentKeyEpoch", parent.node.keyEpoch.toLong()).put("keyEpoch", epoch.toLong())
+                    .put("keyEnvelope", base64urlEncode(keyEnvelope)).put("metadataEnvelope", base64urlEncode(metadataEnvelope))
+                    .put("metadataSignature", signCopiedMetadata(ws, newId, NodeKind.FILE, metadataEnvelope, prior)))
+                .putId(madeVersion).put("contentKeyEnvelope", base64urlEncode(contentKeyEnvelope))
+                .put("versionSignature", signCopiedVersion(ws, newId, versionId, version.objectId, version.contentSuite, contentKeyEnvelope, prior)))
+            return adoptWritten(node, key, metadata, ws, newId).also { foldersChanged(listOf(parent.id)) }
+        } catch (error: Exception) {
+            // The server didn't take it: the key the ledger made for it goes (the web's forgetNodeKey).
+            if (family) areaLedger.forgetNodeKey(ws, newId)
+            throw error
+        }
     }
 
     fun trash(id: String) = writing {
@@ -2160,12 +2173,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     fun emptyTrash(): EmptyTrashResult = api.emptyTrash(workspaceId)
 
-    fun restoreVersion(version: VersionListView, id: String): Opened {
+    /*
+     * An earlier version made current again: one swap on the server, nothing sealed. In a family folder as the family's
+     * write (familyTarget at entry, the final gate before it is sent), so a folder that may not be written here takes nothing.
+     */
+    fun restoreVersion(version: VersionListView, id: String): Opened = writing {
         val item = resolve(id)
-        refuseFamilyWrite(item.node.workspaceId)
+        familyTarget(item.node.workspaceId)
         val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
         // Its size and date change in its folder's listing.
-        return adoptWritten(api.restoreVersion(version.id, item.node.workspaceId), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(it.node.parentId)) }
+        adoptWritten(api.restoreVersion(version.id, item.node.workspaceId), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(it.node.parentId)) }
     }
 
     /* A JPEG for the lists, the grid and the picker, 512px on the long edge as the web makes one at upload; null when not an image or too big. */
