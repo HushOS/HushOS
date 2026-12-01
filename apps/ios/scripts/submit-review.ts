@@ -248,8 +248,15 @@ if (others.length)
 if (!planned && !whatsNew) throw new Error(`Version ${version} is new: set WHATS_NEW.`);
 
 // What's New for every language the version has (en-US today). Under SUPERSEDE the version's own
-// lines follow WHATS_NEW, those not already in it: people never got that release. It holds for a
-// run again after one that renumbered the version and then failed, whose merged text is kept.
+// lines follow WHATS_NEW, those not already in it, as they were written: people never got that
+// release. That holds on this release's version too, so a run again after one that renumbered it
+// and failed merges again to the same text, or to the right one if the notes write was what failed.
+// WHATS_NEW is then required, so no retry submits the earlier release's notes alone. Without
+// SUPERSEDE, WHATS_NEW replaces the text: that is how it is corrected.
+if (supersede && planned && !whatsNew)
+    throw new Error(
+        `SUPERSEDE keeps version ${named(planned)}'s What's New after WHATS_NEW: set WHATS_NEW to ${version}'s changes.`,
+    );
 const localizations = planned
     ? await list(`/v1/appStoreVersions/${planned.id}/appStoreVersionLocalizations`)
     : [];
@@ -258,6 +265,7 @@ if (!whatsNew && localizations.some((l) => !text(l, 'whatsNew').trim()))
 const given = new Set(whatsNew.split('\n').map((line) => line.trim()));
 const notes = (localization: Resource) => {
     if (!(supersede && planned)) return whatsNew;
+    // Compared trimmed, kept as written (an indented sub-point stays indented).
     const kept = text(localization, 'whatsNew')
         .split('\n')
         .filter((line) => line.trim() && !given.has(line.trim()));
