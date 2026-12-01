@@ -1,0 +1,149 @@
+package com.hushos.app.ui.drive
+
+import com.hushos.app.data.editor.EditRights
+import com.hushos.app.data.vault.Opened
+
+/*
+ * Where an item is, as far as what may be done with it goes (docs/folder-capabilities.md). My files, a family folder and
+ * something shared with this person are one screen (BrowseScreen); what differs between them is FolderCapabilities.
+ */
+sealed interface FolderPlace {
+    /*
+     * In this account's own files. `known`: its own workspace is loaded, so the item is known to be its own; until then
+     * it is taken for its own (as Android always has), but nothing is written beside it (EditRights).
+     */
+    data class Mine(val known: Boolean = true) : FolderPlace
+
+    /*
+     * In a family folder. `writable`: this person may write there and this device could check the family's keys.
+     * `waiting`: a key change has not reached the folder yet, so nothing new is wrapped under its key until it has
+     * (uploads wait it out in the queue meanwhile).
+     */
+    data class Family(val writable: Boolean, val waiting: Boolean) : FolderPlace
+
+    /*
+     * Shared with this person by someone else. `editor`: the share nearest the item makes them an editor. `besideIt`:
+     * they may also add beside it (EditRights: a share on a folder above it, an editor's), which a file shared on its own
+     * never allows, since its folder can't be listed for a save.
+     */
+    data class Shared(val editor: Boolean, val besideIt: Boolean = editor) : FolderPlace
+}
+
+/*
+ * What the folder screen offers for an item, decided here and nowhere else: the item sheet, the selection bar, the + menu,
+ * the paste bar, Info and the versions sheet all read it. Cell for cell the table in docs/folder-capabilities.md, as the
+ * web's folderCapabilities and iOS's FolderCapabilities give it; FolderCapabilitiesTest pins it.
+ */
+data class FolderCapabilities(
+    /* Open, preview, download, Send a copy. */
+    val open: Boolean,
+    val info: Boolean,
+    val versions: Boolean,
+    /* Copy within the same place; only Move crosses between My files and a family folder. */
+    val copy: Boolean,
+    /* Keep on this phone. */
+    val keepOffline: Boolean,
+    /* Rename, move, colour, Move to Trash, and an earlier version restored or deleted. */
+    val change: Boolean,
+    /* Upload and paste: an upload into a family folder waits out a key change in the queue. */
+    val add: Boolean,
+    /* A new folder (and Upload folder, which makes them) is wrapped under this one's key, so it waits for a key change. */
+    val newFolder: Boolean,
+    /* Edit, Convert, Edit pages, Extract, Compress: their results land beside the source. */
+    val editTools: Boolean,
+    val tags: Boolean,
+    /* Share with people, links, and Who can open as a way into them. */
+    val share: Boolean,
+    /* A re-encrypted copy of someone else's item into My files. */
+    val saveCopy: Boolean,
+    val report: Boolean,
+) {
+    /* Whether a selection can start here: it has to be able to do something beyond sending a copy. */
+    val selects: Boolean get() = copy || change
+
+    companion object {
+        fun of(place: FolderPlace): FolderCapabilities = when (place) {
+            is FolderPlace.Mine -> FolderCapabilities(
+                open = true, info = true, versions = true, copy = true, keepOffline = true, change = true, add = true, newFolder = true,
+                editTools = place.known, tags = true, share = true, saveCopy = false, report = false,
+            )
+            is FolderPlace.Family -> FolderCapabilities(
+                open = true, info = true, versions = true,
+                // Within the same family folder only (Vault.copyInside), while this device may write there.
+                copy = place.writable,
+                // Off on Android for now (the table says yes): a removal's or a leave's wipe (FamilySync.wipe) never deletes
+                // kept copies, so a removed member would keep the files; the keep job's vault (KeepWorker) doesn't open the
+                // family's ledger; and a family's first proof in a session purges kept copies of its folders as a share's
+                // (purgeShareCopies). The vault refuses it too (keepDownloaded, keepFolder).
+                keepOffline = false,
+                change = place.writable,
+                add = place.writable,
+                newFolder = place.writable && !place.waiting,
+                editTools = place.writable && !place.waiting,
+                // Family tags and family sharing come later (docs/folder-capabilities.md).
+                tags = false, share = false, saveCopy = false, report = false,
+            )
+            // Earlier versions are an editor's to see; tools need an editor's share on a folder above.
+            is FolderPlace.Shared -> FolderCapabilities(
+                open = true, info = true, versions = place.editor, copy = true, keepOffline = true,
+                change = place.editor, add = place.editor, newFolder = place.editor, editTools = place.besideIt,
+                tags = false, share = false, saveCopy = true, report = true,
+            )
+        }
+
+        /* What a selection may have done to it: only what every item in it may. */
+        fun all(places: List<FolderPlace>): FolderCapabilities {
+            val each = places.map(::of)
+            fun every(cell: (FolderCapabilities) -> Boolean) = each.isNotEmpty() && each.all(cell)
+            return FolderCapabilities(
+                open = every { it.open }, info = every { it.info }, versions = every { it.versions }, copy = every { it.copy },
+                keepOffline = every { it.keepOffline }, change = every { it.change }, add = every { it.add }, newFolder = every { it.newFolder },
+                editTools = every { it.editTools }, tags = every { it.tags }, share = every { it.share }, saveCopy = every { it.saveCopy },
+                report = every { it.report },
+            )
+        }
+    }
+}
+
+/*
+ * Whether a family folder's key change hasn't reached `folder` yet (the web's waitsForKeyChange, keyChangeAhead in its
+ * sync): its own key, or the key of the folder it sits in, is still below the run's target. Nothing runs: no wait.
+ */
+fun waitsForKeyChange(targetEpoch: ULong?, folder: com.hushos.app.data.drive.NodeView): Boolean {
+    val target = targetEpoch ?: return false
+    return folder.keyEpoch < target || (folder.parentId != null && folder.parentKeyEpoch < target)
+}
+
+/*
+ * What a selection does: what every chosen item may, by each one's own place (a file inside an editor's share may be
+ * converted beside itself even where the share's top folder takes nothing beside it); with nothing chosen, the folder's.
+ */
+fun FolderCapabilities.Companion.forSelection(folder: FolderPlace, chosen: List<FolderPlace>): FolderCapabilities =
+    if (chosen.isEmpty()) of(folder) else all(chosen)
+
+/* The paste bar's words for a copy that would cross between a family folder and anywhere else. */
+const val COPY_STAYS = "A copy stays where it came from. Only Move goes between your files and a family folder."
+
+/*
+ * Where `item` is: a family folder's (as its family stands on this device), this account's own, or someone's share.
+ * `inside`: the item is the folder things are made in (the folder on screen); otherwise what an item's tools make lands
+ * beside it, so a family's key change is judged at the folder it sits in.
+ */
+fun placeOf(model: DriveViewModel, state: DriveState, item: Opened, inside: Boolean = false): FolderPlace {
+    val families = model.families
+    if (families.isFamilyItem(item)) {
+        val folder = if (inside) item else item.node.parentId?.let { model.itemIn(item.node.workspaceId, it) } ?: item
+        return FolderPlace.Family(families.writable(item), families.waiting(folder))
+    }
+    val own = state.rootId?.let { model.item(it) }?.node?.workspaceId
+    if (own == null) return FolderPlace.Mine(known = false)
+    if (item.node.workspaceId == own) return FolderPlace.Mine()
+    val mounts = state.shares.orEmpty().mapNotNull { mount -> mount.root?.let { it to mount.share.role } }
+    // A parent is in its child's workspace: looked up there, never by id alone.
+    val besideIt = EditRights.mayEdit(item, own, mounts) { it.node.parentId?.let { id -> model.itemIn(it.node.workspaceId, id) } }
+    return FolderPlace.Shared(receivedVia(model, state, item)?.share?.role == "editor", besideIt)
+}
+
+/* What the folder screen offers for `item`. */
+fun capabilitiesOf(model: DriveViewModel, state: DriveState, item: Opened, inside: Boolean = false): FolderCapabilities =
+    FolderCapabilities.of(placeOf(model, state, item, inside))

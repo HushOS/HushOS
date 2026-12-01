@@ -110,6 +110,7 @@ extension DriveStore {
         familiesServed = nil
         familiesSyncedAt = nil
         familyStates = [:]
+        familyVersions.reset()
         familyShown = [:]
         familyDetails = [:]
         familyNames = [:]
@@ -144,11 +145,11 @@ extension DriveStore {
      * top folder opened). The vault asks the ledger again on every write; this only decides what
      * the screens offer.
      */
-    func familyWritable(workspace: String) -> Bool {
-        let workspace = workspace.lowercased()
-        guard let groupId = familyAreaGroups[workspace], let view = familyShown[groupId],
-              let area = view.areas.first(where: { $0.workspaceId.lowercased() == workspace }) else { return false }
-        return area.openable && area.write == .writable
+    func familyWritable(workspace: String) -> Bool { familyWritableArea(workspace: workspace) != nil }
+
+    /* The area as the family's accepted check left it, when writable: never the view kept for reading after a check got no answer. */
+    func familyWritableArea(workspace: String) -> FamilyArea? {
+        familyAreaGroups[workspace.lowercased()].flatMap { familyStates[$0]?.writableArea(workspace) }
     }
 
     func familyWritable(_ item: Opened) -> Bool { familyWritable(workspace: item.node.workspaceId) }
@@ -171,8 +172,9 @@ extension DriveStore {
 
     /* Family folders this device may write in, for the move picker's top level beside Files. */
     var writableFamilyRoots: [(id: String, name: String, family: String)] {
-        familyShown.flatMap { groupId, view in
-            view.areas.filter { $0.openable && $0.write == .writable }.compactMap { area in
+        familyStates.flatMap { groupId, state -> [(id: String, name: String, family: String)] in
+            guard case .accepted(let view) = state else { return [] }
+            return view.areas.filter { state.writableArea($0.workspaceId) != nil }.compactMap { area in
                 area.root.map { ($0.id, area.name ?? "Family folder", familyList?.first { $0.id == groupId }?.name ?? "the family") }
             }
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -213,12 +215,33 @@ extension DriveStore {
         }
     }
 
+    /*
+     * A family file's versions judged by its family (FamilySync.verdicts(of:in:)), for the versions list and
+     * an earlier version's preview: dropped when the session changed meanwhile, the family judged again or cleared.
+     */
+    func judgeFamilyVersions(_ versions: [VersionListView], of item: Opened) async {
+        await judgeFamilyVersions(versions, ref: item.ref, node: item.node, session: nil)
+    }
+
+    private func judgeFamilyVersions(_ versions: [VersionListView], ref: NodeRef, node: NodeView, session: Session?) async {
+        guard !versions.isEmpty, let groupId = familyAreaGroups[ref.workspaceId.lowercased()], let session = session ?? beginSession() else { return }
+        familyVersions.show(.init(ref: ref, groupId: groupId, node: node, versions: versions))
+        let trust = familyVersions.capture(groupId)
+        guard let verdicts = try? await inFamily(session, { await $0.verdicts(of: versions, in: node, groupId: groupId) }), current(session) else { return }
+        familyVersions.publish(groupId, trust: trust, ref: ref, node: node, Array(zip(versions, verdicts)))
+    }
+
     /* Every family mark judged again (a sync accepted, pins or identities changed): what is on screen now, under a new trust generation. */
     func rejudgeFamilies(_ groupId: String? = nil, session: Session? = nil) async {
         guard let session = session ?? beginSession(), current(session) else { return }
         familyBook.moved(groupId)
+        // The version lists of that family still on screen are judged again under the new trust.
+        let lists = familyVersions.moved(groupId)
         let shown = folders.values.flatMap { $0 }.filter { isFamily($0) }
         await judgeFamilyItems(shown, session: session)
+        for list in lists where current(session) {
+            await judgeFamilyVersions(list.versions, ref: list.ref, node: list.node, session: session)
+        }
     }
 
     /*
@@ -434,6 +457,7 @@ extension DriveStore {
     func clearFamily(_ groupId: String, roots: [String], details: Bool, problem: FolderProblem = .family(FamilyWords.openAgain)) {
         let areas = Set(familyAreaGroups.filter { $0.value == groupId }.map(\.key))
         guard !areas.isEmpty else { return }
+        familyVersions.cleared(groupId)
         var ids: Set<String> = []
         var folderIds = Set(roots)
         for (folderId, items) in folders {

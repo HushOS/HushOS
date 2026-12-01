@@ -207,6 +207,8 @@ public struct VersionListView: Codable, Sendable, Identifiable, Hashable {
     public let createdAt: String
     public var signer: Signer? = nil
     public var signature: String? = nil
+    /* What a family folder's walk kept of the version's writer; null when none did (judged by the family, FamilySync.verdicts(of:in:)). */
+    public var rekey: RekeyView? = nil
 }
 
 public struct VersionsResponse: Codable, Sendable { public let versions: [VersionListView] }

@@ -79,7 +79,7 @@ struct FileViewer: View {
                     } label: { HeaderIcon(symbol: "pencil") }
                         .accessibilityLabel(EditorWords.edit)
                 }
-                if store.role(of: current) == .owner {
+                if store.capabilities(of: current).share {
                     Button { action = .share(current) } label: { HeaderIcon(symbol: "person.badge.plus") }
                         .accessibilityLabel("Share")
                 }
@@ -240,7 +240,7 @@ struct FileViewer: View {
     /* Whether the file on screen offers Edit: text by its name and type, small enough, and this person may change it. */
     private var editable: Bool {
         version == nil && (TextEditing.opens(current) || readAsText == sniffKey(current)) && (current.size ?? 0) <= TextEditing.limit
-            && store.mayEdit(current)
+            && store.capabilities(of: current).editTools
     }
 
     /* How many times the file's family was shown (FamilySync's checks): nil for a file in no family. */

@@ -111,7 +111,8 @@ export type NodeActions = {
     onRename: ((node: DriveNode) => void) | null;
     onMove: ((nodes: DriveNode[]) => void) | null;
     onCopy: ((nodes: DriveNode[]) => void) | null;
-    onVersions: (node: DriveNode) => void;
+    /* Absent where earlier versions are not offered (docs/folder-capabilities.md). */
+    onVersions: ((node: DriveNode) => void) | null;
     onInfo: (node: DriveNode) => void;
     /* Absent for a node in someone else's workspace: tags are sealed with one's own registry. */
     onTags: ((nodes: DriveNode[]) => void) | null;
@@ -266,11 +267,12 @@ export function nodeEntries(
             onSelect: () => actions.onColour?.(targets),
         });
     const about: MenuEntry[] = [];
-    if (!many && node.kind === 'file')
+    const { onVersions } = actions;
+    if (!many && node.kind === 'file' && onVersions)
         about.push({
             label: 'Versions',
             icon: HistoryIcon,
-            onSelect: () => actions.onVersions(node),
+            onSelect: () => onVersions(node),
         });
     if (!many)
         about.push({
@@ -470,12 +472,11 @@ export function SharedNodeMenu({
 
 /*
  * The floating bar for a selection of items: the common actions as buttons, the
- * rest, and on a phone everything the bar has no room for, under More. `own` is
- * whether every selected item is one's own, which sharing and tags need.
+ * rest, and on a phone everything the bar has no room for, under More. An action
+ * absent here is one the selection may not have (lib/drive/folder-capabilities.ts).
  */
 export function NodeSelectionBar({
     selection,
-    own,
     allSelected,
     trashing,
     infoOpen,
@@ -498,20 +499,20 @@ export function NodeSelectionBar({
     onCompress,
 }: {
     selection: DriveNode[];
-    own: boolean;
     allSelected: boolean;
     trashing: boolean;
     /* The details panel is open beside the list, so Info puts it away. */
     infoOpen: boolean;
-    onShare: (node: DriveNode) => void;
+    onShare: ((node: DriveNode) => void) | null;
     onDownload: () => void;
     /* Absent where nothing may be changed, or (Copy) copied out, here. */
     onMove: (() => void) | null;
     onCopy: (() => void) | null;
     onRename: ((node: DriveNode) => void) | null;
-    onTags: () => void;
+    onTags: (() => void) | null;
     onTrash: (() => void) | null;
-    onVersions: (node: DriveNode) => void;
+    /* Absent where earlier versions are not offered (docs/folder-capabilities.md). */
+    onVersions: ((node: DriveNode) => void) | null;
     onInfo: () => void;
     onSelectAll: () => void;
     onClear: () => void;
@@ -553,7 +554,7 @@ export function NodeSelectionBar({
         !allSelected;
     return (
         <SelectionBar label={`${items.length} selected`} onClear={onClear}>
-            {single && own && (
+            {single && onShare && (
                 <SelectionAction
                     disabled={trashing}
                     icon={Share2Icon}
@@ -596,7 +597,7 @@ export function NodeSelectionBar({
                     onClick={() => onRename(single)}
                 />
             )}
-            {own && (
+            {onTags && (
                 <SelectionAction
                     disabled={trashing}
                     icon={TagIcon}
@@ -635,7 +636,7 @@ export function NodeSelectionBar({
                     }
                 />
                 <DropdownMenuContent side="top" align="end" sideOffset={10} className="w-52">
-                    {single && own && (
+                    {single && onShare && (
                         <DropdownMenuItem className="sm:hidden" onClick={() => onShare(single)}>
                             <Share2Icon aria-hidden="true" /> Share
                         </DropdownMenuItem>
@@ -650,7 +651,7 @@ export function NodeSelectionBar({
                             <PencilIcon aria-hidden="true" /> Rename
                         </DropdownMenuItem>
                     )}
-                    {own && (
+                    {onTags && (
                         <DropdownMenuItem className="sm:hidden" onClick={onTags}>
                             <TagIcon aria-hidden="true" /> Tags
                         </DropdownMenuItem>
@@ -676,7 +677,7 @@ export function NodeSelectionBar({
                             <PaletteIcon aria-hidden="true" /> Colour
                         </DropdownMenuItem>
                     )}
-                    {single?.kind === 'file' && (
+                    {single?.kind === 'file' && onVersions && (
                         <DropdownMenuItem onClick={() => onVersions(single)}>
                             <HistoryIcon aria-hidden="true" /> Versions
                         </DropdownMenuItem>

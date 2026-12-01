@@ -6,8 +6,7 @@ import UIKit
 /*
  * The item menu, one list in one order on every client (DESIGN.md):
  * get it out, organise it, about it, report, and Move to Trash last and red. What
- * shows depends on whose the item is: someone else's folder hides Share and Tags,
- * adds Save a copy and Report, and a viewer loses Rename, Move and Trash.
+ * shows is the item's FolderCapabilities (docs/folder-capabilities.md), and nothing else.
  */
 enum NodeAction: Identifiable {
     case move([Opened])
@@ -51,18 +50,19 @@ enum NodeAction: Identifiable {
 extension View {
     /* Long-press for the menu; swipe for Move, Rename and Move to Trash at the edge (a full swipe trashes). */
     func nodeActions(_ item: Opened, action: Binding<NodeAction?>, store: DriveStore, select: (() -> Void)? = nil) -> some View {
-        self
+        let can = store.capabilities(of: item)
+        return self
             .contextMenu {
                 NodeMenu(item: item, action: action, select: select)
             }
             // From the leading edge, a file goes out as a plain copy through the system share sheet.
             .swipeActions(edge: .leading) {
-                if !item.isFolder {
+                if !item.isFolder && can.open {
                     Button { action.wrappedValue = .sendCopy(item) } label: { Label("Send a copy", systemImage: "square.and.arrow.up") }.tint(Alpine.primary)
                 }
             }
-            .swipeActions(edge: .trailing, allowsFullSwipe: store.role(of: item) != .viewer) {
-                if store.role(of: item) != .viewer {
+            .swipeActions(edge: .trailing, allowsFullSwipe: can.change) {
+                if can.change {
                     Button(role: .destructive) { Task { await store.trash(item) } } label: { Label("Move to Trash", systemImage: "trash") }.tint(Alpine.danger)
                     Button { Rename.ask(item, store: store) } label: { Label("Rename", systemImage: "pencil") }.tint(Alpine.primary)
                     Button { action.wrappedValue = .move([item]) } label: { Label("Move", systemImage: "folder") }.tint(Alpine.ink)
@@ -174,118 +174,119 @@ struct NodeMenu: View {
     var select: (() -> Void)? = nil
 
     var body: some View {
-        let role = store.role(of: item)
-        let mine = role == .owner
-        let canEdit = role != .viewer
-        // A family folder's item: open it, send a copy, copy it, Info; while this device may write there, rename, move and
-        // trash too. Never Share, links, tags, Report, Keep, Save a copy or earlier versions (the web hides them there too).
-        let family = store.isFamily(item)
-        if let select, !family || canEdit {
+        let can = store.capabilities(of: item)
+        if let select, can.select {
             Section { Button("Select", systemImage: "checkmark.circle", action: select) }
         }
         Section {
-            if mine { Button("Share", systemImage: "person.badge.plus") { action = .share(item) } }
-            if family {
-                if !item.isFolder {
-                    Button("Open in…", systemImage: "arrow.up.forward.app") { OpenIn.present(item, store: store) }
-                    Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) }
-                }
-            } else if item.isFolder {
+            if can.share { Button("Share", systemImage: "person.badge.plus") { action = .share(item) } }
+            if item.isFolder {
                 // A folder keeps every file inside it, and stays kept as they change; a folder shared with
                 // you too (its files list through the share, and go if the share stops).
-                if true {
-                switch store.keptState(item.id) {
-                case .none:
-                    Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.keepFolder(item) } }
-                case .fetching:
-                    Button("Keeping on this phone…", systemImage: "arrow.down.circle.dotted") {}.disabled(true)
-                case .kept:
-                    Button("Remove from this phone", systemImage: "iphone.slash") {
-                        store.removeKeptFolder(item.id)
-                        store.notify("Removed “\(item.name)” from this phone. It’s still in HushOS.")
-                    }
-                }
-                }
-            } else if let folder = store.keptWith(item) {
-                Button("Open in…", systemImage: "arrow.up.forward.app") { OpenIn.present(item, store: store) }
-                Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) }
-                // Kept with its folder: only the folder can take it off the phone, and the menu says so.
-                if let failure = store.keepFailure(item) {
-                    // The rest of the folder is kept; this one says why and can go again now.
-                    Button("Couldn’t be kept: \(failure.reason)", systemImage: "exclamationmark.circle") {}.disabled(true)
-                    Button("Retry", systemImage: "arrow.clockwise") { Task { await store.retryKeep(item) } }
-                } else if Offline.isKept(item.id) {
-                    Button("Kept with “\(folder.name)”", systemImage: "iphone") {}.disabled(true)
-                } else {
-                    Button("Keeping with “\(folder.name)”…", systemImage: "arrow.down.circle.dotted") {}.disabled(true)
-                }
-                Button("Remove “\(folder.name)” from this phone", systemImage: "iphone.slash") {
-                    store.removeKeptFolder(folder.id)
-                    store.notify("Removed “\(folder.name)” from this phone. It’s still in HushOS.")
-                }
-            } else {
-                Button("Open in…", systemImage: "arrow.up.forward.app") { OpenIn.present(item, store: store) }
-                Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) }
-                switch store.keptState(item.id) {
-                case .none:
-                    Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.setKeptDownloaded(item, true) } }
-                case .fetching(let queued):
-                    Button(keepingLabel(queued), systemImage: "arrow.down.circle.dotted") {}.disabled(true)
-                    if let queued {
-                        Button("Stop downloading", systemImage: "xmark.circle") { Task { await BackgroundTransfers.shared.cancel(queued) } }
-                    }
-                case .kept:
-                    Button("Remove from this phone", systemImage: "iphone.slash") {
-                        Task {
-                            await store.setKeptDownloaded(item, false)
-                            store.notify("Removed from this phone. It’s still in HushOS.")
+                if can.keepOffline {
+                    switch store.keptState(item.id) {
+                    case .none:
+                        Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.keepFolder(item) } }
+                    case .fetching:
+                        Button("Keeping on this phone…", systemImage: "arrow.down.circle.dotted") {}.disabled(true)
+                    case .kept:
+                        Button("Remove from this phone", systemImage: "iphone.slash") {
+                            store.removeKeptFolder(item.id)
+                            store.notify("Removed “\(item.name)” from this phone. It’s still in HushOS.")
                         }
                     }
                 }
-            }
-            if !mine && !family { Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(item) } } }
-            // A new file beside it: only where this person may add one.
-            if ImagesPdf.takes(item) && store.mayEdit(item) {
-                Menu("Convert", systemImage: "photo.on.rectangle") {
-                    Button("Format or size", systemImage: "photo") { action = .convert([item]) }
-                    Button("One PDF", systemImage: "doc.richtext") { action = .onePdf([item]) }
+            } else {
+                if can.open {
+                    Button("Open in…", systemImage: "arrow.up.forward.app") { OpenIn.present(item, store: store) }
+                    Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) }
                 }
+                if can.keepOffline { keepItems }
             }
-            if PdfPages.takes(item) && store.mayEdit(item) {
-                Button("Edit pages", systemImage: "square.stack") { action = .editPages([item]) }
-            }
-            // A new folder beside it: only where this person may add one.
-            if Extract.takes(item) && store.mayEdit(item) {
-                Button("Extract", systemImage: "archivebox") { action = .extract(item) }
-            }
-            // A zip beside it: only where this person may add one.
-            if Compress.takes([item]) && store.mayEdit(item) {
-                Button("Compress", systemImage: "doc.zipper") { action = .compress([item]) }
+            if can.saveCopy { Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(item) } } }
+            // A new file beside it: only where this person may add one.
+            if can.editTools {
+                if ImagesPdf.takes(item) {
+                    Menu("Convert", systemImage: "photo.on.rectangle") {
+                        Button("Format or size", systemImage: "photo") { action = .convert([item]) }
+                        Button("One PDF", systemImage: "doc.richtext") { action = .onePdf([item]) }
+                    }
+                }
+                if PdfPages.takes(item) {
+                    Button("Edit pages", systemImage: "square.stack") { action = .editPages([item]) }
+                }
+                // A new folder beside it.
+                if Extract.takes(item) {
+                    Button("Extract", systemImage: "archivebox") { action = .extract(item) }
+                }
+                // A zip beside it.
+                if Compress.takes([item]) {
+                    Button("Compress", systemImage: "doc.zipper") { action = .compress([item]) }
+                }
             }
         }
         Section {
-            if canEdit {
+            if can.change {
                 Button("Rename", systemImage: "pencil") { Rename.ask(item, store: store) }
                 Button("Move", systemImage: "folder") { action = .move([item]) }
             }
-            Button("Copy", systemImage: "doc.on.doc") {
-                store.copy([item])
-                // In a folder the paste bar says it; elsewhere (Home, Search) nothing would.
-                if select == nil { store.notify("Copied “\(item.name)”. Open a folder to paste.") }
+            if can.copy {
+                Button("Copy", systemImage: "doc.on.doc") {
+                    store.copy([item])
+                    // In a folder the paste bar says it; elsewhere (Home, Search) nothing would.
+                    if select == nil { store.notify("Copied “\(item.name)”. Open a folder to paste.") }
+                }
             }
-            if mine { Button("Tags", systemImage: "tag") { action = .tags(item) } }
-            if canEdit && item.isFolder { Button("Colour", systemImage: "paintpalette") { action = .colour([item]) } }
+            if can.tags { Button("Tags", systemImage: "tag") { action = .tags(item) } }
+            if can.change && item.isFolder { Button("Colour", systemImage: "paintpalette") { action = .colour([item]) } }
         }
         Section {
-            if !item.isFolder && canEdit && !family { Button("Versions", systemImage: "clock.arrow.circlepath") { action = .versions(item) } }
-            Button("Info", systemImage: "info.circle") { action = .info(item) }
+            if !item.isFolder && can.versions { Button("Versions", systemImage: "clock.arrow.circlepath") { action = .versions(item) } }
+            if can.info { Button("Info", systemImage: "info.circle") { action = .info(item) } }
         }
-        if !mine && !family {
+        if can.report {
             Section { Button("Report", systemImage: "flag") { action = .report(item) } }
         }
-        if canEdit {
+        if can.change {
             Section {
                 Button("Move to Trash", systemImage: "trash", role: .destructive) { Task { await store.trash(item) } }
+            }
+        }
+    }
+
+    /* A file's copy on this phone: kept with a kept folder (only the folder takes it off), or kept on its own. */
+    @ViewBuilder private var keepItems: some View {
+        if let folder = store.keptWith(item) {
+            // Kept with its folder: only the folder can take it off the phone, and the menu says so.
+            if let failure = store.keepFailure(item) {
+                // The rest of the folder is kept; this one says why and can go again now.
+                Button("Couldn’t be kept: \(failure.reason)", systemImage: "exclamationmark.circle") {}.disabled(true)
+                Button("Retry", systemImage: "arrow.clockwise") { Task { await store.retryKeep(item) } }
+            } else if Offline.isKept(item.id) {
+                Button("Kept with “\(folder.name)”", systemImage: "iphone") {}.disabled(true)
+            } else {
+                Button("Keeping with “\(folder.name)”…", systemImage: "arrow.down.circle.dotted") {}.disabled(true)
+            }
+            Button("Remove “\(folder.name)” from this phone", systemImage: "iphone.slash") {
+                store.removeKeptFolder(folder.id)
+                store.notify("Removed “\(folder.name)” from this phone. It’s still in HushOS.")
+            }
+        } else {
+            switch store.keptState(item.id) {
+            case .none:
+                Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.setKeptDownloaded(item, true) } }
+            case .fetching(let queued):
+                Button(keepingLabel(queued), systemImage: "arrow.down.circle.dotted") {}.disabled(true)
+                if let queued {
+                    Button("Stop downloading", systemImage: "xmark.circle") { Task { await BackgroundTransfers.shared.cancel(queued) } }
+                }
+            case .kept:
+                Button("Remove from this phone", systemImage: "iphone.slash") {
+                    Task {
+                        await store.setKeptDownloaded(item, false)
+                        store.notify("Removed from this phone. It’s still in HushOS.")
+                    }
+                }
             }
         }
     }

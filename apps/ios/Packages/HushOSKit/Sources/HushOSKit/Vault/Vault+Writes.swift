@@ -613,13 +613,27 @@ extension Vault {
         }
     }
 
+    /*
+     * An earlier version made current again. Nothing is sealed or signed: the version keeps its own
+     * record, and the node its key. A family folder takes it only while this device may write there.
+     */
     public func restoreVersion(_ version: VersionListView, of nodeId: String) async throws -> Opened {
         return try await writing {
             let item = try await resolve(nodeId)
-            try refuseFamilyWrite(item.node.workspaceId)
+            _ = try familyTarget(item.node.workspaceId)
             guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+            try sendingIntoFamily(item.node.workspaceId)
             let node = try await api.restoreVersion(version.id, workspaceId: item.node.workspaceId)
             return try adopt(node, nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
+        }
+    }
+
+    /* An earlier version deleted now; the current one is never touched. A family folder takes it only while this device may write there. */
+    public func discardVersion(_ version: VersionListView, of item: Opened) async throws {
+        try await writing {
+            _ = try familyTarget(item.node.workspaceId)
+            try sendingIntoFamily(item.node.workspaceId)
+            try await api.discardVersion(version.id, workspaceId: item.node.workspaceId)
         }
     }
 
@@ -1522,6 +1536,29 @@ extension Vault {
      */
     public func copyAcross(_ nodeId: String, to parentId: String, name: String? = nil,
                            progress: @Sendable (Double) -> Void = { _ in }) async throws -> Opened {
+        // Copy stays within its place: never between one's own files and a family folder, or two family folders (Move crosses).
+        let from = try await resolve(nodeId).node.workspaceId
+        let to = try await workspaceId(of: parentId)
+        let bound = CopyBinding.Bound(source: from.lowercased(), sourceFamily: isFamilyWorkspace(from), destination: to.lowercased(),
+                                      destinationFamily: isFamilyWorkspace(to))
+        if FolderCapabilities.copyCrosses(from: from, sourceFamily: bound.sourceFamily, to: to, destinationFamily: bound.destinationFamily) {
+            throw DriveAPIError.server(400, FolderCapabilities.copyCrossRefused)
+        }
+        // Bound to what was checked: every write of the copy, a folder made on the way included, is refused at the final gate
+        // if either side was classed otherwise since (a sync proving one a family's while the source came down).
+        return try await CopyBinding.$current.withValue(bound) {
+            try await copyAcrossTree(nodeId, to: parentId, name: name, progress: progress)
+        }
+    }
+
+    /* Before a copy's next write: both sides still classed as when the copy was checked (the final gate checks again, at the send). */
+    private func copyStillBound() throws {
+        guard let bound = CopyBinding.current else { return }
+        guard bound.holds(bound.destination, isFamily: isFamilyWorkspace) else { throw DriveAPIError.server(400, FolderCapabilities.copyCrossRefused) }
+    }
+
+    private func copyAcrossTree(_ nodeId: String, to parentId: String, name: String? = nil,
+                                progress: @Sendable (Double) -> Void = { _ in }) async throws -> Opened {
         return try await writing {
             let source = try await resolve(nodeId)
             // Out of a family folder each record is judged by the family's member list (`copy_form`): a former member's
@@ -1535,8 +1572,9 @@ extension Vault {
                 metadata = .copy(try await familyPrior(FamilySync.metadataRecord(of: source.node), in: source.node.workspaceId, copying: true))
             }
             if source.isFolder {
+                try copyStillBound()
                 let made = try await createFolder(in: parentId, name: name ?? source.name, signing: metadata, attributes: source.metadata.attributes)
-                for child in try await children(of: source.id) { _ = try await copyAcross(child.id, to: made.id, progress: progress) }
+                for child in try await children(of: source.id) { _ = try await copyAcrossTree(child.id, to: made.id, progress: progress) }
                 return made
             }
             // A file without a version has nothing to vouch for: whatever it is, it isn't verified.
@@ -1556,8 +1594,29 @@ extension Vault {
             let file = directory.appendingPathComponent(source.name)
             try await download(source.id, to: file) { progress($0 / 2) }
             let thumbnail = try? await thumbnail(source.id)
+            try copyStillBound()
             return try await upload(fileURL: file, name: name ?? source.name, mime: source.metadata.mime, in: parentId, replacing: nil, thumbnail: thumbnail,
                                     signing: (metadata, version), attributes: source.metadata.attributes) { progress(0.5 + $0 / 2) }
         }
     }
+}
+
+/*
+ * A copy across workspaces, bound to the places it was checked against (Vault.copyAcross): its
+ * source's and destination's workspaces and whether each was a family folder then. Every write the
+ * copy makes must go to that destination, with neither side's family classification changed since.
+ */
+enum CopyBinding {
+    struct Bound: Sendable {
+        let source: String
+        let sourceFamily: Bool
+        let destination: String
+        let destinationFamily: Bool
+
+        func holds(_ workspaceId: String, isFamily: (String) -> Bool) -> Bool {
+            workspaceId.lowercased() == destination && isFamily(destination) == destinationFamily && isFamily(source) == sourceFamily
+        }
+    }
+
+    @TaskLocal static var current: Bound?
 }

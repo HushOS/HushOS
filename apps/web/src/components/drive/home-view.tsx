@@ -196,6 +196,8 @@ export function HomeView() {
     const pushedPreview = useRef(false);
 
     const selection = rows.filter((row) => selected.has(row.id));
+    // Sharing and tags are for one's own items alone (lib/drive/folder-capabilities.ts).
+    const own = selection.every((node) => node.workspaceId === workspaceId);
     const single = selection.length === 1 ? selection[0]! : null;
     const allSelected = rows.length > 0 && selection.length === rows.length;
     const previewing = useMemo(
@@ -836,16 +838,15 @@ export function HomeView() {
             {selection.length > 0 && (
                 <NodeSelectionBar
                     selection={selection}
-                    own={selection.every((node) => node.workspaceId === workspaceId)}
                     allSelected={allSelected}
                     trashing={trashing}
                     infoOpen={wide && detailsOpen}
-                    onShare={setSharing}
+                    onShare={own ? setSharing : null}
                     onDownload={() => download(selection)}
                     onMove={() => setMoving(selection)}
                     onCopy={() => setCopying(selection)}
                     onRename={setRenaming}
-                    onTags={() => setTagging(selection)}
+                    onTags={own ? () => setTagging(selection) : null}
                     onTrash={() => void trash(selection)}
                     onVersions={setVersionsOf}
                     onInfo={toggleInfo}

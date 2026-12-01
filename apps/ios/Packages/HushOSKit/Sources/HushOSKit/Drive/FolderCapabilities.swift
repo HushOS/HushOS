@@ -1,0 +1,166 @@
+import Foundation
+
+/*
+ * What the folder screen offers for an item (docs/folder-capabilities.md): one value, decided
+ * here from where the item is and nowhere else. The folder screen, its row menu and swipes, the
+ * selection bar, Info, the viewer's buttons and the move picker read it; none of them turns an
+ * action on or off by its own check. The vault decides again on every write.
+ * The web and Android keep the same table, cell for cell.
+ */
+
+/* Where an item, or a folder shown, is. */
+public enum FolderPlace: Sendable, Equatable, Hashable {
+    /* In My files. */
+    case mine
+    /* In a family folder, with what this device may do there now. */
+    case family(FamilyAccess)
+    /*
+     * Shared with this person by someone else. `editor`: an editor's share (the widest role this
+     * account holds in that drive). `toolsBeside`: the nearest share above the item's own folder is
+     * an editor's folder, so a file tool's result can land beside it (EditRights.mayEdit); a file
+     * shared on its own never takes one.
+     */
+    case shared(editor: Bool, toolsBeside: Bool)
+    /* Not known yet (one's own drive not loaded, a folder whose row isn't here): open and Info only, never taken for one's own. */
+    case unknown
+}
+
+/* What this device may do in a family folder now. */
+public enum FamilyAccess: Sendable, Equatable, Hashable, CaseIterable {
+    /* Its keys checked at the latest version here: changes go through. */
+    case writable
+    /* This person may not write there, or this device can't check the family's keys: open only. */
+    case readOnly
+    /* Writable, but a key change hasn't reached this folder yet: nothing new is made in it until it has (uploads wait in the queue). */
+    case waiting
+
+    var writes: Bool { self != .readOnly }
+}
+
+public struct FolderCapabilities: Sendable, Equatable {
+    /* Open, preview, download, send a copy, Open in. */
+    public let open: Bool
+    /* Info. */
+    public let info: Bool
+    /* Versions (a file's); restoring or deleting an earlier one is a change (`change`). */
+    public let versions: Bool
+    /* Copy, to paste within the same place. */
+    public let copy: Bool
+    /* Keep on this phone. */
+    public let keepOffline: Bool
+    /* Rename, move, colour, Move to Trash. */
+    public let change: Bool
+    /* Upload and paste into it (a family folder's upload waits out a key change in the queue). */
+    public let upload: Bool
+    /* New folder in it. */
+    public let newFolder: Bool
+    /* Edit, Convert, Edit pages, Extract, Compress: what lands beside the source. */
+    public let editTools: Bool
+    /* Tags. */
+    public let tags: Bool
+    /* Share with people, links, and Who can open as a way in. */
+    public let share: Bool
+    /* Save a copy to my files. */
+    public let saveCopy: Bool
+    /* Report. */
+    public let report: Bool
+
+    /* Select, for the selection bar: offered while anything it holds may be copied or changed. */
+    public var select: Bool { copy || change }
+
+    public init(_ place: FolderPlace) {
+        open = true
+        info = true
+        switch place {
+        case .mine:
+            versions = true
+            copy = true
+            keepOffline = true
+            change = true
+            upload = true
+            newFolder = true
+            editTools = true
+            tags = true
+            share = true
+            saveCopy = false
+            report = false
+        case .family(let access):
+            versions = true
+            // Copy stays within the place it is in; a family folder takes a paste only while this device may write there.
+            copy = access.writes
+            // Not on iOS yet: a kept copy outlives the family's checks (Offline.forgetUnshared and the kept-folder sync treat
+            // every workspace but one's own as a share's) and the vault refuses it (Vault.keepDownloaded, planKeep).
+            keepOffline = false
+            change = access.writes
+            upload = access.writes
+            newFolder = access == .writable
+            editTools = access == .writable
+            // Family tags: the next change. Family sharing: later, by the family's managers.
+            tags = false
+            share = false
+            saveCopy = false
+            report = false
+        case .unknown:
+            (versions, copy, keepOffline, change, upload, newFolder) = (false, false, false, false, false, false)
+            (editTools, tags, share, saveCopy, report) = (false, false, false, false, false)
+        case .shared(let editor, let toolsBeside):
+            // Earlier versions are an editor's to see; tools need an editor's share on a folder above.
+            versions = editor
+            copy = true
+            keepOffline = true
+            change = editor
+            upload = editor
+            newFolder = editor
+            editTools = editor && toolsBeside
+            tags = false
+            share = false
+            saveCopy = true
+            report = true
+        }
+    }
+
+    /*
+     * Whether a copy (not a move) from `source` into `destination` would cross between one's own files and a
+     * family folder, or between two family folders: Copy stays within its place; only Move crosses.
+     */
+    public static func copyCrosses(from source: String, sourceFamily: Bool, to destination: String, destinationFamily: Bool) -> Bool {
+        (sourceFamily || destinationFamily) && source.lowercased() != destination.lowercased()
+    }
+
+    /* Said where a copy would cross. */
+    public static let copyCrossRefused = "Copies stay where they are. Use Move to take something between your files and a family folder."
+
+    /* Every action allowed for each of `places`: what a selection offers. Nothing for none. */
+    public static func all(_ places: [FolderPlace]) -> FolderCapabilities? {
+        guard let first = places.first else { return nil }
+        return places.dropFirst().reduce(FolderCapabilities(first)) { $0.meet(FolderCapabilities($1)) }
+    }
+
+    private init(open: Bool, info: Bool, versions: Bool, copy: Bool, keepOffline: Bool, change: Bool, upload: Bool, newFolder: Bool,
+                 editTools: Bool, tags: Bool, share: Bool, saveCopy: Bool, report: Bool) {
+        (self.open, self.info, self.versions, self.copy, self.keepOffline, self.change) = (open, info, versions, copy, keepOffline, change)
+        (self.upload, self.newFolder, self.editTools, self.tags, self.share, self.saveCopy, self.report) = (upload, newFolder, editTools, tags, share, saveCopy, report)
+    }
+
+    private func meet(_ other: FolderCapabilities) -> FolderCapabilities {
+        FolderCapabilities(open: open && other.open, info: info && other.info, versions: versions && other.versions, copy: copy && other.copy,
+                           keepOffline: keepOffline && other.keepOffline, change: change && other.change, upload: upload && other.upload,
+                           newFolder: newFolder && other.newFolder, editTools: editTools && other.editTools, tags: tags && other.tags,
+                           share: share && other.share, saveCopy: saveCopy && other.saveCopy, report: report && other.report)
+    }
+}
+
+extension FamilyAccess {
+    /*
+     * A writable family folder as it stands against the key change its family names (the web's
+     * waitsForKeyChange): waiting while the folder's own key, or the key of the folder it sits in,
+     * is older than the change's target. `parentKeyEpoch` nil: a top folder, under no folder.
+     */
+    public static func of(writable: Bool, keyEpoch: UInt64, parentKeyEpoch: UInt64?, rotationTarget: UInt64?) -> FamilyAccess {
+        guard writable else { return .readOnly }
+        guard let target = rotationTarget else { return .writable }
+        if keyEpoch < target { return .waiting }
+        if let parentKeyEpoch, parentKeyEpoch < target { return .waiting }
+        return .writable
+    }
+}

@@ -836,11 +836,53 @@ extension OnFakeDrive {
         }
 
         /*
-         * What family folders don't offer (sharing, links, reports, keeping, earlier versions, a
-         * rotation of one's own, a restore under the top folder) is refused before anything reaches
-         * the server, whatever the screens offer. Fails if any of their gates is removed.
+         * What may be written comes from the family's accepted check only: the view kept for reading after a
+         * check got no answer offers no writes. Fails if a retained view keeps a folder writable.
          */
-        @Test func shareLinkReportKeepAndVersionsStayRefusedInAFamilyFolder() async throws {
+        @Test func onlyAnAcceptedCheckMakesAFamilyFolderWritable() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted(let view) = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            #expect(FamilyState.accepted(view).writableArea(family.workspaceId.uppercased())?.workspaceId == family.workspaceId)
+            #expect(FamilyState.failed(FamilyWords.noAnswer).writableArea(family.workspaceId) == nil)
+            #expect(FamilyState.waiting.writableArea(family.workspaceId) == nil)
+        }
+
+        /*
+         * A family file's earlier version is judged by the family, as its row is: the creator's
+         * version, vouched for by the member list, reads as the row does, and a version whose
+         * signature was swapped is marked. Fails if versions are judged by this person's own
+         * contacts (who don't know the creator: "Couldn't check"), or not judged at all.
+         */
+        @Test func anEarlierVersionIsJudgedByTheFamilyAsItsRowIs() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            server.put(family.photo)
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let file = try #require(try await phone.vault.children(of: family.rootId).first { $0.id == family.photo.id })
+            let current = try #require(file.node.currentVersion)
+            let row = await phone.sync.verdict(of: file.node, groupId: family.groupId)
+            #expect(row.mark == nil)
+
+            let genuine = FamilyWriteTests.listed(current)
+            var swapped = genuine
+            swapped.signature = base64urlEncode(bytes: Data(repeating: 7, count: 64))
+            let judged = await phone.sync.verdicts(of: [genuine, swapped], in: file.node, groupId: family.groupId)
+            #expect(judged.count == 2)
+            #expect(judged[0] == row)
+            #expect(judged[1].mark != nil)
+        }
+
+        /*
+         * What family folders don't offer (sharing, links, reports, keeping, a rotation of one's
+         * own, a restore under the top folder) is refused before anything reaches the server,
+         * whatever the screens offer. Fails if any of their gates is removed.
+         */
+        @Test func shareLinkReportAndKeepStayRefusedInAFamilyFolder() async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
             let phone = try await family.phone(server)
@@ -857,10 +899,6 @@ extension OnFakeDrive {
             await #expect(throws: FamilyWriteError.unavailable) { _ = try await vault.report(file, category: "spam", reason: "x", email: nil) }
             await #expect(throws: FamilyWriteError.unavailable) { try await vault.keepDownloaded(file) }
             await #expect(throws: FamilyWriteError.unavailable) { _ = try await vault.restore(file, parentTrashed: true) }
-            let version = VersionListView(id: UUID().uuidString.lowercased(), objectId: UUID().uuidString.lowercased(), contentKeyEnvelope: "AA", status: "ready",
-                                          contentSuite: 3, contentNonce: "AA", plaintextSize: nil, ciphertextSize: nil, current: false, supersededAt: nil,
-                                          createdAt: "2026-10-18T10:00:00.000Z")
-            await #expect(throws: FamilyWriteError.unavailable) { _ = try await vault.restoreVersion(version, of: file.id) }
             await #expect(throws: FamilyWriteError.unavailable) { _ = try await vault.planKeep(file) }
             #expect(server.writes.isEmpty)
         }
@@ -1252,6 +1290,8 @@ final class FamilyServer: @unchecked Sendable {
     var areaGrant: (rosterVersion: UInt64, rosterDigest: String, envelope: Data)
     /* Every node either drive holds, by id: listings, route 25's top folder and every write go through it. */
     var tree: [String: NodeView] = [:]
+    /* Each file's earlier versions, newest first, by node id: what its versions list serves beside the current one. */
+    var earlier: [String: [VersionView]] = [:]
     /* The node route 25 names as the family area's top folder (a server's choice): the family's own unless a test names another. */
     var servedRootId: String?
     /* Upload begins answered 409 `rotating` (a key change the server knows of), then 409 `stale`, before one is taken. */
@@ -1685,6 +1725,42 @@ final class FamilyServer: @unchecked Sendable {
             return (200, ["urls": ids.map { ["versionId": $0, "url": "https://store.test/\($0)"] }])
         case ("GET", let rest) where rest.count == 3 && rest[0] == "versions" && rest[2] == "url":
             return (200, ["url": "https://store.test/\(rest[1])", "urlExpiresAt": "2026-10-19T11:00:00.000Z"])
+        case ("GET", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "versions":
+            return lock.withLock {
+                guard let node = tree[rest[1]], node.workspaceId == workspaceId else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
+                let listed = (node.currentVersion.map { [(version: $0, current: true)] } ?? []) + (earlier[node.id] ?? []).map { (version: $0, current: false) }
+                return (200, ["versions": listed.map { row in
+                    (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(VersionListView(
+                        id: row.version.id, objectId: row.version.objectId, contentKeyEnvelope: row.version.contentKeyEnvelope, status: "ready",
+                        contentSuite: row.version.contentSuite, contentNonce: row.version.contentNonce, plaintextSize: row.version.plaintextSize,
+                        ciphertextSize: row.version.ciphertextSize, current: row.current, supersededAt: row.current ? nil : "2026-10-19T09:00:00.000Z",
+                        createdAt: "2026-10-18T10:00:00.000Z", signer: row.version.signer, signature: row.version.signature)))) ?? [:]
+                }])
+            }
+        case ("POST", let rest) where rest.count == 3 && rest[0] == "versions" && rest[2] == "restore":
+            // As the server's restoreVersion: an earlier version becomes current, the one it displaces becomes the earlier one.
+            return lock.withLock {
+                if tree.values.contains(where: { $0.currentVersion?.id == rest[1] }) {
+                    return (409, ["code": "conflict", "message": "This is already the current version."])
+                }
+                guard let (nodeId, list) = earlier.first(where: { $0.value.contains { $0.id == rest[1] } }), let node = tree[nodeId],
+                      node.workspaceId == workspaceId, let version = list.first(where: { $0.id == rest[1] }) else {
+                    return (404, ["code": "not-found", "message": "This version no longer exists."])
+                }
+                earlier[nodeId] = (node.currentVersion.map { [$0] } ?? []) + list.filter { $0.id != rest[1] }
+                let restored = node.with(version: .some(version))
+                tree[nodeId] = restored
+                return (200, ["node": json(restored)])
+            }
+        case ("DELETE", let rest) where rest.count == 2 && rest[0] == "versions":
+            // Only an earlier version is deleted; the current one never.
+            return lock.withLock {
+                guard let nodeId = earlier.first(where: { $0.value.contains { $0.id == rest[1] } })?.key, tree[nodeId]?.workspaceId == workspaceId else {
+                    return (404, ["code": "not-found", "message": "This version no longer exists."])
+                }
+                earlier[nodeId]?.removeAll { $0.id == rest[1] }
+                return (200, ["ok": true])
+            }
         default:
             return (404, ["message": "Not here."])
         }

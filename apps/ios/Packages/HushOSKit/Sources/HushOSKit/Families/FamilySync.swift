@@ -178,6 +178,17 @@ public struct FamilyVerdict: Sendable, Equatable {
     )
 }
 
+extension FamilyState {
+    /*
+     * The family folder of `workspace` as this device may write it now: only from the family's accepted check, its
+     * area openable and writable. A view kept for reading while a check gets no answer (`failed`) never counts.
+     */
+    public func writableArea(_ workspace: String) -> FamilyArea? {
+        guard case .accepted(let view) = self else { return nil }
+        return view.areas.first { $0.workspaceId.lowercased() == workspace.lowercased() && $0.openable && $0.write == .writable }
+    }
+}
+
 /*
  * Who wrote a family item whose writer nobody checked (2.6, first use): Info's "Added by <name>"
  * with "Not verified · Check it's <first name>", as personal files say it. The account id picks
@@ -1305,6 +1316,27 @@ public actor FamilySync: FamilyJudge {
         }
     }
 
+    /*
+     * A family file's versions as the versions list shows them: each judged with the file's name record, as
+     * the row's verdict is with its current version, so an earlier version is never judged by this person's
+     * own contacts alone (who would not know the family's members).
+     */
+    public func verdicts(of versions: [VersionListView], in node: NodeView, groupId: String) async -> [FamilyVerdict] {
+        guard let served = identities[groupId], let signers = try? await vault.signers(), let reader = try? await reader(),
+              let pins = try? await judgingPins() else {
+            return versions.map { _ in .unchecked }
+        }
+        let writers = groupWriters(served, signers: signers, pins: pins, groupId: groupId)
+        let names = names(groupId, pins: pins)
+        let checked = familyChecked(groupId)
+        let name = judge(Self.metadataRecord(of: node), .metadata, groupId: groupId, reader: reader, writers: writers)
+        return versions.map { version in
+            var judged = [name, judge(Self.versionRecord(version, of: node), .version, groupId: groupId, reader: reader, writers: writers)]
+            if !checked { judged = judged.map { Self.asFirstUse($0, groupId: groupId) } }
+            return Self.verdict(judged, names: names, groupId: groupId)
+        }
+    }
+
     public func verdict(of node: NodeView, groupId: String) async -> FamilyVerdict {
         await verdicts(of: [node], groupId: groupId)[0]
     }
@@ -1417,6 +1449,15 @@ public actor FamilySync: FamilyJudge {
     }
 
     static func versionRecord(_ version: VersionView, of node: NodeView) -> ServedRecord {
+        ServedRecord(
+            statement: .version(statement: VersionStatement(workspaceId: node.workspaceId, nodeId: node.id, versionId: version.id,
+                                                            objectId: version.objectId, contentSuite: version.contentSuite)),
+            keyEpoch: node.keyEpoch, envelope: (try? base64urlDecode(value: version.contentKeyEnvelope)) ?? Data(),
+            signer: version.signer?.id, signature: signature(version.signature), rekey: rekey(version.rekey)
+        )
+    }
+
+    static func versionRecord(_ version: VersionListView, of node: NodeView) -> ServedRecord {
         ServedRecord(
             statement: .version(statement: VersionStatement(workspaceId: node.workspaceId, nodeId: node.id, versionId: version.id,
                                                             objectId: version.objectId, contentSuite: version.contentSuite)),

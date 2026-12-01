@@ -305,7 +305,7 @@ extension Vault {
         familyWorkspaces.contains(workspaceId.lowercased())
     }
 
-    /* What family folders don't offer (sharing, links, reports, keeping, versions): refused before anything is sent. */
+    /* What family folders don't offer (sharing, links, reports, keeping on the phone): refused before anything is sent. */
     func refuseFamilyWrite(_ workspaceId: String) throws {
         if isFamilyWorkspace(workspaceId) { throw FamilyWriteError.unavailable }
         WriteIntent.record(workspaceId, family: false)
@@ -344,6 +344,10 @@ extension Vault {
         // Nothing awaited from here to the send's start: a proof or a guard landing now is seen.
         let id = workspaceId.lowercased()
         if heldUnderOwedGuard(id) { throw GuardError.unsaved }
+        // A copy writes only where it was checked to stay within its place, as both sides were classed then (CopyBinding).
+        if let bound = CopyBinding.current, !bound.holds(id, isFamily: isFamilyWorkspace) {
+            throw DriveAPIError.server(400, FolderCapabilities.copyCrossRefused)
+        }
         guard isFamilyWorkspace(id) else { return }
         guard WriteIntent.decision(id) == true else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
         _ = try familyTarget(id)

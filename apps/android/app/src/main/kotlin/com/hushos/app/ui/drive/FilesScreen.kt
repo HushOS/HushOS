@@ -174,9 +174,8 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     val isTop = current == null
     val floor = if (start != null) 1 else 0
     val folderName = current?.name ?: "Files"
-    // A family folder (FamiliesModel): added to, selected in and changed while it may be written here (`owner`), never
-    // pasted into or copied from (copies in and out of family folders aren't offered); a folder of a family this account
-    // was removed from has nothing to search or sort.
+    // A family folder (FamiliesModel) shows its family's words and checks its family again while browsing; what it offers is
+    // its capabilities' (`can`), as for any folder. A folder of a family this account was removed from has nothing to search.
     val family = folderId != null && model.families.isFamilyFolder(folderId)
     val familyProblem = folderId?.let { model.families.problems[it] }
     val removed = familyProblem == FamilyProblem.Removed
@@ -302,12 +301,17 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     // What is picked, as the list shows it (sorted, filtered, search results from folders below included): what Convert
     // takes, in this order. Images from more than one folder are refused whole by the sheet, never converted in part.
     val shown = items.filter { it.id in picked }
-    // Whose folder this is: someone else's that this account can only view takes no adds, moves or trash.
-    val owner = (current ?: state.rootId?.let { model.item(it) })?.let { ownerOf(model, state, it) } ?: Owner.ME
+    // What this folder offers (docs/folder-capabilities.md), and what the selection does: only what every item in it may.
+    // Nothing else on this screen turns an action on or off.
+    val folderPlace = (current ?: state.rootId?.let { model.item(it) })?.let { placeOf(model, state, it, inside = true) } ?: FolderPlace.Mine(known = false)
+    val can = FolderCapabilities.of(folderPlace)
+    // The selection's own: each chosen item by its own place, never by what the folder on screen takes beside itself.
+    val picks = FolderCapabilities.forSelection(folderPlace, chosen.map { placeOf(model, state, it) })
     val clip = state.clipboard
-    val pasteProblem = if (clip != null && folderId != null) model.pasteProblem(folderId) else null
+    // A folder that takes nothing here keeps the bar (the clipboard and its Clear), with why it can't paste.
+    val pasteProblem = if (clip != null && folderId != null) (if (can.add) model.pasteProblem(folderId) else "You can’t add to this folder") else null
     val pasteText = clip?.first?.let { if (it.size == 1) "Paste “${it[0].name}” here" else "Paste ${it.size} items here" }
-    val showPaste = clip != null && !selecting && folderId != null && !family
+    val showPaste = clip != null && !selecting && folderId != null && !removed
 
     // Per folder: a bar hidden by scrolling one folder must not stay hidden in the next, where an empty
     // list cannot scroll to bring it (and its back arrow) back.
@@ -325,12 +329,12 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                     actions = {
                         val one = chosen.singleOrNull()
                         // Each icon says what it does, aloud and on a long press.
-                        if (owner == Owner.ME) Labelled("Share") { IconButton(enabled = one != null && !trashing, onClick = { sharing = one }) { Icon(Icons.Outlined.Share, "Share") } }
-                        if (owner != Owner.VIEW) Labelled("Move") { IconButton(enabled = chosen.isNotEmpty() && !trashing, onClick = { movingMany = true }) { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, "Move") } }
-                        if (!family) Labelled("Copy") { IconButton(enabled = chosen.isNotEmpty() && !trashing, onClick = { /* The paste bar is the confirmation: no notice over it. */ model.copy(chosen); clearSelection() }) { Icon(Icons.Outlined.ContentCopy, "Copy") } }
+                        if (can.share) Labelled("Share") { IconButton(enabled = one != null && !trashing, onClick = { sharing = one }) { Icon(Icons.Outlined.Share, "Share") } }
+                        if (can.change) Labelled("Move") { IconButton(enabled = chosen.isNotEmpty() && picks.change && !trashing, onClick = { movingMany = true }) { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, "Move") } }
+                        if (can.copy) Labelled("Copy") { IconButton(enabled = chosen.isNotEmpty() && picks.copy && !trashing, onClick = { /* The paste bar is the confirmation: no notice over it. */ model.copy(chosen); clearSelection() }) { Icon(Icons.Outlined.ContentCopy, "Copy") } }
                         // While it runs, the same slot holds a ring the icon's size, so nothing in the bar moves.
-                        if (owner != Owner.VIEW) Labelled(if (trashing) "Moving to Trash" else "Move to Trash") {
-                            IconButton(enabled = chosen.isNotEmpty() && !trashing, onClick = { model.trashAll(chosen) }) {
+                        if (can.change) Labelled(if (trashing) "Moving to Trash" else "Move to Trash") {
+                            IconButton(enabled = chosen.isNotEmpty() && picks.change && !trashing, onClick = { model.trashAll(chosen) }) {
                                 if (trashing) androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                                 else Icon(Icons.Outlined.Delete, "Move to Trash")
                             }
@@ -339,29 +343,29 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                             IconButton(enabled = !trashing, onClick = { selectMenu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
                             DropdownMenu(expanded = selectMenu, onDismissRequest = { selectMenu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
                                 // Several files go out together; folders can't be sent.
-                                DropdownMenuItem(text = { Text("Send a copy") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Send, null) }, enabled = chosen.isNotEmpty() && chosen.none { it.isFolder },
+                                if (can.open) DropdownMenuItem(text = { Text("Send a copy") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Send, null) }, enabled = chosen.isNotEmpty() && picks.open && chosen.none { it.isFolder },
                                     onClick = { selectMenu = false; sendingMany = chosen; clearSelection() })
-                                if (owner != Owner.VIEW) DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, enabled = one != null,
+                                if (can.change) DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, enabled = one != null && picks.change,
                                     onClick = { selectMenu = false; one?.let { sheetSelects = false; sheetFor = it to ItemSheet.RENAME }; clearSelection() })
-                                if (owner == Owner.ME) DropdownMenuItem(text = { Text("Tags") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Label, null) }, enabled = chosen.isNotEmpty(),
+                                if (can.tags) DropdownMenuItem(text = { Text("Tags") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Label, null) }, enabled = chosen.isNotEmpty() && picks.tags,
                                     onClick = { selectMenu = false; taggingMany = chosen; clearSelection() })
-                                if (owner != Owner.VIEW) DropdownMenuItem(text = { Text("Convert") }, leadingIcon = { Icon(Icons.Outlined.Transform, null) },
-                                    enabled = shown.isNotEmpty() && shown.all { com.hushos.app.data.transfers.ImagesPdf.takes(it) && mayEditText(model, state, it) },
+                                if (picks.editTools) DropdownMenuItem(text = { Text("Convert") }, leadingIcon = { Icon(Icons.Outlined.Transform, null) },
+                                    enabled = shown.isNotEmpty() && shown.all { com.hushos.app.data.transfers.ImagesPdf.takes(it) && capabilitiesOf(model, state, it).editTools },
                                     onClick = { selectMenu = false; convertingMany = shown; clearSelection() })
-                                if (owner != Owner.VIEW) DropdownMenuItem(text = { Text("Edit pages") }, leadingIcon = { Icon(Icons.Outlined.Layers, null) },
-                                    enabled = shown.isNotEmpty() && shown.all { com.hushos.app.data.transfers.PdfPages.takes(it) && mayEditText(model, state, it) },
+                                if (picks.editTools) DropdownMenuItem(text = { Text("Edit pages") }, leadingIcon = { Icon(Icons.Outlined.Layers, null) },
+                                    enabled = shown.isNotEmpty() && shown.all { com.hushos.app.data.transfers.PdfPages.takes(it) && capabilitiesOf(model, state, it).editTools },
                                     onClick = { selectMenu = false; pagesMany = shown; clearSelection() })
                                 // Extract: one zip, into a new folder beside it.
-                                if (owner != Owner.VIEW) DropdownMenuItem(text = { Text("Extract") }, leadingIcon = { Icon(Icons.Outlined.Unarchive, null) },
-                                    enabled = one != null && com.hushos.app.data.transfers.Extract.takes(one) && mayEditText(model, state, one),
+                                if (picks.editTools) DropdownMenuItem(text = { Text("Extract") }, leadingIcon = { Icon(Icons.Outlined.Unarchive, null) },
+                                    enabled = one != null && com.hushos.app.data.transfers.Extract.takes(one) && picks.editTools,
                                     onClick = { selectMenu = false; one?.let { sheetSelects = false; sheetFor = it to ItemSheet.EXTRACT }; clearSelection() })
                                 // Compress: the selection into a zip beside it.
-                                if (owner != Owner.VIEW) DropdownMenuItem(text = { Text("Compress") }, leadingIcon = { Icon(Icons.Outlined.FolderZip, null) },
-                                    enabled = com.hushos.app.data.transfers.Compress.takes(chosen) && chosen.all { mayEditText(model, state, it) },
+                                if (picks.editTools) DropdownMenuItem(text = { Text("Compress") }, leadingIcon = { Icon(Icons.Outlined.FolderZip, null) },
+                                    enabled = com.hushos.app.data.transfers.Compress.takes(chosen) && picks.editTools,
                                     onClick = { selectMenu = false; compressingMany = chosen; clearSelection() })
-                                if (owner != Owner.VIEW) DropdownMenuItem(text = { Text("Colour") }, leadingIcon = { Icon(Icons.Outlined.Palette, null) }, enabled = chosen.isNotEmpty() && chosen.all { it.isFolder },
+                                if (can.change) DropdownMenuItem(text = { Text("Colour") }, leadingIcon = { Icon(Icons.Outlined.Palette, null) }, enabled = chosen.isNotEmpty() && picks.change && chosen.all { it.isFolder },
                                     onClick = { selectMenu = false; colouringMany = chosen; clearSelection() })
-                                if (owner != Owner.ME && !family) DropdownMenuItem(text = { Text("Save a copy to my files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty(),
+                                if (can.saveCopy) DropdownMenuItem(text = { Text("Save a copy to my files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty() && picks.saveCopy,
                                     onClick = { selectMenu = false; model.saveCopy(chosen); clearSelection() })
                                 val all = here.isNotEmpty() && picked.size == here.size
                                 DropdownMenuItem(text = { Text(if (all) "Deselect all" else "Select all") }, leadingIcon = { Icon(Icons.Outlined.CheckCircleOutline, null) },
@@ -378,8 +382,8 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                     onBack = if (isTop) null else ({ if (stack.size > floor) stack.removeAt(stack.lastIndex) else onLeave?.invoke() }),
                     scrollBehavior = scroll,
                 ) {
-                    // A family folder that can't be written here takes no selection (its only item), so no menu.
-                    if (!family || owner != Owner.VIEW) Box {
+                    // A folder whose items can't be copied or changed here takes no selection (the menu's only item), so no menu.
+                    if (can.selects) Box {
                         IconButton(onClick = { folderMenu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
                         DropdownMenu(expanded = folderMenu, onDismissRequest = { folderMenu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
                             // Selecting is not an add action, so it lives here (and on a long press), not in the + menu.
@@ -391,9 +395,10 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
             }
         },
         floatingActionButton = {
-            if (!selecting && owner != Owner.VIEW) AddButton(
+            if (!selecting && can.add) AddButton(
                 fabOpen, { fabOpen = it }, add, lift = if (showPaste) 80.dp else 0.dp,
-                paste = if (clip != null && pasteProblem == null && folderId != null && !family) (if (clip.first.size == 1) "Paste “${clip.first[0].name}”" else "Paste ${clip.first.size} items") to { model.paste(folderId); Unit } else null,
+                paste = if (clip != null && pasteProblem == null && folderId != null) (if (clip.first.size == 1) "Paste “${clip.first[0].name}”" else "Paste ${clip.first.size} items") to { model.paste(folderId); Unit } else null,
+                newFolder = can.newFolder,
             )
         },
     ) { padding ->
@@ -497,7 +502,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 EmptyState("Nothing tagged $name", "Nothing in this folder carries this tag.", modifier = Modifier.padding(top = 64.dp))
                             }
                             items.isEmpty() -> item(key = "empty") {
-                                if (family) EmptyState("Nothing here yet", modifier = Modifier.padding(top = 64.dp, bottom = 32.dp))
+                                if (family || !can.add) EmptyState("Nothing here yet", modifier = Modifier.padding(top = 64.dp, bottom = 32.dp))
                                 else EmptyState("Nothing here yet", "Use + to add files, or save to HushOS from the Files app.", modifier = Modifier.padding(top = 64.dp, bottom = 32.dp))
                             }
                         }
@@ -524,7 +529,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 note = if (words.isEmpty()) null else "In " + (item.node.parentId?.let { if (it == state.rootId) "Files" else model.itemIn(item.node.workspaceId, it)?.name } ?: "Files"),
                                 onClick = { if (selecting) toggle(item) else open(item) },
                                 // Long-press starts selecting, as Material lists do; ⋮ opens the item sheet.
-                                onLongClick = { if (family && owner == Owner.VIEW) { sheetSelects = false; sheetFor = item to ItemSheet.MENU } else if (!selecting) { selecting = true; picked = setOf(item.id) } else toggle(item) },
+                                onLongClick = { if (!can.selects) { sheetSelects = false; sheetFor = item to ItemSheet.MENU } else if (!selecting) { selecting = true; picked = setOf(item.id) } else toggle(item) },
                                 onMore = { sheetSelects = false; sheetFor = item to ItemSheet.MENU },
                                 selecting = selecting, selected = item.id in picked,
                                 away = away(item))

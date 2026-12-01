@@ -249,7 +249,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun AddButton(open: Boolean, onOpen: (Boolean) -> Unit, add: Adder, paste: Pair<String, () -> Unit>? = null, lift: Dp = 0.dp) {
+fun AddButton(open: Boolean, onOpen: (Boolean) -> Unit, add: Adder, paste: Pair<String, () -> Unit>? = null, lift: Dp = 0.dp, newFolder: Boolean = true) {
     val alpine = Alpine.colors
     // Over the paste bar and over the notice and transfer bars at the foot, moving as they come and go.
     val rise by androidx.compose.animation.core.animateDpAsState(lift + LocalFootBars.current, label = "fab lift")
@@ -270,11 +270,12 @@ fun AddButton(open: Boolean, onOpen: (Boolean) -> Unit, add: Adder, paste: Pair<
         paste?.let { (text, onPaste) ->
             FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); onPaste() }, icon = { Icon(Icons.Outlined.ContentPaste, null) }, text = { Text(text) })
         }
-        FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.newFolder() }, icon = { Icon(Icons.Outlined.CreateNewFolder, null) }, text = { Text("New folder") })
+        // New folder and Upload folder make folders: only where the folder's capabilities take one (`newFolder`).
+        if (newFolder) FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.newFolder() }, icon = { Icon(Icons.Outlined.CreateNewFolder, null) }, text = { Text("New folder") })
         FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.scan() }, icon = { Icon(Icons.Outlined.DocumentScanner, null) }, text = { Text("Scan document") })
         FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.takePhoto() }, icon = { Icon(Icons.Outlined.PhotoCamera, null) }, text = { Text("Take photo") })
         FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.pickPhotos() }, icon = { Icon(Icons.Outlined.PhotoLibrary, null) }, text = { Text("Upload photos") })
-        FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.pickFolder() }, icon = { Icon(Icons.Outlined.DriveFolderUpload, null) }, text = { Text("Upload folder") })
+        if (newFolder) FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.pickFolder() }, icon = { Icon(Icons.Outlined.DriveFolderUpload, null) }, text = { Text("Upload folder") })
         // The most used, nearest the button.
         FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.pickFiles() }, icon = { Icon(Icons.Outlined.UploadFile, null) }, text = { Text("Upload files") })
     }

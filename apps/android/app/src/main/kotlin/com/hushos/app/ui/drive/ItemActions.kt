@@ -162,36 +162,13 @@ import java.time.temporal.ChronoUnit
 /* Which part of the item sheet opens first: the menu, or one action straight from the selection bar or Info. */
 enum class ItemSheet { MENU, RENAME, MOVE, COLOUR, VERSIONS, TAGS, INFO, SHARE, SEND, REPORT, CONVERT, CONVERT_IMAGES, ONE_PDF, PDF_PAGES, EXTRACT, COMPRESS }
 
-/*
- * Whether this person may change the file's text here: never through ownerOf's ME guess while the own root isn't loaded;
- * their own only once it is, otherwise the share that covers it, an editor's folder (EditRights).
- */
-fun mayEditText(model: DriveViewModel, state: DriveState, item: Opened): Boolean {
-    if (model.families.isFamilyItem(item)) return model.families.writable(item)
-    val own = state.rootId?.let { model.item(it) }?.node?.workspaceId
-    val mounts = state.shares.orEmpty().mapNotNull { mount -> mount.root?.let { it to mount.share.role } }
-    // A parent is in its child's workspace: looked up there, never by id alone.
-    return EditRights.mayEdit(item, own, mounts) { it.node.parentId?.let { id -> model.itemIn(it.node.workspaceId, id) } }
-}
-
 /* A file the text editor opens: text by its name and type, no larger than the editor takes (TextEditing). */
 fun editsAsText(item: Opened) = com.hushos.app.data.editor.TextEditing.opens(item) && (item.size ?: 0L) <= com.hushos.app.data.editor.TextEditing.LIMIT
-
-/* Whose folder an item sits in: this account's, or someone else's that it can edit or only view. */
-enum class Owner { ME, EDIT, VIEW }
 
 /* The share an item of someone else's drive came through: the mount whose root is the item or a folder above it. */
 fun receivedVia(model: DriveViewModel, state: DriveState, item: Opened): Vault.ShareMount? =
     // A parent is in its child's workspace: looked up there, never by id alone.
     EditRights.nearestMount(item, state.shares.orEmpty(), root = { it.root }) { it.node.parentId?.let { id -> model.itemIn(it.node.workspaceId, id) } }
-
-fun ownerOf(model: DriveViewModel, state: DriveState, item: Opened): Owner {
-    // A family folder's item is never this account's own: changed as the family's while its folder may be written here.
-    if (model.families.isFamilyItem(item)) return if (model.families.writable(item)) Owner.EDIT else Owner.VIEW
-    val own = state.rootId?.let { model.item(it) }?.node?.workspaceId
-    if (own == null || item.node.workspaceId == own) return Owner.ME
-    return if (receivedVia(model, state, item)?.share?.role == "editor") Owner.EDIT else Owner.VIEW
-}
 
 /* The second line under an item's name in its sheet: who can open it, in the row's words, or who shared it. */
 fun sheetLine(model: DriveViewModel, state: DriveState, item: Opened): String {
@@ -256,55 +233,22 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
     // Saved, so a fold, an unfold or a rotation keeps the sheet that was open (Rename, Share, Move), not the menu.
     var sheet by rememberSaveable { mutableStateOf(open) }
     val context = LocalContext.current
-    val owner = ownerOf(model, state, item)
-    val mine = owner == Owner.ME
-    val canEdit = owner != Owner.VIEW
-    // iOS 2's menu: send a copy of a file, rename, move within the family's folder, Info and Move to Trash while it may be
-    // written here; no share, keep, copy, tags, versions or report.
-    val family = model.families.isFamilyItem(item)
+    // Everything this menu offers, for My files, a family folder or a share alike (docs/folder-capabilities.md).
+    val can = capabilitiesOf(model, state, item)
     when (sheet) {
-        ItemSheet.MENU -> if (family) Sheet(onDismissRequest = dismiss) { Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S4)) {
+        ItemSheet.MENU -> Sheet(onDismissRequest = dismiss) { Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S4)) {
             ItemHeader(model, state, item)
             SheetDivider()
-            if (canEdit) onSelect?.let { select ->
+            // A folder whose items can't be copied or changed here takes no selection.
+            if (can.selects) onSelect?.let { select ->
                 SheetRow("Select", Icons.Outlined.CheckCircleOutline) { select(); dismiss() }
                 SheetDivider()
             }
-            if (!item.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { sheet = ItemSheet.SEND }
-            // A family folder's text file, while this phone may write there.
-            if (editsAsText(item) && mayEditText(model, state, item)) SheetRow(EditorWords.EDIT, Icons.Outlined.EditNote) { model.edit(item); dismiss() }
-            // Convert, then One PDF: a new file beside it, while this phone may write the family's folder.
-            if (com.hushos.app.data.transfers.ImagesPdf.takes(item) && mayEditText(model, state, item)) SheetRow("Convert", Icons.Outlined.Transform) { sheet = ItemSheet.CONVERT }
-            // Edit pages: a new version or new files beside it, while this phone may write the family's folder.
-            if (com.hushos.app.data.transfers.PdfPages.takes(item) && mayEditText(model, state, item)) SheetRow("Edit pages", Icons.Outlined.Layers) { sheet = ItemSheet.PDF_PAGES }
-            // Extract: a new folder beside it, for whoever may add one there.
-            if (com.hushos.app.data.transfers.Extract.takes(item) && mayEditText(model, state, item)) SheetRow("Extract", Icons.Outlined.Unarchive) { sheet = ItemSheet.EXTRACT }
-            // Compress: a zip beside it, for whoever may add one there.
-            if (com.hushos.app.data.transfers.Compress.takes(listOf(item)) && mayEditText(model, state, item)) SheetRow("Compress", Icons.Outlined.FolderZip) { sheet = ItemSheet.COMPRESS }
-            if (canEdit) {
-                SheetDivider()
-                SheetRow("Rename", Icons.Outlined.Edit) { sheet = ItemSheet.RENAME }
-                SheetRow("Move", Icons.AutoMirrored.Outlined.DriveFileMove) { sheet = ItemSheet.MOVE }
-                if (item.isFolder) SheetRow("Colour", Icons.Outlined.Palette) { sheet = ItemSheet.COLOUR }
-            }
-            SheetDivider()
-            SheetRow("Info", Icons.Outlined.Info) { sheet = ItemSheet.INFO }
-            if (canEdit) {
-                SheetDivider()
-                SheetRow("Move to Trash", Icons.Outlined.Delete, danger = true) { model.trash(item); dismiss() }
-            }
-        } } else Sheet(onDismissRequest = dismiss) { Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S4)) {
-            ItemHeader(model, state, item)
-            SheetDivider()
-            onSelect?.let { select ->
-                SheetRow("Select", Icons.Outlined.CheckCircleOutline) { select(); dismiss() }
-                SheetDivider()
-            }
-            if (mine) SheetRow("Share", Icons.Outlined.PersonAdd) { sheet = ItemSheet.SHARE }
-            if (!item.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { sheet = ItemSheet.SEND }
+            if (can.share) SheetRow("Share", Icons.Outlined.PersonAdd) { sheet = ItemSheet.SHARE }
+            if (can.open && !item.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { sheet = ItemSheet.SEND }
             // The phone copy: keep it, watch it come down (and stop it), or remove it. A folder keeps everything in it,
             // so only folders in this account's drive (a job of the queue's) offer it.
-            run {
+            if (can.keepOffline) run {
                 val fetching = (state.queued + state.transfers).firstOrNull { it.kind == "keep" && it.node == item.id && !it.done }
                 // A file that came with a kept folder goes with that folder, not on its own.
                 val failure = if (item.isFolder) null else state.keepFailures.firstOrNull { it.fileId == item.id }
@@ -339,32 +283,34 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                     else -> SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { model.setKeptDownloaded(item, true); dismiss() }
                 }
             }
-            if (!mine) SheetRow("Save a copy to my files", Icons.Outlined.LibraryAdd) { model.saveCopy(listOf(item)); dismiss() }
+            if (can.saveCopy) SheetRow("Save a copy to my files", Icons.Outlined.LibraryAdd) { model.saveCopy(listOf(item)); dismiss() }
             SheetDivider()
-            // Text and code, for whoever may change the file (an owner, an editor of the share). Never a file shared on its
-            // own: its folder can't be listed, and a save needs it.
-            if (editsAsText(item) && mayEditText(model, state, item)) SheetRow(EditorWords.EDIT, Icons.Outlined.EditNote) { model.edit(item); dismiss() }
-            // Convert, then One PDF: a new file beside it, for whoever may add one there.
-            if (com.hushos.app.data.transfers.ImagesPdf.takes(item) && mayEditText(model, state, item)) SheetRow("Convert", Icons.Outlined.Transform) { sheet = ItemSheet.CONVERT }
-            // Edit pages: a new version or new files beside it, for whoever may change the folder's files.
-            if (com.hushos.app.data.transfers.PdfPages.takes(item) && mayEditText(model, state, item)) SheetRow("Edit pages", Icons.Outlined.Layers) { sheet = ItemSheet.PDF_PAGES }
-            // Extract: a new folder beside it, for whoever may add one there.
-            if (com.hushos.app.data.transfers.Extract.takes(item) && mayEditText(model, state, item)) SheetRow("Extract", Icons.Outlined.Unarchive) { sheet = ItemSheet.EXTRACT }
-            // Compress: a zip beside it, for whoever may add one there.
-            if (com.hushos.app.data.transfers.Compress.takes(listOf(item)) && mayEditText(model, state, item)) SheetRow("Compress", Icons.Outlined.FolderZip) { sheet = ItemSheet.COMPRESS }
-            if (canEdit) SheetRow("Rename", Icons.Outlined.Edit) { sheet = ItemSheet.RENAME }
-            if (canEdit) SheetRow("Move", Icons.AutoMirrored.Outlined.DriveFileMove) { sheet = ItemSheet.MOVE }
-            SheetRow("Copy", Icons.Outlined.ContentCopy) { model.copy(listOf(item)); dismiss() }
-            if (mine) SheetRow("Tags", Icons.AutoMirrored.Outlined.Label) { sheet = ItemSheet.TAGS }
-            if (canEdit && item.isFolder) SheetRow("Colour", Icons.Outlined.Palette) { sheet = ItemSheet.COLOUR }
+            // Text and code, and the file tools whose results land beside the source: for whoever may add there. Never a
+            // file shared on its own: its folder can't be listed, and a save needs it.
+            if (can.editTools) {
+                if (editsAsText(item)) SheetRow(EditorWords.EDIT, Icons.Outlined.EditNote) { model.edit(item); dismiss() }
+                // Convert, then One PDF: a new file beside it.
+                if (com.hushos.app.data.transfers.ImagesPdf.takes(item)) SheetRow("Convert", Icons.Outlined.Transform) { sheet = ItemSheet.CONVERT }
+                // Edit pages: a new version or new files beside it.
+                if (com.hushos.app.data.transfers.PdfPages.takes(item)) SheetRow("Edit pages", Icons.Outlined.Layers) { sheet = ItemSheet.PDF_PAGES }
+                // Extract: a new folder beside it.
+                if (com.hushos.app.data.transfers.Extract.takes(item)) SheetRow("Extract", Icons.Outlined.Unarchive) { sheet = ItemSheet.EXTRACT }
+                // Compress: a zip beside it.
+                if (com.hushos.app.data.transfers.Compress.takes(listOf(item))) SheetRow("Compress", Icons.Outlined.FolderZip) { sheet = ItemSheet.COMPRESS }
+            }
+            if (can.change) SheetRow("Rename", Icons.Outlined.Edit) { sheet = ItemSheet.RENAME }
+            if (can.change) SheetRow("Move", Icons.AutoMirrored.Outlined.DriveFileMove) { sheet = ItemSheet.MOVE }
+            if (can.copy) SheetRow("Copy", Icons.Outlined.ContentCopy) { model.copy(listOf(item)); dismiss() }
+            if (can.tags) SheetRow("Tags", Icons.AutoMirrored.Outlined.Label) { sheet = ItemSheet.TAGS }
+            if (can.change && item.isFolder) SheetRow("Colour", Icons.Outlined.Palette) { sheet = ItemSheet.COLOUR }
             SheetDivider()
-            if (!item.isFolder && canEdit) SheetRow("Versions", Icons.Outlined.History) { sheet = ItemSheet.VERSIONS }
-            SheetRow("Info", Icons.Outlined.Info) { sheet = ItemSheet.INFO }
-            if (!mine) {
+            if (can.versions && !item.isFolder) SheetRow("Versions", Icons.Outlined.History) { sheet = ItemSheet.VERSIONS }
+            if (can.info) SheetRow("Info", Icons.Outlined.Info) { sheet = ItemSheet.INFO }
+            if (can.report) {
                 SheetDivider()
                 SheetRow("Report", Icons.Outlined.Flag) { sheet = ItemSheet.REPORT }
             }
-            if (canEdit) {
+            if (can.change) {
                 SheetDivider()
                 SheetRow("Move to Trash", Icons.Outlined.Delete, danger = true) { model.trash(item); dismiss() }
             }
@@ -513,8 +459,14 @@ fun MovePicker(model: DriveViewModel, state: DriveState, items: List<Opened>, di
     // The shares loaded after the sheet opened: a share's items start in their share, not in Files they can't move to.
     LaunchedEffect(shareTop?.id) { if (shareTop != null && trail == listOf(files)) trail = listOf(Place(shareTop.id, shareTop.name, shareTop.node.workspaceId)) }
     LaunchedEffect(folderId) { folderId?.let { if (!state.folders.containsKey(it)) model.refresh(it) } }
-    val families = if (inShare) emptyList() else model.families.writableTops()
-    val editable = state.shares.orEmpty().filter { it.share.role == "editor" && it.root?.isFolder == true && itemsMount != null && it.root.id == itemsMount.root?.id }
+    // A place takes the items when its capabilities let them in: files where it takes uploads, folders where it takes new
+    // folders (a family folder waiting on a key change takes no new folder).
+    fun takes(place: FolderPlace) = FolderCapabilities.of(place).let { if (items.any { it.isFolder }) it.newFolder else it.add }
+    val families = if (inShare) emptyList() else model.families.writableTops().filter { (top, _) ->
+        top.node.workspaceId.equals(source, ignoreCase = true) ||
+            takes(FolderPlace.Family(writable = true, waiting = model.families.waiting(top)))
+    }
+    val editable = state.shares.orEmpty().filter { takes(FolderPlace.Shared(it.share.role == "editor")) && it.root?.isFolder == true && itemsMount != null && it.root.id == itemsMount.root?.id }
     val placeCount = (if (inShare) 0 else 1) + families.size + editable.size
     val folders = if (here == null) emptyList() else (folderId?.let { state.folders[it] }?.filter { it.isFolder && it.id !in excluded } ?: emptyList())
     val already = folderId != null && items.all { it.node.parentId == folderId }
@@ -701,6 +653,8 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
     var sending by retain { mutableStateOf<VersionListView?>(null) }
     var reload by remember { mutableStateOf(0) }
     val current = model.itemIn(item.node.workspaceId, item.id) ?: item
+    // Restore and Delete change the file: only where it may be changed here (a read-only family folder lists and sends).
+    val changes = capabilitiesOf(model, state, item).change
     LaunchedEffect(item.id, reload) {
         versions = model.versions(current)
         // Sizes are sealed in each version's envelope, so they are opened here rather than read off the list.
@@ -740,7 +694,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                                 menu = null
                                 scope.launch { model.download(current, v)?.let { openWith(context, it, mimeOf(item), model, item.name, item.id, item.node.workspaceId) } }
                             })
-                            DropdownMenuItem(text = { Text("Restore") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
+                            if (changes) DropdownMenuItem(text = { Text("Restore") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
                                 menu = null; restoring = v.id
                                 scope.launch {
                                     val ok = model.restoreVersionNow(v, current)
@@ -749,7 +703,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                                 }
                             })
                             DropdownMenuItem(text = { Text("Send a copy") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Send, null) }, onClick = { menu = null; sending = v })
-                            DropdownMenuItem(text = { Text("Delete earlier version", color = alpine.danger) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = alpine.danger) }, onClick = { menu = null; deleting = v })
+                            if (changes) DropdownMenuItem(text = { Text("Delete earlier version", color = alpine.danger) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = alpine.danger) }, onClick = { menu = null; deleting = v })
                         }
                     }
                 }
@@ -831,7 +785,7 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
     LaunchedEffect(thumbnailKey(item)) { model.thumbnail(item) }
     val thumbnail = state.thumbnails[thumbnailKey(item)]
     val bitmap = remember(thumbnail) { thumbnail?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
-    val mine = ownerOf(model, state, item) == Owner.ME
+    val can = capabilitiesOf(model, state, item)
     val familyName = model.families.familyOf(item)?.let { model.families.name(it) }
     LaunchedEffect(item.node) { if (familyName != null) model.families.judge(listOf(item)) }
     val familyVerdict = model.families.verdict(item)
@@ -874,8 +828,8 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
             // Who can open it, in words (never "Same as folder"), once it is known; it opens the share sheet.
             // Who can open it, as a whole sentence with you first; it opens the share sheet.
             if (familyName != null) Fact("Who can open", "Everyone in $familyName can open it.")
-            else whoCanOpenSentence(model, state, item)?.let { who -> Fact("Who can open", who, onClick = if (mine) onShare else null) }
-            if (mine) {
+            else whoCanOpenSentence(model, state, item)?.let { who -> Fact("Who can open", who, onClick = if (can.share) onShare else null) }
+            if (can.tags) {
                 val tags = state.tags.tagsOf(item.id)
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onTags).padding(horizontal = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
                     Text("Tags", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
