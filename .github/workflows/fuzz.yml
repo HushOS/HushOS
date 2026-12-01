@@ -53,18 +53,19 @@ jobs:
             - name: Classify the changed files
               id: paths
               run: |
-                  # An assignment, so a failed diff fails this step (bash -e) rather than reading as none.
-                  files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+                  # NUL-separated, so a path git would quote (a non-ASCII name, say) still matches
+                  # below; into a file, so a failed diff fails this step (bash -e).
+                  git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/files"
                   # A diff with no files: run, as for a diff that cannot be classified.
-                  fuzz=$([ -n "$files" ] && echo false || echo true)
-                  while IFS= read -r file; do
-                      if [ -z "$file" ] || scripts/version-only.sh HEAD^1 HEAD "$file"; then
+                  fuzz=$([ -s "$RUNNER_TEMP/files" ] && echo false || echo true)
+                  while IFS= read -r -d '' file; do
+                      if scripts/version-only.sh HEAD^1 HEAD "$file"; then
                           continue
                       fi
                       case "$file" in
                           packages/crypto/* | crates/* | apps/web/src/lib/archives/* | e2e/fixtures/archives/* | .github/workflows/fuzz.yml) fuzz=true ;;
                       esac
-                  done <<< "$files"
+                  done < "$RUNNER_TEMP/files"
                   echo "fuzz=$fuzz" >> "$GITHUB_OUTPUT"
                   echo "fuzz smoke and differential: $fuzz"
 
