@@ -1,0 +1,34 @@
+packages/jobs/src/jobs/release.test.ts
+  s_1cb98e4561352d::t_eaba1882e209ee 1-154
+  s_1cb98e4561352d::t_e62fb1f7d98965 155-160
+apps/web/src/lib/site/indexnow.test.ts
+  s_1cb98e4561352d::t_15e4acc52ac333 28,35
+apps/web/src/lib/site/indexnow.ts
+  s_1cb98e4561352d::t_6271fe6f3d1e47 5-7,10-11
+docs/self-hosting.md
+  s_1cb98e4561352d::t_f34db7a3b49c48 867-868
+packages/jobs/src/jobs/release.ts
+  s_1cb98e4561352d::t_e18b4e64c05b57 20-28,34,127-131
+packages/jobs/src/worker.ts
+  s_1cb98e4561352d::t_eac40784d49161 16,86-94
+packages/logging/src/privacy.test.ts
+  s_1cb98e4561352d::t_c883417042b8cd 84-89
+packages/logging/src/privacy.ts
+  s_1cb98e4561352d::t_d9d370f32955bd 273
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "caac46c13afaa0db9d02f4930bbce042242dfbf2",
+  "prompts": {},
+  "sessions": {
+    "s_1cb98e4561352d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "018114dc-ddf1-405e-8029-e3059c3d6c85",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
