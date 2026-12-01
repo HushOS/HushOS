@@ -76,6 +76,11 @@ jobs:
                           # The phone apps: native code the web build never reads. Their own
                           # workflows build and ship them.
                           apps/ios/* | apps/android/*) ;;
+                          # Releases: what builds, signs and publishes the store apps, images and
+                          # notes. The browser suites run none of it, and the release runs it.
+                          .github/workflows/release.yml | .github/workflows/android-release.yml | .github/workflows/ios-release.yml) ;;
+                          .github/actions/android-toolchain/* | .github/actions/ios-toolchain/*) ;;
+                          scripts/build-number.sh | scripts/release-notes-section.sh | scripts/release-images-notes.sh | scripts/release-wizard.sh) ;;
                           *) browser=true ;;
                       esac
                       # The core, its bindings, and the TypeScript twin its fixtures are checked against.
