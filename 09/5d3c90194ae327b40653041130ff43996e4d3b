@@ -1,0 +1,111 @@
+apps/ios/App/Drive/NodeRow.swift
+  s_566b8e0c4467a4::t_99811551b5ea69 36,148
+apps/ios/App/Drive/RecentsView.swift
+  s_566b8e0c4467a4::t_2ad534d68793b8 10-15,19-20,37,46-56,124,136-139,170,181-197,225,465-469,474-477,480-486,490-491,498,504,509,517,524,527,530-531,535-538,542-611,614-618,625,629-633
+apps/ios/App/Drive/DriveStore.swift
+  s_566b8e0c4467a4::t_f6940a04fdf149 78,80-81,1136-1140,1142-1149,1155-1160,1162-1168,1174-1230,1232-1234
+apps/web/src/lib/drive/folder-capabilities.test.ts
+  s_566b8e0c4467a4::t_f90ad2258c724c 18,39,49-63
+apps/web/src/components/drive/node-actions.tsx
+  s_566b8e0c4467a4::t_ffbb9535734aa2 117
+apps/web/src/components/drive/tags/tag-view.tsx
+  s_566b8e0c4467a4::t_da7a978e4e4ffa 47,49,59,61,64-66,68-98,101-107,116,132,152,156,188-191,194,267,276-278,307-312,347,356,370
+apps/ios/App/Drive/BrowseView.swift
+  s_566b8e0c4467a4::t_de1c3595eaa3d0 111-113,134,156,271-273,294,309,515
+apps/web/src/lib/families/tag-places.ts
+  s_566b8e0c4467a4::t_4e180d9d32c609 1-98
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/FolderCapabilitiesTests.swift
+  s_566b8e0c4467a4::t_2a69825a98d628 36,60-72
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_566b8e0c4467a4::t_684fdee2277280 180-181,299,461,470,503
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_566b8e0c4467a4::t_cba4b942292aea 832-835,909-913,922,926,960,963,971,973,975
+apps/web/src/components/drive/tags/tags-view.tsx
+  s_566b8e0c4467a4::t_e20c2d7c4e40b8 8,15,38-39,41-47,50-51,54-106,108-109,118,120,139,166-167,170-198,200-212,214-215,225,232-235,260,274-309,312-319,321-325,340,355
+apps/ios/App/Drive/ActionSheets.swift
+  s_566b8e0c4467a4::t_1ea9b1b71a43ca 609,615-617,757-760,763,804,817,825,840-841,848-849,858,863-864
+apps/web/src/components/drive/tags/tag-dialog.tsx
+  s_566b8e0c4467a4::t_2efa0da894af32 13,15-21,38-42,48,53,66,89,94,98,148,178,192
+apps/ios/App/Drive/SearchView.swift
+  s_566b8e0c4467a4::t_2eff7cebe49b0d 51
+apps/web/src/lib/drive/tags.ts
+  s_566b8e0c4467a4::t_6c24c53970ff85 11-19,22-26,28-31,33-37,40-56,58,142-160
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FolderCapabilities.kt
+  s_566b8e0c4467a4::t_90fbaa82d51bff 54,84-88
+apps/web/src/routes/_authenticated/app/_drive/tags.$tagId.tsx
+  s_566b8e0c4467a4::t_9ece6e2c3e10d9 6-8,14-15
+apps/web/src/lib/drive/folder-capabilities.ts
+  s_566b8e0c4467a4::t_d2ce3b4ddf9a8d 35,69-73
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Tags.kt
+  s_566b8e0c4467a4::t_865a3d0d628924 20-22
+  s_566b8e0c4467a4::t_7214ab0cd2eeb9 5-7,127-157,172-198,201,203-210
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/HomeScreen.kt
+  s_566b8e0c4467a4::t_1a124da39aceac 129,155-161,167,204-205,212-230,237,307
+apps/ios/App/Families/Families.swift
+  s_566b8e0c4467a4::t_70d38ae5f4b9b5 115-116,493-494
+apps/android/AGENTS.md
+  s_566b8e0c4467a4::t_ef7c8f720fe7e0 163-165
+docs/folder-capabilities.md
+  s_566b8e0c4467a4::t_008c24bf8f969f 26,33
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/FolderCapabilitiesTest.kt
+  s_566b8e0c4467a4::t_08dfe79cdaeb2b 43-45,48-49,52-55,57-58,61,91
+apps/web/src/components/drive/tags/tag-stamp.tsx
+  s_566b8e0c4467a4::t_3389318e30ab1f 36-40,45,69,77-78,93,117
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyTagsTests.swift
+  s_566b8e0c4467a4::t_e46e7df8617193 1-198
+apps/web/src/components/drive/details-panel.tsx
+  s_566b8e0c4467a4::t_05eba0cde96ab7 41,361,363-364,481-504
+apps/web/src/lib/drive/space-registry.ts
+  s_566b8e0c4467a4::t_0ddb408b41656e 101
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_566b8e0c4467a4::t_ab399769bbf5d7 1017-1037
+e2e/families.spec.ts
+  s_566b8e0c4467a4::t_8fa9d2b192a161 144-159,425-471,520,535,540,892-896,968-973
+apps/web/src/lib/drive/tag-writes.ts
+  s_566b8e0c4467a4::t_b10a33db859bad 1-88
+apps/web/src/lib/drive/drive.ts
+  s_566b8e0c4467a4::t_cb35de8433e9a6 414,416-417
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_566b8e0c4467a4::t_b6fb67aae18c8d 227-240,354-366,389,416-423
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/FolderCapabilities.swift
+  s_566b8e0c4467a4::t_714bdc80456374 59,98-101
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_566b8e0c4467a4::t_d6d41ec31f4c02 1343-1381,1534
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_566b8e0c4467a4::t_e4cd7eb71d2d80 153-154,220-223,242-244,1911,1914-1949,1952-1975
+apps/web/src/components/drive/folder-view.tsx
+  s_566b8e0c4467a4::t_0bdb57eb194055 109,336,347-349,408,584-587,1471,1777,2081
+apps/web/src/lib/drive/tag-writes.test.ts
+  s_566b8e0c4467a4::t_3ccbbc65b0b726 1-94
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_566b8e0c4467a4::t_bfb88052c5eadf 89-90,169-174,179-182,184-185,187-188,192-223,227,233-234,241,245-246,250-251
+crates/hushos-core/src/groups/area_ledger.rs
+  s_566b8e0c4467a4::t_73a7ad27e8f78c 1580-1634
+  s_566b8e0c4467a4::t_b7b36690c4d18d 3182-3184,3186
+  s_566b8e0c4467a4::t_58b6df45cb5088 96-98
+  s_566b8e0c4467a4::t_50f2cece40b345 3112-3129,3131-3132,3140-3181,3185,3187-3188
+  s_566b8e0c4467a4::t_6ae912fed235ea 3130,3133-3139
+  s_566b8e0c4467a4::t_29796c5792a31f 50-53
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyTagsTest.kt
+  s_566b8e0c4467a4::t_d29586eac5a672 1-124
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Tags.swift
+  s_566b8e0c4467a4::t_d1d7ba552ec570 172-179,181-192,196,199,208,215-223,225-272,276,280,284,294-323
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeRow.kt
+  s_566b8e0c4467a4::t_21b707ecd95814 224
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "095d3c90194ae327b40653041130ff43996e4d3b",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
