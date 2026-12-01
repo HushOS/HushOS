@@ -1,0 +1,25 @@
+.github/workflows/ios-release.yml
+  s_1cb98e4561352d::t_5435d94114a7a5 16-18,45-51,233
+apps/ios/scripts/submit-review.ts
+  s_1cb98e4561352d::t_af84f2c1c8341e 17-24,45,131-132,136,146-153,155,157-167,169-185,187,190-201,214,221,223-226,230-272,274,277-279,282-310
+docs/release/README.md
+  s_1cb98e4561352d::t_44e1cb7d87c5e9 31-32
+docs/release/apple.md
+  s_1cb98e4561352d::t_87df92a73828e6 128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3424074ec1b25cac6deb6e7fdf081e937f0523ac",
+  "prompts": {},
+  "sessions": {
+    "s_1cb98e4561352d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "018114dc-ddf1-405e-8029-e3059c3d6c85",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
