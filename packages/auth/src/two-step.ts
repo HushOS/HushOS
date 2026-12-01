@@ -28,6 +28,7 @@ import { authEnv } from '@hushos/env/auth';
 import { log as serverLog } from '@hushos/logging';
 import { hash, noticeWhen, randomToken, serverSetup, supportedEnvelope } from './internal';
 import { requestLocation } from './location';
+import { afterReply } from './after-reply';
 import { notify } from './notifications';
 import { consumeBoundAttempt, normalizeDeviceName, requireSession, startLogin } from './server';
 import { AuthError, SESSION_IDLE_SECONDS, TOKEN_PATTERN } from './tokens';
@@ -209,7 +210,7 @@ type StepNotice = Exclude<
  * all of them) has no registration left, so it hears by email alone.
  */
 function notice(userId: string, kind: StepNotice, extra: { count?: number; method?: string } = {}) {
-    void (async () => {
+    const sent = (async () => {
         const user = await authRepository.getUserById(userId);
         if (!user) return;
         // A push problem is never the mail's, and the mail does not wait for it.
@@ -217,7 +218,7 @@ function notice(userId: string, kind: StepNotice, extra: { count?: number; metho
             kind === 'backup-code-used'
                 ? notify(userId, kind, { left: extra.count ?? 0 })
                 : notify(userId, kind, {});
-        void pushed.catch((error: unknown) =>
+        afterReply(pushed, (error: unknown) =>
             serverLog.error({
                 message: 'Two-step notice push failed.',
                 notifications: {
@@ -232,7 +233,8 @@ function notice(userId: string, kind: StepNotice, extra: { count?: number; metho
             accountUrl: new URL('/app/account', authEnv.APP_ORIGIN).href,
             ...extra,
         });
-    })().catch((error: unknown) =>
+    })();
+    afterReply(sent, (error: unknown) =>
         serverLog.error({
             message: 'Two-step notice failed.',
             auth: { notice: kind, failure: error instanceof Error ? error.name : typeof error },
@@ -1743,7 +1745,7 @@ export async function startDeviceApproval(
     }
     // A request that named its approving device is that device's alone: no other is pinged
     // for it or handed its event, a device someone opened with the password least of all.
-    void notify(made.userId, 'approval-request', {}, made.onlyDeviceId).catch((error: unknown) =>
+    afterReply(notify(made.userId, 'approval-request', {}, made.onlyDeviceId), (error: unknown) =>
         serverLog.error({
             message: 'Approval prompt push failed.',
             notifications: {

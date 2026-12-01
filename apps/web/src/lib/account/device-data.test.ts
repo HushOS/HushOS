@@ -343,6 +343,8 @@ const NOT_STORAGE = new Set([
     'hushos.logging.stripped',
     // The server's registry of Postgres pools, a Symbol.for key (packages/db/src/client.ts).
     'hushos.db.pools',
+    // The server's work still running after a reply, a Symbol.for key (packages/auth/src/after-reply.ts).
+    'hushos.auth.after-reply',
     'hushos-1-0',
 ]);
 const NAME = /(['"`])((?:hushos[-.:]|upload-stash|tsr-|sidebar_)[^'"`$\s]*)(\1|\$\{)/g;
