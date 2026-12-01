@@ -14,7 +14,7 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
     gh workflow run android-release.yml --ref vX.Y.Z -f action=promote
     ```
 
-3. **iPhone, on a Mac.** GitHub's runners don't have Xcode 27 yet, so from the tag:
+3. **iPhone, by workflow.** `ios-release.yml` runs on GitHub's `xcode-27` runner: it uploads the build to App Store Connect (TestFlight) and attaches the unsigned IPA to the GitHub release. If a job fails for want of Xcode (a new major version the runner lacks), do that job on a Mac from the tag:
 
     ```sh
     git checkout vX.Y.Z
@@ -22,7 +22,11 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
     bun run ios:release-ipa vX.Y.Z     # the unsigned IPA on the GitHub release
     ```
 
-4. **Submit the iPhone build for review** in App Store Connect once it has processed: a new version, What's New, the build, then Add for Review.
+4. **Submit the iPhone build for review** once it has processed in TestFlight:
+
+    ```sh
+    gh workflow run ios-release.yml --ref vX.Y.Z -f action=submit -f whats-new="…"
+    ```
 
 ## Documents and scripts
 

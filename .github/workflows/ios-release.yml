@@ -96,7 +96,7 @@ jobs:
         name: Sideload IPA on the GitHub release
         needs: release
         if: needs.release.outputs.action == 'upload' || needs.release.outputs.action == 'ipa'
-        runs-on: macos-26
+        runs-on: xcode-27
         timeout-minutes: 90
         # release-notes-section.sh reads and rewrites the whole body of the release's notes: one
         # writer per release at a time, with release.yml's notes job and android-release.yml's apk job.
@@ -135,7 +135,7 @@ jobs:
         name: App Store Connect (upload)
         needs: release
         if: needs.release.outputs.action == 'upload' || needs.release.outputs.action == 'dry-run'
-        runs-on: macos-26
+        runs-on: xcode-27
         timeout-minutes: 90
         environment: app-store
         permissions:
