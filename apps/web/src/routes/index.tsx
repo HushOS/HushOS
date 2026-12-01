@@ -24,7 +24,12 @@ import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { StoreLinks } from '@/components/site/store-links';
 import { Button } from '@/components/ui/button';
 import { formatDate, posts } from '@/lib/site/content';
-import { localeHintQueryOptions, readCatalogue } from '@/lib/billing/billing';
+import {
+    catalogueQueryOptions,
+    localeHintQueryOptions,
+    readCatalogue,
+} from '@/lib/billing/billing';
+import { createIsomorphicFn } from '@tanstack/react-start';
 import { pickCurrency } from '@/lib/billing/currency';
 import { currenciesOf, startingPrice } from '@/lib/billing/plans';
 import { moneyFontLinks } from '@/lib/platform/fonts';
@@ -35,14 +40,22 @@ const PRICE_WAIT_MS = 1_500;
 type Quote = { paid: string; line: string; currency: string };
 
 /*
+ * The catalogue for the quote. On the server it is read directly, not through the query cache:
+ * a query still pending at the deadline would be dehydrated, and the server would wait on it
+ * before finishing the page. In the browser the cache is reused, so coming back from /pricing
+ * asks for nothing again.
+ */
+const catalogueForQuote = createIsomorphicFn()
+    .server((_queryClient: QueryClient) => readCatalogue())
+    .client((queryClient: QueryClient) => queryClient.ensureQueryData(catalogueQueryOptions));
+
+/*
  * The starting price in the visitor's currency, as the pricing page picks it, or null when the
- * catalogue can't be read or takes longer than PRICE_WAIT_MS. It reads the catalogue directly, not
- * through the query cache, so a slow billing provider leaves nothing pending for the server to
- * wait on before it finishes the page.
+ * catalogue can't be read or takes longer than PRICE_WAIT_MS.
  */
 function quoteStartingPrice(queryClient: QueryClient): Promise<Quote | null> {
     const quote = Promise.all([
-        readCatalogue(),
+        catalogueForQuote(queryClient),
         queryClient.ensureQueryData(localeHintQueryOptions),
     ]).then(
         ([catalogue, hint]) => {
