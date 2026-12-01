@@ -17,12 +17,21 @@ import { queues, type JobPayloads } from '../client';
  * here, and its handler registered in worker.ts.
  */
 
+/*
+ * IndexNow runs only where both settings are present: such a worker queues the job and only such
+ * a worker takes it, so a worker still without the key (during a change of settings) can't claim
+ * the job and finish it as off, which would spend the release's one run.
+ */
+export function indexnowEnabled(): boolean {
+    return Boolean(indexnowEnv.INDEXNOW_KEY && indexnowEnv.APP_ORIGIN);
+}
+
 type ReleaseTask = { queue: typeof queues.releaseIndexNow; enabled: () => boolean };
 
 export const RELEASE_TASKS: ReleaseTask[] = [
     {
         queue: queues.releaseIndexNow,
-        enabled: () => Boolean(indexnowEnv.INDEXNOW_KEY && indexnowEnv.APP_ORIGIN),
+        enabled: indexnowEnabled,
     },
 ];
 
@@ -115,9 +124,11 @@ export async function releaseIndexNow(job: Job<JobPayloads[typeof queues.release
             signal: AbortSignal.timeout(TIMEOUT_MS),
         });
         event.set({ indexnow: { status: response.status, urls: urlList.length } });
-        // 200 and 202 both mean received. Too many requests or a server error may pass;
-        // anything else (a key it can't verify, a URL it won't take) won't, so it isn't retried.
-        if (response.status === 429 || response.status >= 500)
+        // 200 and 202 both mean received. Too many requests or a server error may pass, and so
+        // may a key IndexNow couldn't verify (403): its own fetch of the key file can reach a
+        // server still on the previous settings mid-rollout. Anything else (a URL it won't
+        // take) won't pass, so it isn't retried.
+        if (response.status === 403 || response.status === 429 || response.status >= 500)
             throw new Retry(`IndexNow answered ${response.status}.`);
         if (response.status !== 200 && response.status !== 202) {
             event.warn('IndexNow refused the sitemap: not retried');

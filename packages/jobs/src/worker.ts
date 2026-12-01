@@ -13,7 +13,7 @@ import { evidenceConfigured, replicaConfigured } from '@hushos/env/storage';
 import { cleanupExpired } from './jobs/cleanup-expired';
 import { groupsDissolveNotices, groupsPurgeDissolved } from './jobs/groups';
 import { twoStepReseal } from './jobs/two-step';
-import { currentRelease, releaseIndexNow, sendReleaseTasks } from './jobs/release';
+import { currentRelease, indexnowEnabled, releaseIndexNow, sendReleaseTasks } from './jobs/release';
 import {
     driveAuditObjects,
     driveAuditReplica,
@@ -83,13 +83,15 @@ log.info({ message: 'Worker started', schema: 'pgboss' });
  * on. A development worker has no commit and sends nothing; a restart sends the same ids
  * again, which pg-boss skips.
  */
-await boss.work<JobPayloads[typeof queues.releaseIndexNow]>(
-    queues.releaseIndexNow,
-    { batchSize: 1, pollingIntervalSeconds: 10 },
-    async ([job]) => {
-        if (job) await releaseIndexNow(job);
-    },
-);
+// Only a worker that would queue IndexNow takes its jobs (jobs/release.ts, indexnowEnabled).
+if (indexnowEnabled())
+    await boss.work<JobPayloads[typeof queues.releaseIndexNow]>(
+        queues.releaseIndexNow,
+        { batchSize: 1, pollingIntervalSeconds: 10 },
+        async ([job]) => {
+            if (job) await releaseIndexNow(job);
+        },
+    );
 const release = currentRelease();
 if (release) await sendReleaseTasks(boss, release);
 
