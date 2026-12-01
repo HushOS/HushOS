@@ -136,7 +136,7 @@ packages/
 
 ## Security
 
-Found a vulnerability? Please email [security@hushos.com](mailto:security@hushos.com) rather than opening an issue.
+Found a vulnerability? Report it privately, never in a public issue: use **Report a vulnerability** on the repository's Security tab, or email [security@hushos.com](mailto:security@hushos.com). [SECURITY.md](SECURITY.md) has the details.
 
 ## License
 
