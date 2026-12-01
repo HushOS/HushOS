@@ -15,7 +15,7 @@ import {
     XIcon,
 } from 'lucide-react';
 import { cn } from 'cn';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ContactFlow, type FlowStart } from '@/components/drive/sharing/contact-flow';
 import { useDrive } from '@/components/drive/drive-shell';
 import { describeLink, LinkOptionsForm } from '@/components/drive/sharing/link-row';
@@ -23,6 +23,8 @@ import { PersonAvatar } from '@/components/shared/person-avatar';
 import { QrCode, shareQrImage } from '@/components/marks/qr-code';
 import { safeFileName, saveBlob } from '@/lib/platform/save-file';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { RadioGroup, RadioItem } from '@/components/ui/radio-group';
 import { CommandGroup, CommandItem, CommandList } from '@/components/ui/command';
 import {
     Dialog,
@@ -66,13 +68,18 @@ import {
     driveClient,
     driveError,
     driveKeys,
+    folderQueryOptions,
     formatDay,
     formatWhen,
 } from '@/lib/drive/drive';
+import { useAccessIndex } from '@/components/drive/sharing/access';
 import { currentNode, rotateAfterRevoke } from '@/lib/drive/rotation';
 import { sessionQueryOptions } from '@/lib/auth/session';
 import { cue } from '@/lib/platform/sounds';
 import { copySecret } from '@/lib/platform/clipboard';
+import { cleanedName, cleanPlan, type CleanMode } from '@/lib/images/clean-plan';
+import type { Cleaned } from '@/lib/images/clean-copy';
+import { ToolCancelled } from '@/lib/tools/run';
 
 const ROLES: { value: ShareRole; label: string }[] = [
     { value: 'viewer', label: 'Can view' },
@@ -100,20 +107,34 @@ export function ShareDialog({
 }) {
     // While a step of its own fills the sheet (a notice, a check, a stop), closing comes back here.
     const [over, setOver] = useState<Over | null>(null);
+    /*
+     * A cleaned copy shared or linked from this sheet: the sheet goes on as the copy's (it is what
+     * was shared), until it closes or opens for another item.
+     */
+    const [copy, setCopy] = useState<{ of: string; node: DriveNode; made: Made } | null>(null);
+    const shown = node && copy && copy.of === node.id ? copy.node : node;
     return (
         <Dialog
             open={open}
             onOpenChange={(next) => {
                 if (!next && over) setOver(null);
-                else onOpenChange(next);
+                else {
+                    if (!next) setCopy(null);
+                    onOpenChange(next);
+                }
             }}
         >
             <DialogContent className="max-h-[92svh] overflow-y-auto sm:max-w-[560px]">
-                {node && (
+                {node && shown && (
                     <ShareForm
-                        key={node.id}
-                        node={node}
-                        onOpenChange={onOpenChange}
+                        key={shown.id}
+                        node={shown}
+                        made={copy && copy.node.id === shown.id ? copy.made : {}}
+                        onOpenChange={(next) => {
+                            if (!next) setCopy(null);
+                            onOpenChange(next);
+                        }}
+                        onCopy={(made, links) => setCopy({ of: node.id, node: made, made: links })}
                         over={over}
                         setOver={setOver}
                     />
@@ -128,6 +149,10 @@ type Interrupted =
     | { kind: 'share'; pin: Pin; role: ShareRole }
     | { kind: 'new'; email: string; role: ShareRole }
     | { kind: 'role'; share: ShareView; role: ShareRole };
+/* What waits for "Replace and delete the original?": a share, someone new, or a new link. */
+type ReplaceAct = Exclude<Interrupted, { kind: 'role' }> | { kind: 'link' };
+/* Addresses of links made here, known without asking the server to rebuild them. */
+type Made = Record<string, string>;
 /*
  * What fills the sheet in place of its own content, one at a time: the
  * contact flow (Review, Check it's Maya), "Stop sharing with Maya?", a link's
@@ -139,16 +164,22 @@ type Over =
     | { kind: 'flow'; start: FlowStart }
     | { kind: 'stop'; share: ShareView }
     | { kind: 'link-options'; link: LinkView }
-    | { kind: 'link-off'; link: LinkView; from: 'sheet' | 'options' };
+    | { kind: 'link-off'; link: LinkView; from: 'sheet' | 'options' }
+    | { kind: 'replace'; act: ReplaceAct };
 
 function ShareForm({
     node,
+    made: madeBefore,
     onOpenChange,
+    onCopy,
     over,
     setOver: show,
 }: {
     node: DriveNode;
+    made: Made;
     onOpenChange: (open: boolean) => void;
+    /* A cleaned copy was shared or linked: the sheet becomes the copy's. */
+    onCopy: (copy: DriveNode, made: Made) => void;
     over: Over | null;
     setOver: (over: Over | null) => void;
 }) {
@@ -171,6 +202,23 @@ function ShareForm({
     /* The act a changed account stopped, and whether Review settled it so it may run again. */
     const interrupted = useRef<Interrupted | null>(null);
     const resolved = useRef(false);
+    /*
+     * Remove location and camera details (docs/editing-design.md, "As built: cleaned share
+     * copies"): offered for the images the image module cleans; a new file beside the original by
+     * default, or the original replaced and its earlier versions deleted once confirmed.
+     */
+    const plan = cleanPlan(node);
+    const [clean, setClean] = useState(false);
+    const [cleanMode, setCleanMode] = useState<CleanMode>('copy');
+    const [cleaning, setCleaning] = useState(false);
+    const cleanId = useId();
+    /* The clean under way: closing the sheet stops it, and it leaves nothing. */
+    const stopCleaning = useRef<AbortController | null>(null);
+    useEffect(() => () => stopCleaning.current?.abort(), []);
+    const [made, setMade] = useState<Made>(madeBefore);
+    const [creating, setCreating] = useState(false);
+    const cleans = plan !== null && clean;
+    const replaces = cleans && plan.replaceable && cleanMode === 'replace';
     /* Something in this sheet's place; only a Review started by an act carries that act. */
     function setOver(next: Over | null, act: Interrupted | null = null) {
         interrupted.current = act;
@@ -223,14 +271,76 @@ function ShareForm({
         else void changeRole(act.share, act.role);
     }
 
-    async function share(pin: Pin, as: ShareRole) {
+    /*
+     * What a share or a new link goes to: the item itself, or, with Remove location and camera
+     * details, its cleaned copy or the original replaced. `act` runs on it; when it fails the copy
+     * is deleted again, so a refused share leaves nothing behind. Resolves with what was shared;
+     * throws ToolCancelled when the sheet closed while it cleaned, and the clean's words otherwise.
+     */
+    async function onTarget(act: (target: DriveNode) => Promise<void>, confirmed: boolean) {
+        if (!cleans) {
+            await act(node);
+            return node;
+        }
+        if (replaces && !confirmed) throw new Error('Replacing needs a confirmation first.');
+        const controller = new AbortController();
+        stopCleaning.current = controller;
+        setCleaning(true);
+        let cleaned: Cleaned;
+        try {
+            const { cleanForSharing } = await import('@/lib/images/clean-copy');
+            cleaned = await cleanForSharing(queryClient, {
+                node,
+                mode: replaces ? 'replace' : 'copy',
+                signal: controller.signal,
+            });
+        } finally {
+            if (stopCleaning.current === controller) stopCleaning.current = null;
+            setCleaning(false);
+        }
+        if (replaces)
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: driveKeys.versions(node.id) }),
+                queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) }),
+            ]);
+        try {
+            await act(cleaned.node);
+        } catch (cause) {
+            await cleaned.drop();
+            throw cause;
+        }
+        await cleaned.keep();
+        // Done once: the next share from this sheet is of the item as it is now, unless asked again.
+        setClean(false);
+        await queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) });
+        return cleaned.node;
+    }
+    /* The original is replaced only once "Replace and delete the original?" was answered. */
+    function askFirst(act: ReplaceAct) {
+        if (!replaces) return false;
+        setOver({ kind: 'replace', act });
+        return true;
+    }
+    function replaceConfirmed(act: ReplaceAct) {
+        setOver(null);
+        if (act.kind === 'share') void share(act.pin, act.role, true);
+        else if (act.kind === 'new') void shareWithNew(act.email, act.role, true);
+        else void createLink(true);
+    }
+    /* A clean stopped by the sheet closing says nothing; any other failure is the sheet's error. */
+    const quiet = (cause: unknown) => cause instanceof ToolCancelled;
+
+    async function share(pin: Pin, as: ShareRole, confirmed = false) {
+        if (!confirmed && askFirst({ kind: 'share', pin, role: as })) return;
         setPending('share');
         setError('');
         try {
-            // A fresh node and fresh keys, also when this runs again after Review.
-            const current = await currentNode(queryClient, node);
+            // Fresh keys, also when this runs again after Review; looked up before anything is cleaned.
             const keys = await granteeKeys(userId, pin);
-            await driveClient.share(current, keys, as);
+            // A fresh node, also when this runs again after Review.
+            const target = await onTarget(async (item) => {
+                await driveClient.share(await currentNode(queryClient, item), keys, as);
+            }, confirmed);
             await refresh();
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
             // The check moved trust (a legacy pin made first-seen, a succession followed): judged again.
@@ -238,7 +348,7 @@ function ShareForm({
             cue('success');
             toast.add({
                 type: 'success',
-                title: `“${node.name}” shared with ${pin.name}`,
+                title: `“${target.name}” shared with ${pin.name}`,
                 description:
                     as === 'editor'
                         ? `${firstName(pin.name)} can open, add and change what’s inside.`
@@ -246,8 +356,10 @@ function ShareForm({
             });
             setChosen(null);
             setRole('viewer');
+            if (target.id !== node.id) onCopy(target, made);
         } catch (cause) {
             if (reviewChange(cause, pin, { kind: 'share', pin, role: as })) return;
+            if (quiet(cause)) return;
             cue('error');
             setError(driveError(cause));
         } finally {
@@ -255,7 +367,8 @@ function ShareForm({
         }
     }
     /* Someone new by their email (6.3): added as 6.2 adds them, and shared with, in one step. */
-    async function shareWithNew(email: string, as: ShareRole) {
+    async function shareWithNew(email: string, as: ShareRole, confirmed = false) {
+        if (!confirmed && askFirst({ kind: 'new', email, role: as })) return;
         setPending('share');
         setError('');
         const act: Interrupted = { kind: 'new', email, role: as };
@@ -270,9 +383,10 @@ function ShareForm({
                 return;
             }
             const pin = added.pin;
-            const current = await currentNode(queryClient, node);
             const keys = await granteeKeys(userId, pin);
-            await driveClient.share(current, keys, as);
+            const target = await onTarget(async (item) => {
+                await driveClient.share(await currentNode(queryClient, item), keys, as);
+            }, confirmed);
             await refresh();
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
             // What they wrote now reads as theirs (and, for someone already there whose pin the add
@@ -282,12 +396,14 @@ function ShareForm({
             cue('success');
             toast.add({ type: 'success', title: `Shared with ${firstName(pin.name)}` });
             setRole('viewer');
+            if (target.id !== node.id) onCopy(target, made);
         } catch (cause) {
             if (
                 cause instanceof AccountChangedError &&
                 reviewChange(cause, { userId: cause.contactId, name: cause.person, email }, act)
             )
                 return;
+            if (quiet(cause)) return;
             cue('error');
             setError(driveError(cause));
         } finally {
@@ -355,6 +471,41 @@ function ShareForm({
         await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'links', node.id] });
         await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
     };
+    /* A link with no password and no end date, to the item or, as asked, its cleaned copy. */
+    async function createLink(confirmed = false) {
+        if (!confirmed && askFirst({ kind: 'link' })) return;
+        setCreating(true);
+        setError('');
+        try {
+            let address: Made = {};
+            const target = await onTarget(async (item) => {
+                const current = await currentNode(queryClient, item);
+                const { link, token, secret } = await driveClient.createLink(current, {
+                    password: null,
+                    expiresAt: null,
+                });
+                address = { [link.id]: `${window.location.origin}/s/${token}#${secret}` };
+            }, confirmed);
+            cue('success');
+            if (target.id !== node.id) {
+                await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
+                onCopy(target, address);
+                return;
+            }
+            setMade((all) => ({ ...all, ...address }));
+            await linksChanged();
+        } catch (cause) {
+            if (quiet(cause)) return;
+            cue('error');
+            toast.add({
+                type: 'error',
+                title: 'Couldn’t make a link',
+                description: driveError(cause),
+            });
+        } finally {
+            setCreating(false);
+        }
+    }
     async function turnOff(link: LinkView) {
         setPending(link.id);
         try {
@@ -423,6 +574,17 @@ function ShareForm({
             </>
         );
     }
+    if (over?.kind === 'replace') {
+        const { act } = over;
+        return (
+            <ReplaceQuestion
+                node={node}
+                people={shares.data ?? []}
+                onCancel={() => setOver(null)}
+                onReplace={() => replaceConfirmed(act)}
+            />
+        );
+    }
     if (over?.kind === 'flow')
         return (
             <ContactFlow
@@ -470,6 +632,43 @@ function ShareForm({
                 <DialogTitle>Who can open this?</DialogTitle>
                 <DialogDescription className="wrap-anywhere">{displayName(node)}</DialogDescription>
             </DialogHeader>
+            {plan && (
+                <div className="flex flex-col gap-1" aria-busy={cleaning}>
+                    <div className="flex min-h-11 items-center gap-2.5">
+                        <Checkbox
+                            id={cleanId}
+                            checked={clean}
+                            disabled={cleaning}
+                            onCheckedChange={(value) => setClean(value === true)}
+                        />
+                        <label htmlFor={cleanId} className="text-sm select-none">
+                            Remove location and camera details
+                        </label>
+                    </div>
+                    {clean && plan.replaceable && (
+                        <RadioGroup
+                            value={cleanMode}
+                            onValueChange={(value) => setCleanMode(value as CleanMode)}
+                            aria-label="How to share it without them"
+                            disabled={cleaning}
+                            className="flex-col items-start gap-0 pl-7"
+                        >
+                            <RadioItem value="copy">Save as a new file</RadioItem>
+                            <RadioItem value="replace">Replace and delete the original</RadioItem>
+                        </RadioGroup>
+                    )}
+                    {clean && (!plan.replaceable || cleanMode === 'copy') && (
+                        <p className="pl-7 text-[13px] text-muted-foreground wrap-anywhere">
+                            {`What you share is a copy, “${cleanedName(node.name, plan.format)}”, beside the original.`}
+                        </p>
+                    )}
+                    {cleaning && (
+                        <output className="block pl-7 text-[13px] text-muted-foreground">
+                            Removing location and camera details
+                        </output>
+                    )}
+                </div>
+            )}
             {chosen ? (
                 <div className="flex flex-col gap-2">
                     <div className="flex flex-wrap items-center gap-3 rounded-xl border border-rule p-3">
@@ -510,7 +709,7 @@ function ShareForm({
                     )}
                     <div className="flex justify-end">
                         <Button
-                            disabled={pending !== null}
+                            disabled={pending !== null || creating}
                             onClick={() => void share(chosen, role)}
                         >
                             {pending === 'share' ? 'Sharing…' : 'Share'}
@@ -521,7 +720,7 @@ function ShareForm({
                 <>
                     <PeopleField
                         loading={settings.isPending}
-                        busy={pending === 'share'}
+                        busy={pending === 'share' || creating}
                         contacts={choices}
                         anyContacts={contacts.length > 0}
                         role={role}
@@ -587,6 +786,10 @@ function ShareForm({
 
             <LinksSection
                 node={node}
+                made={made}
+                creating={creating}
+                busy={pending === 'share' || cleaning}
+                onCreate={() => void createLink()}
                 turningOff={pending}
                 onOptions={(link) => setOver({ kind: 'link-options', link })}
                 onTurnOff={(link) => setOver({ kind: 'link-off', link, from: 'sheet' })}
@@ -916,6 +1119,77 @@ function PeopleField({
 }
 
 /*
+ * "Replace “IMG_0001.jpg” and delete the original?" (docs/editing-design.md, section 2,
+ * "Redaction", which Remove location and camera details shares): what is lost, and who could
+ * already have opened or kept it. Those are the people and links on the file itself and on every
+ * folder above it, as far as this person's own sharing says.
+ */
+function ReplaceQuestion({
+    node,
+    people,
+    onCancel,
+    onReplace,
+}: {
+    node: DriveNode;
+    people: ShareView[];
+    onCancel: () => void;
+    onReplace: () => void;
+}) {
+    const index = useAccessIndex(true);
+    const links = useQuery({
+        queryKey: [...driveKeys.all, 'links', node.id],
+        queryFn: () => driveClient.nodeLinks(node),
+        staleTime: 0,
+    });
+    const listing = useQuery(folderQueryOptions(node.parentId!, node.workspaceId));
+    const above = listing.data ? [listing.data.folder, ...listing.data.ancestors] : [];
+    const names = new Map<string, string>();
+    for (const share of people) names.set(share.grantee.id, share.grantee.name);
+    let linked = (links.data?.length ?? 0) > 0;
+    for (const folder of above) {
+        const access = index.get(folder.id);
+        if (!access) continue;
+        for (const person of access.people)
+            if (!names.has(person.id)) names.set(person.id, person.name);
+        if (access.links) linked = true;
+    }
+    const who = alreadyOpened([...names.values()], linked);
+    return (
+        <>
+            <DialogHeader>
+                <DialogTitle className="wrap-anywhere">
+                    Replace “{node.name}” and delete the original?
+                </DialogTitle>
+                <DialogDescription>
+                    The original, with its location and camera details, and its earlier versions are
+                    deleted for good.
+                    {who ? ` ${who}` : ''}
+                </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+                <Button variant="outline" onClick={onCancel}>
+                    Cancel
+                </Button>
+                <Button variant="destructive" onClick={onReplace}>
+                    Replace and delete
+                </Button>
+            </DialogFooter>
+        </>
+    );
+}
+
+/* "Maya Lee, Sam Park and anyone with a link could already have opened or kept it." */
+export function alreadyOpened(names: readonly string[], linked: boolean) {
+    const shown =
+        names.length <= 3 ? [...names] : [...names.slice(0, 2), `${names.length - 2} others`];
+    const parts = [...shown, ...(linked ? ['anyone with a link'] : [])];
+    if (parts.length === 0) return '';
+    const subject =
+        parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
+    return `${subject} could already have opened or kept it.`;
+}
+
+/*
  * Links anyone can open. An item can have several, each with its own password,
  * end date and count of opens, so one can be turned off without breaking the
  * others. Each is a row: copy it, show it as a QR code, change its password and
@@ -923,59 +1197,35 @@ function PeopleField({
  */
 function LinksSection({
     node,
+    made,
+    creating,
+    busy,
+    onCreate,
     turningOff,
     onOptions,
     onTurnOff,
 }: {
     node: DriveNode;
+    /* Addresses of links made here, known without asking the server to rebuild them. */
+    made: Made;
+    creating: boolean;
+    /* Something else is being shared or cleaned: no new link meanwhile. */
+    busy: boolean;
+    onCreate: () => void;
     /* The id of the link being turned off, while it is. */
     turningOff: string | null;
     /* Password and end date, and "Turn off this link?": each in the sheet's own place. */
     onOptions: (link: LinkView) => void;
     onTurnOff: (link: LinkView) => void;
 }) {
-    const queryClient = useQueryClient();
     const linksKey = [...driveKeys.all, 'links', node.id];
     const links = useQuery({
         queryKey: linksKey,
         queryFn: () => driveClient.nodeLinks(node),
         staleTime: 0,
     });
-    const refresh = async () => {
-        await queryClient.invalidateQueries({ queryKey: linksKey });
-        await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
-    };
     // In the order they were made, so a new link lands at the foot and nothing above it moves.
     const list = links.data ?? [];
-    /* Addresses of links made here, known without asking the server to rebuild them. */
-    const [made, setMade] = useState<Record<string, string>>({});
-    const [creating, setCreating] = useState(false);
-
-    async function create() {
-        setCreating(true);
-        try {
-            const current = await currentNode(queryClient, node);
-            const { link, token, secret } = await driveClient.createLink(current, {
-                password: null,
-                expiresAt: null,
-            });
-            setMade((all) => ({
-                ...all,
-                [link.id]: `${window.location.origin}/s/${token}#${secret}`,
-            }));
-            await refresh();
-            cue('success');
-        } catch (cause) {
-            cue('error');
-            toast.add({
-                type: 'error',
-                title: 'Couldn’t make a link',
-                description: driveError(cause),
-            });
-        } finally {
-            setCreating(false);
-        }
-    }
 
     return (
         <section aria-label="Links" className="flex flex-col gap-2">
@@ -984,8 +1234,8 @@ function LinksSection({
                 <Button
                     variant="outline"
                     size="sm"
-                    disabled={creating || links.isPending}
-                    onClick={() => void create()}
+                    disabled={creating || busy || links.isPending}
+                    onClick={onCreate}
                 >
                     <Link2Icon />
                     {creating ? 'Making…' : 'New link'}

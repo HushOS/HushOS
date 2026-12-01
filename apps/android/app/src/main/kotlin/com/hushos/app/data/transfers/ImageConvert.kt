@@ -227,33 +227,11 @@ object ImageConvert {
             images.forEachIndexed { index, image ->
                 progress(index, images.size)
                 val sources = SaveSources.From((writer.copySources(image) as SaveSources.From).sources)
-                val refusal = AtomicReference<ImageConvertRefused?>(null)
-                val session = AtomicReference<NotAuthenticated?>(null)
                 val lease = ImagesPdf.Lease()
                 try {
-                    val converted = try {
-                        ToolRuns.shared.run("Converting ${image.name}") { control ->
-                            try {
-                                val bytes = vault.toolReader(image, control, refused = session).use { reader ->
-                                    ImagesPdf.readWhole(reader.size().toLong(), maxBytes = heapBytes / 3) { offset, length ->
-                                        reader.readAt(offset.toULong(), length.toULong())
-                                    }
-                                }
-                                // A third of the heap for the result, as One PDF's writer: the source has another third.
-                                val converted = convert(bytes, format, longest, strip, maxPixels, maxOutput = heapBytes / 6) {
-                                    control.progress()
-                                }
-                                // Waits while the process holds 512 MB of results not yet uploaded.
-                                lease.take(converted.bytes.size.toULong(), ToolRuns.budget.produce(converted.bytes.size.toULong(), control))
-                                converted
-                            } catch (refused: Refused) {
-                                throw ImageConvertRefused(words(refused.code, image.name)).also { refusal.set(it) }
-                            } catch (refused: ImagesPdf.Images.Refused) {
-                                throw ImageConvertRefused(words(refused.code, image.name)).also { refusal.set(it) }
-                            }
-                        }
-                    } catch (error: ToolFailed) {
-                        throw session.get() ?: refusal.get() ?: error
+                    val converted = produce(vault, image, heapBytes, lease) { bytes, check ->
+                        // A third of the heap for the result, as One PDF's writer: the source has another third.
+                        convert(bytes, format, longest, strip, maxPixels, maxOutput = heapBytes / 6, check = check)
                     }
                     val name = imageConvertedName(image.name, format, converted.size.resized)
                     saved += run.file(converted.bytes, name, mime(format), sources, converted.thumbnail, folder)
@@ -271,6 +249,38 @@ object ImageConvert {
             val how = run.cancel()
             stopped(how)
             throw stoppedWith(error, how)
+        }
+    }
+
+    /*
+     * One image read whole and converted by `transform` (convert, as asked) in a tool run of its own (ToolRuns: one at a
+     * time, the watchdog over it), the result charged to the budget through `lease` until the caller has saved it. A
+     * refusal is thrown in the person's words (ImageConvertRefused); a 401 under the read as NotAuthenticated.
+     */
+    suspend fun produce(vault: Vault, image: Opened, heapBytes: Long, lease: ImagesPdf.Lease,
+                        transform: (ByteArray, () -> Unit) -> Converted): Converted {
+        val refusal = AtomicReference<ImageConvertRefused?>(null)
+        val session = AtomicReference<NotAuthenticated?>(null)
+        return try {
+            ToolRuns.shared.run("Converting ${image.name}") { control ->
+                try {
+                    val bytes = vault.toolReader(image, control, refused = session).use { reader ->
+                        ImagesPdf.readWhole(reader.size().toLong(), maxBytes = heapBytes / 3) { offset, length ->
+                            reader.readAt(offset.toULong(), length.toULong())
+                        }
+                    }
+                    val converted = transform(bytes) { control.progress() }
+                    // Waits while the process holds 512 MB of results not yet uploaded.
+                    lease.take(converted.bytes.size.toULong(), ToolRuns.budget.produce(converted.bytes.size.toULong(), control))
+                    converted
+                } catch (refused: Refused) {
+                    throw ImageConvertRefused(words(refused.code, image.name)).also { refusal.set(it) }
+                } catch (refused: ImagesPdf.Images.Refused) {
+                    throw ImageConvertRefused(words(refused.code, image.name)).also { refusal.set(it) }
+                }
+            }
+        } catch (error: ToolFailed) {
+            throw session.get() ?: refusal.get() ?: error
         }
     }
 

@@ -3090,6 +3090,34 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
+     * Remove location and camera details, from Who can open this? (data/transfers/ImageClean.kt): the item cleaned as a
+     * new file beside it, or as a new version of it with every earlier version deleted. The cleaned item comes back with
+     * what to do once the share or link is made (keep) or isn't (drop). A cancel of the calling coroutine stops it and
+     * removes what was made; a failure says why in words.
+     */
+    suspend fun cleanForSharing(item: Opened, mode: com.hushos.app.data.transfers.ImageClean.Mode): Result<com.hushos.app.data.transfers.ImageClean.Cleaned> {
+        val opening = vault ?: return Result.failure(com.hushos.app.data.transfers.ImageConvertRefused(com.hushos.core.toolFailedMessage()))
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val memory = android.app.ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }.totalMem
+        val large = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP != 0
+        val heap = (if (large) manager.largeMemoryClass else manager.memoryClass).toLong() shl 20
+        val result = runCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                val drive = com.hushos.app.data.transfers.VaultCleanDrive(writer, opening,
+                    com.hushos.app.data.transfers.SaveRunJournal.of(context), memory, heap)
+                com.hushos.app.data.transfers.ImageClean.make(drive, item, mode)
+            }
+        }
+        result.onSuccess { item.node.parentId?.let { refresh(it) } }
+        return result
+    }
+
+    /* Keeps or deletes what cleanForSharing made, off the main thread. */
+    suspend fun settleClean(cleaned: com.hushos.app.data.transfers.ImageClean.Cleaned, keep: Boolean) =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { if (keep) cleaned.keep() else cleaned.drop() }
+
+    /*
      * Extract's look and run (data/transfers/Extract.kt), held here and not by its sheet, so a rotation or a fold
      * keeps them: what the archive holds and whether the password opens it, then the run's progress, what to say
      * when it failed or stopped, and done. A session's end stops the run (its clean-up removes what was made) and

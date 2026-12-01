@@ -90,6 +90,25 @@ class ImageConvertDeviceTest {
         }
     }
 
+    /*
+     * Remove location and camera details when sharing (ImageClean.cleaned): each image the sheet offers it for, cleaned
+     * in what the sheet saves it as, comes out upright at its own size with no EXIF or canary and its profile kept.
+     */
+    @Test
+    fun cleaningForSharingLeavesNoDetailsButKeepsTheProfileAndTheOrientation() {
+        for ((name, format) in listOf("quadrants.jpg" to ImageFormat.JPEG, "quadrants.heic" to ImageFormat.JPEG)) {
+            val source = fixture(name)
+            assertTrue("$name carries its canary", source.has(canary))
+            val made = com.hushos.app.data.transfers.ImageClean.cleaned(source, format, 100_000_000L, 256L shl 20)
+            assertFalse("$name cleaned keeps no canary", made.bytes.has(canary))
+            assertNull("$name cleaned keeps no EXIF", imageExif(made.bytes))
+            val out = Read(made.bytes)
+            assertEquals(48 to 64, out.bitmap.width to out.bitmap.height)
+            assertEquals(ColorSpace.get(ColorSpace.Named.DISPLAY_P3), out.space)
+            assertTrue("$name top-left ${out.at(4, 4).toList()}", near(out.at(4, 4), blue, 40))
+        }
+    }
+
     @Test
     fun aHeicFromAnIPhoneConvertsUprightWithItsGps() {
         val made = convert("quadrants.heic", ImageFormat.JPEG)

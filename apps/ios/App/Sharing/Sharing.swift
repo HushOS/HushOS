@@ -34,11 +34,38 @@ struct ShareItemSheet: View {
     @State private var settled = false
     /* People on this item whose account changed (2.4): their row says so, and their role waits. */
     @State private var changed: Set<String> = []
+    /*
+     * Remove location and camera details (docs/editing-design.md, "As built: cleaned share copies"):
+     * a new file beside the original by default, or the original replaced once confirmed.
+     */
+    @State private var clean = false
+    @State private var cleanMode: ImageClean.Mode = .copy
+    @State private var cleaning = false
+    /* The share or link waiting for "Replace and delete the original?". */
+    @State private var replacing: ReplaceAct?
+    /* The clean under way: closing the sheet stops it, and it leaves nothing. */
+    @State private var cleanWork: Task<ImageClean.Cleaned, Error>?
 
     enum Interrupted: Equatable {
         case share(ContactPin, role: String)
         case new(email: String, role: String)
     }
+
+    enum ReplaceAct: Equatable, Identifiable {
+        case share(ContactPin, role: String)
+        case new(email: String, role: String)
+        case link
+        var id: String {
+            switch self {
+            case .share(let pin, _): "share-\(pin.userId)"
+            case .new(let email, _): "new-\(email)"
+            case .link: "link"
+            }
+        }
+    }
+
+    private var plan: ImageClean.Plan? { ImageClean.plan(item) }
+    private var replaces: Bool { clean && plan?.replaceable == true && cleanMode == .replace }
 
     private var sharedIds: Set<String> { Set(shares.map(\.grantee.id)) }
 
@@ -90,11 +117,12 @@ struct ShareItemSheet: View {
                 if !error.isEmpty {
                     Text(error).font(Theme.Text.callout).foregroundStyle(Alpine.danger).alpineRow()
                 }
+                if let plan { cleanSection(plan) }
                 Section { addPeople } header: { EmptyView() }
                 if let chosen {
                     Section {
                         Button { share(with: chosen) } label: { Text(sharing ? "Sharing…" : "Share").frame(maxWidth: .infinity) }
-                            .buttonStyle(PrimaryCapsuleStyle()).disabled(sharing)
+                            .buttonStyle(PrimaryCapsuleStyle()).disabled(sharing || making)
                             .bareRow(top: 0, bottom: 0)
                     }
                 }
@@ -189,7 +217,7 @@ struct ShareItemSheet: View {
                         Spacer()
                         Button { newLink() } label: { Label(making ? "Making…" : "New link", systemImage: "link.badge.plus") }
                             .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary)
-                            .disabled(making || !loaded)
+                            .disabled(making || sharing || !loaded)
                             .textCase(nil)
                     }
                 }
@@ -210,8 +238,115 @@ struct ShareItemSheet: View {
                     .environment(store)
             }
             .task { await load() }
+            .alert(replacing.map { _ in "Replace “\(item.name)” and delete the original?" } ?? "",
+                   isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } }), presenting: replacing) { act in
+                Button("Cancel", role: .cancel) { replacing = nil }
+                Button("Replace and delete", role: .destructive) {
+                    replacing = nil
+                    switch act {
+                    case .share(let pin, let role): self.role = role; share(with: pin, confirmed: true)
+                    case .new(let email, _): shareWithNew(email, confirmed: true)
+                    case .link: newLink(confirmed: true)
+                    }
+                }
+            } message: { _ in
+                Text(replaceMessage)
+            }
+            // Closing the sheet stops a clean on its way: what it made is deleted, nothing is shared.
+            .onDisappear { cleanWork?.cancel() }
         }
         .presentationDetents([.large])
+    }
+
+    /* Remove location and camera details, and, where the format is kept, how. */
+    @ViewBuilder private func cleanSection(_ plan: ImageClean.Plan) -> some View {
+        Section {
+            Toggle("Remove location and camera details", isOn: $clean)
+                .tint(Alpine.primary).foregroundStyle(Alpine.ink).disabled(cleaning)
+                .frame(minHeight: Theme.control).alpineRow()
+            if clean && plan.replaceable {
+                Picker("How to share it without them", selection: $cleanMode) {
+                    Text("Save as a new file").tag(ImageClean.Mode.copy)
+                    Text("Replace and delete the original").tag(ImageClean.Mode.replace)
+                }
+                .pickerStyle(.inline).labelsHidden().disabled(cleaning)
+                .tint(Alpine.primary)
+            }
+            if clean && (!plan.replaceable || cleanMode == .copy) {
+                Text("What you share is a copy, “\(ImageClean.cleanedName(item.name, format: plan.format))”, beside the original.")
+                    .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).alpineRow()
+            }
+            if cleaning {
+                HStack(spacing: Alpine.Space.s2) {
+                    ProgressView()
+                    Text("Removing location and camera details").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                }
+                .alpineRow()
+            }
+        }
+    }
+
+    /* What "Replace and delete the original?" says is lost, and who could already have opened or kept it. */
+    private var replaceMessage: String {
+        var names: [String] = []
+        for share in shares { names.append(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name) }
+        for entry in inherited where !names.contains(entry.grantee.name) {
+            names.append(entry.grantee.name.isEmpty ? entry.grantee.email : entry.grantee.name)
+        }
+        let who = ImageClean.alreadyOpened(names, linked: !links.isEmpty || linkedAbove != nil)
+        let lost = "The original, with its location and camera details, and its earlier versions are deleted for good."
+        return who.isEmpty ? lost : "\(lost) \(who)"
+    }
+
+    /*
+     * What a share or a new link goes to: the item, or with Remove location and camera details its
+     * cleaned copy or the original replaced. `act` runs on it; when it fails the copy is deleted again.
+     * The sheet then becomes the copy's (what was shared).
+     */
+    private func onTarget(_ act: (Opened) async throws -> Void) async throws -> Opened {
+        guard clean, plan != nil else {
+            try await act(item)
+            return item
+        }
+        cleaning = true
+        let vault = store.vault
+        let source = item
+        let mode: ImageClean.Mode = replaces ? .replace : .copy
+        let work = Task { try await ImageClean.make(vault: vault, item: source, mode: mode) }
+        cleanWork = work
+        let cleaned: ImageClean.Cleaned
+        do {
+            cleaned = try await work.value
+        } catch {
+            cleaning = false
+            cleanWork = nil
+            throw error
+        }
+        cleaning = false
+        cleanWork = nil
+        do {
+            try await act(cleaned.item)
+        } catch {
+            await cleaned.drop()
+            throw error
+        }
+        await cleaned.keep()
+        // Done once: the next share from this sheet is of the item as it is now, unless asked again.
+        clean = false
+        cleanMode = .copy
+        if let parent = source.node.parentId { await store.refresh(folder: parent) }
+        return cleaned.item
+    }
+
+    /* The sheet goes on as the copy's: its people and links are what was just made. */
+    private func becomeCopy(_ copy: Opened) {
+        guard copy.id != item.id else { return }
+        item = copy
+        clean = false
+        cleanMode = .copy
+        shares = []
+        links = []
+        chosen = nil
     }
 
     private func sectionTitle(_ text: String) -> some View {
@@ -374,16 +509,24 @@ struct ShareItemSheet: View {
         return (moved, failure)
     }
 
-    private func share(with pin: ContactPin) {
+    private func share(with pin: ContactPin, confirmed: Bool = false) {
+        if replaces && !confirmed {
+            replacing = .share(pin, role: role)
+            return
+        }
         sharing = true
         error = ""
         let role = role
         Task {
             do {
-                let shared = try await store.vault.share(item, with: pin, role: role)
+                var trustChanged = false
+                let target = try await onTarget { target in
+                    trustChanged = try await store.vault.share(target, with: pin, role: role).trustChanged
+                }
                 // The check moved trust (a legacy pin made first-seen, a succession followed): judged again.
-                if shared.trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
-                store.notify("\(pin.name.isEmpty ? pin.email : pin.name) \(role == "editor" ? "can edit" : "can view") “\(item.name)” now")
+                if trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
+                store.notify("\(pin.name.isEmpty ? pin.email : pin.name) \(role == "editor" ? "can edit" : "can view") “\(target.name)” now")
+                becomeCopy(target)
                 chosen = nil
                 self.role = "viewer"
                 // This sheet's own share: the person was just checked by it, so nobody is looked up again.
@@ -400,7 +543,11 @@ struct ShareItemSheet: View {
     }
 
     /* Someone new by their email (6.3): added as Add someone adds them, and shared with, in one step. */
-    private func shareWithNew(_ email: String) {
+    private func shareWithNew(_ email: String, confirmed: Bool = false) {
+        if replaces && !confirmed {
+            replacing = .new(email: email, role: role)
+            return
+        }
         sharing = true
         error = ""
         let role = role
@@ -420,10 +567,14 @@ struct ShareItemSheet: View {
                     sharing = false
                     return
                 }
-                let shared = try await store.vault.share(item, with: pin, role: role)
+                var trustChanged = false
+                let target = try await onTarget { target in
+                    trustChanged = try await store.vault.share(target, with: pin, role: role).trustChanged
+                }
                 // The check moved trust (a legacy pin made first-seen, a succession followed): judged again.
-                if shared.trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
+                if trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
                 store.notify("Shared with \(pin.firstName)")
+                becomeCopy(target)
                 query = ""
                 self.role = "viewer"
                 // This sheet's own share: the person was just checked by it, so nobody is looked up again.
@@ -439,26 +590,35 @@ struct ShareItemSheet: View {
     }
 
     /* A link with no password and no end date, as the web makes it; Password and end date change it after. */
-    private func newLink() {
+    private func newLink(confirmed: Bool = false) {
+        if replaces && !confirmed {
+            replacing = .link
+            return
+        }
         making = true
         error = ""
         Task {
             do {
-                let made: (link: LinkView, url: URL)
-                do {
-                    made = try await store.vault.createLink(for: item, password: nil, expiresAt: nil)
-                } catch let failure as DriveAPIError {
-                    // Rotated elsewhere since this device listed it: read it again and seal at the current epoch.
-                    let conflict: Bool
-                    switch failure {
-                    case .server(409, _), .stale: conflict = true
-                    default: conflict = false
+                var made: (link: LinkView, url: URL)?
+                var fresh: Opened?
+                let target = try await onTarget { target in
+                    do {
+                        made = try await store.vault.createLink(for: target, password: nil, expiresAt: nil)
+                    } catch let failure as DriveAPIError {
+                        // Rotated elsewhere since this device listed it: read it again and seal at the current epoch.
+                        let conflict: Bool
+                        switch failure {
+                        case .server(409, _), .stale: conflict = true
+                        default: conflict = false
+                        }
+                        guard conflict, let reloaded = try await store.reload(target) else { throw failure }
+                        fresh = reloaded
+                        made = try await store.vault.createLink(for: reloaded, password: nil, expiresAt: nil)
                     }
-                    guard conflict, let fresh = try await store.reload(item) else { throw failure }
-                    item = fresh
-                    made = try await store.vault.createLink(for: fresh, password: nil, expiresAt: nil)
                 }
-                urls[made.link.id] = made.url
+                becomeCopy(fresh ?? target)
+                if let fresh, fresh.id == item.id { item = fresh }
+                if let made { urls[made.link.id] = made.url }
                 await load()
             } catch {
                 if let words = ErrorWords.say(error, otherwise: "Try again.") { self.error = "Couldn’t make a link. " + words }
