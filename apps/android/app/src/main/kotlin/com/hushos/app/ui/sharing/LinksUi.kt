@@ -760,7 +760,7 @@ private fun LinkOptionsSheet(model: DriveViewModel, item: Opened, link: LinkView
             // The eye, as on sign-in: a link password is typed once and never shown again, so seeing it matters.
             if (withPassword) PasswordField(
                 password, { password = it }, "Link password",
-                hint = "At least 8 characters",
+                error = if (tooShort) "Use at least ${LinkKdf.MIN_PASSWORD} characters." else null,
                 placeholder = if (link.hasPassword) "Keep the current password" else null,
                 modifier = Modifier.padding(horizontal = AlpineSpace.S6),
             )
