@@ -29,9 +29,13 @@ jobs:
     # passes): `app` the unit tests, the build and check's database and spec steps (lint, format
     # and typecheck always run), `browser` the browser suites, `rust` the core's tests. Browser
     # implies app, since the suites test the build. Anything unlisted, or a diff that cannot be
-    # read, runs everything. A push to main
-    # always runs everything: its diff is only against the previous push, so a docs-only commit
-    # after a failed or cancelled one would otherwise deploy code no suite passed.
+    # read, runs everything. A push to main classifies nothing: its diff is only against the
+    # previous push, so a docs-only commit after a failed or cancelled one would otherwise deploy
+    # code no suite passed. It runs every suite except one a pull request run already passed on
+    # the same tree merged onto the same parent: the same files, so the same result (CI ok
+    # records it, and "Suites this tree already passed" below reads it). A suite the pull
+    # request's paths left out still runs here, so a pattern above that misses a dependency is
+    # still caught before a deploy.
     # A pull request event can arrive after the merge: release-please labels its release pull
     # request once the release exists. That run would test main's commit again, so this job,
     # check and build skip on a closed pull request, everything after them skips with them, and
@@ -45,10 +49,18 @@ jobs:
         name: Changed paths
         if: github.event_name != 'pull_request' || github.event.pull_request.state == 'open'
         runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            # The pull request runs' records, below.
+            actions: read
         outputs:
             app: ${{ steps.paths.outputs.app }}
             browser: ${{ steps.paths.outputs.browser }}
             rust: ${{ steps.paths.outputs.rust }}
+            # On a push to main: the suites a pull request run passed on this tree, which this run skips.
+            reused_app: ${{ steps.reuse.outputs.app }}
+            reused_browser: ${{ steps.reuse.outputs.browser }}
+            reused_rust: ${{ steps.reuse.outputs.rust }}
         steps:
             # A pull request checks out its merge commit: the first parent is the base.
             - uses: actions/checkout@v7
@@ -116,6 +128,50 @@ jobs:
                   echo "browser=$browser" >> "$GITHUB_OUTPUT"
                   echo "rust=$rust" >> "$GITHUB_OUTPUT"
                   echo "unit tests and build: $app, browser suites: $browser, Rust core tests: $rust"
+            # A squash merge of a pull request that was up to date when its run passed lands the
+            # tree that run tested (refs/pull/N/merge) on the parent it was merged onto.
+            - name: Suites this tree already passed
+              id: reuse
+              if: github.event_name == 'push'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  # Anything this step cannot find, read or confirm leaves every output unset, so
+                  # every suite runs: a missing record costs a run, never a skipped one.
+                  miss() {
+                      echo "$1: every suite runs."
+                      exit 0
+                  }
+                  name="ci-passed-$(git rev-parse 'HEAD^{tree}')-$(git rev-parse HEAD^1)"
+                  # A run for a pull request from this repository: a fork's run can upload any name.
+                  found=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
+                      --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id)][0] | select(.) | "\(.id) \(.workflow_run.id)"') ||
+                      miss "The records could not be listed"
+                  [ -n "$found" ] || miss "No pull request run passed this tree on this parent"
+                  read -r id run <<< "$found"
+                  # The pull request this commit merged, at the head it was merged from: a record
+                  # another pull request's run uploaded, or any record for a push no pull request
+                  # made, is not trusted.
+                  merged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+                      --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"$GITHUB_SHA\")][0].head.sha // empty") ||
+                      miss "The pull request merged as this commit could not be read"
+                  [ -n "$merged" ] || miss "No pull request was merged as this commit"
+                  # A run of this workflow for that pull request's head, which passed as a whole in
+                  # its latest attempt: a record left by an attempt a re-run then failed is not trusted.
+                  verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.path) \(.event) \(.conclusion) \(.head_sha)"') ||
+                      miss "Run $run could not be read"
+                  [ "$verdict" = ".github/workflows/ci.yml pull_request success $merged" ] ||
+                      miss "Run $run is not a passed run of this workflow for the merged pull request's head ($verdict)"
+                  gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/passed.zip" ||
+                      miss "The record of run $run could not be downloaded"
+                  unzip -p "$RUNNER_TEMP/passed.zip" passed > "$RUNNER_TEMP/passed" ||
+                      miss "The record of run $run could not be read"
+                  for suite in app browser rust; do
+                      if grep -qx "$suite=true" "$RUNNER_TEMP/passed"; then
+                          echo "$suite=true" >> "$GITHUB_OUTPUT"
+                      fi
+                  done
+                  echo "Pull request run $run passed this tree on this parent: $(paste -sd ' ' "$RUNNER_TEMP/passed")"
 
     check:
         name: Check and migrate
@@ -188,7 +244,7 @@ jobs:
     test:
         name: Unit tests (${{ matrix.name }})
         needs: changes
-        if: needs.changes.outputs.app == 'true'
+        if: needs.changes.outputs.app == 'true' && needs.changes.outputs.reused_app != 'true'
         runs-on: ubuntu-latest
         strategy:
             fail-fast: false
@@ -281,7 +337,7 @@ jobs:
     rust:
         name: Rust core tests
         needs: changes
-        if: needs.changes.outputs.rust == 'true'
+        if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.reused_rust != 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 20
         services:
@@ -324,7 +380,11 @@ jobs:
     push-image:
         name: Image push relay
         needs: [changes, rust]
-        if: needs.changes.outputs.rust == 'true' && needs.rust.result == 'success'
+        # After the Rust tests, or on main when a pull request run passed them on this tree.
+        if: >-
+            !cancelled() && needs.changes.outputs.rust == 'true' &&
+            (needs.rust.result == 'success' ||
+            (needs.rust.result == 'skipped' && needs.changes.outputs.reused_rust == 'true'))
         runs-on: ubuntu-latest
         timeout-minutes: 30
         permissions:
@@ -373,7 +433,7 @@ jobs:
     e2e:
         name: Browser tests (chromium ${{ matrix.shard }}/3)
         needs: [changes, build]
-        if: needs.changes.outputs.browser == 'true'
+        if: needs.changes.outputs.browser == 'true' && needs.changes.outputs.reused_browser != 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 30
         strategy:
@@ -470,7 +530,7 @@ jobs:
     e2e-families:
         name: Browser tests (families ${{ matrix.shard }}/3)
         needs: [changes, build]
-        if: needs.changes.outputs.browser == 'true'
+        if: needs.changes.outputs.browser == 'true' && needs.changes.outputs.reused_browser != 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 30
         strategy:
@@ -643,8 +703,13 @@ jobs:
     # seconds once the checks and unit tests pass (see images above).
     images-publish:
         name: Publish images
-        needs: [check, test, images]
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        needs: [changes, check, test, images]
+        # The unit tests passed here, or in a pull request run on this tree (Changed paths).
+        if: >-
+            !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+            needs.check.result == 'success' && needs.images.result == 'success' &&
+            (needs.test.result == 'success' ||
+            (needs.test.result == 'skipped' && needs.changes.outputs.reused_app == 'true'))
         runs-on: ubuntu-latest
         timeout-minutes: 10
         permissions:
@@ -701,7 +766,8 @@ jobs:
             !cancelled() &&
             github.event_name == 'push' && github.ref == 'refs/heads/main' &&
             needs.changes.result == 'success' && needs.check.result == 'success' &&
-            needs.test.result == 'success' &&
+            (needs.test.result == 'success' ||
+            (needs.test.result == 'skipped' && needs.changes.outputs.reused_app == 'true')) &&
             needs.build.result == 'success' && needs.images.result == 'success' &&
             needs.images-publish.result == 'success' &&
             (needs.rust.result == 'success' || needs.rust.result == 'skipped') &&
@@ -788,7 +854,11 @@ jobs:
     deploy:
         name: Deploy production
         needs: latest
-        if: needs.latest.outputs.current == 'true' && vars.DEPLOY_ENABLED == 'true'
+        # Explicit: the default success() also reads the jobs before latest, and a suite skipped
+        # because a pull request run passed it (Changed paths) would skip the deploy with it.
+        if: >-
+            !cancelled() && needs.latest.result == 'success' &&
+            needs.latest.outputs.current == 'true' && vars.DEPLOY_ENABLED == 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 15
         concurrency:
@@ -907,3 +977,35 @@ jobs:
                   case " $RESULTS " in
                       *" failure "* | *" cancelled "*) exit 1 ;;
                   esac
+            # Every suite that ran passed: record which, under the merge commit's tree and parent,
+            # for the push to main that lands the same tree there (Changed paths, "Suites this
+            # tree already passed"). Not a fork's run, which that step would not trust anyway.
+            # Best effort: a record that fails to write costs a run on main, not this check.
+            - name: Record the suites this tree passed
+              id: record
+              continue-on-error: true
+              if: >-
+                  github.event_name == 'pull_request' &&
+                  github.event.pull_request.head.repo.full_name == github.repository &&
+                  needs.changes.result == 'success'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  APP: ${{ needs.changes.outputs.app }}
+                  BROWSER: ${{ needs.changes.outputs.browser }}
+                  RUST: ${{ needs.changes.outputs.rust }}
+              run: |
+                  commit=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA")
+                  tree=$(jq -r .tree.sha <<< "$commit")
+                  parent=$(jq -r '.parents[0].sha' <<< "$commit")
+                  [[ "$tree" =~ ^[0-9a-f]{40}$ && "$parent" =~ ^[0-9a-f]{40}$ ]]
+                  printf 'app=%s\nbrowser=%s\nrust=%s\n' "$APP" "$BROWSER" "$RUST" > "$RUNNER_TEMP/passed"
+                  echo "name=ci-passed-$tree-$parent" >> "$GITHUB_OUTPUT"
+            - uses: actions/upload-artifact@v7
+              if: steps.record.outcome == 'success'
+              continue-on-error: true
+              with:
+                  name: ${{ steps.record.outputs.name }}
+                  path: ${{ runner.temp }}/passed
+                  retention-days: 14
+                  # A re-run of this job records again.
+                  overwrite: true
