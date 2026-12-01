@@ -28,20 +28,21 @@ let keysReporting = false;
 function reportTwoStepKeys() {
     if (keysReporting || performance.now() - keysReportedAt < KEY_REPORT_MS) return;
     keysReporting = true;
-    void auth
-        .reportTwoStepKeys()
-        .then(() => {
-            keysReportedAt = performance.now();
-        })
-        .catch((error: unknown) =>
+    auth.afterReply(
+        auth
+            .reportTwoStepKeys()
+            .then(() => {
+                keysReportedAt = performance.now();
+            })
+            .finally(() => {
+                keysReporting = false;
+            }),
+        (error: unknown) =>
             serverLog.error({
                 message: 'This process could not say which two-step key it seals under.',
                 twoStep: { failure: error instanceof Error ? error.name : typeof error },
             }),
-        )
-        .finally(() => {
-            keysReporting = false;
-        });
+    );
 }
 
 /*
@@ -60,17 +61,16 @@ function settleDeviceApprovals() {
     // The minute starts when the sweep does, whatever becomes of it: one that fails is tried
     // again a minute later, not at every readiness check until it stops failing.
     settledAt = performance.now();
-    void auth
-        .settleDeviceApprovals()
-        .catch((error: unknown) =>
+    auth.afterReply(
+        auth.settleDeviceApprovals().finally(() => {
+            settling = false;
+        }),
+        (error: unknown) =>
             serverLog.error({
                 message: 'Requests to approve on another device could not be ended.',
                 twoStep: { failure: error instanceof Error ? error.name : typeof error },
             }),
-        )
-        .finally(() => {
-            settling = false;
-        });
+    );
 }
 
 /* Health and readiness (/api/health, /api/ready). */

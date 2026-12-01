@@ -3,6 +3,7 @@ import type { NotificationData, NotificationKind } from '@hushos/db/schema';
 import { notificationsEnv } from '@hushos/env/notifications';
 import { log as serverLog } from '@hushos/logging';
 import { authEnv } from '@hushos/env/auth';
+import { allEnded } from './after-reply';
 import { getSession } from './server';
 import { AuthError } from './tokens';
 import {
@@ -78,7 +79,7 @@ export async function notify<K extends NotificationKind>(
         onlyDeviceId,
     });
     if (!recorded) return null;
-    const [pinged, pushed] = await Promise.all([
+    const [pinged, pushed] = await allEnded([
         pingRelay(recorded.handles, recorded.id, recorded.class),
         pushToBrowsers(recorded.webPush, recorded.id, recorded.class),
     ]);
@@ -114,7 +115,7 @@ async function pushToBrowsers(
 ) {
     if (!targets.length) return { sent: 0, failed: 0, gone: 0 };
     const keys = await vapidKeysOnce();
-    const outcomes = await Promise.all(
+    const outcomes = await allEnded(
         targets.map(async (target) => {
             const outcome = await sendWebPush(
                 keys,
@@ -156,7 +157,7 @@ export async function notifyFamilyInvitation(email: string, groupId: string, inv
 export async function notifyFamilyWaiting(groupId: string, waitingUserId: string) {
     if (!notificationsEnabled()) return;
     const holders = await notificationsRepository.memberHoldersOf(groupId);
-    await Promise.all(
+    await allEnded(
         holders
             .filter((userId) => userId !== waitingUserId)
             .map((userId) => notify(userId, 'family-waiting', { groupId })),

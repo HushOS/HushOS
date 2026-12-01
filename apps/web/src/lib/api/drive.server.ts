@@ -595,30 +595,30 @@ export const driveApi = new Elysia()
                     // loop cannot spend their devices' push budget. A mail or push problem is the
                     // operator's, not the sharer's.
                     if (await auth.shareNoticeAllowed(user.id, body.granteeUserId)) {
-                        void auth
-                            .notifyShare(user.id, body.granteeUserId, body.role)
-                            .catch((error: unknown) =>
+                        auth.afterReply(
+                            auth.notifyShare(user.id, body.granteeUserId, body.role),
+                            (error: unknown) =>
                                 // After the response: the request's log is closed, so the server's.
                                 // The class and code only: a mail error's message often names the recipient.
                                 serverLog.error({
                                     message: 'Share notification failed.',
                                     share: { failure: describeFailure(error) },
                                 }),
-                            );
+                        );
                         // The device names the sender from its own pins and the item from the
                         // share's keys. Off with the grantee's Shared toggle.
-                        void auth
-                            .notify(body.granteeUserId, 'shared', {
+                        auth.afterReply(
+                            auth.notify(body.granteeUserId, 'shared', {
                                 granterUserId: user.id,
                                 shareId: result.share.id,
                                 role: body.role,
-                            })
-                            .catch((error: unknown) =>
+                            }),
+                            (error: unknown) =>
                                 serverLog.error({
                                     message: 'Share push failed.',
                                     share: { failure: describeFailure(error) },
                                 }),
-                            );
+                        );
                     } else log.set({ share: { notify: 'limited' } });
                     return result;
                 },

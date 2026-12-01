@@ -254,12 +254,13 @@ export function notifyDevices(
     /* How a new device signed in, when it passed a second step. */
     signedInWith?: string,
 ) {
-    void auth
-        .notifyDevices(userId, kind, count, undefined, signedInWith)
-        .catch((error: unknown) => {
+    auth.afterReply(
+        auth.notifyDevices(userId, kind, count, undefined, signedInWith),
+        (error: unknown) => {
             log.set({ auth: { failure: describeFailure(error) } });
             log.error(new Error('Security notice failed.'));
-        });
+        },
+    );
 }
 
 /* What the operator gets to see about a failure: the class and machine code, one cause deep. */

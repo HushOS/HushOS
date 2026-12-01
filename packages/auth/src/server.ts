@@ -35,6 +35,7 @@ import {
 } from '@hushos/emails/server';
 import { ready, server, client } from '@hushos/crypto/server';
 import { SECURITY_CHANGE_IDENTITY_BYTES, SECURITY_CHANGE_REST_BYTES } from './limits';
+import { afterReply, allEnded } from './after-reply';
 import { notify } from './notifications';
 import {
     checkChangeStep,
@@ -173,7 +174,7 @@ async function limitBoundAttempts(binding: { userId: string; sessionTokenHash: B
             60 * 60_000,
         ))
     )
-        void notifyDevices(binding.userId, 'password-attempts').catch(() => {});
+        afterReply(notifyDevices(binding.userId, 'password-attempts'));
 }
 
 /*
@@ -1090,7 +1091,7 @@ export async function notifyShare(
     granteeUserId: string,
     role: 'viewer' | 'editor',
 ) {
-    const [granter, grantee] = await Promise.all([
+    const [granter, grantee] = await allEnded([
         authRepository.getUserById(granterUserId),
         authRepository.getUserById(granteeUserId),
     ]);
@@ -1635,7 +1636,7 @@ export async function notifyDevices(
         kind === 'devices-removed'
             ? notify(userId, kind, { count: count ?? 1 })
             : notify(userId, kind, {});
-    void pushed.catch((error: unknown) =>
+    afterReply(pushed, (error: unknown) =>
         serverLog.error({
             message: 'Security notice push failed.',
             notifications: { kind, failure: error instanceof Error ? error.name : typeof error },
@@ -2281,5 +2282,6 @@ export async function finishSecurityChange(
     return { success: true, sessionToken: changed === 'replaced' ? replacement : null };
 }
 
+export { afterReply, afterReplySettled } from './after-reply';
 export * from './notifications';
 export * from './two-step';

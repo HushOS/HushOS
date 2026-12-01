@@ -113,11 +113,13 @@ export async function loadEdge(
         },
     );
     const { handleApiRequest } = await loadApiModule();
+    // The same module the routes use: what they started after a reply is counted there.
+    const { afterReplySettled } = await import('@hushos/auth/server');
     const { authRepository, db, twoStepRepository } = await import('@hushos/db');
     const schema = await import('@hushos/db/schema');
     const { registration, sha256 } = await import('../../../../packages/db/test/accounts');
     const helpers = await import('../../../../packages/db/test/helpers');
-    const { closeDatabase, signingKeyFromSeed } = helpers;
+    const { signingKeyFromSeed } = helpers;
     const logging = await import('@hushos/logging');
     // What the operator's log receives: each event as it leaves the logger, redaction applied.
     const emitted: Record<string, unknown>[] = [];
@@ -147,7 +149,14 @@ export async function loadEdge(
         );
         return databaseSetup;
     }
+    /* The suite's last notice or push still gets its pool: there is no reset after the last test. */
+    async function closeDatabase() {
+        await afterReplySettled();
+        await helpers.closeDatabase();
+    }
     async function resetDatabase() {
+        // A notice or push still being written would deadlock with the truncate.
+        await afterReplySettled();
         await helpers.resetDatabase();
         if (fromDatabase) await serverSetup();
     }
@@ -473,8 +482,8 @@ export async function loadEdge(
         return outbox.filter((notice) => notice.kind === kind);
     }
 
-    /* Lets anything still being sent land, for asserting that a notice was not sent. */
-    const quiet = () => new Promise((resolve) => setTimeout(resolve, 150));
+    /* Waits for everything a request left running to end, for asserting that a notice was not sent. */
+    const quiet = () => afterReplySettled();
 
     return {
         call,

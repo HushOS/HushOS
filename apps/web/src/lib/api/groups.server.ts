@@ -183,14 +183,14 @@ export const groupsApi = new Elysia()
                 async ({ user, params, body, set }) => {
                     const result = await groups.invite(user.id, params.id, body);
                     // An account at that address is told on its devices too; never raised.
-                    void auth
-                        .notifyFamilyInvitation(body.email, params.id, result.id)
-                        .catch((error: unknown) =>
+                    auth.afterReply(
+                        auth.notifyFamilyInvitation(body.email, params.id, result.id),
+                        (error: unknown) =>
                             serverLog.error({
                                 message: 'Invitation push failed.',
                                 notifications: { failure: describeFailure(error) },
                             }),
-                        );
+                    );
                     set.status = 201;
                     return result;
                 },
@@ -233,14 +233,14 @@ export const groupsApi = new Elysia()
                         requestAddress(request),
                     );
                     // Whoever can let them in is told someone waits; never raised.
-                    void auth
-                        .notifyFamilyWaiting(accepted.groupId, user.id)
-                        .catch((error: unknown) =>
+                    auth.afterReply(
+                        auth.notifyFamilyWaiting(accepted.groupId, user.id),
+                        (error: unknown) =>
                             serverLog.error({
                                 message: 'Waiting-to-join push failed.',
                                 notifications: { failure: describeFailure(error) },
                             }),
-                        );
+                    );
                     return accepted;
                 },
             )
