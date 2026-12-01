@@ -517,7 +517,7 @@ A link is a share without a recipient. The node key is sealed under a key derive
 
 <Step id="stop" n={7} title={contents.stop}>
 
-When you stop a share or turn off a link, that person is refused on their next request. Then your device changes the keys for that folder and everything in it, and locks them again for everyone who still has access. Nothing the removed person kept opens anything new.
+When you stop a share or turn off a link, that person is refused on their next request. Then your device changes the keys for that folder and everything in it, and locks them again for everyone who still has access. Once the keys have changed, nothing the removed person kept opens what is added under them. Something added while the change is still running can be sealed under the old keys first; the server refuses the removed person all the same, and the change moves it to the new keys.
 
 <Exact>
 
