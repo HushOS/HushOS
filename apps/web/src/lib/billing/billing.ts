@@ -18,7 +18,7 @@ export const getCatalogueServerFn = createServerFn().handler(() => listCatalogue
  * server during SSR and through the API in the browser, so a page's first paint
  * already knows which plan is current.
  */
-const readCatalogue = createIsomorphicFn()
+export const readCatalogue = createIsomorphicFn()
     .server(() => listCatalogue())
     .client(() => billingApi.catalogue());
 
