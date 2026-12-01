@@ -14,6 +14,11 @@ import { familySpaceOf, mySharingQueryOptions } from '@/lib/drive/drive';
  * same people everything inside it, which rows say as "Same as folder".
  */
 
+/* Whether the sharing index has answered: until it has (or when it failed), it says nothing of who can open what. */
+export function useAccessReady(enabled: boolean) {
+    return useQuery({ ...mySharingQueryOptions, enabled }).isSuccess;
+}
+
 /* Each shared item of one's own: who has it and how many links open it. */
 export function useAccessIndex(enabled: boolean) {
     const mine = useQuery({ ...mySharingQueryOptions, enabled });

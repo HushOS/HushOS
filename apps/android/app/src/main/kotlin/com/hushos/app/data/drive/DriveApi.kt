@@ -375,9 +375,15 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /* A new password (sealed again on this device) and or end date for a link; its address stays the same. */
     fun updateLink(linkId: String, body: JSONObject): LinkView = LinkView.from(write("/links/$linkId", body, "PATCH").getJSONObject("link"))
 
-    /* Deletes an earlier version for good; the current one cannot be. */
-    fun discardVersion(versionId: String, workspaceId: String) {
-        write(workspaceId, "/versions/$versionId", JSONObject().put("workspaceId", workspaceId), "DELETE")
+    /*
+     * Deletes an earlier version for good; the current one cannot be. `whileCurrent`: only while that version is the
+     * file's current one, asked in the delete's own transaction (409 `stale` with `currentVersionId` otherwise): what
+     * an image editor's Replace and delete sends. The Versions screen sends none.
+     */
+    fun discardVersion(versionId: String, workspaceId: String, whileCurrent: String? = null) {
+        val body = JSONObject().put("workspaceId", workspaceId)
+        whileCurrent?.let { body.put("whileCurrent", it) }
+        write(workspaceId, "/versions/$versionId", body, "DELETE")
     }
 
     fun revokeLink(linkId: String, workspaceId: String) {

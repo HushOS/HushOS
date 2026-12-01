@@ -606,9 +606,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* Deletes an earlier version of a file for good: in a family folder only while this device may write there. */
-    fun discardVersion(item: Opened, version: VersionListView) = writing {
+    fun discardVersion(item: Opened, version: VersionListView, whileCurrent: String? = null) = writing {
         familyTarget(item.node.workspaceId)
-        api.discardVersion(version.id, item.node.workspaceId)
+        api.discardVersion(version.id, item.node.workspaceId, whileCurrent)
     }
 
     /* Files a report on an item shared with this account; the session names the reporter. */

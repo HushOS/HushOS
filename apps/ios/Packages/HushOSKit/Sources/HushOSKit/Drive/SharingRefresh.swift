@@ -88,3 +88,28 @@ import Foundation
         Set(shares.map { "share \($0.id) \($0.role)" }).union(links.map { "link \($0)" })
     }
 }
+
+/*
+ * Whether the sharing index speaks for the session in use: loaded under that very vault, never under one a sign-in
+ * since replaced. A load is taken only if the vault it began under is still the store's when it lands (`landed`);
+ * adopting another vault leaves nothing loaded for it until its own load lands. Held weakly: a vault let go never
+ * reads as loaded through a reused address.
+ */
+@MainActor public final class SharingReadiness<Owner: AnyObject> {
+    private weak var loadedFor: Owner?
+
+    public init() {}
+
+    /* Whether `owner`'s own load has landed. */
+    public func loaded(for owner: Owner) -> Bool { loadedFor != nil && loadedFor === owner }
+
+    /* A load begun under `started` answered while `current` is the store's: kept (true) only when they are the same. */
+    public func landed(_ started: Owner, current: Owner) -> Bool {
+        guard started === current else { return false }
+        loadedFor = current
+        return true
+    }
+
+    /* Another vault adopted: nothing is loaded for it yet. */
+    public func reset() { loadedFor = nil }
+}

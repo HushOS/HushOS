@@ -27,6 +27,7 @@ import {
     type LookInput,
     type LookSummary,
 } from './protocol';
+import { imagesWorker } from './images-worker';
 import { vipsModule } from './vips-module';
 
 /*
@@ -50,12 +51,7 @@ export type ConvertJob = {
 
 const THUMBNAIL_EDGE = 512;
 
-export function imagesWorker() {
-    return new Worker(new URL('./images.tool-worker.ts', import.meta.url), {
-        type: 'module',
-        name: 'images',
-    });
-}
+export { imagesWorker };
 
 /* The person's words for each refusal the worker may send, image by image. */
 export function convertRefusals(names: readonly string[]): Record<string, string> {

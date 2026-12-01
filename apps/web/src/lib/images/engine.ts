@@ -148,8 +148,20 @@ export type Operation =
     /* Clockwise quarter turns. */
     | { op: 'rotate'; turns: 1 | 2 | 3 }
     | { op: 'flip'; direction: 'horizontal' | 'vertical' }
-    /* RGBA pixels (unpremultiplied) drawn over the image at left, top: annotations, redaction boxes. */
-    | { op: 'composite'; overlay: Pixels; left: number; top: number };
+    /* RGBA pixels (unpremultiplied) drawn over the image at left, top: annotations. */
+    | { op: 'composite'; overlay: Pixels; left: number; top: number }
+    /*
+     * A solid box, black or white, put in place of the pixels under it (a redaction): every band
+     * replaced, alpha opaque, so nothing of what was there survives in the result.
+     */
+    | {
+          op: 'fill';
+          left: number;
+          top: number;
+          width: number;
+          height: number;
+          colour: 'black' | 'white';
+      };
 
 export type EncodeOptions = {
     format: ImageFormat;
@@ -295,10 +307,21 @@ export type Opened = {
     readonly kind: SourceKind;
     /* Upright size (an EXIF orientation of 5 to 8 swaps the sides). */
     readonly upright: { width: number; height: number };
+    /* The EXIF orientation it was stored with (1 for pixels the browser drew upright). */
+    readonly orientation: number;
+    /* Whether its EXIF points at a GPS directory: a place it was taken. */
+    readonly location: boolean;
+    readonly alpha: boolean;
     apply(operations: readonly Operation[]): void;
     encode(options: EncodeOptions, onProgress?: (fraction: number) => void): Uint8Array;
     /* A small sRGB WebP of the result for Drive's thumbnail; null when none fits `maxBytes`. */
     thumbnail(edge: number, maxBytes: number): Uint8Array | null;
+    /*
+     * The image as it is (before any `apply`), upright, in sRGB, no larger than `edge` on its
+     * longest side, for the editor's screen: PNG when it has transparency, JPEG otherwise. No
+     * metadata.
+     */
+    preview(edge: number): { bytes: Uint8Array; format: 'jpeg' | 'png' };
     close(): void;
 };
 
@@ -321,6 +344,10 @@ export function openBytes(vips: Vips, bytes: Uint8Array, maxPixels: number): Ope
         checkPixels(header.width, header.height, maxPixels);
         const orientation = header.getTypeof('orientation') ? header.getInt('orientation') : 1;
         const swapped = orientation >= 5 && orientation <= 8;
+        // Read now: the blob is a view of the heap, gone once the header is let go.
+        const location = header.getTypeof('exif-data')
+            ? exifHasGps(header.getBlob('exif-data'))
+            : false;
         const size = {
             width: header.width,
             height: header.height,
@@ -334,6 +361,7 @@ export function openBytes(vips: Vips, bytes: Uint8Array, maxPixels: number): Ope
             file: bytes,
             mapped,
             orientation,
+            location,
             upright: swapped
                 ? { width: size.height, height: size.width }
                 : { width: size.width, height: size.height },
@@ -343,7 +371,9 @@ export function openBytes(vips: Vips, bytes: Uint8Array, maxPixels: number): Ope
              * chroma rather than losing a direction of it.
              */
             subsampleJpeg: kind === 'jpeg' ? jpegIs420(bytes) : kind === 'webp',
-            lossless: kind === 'png' || kind === 'gif',
+            // A lossless WebP stays lossless, as a PNG does: an edit never makes it lossy.
+            lossless:
+                kind === 'png' || kind === 'gif' || (kind === 'webp' && webpIsLossless(bytes)),
         });
     } catch (error) {
         release(scope);
@@ -397,6 +427,7 @@ export function openPixels(
             file: null,
             mapped: pixels.data.byteLength,
             orientation: 1,
+            location: pixels.exif ? exifHasGps(pixels.exif) : false,
             upright: { width: pixels.width, height: pixels.height },
             subsampleJpeg: from === 'heif',
             lossless: from === 'bmp',
@@ -458,6 +489,7 @@ function opened(
         /* What of the input sits in the heap whole: the browser's pixels, or a file decoded from memory. */
         mapped: number;
         orientation: number;
+        location: boolean;
         upright: { width: number; height: number };
         subsampleJpeg: boolean;
         lossless: boolean;
@@ -517,11 +549,18 @@ function opened(
         height: size.height,
         kind: info.kind,
         upright: info.upright,
+        orientation: info.orientation,
+        location: info.location,
+        alpha: size.bands === 2 || size.bands === 4,
         apply(operations) {
             for (const operation of operations) {
-                // A resize of the file as it is reads it again, in order; anything else needs it whole.
+                /*
+                 * A resize of the file as it is, alone, reads it again, in order; anything else
+                 * needs it whole. Never as the first of several: what follows would be drawn on an
+                 * image the thumbnail then reads again from the file, without it.
+                 */
                 const file = info.file;
-                if (pristine && operation.op === 'resize' && file) {
+                if (pristine && operation.op === 'resize' && file && operations.length === 1) {
                     const { width, height } = operation;
                     pristine = false;
                     if (width === info.upright.width && height === info.upright.height) continue;
@@ -541,6 +580,8 @@ function opened(
                     continue;
                 }
                 const image: Image = base(true);
+                // An overlay is copied into the heap and held there until the image is written.
+                if (operation.op === 'composite') heldBytes += operation.overlay.data.byteLength;
                 current = track(
                     scope,
                     guard(() => operate(vips, scope, image, operation)),
@@ -661,11 +702,100 @@ function opened(
                 throw error;
             }
         },
+        preview(edge) {
+            /*
+             * Held to the plan before a pixel is decoded, as encode is: libvips decodes a WebP (or a
+             * GIF) whole, at full size, even for a small copy.
+             */
+            if (!current && 64 * MiB + info.mapped + decodeBytes(info.kind, size) > PLAN_BYTES)
+                throw new ImageRefused('too-much-memory');
+            const longest = Math.max(info.upright.width, info.upright.height);
+            const side = Math.max(1, Math.min(edge, longest));
+            const options = { height: side, size: 'down', output_profile: 'srgb' } as const;
+            const file = info.file;
+            const small = track(
+                scope,
+                guard(() =>
+                    file && !current
+                        ? vips.Image.thumbnailSource(sourceOf(vips, scope, file), side, {
+                              ...options,
+                              fail_on: 'truncated',
+                          })
+                        : base(true).thumbnailImage(side, options),
+                ),
+            );
+            const alpha = small.hasAlpha();
+            const bytes = guard(() =>
+                alpha
+                    ? small.writeToBuffer('.png', { keep: 'none', compression: 1 })
+                    : small.writeToBuffer('.jpg', { Q: 90, keep: 'none' }),
+            );
+            return { bytes, format: alpha ? 'png' : 'jpeg' };
+        },
         close() {
             release(scope);
             current = null;
         },
     };
+}
+
+/* Whether a WebP's picture is lossless (a VP8L chunk, alone or in an extended file). */
+export function webpIsLossless(bytes: Uint8Array) {
+    for (let at = 12; at + 8 <= bytes.length;) {
+        const kind = String.fromCharCode(...bytes.subarray(at, at + 4));
+        if (kind === 'VP8L') return true;
+        if (kind === 'VP8 ') return false;
+        const length =
+            bytes[at + 4]! |
+            (bytes[at + 5]! << 8) |
+            (bytes[at + 6]! << 16) |
+            (bytes[at + 7]! << 24);
+        if (length < 0) return false;
+        at += 8 + length + (length & 1);
+    }
+    return false;
+}
+
+/*
+ * Whether an EXIF block (JPEG's APP1 body, "Exif\0\0" first, or a bare TIFF structure) points at a
+ * GPS directory with at least one entry: the core's `image_has_location` (image_edit.rs).
+ */
+export function exifHasGps(exif: Uint8Array) {
+    let tiff = exif;
+    if (tiff.length >= 6 && String.fromCharCode(...tiff.subarray(0, 6)) === 'Exif\0\0')
+        tiff = tiff.subarray(6);
+    const little = tiff[0] === 0x49 && tiff[1] === 0x49;
+    if (!little && !(tiff[0] === 0x4d && tiff[1] === 0x4d)) return false;
+    const u16 = (at: number) =>
+        at >= 0 && at + 2 <= tiff.length
+            ? little
+                ? tiff[at]! | (tiff[at + 1]! << 8)
+                : (tiff[at]! << 8) | tiff[at + 1]!
+            : null;
+    const u32 = (at: number) =>
+        at >= 0 && at + 4 <= tiff.length
+            ? little
+                ? (tiff[at]! |
+                      (tiff[at + 1]! << 8) |
+                      (tiff[at + 2]! << 16) |
+                      (tiff[at + 3]! << 24)) >>>
+                  0
+                : ((tiff[at]! << 24) |
+                      (tiff[at + 1]! << 16) |
+                      (tiff[at + 2]! << 8) |
+                      tiff[at + 3]!) >>>
+                  0
+            : null;
+    const ifd0 = u32(4);
+    if (ifd0 === null) return false;
+    const count = Math.min(u16(ifd0) ?? 0, 512);
+    for (let entry = 0; entry < count; entry++) {
+        const at = ifd0 + 2 + entry * 12;
+        if (u16(at) !== 0x8825) continue;
+        const gps = u32(at + 8);
+        return gps !== null && (u16(gps) ?? 0) > 0;
+    }
+    return false;
 }
 
 /*
@@ -698,8 +828,36 @@ function operate(vips: Vips, scope: Scope, image: Image, operation: Operation): 
             );
         case 'flip':
             return image.flip(operation.direction);
+        case 'fill': {
+            const { left, top, width, height } = operation;
+            const max = image.format === 'ushort' ? 65_535 : 255;
+            const bands = image.bands;
+            const cmyk = image.interpretation === 'cmyk';
+            // White is no ink in CMYK and full value elsewhere; black the other way about.
+            const white = operation.colour === 'white';
+            const value = cmyk ? (white ? 0 : max) : white ? max : 0;
+            const values = Array.from({ length: bands }, () => value);
+            if (image.hasAlpha()) values[bands - 1] = max;
+            const solid = track(
+                scope,
+                vips.Image.black(width, height, { bands }).linear(
+                    values.map(() => 0),
+                    values,
+                ),
+            );
+            const cast = track(scope, solid.cast(image.format));
+            const typed = track(scope, cast.copy({ interpretation: image.interpretation }));
+            return image.insert(typed, left, top);
+        }
         case 'composite': {
             const { overlay } = operation;
+            // A grey image takes colour once drawn on: made sRGB, its grey profile dropped with it.
+            if (image.bands < 3) {
+                const colour = track(scope, image.colourspace('srgb'));
+                const plain = track(scope, colour.copy());
+                plain.remove('icc-profile-data');
+                image = plain;
+            }
             const layer = track(
                 scope,
                 vips.Image.newFromMemory(

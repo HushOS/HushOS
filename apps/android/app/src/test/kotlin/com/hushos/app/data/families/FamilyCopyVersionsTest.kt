@@ -40,7 +40,7 @@ class FamilyCopyVersionsTest {
         family = FamilyFixture(server)
         family.storePin(family.pin(listOf(family.r1, family.r2)))
         val inner = server.extraRoutes
-        server.extraRoutes = { method, segments, query, body -> versionRoutes(method, segments) ?: inner?.invoke(method, segments, query, body) }
+        server.extraRoutes = { method, segments, query, body -> versionRoutes(method, segments, body) ?: inner?.invoke(method, segments, query, body) }
     }
 
     @After
@@ -50,7 +50,10 @@ class FamilyCopyVersionsTest {
     }
 
     /* packages/db's version routes: the list, restore (a swap with the current version) and discard (an earlier one only). */
-    private fun versionRoutes(method: String, segments: List<String>): Pair<Int, JSONObject>? {
+    /* Every delete's body, as sent. */
+    private val deleteBodies = mutableListOf<JSONObject>()
+
+    private fun versionRoutes(method: String, segments: List<String>, body: JSONObject): Pair<Int, JSONObject>? {
         val path = segments.joinToString("/")
         fun row(v: FakeDrive.Version, current: Boolean) = v.json().put("current", current).put("createdAt", "2026-11-30T10:00:00Z")
             .put("supersededAt", if (current) JSONObject.NULL else "2026-11-30T11:00:00Z")
@@ -70,7 +73,13 @@ class FamilyCopyVersionsTest {
                 200 to JSONObject().put("node", node.json())
             }
             method == "DELETE" && segments.size == 3 && path.startsWith("drive/versions/") -> {
-                val list = earlier.values.firstOrNull { list -> list.any { it.id == segments[2] } } ?: return 409 to JSONObject().put("code", "current")
+                deleteBodies += JSONObject(body.toString())
+                val (id, list) = earlier.entries.firstOrNull { (_, list) -> list.any { it.id == segments[2] } } ?: return 409 to JSONObject().put("code", "current")
+                // `whileCurrent`: refused in the delete's own step once another version is current (packages/db discardVersion).
+                val current = server.node(id).version?.id
+                if (body.has("whileCurrent") && body.getString("whileCurrent") != current)
+                    return 409 to JSONObject().put("code", "stale").put("message", "Someone saved a newer version, so the earlier versions were kept.")
+                        .put("data", JSONObject().put("currentVersionId", current))
                 list.removeAll { it.id == segments[2] }
                 200 to JSONObject()
             }
@@ -202,5 +211,39 @@ class FamilyCopyVersionsTest {
         // Sam's version is still the earlier one and the new one still current: nothing changed on the server.
         assertEquals(listOf(sams.id), earlier.getValue(family.fileId).map { it.id })
         assertTrue(server.node(family.fileId).version!!.id != sams.id)
+    }
+
+    /*
+     * Replace and delete's purge in a writable family folder goes through the vault (its family write gate before each
+     * delete) and names the version the save made (`whileCurrent`); once another version is current the server refuses it
+     * as stale, which the vault passes on as such. The Versions sheet's delete names none. Fails if the purge's delete
+     * goes out without `whileCurrent`, or a stale refusal is lost.
+     */
+    @Test
+    fun aPurgeDeleteNamesTheSavesVersionAndIsRefusedOnceAnotherIsCurrent() {
+        val phone = opened()
+        val vault = phone.vault
+        val recipes = vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
+        val sams = server.node(family.fileId).version!!
+        vault.upload(local("Recipes.txt", "new recipes"), "Recipes.txt", "text/plain", family.rootId, recipes)
+        val mine = server.node(family.fileId).version!!.id
+        earlier[family.fileId] = mutableListOf(sams)
+        val older = vault.versions(family.fileId).single { !it.current }
+        // Another save made a newer version current: the purge's delete, sent while `mine` was the save's, is refused.
+        val now = vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
+        vault.upload(local("Recipes.txt", "newer recipes"), "Recipes.txt", "text/plain", family.rootId, now)
+        val newer = server.node(family.fileId).version!!.id
+        assertTrue(newer != mine)
+        val stale = assertThrows(com.hushos.app.data.drive.ApiError::class.java) { vault.discardVersion(recipes, older, whileCurrent = mine) }
+        assertEquals(409, stale.status)
+        assertEquals("stale", stale.code)
+        assertEquals(listOf(sams.id), earlier.getValue(family.fileId).map { it.id })
+        // While the version named is current, it goes; the Versions sheet's delete (none named) is as before.
+        vault.discardVersion(recipes, older, whileCurrent = newer)
+        assertEquals(emptyList<String>(), earlier.getValue(family.fileId).map { it.id })
+        assertEquals(listOf(mine, newer), deleteBodies.map { it.getString("whileCurrent") })
+        earlier[family.fileId] = mutableListOf(sams)
+        vault.discardVersion(recipes, vault.versions(family.fileId).single { !it.current })
+        assertTrue(!deleteBodies.last().has("whileCurrent"))
     }
 }

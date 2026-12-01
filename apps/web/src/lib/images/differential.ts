@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import { heifExtras } from './heif';
 import { heifWith } from './heif.testkit';
+import { hasLocation } from './location';
 
 /*
  * The web's HEIF reader (heif.ts) against the core's (`image_exif` in
@@ -15,7 +16,11 @@ import { heifWith } from './heif.testkit';
  * crates/hushos-core/fuzz (targets.rs), served by its `verdicts` example; the cargo-fuzz target
  * `heif_exif` fuzzes that verdict alone, with its invariants asserted.
  *
- *     bun apps/web/src/lib/images/differential.ts [--time <seconds>] [--seed <n>] [--invert]
+ *     bun apps/web/src/lib/images/differential.ts [--target location] [--time <seconds>] [--seed <n>] [--invert]
+ *
+ * `--target location` compares the image editor's location check instead: the web's `hasLocation`
+ * (location.ts) against the core's `image_has_location` (the `image_location` verdict), on the
+ * editor's fixtures (e2e/fixtures/images/edit and its location/ folder) and edits of them.
  *
  * Inputs: the phone photo's HEIC and built files (collections whose Exif describes another
  * picture, extents past the end), the cargo-fuzz corpus (crates/hushos-core/fuzz/corpus/heif_exif,
@@ -34,8 +39,16 @@ import { heifWith } from './heif.testkit';
 
 const root = join(import.meta.dirname, '../../../../..');
 const fixture = join(root, 'e2e/fixtures/images/convert/quadrants.heic');
-const corpus = join(root, 'crates/hushos-core/fuzz/corpus/heif_exif');
-const artifacts = join(root, 'crates/hushos-core/fuzz/artifacts/heif-diff');
+const location =
+    process.argv.includes('--target') &&
+    process.argv[process.argv.indexOf('--target') + 1] === 'location';
+const coreTarget = location ? 'image_location' : 'heif_exif';
+const corpus = join(root, `crates/hushos-core/fuzz/corpus/${coreTarget}`);
+const artifacts = join(
+    root,
+    `crates/hushos-core/fuzz/artifacts/${location ? 'location-diff' : 'heif-diff'}`,
+);
+const editFixtures = join(root, 'e2e/fixtures/images/edit');
 const binary = join(root, 'crates/hushos-core/fuzz/target/release/examples/verdicts');
 /* One APP1 segment's Exif, less its "Exif\0\0": what either app carries. */
 const EXIF_MAX = 65_533 - 6;
@@ -51,8 +64,12 @@ const invert = args.includes('--invert');
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 
-/* The web's verdict: the same JSON as the core's `heif_exif` verdict. */
+/* The web's verdict: the same JSON as the core's `heif_exif` (or `image_location`) verdict. */
 function web(bytes: Uint8Array) {
+    if (location) {
+        const found = hasLocation(bytes);
+        return { ok: true, out: { location: invert ? !found : found } };
+    }
     const block = heifExtras(bytes).exif;
     let tiff = block && block.length >= 6 ? block.subarray(6) : null;
     const fits =
@@ -89,7 +106,7 @@ const rust = (data: Uint8Array) =>
         if (coreGone) return reject(coreGone);
         waiting.push({ resolve, reject });
         core.stdin.write(
-            `${JSON.stringify({ target: 'heif_exif', data: Buffer.from(data).toString('base64url') })}\n`,
+            `${JSON.stringify({ target: coreTarget, data: Buffer.from(data).toString('base64url') })}\n`,
         );
     });
 
@@ -139,17 +156,23 @@ function edit(seeds: Uint8Array[]) {
     return out;
 }
 
-const seeds = [
-    new Uint8Array(readFileSync(fixture)),
-    // A collection: the primary's Exif second, another picture's first.
-    heifWith([
-        { id: 2, describes: 3, text: 'OTHER' },
-        { id: 4, describes: 1, text: 'PRIMARY' },
-    ]),
-    heifWith([{ id: 2, describes: 1, text: 'ONLY' }]),
-    // The last extent past the file's end.
-    heifWith([{ id: 2, describes: 1, text: 'SHORT' }], 64),
-];
+const imageFiles = (dir: string) =>
+    readdirSync(dir)
+        .filter((name) => /\.(jpg|png|webp|heic)$/.test(name))
+        .map((name) => new Uint8Array(readFileSync(join(dir, name))));
+const seeds = location
+    ? [...imageFiles(editFixtures), ...imageFiles(join(editFixtures, 'location'))]
+    : [
+          new Uint8Array(readFileSync(fixture)),
+          // A collection: the primary's Exif second, another picture's first.
+          heifWith([
+              { id: 2, describes: 3, text: 'OTHER' },
+              { id: 4, describes: 1, text: 'PRIMARY' },
+          ]),
+          heifWith([{ id: 2, describes: 1, text: 'ONLY' }]),
+          // The last extent past the file's end.
+          heifWith([{ id: 2, describes: 1, text: 'SHORT' }], 64),
+      ];
 const replayed = existsSync(corpus)
     ? readdirSync(corpus)
           .filter((name) => !name.startsWith('.'))

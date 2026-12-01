@@ -1,3 +1,5 @@
+import type { EditOp } from './edit-ops';
+import type { JpegGrid } from './jpeg-crop';
 import type { ConvertFormat } from './limits';
 
 /*
@@ -34,3 +36,33 @@ export const THUMBNAIL = '\u0000thumbnail';
 
 /* The WebAssembly module's key in the start message's `modules`. */
 export const VIPS_MODULE = 'vips';
+
+/*
+ * The image editor (docs/editing-design.md, section 2). `edit-open` reads the image once for the
+ * editor's screen: its upright size and what the editor needs to know of it, and one result, the
+ * screen's copy (PREVIEW). `edit` renders the recorded operations at full resolution and hands back
+ * two results, as a conversion does: the thumbnail (THUMBNAIL), then the image under `name`.
+ */
+export type EditOpenInput = { mode: 'edit-open'; maxPixels: number; edge: number };
+export type EditKind = 'jpeg' | 'png' | 'webp' | 'heif';
+export type EditOpenSummary = {
+    width: number;
+    height: number;
+    kind: EditKind;
+    alpha: boolean;
+    location: boolean;
+    /* The block grid a crop alone keeps to for a lossless JPEG crop; null where none can be. */
+    grid: JpegGrid | null;
+};
+export const PREVIEW = '\u0000preview';
+
+export type EditInput = {
+    mode: 'edit';
+    ops: EditOp[];
+    /* The source's own format; a HEIC's is JPEG. */
+    format: ConvertFormat;
+    name: string;
+    maxPixels: number;
+    thumbnail: { edge: number; maxBytes: number };
+};
+export type EditSummary = { width: number; height: number; lossless: boolean };

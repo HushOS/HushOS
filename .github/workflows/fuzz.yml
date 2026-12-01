@@ -189,6 +189,8 @@ jobs:
                     - tar
                     # Its "TypeScript" run is the web's HEIF reader against the core (images/differential.ts).
                     - heif_exif
+                    # The image editor's location check: the web's location.ts against the core.
+                    - image_location
         steps:
             - uses: actions/checkout@v7
             - uses: oven-sh/setup-bun@v2
@@ -238,7 +240,7 @@ jobs:
             - name: Replay both corpora in the other twin
               id: differential
               # The web targets' replay is their "TypeScript" run (the web against the core).
-              if: matrix.target != 'archive' && matrix.target != 'tar' && matrix.target != 'heif_exif'
+              if: matrix.target != 'archive' && matrix.target != 'tar' && matrix.target != 'heif_exif' && matrix.target != 'image_location'
               continue-on-error: true
               # Anchored, so roster does not also run roster_build.
               run: bun run fuzz:diff -t "twins agree > ${{ matrix.target }} > on "

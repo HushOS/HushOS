@@ -564,11 +564,15 @@ export const driveApi = new Elysia()
                 '/drive/versions/:id',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({ workspaceId: uuidSchema }),
+                    // Only while this version is the file's current one (Replace and delete the original).
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        whileCurrent: t.Optional(uuidSchema),
+                    }),
                     response: { 200: discardedResponse },
                 },
                 async ({ user, params, body }) =>
-                    drive.discardVersion(user.id, body.workspaceId, params.id),
+                    drive.discardVersion(user.id, body.workspaceId, params.id, body.whileCurrent),
             )
             .post(
                 '/drive/nodes/:id/shares',

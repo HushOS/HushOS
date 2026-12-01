@@ -65,6 +65,8 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         // Not in TARGETS either: its twin is the web's HEIF reader (heif.ts), compared by
         // apps/web/src/lib/images/differential.ts.
         "heif_exif" => heif_exif(data),
+        // Not in TARGETS either: its twin is the web's location.ts (differential.ts --target location).
+        "image_location" => image_location(data),
         _ => return None,
     })
 }
@@ -2266,6 +2268,13 @@ pub fn heif_exif(data: &[u8]) -> Value {
     ok(json!({ "exif": tiff.map(|tiff| tiff.iter().map(|byte| format!("{byte:02x}")).collect::<String>()) }))
 }
 
+/// Any bytes as an image whose metadata may name a place (`image_has_location`: EXIF GPS, an XMP
+/// place, IPTC location datasets, PNG metadata it can't read). The web's verdict (`hasLocation`,
+/// apps/web/src/lib/images/location.ts) is the same JSON. Invariant: no panic.
+pub fn image_location(data: &[u8]) -> Value {
+    ok(json!({ "location": fuzzing::image_location(data) }))
+}
+
 pub fn archive(data: &[u8]) -> Value {
     listed_archive(data, false)
 }
@@ -2414,6 +2423,18 @@ fn listed_archive(data: &[u8], tar: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /* Every row of the editor's location table through the location verdict. */
+    #[test]
+    fn the_location_verdict_holds_to_the_table() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../e2e/fixtures/images/edit");
+        let table: Value = serde_json::from_slice(&std::fs::read(root.join("edit.json")).unwrap()).unwrap();
+        for row in table["locations"].as_array().unwrap() {
+            let name = row["file"].as_str().unwrap();
+            let verdict = image_location(&std::fs::read(root.join(name)).unwrap());
+            assert_eq!(verdict["out"]["location"], row["location"], "{name}");
+        }
+    }
 
     /* The phone photo's HEIC through the HEIF verdict: its Exif, the TIFF the core reads from it. */
     #[test]

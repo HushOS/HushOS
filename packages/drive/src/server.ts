@@ -1103,10 +1103,27 @@ export async function restoreVersion(userId: string, workspaceId: string, versio
     }
 }
 
-export async function discardVersion(userId: string, workspaceId: string, versionId: string) {
+export async function discardVersion(
+    userId: string,
+    workspaceId: string,
+    versionId: string,
+    whileCurrent?: string,
+) {
     await requireVersionAccess(userId, workspaceId, versionId, 'editor');
-    const result = await driveRepository.discardVersion(workspaceId, versionId, userId);
+    const result = await driveRepository.discardVersion(
+        workspaceId,
+        versionId,
+        userId,
+        whileCurrent,
+    );
     switch (result.status) {
+        case 'moved':
+            throw new DriveError(
+                'stale',
+                'Someone saved a newer version, so the earlier versions were kept.',
+                409,
+                { currentVersionId: result.currentVersionId },
+            );
         case 'ok':
             return { discarded: true };
         case 'not-found':

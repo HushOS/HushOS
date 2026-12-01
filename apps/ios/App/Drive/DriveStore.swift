@@ -106,6 +106,9 @@ final class DriveStore {
     var myWorkspace: String?
     /* Who can open each of one's own shared items, from /shares/mine, as the web's access index. */
     var sharing: [String: SharingIndex.Entry] = [:]
+    /* Whether `sharing` has been loaded in this session: before that (or while every load fails) it says nothing about who can open what. */
+    @ObservationIgnored private let sharingReady = SharingReadiness<Vault>()
+    var sharingLoaded: Bool { sharingReady.loaded(for: vault) }
     /* Moves when what `/shares/mine` lists changed (`SharingRefresh.listing`): an open By me reads its list again then. */
     var sharingVersion = 0
     @ObservationIgnored private var listed: Set<String>?
@@ -142,6 +145,8 @@ final class DriveStore {
      * unfold or a resize that tears the screens down leaves it, and the viewer presented again presents the editor with it.
      */
     @ObservationIgnored let editorWork = EditorParking<Vault, EditorWork>()
+    /* The image editor's work (its source bytes, operations and session), held the same way for a rebuild of the screens. */
+    @ObservationIgnored let imageWork = EditorParking<Vault, ImageEditorWork>()
 
     /*
      * Whether the editor's held work may stay, and be saved (EditAccess), asked of the work's own file, never of a
@@ -150,13 +155,17 @@ final class DriveStore {
      * workspace: the share that let this person edit it, as the last listing that answered has it. Only a confirmed
      * loss empties the text; a refresh that couldn't tell keeps it.
      */
-    func editAccess(_ work: EditorWork) -> EditAccess {
-        let file = work.file
+    func editAccess(_ work: EditorWork) -> EditAccess { editAccess(file: work.file, grant: work.grant) }
+
+    /* The same for the image editor's held work. */
+    func imageAccess(_ work: ImageEditorWork) -> EditAccess { editAccess(file: work.file, grant: work.grant) }
+
+    func editAccess(file: Opened, grant: String?) -> EditAccess {
         if isFamily(file) { return .family(removed: familyRemoved(file), writable: familyWritable(file)) }
         guard let own = myWorkspace else { return .uncertain }
         if own.lowercased() == file.node.workspaceId.lowercased() { return .allowed }
         let listing = sharesListed ? mounts.map { EditAccess.Grant(id: $0.share.id, role: $0.share.role, opened: $0.root != nil) } : nil
-        return .share(grant: work.grant, listing: listing)
+        return .share(grant: grant, listing: listing)
     }
 
     /*
@@ -186,12 +195,18 @@ final class DriveStore {
 
     /* The open editor's file was taken out of reach while it was on screen: it ends, its text gone (TextEditorScreen). */
     var editorAccessEnded = 0
+    /* The same for the image editor (ImageEditorScreen). */
+    var imageEditorAccessEnded = 0
 
     /*
      * A family's removal or a share revoked: the held work goes now, on screen or parked, and an editor on screen ends.
      * Checked against the editing target itself, whichever page a viewer shows. A refresh that couldn't tell keeps it.
      */
     private func checkEditorWork() {
+        if let (image, presented) = imageWork.check(access: { [unowned self] _, work in imageAccess(work) }) {
+            image.box.forget()
+            if presented { imageEditorAccessEnded += 1 } else { editorClosed() }
+        }
         guard let (work, presented) = editorWork.check(access: { [unowned self] _, work in editAccess(work) }) else { return }
         if presented {
             work.box.forget()
@@ -563,6 +578,9 @@ final class DriveStore {
         vault = next
         // An open editor's text belonged to the last session: emptied, not handed to this one.
         editorWork.drop()?.box.forget()
+        imageWork.drop()?.box.forget()
+        // The sharing index was the last session's: nothing about who can open what is known until this one's lands.
+        sharingReady.reset()
         // A new session for this account (signed in again, here or from the Files sheet): the old one's end is no longer news.
         if error == Self.sessionEnded { error = nil }
         // The new session's vault has its own area ledger: families are checked again under it, and nothing the
@@ -745,7 +763,9 @@ final class DriveStore {
     func refreshSharing() async { await sharingLoads.now() }
 
     private func loadSharing() async {
-        guard let index = try? await vault.sharingIndex() else { return }
+        // Kept only if the vault it was asked under is still this store's: a sign-in meanwhile drops it.
+        let started = vault
+        guard let index = try? await started.sharingIndex(), sharingReady.landed(started, current: vault) else { return }
         // The marks only when they differ (the same ones would redraw every row); By me whenever what is
         // listed differs, which the marks can miss (a link replaced by another leaves the count alone).
         if index.entries != sharing { sharing = index.entries }

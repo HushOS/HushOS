@@ -1,0 +1,633 @@
+package com.hushos.app.data.editor
+
+import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.data.drive.VersionView
+import com.hushos.app.data.transfers.FolderCount
+import com.hushos.app.data.transfers.SaveAbortFate
+import com.hushos.app.data.transfers.SaveItemFate
+import com.hushos.app.data.transfers.SaveRoom
+import com.hushos.app.data.transfers.SaveRun
+import com.hushos.app.data.transfers.SaveRunJournal
+import com.hushos.app.data.transfers.SaveRunWriter
+import com.hushos.app.data.transfers.SaveSource
+import com.hushos.app.data.transfers.SaveSources
+import com.hushos.app.data.trust.Prior
+import com.hushos.app.data.vault.EditSessionSave
+import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.SaveStale
+import com.hushos.app.data.vault.Vault
+import com.hushos.core.EditColour
+import com.hushos.core.EditedMark
+import com.hushos.core.ImageEditOp
+import com.hushos.core.Integrity
+import com.hushos.core.NodeMetadata
+import com.hushos.core.PlannedResult
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+/*
+ * The image editor's decisions on the phone (ImageEditing.kt), held to the contract: which save an edit gets (a version, a
+ * new file, or the question), the names a new file takes (through the core, against e2e/fixtures/images/edit/edit.json),
+ * which bytes are which kind, and the saves against a stand-in drive that keeps versions as the server does: Replace and
+ * delete deletes every earlier version only once confirmed and only when the current version is the save's; a redacted or
+ * HEIC save is a new file that leaves the original alone; a stopped save leaves nothing.
+ */
+class ImageEditingTest {
+    private val fixtures = File("../../../e2e/fixtures/images/edit")
+    private val edit = JSONObject(File(fixtures, "edit.json").readText())
+
+    private val redact = ImageEditOp.Redact(0u, 0u, 4u, 4u, EditColour.BLACK)
+    private val turn = ImageEditOp.Rotate(1u)
+    private val arrow = ImageEditOp.Arrow(0, 0, 10, 10, EditColour.RED, 4u)
+
+    /*
+     * A session's first save, every combination of kind, redaction, location and sharing, against the rules (the web's
+     * saveQuestion): a HEIC is never asked, its JPEG marked only by a redaction; a redaction asks; a shared photo with a
+     * location asks; anything else is a version. Fails if a redaction ever saves as a plain version, a HEIC is ever asked
+     * (or written over), or an unshared located photo is asked.
+     */
+    @Test fun eachFirstSaveGetsTheRulesSave() {
+        for (kind in ImageEditing.Kind.entries) for (redacts in listOf(false, true)) for (located in listOf(false, true)) for (shared in listOf(false, true)) {
+            val ops = if (redacts) listOf(turn, redact) else listOf(turn, arrow)
+            val expected = when {
+                kind == ImageEditing.Kind.HEIC -> ImageEditing.SaveMode.NewFile(if (redacts) EditedMark.REDACTED else EditedMark.NONE)
+                redacts -> ImageEditing.SaveMode.Ask(EditedMark.REDACTED)
+                located && shared -> ImageEditing.SaveMode.Ask(EditedMark.NO_LOCATION)
+                else -> ImageEditing.SaveMode.Version
+            }
+            assertEquals("$kind redacts=$redacts located=$located shared=$shared", expected,
+                ImageEditing.mode(kind, ops, ImageEditing.SaveRecord(), located, shared))
+        }
+    }
+
+    private val box = ImageEditOp.Box(2, 2, 10u, 10u, EditColour.RED, 4u)
+    private val otherRedact = ImageEditOp.Redact(8u, 8u, 4u, 4u, EditColour.WHITE)
+
+    /*
+     * A redaction already saved is in the file (a version or the new file the editor writes now): the next save, with
+     * nothing redacted since, is a plain version, located and shared or not. Fails if every save after a redaction asks
+     * again (and "Save as a new file" makes yet another copy each time).
+     */
+    @Test fun noQuestionWhenNothingNewWasRedactedSinceTheLastSave() {
+        val saved = ImageEditing.SaveRecord().after(listOf(turn, redact), counts = true)
+        assertEquals(ImageEditing.SaveMode.Version, ImageEditing.mode(ImageEditing.Kind.JPEG, listOf(turn, redact, arrow), saved, true, true))
+        // Undone back past what was saved and drawn again without a redaction: still nothing new redacted.
+        val longer = ImageEditing.SaveRecord().after(listOf(turn, redact, arrow), counts = true)
+        assertEquals(listOf(box), longer.since(listOf(turn, redact, box)))
+        assertEquals(ImageEditing.SaveMode.Version, ImageEditing.mode(ImageEditing.Kind.PNG, listOf(turn, redact, box), longer, false, false))
+    }
+
+    /* A redaction recorded since the last save asks again: the version that save left in the history doesn't have it. */
+    @Test fun aRedactionAddedAfterASaveAsksAgain() {
+        val saved = ImageEditing.SaveRecord().after(listOf(turn), counts = true)
+        assertEquals(ImageEditing.SaveMode.Ask(EditedMark.REDACTED), ImageEditing.mode(ImageEditing.Kind.JPEG, listOf(turn, arrow, redact), saved, false, false))
+        // The saved redaction undone and another drawn in its place: a new one, asked.
+        val redacted = ImageEditing.SaveRecord().after(listOf(redact), counts = true)
+        assertEquals(listOf(otherRedact), redacted.since(listOf(otherRedact)))
+        assertEquals(ImageEditing.SaveMode.Ask(EditedMark.REDACTED), ImageEditing.mode(ImageEditing.Kind.WEBP, listOf(otherRedact), redacted, false, false))
+    }
+
+    /*
+     * A shared photo's location is asked at the session's first save only: once saved, the current version carries none,
+     * and the earlier one was that question's to settle. Fails if every save of a shared located photo asks.
+     */
+    @Test fun theLocationIsAskedOnlyAtTheFirstSave() {
+        val first = ImageEditing.SaveRecord()
+        assertEquals(ImageEditing.SaveMode.Ask(EditedMark.NO_LOCATION), ImageEditing.mode(ImageEditing.Kind.JPEG, listOf(turn), first, true, true))
+        val saved = first.after(listOf(turn), counts = true)
+        assertEquals(ImageEditing.SaveMode.Version, ImageEditing.mode(ImageEditing.Kind.JPEG, listOf(turn, arrow), saved, true, true))
+        // A HEIC's new JPEG, once the editor writes to it: the same rules, no location question.
+        assertEquals(ImageEditing.SaveMode.Version, ImageEditing.mode(ImageEditing.Kind.JPEG, listOf(turn, arrow), saved, true, true))
+        // While it still writes to the HEIC: always a new JPEG, whatever was saved.
+        assertEquals(ImageEditing.SaveMode.NewFile(EditedMark.REDACTED), ImageEditing.mode(ImageEditing.Kind.HEIC, listOf(redact, arrow), saved, true, true))
+    }
+
+    /*
+     * A new file that landed but couldn't be found again where the editor writes isn't counted as saved: the next save
+     * asks again rather than writing over the original. Fails if such a save is recorded as the session's.
+     */
+    @Test fun aNewFileThatCouldntBeLocatedIsNotCountedAsSaved() {
+        val before = ImageEditing.SaveRecord()
+        val after = before.after(listOf(redact), counts = false)
+        assertEquals(before, after)
+        assertTrue(after.first)
+        assertEquals(ImageEditing.SaveMode.Ask(EditedMark.REDACTED), ImageEditing.mode(ImageEditing.Kind.JPEG, listOf(redact), after, false, false))
+    }
+
+    /*
+     * Replace and delete is never a plan until it is confirmed, never one for a HEIC (it is never asked), and Cancel or no
+     * answer is no save. Fails if choosing Replace alone would save and delete.
+     */
+    @Test fun replaceAndDeleteIsAPlanOnlyOnceConfirmed() {
+        val asked = ImageEditing.SaveMode.Ask(EditedMark.REDACTED)
+        assertNull(ImageEditing.plan(asked, null, false))
+        assertNull(ImageEditing.plan(asked, ImageEditing.Answer.CANCEL, true))
+        assertNull(ImageEditing.plan(asked, ImageEditing.Answer.REPLACE, false))
+        assertEquals(ImageEditing.Plan.ReplaceAndPurge, ImageEditing.plan(asked, ImageEditing.Answer.REPLACE, true))
+        assertEquals(ImageEditing.Plan.NewFile(EditedMark.REDACTED), ImageEditing.plan(asked, ImageEditing.Answer.NEW_FILE, false))
+        // A HEIC's save is its new JPEG whatever is answered.
+        val heic = ImageEditing.mode(ImageEditing.Kind.HEIC, listOf(redact), ImageEditing.SaveRecord(), true, true)
+        assertEquals(ImageEditing.Plan.NewFile(EditedMark.REDACTED), ImageEditing.plan(heic, ImageEditing.Answer.REPLACE, true))
+    }
+
+    /* The fixture's names, through the core as the editor asks for them. Fails if a mark, an extension or a HEIC's JPEG differs from the web's. */
+    @Test fun everyNameIsTheWebs() {
+        val names = edit.getJSONArray("names")
+        for (i in 0 until names.length()) {
+            val case = names.getJSONObject(i)
+            val kind = if (case.getString("kind") == "heic") ImageEditing.Kind.HEIC else ImageEditing.Kind.PNG
+            val mark = when (case.getString("mark")) {
+                "redacted" -> EditedMark.REDACTED
+                "no-location" -> EditedMark.NO_LOCATION
+                else -> EditedMark.NONE
+            }
+            val expected = if (case.isNull("out")) null else case.getString("out")
+            assertEquals(case.toString(), expected, ImageEditing.name(case.getString("source"), kind, mark))
+        }
+    }
+
+    /*
+     * The bytes decide the kind, never the name: the fixtures' JPEG, PNG, WebP and HEIC; a GIF, a BMP or an AVIF is none.
+     * A lossy WebP saves lossy. Fails if a HEIC is read as anything else (it would be written over in its own format).
+     */
+    @Test fun theBytesDecideTheKind() {
+        assertEquals(ImageEditing.Kind.JPEG, ImageEditing.kind(File(fixtures, "photo.jpg").readBytes()))
+        assertEquals(ImageEditing.Kind.PNG, ImageEditing.kind(File(fixtures, "grid.png").readBytes()))
+        assertEquals(ImageEditing.Kind.WEBP, ImageEditing.kind(File(fixtures, "photo.webp").readBytes()))
+        assertEquals(ImageEditing.Kind.HEIC, ImageEditing.kind(File(fixtures, "photo.heic").readBytes()))
+        assertNull(ImageEditing.kind(File(fixtures, "../photo.gif").readBytes()))
+        assertNull(ImageEditing.kind(File(fixtures, "../photo.bmp").readBytes()))
+        val avif = byteArrayOf(0, 0, 0, 28) + "ftypavif".toByteArray() + byteArrayOf(0, 0, 0, 0) + "avifmif1miaf".toByteArray()
+        assertNull(ImageEditing.kind(avif))
+        assertFalse(ImageEditing.losslessWebp(File(fixtures, "photo.webp").readBytes()))
+        val lossless = "RIFF".toByteArray() + byteArrayOf(20, 0, 0, 0) + "WEBPVP8L".toByteArray() + byteArrayOf(8, 0, 0, 0) + ByteArray(8)
+        assertTrue(ImageEditing.losslessWebp(lossless))
+    }
+
+    /* Default sizes from the shorter side, with their floors. Fails if a 24 MP photo's arrow would be the floor's 2 px. */
+    @Test fun defaultSizesFollowTheShorterSide() {
+        assertEquals(27u, ImageEditing.stroke(4000))
+        assertEquals(2u, ImageEditing.stroke(64))
+        assertEquals(133u, ImageEditing.highlighter(4000))
+        assertEquals(8u, ImageEditing.highlighter(64))
+        assertEquals(222u, ImageEditing.textSize(4000))
+        assertEquals(16u, ImageEditing.textSize(64))
+    }
+
+    /* "Sam", "Sam and anyone with the link", "Sam, Alex and anyone with the link"; nobody, null; the confirmation's sentence. */
+    @Test fun whoCouldAlreadyHaveOpenedIt() {
+        assertNull(ImageEditing.who(emptyList(), false))
+        assertEquals("anyone with the link", ImageEditing.who(emptyList(), true))
+        assertEquals("Sam, Alex and anyone with the link", ImageEditing.who(listOf("Sam", "Alex", "Sam"), true))
+        assertEquals("Sam and Alex", ImageEditing.who(listOf("Sam", "Alex"), false))
+        // A sentence of its own: a link alone starts it with a capital (seen live as "anyone with the link could ...").
+        assertEquals("Anyone with the link could already have opened or kept it.", ImageEditing.alreadyOpened(ImageEditing.who(emptyList(), true)!!))
+        assertEquals("Sam and anyone with the link could already have opened or kept it.", ImageEditing.alreadyOpened(ImageEditing.who(listOf("Sam"), true)!!))
+    }
+
+    /*
+     * A stand-in drive that keeps every version of a file (as after restores and a session's saves) and deletes earlier ones
+     * on request, as DELETE /api/drive/versions/:id does: never the current one.
+     */
+    private class Bench : SaveRunWriter {
+        override val account: String? = "me"
+        val versions = mutableMapOf<String, MutableList<Pair<String, ByteArray>>>()
+        val names = mutableMapOf<String, String>()
+        val mimes = mutableMapOf<String, String?>()
+        val copies = mutableListOf<Prior?>()
+        val planned = mutableListOf<List<PlannedResult>>()
+        val thumbnails = mutableListOf<ByteArray?>()
+        val discarded = mutableListOf<String>()
+        /* Every delete sent: the version and the version it was sent to be current. */
+        val deletes = mutableListOf<Pair<String, String?>>()
+        /* Runs after each delete lands (someone saving in between). */
+        var afterDiscard: () -> Unit = {}
+        /* Someone else saves right after this one lands. */
+        var theirsAfterLanding: String? = null
+        /* Deleting these versions fails. */
+        val refuseDiscard = mutableSetOf<String>()
+        /* Called as an upload's completion is about to be sent, and as a new file lands. */
+        var onLanding: () -> Unit = {}
+        private var count = 0
+
+        fun add(name: String, vararg contents: String): Opened {
+            val id = "n${++count}"
+            names[id] = name
+            versions[id] = contents.map { "v${++count}" to it.encodeToByteArray() }.toMutableList()
+            return file(id)
+        }
+        fun file(id: String): Opened {
+            val version = versions.getValue(id).last().first
+            val node = NodeView(id, "ws", "f", "file", 1uL, 1uL, "", 1uL, "", VersionView(version, "o", "", "ready", 3u, 1, "n", null, null, null), null, null, null)
+            return Opened(node, NodeMetadata(names.getValue(id), mimes[id] ?: "image/png", null, null, emptyMap()))
+        }
+        fun theirs(id: String, text: String): String {
+            versions.getValue(id).add("v${++count}" to text.encodeToByteArray())
+            return "v$count"
+        }
+        fun contents(id: String) = versions.getValue(id).map { it.second.decodeToString() }
+
+        fun versionsOf(file: Opened) = object : ImageVersions {
+            override fun list() = versions.getValue(file.id).mapIndexed { at, (id, _) ->
+                VersionListView(id, "o", "", "ready", 3u, "n", null, at == versions.getValue(file.id).size - 1, "2026-12-01T00:00:00Z")
+            }
+            /* As the server's delete: refused (409 stale) once `whileCurrent` isn't the current version, in the same step. */
+            override fun discard(versionId: String, whileCurrent: String?) {
+                deletes += versionId to whileCurrent
+                if (versionId in refuseDiscard) throw IllegalStateException("refused")
+                val list = versions.getValue(file.id)
+                if (whileCurrent != null && list.last().first != whileCurrent) throw VersionMovedOn()
+                check(list.last().first != versionId) { "the current version can't be deleted" }
+                list.removeAll { it.first == versionId }
+                discarded += versionId
+                afterDiscard()
+            }
+        }
+
+        override fun refusal(target: Opened): String? = null
+        override fun room(workspaceId: String): SaveRoom = SaveRoom.Own(1L shl 40)
+        override fun names(folder: Opened): List<String> = names.values.toList()
+        override fun makeFolder(folder: Opened, name: String, copy: Prior?, minted: (String) -> Unit): Opened = error("not asked")
+        override fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
+                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                                  editSession: EditSessionSave?): Opened {
+            val n = ++count
+            copies += copy
+            thumbnails += thumbnail
+            if (replacing != null) {
+                val list = versions[replacing.id] ?: throw SaveStale(null)
+                if (list.last().first != startedFrom) throw SaveStale(list.last().first)
+                onBegun(Vault.BegunIds("ws", "up-$n", replacing.id, "v$n"))
+                onCompleting("up-$n")
+                list.add("v$n" to bytes)
+                onLanding()
+                theirsAfterLanding?.let { theirsAfterLanding = null; theirs(replacing.id, it) }
+                return file(replacing.id)
+            }
+            val id = "n$n"
+            onBegun(Vault.BegunIds("ws", "up-$n", id, "v$n"))
+            onCompleting("up-$n")
+            names[id] = name
+            mimes[id] = mime
+            versions[id] = mutableListOf("v$n" to bytes)
+            onLanding()
+            return file(id)
+        }
+        override fun fresh(file: Opened, folder: Opened): Opened? = if (versions.containsKey(file.id)) file(file.id) else null
+        override fun lookFolder(id: String, workspaceId: String): FolderCount? = null
+        override fun refreshFolder(folder: Opened): Opened = folder
+        override fun abortUpload(uploadId: String, workspaceId: String) = SaveAbortFate.ABORTED
+        /* A clean-up removes what a stopped run made. */
+        override fun trash(ids: List<String>, workspaceId: String) = ids.associateWith { id ->
+            versions.remove(id)
+            names.remove(id)
+            SaveItemFate.DONE
+        }
+        override fun purge(ids: List<String>, workspaceId: String) = ids.associateWith { id ->
+            versions.remove(id)
+            names.remove(id)
+            SaveItemFate.DONE
+        }
+        override fun mayPurge(workspaceId: String): Boolean? = true
+    }
+
+    private val folder = Opened(NodeView("f", "ws", "root", "folder", 1uL, 1uL, "", 1uL, "", null, null, null, null), NodeMetadata("f", null, null, null, emptyMap()))
+
+    private fun start(bench: Bench): TextSave.Start {
+        val journal = SaveRunJournal(Files.createTempDirectory("image-save").resolve(SaveRunJournal.FILE).toFile(), SaveRunJournal.Epoch())
+        return TextSave.Start { targets, results ->
+            bench.planned += results
+            SaveRun.start(bench, targets, results, journal)
+        }
+    }
+
+    private val png = "edited".encodeToByteArray()
+    private val thumb = byteArrayOf(1, 2, 3)
+
+    /*
+     * Replace and delete, confirmed: the redacted version is saved, then every earlier version (the unredacted original and
+     * all before it) is deleted, the new one kept. Fails if any earlier version survives, or the new one goes.
+     */
+    @Test fun replaceAndDeleteLeavesOnlyTheSavedVersion() {
+        val bench = Bench()
+        val file = bench.add("photo.png", "oldest", "older", "original")
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
+        assertEquals(Purged.ALL, done.purged)
+        assertEquals(listOf("edited"), bench.contents(file.id))
+        assertEquals(3, bench.discarded.size)
+        assertEquals("Saved. Earlier versions deleted.", ImageSave.status(done))
+        // Planned with its thumbnail, signed as the person's own writing.
+        assertEquals(listOf(listOf(PlannedResult.Known(png.size.toULong(), true))), bench.planned)
+        assertArrayEquals(thumb, bench.thumbnails.single())
+        assertNull(bench.copies.single())
+    }
+
+    /*
+     * Someone saved right after this save landed: the version current is theirs, so nothing is deleted (theirs, the save's
+     * and the original all stay). Fails if the deletion goes ahead on a version this save didn't publish.
+     */
+    @Test fun replaceAndDeleteDeletesNothingWhenTheCurrentVersionIsntTheSaves() {
+        val bench = Bench()
+        val file = bench.add("photo.png", "original")
+        bench.theirsAfterLanding = "theirs"
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
+        assertEquals(Purged.NOT_CURRENT, done.purged)
+        assertEquals(listOf("original", "edited", "theirs"), bench.contents(file.id))
+        assertTrue(bench.discarded.isEmpty())
+        assertEquals("Saved. An earlier version couldn’t be deleted: delete it from Versions.", ImageSave.status(done))
+        // A save that can't name its version deletes nothing either.
+        assertEquals(Purged.NOT_CURRENT, ImageSave.purgeEarlier(null, bench.versionsOf(file)))
+        assertEquals(3, bench.versions.getValue(file.id).size)
+    }
+
+    /* Someone saved before this one: it is stale, publishes nothing, and deletes nothing. */
+    @Test fun aStaleReplaceSavesAndDeletesNothing() {
+        val bench = Bench()
+        val file = bench.add("photo.png", "original")
+        val theirs = bench.theirs(file.id, "theirs")
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
+        assertEquals(TextSaved.Stale(theirs), done.saved)
+        assertNull(done.purged)
+        assertEquals(listOf("original", "theirs"), bench.contents(file.id))
+    }
+
+    /* One earlier version that won't go: the rest still do, and the person is told to delete it from Versions. */
+    @Test fun anEarlierVersionThatWontGoIsSaidAndTheRestGo() {
+        val bench = Bench()
+        val file = bench.add("photo.png", "oldest", "original")
+        bench.refuseDiscard += bench.versions.getValue(file.id)[0].first
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
+        assertEquals(Purged.SOME_LEFT, done.purged)
+        assertEquals(listOf("oldest", "edited"), bench.contents(file.id))
+    }
+
+    /*
+     * A redacted edit saved as a new file: "<name> (redacted).png" under the next free name, signed as its source, and the
+     * original's versions and bytes exactly as they were. Fails if the original gains a version or loses one.
+     */
+    @Test fun aRedactedNewFileLeavesTheOriginalAlone() {
+        val bench = Bench()
+        val file = bench.add("photo.png", "older", "original")
+        bench.add("photo (redacted).png", "already here")
+        val before = bench.versions.getValue(file.id).map { it.first to it.second.copyOf() }
+        val name = ImageEditing.name(file.name, ImageEditing.Kind.PNG, EditedMark.REDACTED)!!
+        val sources = SaveSources.From(listOf(SaveSource.OfFile(Integrity.UNKNOWN_SIGNER, Integrity.UNKNOWN_SIGNER)))
+        val made = ImageSave.newFile(png, thumb, name, "image/png", folder, sources, start(bench))
+        assertEquals("photo (redacted) (2).png", bench.names[made.file.id])
+        assertEquals(listOf("edited"), bench.contents(made.file.id))
+        val after = bench.versions.getValue(file.id)
+        assertEquals(before.map { it.first }, after.map { it.first })
+        before.zip(after).forEach { (was, now) -> assertArrayEquals(was.second, now.second) }
+        // Signed as its source: an Unverified original's redacted copy stays Unverified.
+        assertEquals(Integrity.UNKNOWN_SIGNER, bench.copies.last()?.metadata)
+        assertEquals("Saved as “photo (redacted) (2).png”", ImageSave.status(ImageSaved(TextSaved.Saved(made.file, made.versionId)), made.file.name))
+    }
+
+    /* A HEIC's edit: a new JPEG beside it under its name, recorded as a JPEG; the HEIC untouched. */
+    @Test fun aHeicSavesANewJpegUnderItsName() {
+        val bench = Bench()
+        val heic = bench.add("IMG_0001.HEIC", "heic bytes")
+        bench.mimes[heic.id] = "image/heic"
+        val mode = ImageEditing.mode(ImageEditing.Kind.HEIC, listOf(turn), ImageEditing.SaveRecord(), hasLocation = true, shared = false)
+        val plan = ImageEditing.plan(mode, null, false) as ImageEditing.Plan.NewFile
+        val name = ImageEditing.name(heic.name, ImageEditing.Kind.HEIC, plan.mark)!!
+        val made = ImageSave.newFile(png, thumb, name, ImageEditing.mime(ImageEditing.Kind.HEIC), folder,
+            SaveSources.From(listOf(SaveSource.OfFile(Integrity.UNKNOWN_SIGNER, Integrity.UNKNOWN_SIGNER))), start(bench))
+        assertEquals("IMG_0001.jpg", bench.names[made.file.id])
+        assertEquals("image/jpeg", bench.mimes[made.file.id])
+        assertEquals(listOf("heic bytes"), bench.contents(heic.id))
+    }
+
+    /*
+     * The editor went (closed, signed out) while a save's bytes went up: nothing lands. A new file that landed just as it
+     * went is removed by the run's clean-up; a version is never completed. Fails if anything of a stopped save stays.
+     */
+    @Test fun aStoppedSaveLeavesNothing() {
+        val bench = Bench()
+        val file = bench.add("photo.png", "original")
+        val files = bench.versions.keys.toSet()
+        // On through the checks before and after the run starts, gone by the time it would complete.
+        fun goneAfterStart(): () -> Boolean { var asked = 0; return { ++asked <= 2 } }
+        assertThrows(Exception::class.java) {
+            ImageSave.version(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), goneAfterStart())
+        }
+        assertThrows(Exception::class.java) {
+            ImageSave.newFile(png, thumb, "photo (redacted).png", "image/png", folder, SaveSources.OwnWriting, start(bench), goneAfterStart())
+        }
+        // Gone just as the new file landed: the clean-up removes it.
+        var on = true
+        bench.onLanding = { on = false }
+        assertThrows(Exception::class.java) {
+            ImageSave.newFile(png, thumb, "photo (redacted).png", "image/png", folder, SaveSources.OwnWriting, start(bench), { on })
+        }
+        assertEquals(files, bench.versions.keys)
+        assertEquals(listOf("original"), bench.contents(file.id))
+        // A stop before anything started sends nothing at all.
+        val planned = bench.planned.size
+        assertThrows(TextEditing.SessionEnded::class.java) {
+            ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file), { false })
+        }
+        assertEquals(planned, bench.planned.size)
+        assertTrue(bench.discarded.isEmpty())
+    }
+
+    /* A replacement's deletion stops when the editor goes: the versions not yet deleted stay, and the person is told. */
+    @Test fun aReplaceStoppedMidDeletionSaysSomeAreLeft() {
+        val bench = Bench()
+        val file = bench.add("photo.png", "a", "b", "original")
+        var asked = 0
+        val purged = ImageSave.purgeEarlier(file.node.currentVersion?.id, bench.versionsOf(file)) { ++asked <= 1 }
+        assertEquals(Purged.SOME_LEFT, purged)
+        assertEquals(listOf("b", "original"), bench.contents(file.id))
+    }
+
+    /*
+     * Every delete of Replace and delete is sent only while the version this save made is current (`whileCurrent`), so
+     * the server refuses it in the delete's own transaction once someone else's is. Fails if a purge delete goes without
+     * it (the check would be the client's listing alone, racing the next save).
+     */
+    @Test fun everyPurgeDeleteNamesTheVersionTheSaveMade() {
+        val bench = Bench()
+        val file = bench.add("photo.png", "oldest", "older", "original")
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
+        val saved = (done.saved as TextSaved.Saved).versionId
+        assertEquals(Purged.ALL, done.purged)
+        assertEquals(3, bench.deletes.size)
+        assertTrue(bench.deletes.all { it.second == saved })
+    }
+
+    /*
+     * Someone saves after the first earlier version went: the next delete is refused (stale), and nothing more is sent.
+     * Their version and every version left stay; the person is told to delete them from Versions. Fails if the purge
+     * goes on deleting after a refusal, or deletes past someone else's save.
+     */
+    @Test fun aPurgeStopsAtOnceWhenAnotherVersionBecomesCurrent() {
+        val bench = Bench()
+        val file = bench.add("photo.png", "oldest", "older", "original")
+        bench.afterDiscard = { bench.afterDiscard = {}; bench.theirs(file.id, "theirs") }
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
+        assertEquals(Purged.SOME_LEFT, done.purged)
+        assertEquals("Saved. An earlier version couldn’t be deleted: delete it from Versions.", ImageSave.status(done))
+        // The first went, the second was refused, the third never sent.
+        assertEquals(2, bench.deletes.size)
+        assertEquals(listOf("older", "original", "edited", "theirs"), bench.contents(file.id))
+    }
+
+    private fun png(vararg chunks: Pair<String, ByteArray>): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        for ((type, body) in chunks) {
+            out.write(java.nio.ByteBuffer.allocate(4).putInt(body.size).array())
+            out.write(type.toByteArray())
+            out.write(body)
+            out.write(ByteArray(4))
+        }
+        return out.toByteArray()
+    }
+
+    private fun riff(vararg chunks: Pair<String, ByteArray>): ByteArray {
+        val body = java.io.ByteArrayOutputStream()
+        body.write("WEBP".toByteArray())
+        for ((type, data) in chunks) {
+            body.write(type.toByteArray())
+            body.write(java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(data.size).array())
+            body.write(data)
+            if (data.size % 2 == 1) body.write(0)
+        }
+        val inner = body.toByteArray()
+        return "RIFF".toByteArray() + java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(inner.size).array() + inner
+    }
+
+    private fun box(type: String, body: ByteArray) = java.nio.ByteBuffer.allocate(4).putInt(8 + body.size).array() + type.toByteArray() + body
+
+    /*
+     * Animated images are refused at open, by their bytes: an APNG naming two frames, an animated WebP (VP8X's flag, or
+     * ANMF frames), a HEIF image sequence (a moov track beside its still). The shared stills open. Fails if an animated
+     * image would be opened, drawn as its first frame and saved without the rest.
+     */
+    @Test fun animatedImagesAreFoundByTheirBytes() {
+        val ihdr = "IHDR" to ByteArray(13)
+        val idat = "IDAT" to ByteArray(4)
+        assertTrue(ImageEditing.animated(png(ihdr, "acTL" to byteArrayOf(0, 0, 0, 2, 0, 0, 0, 0), idat, "IEND" to ByteArray(0))))
+        // One frame is a still, whatever it calls itself.
+        assertFalse(ImageEditing.animated(png(ihdr, "acTL" to byteArrayOf(0, 0, 0, 1, 0, 0, 0, 0), idat, "IEND" to ByteArray(0))))
+        assertTrue(ImageEditing.animated(riff("VP8X" to byteArrayOf(0x02, 0, 0, 0, 9, 0, 0, 9, 0, 0), "ANIM" to ByteArray(6), "ANMF" to ByteArray(16), "ANMF" to ByteArray(16))))
+        // The animation flag with one frame is a still: more than one frame is what's lost.
+        assertFalse(ImageEditing.animated(riff("VP8X" to byteArrayOf(0x02, 0, 0, 0, 9, 0, 0, 9, 0, 0), "ANIM" to ByteArray(6), "ANMF" to ByteArray(16))))
+        assertFalse(ImageEditing.animated(riff("VP8X" to ByteArray(10), "VP8L" to ByteArray(5))))
+        val ftyp = box("ftyp", "heic".toByteArray() + ByteArray(4) + "mif1heicmsf1hevc".toByteArray())
+        assertEquals(ImageEditing.Kind.HEIC, ImageEditing.kind(ftyp + box("meta", ByteArray(4)) + box("moov", ByteArray(8))))
+        assertTrue(ImageEditing.animated(ftyp + box("meta", ByteArray(4)) + box("moov", ByteArray(8)) + box("mdat", ByteArray(16))))
+        assertFalse(ImageEditing.animated(ftyp + box("meta", ByteArray(4)) + box("mdat", ByteArray(16))))
+        for (still in listOf("grid.png", "clear.png", "photo.jpg", "photo.webp", "photo.heic")) assertFalse(still, ImageEditing.animated(File(fixtures, still).readBytes()))
+        assertFalse(ImageEditing.animated(File(fixtures, "../photo-lossless.webp").readBytes()))
+    }
+
+    /* The shared table's `animated` rows (two frames each in WebP, APNG and GIF; one-frame twins; the photos). */
+    @Test fun everyAnimatedRowIsTheTables() {
+        val rows = edit.getJSONArray("animated")
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            assertEquals(row.toString(), row.getBoolean("animated"), ImageEditing.animated(File(fixtures, row.getString("file")).readBytes()))
+        }
+    }
+
+    /*
+     * The shared table's `locations` rows, through what the editor asks (ImageEditing.hasLocation, the core's
+     * image_has_location and nothing else): XMP and IPTC locations, PNG text and zipped XMP, WebP XMP, and their plain twins.
+     */
+    @Test fun everyLocationRowIsTheCores() {
+        val rows = edit.getJSONArray("locations")
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            assertEquals(row.toString(), row.getBoolean("location"), ImageEditing.hasLocation(File(fixtures, row.getString("file")).readBytes()))
+        }
+    }
+
+    /*
+     * Who could open a file in the own drive, walked up to the drive's root: a walk that stops short (a folder above not
+     * held here, or deeper than 256) is possibly shared and names "People who can open this folder"; only a walk that
+     * reaches the root with nothing shared on the way is private. Fails if a missing parent reads as the top (the first
+     * save of a located photo under a shared folder this phone hasn't loaded would then keep the original silently).
+     */
+    @Test fun aWalkThatStopsShortOfTheRootIsPossiblyShared() {
+        val parents = mapOf("photo" to "trip", "trip" to "2026", "2026" to "root")
+        val shares = mapOf("2026" to (listOf("Sam") to false))
+        val all = { id: String -> parents[id] }
+        // Every folder held: Sam, through 2026.
+        assertEquals(ImageEditing.Sharing(true, "Sam"),
+            ImageEditing.ownAudience("photo", "root", all, held = { true }) { shares[it] })
+        // Nothing shared up to the root: private.
+        assertEquals(ImageEditing.Sharing.NOT_SHARED, ImageEditing.ownAudience("photo", "root", all, held = { true }) { null })
+        // 2026 not held here: whatever is shared there or above can't be seen, so possibly shared.
+        assertEquals(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER),
+            ImageEditing.ownAudience("photo", "root", all, held = { it != "2026" }) { shares[it] })
+        // A parent the phone has no row for at all.
+        assertEquals(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER),
+            ImageEditing.ownAudience("photo", "root", { id -> if (id == "photo") "gone" else null }, held = { false }) { null })
+        // Deeper than the walk goes.
+        assertEquals(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER),
+            ImageEditing.ownAudience("f0", "root", { id -> "f" + (id.drop(1).toInt() + 1) }, held = { true }) { null })
+    }
+
+    /*
+     * A copy is signed as the row its name comes from too: the same name as the row being written (a renamed row a save
+     * adopted) names that row; a marked name, the row the bytes were read from. Fails if a copy taking an adopted row's
+     * name were signed only as the row read.
+     */
+    @Test fun aCopyIsSignedAsTheRowItsNameComesFrom() {
+        val bench = Bench()
+        val read = bench.add("photo.png", "original")
+        bench.names[read.id] = "renamed.png"
+        val adopted = bench.file(read.id)
+        assertEquals("renamed.png" to adopted, ImageEditing.copyName(read, adopted, ImageEditing.Kind.PNG, EditedMark.NONE))
+        assertEquals("photo (redacted).png" to read, ImageEditing.copyName(read, adopted, ImageEditing.Kind.PNG, EditedMark.REDACTED))
+    }
+
+    /*
+     * While a save's question or confirmation is open, nothing changes the list (no add, Undo or Redo), and the save it
+     * confirms renders the list it described. Fails if an edit could slip in between the question and its save.
+     */
+    @Test fun aQuestionHoldsTheListItDescribes() {
+        val list = EditList().add(turn)!!.add(redact)!!.add(arrow)!!.undo()!!
+        val held = list.hold()
+        assertEquals(listOf(turn, redact), held.held)
+        assertNull(held.add(box))
+        assertNull(held.undo())
+        assertNull(held.redo())
+        assertFalse(held.canUndo)
+        val free = held.release()
+        assertEquals(listOf(turn, redact, box), free.add(box)!!.operations)
+        assertEquals(listOf(turn, redact, arrow), free.redo()!!.operations)
+    }
+
+    /*
+     * A Replace and delete that saved but left earlier versions (some refused, or stopped stale) never lets the editor close
+     * silently: a close waits for the person's OK, the close asked for while it saved too. Fails if the editor closes past it.
+     */
+    @Test fun aPartialPurgeIsAcknowledgedBeforeTheEditorCloses() {
+        assertEquals(CloseStep.ACKNOWLEDGE, ImageClose.step(saving = false, edited = false, unacknowledged = true))
+        assertEquals(CloseStep.ACKNOWLEDGE, ImageClose.step(saving = false, edited = false, unacknowledged = true, landed = true))
+        assertEquals(CloseStep.ACKNOWLEDGE, ImageClose.step(saving = false, edited = true, unacknowledged = true))
+        assertEquals(CloseStep.CLOSE, ImageClose.step(saving = false, edited = false, unacknowledged = false, landed = true))
+        assertEquals(CloseStep.WAIT, ImageClose.step(saving = true, edited = false, unacknowledged = true))
+        assertEquals(CloseStep.STAY, ImageClose.step(saving = false, edited = true, unacknowledged = false, landed = false))
+        assertEquals(CloseStep.ASK, ImageClose.step(saving = false, edited = true, unacknowledged = false))
+        // What sets it: a purge that didn't take every earlier version.
+        val bench = Bench()
+        val file = bench.add("photo.png", "oldest", "original")
+        bench.refuseDiscard += bench.versions.getValue(file.id)[0].first
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
+        assertTrue(done.saved is TextSaved.Saved)
+        assertEquals(Purged.SOME_LEFT, done.purged)
+    }
+}

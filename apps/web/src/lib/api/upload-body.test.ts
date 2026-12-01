@@ -59,3 +59,34 @@ test('the begin route keeps an editing session and its amend, and refuses one th
     expect((await send({ ...node, amends: 'not-an-id' })).status).not.toBe(200);
     // The API app's first import compiles every route: slow on a cold run.
 }, 60_000);
+
+/*
+ * Replace and delete the original names the version it saved with each delete of an earlier one
+ * (docs/editing-design.md, "As built: image editor"): dropped by the schema, every delete would go
+ * through after someone else's save, clearing history under their version.
+ */
+test('the version delete keeps the version it must still be current, and refuses one that isn’t an id', async () => {
+    const app = await loadApi();
+    const route = (app.routes as unknown as (ApiRoute & { hooks: { body?: unknown } })[]).find(
+        (r) => r.method === 'DELETE' && r.path === '/api/drive/versions/:id',
+    );
+    let received: unknown;
+    const check = new Elysia().post('/', { body: route!.hooks.body as AnySchema }, ({ body }) => {
+        received = body;
+        return 'ok';
+    });
+    const send = (sent: unknown) =>
+        check.handle(
+            new Request('http://localhost/', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(sent),
+            }),
+        );
+    const body = { workspaceId: UUID(1), whileCurrent: UUID(2) };
+    expect((await send(body)).status).toBe(200);
+    expect(received).toEqual(body);
+    expect((await send({ ...body, whileCurrent: 'not-an-id' })).status).not.toBe(200);
+    // Without it, as the versions dialog sends it.
+    expect((await send({ workspaceId: UUID(1) })).status).toBe(200);
+}, 60_000);

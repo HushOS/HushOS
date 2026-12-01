@@ -26,7 +26,7 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class ImageConvertDeviceTest {
-    private fun fixture(name: String) = InstrumentationRegistry.getInstrumentation().context.assets.open(name).use { it.readBytes() }
+    private fun fixture(name: String) = InstrumentationRegistry.getInstrumentation().context.assets.open("convert/$name").use { it.readBytes() }
 
     private fun convert(name: String, format: ImageFormat, longest: UInt? = null, strip: Boolean = false) =
         ImageConvert.convert(fixture(name), format, longest, strip, 100_000_000L)

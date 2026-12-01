@@ -1,0 +1,561 @@
+// @vitest-environment node
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import Vips from 'wasm-vips';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { EditRefused, engineOperations, onlyCrop } from './edit-apply';
+import {
+    canRecord,
+    EDIT_MAX_OPERATIONS,
+    EDIT_RGB,
+    editedName,
+    editRedacts,
+    editSize,
+    HIGHLIGHT_ALPHA,
+    type EditColour,
+    type EditedMark,
+    type EditOp,
+} from './edit-ops';
+import { renderEdit } from './edit-render';
+import { snapCrop } from './edit-screen';
+import { exifHasGps, ImageRefused, openBytes, startVips, type Vips as VipsModule } from './engine';
+import { cropJpeg, jpegGrid, onGrid } from './jpeg-crop';
+import type { ConvertFormat } from './limits';
+
+/*
+ * The image editor's rules and its save, over the real WebAssembly (the vips.wasm the worker runs):
+ * what a person editing a photo would notice. e2e/fixtures/images/edit/edit.json, worked out by its
+ * make.py with Pillow, is the table every client is held to: the sizes a list of operations leaves,
+ * the names a save takes, and the colour of points in each edited picture.
+ */
+
+const ROOT = join(__dirname, '../../../../../e2e/fixtures/images');
+const fixture = (name: string) => new Uint8Array(readFileSync(join(ROOT, 'edit', name)));
+const table = JSON.parse(readFileSync(join(ROOT, 'edit/edit.json'), 'utf8')) as {
+    palette: { colours: Record<string, number[]>; highlightAlpha: number };
+    names: { source: string; kind: 'heic' | 'same'; mark: EditedMark; out: string | null }[];
+    sizes: {
+        width: number;
+        height: number;
+        ops: EditOp[];
+        out: { width: number; height: number } | null;
+    }[];
+    pixels: {
+        name: string;
+        source: string;
+        ops: EditOp[];
+        out: { width: number; height: number };
+        points: { x: number; y: number; rgb: number[]; alpha?: number }[];
+        solid: { left: number; top: number; width: number; height: number; rgb: number[] }[];
+    }[];
+};
+const MAX = 100_000_000;
+const THUMB = { edge: 512, maxBytes: 64 * 1024 };
+const CANARIES = ['HushCanaryCam', 'HushCanaryModel'];
+
+const WASM = new WebAssembly.Module(
+    readFileSync(createRequire(import.meta.url).resolve('wasm-vips/vips.wasm')),
+);
+
+let vips: VipsModule;
+beforeAll(async () => {
+    vips = await startVips(Vips, WASM);
+});
+
+/*
+ * A picture read back, its pixels copied out once: libvips's getpoint reads through a view of the
+ * heap its glue took when it started, stale once the heap has grown, so a run of many reads after
+ * a large image fails with a detached buffer.
+ */
+function decode(bytes: Uint8Array) {
+    const image = vips.Image.newFromBuffer(bytes);
+    const bands = image.bands;
+    const data = new Uint8Array(image.writeToMemory() as Uint8Array);
+    return {
+        image,
+        point: (x: number, y: number) =>
+            Array.from(
+                data.subarray((y * image.width + x) * bands, (y * image.width + x + 1) * bands),
+            ),
+        has: (name: string) => image.getTypeof(name) !== 0,
+        profile: () =>
+            image.getTypeof('icc-profile-data') ? image.getBlob('icc-profile-data') : null,
+    };
+}
+
+const formatOf = (name: string): ConvertFormat =>
+    name.endsWith('.png') ? 'png' : name.endsWith('.webp') ? 'webp' : 'jpeg';
+
+function edit(source: Uint8Array, ops: EditOp[], format: ConvertFormat) {
+    const image = openBytes(vips, source, MAX);
+    try {
+        return renderEdit(vips, {
+            image,
+            bytes: source,
+            ops,
+            format,
+            maxPixels: MAX,
+            thumbnail: THUMB,
+        });
+    } finally {
+        image.close();
+    }
+}
+
+const contains = (bytes: Uint8Array, text: string) =>
+    Buffer.from(bytes).includes(Buffer.from(text));
+
+describe('the shared table (the core holds the same: image_edit.rs)', () => {
+    it('leaves every list at the size the table says, and refuses the lists it refuses', () => {
+        expect(table.sizes.length).toBeGreaterThanOrEqual(15);
+        for (const row of table.sizes)
+            expect(editSize(row.width, row.height, row.ops), JSON.stringify(row.ops)).toEqual(
+                row.out,
+            );
+    });
+
+    it('names a HEIC’s JPEG and a redacted or location-free copy as the table does', () => {
+        for (const row of table.names)
+            expect(editedName(row.source, row.kind === 'heic', row.mark), row.source).toBe(row.out);
+    });
+
+    it('draws in the table’s colours, the highlighter at its opacity', () => {
+        for (const [name, rgb] of Object.entries(table.palette.colours))
+            expect([...EDIT_RGB[name as EditColour]]).toEqual(rgb);
+        expect(HIGHLIGHT_ALPHA).toBe(table.palette.highlightAlpha);
+    });
+
+    it('refuses lists past their bounds, and anything that isn’t an operation', () => {
+        const flips = (count: number) =>
+            Array.from(
+                { length: count },
+                () => ({ op: 'flip', direction: 'horizontal' }) as EditOp,
+            );
+        expect(editSize(10, 10, flips(EDIT_MAX_OPERATIONS))).not.toBeNull();
+        expect(editSize(10, 10, flips(EDIT_MAX_OPERATIONS + 1))).toBeNull();
+        expect(editSize(10, 10, [{ op: 'erase' } as unknown as EditOp])).toBeNull();
+        // A redaction is black or white only: never a colour that could be see-through or near the image's.
+        expect(
+            editSize(10, 10, [
+                { op: 'redact', left: 0, top: 0, width: 2, height: 2, colour: 'yellow' as 'black' },
+            ]),
+        ).toBeNull();
+        // Fractions are not pixels.
+        expect(
+            editSize(10, 10, [{ op: 'crop', left: 0.5, top: 0, width: 2, height: 2 }]),
+        ).toBeNull();
+        // 500 characters, counted as characters: 500 emoji fit, 501 don't.
+        const text = (body: string) =>
+            [{ op: 'text', x: 0, y: 0, text: body, colour: 'red', size: 12 }] as EditOp[];
+        expect(editSize(10, 10, text('😀'.repeat(500)))).not.toBeNull();
+        expect(editSize(10, 10, text('😀'.repeat(501)))).toBeNull();
+    });
+
+    it('takes a redaction anywhere in the list for one, and a black box outline for none', () => {
+        expect(
+            editRedacts([
+                { op: 'rotate', turns: 1 },
+                { op: 'redact', left: 0, top: 0, width: 1, height: 1, colour: 'black' },
+            ]),
+        ).toBe(true);
+        expect(
+            editRedacts([
+                { op: 'box', left: 0, top: 0, width: 4, height: 4, colour: 'black', stroke: 4 },
+            ]),
+        ).toBe(false);
+    });
+});
+
+describe('every pixel case, rendered at full resolution', () => {
+    for (const row of table.pixels)
+        it(row.name, () => {
+            const source = new Uint8Array(readFileSync(join(ROOT, 'edit', row.source)));
+            const format = formatOf(row.source);
+            const { made, thumbnail } = edit(source, row.ops, format);
+            const out = decode(made);
+            expect([out.image.width, out.image.height]).toEqual([row.out.width, row.out.height]);
+            const tolerance = format === 'png' ? 16 : 28;
+            expect(row.points.length).toBeGreaterThan(0);
+            for (const point of row.points) {
+                const value = out.point(point.x, point.y);
+                for (let band = 0; band < 3; band++)
+                    expect(
+                        Math.abs(value[band]! - point.rgb[band]!),
+                        `${point.x},${point.y} band ${band}: ${JSON.stringify(value)} vs ${JSON.stringify(point.rgb)}`,
+                    ).toBeLessThanOrEqual(tolerance);
+                if (point.alpha !== undefined) expect(value[3]).toBe(point.alpha);
+            }
+            for (const box of row.solid) {
+                // Every pixel of a redaction is its colour, alpha opaque: nothing of what was under it.
+                for (let y = box.top; y < box.top + box.height; y++)
+                    for (let x = box.left; x < box.left + box.width; x++) {
+                        const value = out.point(x, y);
+                        expect(value.slice(0, 3), `${x},${y}`).toEqual(box.rgb);
+                        if (value.length === 4) expect(value[3]).toBe(255);
+                    }
+                // And in the thumbnail (a lossy WebP of the result), a pixel inside its edge.
+                const small = decode(thumbnail!);
+                const scale = small.image.width / row.out.width;
+                for (let y = box.top + 2; y < box.top + box.height - 2; y++)
+                    for (let x = box.left + 2; x < box.left + box.width - 2; x++) {
+                        const value = small.point(Math.floor(x * scale), Math.floor(y * scale));
+                        for (let band = 0; band < 3; band++)
+                            expect(Math.abs(value[band]! - box.rgb[band]!)).toBeLessThanOrEqual(24);
+                    }
+            }
+        });
+});
+
+describe('what a saved edit keeps', () => {
+    it('drops the location and camera details and keeps the colour profile byte for byte', () => {
+        const source = fixture('photo.jpg');
+        expect(contains(source, 'HushCanaryCam')).toBe(true);
+        const before = decode(source);
+        expect(before.has('exif-data')).toBe(true);
+        for (const [ops, format, input] of [
+            [[{ op: 'rotate', turns: 1 }], 'jpeg', source],
+            [[{ op: 'flip', direction: 'vertical' }], 'webp', fixture('photo.webp')],
+        ] as const) {
+            const { made } = edit(input, [...ops], format);
+            const out = decode(made);
+            for (const field of ['exif-data', 'xmp-data', 'iptc-data'])
+                expect(out.has(field), field).toBe(false);
+            for (const canary of CANARIES) expect(contains(made, canary)).toBe(false);
+            expect(exifHasGps(made)).toBe(false);
+        }
+        const { made } = edit(source, [{ op: 'rotate', turns: 1 }], 'jpeg');
+        expect(Buffer.from(decode(made).profile()!).equals(Buffer.from(before.profile()!))).toBe(
+            true,
+        );
+    });
+
+    it('bakes the orientation into the pixels: upright, and no orientation left to apply again', () => {
+        const source = new Uint8Array(readFileSync(join(ROOT, 'convert/quadrants.jpg')));
+        const { made } = edit(
+            source,
+            [
+                { op: 'flip', direction: 'horizontal' },
+                { op: 'flip', direction: 'horizontal' },
+            ],
+            'jpeg',
+        );
+        const out = decode(made);
+        // 64 x 48 stored, turned a quarter: upright 48 x 64, the stored bottom-left (blue) top-left.
+        expect([out.image.width, out.image.height]).toEqual([48, 64]);
+        const orientation = out.image.getTypeof('orientation')
+            ? out.image.getInt('orientation')
+            : 1;
+        expect(orientation).toBe(1);
+        const [r, g, b] = out.point(4, 4);
+        expect(b! > 180 && r! < 60 && g! < 60).toBe(true);
+    });
+
+    it('finds a location in the photo, its HEIC’s Exif aside, and none in a picture without one', () => {
+        const exif = decode(fixture('photo.jpg')).image.getBlob('exif-data');
+        expect(exifHasGps(exif)).toBe(true);
+        expect(openBytes(vips, fixture('photo.jpg'), MAX).location).toBe(true);
+        expect(openBytes(vips, fixture('grid.png'), MAX).location).toBe(false);
+        expect(openBytes(vips, fixture('restart.jpg'), MAX).location).toBe(false);
+    });
+});
+
+describe('redaction', () => {
+    // A box over the busy detail: nothing of it may survive, in the result or its thumbnail.
+    const box = { left: 32, top: 48, width: 96, height: 64 };
+
+    it('leaves nothing recoverable under a box in a JPEG, where the detail was busiest', () => {
+        const source = fixture('photo.jpg');
+        const before = decode(source);
+        const spread = (image: ReturnType<typeof decode>, x0: number, y0: number) => {
+            const values = new Set<string>();
+            for (let y = y0 + 8; y < y0 + box.height - 8; y += 3)
+                for (let x = x0 + 8; x < x0 + box.width - 8; x += 3)
+                    values.add(image.point(x, y).join());
+            return values.size;
+        };
+        expect(spread(before, box.left, box.top)).toBeGreaterThan(100);
+        const { made, thumbnail, lossless } = edit(
+            source,
+            [{ op: 'redact', ...box, colour: 'black' }],
+            'jpeg',
+        );
+        expect(lossless).toBe(false);
+        const out = decode(made);
+        // Inside the box, away from the 8-pixel blocks it shares with the picture: black, one value.
+        for (let y = box.top + 8; y < box.top + box.height - 8; y++)
+            for (let x = box.left + 8; x < box.left + box.width - 8; x++)
+                expect(Math.max(...out.point(x, y)), `${x},${y}`).toBeLessThanOrEqual(2);
+        const small = decode(thumbnail!);
+        for (let y = box.top + 4; y < box.top + box.height - 4; y += 2)
+            for (let x = box.left + 4; x < box.left + box.width - 4; x += 2)
+                expect(Math.max(...small.point(x, y))).toBeLessThanOrEqual(24);
+    });
+
+    it('shows the redaction in the thumbnail when a resize came first (it is never read again from the file)', () => {
+        const source = fixture('photo.jpg');
+        const { thumbnail } = edit(
+            source,
+            [
+                { op: 'resize', width: 128, height: 96 },
+                { op: 'redact', left: 0, top: 0, width: 128, height: 96, colour: 'white' },
+            ],
+            'jpeg',
+        );
+        const small = decode(thumbnail!);
+        for (let y = 2; y < small.image.height - 2; y += 4)
+            for (let x = 2; x < small.image.width - 2; x += 4)
+                expect(Math.min(...small.point(x, y).slice(0, 3))).toBeGreaterThanOrEqual(232);
+    });
+
+    it('never takes the lossless crop when the edit holds anything but crops', () => {
+        const crop = { op: 'crop', left: 16, top: 16, width: 128, height: 96 } as const;
+        expect(onlyCrop([crop])).toEqual({ left: 16, top: 16, width: 128, height: 96 });
+        expect(
+            onlyCrop([
+                crop,
+                { op: 'redact', left: 0, top: 0, width: 8, height: 8, colour: 'black' },
+            ]),
+        ).toBeNull();
+        expect(
+            onlyCrop([
+                crop,
+                { op: 'box', left: 0, top: 0, width: 8, height: 8, colour: 'black', stroke: 2 },
+            ]),
+        ).toBeNull();
+        // The same crop with a redaction, through the save: re-encoded, and the box solid.
+        const { made, lossless } = edit(
+            fixture('photo.jpg'),
+            [crop, { op: 'redact', left: 16, top: 16, width: 64, height: 48, colour: 'black' }],
+            'jpeg',
+        );
+        expect(lossless).toBe(false);
+        const out = decode(made);
+        for (let y = 24; y < 56; y++)
+            for (let x = 24; x < 72; x++)
+                expect(Math.max(...out.point(x, y))).toBeLessThanOrEqual(2);
+    });
+
+    it('refuses an edit whose marks would take more of the heap than allowed', () => {
+        // A box whose stroke covers most of a 10,000 x 10,000 image: over 300 MB of overlays.
+        const huge = {
+            op: 'box',
+            left: 1000,
+            top: 1000,
+            width: 8000,
+            height: 8000,
+            colour: 'red',
+            stroke: 2048,
+        } as const;
+        expect(() => engineOperations([huge], { width: 10_000, height: 10_000 })).toThrow(
+            EditRefused,
+        );
+        // The same box on a picture a tenth the size draws.
+        const small = { ...huge, left: 100, top: 100, width: 800, height: 800, stroke: 204 };
+        expect(engineOperations([small], { width: 1_000, height: 1_000 }).length).toBeGreaterThan(
+            0,
+        );
+    }, 60_000);
+});
+
+describe('the lossless crop of a JPEG', () => {
+    function pixels(bytes: Uint8Array) {
+        const image = vips.Image.newFromBuffer(bytes);
+        return {
+            width: image.width,
+            height: image.height,
+            data: image.writeToMemory() as Uint8Array,
+            bands: image.bands,
+        };
+    }
+
+    /* The crop's pixels against the source's own at the same place: exact away from the cut edges. */
+    function sameAsSource(
+        source: Uint8Array,
+        cut: Uint8Array,
+        crop: { left: number; top: number; width?: number; height?: number },
+        margin: number,
+    ) {
+        const a = pixels(source);
+        const b = pixels(cut);
+        let differ = 0;
+        for (let y = margin; y < b.height - margin; y++)
+            for (let x = margin; x < b.width - margin; x++)
+                for (let band = 0; band < b.bands; band++) {
+                    const mine = b.data[(y * b.width + x) * b.bands + band]!;
+                    const theirs =
+                        a.data[((y + crop.top) * a.width + x + crop.left) * a.bands + band]!;
+                    if (mine !== theirs) differ++;
+                }
+        return differ;
+    }
+
+    for (const [name, crop] of [
+        ['photo.jpg', { left: 32, top: 16, width: 128, height: 96 }],
+        // Restart markers every five MCUs, cut mid-interval.
+        ['restart.jpg', { left: 48, top: 32, width: 160, height: 160 }],
+        // One component: an 8-pixel grid; the right and bottom edges the image's own.
+        ['grey.jpg', { left: 40, top: 16, width: 160, height: 104 }],
+        ['photo-444.jpg', { left: 8, top: 8, width: 104, height: 64 }],
+    ] as const)
+        it(`keeps ${name}’s pixels exactly, with nothing but its profile`, () => {
+            const source = fixture(name);
+            const cut = cropJpeg(source, crop, 1)!;
+            expect(cut).not.toBeNull();
+            const out = decode(cut);
+            expect([out.image.width, out.image.height]).toEqual([crop.width, crop.height]);
+            // A re-encode at any quality changes pixels inside; a whole-block crop changes none
+            // (the chroma's smoothing at a cut edge may, within a block of it).
+            expect(sameAsSource(source, cut, crop, 16)).toBe(0);
+            for (const field of ['exif-data', 'xmp-data', 'iptc-data'])
+                expect(out.has(field)).toBe(false);
+            for (const canary of CANARIES) expect(contains(cut, canary)).toBe(false);
+            const profile = decode(source).profile();
+            if (profile)
+                expect(Buffer.from(out.profile()!).equals(Buffer.from(profile))).toBe(true);
+        });
+
+    it('is the save’s path for a crop alone on the grid, and its thumbnail is of the crop', () => {
+        const source = fixture('photo.jpg');
+        const crop = { op: 'crop', left: 0, top: 96, width: 256, height: 96 } as const;
+        const { made, lossless, thumbnail } = edit(source, [crop], 'jpeg');
+        expect(lossless).toBe(true);
+        expect(sameAsSource(source, made, crop, 16)).toBe(0);
+        const small = decode(thumbnail!);
+        expect([small.image.width, small.image.height]).toEqual([256, 96]);
+    });
+
+    it('cuts nowhere that would keep what was cropped away inside the file', () => {
+        const source = fixture('photo.jpg');
+        const grid = jpegGrid(source, 1)!;
+        expect([grid.width, grid.height]).toEqual([16, 16]);
+        // Off the grid on the left, or a right edge cutting a block: re-encoded instead.
+        expect(cropJpeg(source, { left: 8, top: 0, width: 64, height: 64 }, 1)).toBeNull();
+        expect(cropJpeg(source, { left: 0, top: 0, width: 100, height: 64 }, 1)).toBeNull();
+        expect(onGrid(grid, { left: 0, top: 0, width: 100, height: 64 })).toBe(false);
+        // A right edge at the image's own edge is no cut.
+        expect(onGrid(grid, { left: 16, top: 0, width: 240, height: 64 })).toBe(true);
+        // And through the save, an off-grid crop is still the crop asked, re-encoded.
+        const { made, lossless } = edit(
+            source,
+            [{ op: 'crop', left: 8, top: 0, width: 64, height: 64 }],
+            'jpeg',
+        );
+        expect(lossless).toBe(false);
+        expect([decode(made).image.width, decode(made).image.height]).toEqual([64, 64]);
+    });
+
+    it('leaves progressive JPEGs and turned ones to the re-encode', () => {
+        expect(
+            cropJpeg(fixture('progressive.jpg'), { left: 0, top: 0, width: 64, height: 64 }, 1),
+        ).toBeNull();
+        expect(
+            cropJpeg(fixture('photo.jpg'), { left: 0, top: 0, width: 64, height: 64 }, 6),
+        ).toBeNull();
+        const quadrants = new Uint8Array(readFileSync(join(ROOT, 'convert/quadrants.jpg')));
+        const { lossless } = edit(
+            quadrants,
+            [{ op: 'crop', left: 0, top: 0, width: 16, height: 16 }],
+            'jpeg',
+        );
+        expect(lossless).toBe(false);
+    });
+
+    it('gives up on a damaged stream rather than writing one', () => {
+        const source = fixture('photo.jpg');
+        const broken = source.slice(0, Math.floor(source.length * 0.6));
+        expect(cropJpeg(broken, { left: 0, top: 0, width: 64, height: 64 }, 1)).toBeNull();
+    });
+});
+
+describe('text that can’t be drawn', () => {
+    it('fails the save rather than saving the picture without it', () => {
+        const text = {
+            op: 'text',
+            x: 4,
+            y: 4,
+            text: 'Meet here',
+            colour: 'red',
+            size: 16,
+        } as const;
+        expect(() => engineOperations([text], { width: 96, height: 64 })).toThrow(EditRefused);
+        expect(() => engineOperations([text], { width: 96, height: 64 })).toThrow('text');
+        // Drawn when it can be.
+        const ink = (_: unknown, tile: { width: number; height: number }) => {
+            const data = new Uint8Array(tile.width * tile.height * 4);
+            data[3] = 255;
+            return data;
+        };
+        expect(engineOperations([text], { width: 96, height: 64 }, ink).length).toBeGreaterThan(0);
+    });
+});
+
+describe('recording', () => {
+    it('takes no operation past the list’s bound, so the screen never shows an edit no save takes', () => {
+        const flip = { op: 'flip', direction: 'horizontal' } as const;
+        const size = { width: 10, height: 10 };
+        const full = Array.from({ length: EDIT_MAX_OPERATIONS }, () => flip);
+        expect(canRecord(full.slice(1), flip, size)).toBe(true);
+        expect(canRecord(full, flip, size)).toBe(false);
+        // And none invalid on the image as it is.
+        expect(canRecord([], { op: 'crop', left: 5, top: 0, width: 6, height: 10 }, size)).toBe(
+            false,
+        );
+    });
+});
+
+describe('a crop box kept to a JPEG’s block grid', () => {
+    const grid = { width: 16, height: 16, imageWidth: 256, imageHeight: 192 };
+    const size = { width: 256, height: 192 };
+    const origin = { left: 0, top: 0 };
+
+    it('moves each cut edge inward, so nothing cropped away comes back', () => {
+        // A left edge at 7 px goes to 16, never back to 0; a right edge at 100 to 96.
+        expect(snapCrop({ left: 7, top: 9, width: 93, height: 70 }, origin, grid, size)).toEqual({
+            left: 16,
+            top: 16,
+            width: 80,
+            height: 48,
+        });
+    });
+
+    it('keeps an edge at the image’s own edge where it is', () => {
+        expect(snapCrop({ left: 20, top: 0, width: 236, height: 192 }, origin, grid, size)).toEqual(
+            {
+                left: 32,
+                top: 0,
+                width: 224,
+                height: 192,
+            },
+        );
+    });
+
+    it('leaves a box narrower than a block, or an image off the grid, as drawn', () => {
+        expect(
+            snapCrop({ left: 17, top: 0, width: 10, height: 64 }, origin, grid, size),
+        ).toBeNull();
+        expect(
+            snapCrop({ left: 0, top: 0, width: 64, height: 64 }, { left: 8, top: 0 }, grid, size),
+        ).toBeNull();
+    });
+});
+
+describe('the screen’s copy', () => {
+    it('is refused in words, before decoding, for a WebP its full-size decode wouldn’t fit', () => {
+        // 4,600 x 4,000 (18 megapixels): libvips decodes a WebP whole, about 24 bytes a pixel.
+        const big = vips.Image.black(4600, 4000, { bands: 3 }).writeToBuffer('.webp', { Q: 10 });
+        const image = openBytes(vips, big, MAX);
+        try {
+            expect(() => image.preview(2048)).toThrow(ImageRefused);
+        } finally {
+            image.close();
+        }
+        // A small one is made.
+        const small = openBytes(vips, fixture('photo.webp'), MAX);
+        try {
+            expect(small.preview(2048).bytes.byteLength).toBeGreaterThan(0);
+        } finally {
+            small.close();
+        }
+    }, 60_000);
+});

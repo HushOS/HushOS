@@ -71,6 +71,12 @@ pub use tools::image_convert::{
     IMAGE_CONVERT_CARD_PIXELS, IMAGE_CONVERT_LONGEST_MAX, IMAGE_CONVERT_LONGEST_MIN, IMAGE_CONVERT_MAX_BYTES,
     IMAGE_CONVERT_MAX_IMAGES, IMAGE_CONVERT_MAX_PIXELS,
 };
+pub use tools::image_edit::{
+    image_edit_redacts, image_edit_rgb, image_edit_size, image_edited_name, image_has_location, EditColour,
+    EditPoint, EditedMark, ImageEditOp, ImageEditSize, IMAGE_EDIT_HIGHLIGHT_PERCENT,
+    IMAGE_EDIT_MAX_OPERATIONS, IMAGE_EDIT_MAX_POINTS, IMAGE_EDIT_MAX_STROKE, IMAGE_EDIT_MAX_TEXT,
+    IMAGE_EDIT_MAX_TEXT_SIZE,
+};
 pub use tools::images_pdf::{
     cut_jpeg, images_pdf_limits, images_pdf_max_pixels, jpeg_icc_profile, page_layout, CutJpeg, ImageRefusal,
     ImagesPdfError, ImagesPdfLimits, ImagesPdfWriter, PageLayout, PageSize, IMAGES_PDF_CARD_BYTES,
@@ -108,6 +114,11 @@ pub mod fuzzing {
     /// upright; none when the file has none HushOS would carry.
     pub fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {
         crate::tools::image_convert::heif_tiff(bytes)
+    }
+
+    /// Whether an image may carry a location in the metadata an edit drops (`image_has_location`).
+    pub fn image_location(bytes: &[u8]) -> bool {
+        crate::tools::image_edit::location_in(bytes)
     }
 
     /// Each entry of a zip as its central directory records it, by index: its method (inside

@@ -277,23 +277,30 @@ const EXIF_MAX: usize = 65_533 - 6;
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn image_exif(bytes: Vec<u8>) -> Option<Vec<u8>> {
     let bytes = zeroize::Zeroizing::new(bytes);
-    let mut tiff = if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        jpeg_exif(&bytes)
+    let mut tiff = exif_block(&bytes).filter(|tiff| exif_fits(tiff))?;
+    upright(&mut tiff);
+    Some(tiff)
+}
+
+/// The image's EXIF block as it is stored, whatever its size: JPEG's first APP1 "Exif\0\0" before
+/// the scan, PNG's eXIf, WebP's EXIF (its "Exif\0\0" taken off) or HEIF's primary `Exif` item. A PNG
+/// or WebP block may be larger than one JPEG segment; the image editor's location check reads it
+/// all (`image_edit::location_in`), where carrying it on (`image_exif`) takes only what fits.
+pub(crate) fn exif_block(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        jpeg_exif(bytes)
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        png_chunks(&bytes).into_iter().find(|(kind, _)| kind == b"eXIf").map(|(_, body)| body.to_vec())
+        png_chunks(bytes).into_iter().find(|(kind, _)| kind == b"eXIf").map(|(_, body)| body.to_vec())
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        riff_chunks(&bytes)
+        riff_chunks(bytes)
             .into_iter()
             .find(|(kind, _)| kind == b"EXIF")
             .map(|(_, body)| body.strip_prefix(b"Exif\0\0").unwrap_or(body).to_vec())
     } else if bytes.len() >= 8 && &bytes[4..8] == b"ftyp" {
-        heif_exif(&bytes)
+        heif_exif(bytes)
     } else {
         None
     }
-    .filter(|tiff| exif_fits(tiff))?;
-    upright(&mut tiff);
-    Some(tiff)
 }
 
 /// A TIFF structure HushOS carries: within one APP1 segment, starting as TIFF does, with room for
