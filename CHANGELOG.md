@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.11.0](https://github.com/HushOS/HushOS/compare/v1.10.0...v1.11.0) (2026-12-01)
+
+
+### Features
+
+* **apps:** rename a family folder, on the web, iPhone and Android ([#492](https://github.com/HushOS/HushOS/issues/492)) ([95a968f](https://github.com/HushOS/HushOS/commit/95a968f33c03b8e1f7b57dec09210f73596ba36b))
+* **apps:** rename the family on iPhone and Android ([#500](https://github.com/HushOS/HushOS/issues/500)) ([d6e6e93](https://github.com/HushOS/HushOS/commit/d6e6e9318de9e2f6fddb7ed653ae99b6788a57a5))
+* **apps:** stream each file when extracting a zip, on the web, iPhone and Android ([#488](https://github.com/HushOS/HushOS/issues/488)) ([d3bdb06](https://github.com/HushOS/HushOS/commit/d3bdb06593fbefd3fb5341a6ffc0cee14d635e67))
+* **auth:** keep sessions for thirty days unused and ninety at most ([#487](https://github.com/HushOS/HushOS/issues/487)) ([9535bfd](https://github.com/HushOS/HushOS/commit/9535bfd8416741e2956f0bf60111d81ec89120a8))
+* **ios:** delete a family folder on iPhone ([#503](https://github.com/HushOS/HushOS/issues/503)) ([198bff0](https://github.com/HushOS/HushOS/commit/198bff0a9fc4dfbefb8bc2936cb99638d959808b))
+* turn notifications on by default on self-hosted servers ([#502](https://github.com/HushOS/HushOS/issues/502)) ([a502566](https://github.com/HushOS/HushOS/commit/a502566de1a22fd2ab43c6ae4bba9175b5454682))
+* **web:** give the family's folders the family's own address ([#496](https://github.com/HushOS/HushOS/issues/496)) ([b2c653e](https://github.com/HushOS/HushOS/commit/b2c653e7bb2ab1e4bdebadf21998f5cea2b91406))
+
+
+### Bug fixes
+
+* **android:** keep what a kept family call came to until it is read ([#485](https://github.com/HushOS/HushOS/issues/485)) ([123e1c6](https://github.com/HushOS/HushOS/commit/123e1c69dbc6d8d83010d71b227c54383d3d5391))
+* **apps:** drop the family lines that repeat the obvious, and tidy the family page header ([#491](https://github.com/HushOS/HushOS/issues/491)) ([470629b](https://github.com/HushOS/HushOS/commit/470629b72152faa8ca6edc2db5fc95546f780b3f))
+* **apps:** stop a slow upload at once and close the streamed extraction gaps ([#501](https://github.com/HushOS/HushOS/issues/501)) ([5496f83](https://github.com/HushOS/HushOS/commit/5496f83d9715383034400572ad2d5c87721ba72d))
+* **web:** draw a public page's header from the session, not the cookie ([#486](https://github.com/HushOS/HushOS/issues/486)) ([0f20527](https://github.com/HushOS/HushOS/commit/0f20527d2095699df9201432d235facab7850187))
+* **web:** find the site's screenshots again after the move into components/site ([e5a1c69](https://github.com/HushOS/HushOS/commit/e5a1c69288097a6393c84af5ac1801b89ea39f7c))
+* **web:** refuse renaming a family folder a sync has let go of ([#498](https://github.com/HushOS/HushOS/issues/498)) ([5c4ddad](https://github.com/HushOS/HushOS/commit/5c4ddadc79e64b6e15a2d55604771ab51ba340f6))
+
+
+### Performance
+
+* **apps:** ask for a family change's reads together, and the members' keys once ([#489](https://github.com/HushOS/HushOS/issues/489)) ([3448a9f](https://github.com/HushOS/HushOS/commit/3448a9f1c29063e2ec5a5da5c19c8b7c3033eda4))
+* **groups:** seal only the grants a full roster call carries ([#484](https://github.com/HushOS/HushOS/issues/484)) ([3e22d31](https://github.com/HushOS/HushOS/commit/3e22d31becc88554a9b068e5c7da5e992a3e73dc))
+
 ## [1.10.0](https://github.com/HushOS/HushOS/compare/v1.9.0...v1.10.0) (2026-11-29)
 
 
