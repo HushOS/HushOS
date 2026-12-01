@@ -385,7 +385,9 @@ struct TextEditorScreen: View {
                 ZStack {
                     sourceAndPreview(PlainTextView(box: editor, text: editor.opening, editable: draft == nil, onChange: {
                         textChanged()
-                        // Typed in the Text tab: the table is read, and its limits asked, again when it shows.
+                        // Typed in the Text tab: the table is read, and its limits asked, again when it shows. A table
+                        // edit's own change leaves the table it was made in, which is current (tableEdit asks the limits).
+                        guard !editor.applyingTable else { return }
                         tableDoc = nil
                         if table != nil { tableFitsNow = true }
                     }, onScroll: sourceScrolled))
@@ -1301,20 +1303,42 @@ private extension View {
         view.scrollRangeToVisible(view.selectedRange)
     }
 
+    /* A table edit is being made to the text: its change is the table's, so the table it was made in stays current. */
+    private(set) var applyingTable = false
+
     /*
      * A table's change (UTF-16 units, as the text view counts them) made to the text as one edit the person can undo. The
      * table's line breaks are LF already, so nothing in it is converted on the way in.
      */
     func apply(_ change: TableChange) {
+        // The table's own change: the text view tells it as a change, which is not typing in the Text tab.
+        applyingTable = true
+        defer { applyingTable = false }
         guard let view else {
             opening = TableEditing.applied(change, to: opening)
             return
         }
-        let range = TableEditing.range(of: change)
-        guard let start = view.position(from: view.beginningOfDocument, offset: range.location),
-              let end = view.position(from: start, offset: range.length),
-              let replaced = view.textRange(from: start, to: end) else { return }
-        view.replace(replaced, withText: change.insert)
+        write(view, TableEditing.range(of: change), change.insert)
+    }
+
+    /*
+     * Written to the text storage as it is, never through the text input system (`replace(_:withText:)`): on an iPhone
+     * that had been typed in, that path turned a table's straight quotes into curly ones, which end no quoted cell, so a
+     * cell's line break became a row's. One step of the view's undo (its redo too), told to the delegate as typing is.
+     */
+    private func write(_ view: UITextView, _ range: NSRange, _ text: String) {
+        let storage = view.textStorage
+        guard NSMaxRange(range) <= storage.length else { return }
+        let before = storage.attributedSubstring(from: range).string
+        storage.beginEditing()
+        storage.replaceCharacters(in: range, with: NSAttributedString(string: text, attributes: view.typingAttributes))
+        storage.endEditing()
+        let written = NSRange(location: range.location, length: (text as NSString).length)
+        view.selectedRange = NSRange(location: NSMaxRange(written), length: 0)
+        view.undoManager?.registerUndo(withTarget: view) { [weak self] view in
+            MainActor.assumeIsolated { self?.write(view, written, before) }
+        }
+        view.delegate?.textViewDidChange?(view)
     }
 
     /* Emptied, the view kept (Open theirs puts their text in it). */
