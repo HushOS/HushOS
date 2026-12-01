@@ -1,0 +1,21 @@
+apps/android/scripts/play-publish.sh
+  s_c60e24772e04af::t_a0717b27d307fb 142-151
+apps/android/scripts/release-apk.sh
+  s_c60e24772e04af::t_09d21a76c56439 105-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "608483ddde076c281f757e8f8083af719ed39591",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
