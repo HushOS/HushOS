@@ -1,0 +1,28 @@
+apps/web/src/content/security.mdx
+  s_edf0cff311c880::t_8c0908319ce7f6 239,279
+apps/web/src/lib/site/compare.ts
+  s_edf0cff311c880::t_4c8762186b9375 96,170,570
+apps/web/src/routes/llms[.]txt.ts
+  s_edf0cff311c880::t_57eb9497c16166 53,57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5cd16c858f89b9f503428b06a8af5e53c92e9313",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  },
+  "sessions": {
+    "s_edf0cff311c880": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd54cb6d-c356-455d-ad50-1cbd8f43dfb5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
