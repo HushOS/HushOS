@@ -48,6 +48,11 @@ const dryRun = process.env.DRY_RUN === '1';
 const supersede = process.env.SUPERSEDE === '1';
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`VERSION ${version} is not X.Y.Z.`);
 if (!/^\d+$/.test(build)) throw new Error(`BUILD ${build} is not a number.`);
+// SUPERSEDE keeps an earlier version's What's New after this release's, which must be given.
+if (supersede && !whatsNew)
+    throw new Error(
+        `SUPERSEDE needs WHATS_NEW: ${version}'s changes, put before the earlier lines.`,
+    );
 if (whatsNew.length > 4000)
     throw new Error('WHATS_NEW is longer than App Store Connect takes (4,000 characters).');
 
@@ -251,12 +256,8 @@ if (!planned && !whatsNew) throw new Error(`Version ${version} is new: set WHATS
 // lines follow WHATS_NEW, those not already in it, as they were written: people never got that
 // release. That holds on this release's version too, so a run again after one that renumbered it
 // and failed merges again to the same text, or to the right one if the notes write was what failed.
-// WHATS_NEW is then required, so no retry submits the earlier release's notes alone. Without
-// SUPERSEDE, WHATS_NEW replaces the text: that is how it is corrected.
-if (supersede && planned && !whatsNew)
-    throw new Error(
-        `SUPERSEDE keeps version ${named(planned)}'s What's New after WHATS_NEW: set WHATS_NEW to ${version}'s changes.`,
-    );
+// WHATS_NEW is required with it (checked at the start), so no retry submits the earlier release's
+// notes alone. Without SUPERSEDE, WHATS_NEW replaces the text: that is how it is corrected.
 const localizations = planned
     ? await list(`/v1/appStoreVersions/${planned.id}/appStoreVersionLocalizations`)
     : [];

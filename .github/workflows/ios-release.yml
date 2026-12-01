@@ -39,7 +39,7 @@ on:
                 options: [upload, ipa, dry-run, submit]
                 default: upload
             whats-new:
-                description: What's New in This Version, for submit (may be left out if the version already has it).
+                description: What's New in This Version, for submit (may be left out if the version already has it, but not with supersede).
                 type: string
                 default: ''
             supersede:
