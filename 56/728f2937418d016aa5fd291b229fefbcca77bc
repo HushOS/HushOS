@@ -1,0 +1,82 @@
+e2e/editing-tables.spec.ts
+  s_c60e24772e04af::t_d13261e185462c 1-148
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/TableEditing.swift
+  s_c60e24772e04af::t_22f6e2a5c21e6d 1-60
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/TableEditingTests.swift
+  s_c60e24772e04af::t_8ea4deea5ac6d9 1-163
+crates/hushos-core/tests/table_edit.rs
+  s_c60e24772e04af::t_1d07254b22e290 1-240
+  s_c60e24772e04af::t_1939100e293c74 241-261
+apps/ios/App/Viewers/TableGridView.swift
+  s_c60e24772e04af::t_f4134a65a5613f 1-266
+crates/hushos-core/src/tools/table_edit.rs
+  s_c60e24772e04af::t_f0de2f140f7ff9 1-859
+  s_c60e24772e04af::t_8f76d57c0caafb 860-868
+apps/web/src/lib/editor/table-edit.ts
+  s_c60e24772e04af::t_ebb2912ad132a0 1-608,610
+  s_c60e24772e04af::t_516635978e8309 609,611-651
+apps/web/src/components/drive/viewers/table-grid.tsx
+  s_c60e24772e04af::t_a3c075c3eca781 1-429,432-433,437-438,448
+  s_c60e24772e04af::t_bbd410bbdaf540 430-431,434-436,439-447,449-455
+apps/web/src/lib/editor/table-edit.test.ts
+  s_c60e24772e04af::t_2f4c2ad9fffbd8 1-271
+  s_c60e24772e04af::t_69555dfcd306b0 272
+apps/android/AGENTS.md
+  s_c60e24772e04af::t_0b019b8bea2a8e 386
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/TableEditing.kt
+  s_c60e24772e04af::t_60a504f40f7cbf 1-62
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TableGrid.kt
+  s_c60e24772e04af::t_34414b350652b9 1-219
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_c60e24772e04af::t_848e2a4faf4a02 77,79,103-104,214-216,285-341,546,548-552,558-559,568,601-605,624,633-634,682,692,858-859,982-989,1028-1030,1032-1040
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/TableEditingTest.kt
+  s_c60e24772e04af::t_1b2ff88722eb3f 1-149
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_f725d8fc5a3ca3 263
+apps/ios/App/Viewers/TextEditorView.swift
+  s_c60e24772e04af::t_2d3e94553b43cc 83-90,364,369-371,374-387,502-568,653,668-669,704-707,802-805,811-813,861,915,951-953,976,978,1097-1098,1162-1164,1263-1278
+apps/web/package.json
+  s_c60e24772e04af::t_bff6f5f521a6ba 97
+apps/web/src/components/drive/viewers/text-editor.tsx
+  s_c60e24772e04af::t_b21762a2ecb3da 118-124,143-147,194-195,242-244,520-524,658-664,817-830,1325,1396,1594-1596,1628-1654,1747,1749,1752-1760,1781,1784-1795
+apps/web/src/content/roadmap.ts
+  s_c60e24772e04af::t_74abd7bc5d106c 284
+apps/web/src/content/security.mdx
+  s_c60e24772e04af::t_859afa630e486e 361
+apps/web/src/lib/editor/text-edit.ts
+  s_c60e24772e04af::t_d8210cbf15b0ff 208-213,215,222,226,288-290,297
+bun.lock
+  s_c60e24772e04af::t_00aeb2cfd634e1 103,2016-2017
+crates/hushos-core/fixtures/table-edit-cases.json
+  s_c60e24772e04af::t_86402b6315cff4 1-1258
+crates/hushos-core/fixtures/text-edit-cases.json
+  s_c60e24772e04af::t_e0f9ab49ac2594 1115-1119
+crates/hushos-core/src/lib.rs
+  s_c60e24772e04af::t_a43d3841639827 71-74
+crates/hushos-core/src/tools.rs
+  s_c60e24772e04af::t_3c8e7638c9a0f9 1,7
+crates/hushos-core/src/tools/text_edit.rs
+  s_c60e24772e04af::t_0c32b7a9aed127 180-191,322-328,513-518
+docs/editing-design.md
+  s_c60e24772e04af::t_d0b0be985a7fcb 115,193-208
+e2e/editing-preview.spec.ts
+  s_c60e24772e04af::t_56fe7ee8fef0f2 30,70-72,94
+e2e/editing.ts
+  s_c60e24772e04af::t_c09680d06a4115 8-9,27-29,33,134-150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "56728f2937418d016aa5fd291b229fefbcca77bc",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
