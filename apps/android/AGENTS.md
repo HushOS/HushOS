@@ -202,7 +202,11 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
     - only on a server with notifications and a usable relay, where notifications are allowed already (before Android 13, switched off since, or a sign-out and back in) the app asks in its own words instead (an `AlertDialog`, "Turn on notifications?", Turn on / Not now), and only Turn on registers;
     - the record is `push-asked.json` in the app's files (an account file) with the marks `ASKED`, `RETRY` (a yes whose registration failed, made once per start: `PushAsk.retried`) and `DECIDED` (the switch, either way), changed only by compare-and-set. The relay waiting for the answer survives a rotation (`rememberSaveable`). Tests: `PushAskTest`.
 - `AccountStore.of(context)` calls `PushNotifications.forget`: the registration goes, its handle is held for deletion, the push notices are taken down and the FCM token deleted.
-- Taps reach `MainActivity` as `com.hushos.app.push.OPEN:<devices|shared:false|families|app>`.
+- Taps reach `MainActivity` as `com.hushos.app.push.OPEN:<devices|shared:false|families|app>`, written and read by `PushOpening` (`data/platform/PushNotifications.kt`, iOS's `PushOpening`).
+    - A `family-waiting` event carries its family and who waits (`PushEvent.waitingUserId`, null on older events) as the intent's `GROUP`/`WAITING` extras (`PushOpening.LetIn`), lowercase UUIDs only; anything else opens less (the families, or the app as it was).
+    - Like the web's deep link, only the family the account is in opens Let them in (`noticeLanding`, route 2 read first if it hasn't been): a notice for another family lands on the account's own family page (or Account when it is in none), the person named ignored.
+    - The tap's request is `letin:<group>:<waiting or nothing>`: Account opens the family's page (`AccountScreen`, `PushOpening.fromRequest`) and `FamiliesModel.openLetIn` keeps the ask (`letInOpening`) until the family's waiting list is read, then opens Let them in for whoever `letInTarget` picks (the one named, or with none named the oldest who can be let in, never someone `inFamily`). Nobody waiting any more: the page as it is. A family this account doesn't manage drops the ask (`dropOpening`).
+    - Tests: `PushOpeningTest`, `FamilyManageTest.aTappedNoticeOpensLetInForTheRightPerson`, `FamilyManageModelTest.aTappedWaitingNoticeOpensLetInForWhoItNames`.
 
 ### Two-step sign-in
 
@@ -998,6 +1002,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 
 - `data/families/GroupsApi.kt` reads routes 2, 3, 5, 6, 14, 15, 23 and 25, and sends the managing routes (see [Managing members](#managing-members-invite-and-let-them-in)).
 - `GroupsApiError`: status 0 is no answer. Only a 404 `not-member` wipes.
+- Every group request (`call` and `raw`) carries `HushOS-Group-Write: 3` (`GROUP_WRITE`), the web's family-write number: the server refuses an admission whose signed invitation gives roles from an older client with 426 `unsupported`, said as "Update HushOS to do this." (`callWords`). Test: `FamilyManageTest.anUnknownOutcomeResendsTheSameBytes`.
 - `sendCall` answers a `CallAnswer` (status 0 is no answer) and never throws for a refusal.
 
 ### Sync and records
@@ -1231,25 +1236,27 @@ Follows the web's `walks.ts` and runRotation's family case. Code: `data/families
 
 - Routes used to manage a family:
 
-| Route  | Use                                              | Where                 |
-| ------ | ------------------------------------------------ | --------------------- |
-| 7      | Mark the departed left                           | `markDepartedLeft`    |
-| 8      | Key seal                                         | `GroupsApi`           |
-| 11     | Invite, never with roles                         | `GroupsApi`           |
-| 12, 13 | Open invitations, cancel                         | `GroupsApi`           |
-| 16     | Pending, the served identity as `PublicIdentity` | `GroupsApi`           |
-| 17     | Admit                                            | `GroupsApi`           |
-| 18     | PATCH, for roles                                 | `GroupsApi`           |
-| 19     | Remove a member                                  | `removeMember`        |
-| 20     | Leave                                            | `GroupsApi.leave`     |
-| 22     | Grants                                           | `GroupsApi`           |
-| 24     | Key replacement                                  | `replaceKeys`         |
-| 26     | Turn down                                        | `GroupsApi`           |
-| 27     | Hold                                             | `removeMember`        |
-| 28     | Previous root repair                             | `repairPreviousRoots` |
-| 29     | A folder to gather for rotation                  | `gather`              |
-| 30     | Delete a family folder                           | `deleteFolder`        |
+| Route  | Use                                            | Where                 |
+| ------ | ---------------------------------------------- | --------------------- |
+| 7      | Mark the departed left                         | `markDepartedLeft`    |
+| 8      | Key seal                                       | `GroupsApi`           |
+| 11     | Invite, with roles and the signed statement    | `GroupsApi`           |
+| 12, 13 | Open invitations, cancel                       | `GroupsApi`           |
+| 16     | Pending, served identity and signed invitation | `GroupsApi`           |
+| 17     | Admit                                          | `GroupsApi`           |
+| 18     | PATCH, for roles                               | `GroupsApi`           |
+| 19     | Remove a member                                | `removeMember`        |
+| 20     | Leave                                          | `GroupsApi.leave`     |
+| 22     | Grants                                         | `GroupsApi`           |
+| 24     | Key replacement                                | `replaceKeys`         |
+| 26     | Turn down                                      | `GroupsApi`           |
+| 27     | Hold                                           | `removeMember`        |
+| 28     | Previous root repair                           | `repairPreviousRoots` |
+| 29     | A folder to gather for rotation                | `gather`              |
+| 30     | Delete a family folder                         | `deleteFolder`        |
 
+- Invite someone: `FamilySync.invite(summary, email, manages)` (the web's signedInvitation).
+    - The id is a fresh lowercase UUID picked here; the family is synced first in its turn (the ledger may hold nothing committed, or not even the account open, before the first sync), then the core's `invitation_sign` signs the statement for it with roles `[members]` (Let them manage the family) or none and its expiry (`expiresAt`: now + 7 days in whole seconds, `INVITATION_SECONDS`, computed once per send; the server refuses one more than 5 minutes off its own and expires the row at that second), and route 11 sends `email`, `roles`, `id`, `statement` and `signature`. `SyncFirst` syncs once more; a non-manager is the core's `NOT_MANAGER`.
 - Let them in: `letIn` in `data/families/FamilyManage.kt`.
     - It pins the newcomer first-seen (`firstSeen: "family"`) from route 16's identity, or hands back `Changed` for the account-change notice (`FamilyHost.accountChangedFor`).
     - It sends that person's kept entry first (`sendKept(only =)`). Another person's is `Other` and untouched.
@@ -1258,11 +1265,15 @@ Follows the web's `walks.ts` and runRotation's family case. Code: `data/families
 - Staging an admission:
     - the family synced first, in the same turn;
     - route 3's head checked against the chain that sync accepted, and synced again if another manager's change landed in between;
-    - the person's keys read afresh from route 16, so a row drawn before their account changed, and this phone's Continue, never stage the old ones;
+    - the person's keys and invitation read afresh from route 16, so a row drawn before their account changed, and this phone's Continue, never stage the old ones;
+    - their invitation handed to `admit_body` as an `AdmitInvitation` (`admitInvitation`: route 16's id, statement and signature, the inviter's ML-DSA key from route 6, the address route 16 shows, and `now` from `FamilySync.now` in whole seconds, read in the family's turn right before `admit_body`, after the sync and any key opening: a statement at or past its expiry gives nothing), roles always empty. The core applies the roles the statement gives on the committed chain and, for `members`, seals the family's key to them in the same call (`keySeal`). One that doesn't verify (another family, invitation or address, changed, an inviter who isn't a manager or whose account is gone) admits a plain member, no second question;
     - the group key opened when the core asks.
 - The core does not check `expectedRevision` against its chain, so the head check is the only guard.
 - The core lets in over a first-seen pin (see `crates/hushos-core/AGENTS.md`).
-- Route 16 rows whose served identity doesn't read whole fail the list. Route 3 without a head refuses staging.
+- Route 16 rows whose served identity or invitation doesn't read whole fail the list. Route 3 without a head refuses staging.
+- `letIn(shown =)`: the roles the dialog said. A newly staged admission is read back before the outbox's first write (`stageCall(vet =)`, `stagedRoles`: the body's `roster.statement` through `rosterParse`, the newcomer's entry); other roles than shown are never written (so no stop or resume can send them) and say "What {first}’s invitation gives has changed. Open Let them in again." (`invitationChanged`). A kept entry sent again goes as signed.
+- What the invitation gives, for the dialog: `FamilySync.invitedRoles` (the core's `invited_roles` over route 6's inviter key). A statement served that doesn't verify is logged (`Log.w`, `HushOSFamilies`) and gives none; the person is never alarmed.
+- Tests: `FamilyManageTest.aSignedInvitationToManageAdmitsAManagerWithTheFamilysKey`, `anInvitationThatDoesntCheckOutAdmitsAPlainMember`, `anInvitationAdmittedAtItsExpiryAdmitsAPlainMember` (`FamilyFixture.phone(now =)` sets the clock), `anAdmissionGivingOtherRolesThanShownIsNeverSent`, `theClockIsReadWhenTheAdmissionIsStaged`.
 - A kept admission for keys the account has since replaced is `OtherKeys`: held, never sent. Let them in offers to drop it (`dropKeptAdmission`).
 - Let them in that meets `stale` and finds the person off route 16 is a landing only when the synced member list has them active (`admittedNow`).
     - A list read without them says they aren't waiting any more (another manager turned them down).
@@ -1285,6 +1296,9 @@ Follows the web's `walks.ts` and runRotation's family case. Code: `data/families
 
 - The family page shows Invite someone and Waiting to join to a manager (`FamiliesModel.manages`: own entry with `members`), and Invitations under the members.
 - The invite, turn-down and cancel dialogs are the model's (`InviteAsk`, `turningDown`, `cancelling`).
+- The invite dialog has a Let them manage the family switch row (`InviteAsk.manages`, `inviteManages`), with "They’ll manage the family once they’re in." under it when on.
+- Let them in on a waiting row asks once (`LetInAsk`, `askLetIn`/`confirmLetIn`/`dismissLetIn`, `LetInDialog`): "Let {first} in?", "{Name} ({email}) joins {family} and gets the family folders.", plus "{first} will manage the family." only when `invitedRoles` gives `members`. It shows once that check answered (`LetInAsk.roles`). A check that fails (route 6 or the core) shows "HushOS couldn’t check this invitation right now." with Try again (`failed`, `retryLetIn`), and Let them in stays disabled until a check answers. Cancel / Let them in.
+- A Let them in that lands says "{first} is in {family}", and ". {first} manages the family." after it when the member list synced after the admission gives them `members` (`letInWords`).
 - The invite address lives in the model's `InviteAsk`.
     - Never `rememberSaveable`, which would keep it in the saved-state bundle outside the account wipe.
 - A 401 from invite, Not now or Cancel invitation goes to `lostSession`.
@@ -1293,8 +1307,6 @@ Follows the web's `walks.ts` and runRotation's family case. Code: `data/families
     - An accepted invitation changes who waits, not the member list.
 - A kept Let them in says "Saved on this device." and its reason in the existing words (no answer, a rate limit, grants still owed), never a promise.
 - Not built yet:
-    - the invite's Let them manage the family;
-    - Check it's {first} first on a waiting row;
     - the automatic Let them in after Continue (the manager presses it again);
     - seats and the join code.
 
@@ -1312,14 +1324,9 @@ Follows the web's MemberList.
 
 - A manager's member-row menu adds Let them manage the family / Stop them managing the family.
 - For the organizer it adds Make them the organizer.
-- Each is confirmed with the web's RoleConfirm words (`RoleAsk`, `RoleKind`, `FamiliesModel.askRole`/`confirmRole`, `RoleConfirmDialog`).
-- Let them manage the family and Make them the organizer, for someone this phone hasn't verified, ask Check it's {first} first (`CheckFirstDialog`; the web's `needsCheckFor`).
-    - It opens the same check as the row (`personalCheck`: their own words when their account changed).
-- Before staging either promotion, `callFor(check =)` reads their standing again from the settings and this device's guard, over the member list just synced (`memberStandings`).
-    - Anything but Verified is `RoleEnd.CheckFirst`.
-    - A guard that can't be read throws, and nothing is signed.
-- The core's `roles_body` refuses an unchecked `members` grant too.
-    - Billing is the app's check alone, as on the web: the worker's rule covers `members` only.
+- Each is confirmed once with the web's RoleConfirm words (`RoleAsk`, `RoleKind`, `FamiliesModel.askRole`/`confirmRole`, `RoleConfirmDialog`), and goes.
+- No role waits for a check of their words: the manager rule was dropped 2026-12-01 (`docs/optional-verification.md` 3.6), in the core's `roles_body` too. Check it's {first} stays optional in the member row's menu (`personalCheck`: their own words when their account changed).
+    - Tests: `FamilyRolesTest.managingTheFamilyNeedsNoCheckAndSealsTheKeyToThem`, `theHandoverNeedsNoCheckEither`; `FamilyManageModelTest.managingTheFamilyIsConfirmedOnceAndLandsWithoutACheck`.
 - `changeRole` (route 18, PATCH, `roles_body`):
     - Grant seals the key to them.
     - Take carries the succession and seals the new key to every manager who stays.

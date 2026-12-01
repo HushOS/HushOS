@@ -6,8 +6,8 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui/toast';
-import { familyKeys } from '@/lib/families/families';
-import { keepInvitedRole } from '@/lib/families/family-pending';
+import { familyContext, familyKeys } from '@/lib/families/families';
+import { signedInvitation } from '@/lib/families/family-trust';
 import { GroupApiError, groupsApi } from '@/lib/groups/api';
 import { errorCopy } from '@/lib/groups/copy';
 import { cue } from '@/lib/platform/sounds';
@@ -15,10 +15,10 @@ import { cue } from '@/lib/platform/sounds';
 /*
  * "Invite someone" (docs/optional-verification.md 6.8): the server mails a
  * link to the address. Accepting it does not let anyone in: they wait until a
- * manager lets them in, with no words on either side, always as a member.
- * Asked to manage the family, the role waits on this account's own record of
- * it (lib/families/family-pending.ts): once they're checked here, this account is
- * asked whether to give it (3.6, 6.8).
+ * manager lets them in, with no words on either side. The invitation goes with
+ * this account's signed statement of it (docs/groups-design.md 3.2), so "Let
+ * them manage the family" applies when any manager lets them in, with no
+ * second question.
  */
 export function InviteDialog({
     userId,
@@ -51,13 +51,9 @@ export function InviteDialog({
         setError('');
         setBadAddress(false);
         try {
-            const sent = await groupsApi.invite(groupId, address, manage ? ['members'] : []);
-            // Asked to manage the family: this account's own record of it (6.8), which is what
-            // later asks it, once they're let in and checked. Not saved, nothing is ever asked.
-            if (manage)
-                await keepInvitedRole(queryClient, userId, groupId, sent.id, address).catch(
-                    () => false,
-                );
+            const roles: 'members'[] = manage ? ['members'] : [];
+            const signed = await signedInvitation(familyContext(userId), groupId, address, roles);
+            await groupsApi.invite(groupId, address, roles, signed);
             cue('success');
             toast.add({ type: 'success', title: `Invitation sent to ${address}` });
             void queryClient.invalidateQueries({
@@ -136,7 +132,7 @@ export function InviteDialog({
                                 className="pl-[1.625rem] text-[13px] text-muted-foreground"
                                 data-manage-hint
                             >
-                                They can manage the family once you’ve checked it’s them.
+                                They’ll manage the family once they’re in.
                             </p>
                         )}
                     </div>

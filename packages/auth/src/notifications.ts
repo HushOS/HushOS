@@ -160,7 +160,7 @@ export async function notifyFamilyWaiting(groupId: string, waitingUserId: string
     await allEnded(
         holders
             .filter((userId) => userId !== waitingUserId)
-            .map((userId) => notify(userId, 'family-waiting', { groupId })),
+            .map((userId) => notify(userId, 'family-waiting', { groupId, waitingUserId })),
     );
 }
 

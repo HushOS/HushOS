@@ -31,6 +31,7 @@ import com.hushos.app.data.families.resumeOutbox
 import com.hushos.app.data.families.pending
 import com.hushos.app.data.families.invitations
 import com.hushos.app.data.families.letIn
+import com.hushos.app.data.families.invitedRoles
 import com.hushos.app.data.families.turnDown
 import com.hushos.app.data.families.cancelInvitation
 import com.hushos.app.data.families.invite
@@ -162,7 +163,26 @@ interface FamilyHost {
 
 /* Invite someone's dialog, kept by the model so a rotation or a fold redraws it as it was. */
 /* The address typed is the model's, never the screen's saved state: it goes with the session (reset), never into a bundle. */
-data class InviteAsk(val groupId: String, val busy: Boolean = false, val error: String? = null, val email: String = "")
+/* `manages`: Let them manage the family, which the invitation's signed statement asks for (`members`). */
+data class InviteAsk(val groupId: String, val busy: Boolean = false, val error: String? = null, val email: String = "", val manages: Boolean = false)
+
+/*
+ * Let them in, asked once for someone waiting (the web's Let them in dialog): `roles` is what their invitation's signed
+ * statement gives as this phone checks it, null until checked (the dialog shows once it is, or once the check failed:
+ * `failed`, with Try again, Let them in held back until a check answers).
+ */
+/* `check`: which check of the invitation this is, so a later one's (Try again) is never taken for an earlier one's. */
+data class LetInAsk(val groupId: String, val person: com.hushos.app.data.families.PendingPerson, val roles: List<com.hushos.core.GroupRole>? = null,
+                    val failed: Boolean = false, val check: Long = 0) {
+    /* Whether the dialog says they'll manage the family; null while unchecked. */
+    val manages: Boolean? get() = roles?.contains(com.hushos.core.GroupRole.MEMBERS)
+}
+
+/*
+ * A tapped "waiting to join" notice: whose Let them in opens once the family's waiting list is read (`waiting` null: whoever
+ * has waited longest and can be let in).
+ */
+data class LetInOpening(val groupId: String, val waiting: String?)
 
 /*
  * Which check of a member opens, from a row or from Check it's {first} first (6.10): their own twelve words when their
@@ -309,7 +329,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
         // A handover the app stopped in the middle of, finished: said as the web's Make them the organizer says it, and the
         // family read again so its page shows who the organizer is now.
-        // Any handover outcome (landed, refused, a check asked for) may have changed who holds billing part way.
+        // Any handover outcome (landed or refused) may have changed who holds billing part way.
         var handedOver = false
         val handed = { to: String, end: com.hushos.app.data.families.RoleEnd ->
             val who = names(to) ?: "They"
@@ -317,7 +337,6 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             if (gate.current(s)) when (end) {
                 com.hushos.app.data.families.RoleEnd.Landed -> model.notice("$who is the organizer", untilRead = false)
                 is com.hushos.app.data.families.RoleEnd.Refused -> model.notice("Couldn’t change that. ${end.words}", untilRead = true)
-                com.hushos.app.data.families.RoleEnd.CheckFirst -> model.notice("Couldn’t change that. ${com.hushos.app.data.families.CHECK_MANAGER_FIRST}", untilRead = true)
                 else -> {}
             }
         }
@@ -448,7 +467,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         failures.forEach { it.rethrowIfCancelled() }
         // A lost session from either read first, whatever the other's failure was.
         if (failures.any { it is NotAuthenticated }) { model.lostSession(); return }
-        pending.onSuccess { waiting[groupId] = it }
+        pending.onSuccess { waiting[groupId] = it; answerOpening(groupId, it) }
         open.onSuccess { invitations[groupId] = it }
         val failed = failures.firstOrNull()
         if (failed == null) managedErrors.remove(groupId) else managedErrors[groupId] = FamilyWords.error(failed)
@@ -464,10 +483,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     val managedErrors = mutableStateMapOf<String, String>()
 
     /*
-     * Let them in (6.8): one press, in the families' scope (the row may be redrawn meanwhile). What it came to is said on
+     * Let them in (6.8), once asked (confirmLetIn), in the families' scope (the row may be redrawn meanwhile). What it came to is said on
      * the row, or as a notice; an account that changed opens the changed-account notice first.
      */
-    fun letIn(groupId: String, person: com.hushos.app.data.families.PendingPerson, dropKept: Boolean = false) {
+    fun letIn(groupId: String, person: com.hushos.app.data.families.PendingPerson, dropKept: Boolean = false, shown: List<com.hushos.core.GroupRole>? = null) {
         val key = rowKey(groupId, person.userId)
         if (waitingRows[key]?.busy != null) return
         val summary = list?.firstOrNull { it.id == groupId } ?: return
@@ -478,7 +497,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         model.familyScope.launch {
             val result = gate.run(s) {
                 if (dropKept) s.owner.families.dropKeptAdmission(groupId, person.userId)
-                s.owner.families.letIn(summary, person)
+                s.owner.families.letIn(summary, person, shown)
             } ?: return@launch
             if (!gate.current(s)) return@launch
             sayCleared(s)
@@ -491,9 +510,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             waitingRows[key] = WaitingRow()
             when (outcome) {
                 com.hushos.app.data.families.LetIn.Landed -> {
-                    model.notice("$first is in ${summary.name}", untilRead = false)
                     reloadManaged(groupId, s)
                     refreshFamily(summary, session = s)
+                    if (!gate.current(s)) return@launch
+                    // Whether they manage it, as the member list this phone accepted after the admission says.
+                    val manages = (states[groupId] as? FamilyState.Accepted)?.view?.members
+                        ?.any { it.userId.equals(person.userId, ignoreCase = true) && "members" in it.roles } == true
+                    model.notice(letInWords(first, summary.name, manages), untilRead = false)
                 }
                 // Kept, and why it hasn't gone yet (no answer, a rate limit, grants still owed), never a promise.
                 is com.hushos.app.data.families.LetIn.Pending -> model.notice("Saved on this device. ${outcome.reason}", untilRead = false)
@@ -505,23 +528,19 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
     }
 
-    /* A role change confirming, the check its manager rule asks for first, and the row whose change is under way. */
+    /* A role change confirming, and the row whose change is under way. */
     var roleAsk by mutableStateOf<RoleAsk?>(null)
-        private set
-    var checkFirst by mutableStateOf<RoleAsk?>(null)
         private set
     var roleBusy by mutableStateOf<String?>(null)
         private set
 
     /*
-     * A role change from a member's row: Let them manage the family waits for a check of their words first when this
-     * phone hasn't verified them (the manager rule, 3.6; the core refuses it anyway); everything else is confirmed.
+     * A role change from a member's row, confirmed once (RoleConfirm). No role waits for a check of their words (the manager
+     * rule was dropped 2026-12-01): Check it's {first} stays optional, in the member's menu.
      */
-    fun askRole(ask: RoleAsk, verified: Boolean) {
+    fun askRole(ask: RoleAsk) {
         if (roleBusy != null) return
-        // Both promotions wait for a check (the web's needsCheckFor): managing holds the family's key, and the organizer
-        // runs its plan. The data layer reads their standing again before anything is signed.
-        if ((ask.kind == RoleKind.MANAGE || ask.kind == RoleKind.ORGANIZER) && !verified) checkFirst = ask else roleAsk = ask
+        roleAsk = ask
     }
 
     fun dismissRole() { roleAsk = null }
@@ -537,7 +556,6 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     private fun memberName(userId: String): String? =
         (details.values.flatMap { it.members }.firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name
             ?: waiting.values.flatten().firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name)?.let { com.hushos.app.data.trust.firstNameOf(it) }
-    fun dismissCheckFirst() { checkFirst = null }
 
     /* The confirmed change, in the families' scope: said once it lands, kept here when no answer came. */
     fun confirmRole() {
@@ -585,7 +603,6 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 is com.hushos.app.data.families.RoleEnd.Pending -> model.notice("Saved on this device. ${outcome.reason}", untilRead = false)
                 is com.hushos.app.data.families.RoleEnd.Refused -> model.notice("Couldn’t change that. ${outcome.words}", untilRead = false)
                 is com.hushos.app.data.families.RoleEnd.Waiting -> model.notice("Couldn’t change that. ${outcome.words}", untilRead = false)
-                com.hushos.app.data.families.RoleEnd.CheckFirst -> checkFirst = ask
                 com.hushos.app.data.families.RoleEnd.Wiped -> refreshFamilies(force = true, session = s)
             }
         }
@@ -859,21 +876,97 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
     }
 
+    /* Let them in's dialog on screen (asked once per press), and a tapped notice's ask waiting for its family's list. */
+    var lettingIn by mutableStateOf<LetInAsk?>(null)
+        private set
+    var letInOpening by mutableStateOf<LetInOpening?>(null)
+        private set
+
+    /*
+     * Let them in on a waiting person's row: the dialog, once this phone has checked what their invitation gives. A check
+     * that fails (the inviter's keys not read, no answer) says so calmly with Try again, and Let them in waits for a check
+     * that answers: the dialog never guesses what they'll get. A lost session goes where every other one does.
+     */
+    fun askLetIn(groupId: String, person: com.hushos.app.data.families.PendingPerson) {
+        if (person.inFamily || waitingRows[rowKey(groupId, person.userId)]?.busy != null) return
+        checkLetIn(LetInAsk(groupId, person))
+    }
+
+    /* Try again, after a check of the invitation that failed. */
+    fun retryLetIn() {
+        val ask = lettingIn?.takeIf { it.failed } ?: return
+        // The dialog stays up, its line and Try again with it, until this check answers.
+        checkLetIn(LetInAsk(ask.groupId, ask.person, failed = true))
+    }
+
+    private val letInChecks = java.util.concurrent.atomic.AtomicLong()
+
+    private fun checkLetIn(given: LetInAsk) {
+        val s = begin() ?: return
+        val ask = given.copy(check = letInChecks.incrementAndGet())
+        lettingIn = ask
+        model.familyScope.launch {
+            val roles = gate.run(s) { s.owner.families.invitedRoles(ask.groupId, ask.person) } ?: return@launch
+            if (!gate.current(s)) return@launch
+            val error = roles.exceptionOrNull()
+            error?.rethrowIfCancelled()
+            if (error is NotAuthenticated) { lettingIn = null; model.lostSession(); return@launch }
+            // Closed, or another person's asked for, meanwhile: left as it is.
+            if (lettingIn != ask) return@launch
+            lettingIn = roles.fold({ ask.copy(roles = it, failed = false) }, { ask.copy(failed = true) })
+        }
+    }
+
+    fun dismissLetIn() { lettingIn = null }
+
+    /* Let them in, from the dialog: no second question. Held back until the invitation's check answered. */
+    fun confirmLetIn() {
+        val ask = lettingIn?.takeIf { it.roles != null } ?: return
+        lettingIn = null
+        letIn(ask.groupId, ask.person, shown = ask.roles)
+    }
+
+    /*
+     * A tapped "waiting to join" notice: Let them in opens for whoever it names once the family's waiting list is read (the
+     * page asks for it when it opens; one on screen already reads it again here).
+     */
+    fun openLetIn(groupId: String, waiting: String?) {
+        // Never for a family this account isn't in (as route 2 lists it): nothing kept to open later.
+        if (!noticeLanding(list, groupId).letIn) return
+        letInOpening = LetInOpening(groupId.lowercase(), waiting?.lowercase())
+        if (!manages(groupId)) return
+        val s = begin() ?: return
+        model.familyScope.launch { loadManaged(groupId, s) }
+    }
+
+    /* The family's page found this account doesn't manage it: a notice's ask for it is let go of, never opened later. */
+    fun dropOpening(groupId: String) { if (letInOpening?.groupId == groupId.lowercase()) letInOpening = null }
+
+    /* The waiting list just read answers a notice's ask once: their Let them in, or (gone meanwhile) the page as it is. */
+    private fun answerOpening(groupId: String, people: List<com.hushos.app.data.families.PendingPerson>) {
+        val opening = letInOpening?.takeIf { it.groupId == groupId.lowercase() } ?: return
+        letInOpening = null
+        com.hushos.app.data.families.letInTarget(people, opening.waiting)?.let { askLetIn(groupId, it) }
+    }
+
     /* Invite someone's dialog: opened, closed (never while sending), and sent. */
     fun askInvite(groupId: String) { if (inviting?.busy != true) inviting = InviteAsk(groupId) }
     fun dismissInvite() { if (inviting?.busy != true) inviting = null }
     /* The address as typed (never while sending), clearing the last refusal. */
     fun typeInvite(email: String) { inviting = inviting?.takeIf { !it.busy }?.copy(email = email, error = null) ?: inviting }
+    /* Let them manage the family, switched (never while sending). */
+    fun inviteManages(on: Boolean) { inviting = inviting?.takeIf { !it.busy }?.copy(manages = on) ?: inviting }
 
     fun sendInvite() {
         val ask = inviting ?: return
         if (ask.busy || ask.email.isBlank()) return
+        val summary = list?.firstOrNull { it.id == ask.groupId } ?: return
         val s = begin() ?: return
         val address = ask.email.trim()
         supersedeLoads(ask.groupId)
         inviting = ask.copy(busy = true, error = null)
         model.familyScope.launch {
-            val result = gate.run(s) { s.owner.families.invite(ask.groupId, address) } ?: return@launch
+            val result = gate.run(s) { s.owner.families.invite(summary, address, ask.manages) } ?: return@launch
             if (!gate.current(s) || inviting?.groupId != ask.groupId) return@launch
             result.onSuccess {
                 inviting = null
@@ -1663,7 +1756,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         checkedAt.clear(); joining.clear(); syncedAt = 0L; folders = FamilyFolders(); held = null; heldStack = emptyMap(); shownRevision.clear()
         walks.clear(); walking.clear(); walkEnded.clear(); leaving = null; leftFamily = null
         waiting.clear(); invitations.clear(); managedErrors.clear(); managedLoads.clear(); waitingRows.clear(); inviting = null; turningDown = null; cancelling = null
-        roleAsk = null; checkFirst = null; roleBusy = null
+        roleAsk = null; roleBusy = null; lettingIn = null; letInOpening = null
         // The notices went with the session: what is still kept on disk is said again by the next one.
         saidEnds.clear()
         // A removal or deletion under way belongs to the session that ended: never left running, or asked, into the next one.
@@ -1843,6 +1936,25 @@ fun walkWords(error: Throwable): String = when (error) {
     is com.hushos.app.data.drive.ApiError -> error.message ?: "The rotation could not finish. Try again."
     else -> FamilyWords.error(error)
 }
+
+/*
+ * Where a tapped "waiting to join" notice lands (the web's deep link, which carries the event's family): a family the account
+ * is in. Let them in opens only when that is the notice's own family; a notice for a family it isn't in (left since, or
+ * from an earlier one) lands on the family it is in, or on Account when it is in none, the person named ignored. Route 2
+ * not read (no answer): the notice's family, where Let them in still waits for this account to manage it (openLetIn).
+ */
+data class NoticeLanding(val groupId: String?, val letIn: Boolean)
+
+fun noticeLanding(list: List<GroupSummary>?, groupId: String): NoticeLanding {
+    if (list == null) return NoticeLanding(groupId, true)
+    val active = list.filter { it.state == "active" }
+    if (active.any { it.id.equals(groupId, ignoreCase = true) }) return NoticeLanding(groupId.lowercase(), true)
+    return NoticeLanding(active.firstOrNull()?.id, false)
+}
+
+/* What a Let them in that landed says: in, and (their invitation gave it) that they manage the family now. */
+fun letInWords(first: String, family: String, manages: Boolean): String =
+    if (manages) "$first is in $family. $first manages the family." else "$first is in $family"
 
 /* Why an invitation wasn't sent, in the web's words (invite-dialog.tsx, copy.ts). */
 fun inviteWords(error: Throwable): String {

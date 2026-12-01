@@ -220,7 +220,6 @@ private fun FamilySync.rotatingCall(summary: GroupSummary, names: (String) -> St
         is Staged.Call -> Rotated.Sent(sendKept(summary, staged.kept, names = names))
         is Staged.Refused -> Rotated.Refused(staged.words, staged.retry)
         Staged.Wiped -> Rotated.Wiped
-        Staged.CheckFirst -> Rotated.Refused(CHECK_MANAGER_FIRST)
         Staged.Unchanged -> Rotated.Refused(UNCHANGED)
         Staged.Waiting -> Rotated.Waiting
     }
@@ -423,7 +422,6 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
             // A refusal that said nothing definite (the family couldn't be checked, kept changing) waits for the next open.
             is RoleEnd.Refused -> return if (demoted.retry) RemovalEnd.Pending(keptForLater(family)) else RemovalEnd.Failed(demoted.words)
             is RoleEnd.Waiting -> return RemovalEnd.Pending(keptForLater(family))
-            RoleEnd.CheckFirst -> return RemovalEnd.Failed("Nothing was changed.")
             RoleEnd.Wiped -> return RemovalEnd.Wiped
         }
         // Read again: the view from before would still say they manage the family.
@@ -624,7 +622,6 @@ fun FamilySync.createFolder(summary: GroupSummary, name: String): FolderEnd = ex
                 }
                 is Staged.Refused -> return@notMemberLetsGo FolderEnd.Refused(staged.words)
                 Staged.Wiped -> return@notMemberLetsGo FolderEnd.Wiped
-                Staged.CheckFirst -> return@notMemberLetsGo FolderEnd.Refused(CHECK_MANAGER_FIRST)
                 Staged.Unchanged -> return@notMemberLetsGo FolderEnd.Refused(UNCHANGED)
                 Staged.Waiting -> return@notMemberLetsGo FolderEnd.Refused(earlierWaiting(summary.name))
             }

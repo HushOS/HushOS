@@ -28,8 +28,8 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         let info = request.content.userInfo
         work = Task { [weak self] in
-            let notice = await PushNotifications.notice(for: info)
-            self?.finish(with: notice)
+            let shown = await PushNotifications.notice(for: info)
+            self?.finish(with: shown)
         }
     }
 
@@ -39,7 +39,7 @@ final class NotificationService: UNNotificationServiceExtension {
         finish(with: nil)
     }
 
-    private func finish(with notice: PushNotice?) {
+    private func finish(with shown: PushNotifications.Shown?) {
         let delivery: (((UNNotificationContent) -> Void), UNMutableNotificationContent)? = lock.withLock {
             guard let handler, let content else { return nil }
             self.handler = nil
@@ -47,7 +47,7 @@ final class NotificationService: UNNotificationServiceExtension {
             return (handler, content)
         }
         guard let (handler, content) = delivery else { return }
-        if let notice { NotificationService.write(notice, into: content) }
+        if let shown { PushNotifications.write(shown.notice, opening: shown.opening, into: content) }
         handler(content)
     }
 

@@ -70,7 +70,8 @@ export const notificationSchema = t.Union([
     t.Object({
         ...at,
         kind: t.Literal('family-waiting'),
-        data: t.Object({ groupId: uuid }),
+        // Who waits: absent on events recorded before it was.
+        data: t.Object({ groupId: uuid, waitingUserId: t.Optional(uuid) }),
     }),
 ]);
 

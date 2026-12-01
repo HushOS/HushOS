@@ -35,6 +35,7 @@
         "./drafts": "./src/account/drafts.ts",
         "./rollback-marks": "./src/trust/rollback-marks.ts",
         "./groups": "./src/groups/groups.ts",
+        "./invitation": "./src/groups/invitation.ts",
         "./group-trust": "./src/groups/group-trust.ts",
         "./group-trust/server": "./src/groups/group-trust-server.ts"
     },
@@ -43,7 +44,7 @@
         "test": "vitest run",
         "fixtures:core": "bun scripts/core-fixtures.ts",
         "fixtures:device-approval": "bun scripts/device-approval-fixtures.ts",
-        "fixtures:groups": "bun scripts/group-fixtures.ts && bun scripts/area-ledger-fixtures.ts && bun scripts/join-fixtures.ts && bun scripts/roster-call-fixtures.ts",
+        "fixtures:groups": "bun scripts/group-fixtures.ts && bun scripts/area-ledger-fixtures.ts && bun scripts/join-fixtures.ts && bun scripts/roster-call-fixtures.ts && bun scripts/invitation-fixtures.ts",
         "fuzz": "bun fuzz/run.ts",
         "fuzz:seeds": "bun fuzz/seeds.ts",
         "fuzz:diff": "cargo build -q --locked --release --manifest-path ../../crates/hushos-core/fuzz/Cargo.toml --example verdicts && vitest run --config fuzz/vitest.config.ts"

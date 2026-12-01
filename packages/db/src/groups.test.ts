@@ -3604,9 +3604,15 @@ describe('invitations', () => {
             })
             .where(eq(groupInvitations.tokenHash, lapsed));
         const old = await make('old@hushos.test', new Date(Date.now() + 86_400_000));
+        // Signed by its inviter: the statement holds a digest of the address.
         await db
             .update(groupInvitations)
-            .set({ state: 'revoked', updatedAt: new Date(Date.now() - 31 * 86_400_000) })
+            .set({
+                state: 'revoked',
+                updatedAt: new Date(Date.now() - 31 * 86_400_000),
+                statement: Buffer.from('["hushos/group/invite"]'),
+                signature: Buffer.alloc(3373, 7),
+            })
             .where(eq(groupInvitations.tokenHash, old));
         expect(await groups.cleanupInvitations()).toEqual({ expired: 1, forgotten: 1 });
         expect(await row(live)).toMatchObject({ state: 'open', email: 'live@hushos.test' });
@@ -3615,6 +3621,8 @@ describe('invitations', () => {
             state: 'revoked',
             email: null,
             normalizedEmail: null,
+            statement: null,
+            signature: null,
         });
         // Thirty days on, the lapsed one's address goes too.
         expect(

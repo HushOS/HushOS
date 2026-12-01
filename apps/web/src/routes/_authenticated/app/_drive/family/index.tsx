@@ -14,17 +14,35 @@ import {
 import { useBackFromCheckout, useCheckoutOpening } from '@/lib/families/family-checkout';
 import { errorCopy } from '@/lib/groups/copy';
 
+const LET_IN =
+    /^(next|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/;
+const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
 export const Route = createFileRoute('/_authenticated/app/_drive/family/')({
     head: () => ({ meta: [{ title: 'Family · HushOS' }] }),
     // Back from Polar's checkout: `checkout_id` says a plan is on its way. From Plans on a locked
     // device, from the pricing page, or after signing up for one: `create` is the family tier
     // chosen there, priced in `currency`.
+    // From a "waiting to join" notification: `letIn` is who waits (an account id), or `next`
+    // for whoever has waited longest; their Let them in opens on the page.
     validateSearch: (
         search: Record<string, unknown>,
-    ): { checkout_id?: string; create?: string; currency?: string } => ({
+    ): {
+        checkout_id?: string;
+        create?: string;
+        currency?: string;
+        letIn?: string;
+        group?: string;
+    } => ({
         ...(typeof search.checkout_id === 'string' ? { checkout_id: search.checkout_id } : {}),
         ...(typeof search.create === 'string' ? { create: search.create } : {}),
         ...(typeof search.currency === 'string' ? { currency: search.currency } : {}),
+        ...(typeof search.letIn === 'string' && LET_IN.test(search.letIn)
+            ? { letIn: search.letIn.toLowerCase() }
+            : {}),
+        ...(typeof search.group === 'string' && UUID.test(search.group)
+            ? { group: search.group.toLowerCase() }
+            : {}),
     }),
     component: FamilyRoute,
 });
@@ -39,7 +57,8 @@ export const Route = createFileRoute('/_authenticated/app/_drive/family/')({
 function FamilyRoute() {
     const { userId } = useDrive();
     const { user } = useRouteContext({ from: '/_authenticated' });
-    const { checkout_id: checkoutId, create, currency } = Route.useSearch();
+    const { checkout_id: checkoutId, create, currency, letIn, group } = Route.useSearch();
+    const navigate = Route.useNavigate();
     const families = useQuery(familiesQueryOptions(userId));
     // Read here, never started: the Drive runtime runs it.
     const pass = useQuery({ ...familiesSyncQueryOptions(userId), enabled: false });
@@ -69,6 +88,14 @@ function FamilyRoute() {
                 groupId={yours.id}
                 checkoutId={checkoutId}
                 appNotices={notices}
+                letIn={letIn}
+                letInGroup={group}
+                onLetInOpened={() =>
+                    void navigate({
+                        search: ({ letIn: _done, group: _family, ...rest }) => rest,
+                        replace: true,
+                    })
+                }
             />
         );
     return (

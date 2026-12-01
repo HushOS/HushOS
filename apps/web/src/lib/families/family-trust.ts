@@ -1,6 +1,7 @@
-import type { GroupRole, GroupView, PairCode } from '@hushos/crypto';
+import type { AdmitInvitation, GroupRole, GroupView, PairCode } from '@hushos/crypto';
 import { rosterDigest } from '@hushos/crypto/groups';
 import { entryCommitment, keyCommitment, pinTrust } from '@hushos/crypto/pins';
+import { INVITATION_DAYS } from '@hushos/groups/protocol';
 import type { QueryClient } from '@tanstack/react-query';
 import {
     addContact,
@@ -9,17 +10,16 @@ import {
     contactStandings,
     continueWith,
     lookupContact,
-    readSettingsForFamilies,
     saveFamilyCheck,
     type Pin,
 } from '@/lib/trust/contacts';
 import { pinOf } from '@/lib/families/family-pin';
 import type { GroupContext } from '@/lib/groups/context';
 import { memberJoinCode } from '@/lib/groups/join';
+import type { PendingPerson } from '@/lib/families/families';
 import { letIn } from '@/lib/groups/outbox';
-import { clearPendingRoles, invitedToManage } from '@/lib/families/family-pending';
 import { continueFoldIn } from '@/lib/groups/removal';
-import { fetchServed, syncGroup } from '@/lib/groups/sync';
+import { fetchIdentities, fetchServed, syncGroup } from '@/lib/groups/sync';
 
 /*
  * Who in a family this person checked, and the acts that change it, for the
@@ -32,9 +32,8 @@ import { fetchServed, syncGroup } from '@/lib/groups/sync';
 /*
  * How the member list reads a member (3.8): `verified` only when this
  * account's own verified pin of them (never a family's word) agrees with this
- * device's guard and names the very keys of their entry now, which is also
- * the manager rule (3.6); `changed` when the pin disagrees with the guard;
- * anything else `not-verified`.
+ * device's guard and names the very keys of their entry now; `changed` when
+ * the pin disagrees with the guard; anything else `not-verified`.
  */
 export type MemberStanding = 'verified' | 'not-verified' | 'changed';
 
@@ -70,14 +69,6 @@ export async function memberStanding(
     if ((await pinTrust(pin)) !== 'verified') return 'not-verified';
     const [held, named] = await Promise.all([keyCommitment(pin), entryCommitment(entry)]);
     return held !== null && held === named ? 'verified' : 'not-verified';
-}
-
-/* A role that needs a check first (3.6): managing the family, and being its organizer (6.9). */
-export function needsCheckFor(roles: readonly GroupRole[], next: readonly GroupRole[]) {
-    return (
-        (next.includes('members') && !roles.includes('members')) ||
-        (next.includes('billing') && !roles.includes('billing'))
-    );
 }
 
 /*
@@ -177,16 +168,84 @@ export async function pinForFamily(
 }
 
 /*
- * "Let them in" (6.8): one click. The newcomer pinned first-seen when this
- * account has no pin of them (or the one it holds), then the admission signed
- * over that pin and sent (letIn), always as a plain member: the roles the
- * server keeps for the invitation are only its word, so none of them is
- * signed in (3.6). A role is given afterwards: by the inviter's own record of
- * Invite someone, which asks once the person reads Verified on the inviter's
- * device (straight away when they are checked already), or by a manager's own
- * "Let them manage the family" or "Make them the organizer". `heldBack` says
- * whether this account asked them to manage the family and they are not
- * checked yet, for the page to say they can once they are.
+ * A waiting person's invitation as the worker checks it (docs/groups-design.md
+ * 3.2): the inviter's signed statement route 16 serves with them, the
+ * inviter's ML-DSA key as route 6 serves it, and the address this page shows
+ * for them. Null for an invitation nobody signed (an older client's), or one
+ * whose inviter the family no longer lists: either lets them in as a plain
+ * member.
+ */
+export async function admitInvitationOf(
+    ctx: GroupContext,
+    groupId: string,
+    person: Pick<PendingPerson, 'email' | 'invitation'>,
+): Promise<AdmitInvitation | null> {
+    const signed = person.invitation;
+    if (!signed?.invitedBy) return null;
+    const inviter = (await fetchIdentities(ctx, groupId)).get(signed.invitedBy)?.identity;
+    if (!inviter) return null;
+    return {
+        invitationId: signed.id,
+        statement: signed.statement,
+        signature: signed.signature,
+        inviterMlDsaPublicKey: inviter.mlDsaPublicKey,
+        email: person.email,
+        // A statement past its expiry gives nothing (an earlier invitation's, served again).
+        now: Math.floor(ctx.now().getTime() / 1000),
+    };
+}
+
+/*
+ * What Let them in will give `person` (6.8): the roles their invitation's
+ * statement gives on the member list this device committed, the worker's
+ * check, which the admission makes again. `refused` for a statement that does
+ * not hold (signed by no manager, for another family, invitation or address,
+ * or changed after signing): they go in as a plain member, nothing alarming is
+ * said, and it is reported as the integrity failure it is.
+ */
+export async function invitedRolesFor(
+    ctx: GroupContext,
+    groupId: string,
+    person: Pick<PendingPerson, 'email' | 'invitation'>,
+): Promise<{ roles: GroupRole[]; refused: boolean }> {
+    const invitation = await admitInvitationOf(ctx, groupId, person);
+    if (!invitation) {
+        // Signed, but by someone route 6 doesn't serve (their account is gone, or they are no
+        // longer in the family): nothing it says can be checked, so it is refused, not unsigned.
+        if (!person.invitation) return { roles: [], refused: false };
+        console.warn(
+            'An invitation’s signer could not be found on this family: let in as a plain member.',
+            { groupId, invitationId: person.invitation.id },
+        );
+        return { roles: [], refused: true };
+    }
+    // Checked on the member list this device committed: a page opened straight from a
+    // notification may not have synced the family yet, so it is synced first then.
+    const { roles } = await ctx
+        .rpc('groupInvitedRoles', { groupId, invitation })
+        .catch(async () => {
+            const synced = await syncGroup(ctx, groupId);
+            if (synced.status !== 'accepted')
+                throw new Error('HushOS couldn’t check this right now.');
+            return ctx.rpc('groupInvitedRoles', { groupId, invitation });
+        });
+    if (roles === null)
+        console.warn(
+            'An invitation’s statement did not check out on this device: let in as a plain member.',
+            { groupId, invitationId: invitation.invitationId },
+        );
+    return { roles: roles ?? [], refused: roles === null };
+}
+
+/*
+ * "Let them in" (6.8): the newcomer pinned first-seen when this account has
+ * no pin of them (or the one it holds), then the admission signed over that
+ * pin and sent (letIn) with their invitation's signed statement: the roles the
+ * inviter asked for (managing the family) go in with this admission, and the
+ * family's key is sealed to a new manager in the same call. The roles the
+ * server keeps for an invitation are only its word: the worker applies only
+ * what a manager on the committed chain signed, and a statement that does not
+ * hold is a plain member.
  */
 export async function letInWithoutWords(
     queryClient: QueryClient,
@@ -197,26 +256,56 @@ export async function letInWithoutWords(
         userId: string;
         email: string;
         identity: Parameters<typeof letIn>[2]['served'];
+        invitation?: PendingPerson['invitation'];
+        /* The roles the Let them in dialog said they get: an admission giving others is not sent. */
+        expectRoles?: readonly GroupRole[];
     },
 ) {
     const pinned = await pinForFamily(queryClient, userId, person);
     if (pinned.outcome === 'changed') return pinned;
-    const verified = (await pinTrust(pinned.pin)) === 'verified' && !pinned.pin.trustedVia;
+    const invitation = await admitInvitationOf(ctx, groupId, {
+        email: person.email,
+        invitation: person.invitation ?? null,
+    });
     const staged = await letIn(
         ctx,
         groupId,
-        { kind: 'admit', userId: person.userId, served: person.identity, roles: [] },
+        {
+            kind: 'admit',
+            userId: person.userId,
+            served: person.identity,
+            roles: [],
+            ...(invitation ? { invitation } : {}),
+        },
         pinned.pin,
+        person.expectRoles,
     );
-    const { settings } = await readSettingsForFamilies(userId);
-    return {
-        outcome: 'staged' as const,
-        staged,
-        heldBack:
-            !verified && invitedToManage(settings, groupId, person.email)
-                ? (['members'] as GroupRole[])
-                : [],
-    };
+    return { outcome: 'staged' as const, staged };
+}
+
+/*
+ * Invite someone (6.8): the invitation's id chosen here and the inviter's
+ * statement for it signed in the worker (groupInviteSign), as a manager on the
+ * committed chain, so whoever lets them in applies the roles asked for.
+ */
+export async function signedInvitation(
+    ctx: GroupContext,
+    groupId: string,
+    email: string,
+    roles: GroupRole[],
+) {
+    const id = crypto.randomUUID();
+    // The invitation lasts INVITATION_DAYS; route 11 makes it expire the second the statement names.
+    const expiresAt = Math.floor(ctx.now().getTime() / 1000) + INVITATION_DAYS * 24 * 60 * 60;
+    const input = { groupId, invitationId: id, email, roles, expiresAt };
+    // Signed on the member list this device committed: a tab that hasn't synced the family yet
+    // (opened on Invite someone straight away) syncs it first, as the Let them in check does.
+    const signed = await ctx.rpc('groupInviteSign', input).catch(async (error: unknown) => {
+        const synced = await syncGroup(ctx, groupId);
+        if (synced.status !== 'accepted') throw error;
+        return ctx.rpc('groupInviteSign', input);
+    });
+    return { id, ...signed };
 }
 
 /*
@@ -224,8 +313,8 @@ export async function letInWithoutWords(
  * HushOS serves now pinned (Continue on the contact, or first-seen when this
  * account had no pin of them), then one roster that writes them all into
  * their entries and gives every family folder new keys in the same change
- * (3.3). A manager among them keeps the role only over a verified pin;
- * otherwise it waits for a check (3.6).
+ * (3.3). A manager among them keeps the role only over a verified pin; any
+ * manager can give it back afterwards with Let them manage the family.
  */
 export async function continueMembers(
     queryClient: QueryClient,
@@ -251,19 +340,10 @@ export async function continueMembers(
             if (added.outcome === 'changed') await continueWith(queryClient, userId, added.change);
         }
     }
-    const staged = await continueFoldIn(
+    return continueFoldIn(
         ctx,
         groupId,
         members.map((member) => member.userId),
         names,
     );
-    // A role held back for them waited on a check of the keys they had: it goes with them (6.9).
-    if (staged.status === 'sent' && staged.outcome.status === 'landed')
-        await clearPendingRoles(
-            queryClient,
-            userId,
-            groupId,
-            members.map((member) => member.userId),
-        ).catch(() => false);
-    return staged;
 }

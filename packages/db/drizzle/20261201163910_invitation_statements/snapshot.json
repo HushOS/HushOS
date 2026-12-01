@@ -1,0 +1,89 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "80090e6e-83c0-462a-b579-420f5c65c3fc",
+    "prevIds": ["c0d2dcfe-7e75-4334-b675-2323a6b53b06"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "group_invitations", "statement"],
+            "writes": [
+                "s|col|public.group_invitations.statement",
+                "n|col|public.group_invitations.statement",
+                "e|col|public.group_invitations.statement"
+            ],
+            "reads": ["n|tbl|public.group_invitations", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "group_invitations", "signature"],
+            "writes": [
+                "s|col|public.group_invitations.signature",
+                "n|col|public.group_invitations.signature",
+                "e|col|public.group_invitations.signature"
+            ],
+            "reads": ["n|tbl|public.group_invitations", "n|sch|public"]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "group_invitations"],
+            "writes": [
+                "s|ck|public.group_invitations.group_invitations_statement_valid",
+                "n|ck|public.group_invitations.group_invitations_statement_valid",
+                "e|ck|public.group_invitations.group_invitations_statement_valid",
+                "n|con|public.group_invitations.group_invitations_statement_valid"
+            ],
+            "reads": [
+                "n|tbl|public.group_invitations",
+                "n|sch|public",
+                "n|col|public.group_invitations.statement",
+                "n|col|public.group_invitations.signature"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_invitations",
+                "name": "statement",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_invitations",
+                "name": "signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_invitations",
+                "name": "group_invitations_statement_valid",
+                "value": "(\"statement\" is null) = (\"signature\" is null) and (\"statement\" is null or octet_length(\"statement\") between 1 and 1024) and (\"signature\" is null or octet_length(\"signature\") = 3373)",
+                "entityType": "checks"
+            }
+        }
+    ]
+}

@@ -13,10 +13,13 @@ import com.hushos.app.data.trust.firstNameOf
 import com.hushos.app.data.vault.familyPin
 import com.hushos.app.data.vault.identityEnvelope
 import com.hushos.app.data.vault.ownIdentities
+import com.hushos.core.AdmitInvitation
 import com.hushos.core.ChainRoute
 import com.hushos.core.CoreException
 import com.hushos.core.GrantsCall
+import com.hushos.core.GroupRole
 import com.hushos.core.Handover
+import com.hushos.core.InvitationSigned
 import com.hushos.core.MembersRole
 import com.hushos.core.OutboxCall
 import com.hushos.core.OutboxHold
@@ -929,11 +932,17 @@ internal fun <T> FamilySync.notMemberLetsGo(groupId: String, wiped: () -> T, bod
 
 /*
  * Let them in (the web's letInWithoutWords, 6.8): the newcomer pinned first-seen when this account holds no pin of them,
- * then the admission signed over that pin by the core (always as a plain member), kept, and sent. A kept Let them in for
+ * then the admission signed over that pin by the core (with the roles their invitation's signed statement gives on the
+ * committed member list, and the family's key sealed to a new manager in the same call; none asked for here), kept, and sent. A kept Let them in for
  * them goes first; one kept for their keys before a change is held (KeptOther) until dropped on the person's say. A
  * `stale` answer is dropped and signed again over the winner, three times at most.
+ *
+ * `shown`: the roles the Let them in dialog said their invitation gives (null: nothing was said, so nothing to hold it to).
+ * Each newly staged admission is read back before it is kept (the outbox's first write): one that gives them other roles
+ * than the person was shown (the invitation, the member list or the clock changed in between) is never written, so no stop
+ * or resume can send it, and is said (`invitationChanged`). A kept one sent again goes as it was signed.
  */
-fun FamilySync.letIn(summary: GroupSummary, person: PendingPerson): LetIn {
+fun FamilySync.letIn(summary: GroupSummary, person: PendingPerson, shown: List<GroupRole>? = null): LetIn {
     val groupId = summary.id
     val first = firstNameOf(person.name)
     // Pinned first, outside the family's turn (it saves the settings): first-seen, or the pin held already.
@@ -942,11 +951,20 @@ fun FamilySync.letIn(summary: GroupSummary, person: PendingPerson): LetIn {
         else -> {}
     }
     return exclusive(groupId) {
-        notMemberLetsGo(groupId, { LetIn.Wiped }) { admitInTurn(summary, person, first) }
+        notMemberLetsGo(groupId, { LetIn.Wiped }) { admitInTurn(summary, person, first, shown) }
     }
 }
 
-private fun FamilySync.admitInTurn(summary: GroupSummary, person: PendingPerson, first: String): LetIn {
+/* Words for an admission dropped unsent because it gives other roles than the dialog said. */
+fun invitationChanged(first: String) = "What $first’s invitation gives has changed. Open Let them in again."
+
+/* The roles a staged call's member list gives `userId` (its roster statement read back), none when it doesn't name them. */
+internal fun stagedRoles(body: String, userId: String): Set<GroupRole> {
+    val statement = base64urlDecode(JSONObject(body).getJSONObject("roster").getString("statement"))
+    return com.hushos.core.rosterParse(statement).members.firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.roles.orEmpty().toSet()
+}
+
+private fun FamilySync.admitInTurn(summary: GroupSummary, person: PendingPerson, first: String, shown: List<GroupRole>?): LetIn {
     val groupId = summary.id
     // An earlier Let them in for them, kept: sent as it is, or held, before anything new is signed. Only a definite
     // `stale` (or its roster overtaken) lets a new one be signed; one still unanswered stays the only one.
@@ -961,10 +979,9 @@ private fun FamilySync.admitInTurn(summary: GroupSummary, person: PendingPerson,
         }
     }
     repeat(3) {
-        when (val built = stageAdmit(summary, person.userId, first)) {
+        when (val built = stageAdmit(summary, person.userId, first, shown)) {
             is Staged.Refused -> return LetIn.Refused(built.words)
-            // Admissions carry no role: neither is met here, and the core's words are said if one ever is.
-            Staged.CheckFirst -> return LetIn.Refused(CHECK_MANAGER_FIRST)
+            // An admission always changes the member list: never met here, and the core's words are said if it ever is.
             Staged.Unchanged -> return LetIn.Refused(UNCHANGED)
             Staged.Wiped -> return LetIn.Wiped
             Staged.Waiting -> return LetIn.Refused(earlierWaiting(summary.name))
@@ -1016,8 +1033,6 @@ internal sealed interface Staged {
     class Call(val kept: FamilyOutbox.Kept, val replaced: List<com.hushos.core.ReplacedDocument> = emptyList()) : Staged
     /* `retry`: nothing definite was said (the family couldn't be checked, its key isn't open yet, it kept changing): a promise waits. */
     class Refused(val words: String, val retry: Boolean = false) : Staged
-    /* The manager rule: their words first (the core's CHECK_MANAGER_FIRST). */
-    data object CheckFirst : Staged
     /* Nothing to change: they already have, or don't have, the role. */
     data object Unchanged : Staged
     data object Wiped : Staged
@@ -1028,15 +1043,11 @@ internal sealed interface Staged {
 /* A change asked for while an earlier one waits for an answer: refused, nothing kept for it, nothing promised. */
 internal fun earlierWaiting(family: String) = "An earlier change to $family hasn’t reached the server yet. Try again once it has."
 
-/* The core's words for the two refusals a role change answers differently (roster_calls.rs). */
-internal const val CHECK_MANAGER_FIRST = "Check it’s them first. Managers are checked before they get the role."
+/* The core's words for the refusal a role change answers differently (roster_calls.rs). */
 internal const val UNCHANGED = "That doesn’t change their roles."
 
 /* A refusal staging met before anything was signed, in its words. */
 internal class StageRefused(val words: String) : Exception(words)
-
-/* A promotion whose person isn't verified on this phone now (guard included): their words first. */
-private class CheckFirstNeeded : Exception()
 
 /*
  * A roster call built by the core (the web's stageLocked): the family synced first in this turn, so the call builds on
@@ -1045,7 +1056,7 @@ private class CheckFirstNeeded : Exception()
  * asks (route 8), and `build` given the head's revision. Kept in the outbox before anything is sent.
  */
 internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: String) -> Unit = {}, operation: RoleOperation? = null,
-    build: (view: FamilyView, revision: ULong, kems: Map<String, String>) -> RosterCall): Staged {
+    vet: (com.hushos.core.StagedCall) -> String? = { null }, build: (view: FamilyView, revision: ULong, kems: Map<String, String>) -> RosterCall): Staged {
     val groupId = summary.id
     // The outbox's one gate, for every roster call: whatever is kept for the family goes first, each as it was signed (what
     // it comes to is said: takeKeptEnds). If anything is still unresolved, nothing new is staged: a new roster would overtake
@@ -1082,17 +1093,16 @@ internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: 
             build(view, revision.toULong(), kems)
         } catch (refused: StageRefused) {
             return Staged.Refused(refused.words)
-        } catch (_: CheckFirstNeeded) {
-            return Staged.CheckFirst
         } catch (refused: CoreException) {
             return when (refused.message) {
-                CHECK_MANAGER_FIRST -> Staged.CheckFirst
                 UNCHANGED -> Staged.Unchanged
                 else -> Staged.Refused(FamilyWords.error(refused))
             }
         }
         when (call) {
             is RosterCall.Staged -> {
+                // Judged before anything is written (`vet`'s words refuse it): a call refused here never exists to resend.
+                vet(call.call)?.let { return Staged.Refused(it) }
                 // Whatever the entry belongs to is linked to it first (a removal's intent): never an entry nothing ends with it.
                 beforeKept(call.call.outboxId)
                 // Documents it carried on empty are marked for a read-again before the entry exists: never sendable unchecked.
@@ -1113,16 +1123,63 @@ internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: 
 }
 
 /*
- * The admission: staged as every call is, with their keys as route 16 serves them now (a row drawn before their account
- * changed and this phone's Continue holds the old ones).
+ * The admission: staged as every call is, with their keys and invitation as route 16 serves them now (a row drawn before
+ * their account changed and this phone's Continue holds the old ones). Roles are never asked for here: the core applies
+ * only what their invitation's signed statement gives on the committed member list (and seals the family's key to a new
+ * manager in the same call); one that doesn't check out admits a plain member.
  */
-private fun FamilySync.stageAdmit(summary: GroupSummary, userId: String, first: String): Staged = stageCall(summary) { _, revision, kems ->
+private fun FamilySync.stageAdmit(summary: GroupSummary, userId: String, first: String, shown: List<GroupRole>?): Staged = stageCall(summary,
+    // Read back before the outbox's first write: other roles than the dialog said, and it is never kept, never sent.
+    vet = { staged -> invitationChanged(first).takeIf { shown != null && stagedRoles(staged.body, userId) != shown.toSet() } }) { _, revision, kems ->
     val waiting = api.pending(summary.id).firstOrNull { it.userId.equals(userId, ignoreCase = true) }
         ?: throw StageRefused("$first isn’t waiting to join any more.")
     val served = waiting.identity ?: throw StageRefused("HushOS couldn’t load everyone’s keys. Try again.")
+    val identities = waiting.invitation?.let { fetchIdentities(summary.id) }
+    // The clock read here, in the family's turn, after the sync and any key opening, right before the core judges the
+    // statement's expiry: never when the dialog opened or before the turn was taken.
+    val invitation = identities?.let { admitInvitation(waiting, it, now().epochSecond.toULong()) }
     ledger.admitBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), summary.id, revision, userId.lowercase(), served,
-        emptyList(), kems)
+        emptyList(), invitation, kems)
 }
+
+/*
+ * The invitation `person` accepted, as the core takes it for Let them in: route 16's id and signed statement, the inviter's
+ * ML-DSA key as route 6 serves it, their address as the page shows it, and this device's clock (`now`, whole seconds: a
+ * statement past its signed expiry gives no roles). Null with no signed invitation, or no inviter to check it against
+ * (their account is gone): they are let in as a plain member.
+ */
+internal fun admitInvitation(person: PendingPerson, identities: Map<String, MemberIdentity>, now: ULong): AdmitInvitation? {
+    val invitation = person.invitation ?: return null
+    val inviter = invitation.invitedBy?.lowercase() ?: return null
+    val mlDsa = identities[inviter]?.identity?.mlDsaPublicKey ?: return null
+    return AdmitInvitation(invitation.id.lowercase(), invitation.statement, invitation.signature, mlDsa, person.email, now)
+}
+
+/*
+ * What Let them in will give `person`, as this device checks their invitation's statement on the member list it committed
+ * (the web's invitedRolesFor): the roles it gives, none without a signed invitation. A statement that doesn't check out
+ * (signed by no manager here, for another family, invitation or address, changed since, or past its expiry) gives none: they go in as a
+ * plain member, nothing alarming is said, and it is logged as the integrity failure it is. The admission checks it again.
+ */
+fun FamilySync.invitedRoles(groupId: String, person: PendingPerson): List<GroupRole> {
+    if (person.invitation == null) return emptyList()
+    val identities = notMemberWipes(groupId) { fetchIdentities(groupId) }
+    val invitation = admitInvitation(person, identities, now().epochSecond.toULong()) ?: return emptyList()
+    return ledger.invitedRoles(groupId, invitation) ?: run {
+        runCatching { android.util.Log.w("HushOSFamilies", "an invitation’s statement did not check out on this device: let in as a plain member (invitation ${invitation.invitationId})") }
+        emptyList()
+    }
+}
+
+/*
+ * Whose Let them in a tapped "waiting to join" notice opens (the web's letInTarget): the person it names, or with none named
+ * (an event from before it named anyone) whoever has waited longest and can be let in now (route 16 lists them oldest
+ * first). Someone in another family can't be let in, so never opens. Null when the one named isn't waiting any more
+ * (another manager let them in): the page shows as it is.
+ */
+fun letInTarget(pending: List<PendingPerson>, waiting: String?): PendingPerson? =
+    if (waiting == null) pending.firstOrNull { !it.inFamily }
+    else pending.firstOrNull { it.userId.equals(waiting, ignoreCase = true) && !it.inFamily }
 
 /* What a role change or the organizer handover came to. */
 sealed interface RoleEnd {
@@ -1131,8 +1188,6 @@ sealed interface RoleEnd {
     data class Pending(val reason: String) : RoleEnd
     /* `retry`: nothing definite was said (Staged.Refused's, or the family kept changing): a removal keeps its intent. */
     data class Refused(val words: String, val retry: Boolean = false) : RoleEnd
-    /* The manager rule: managing the family is given only after a check of their words. */
-    data object CheckFirst : RoleEnd
     data object Wiped : RoleEnd
     /* An earlier change kept here is unresolved: nothing was staged (the outbox's gate), nothing kept for this one. */
     data class Waiting(val words: String) : RoleEnd
@@ -1141,12 +1196,12 @@ sealed interface RoleEnd {
 /*
  * Let them manage the family, or Stop them managing it (route 18, the core's roles_body): granting seals the family's
  * key to them; taking it away replaces the key in the same call (the succession) and seals the new one to every manager
- * who stays. Under the manager rule (a check of their words first), through the outbox as every roster call.
+ * who stays. Through the outbox as every roster call; no check of their words is asked first (the manager rule was dropped
+ * 2026-12-01): Check it's {first} stays optional, in the member's menu.
  */
 fun FamilySync.changeRole(summary: GroupSummary, userId: String, first: String, change: MembersRole): RoleEnd = exclusive(summary.id) {
     notMemberLetsGo(summary.id, { RoleEnd.Wiped }) {
-        callFor(summary, userId, first, if (change == MembersRole.GRANT) RoleOperation.GRANT else RoleOperation.TAKE, unchangedIsDone = false,
-            check = userId.takeIf { change == MembersRole.GRANT }) { revision, kems ->
+        callFor(summary, userId, first, if (change == MembersRole.GRANT) RoleOperation.GRANT else RoleOperation.TAKE, unchangedIsDone = false) { revision, kems ->
             ledger.rolesBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), summary.id, revision, userId.lowercase(), change, kems)
         }
     }
@@ -1218,12 +1273,12 @@ fun handoverToFinish(view: FamilyView, me: String): String? {
 }
 
 /*
- * The handover's two calls, its record kept: billing to them (under the same check a manager role takes, the web's
- * needsCheckFor), the record marked staged once that call is kept, then this account lets go of it. Pending (unanswered,
- * or a change for them kept before it) keeps the record for the next open; a refusal or a check asked for ends it.
+ * The handover's two calls, its record kept: billing to them, the record marked staged once that call is kept, then this
+ * account lets go of it. Pending (unanswered, or a change for them kept before it) keeps the record for the next open; a
+ * refusal ends it.
  */
 private fun FamilySync.giveThenStepDown(summary: GroupSummary, to: String, first: String, names: (String) -> String?): RoleEnd =
-    when (val given = callFor(summary, to, first, RoleOperation.BILLING_TO, unchangedIsDone = true, check = to, waitsKept = true,
+    when (val given = callFor(summary, to, first, RoleOperation.BILLING_TO, unchangedIsDone = true, waitsKept = true,
         // The member list itself on every attempt (a first one, a re-sign after `stale`, a resumed handover): while this
         // account and someone else hold billing, it goes to nobody else until that handover is finished. A handover left
         // half done here, or one another device made meanwhile, ends this one, refused.
@@ -1288,7 +1343,7 @@ internal enum class RoleOperation(val wire: String) { GRANT("grant"), TAKE("take
  * A change that no longer changes anything after a landing or a win is done; `unchangedIsDone` says so from the start.
  */
 internal fun FamilySync.callFor(summary: GroupSummary, person: String, first: String, operation: RoleOperation, unchangedIsDone: Boolean,
-    check: String? = null, waitsKept: Boolean = false, before: (FamilyView) -> Unit = {}, onStaged: () -> Unit = {}, beforeKept: (String) -> Unit = {},
+    waitsKept: Boolean = false, before: (FamilyView) -> Unit = {}, onStaged: () -> Unit = {}, beforeKept: (String) -> Unit = {},
     build: (ULong, Map<String, String>) -> RosterCall): RoleEnd {
     val route = ChainRoute.Member(person.lowercase())
     var moved = unchangedIsDone
@@ -1315,16 +1370,12 @@ internal fun FamilySync.callFor(summary: GroupSummary, person: String, first: St
         }
     }
     repeat(3) {
-        // A promotion: where they stand on this phone now, from the settings and this device's guard read together over
-        // the member list just synced (the row's label may be old). A guard that can't be read throws: nothing is signed.
         val built = stageCall(summary, beforeKept, operation) { view, revision, kems ->
             before(view)
-            if (check != null && memberStandings(view)[check.lowercase()] != MemberStanding.VERIFIED) throw CheckFirstNeeded()
             build(revision, kems)
         }
         when (built) {
             is Staged.Refused -> return RoleEnd.Refused(built.words, built.retry)
-            Staged.CheckFirst -> return RoleEnd.CheckFirst
             Staged.Unchanged -> return if (moved) RoleEnd.Landed else RoleEnd.Refused(UNCHANGED)
             Staged.Wiped -> return RoleEnd.Wiped
             Staged.Waiting -> return RoleEnd.Waiting(earlierWaiting(summary.name))
@@ -1385,8 +1436,50 @@ private fun <T> FamilySync.notMemberWipes(groupId: String, body: () -> T): T = t
     throw error
 }
 
-/* Invite someone (route 11): an email with a link; once they accept, a manager lets them in. Roles none. */
-fun FamilySync.invite(groupId: String, email: String) = notMemberWipes(groupId) { api.invite(groupId, email.trim()) }
+/*
+ * Invite someone (route 11): an email with a link; once they accept, a manager lets them in. The roles it asks for
+ * (`manages`: managing the family) go in this account's signed statement of it (the web's signedInvitation, 6.8): the id
+ * is picked here, the statement signed by the core as a manager on the member list just synced, and sent with it. Whoever lets them in applies those roles in the admission, with no second question.
+ */
+fun FamilySync.invite(summary: GroupSummary, email: String, manages: Boolean) {
+    val groupId = summary.id
+    val address = email.trim()
+    val roles = if (manages) listOf(GroupRole.MEMBERS) else emptyList()
+    val invitationId = java.util.UUID.randomUUID().toString().lowercase()
+    // Its expiry, once per send: now + 7 days in whole seconds, the second the server makes the row expire at (it refuses
+    // a statement more than 5 minutes off its own now + 7 days).
+    val expiresAt = (now().epochSecond + INVITATION_SECONDS).toULong()
+    exclusive(groupId) {
+        notMemberWipes(groupId) { inviteInTurn(summary, address, roles, invitationId, expiresAt) }
+    }
+}
+
+/*
+ * The statement signed and sent, in the family's turn: the family synced first, as every roster call is (stageCall), so it
+ * is signed as a manager on the member list the server has now, under this account's key as that list names it (and the
+ * ledger holds the account open: a phone that hasn't checked the family since it started has nothing committed).
+ */
+private fun FamilySync.inviteInTurn(summary: GroupSummary, email: String, roles: List<GroupRole>, invitationId: String, expiresAt: ULong) {
+    val groupId = summary.id
+    repeat(2) {
+        when (val state = syncRevised(summary).state) {
+            is FamilyState.Accepted -> {}
+            // Let go of by the sync itself (published to the screens): said, nothing sent.
+            FamilyState.Wiped -> throw FamilyFailure.notInFamily
+            is FamilyState.Failed -> throw FamilyFailure(state.words)
+            else -> throw FamilyFailure("Couldn’t check ${summary.name}. Try again.")
+        }
+        when (val signed = ledger.invitationSign(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, invitationId, email, roles, expiresAt)) {
+            is InvitationSigned.Signed -> { api.invite(groupId, email, roles, invitationId, signed.invitation); return }
+            // Nothing committed after all (another device's change in between): synced once more.
+            InvitationSigned.SyncFirst -> {}
+        }
+    }
+    throw FamilyFailure("Couldn’t check ${summary.name}. Try again.")
+}
+
+/* How long an invitation is open: 7 days, as the server's own (route 11). */
+internal const val INVITATION_SECONDS = 7L * 24 * 60 * 60
 
 /* Rename the family (route 4), for a manager: the web's Rename family. */
 fun FamilySync.renameFamily(groupId: String, name: String) = notMemberWipes(groupId) { api.rename(groupId, name.trim()) }

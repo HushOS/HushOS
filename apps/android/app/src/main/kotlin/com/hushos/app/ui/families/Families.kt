@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -179,8 +180,8 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
         checkedWith = with.getOrNull()
     }
     /*
-     * Check it's {first}, from a row or from Check it's {first} first: an account that changed, or a family check over
-     * keys that changed since, takes their own twelve words (6.10); otherwise the family check.
+     * Check it's {first}, from a row: an account that changed, or a family check over keys that changed since, takes their
+     * own twelve words (6.10); otherwise the family check.
      */
     fun startCheck(ref: FamilyMemberRef, standing: MemberStanding?) {
         if (personalCheck(ref.userId, standing, checkedWith)) model.contactStep = ContactStep.Check(ref.email, ref.name)
@@ -190,17 +191,20 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
     val manages = families.manages(groupId)
     LaunchedEffect(groupId, manages, view?.rosterDigest) {
         val session = families.begin() ?: return@LaunchedEffect
-        // Anyone else's: only what the outbox kept to say (a manager demoted since a call of theirs ended).
-        if (!manages) return@LaunchedEffect families.sayKept(session)
+        // Anyone else's: only what the outbox kept to say (a manager demoted since a call of theirs ended). A tapped notice's
+        // Let them in for a family this account doesn't manage (as route 2 lists it) is let go of.
+        if (!manages) {
+            if (families.list != null) families.dropOpening(groupId)
+            return@LaunchedEffect families.sayKept(session)
+        }
         families.loadManaged(groupId, session)
     }
     families.inviting?.takeIf { it.groupId == groupId }?.let { InviteDialog(model, it) }
     families.turningDown?.takeIf { it.first == groupId }?.let { (_, person) -> TurnDownDialog(model, groupId, person, name) }
     families.cancelling?.takeIf { it.first == groupId }?.let { (_, invitation) -> CancelInvitationDialog(model, groupId, invitation) }
     families.roleAsk?.takeIf { it.groupId == groupId }?.let { RoleConfirmDialog(model, it, name) }
-    families.checkFirst?.takeIf { it.groupId == groupId }?.let { ask ->
-        CheckFirstDialog(model, ask) { families.dismissCheckFirst(); startCheck(ask.member, standings?.get(ask.member.userId.lowercase())) }
-    }
+    // Let them in, asked once its invitation was checked (a row's press, or a tapped notice's).
+    families.lettingIn?.takeIf { it.groupId == groupId && (it.roles != null || it.failed) }?.let { LetInDialog(model, it, name) }
     // Remove from family and Delete family folder live in the model too: a removal runs on whatever the page shows.
     families.removal?.takeIf { it.groupId == groupId }?.let { RemoveDialog(model, it, name) }
     families.deletingFolder?.takeIf { it.groupId == groupId }?.let { DeleteFolderDialog(model, it, name) }
@@ -257,13 +261,13 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
                             val standing = standings?.get(member.userId.lowercase())
                             val ref = FamilyMemberRef(member.userId, who?.email.orEmpty(), who?.name ?: "Someone")
                             // A manager's role changes (the web's MemberList menu): managing the family, and the handover.
+                            // Confirmed once each, never after a check first (the manager rule was dropped 2026-12-01).
                             val roles = if (!manages || you || who == null) emptyList() else buildList {
-                                val verified = standing == MemberStanding.VERIFIED
-                                if ("members" in member.roles) add("Stop them managing the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.STOP), verified) })
-                                else add("Let them manage the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.MANAGE), verified) })
+                                if ("members" in member.roles) add("Stop them managing the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.STOP)) })
+                                else add("Let them manage the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.MANAGE)) })
                                 // Not while a handover is left half done: Finish handing over is the way on from there.
                                 if (iAmOrganizer && "billing" !in member.roles && com.hushos.app.data.families.handoverToFinish(view, me) == null)
-                                    add("Make them the organizer" to { families.askRole(RoleAsk(groupId, ref, RoleKind.ORGANIZER), verified) })
+                                    add("Make them the organizer" to { families.askRole(RoleAsk(groupId, ref, RoleKind.ORGANIZER)) })
                             }
                             // Last on a manager's menu (the web's MemberList): Remove from family, or why it can't be done yet.
                             val remove = if (!manages || you || who == null) null
@@ -397,7 +401,7 @@ private fun ManagedError(model: DriveViewModel, groupId: String) {
 }
 
 /*
- * Waiting to join (the web's PendingList): each person who accepted, with Let them in (one press, no words) and Not now;
+ * Waiting to join (the web's PendingList): each person who accepted, with Let them in (asked once, no words) and Not now;
  * someone already in another family can't be let in. An earlier Let them in kept for their keys before their account
  * changed is said, with Drop it and let them in.
  */
@@ -424,7 +428,7 @@ private fun Waiting(model: DriveViewModel, groupId: String, family: String) {
                 androidx.compose.material3.OutlinedButton(onClick = { families.askTurnDown(groupId, person) }, enabled = row.busy == null, modifier = Modifier.heightIn(min = 44.dp)) {
                     Text(if (row.busy == "decline") "Turning down" else "Not now")
                 }
-                androidx.compose.material3.Button(onClick = { families.letIn(groupId, person) }, enabled = row.busy == null && !row.keptOther, modifier = Modifier.heightIn(min = 44.dp)) {
+                androidx.compose.material3.Button(onClick = { families.askLetIn(groupId, person) }, enabled = row.busy == null && !row.keptOther, modifier = Modifier.heightIn(min = 44.dp)) {
                     Text(if (row.busy == "send") "Letting them in" else "Let them in")
                 }
             }
@@ -485,6 +489,15 @@ private fun InviteDialog(model: DriveViewModel, ask: InviteAsk) {
                     label = { Text("Email") }, placeholder = { Text("them@example.com") }, isError = ask.error != null, enabled = !ask.busy,
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email),
                     supportingText = { Text(ask.error ?: "The invitation is open for 7 days.", color = if (ask.error != null) alpine.danger else alpine.inkMuted) })
+                // Let them manage the family: the whole row toggles the switch, as a settings row does.
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = ask.manages, enabled = !ask.busy, role = androidx.compose.ui.semantics.Role.Switch,
+                    onValueChange = { families.inviteManages(it) }), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = AlpineSpace.S3)) {
+                        Text("Let them manage the family", style = MaterialTheme.typography.bodyLarge)
+                        if (ask.manages) Text("They’ll manage the family once they’re in.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                    }
+                    androidx.compose.material3.Switch(checked = ask.manages, onCheckedChange = null, enabled = !ask.busy)
+                }
             }
         },
         confirmButton = { TextButton(onClick = { families.sendInvite() }, enabled = !ask.busy && ask.email.isNotBlank()) { Text(if (ask.busy) "Sending" else "Send invitation") } },
@@ -521,16 +534,29 @@ private fun RoleConfirmDialog(model: DriveViewModel, ask: RoleAsk, family: Strin
     )
 }
 
-/* The manager rule asks for a check first (the web's checkFirst dialog): the check, then Let them manage again. */
+/*
+ * Let them in, asked once (the web's Let them in dialog): who joins, where, and only when their invitation's statement gives
+ * it as this phone checks it, that they'll manage the family. Cancel only closes.
+ */
 @Composable
-private fun CheckFirstDialog(model: DriveViewModel, ask: RoleAsk, check: () -> Unit) {
-    val who = firstNameOf(ask.member.name)
+private fun LetInDialog(model: DriveViewModel, ask: LetInAsk, family: String) {
+    val first = firstNameOf(ask.person.name)
     androidx.compose.material3.AlertDialog(
-        onDismissRequest = { model.families.dismissCheckFirst() },
-        title = { Text("Check it’s $who first") },
-        text = { Text("Managers can let people in and change the family, so check it’s $who first.") },
-        confirmButton = { TextButton(onClick = check) { Text("Check it’s $who") } },
-        dismissButton = { TextButton(onClick = { model.families.dismissCheckFirst() }) { Text("Cancel") } },
+        onDismissRequest = { model.families.dismissLetIn() },
+        title = { Text("Let $first in?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
+                Text("${ask.person.name} (${ask.person.email}) joins $family and gets the family folders.")
+                if (ask.manages == true) Text("$first will manage the family.")
+                // The invitation couldn't be checked: said calmly, with Try again; Let them in waits for a check that answers.
+                if (ask.failed) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("HushOS couldn’t check this invitation right now.", color = Alpine.colors.inkMuted, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { model.families.retryLetIn() }, modifier = Modifier.heightIn(min = 44.dp)) { Text("Try again") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { model.families.confirmLetIn() }, enabled = ask.roles != null) { Text("Let them in") } },
+        dismissButton = { TextButton(onClick = { model.families.dismissLetIn() }) { Text("Cancel") } },
     )
 }
 

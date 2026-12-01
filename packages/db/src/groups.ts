@@ -2444,6 +2444,8 @@ export type InvitationResult =
  * is refused.
  */
 export async function createInvitation(input: {
+    /* The id the inviter's device chose and signed its statement for; one is drawn when absent. */
+    id?: string;
     groupId: string;
     email: string;
     normalizedEmail: string;
@@ -2451,6 +2453,9 @@ export async function createInvitation(input: {
     roles: GroupRole[];
     invitedBy: string;
     expiresAt: Date;
+    /* The invitation statement and its signature, both or neither (checked by the caller). */
+    statement?: Buffer;
+    signature?: Buffer;
 }): Promise<InvitationResult> {
     try {
         return await db.transaction(async (tx) => {
@@ -2676,8 +2681,9 @@ export const INVITATION_EMAIL_DAYS = 30;
 
 /*
  * For the cleanup job: closes open invitations past their expiry, and forgets
- * the address of every invitation that has not been open for 30 days, in
- * bounded batches.
+ * the address of every invitation that has not been open for 30 days, with
+ * its signed statement (which holds a digest of the address), in bounded
+ * batches.
  */
 export async function cleanupInvitations(
     options: { batchSize?: number; signal?: AbortSignal; now?: Date } = {},
@@ -2702,7 +2708,9 @@ export async function cleanupInvitations(
         ),
         forgotten: await repeat(() =>
             db.execute(
-                sql`update ${groupInvitations} set email = null, normalized_email = null where ${groupInvitations.id} in (select ${groupInvitations.id} from ${groupInvitations} where ${groupInvitations.state} <> 'open' and ${groupInvitations.email} is not null and ${groupInvitations.updatedAt} < ${cutoff} limit ${batch})`,
+                // The signed statement goes with the address: it holds the address's digest, so kept
+                // it would tie the invitation to the address for good. Long expired by then.
+                sql`update ${groupInvitations} set email = null, normalized_email = null, statement = null, signature = null where ${groupInvitations.id} in (select ${groupInvitations.id} from ${groupInvitations} where ${groupInvitations.state} <> 'open' and (${groupInvitations.email} is not null or ${groupInvitations.statement} is not null) and ${groupInvitations.updatedAt} < ${cutoff} limit ${batch})`,
             ),
         ),
     };
@@ -3031,6 +3039,11 @@ export async function listPending(groupId: string) {
             email: users.email,
             acceptedAt: groupMemberships.acceptedAt,
             invitationRoles: groupInvitations.roles,
+            // The invitation they accepted, with its inviter's signed statement when it has one.
+            invitationId: groupMemberships.invitationId,
+            invitedBy: groupInvitations.invitedBy,
+            statement: groupInvitations.statement,
+            signature: groupInvitations.signature,
             // In another family since they accepted: they can't be let in until they leave it.
             inFamily: sql<boolean>`exists (select 1 from ${groupMemberships} other where other.user_id = ${groupMemberships.userId} and other.group_kind = 'family' and other.state = 'active' and other.group_id <> ${groupMemberships.groupId})`,
         })
@@ -3039,6 +3052,27 @@ export async function listPending(groupId: string) {
         .leftJoin(groupInvitations, eq(groupInvitations.id, groupMemberships.invitationId))
         .where(and(eq(groupMemberships.groupId, groupId), eq(groupMemberships.state, 'accepted')))
         .orderBy(groupMemberships.acceptedAt);
+}
+
+/*
+ * The roles of the signed invitation `userId` accepted to `groupId` and waits on (an
+ * `accepted` membership whose invitation carries a statement): empty for none, or for an
+ * unsigned invitation, whose roles no admission applies.
+ */
+export async function signedInvitationRoles(groupId: string, userId: string) {
+    const [row] = await db
+        .select({ roles: groupInvitations.roles })
+        .from(groupMemberships)
+        .innerJoin(groupInvitations, eq(groupInvitations.id, groupMemberships.invitationId))
+        .where(
+            and(
+                eq(groupMemberships.groupId, groupId),
+                eq(groupMemberships.userId, userId),
+                eq(groupMemberships.state, 'accepted'),
+                isNotNull(groupInvitations.statement),
+            ),
+        );
+    return row?.roles ?? [];
 }
 
 /* The group's open invitations, newest first. */

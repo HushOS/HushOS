@@ -53,7 +53,7 @@ struct AccountView: View {
     }
 
     /* A tapped security notice: Devices, pushed once Account is on screen. */
-    private func openDevices(_ target: PhonePush.Target?) {
+    private func openDevices(_ target: PushOpening?) {
         guard onScreen, target == .devices else { return }
         PhonePush.shared.opening = nil
         showingDevices = true

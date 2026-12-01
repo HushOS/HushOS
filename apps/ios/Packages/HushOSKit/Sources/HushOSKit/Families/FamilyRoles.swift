@@ -10,10 +10,10 @@ import HushOSCore
  * through the outbox and the one staging gate (stageCall), as every roster call does:
  *
  * - Each attempt (a first one, a re-sign after another manager's win, a resumed handover) syncs
- *   the chain and checks the head first, then judges the freshly synced member list: a promotion
- *   asks for a check of their words (the manager rule, read again from the settings and this
- *   device's guard); billing is given only while this account still holds it and no other
- *   handover is left half done; the step down is only in favour of the person it was handed to.
+ *   the chain and checks the head first, then judges the freshly synced member list: billing is
+ *   given only while this account still holds it and no other handover is left half done; the step
+ *   down is only in favour of the person it was handed to. No role waits for a check of their
+ *   words (the manager rule was dropped 2026-12-01): checking stays optional, in the member's menu.
  * - The handover is kept on this device before its first call (`markHandover`), so one the app
  *   was stopped in the middle of is finished at the next open (resumeOutbox → finishHandover).
  * - A sync that fails is a refusal, never a landing or an absence; not-member from anywhere is the
@@ -34,8 +34,6 @@ public enum RoleEnd: Sendable, Equatable {
     /* No definite answer yet: kept on this phone, sent again at the next open. */
     case pending(String)
     case refused(String)
-    /* The manager rule: managing the family (or its billing) is given only after a check of their words. */
-    case checkFirst
     /* An earlier change kept here is unresolved: nothing was staged (the gate), nothing kept for this one. */
     case waiting(String)
     case wiped
@@ -61,15 +59,14 @@ extension FamilySync {
         view.members.contains { $0.userId.lowercased() == id.lowercased() && $0.roles.contains("billing") }
     }
 
-    /* Let them manage the family (`grant`) or Stop them managing it (`take`), under the manager rule for a grant. */
+    /* Let them manage the family (`grant`) or Stop them managing it (`take`). */
     public func changeRole(_ summary: GroupSummary, userId person: String, first: String, change: MembersRole) async throws -> RoleEnd {
         try await exclusive(summary.id) { try await self.changeRoleInTurn(summary, person: person, first: first, change: change) }
     }
 
     private func changeRoleInTurn(_ summary: GroupSummary, person: String, first: String, change: MembersRole) async throws -> RoleEnd {
         try await removalLetsGo(summary.id) {
-            try await self.callFor(summary, person: person, first: first, operation: change == .grant ? .grant : .take, unchangedIsDone: false,
-                                   check: change == .grant ? person : nil) { revision, kems in
+            try await self.callFor(summary, person: person, first: first, operation: change == .grant ? .grant : .take, unchangedIsDone: false) { revision, kems in
                 try self.ledger.rolesBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(), groupId: summary.id,
                                           expectedRevision: revision, userId: person.lowercased(), change: change, kems: kems)
             }
@@ -77,8 +74,7 @@ extension FamilySync {
     }
 
     /*
-     * Make them the organizer: billing given to them (under the same check a manager role takes),
-     * and once that landed and the family was synced, let go of here. A handover to someone else
+     * Make them the organizer: billing given to them, and once that landed and the family was synced, let go of here. A handover to someone else
      * still unfinished is settled first (its kept calls sent, its last step taken), never replaced:
      * two handovers under way could leave two organizers; one that still waits refuses this one.
      * `names`: first names by user id, for the sentences about whoever else holds billing.
@@ -177,12 +173,12 @@ extension FamilySync {
     /*
      * The handover's two calls, its record kept: billing to them, the record marked staged once that
      * call is kept, then this account lets go of it. Pending (unanswered, or a change kept before it)
-     * keeps the record for the next open; a refusal or a check asked for ends it.
+     * keeps the record for the next open; a refusal ends it.
      */
     private func giveThenStepDown(_ summary: GroupSummary, to: String, first: String, names: [String: String]) async throws -> RoleEnd {
         let me = userId.lowercased()
         let groupId = summary.id
-        let given = try await callFor(summary, person: to, first: first, operation: .billingTo, unchangedIsDone: true, check: to, waitsKept: true, before: { view in
+        let given = try await callFor(summary, person: to, first: first, operation: .billingTo, unchangedIsDone: true, waitsKept: true, before: { view in
             // Not the organizer any more (another device finished a handover, or this one's earlier step down landed):
             // billing is not this account's to give.
             if !self.bills(view, me) {
@@ -248,11 +244,10 @@ extension FamilySync {
      * as this one's: it is kept to be said and this one goes on, or, still unresolved, this one waits,
      * except the handover's billing step, `waitsKept`, which stays pending, its record kept), then the core's call is staged through the gate and
      * sent, and signed again over another manager's win (`stale`). `before` judges each freshly
-     * synced member list (throw StageRefused to stop); `check`: a promotion's person, who must be
-     * verified on this phone now. A change that no longer changes anything after a landing or a win
-     * is done; `unchangedIsDone` says so from the start.
+     * synced member list (throw StageRefused to stop). A change that no longer changes anything after
+     * a landing or a win is done; `unchangedIsDone` says so from the start.
      */
-    func callFor(_ summary: GroupSummary, person: String, first: String, operation: RoleOperation, unchangedIsDone: Bool, check: String? = nil, waitsKept: Bool = false,
+    func callFor(_ summary: GroupSummary, person: String, first: String, operation: RoleOperation, unchangedIsDone: Bool, waitsKept: Bool = false,
                  before: ((FamilyView) throws -> Void)? = nil, kept: (() throws -> Void)? = nil,
                  build: (UInt64, [String: String]) async throws -> RosterCall) async throws -> RoleEnd {
         let groupId = summary.id
@@ -287,14 +282,10 @@ extension FamilySync {
         for _ in 0 ..< 3 {
             let staged = try await stageCall(summary, operation: operation, kept: kept) { view, revision, kems in
                 try before?(view)
-                // Where they stand on this phone now, from the settings and the guard read together over the member list
-                // just synced (the row's label may be old). A guard that can't be read throws: nothing is signed.
-                if let check, try await self.memberStandings(view)[check.lowercased()] != .verified { throw CheckFirstNeeded() }
                 return try await build(revision, kems)
             }
             switch staged {
             case .refused(let words): return .refused(words)
-            case .checkFirst: return .checkFirst
             case .unchanged: return moved ? .landed : .refused(ManageWords.unchanged)
             case .wiped: return .wiped
             case .waiting: return .waiting(ManageWords.earlierWaiting(summary.name))

@@ -14,6 +14,7 @@ import {
     InvitationList,
     MemberList,
     PendingList,
+    notificationIsFor,
 } from '@/components/families/members';
 import { PendingLabel } from '@/components/shared/motion';
 import { PageHeader } from '@/components/shared/page-header';
@@ -60,8 +61,6 @@ import {
 } from '@/lib/families/family-billing';
 import { formatQuota, formatSpace, storageQueryOptions } from '@/lib/billing/queries';
 import { leaveBlocker } from '@/lib/families/family-leave';
-import { clearPendingRoles, pendingFamiliesGone } from '@/lib/families/family-pending';
-import { settingsQueryOptions } from '@/lib/trust/contacts';
 import { useFamilyWork } from '@/lib/families/family-work';
 import { cue } from '@/lib/platform/sounds';
 
@@ -112,30 +111,32 @@ export function FamilyPage({
     groupId,
     checkoutId,
     appNotices = [],
+    letIn,
+    letInGroup,
+    onLetInOpened,
 }: {
     groupId: string;
     /* Back from Polar's checkout: a plan is on its way. */
     checkoutId?: string;
     appNotices?: readonly GroupNotice[];
+    /* From a "waiting to join" notification: whose Let them in opens (an account id, or `next`). */
+    letIn?: string;
+    /* The family the notification is about: one other than this family opens nothing. */
+    letInGroup?: string;
+    /* The notification's ask was answered (opened, or nobody of that id waits): forget it. */
+    onLetInOpened?: () => void;
 }) {
     const navigate = useNavigate();
     const { userId } = useDrive();
     const families = useQuery(familiesQueryOptions(userId));
     const summary = families.data?.find((family) => family.id === groupId);
-    // Manager roles held back in a family this account is no longer in (it left, or the family
-    // ended) wait for nothing: they go from its settings.
-    const settings = useQuery(settingsQueryOptions(userId));
-    const gone = families.data
-        ? pendingFamiliesGone(
-              settings.data?.settings,
-              families.data.map((family) => family.id),
-          ).join()
-        : '';
-    const queryClient = useQueryClient();
+    // A notification about another family than this one (an older family's, say): nothing opens.
+    const elsewhere = letIn !== undefined && !notificationIsFor(groupId, letInGroup);
     useEffect(() => {
-        for (const id of gone ? gone.split(',') : [])
-            void clearPendingRoles(queryClient, userId, id, 'all').catch(() => false);
-    }, [gone, queryClient, userId]);
+        if (elsewhere) onLetInOpened?.();
+        // Once per notification.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [elsewhere]);
     const detail = useQuery({
         ...familyQueryOptions(userId, groupId),
         enabled: summary?.state === 'active',
@@ -382,6 +383,8 @@ export function FamilyPage({
                         groupId={groupId}
                         family={family}
                         pending={pending.data}
+                        opening={elsewhere ? undefined : letIn}
+                        onOpened={onLetInOpened}
                         names={names}
                         waitingForPlan={plan.waiting}
                         blocked={

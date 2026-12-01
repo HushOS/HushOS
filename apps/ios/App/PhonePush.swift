@@ -16,9 +16,8 @@ import UserNotifications
 final class PhonePush {
     static let shared = PhonePush()
 
-    /* What a tapped notice opens, set by TransferNotices' delegate; the drive opens it and clears it. */
-    enum Target: String { case devices, account, shared, families, app }
-    var opening: Target?
+    /* What a tapped notice opens (HushOSKit's PushOpening), set by TransferNotices' delegate; the drive opens it and clears it. */
+    var opening: PushOpening?
 
     @ObservationIgnored private var waiting: [CheckedContinuation<Data, Error>] = []
     /* Which request a timeout belongs to: an earlier one's never fails a later request. */
@@ -133,7 +132,7 @@ final class PhonePush {
         let center = UNUserNotificationCenter.current()
         for pending in await PushNotifications.catchUp() {
             let content = UNMutableNotificationContent()
-            PushNotifications.write(pending.notice, into: content)
+            PushNotifications.write(pending.notice, opening: pending.opening, into: content)
             try? await center.add(UNNotificationRequest(identifier: "push-" + pending.id, content: content, trigger: nil))
         }
     }
@@ -224,9 +223,9 @@ final class PhonePush {
         }
     }
 
-    /* A tapped notice, from the notification centre's delegate. */
-    func tapped(_ open: String) {
-        opening = Target(rawValue: open) ?? .app
+    /* A tapped notice, from the notification centre's delegate, as its userInfo said. */
+    func tapped(_ open: PushOpening) {
+        opening = open
     }
 }
 

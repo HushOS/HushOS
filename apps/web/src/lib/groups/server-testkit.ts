@@ -368,7 +368,11 @@ export async function familyServer() {
             return { stored: put.length };
         },
         admit: (_groupId: string, userId: string, call: RosterCallBody) => {
-            members.set(userId, { state: 'active', roles: [], ...named(userId) });
+            // The roles the admitting roster gives them, as the server stores them.
+            const entry = parseRoster(bytes(call.roster.statement)).members.find(
+                (at) => at.userId === userId,
+            );
+            members.set(userId, { state: 'active', roles: entry?.roles ?? [], ...named(userId) });
             return apply('admit', call);
         },
         patchMember: (_groupId: string, userId: string, call: RosterCallBody) =>

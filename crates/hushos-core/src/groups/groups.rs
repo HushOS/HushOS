@@ -227,7 +227,7 @@ pub enum GroupRole {
 }
 
 impl GroupRole {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             GroupRole::Billing => "billing",
             GroupRole::DataAdmin => "data_admin",
@@ -237,7 +237,7 @@ impl GroupRole {
         }
     }
 
-    fn parse(value: &str, kind: GroupKind) -> CoreResult<Self> {
+    pub(crate) fn parse(value: &str, kind: GroupKind) -> CoreResult<Self> {
         let role = match value {
             "billing" => GroupRole::Billing,
             "data_admin" => GroupRole::DataAdmin,
@@ -249,7 +249,7 @@ impl GroupRole {
         role.allowed_in(kind)
     }
 
-    fn allowed_in(self, kind: GroupKind) -> CoreResult<Self> {
+    pub(crate) fn allowed_in(self, kind: GroupKind) -> CoreResult<Self> {
         if kind == GroupKind::Family && matches!(self, GroupRole::DataAdmin | GroupRole::Recovery) {
             return Err(input("Invalid roster role."));
         }

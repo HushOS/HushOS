@@ -631,6 +631,16 @@ describe('joining a family on first use', () => {
                 kems: {},
             }),
         ).rejects.toThrow(GUARD_NOT_KEPT);
+        // Nor an invitation statement: refused before anything else is asked.
+        await expect(
+            bob.ctx.rpc('groupInviteSign', {
+                groupId: f.groupId,
+                invitationId: 'c3c3c3c3-0000-4000-8000-000000000003',
+                email: 'carol@example.com',
+                roles: [],
+                expiresAt: 1_800_000_000,
+            }),
+        ).rejects.toThrow(GUARD_NOT_KEPT);
         // The chain stays committed: it is still the floor, so a replay below it is refused.
         f.serveUpTo(2);
         await expect(syncGroup(bob.ctx, f.groupId)).rejects.toThrow(/older member list/);

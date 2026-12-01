@@ -177,15 +177,33 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
     }
 }
 
-/* Route 16's row: someone who accepted an invitation, waiting to be let in, with their identity as HushOS serves it now. */
-data class PendingPerson(val userId: String, val name: String, val email: String, val identity: com.hushos.core.PublicIdentity?, val inFamily: Boolean) {
+/*
+ * Route 16's invitation a waiting person accepted: its id, who invited them (null once the inviter's account is gone), and
+ * the inviter's signed statement of it (base64url), only the server's word until the core checks it on the committed member
+ * list (`invited_roles`, `admit_body`).
+ */
+data class PendingInvitation(val id: String, val invitedBy: String?, val statement: String, val signature: String) {
+    companion object {
+        fun from(json: JSONObject) = PendingInvitation(json.getString("id"), if (json.isNull("invitedBy")) null else json.optString("invitedBy").ifEmpty { null },
+            json.getString("statement"), json.getString("signature"))
+    }
+}
+
+/*
+ * Route 16's row: someone who accepted an invitation, waiting to be let in, with their identity as HushOS serves it now,
+ * and the invitation they accepted with its signed statement (none for one from before invitations were signed).
+ */
+data class PendingPerson(val userId: String, val name: String, val email: String, val identity: com.hushos.core.PublicIdentity?, val inFamily: Boolean,
+                         val invitation: PendingInvitation? = null) {
     companion object {
         fun from(json: JSONObject) = PendingPerson(json.getString("userId"), json.optString("name"), json.optString("email"),
             // None served is none; one served that doesn't read whole throws (the list fails, never a person without keys).
             json.optJSONObject("identity")?.let {
                 com.hushos.core.PublicIdentity(it.getLong("keyVersion").toULong(), it.getString("encryptionPublicKey"), it.getString("signingPublicKey"),
                     it.getString("mlDsaPublicKey"), it.getString("kemPublicKey"), it.getString("keysSignature"))
-            }, json.optBoolean("inFamily"))
+            }, json.optBoolean("inFamily"),
+            // Likewise an invitation served that doesn't read whole fails the list (iOS's decoding does the same).
+            json.optJSONObject("invitation")?.let(PendingInvitation::from))
     }
 }
 
@@ -280,6 +298,14 @@ class SpaceArea(
     }
 }
 
+/*
+ * The family-write number every group request carries (the web's `HushOS-Group-Write`): 3 says this app admits a newcomer
+ * with the roles their signed invitation gives. The server refuses such an admission from an older one (426 `unsupported`,
+ * said as "Update HushOS to do this.").
+ */
+internal const val GROUP_WRITE_HEADER = "HushOS-Group-Write"
+internal const val GROUP_WRITE = "3"
+
 class GroupsApi(private val session: Shared.Session) {
     private val cookie = (if (session.origin.startsWith("https:")) "__Host-hushos-session" else "hushos-session") + "=" + session.token
 
@@ -298,6 +324,7 @@ class GroupsApi(private val session: Shared.Session) {
             connection.setRequestProperty("Cookie", cookie)
             connection.setRequestProperty("Origin", session.origin)
             connection.setRequestProperty("HushOS-Client", CLIENT_HEADER)
+            connection.setRequestProperty(GROUP_WRITE_HEADER, GROUP_WRITE)
             connection.connectTimeout = 30_000
             connection.readTimeout = 60_000
             if (body != null) {
@@ -377,9 +404,15 @@ class GroupsApi(private val session: Shared.Session) {
         call("/groups/${id(groupId)}", "PATCH", JSONObject().put("name", name))
     }
 
-    /* 11: an invitation by email; roles none (a role is given once they're in). */
-    fun invite(groupId: String, email: String) {
-        call("/groups/${id(groupId)}/invitations", "POST", JSONObject().put("email", email).put("roles", JSONArray()))
+    /*
+     * 11: an invitation to `email` with `roles`, under the id `invitationId` the inviter's statement of it was signed for
+     * (`invitation_sign`); the server checks the statement names exactly this invitation and its inviter (400 `invalid`
+     * otherwise). The id the server answers with.
+     */
+    fun invite(groupId: String, email: String, roles: List<com.hushos.core.GroupRole>, invitationId: String, signed: com.hushos.core.SignedInvitation): String {
+        val body = JSONObject().put("email", email).put("roles", JSONArray(roles.map(::roleWire))).put("id", invitationId.lowercase())
+            .put("statement", signed.statement).put("signature", signed.signature)
+        return call("/groups/${id(groupId)}/invitations", "POST", body).optString("id")
     }
 
     /* 12 */
@@ -464,6 +497,7 @@ class GroupsApi(private val session: Shared.Session) {
             connection.setRequestProperty("Cookie", cookie)
             connection.setRequestProperty("Origin", session.origin)
             connection.setRequestProperty("HushOS-Client", CLIENT_HEADER)
+            connection.setRequestProperty(GROUP_WRITE_HEADER, GROUP_WRITE)
             connection.connectTimeout = 30_000
             connection.readTimeout = 60_000
             connection.doOutput = true
@@ -494,3 +528,12 @@ private fun JSONArray.whole(): List<JSONObject> = (0 until length()).map { getJS
 private fun JSONArray?.objects(): List<JSONObject> = this?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty()
 
 private fun JSONArray?.strings(): List<String> = this?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).ifEmpty { null } } }.orEmpty()
+
+/* A role as the server and the signed statements name it (the core's GroupRole::as_str). */
+internal fun roleWire(role: com.hushos.core.GroupRole): String = when (role) {
+    com.hushos.core.GroupRole.BILLING -> "billing"
+    com.hushos.core.GroupRole.DATA_ADMIN -> "data_admin"
+    com.hushos.core.GroupRole.GUARDIAN -> "guardian"
+    com.hushos.core.GroupRole.MEMBERS -> "members"
+    com.hushos.core.GroupRole.RECOVERY -> "recovery"
+}

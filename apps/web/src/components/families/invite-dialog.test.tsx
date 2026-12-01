@@ -4,25 +4,26 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 /*
- * Invite someone with "Let them manage the family" ticked (6.8): the inviter's
- * own record of it, by the invitation the server made and the address typed,
- * is what later asks them, once that person is let in and checked. Unticked,
- * nothing is recorded, whatever roles the server keeps for the invitation.
+ * Invite someone (6.8): the invitation goes with this account's signed
+ * statement of it, for exactly the roles it is sent with, so Let them manage
+ * the family applies when they are let in (docs/groups-design.md 3.2).
  */
 
 const invite = vi.fn(async (..._args: unknown[]) => ({
     id: 'invitation-1',
     expiresAt: '2026-11-11T00:00:00.000Z',
 }));
-const keepInvitedRole = vi.fn(async (..._args: unknown[]) => true);
+const signed = { id: 'b1b1b1b1-0000-4000-8000-000000000001', statement: 'st', signature: 'sig' };
+const signedInvitation = vi.fn(async (..._args: unknown[]) => signed);
 vi.mock('@/lib/groups/api', () => ({
     GroupApiError: class extends Error {},
     groupsApi: { invite: (...args: unknown[]) => invite(...args) },
 }));
-vi.mock('@/lib/families/family-pending', () => ({
-    keepInvitedRole: (...args: unknown[]) => keepInvitedRole(...args),
+vi.mock('@/lib/families/family-trust', () => ({
+    signedInvitation: (...args: unknown[]) => signedInvitation(...args),
 }));
 vi.mock('@/lib/families/families', () => ({
+    familyContext: (userId: string) => ({ userId }),
     familyKeys: { invitations: (userId: string, groupId: string) => ['inv', userId, groupId] },
 }));
 vi.mock('@/components/ui/toast', () => ({ toast: { add: vi.fn() } }));
@@ -52,26 +53,25 @@ async function send(manage: boolean) {
 describe('Invite someone', () => {
     beforeEach(() => {
         invite.mockClear();
-        keepInvitedRole.mockClear();
+        signedInvitation.mockClear();
     });
 
-    test('ticked: the inviter keeps the invitation and the address they typed', async () => {
+    test('ticked: the statement signed names managing the family, and goes with the invitation that does', async () => {
         await send(true);
-        expect(invite).toHaveBeenCalledWith('g', 'Sam@Example.com', ['members']);
-        await waitFor(() =>
-            expect(keepInvitedRole).toHaveBeenCalledWith(
-                expect.anything(),
-                'alice',
-                'g',
-                'invitation-1',
-                'Sam@Example.com',
-            ),
-        );
+        expect(signedInvitation).toHaveBeenCalledWith({ userId: 'alice' }, 'g', 'Sam@Example.com', [
+            'members',
+        ]);
+        expect(invite).toHaveBeenCalledWith('g', 'Sam@Example.com', ['members'], signed);
     });
 
-    test('unticked: nothing is kept', async () => {
+    test('unticked: signed and sent with no role', async () => {
         await send(false);
-        expect(invite).toHaveBeenCalledWith('g', 'Sam@Example.com', []);
-        expect(keepInvitedRole).not.toHaveBeenCalled();
+        expect(signedInvitation).toHaveBeenCalledWith(
+            { userId: 'alice' },
+            'g',
+            'Sam@Example.com',
+            [],
+        );
+        expect(invite).toHaveBeenCalledWith('g', 'Sam@Example.com', [], signed);
     });
 });

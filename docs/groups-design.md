@@ -556,7 +556,7 @@ The function is `pairCodeOf`, Rust `pair_code_of`.
 - A chain short of it is a rollback.
 - A record with no code (the migration's `before`, PR 4) is a mark but no pair mark.
 - One that is neither refuses that family alone (`Invalid pair mark.`).
-- The check record never stands for the manager rule (3.6 of the optional-verification design, PR 4). Only the verified pin it wrote does.
+- The check record vouches for the family only. (It never stood for the manager rule, which was dropped 2026-12-01.)
 
 #### Older apps, one way
 
@@ -1362,18 +1362,34 @@ Creating the first shared area ("Family") is part of the same flow.
 
 ### 3.2 Joining (invitation, acceptance, admission)
 
-1. **Invite.** A `members` holder invites an email address. The server mails a link with a one-time token in its fragment (`/join#invite=<token>`), hashed at rest as sign-up tokens are.
+1. **Invite.** A `members` holder invites an email address. The server mails a link with a one-time token in its fragment (`/join#invite=<token>`), hashed at rest as sign-up tokens are. The inviter's device signs the invitation statement (below) for an invitation id it picks, and sends both with route 11.
 2. **Accept.** The invitee signs in or signs up, opens the invitation and accepts. Membership moves to `accepted`. Nothing opens yet, and no seat is taken.
 3. **Let them in** (`docs/optional-verification.md` 3.2; the web's screens are PR 4).
     - The manager's device looks up the newcomer's served identity and checks its keys statement.
     - Holding no pin of them, it writes a first-seen pin. The roster entry is built from that pin (`newRosterEntry`, Rust `roster_entry_new`, take a verified or a first-seen pin, never one trusted through a group).
-    - One click signs the next roster with the newcomer added, seals the shared areas' keys to the newcomer (and the group seed, if they get `members`) and calls admit with them.
+    - Let them in opens a dialog that says what will happen ("Sam will manage the family" when the invitation statement gives `members` and holds on this device). Its Let them in signs the next roster with the newcomer added, with the roles the statement gives, seals the shared areas' keys to the newcomer (and the group seed, if they get `members`, in the same call) and calls admit with them.
     - The admitting roster never removes a key holder (the core refuses it, 2.4). A removal goes first, with its succession.
     - A retry resends the same bytes, never a re-signed roster.
     - On 409 `stale` (another roster was stored at that version), the client discards the unsent roster and signs a new one over the new head.
     - The server applies membership, roster, grants and the seat in one transaction.
     - A manager who wants to check first can still compare the newcomer's twelve words before letting them in. That writes a verified pin the entry is built from.
-    - **Until the manager rule ships** (3.6 of the optional-verification design, with PR 4's screens), the worker and the core's ledger still admit only over a verified pin (`stage`, `admit_body`). So no role is handed to keys nobody checked.
+    - Roles come only from the invitation statement, checked on the admitting device. Neither the caller nor the server's invitation roles can add one (`stage`, `admit_body` refuse a role of the caller's). There is no second question and no check first (the manager rule was dropped 2026-12-01, `docs/optional-verification.md` 3.6).
+    - A "Someone is waiting to join your family" notification opens the family page with this dialog open for the person it names (`waitingUserId`), or for whoever has waited longest when it names nobody. Someone let in meanwhile is not there to open: the page shows as it is.
+
+    **The invitation statement.** The inviter's hybrid identity signature (Ed25519 and ML-DSA-65, context `hushos/identity/v1`) over
+
+    ```
+    ["hushos/group/invite",1,groupId,invitationId,emailDigest,roles,inviterUserId,inviterKeyVersion,expiresAt]
+    ```
+
+    - `invitationId` is the invitation's id, chosen by the inviter's device; `emailDigest` is SHA-256 of the address trimmed and lowercased, base64url; `roles` strictly ascending; `inviterKeyVersion` is the inviter's entry's key version on the roster the inviter's device committed; `expiresAt` is when the invitation expires, whole seconds since the epoch (7 days on). Canonical encoding as every group statement (2.1). TS `packages/crypto/src/groups/invitation.ts`, Rust `crates/hushos-core/src/groups/invitation.rs`, pinned by the shared fixtures (`web-invitations.json`, `core-invitations.json`).
+    - Signed only by a `members` holder whose entry names the device's own keys (`groupInviteSign`, `invitation_sign`).
+    - **Route 11** keeps it on the invitation (`group_invitations.statement`, `signature`) only when it is exactly this invitation: this group, the id it is created under, the normalized address and the roles sent, the caller as inviter, an expiry 7 days on (within 5 minutes of the server's clock, and the row then expires that very second), signed by the caller's current identity. Anything else is 400 `invalid`, nothing is kept. An older client sends none: its roles stay only the server's word, and no admission applies them.
+    - **Route 17** lets a newcomer whose signed invitation gives roles in only from a client that applies them: one sending `HushOS-Group-Write` 3 or more, phones included; any other gets 426 `unsupported` ("Update HushOS to let them in."), so an older app never lets an invited manager in as a plain member. Reads, joins and admissions of invitations with no roles are not held back.
+    - **Route 16** serves it with whoever accepted it (`invitation: { id, invitedBy, statement, signature }`).
+    - **The admitting device** applies its roles only when it holds on the roster it committed (`invitedRoles` / `invited_roles_on`): for this group, the invitation route 16 names and the address it shows for the person; in a family only `members` (the one role the Let them in dialog says it gives; route 11 takes no other role in a family invitation), a company's roles in a company; not past its expiry on the admitting device's clock; signed by an inviter that roster lists active with `members` at the key version named, under their entry's Ed25519 key and the served ML-DSA key only if the entry names it by digest. Anything else, an inviter who has since left or lost the role included, lets the person in as a plain member, says nothing alarming, and is logged as an integrity failure.
+    - What it does not stop: the server choosing whom to admit under an address (it is the server's word who has which address, as for any first-seen pin), or replaying, while it is still unexpired, a statement the same inviter signed for the same address in the same family (a cancelled invitation's, within its 7 days). After its expiry it gives nothing. The cost: someone who accepted in time but is let in after the invitation's expiry joins as a plain member; any manager can then give the role.
+
 4. **The newcomer's device joins on first use** (2.4). On its next sync it finds its entry active at the head. Then it:
     1. verifies the chain from version 1 with the `first-use` anchor, in the acceptance `groupJoinFirstUse` / `join_first_use` makes, which commits nothing;
     2. seals that acceptance's pin into the version 4 joins record;
@@ -1390,7 +1406,6 @@ Creating the first shared area ("Family") is part of the same flow.
     - The manager reads it from the one-way path (2.4, "Older apps").
     - The phone compares ten words and types the two its screen hides (the join code flow below).
     - Nothing is written on the manager's side.
-    - Making that member a manager needs their personal twelve words.
 
     The join code flow stays in the core for them and for child accounts (3.6):
     - **Showing the code.** Once admit has succeeded, both screens show the join code of the roster at which the newcomer's entry last became active (2.4).
@@ -1794,12 +1809,12 @@ The payer changes tiers, between tiers billed the same way.
 
 | Route                                                          | Body → response                                                                                            | Notes                                                                                                                                                                                                                            |
 | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /api/groups/:id/invitations` **members**                 | `{ email, roles }` → `{ id, expiresAt }`                                                                   | Mails the link; 7-day expiry; rate-limited per group and address                                                                                                                                                                 |
+| `POST /api/groups/:id/invitations` **members**                 | `{ email, roles, id?, statement?, signature? }` → `{ id, expiresAt }`                                      | Mails the link; 7-day expiry; rate-limited per group and address. `id`, `statement`, `signature` together or not at all: the invitation statement (3.2), 400 `invalid` unless it is exactly this invitation                      |
 | `GET /api/groups/:id/invitations` **members**                  | → open invitations                                                                                         |                                                                                                                                                                                                                                  |
 | `DELETE /api/groups/:id/invitations/:invitationId` **members** |                                                                                                            |                                                                                                                                                                                                                                  |
 | `POST /api/invitations/open`                                   | `{ token }` → `{ groupId, kind, name, inviter: { id, name }, firstKeys, successions, rosters, expiresAt }` | The newcomer's side of the word check, on the version 1 keys; 410 when used or expired                                                                                                                                           |
 | `POST /api/invitations/accept`                                 | `{ token }` → `{ membership }`                                                                             | Binds to the signed-in account; state `accepted`                                                                                                                                                                                 |
-| `GET /api/groups/:id/pending` **members**                      | → `[{ userId, name, identity }]`                                                                           | Accepted, not yet admitted; `identity` is the served identity to check words against                                                                                                                                             |
+| `GET /api/groups/:id/pending` **members**                      | → `[{ userId, name, identity, invitation }]`                                                               | Accepted, not yet admitted; `identity` is the served identity to check words against; `invitation` the inviter's signed statement, or null                                                                                       |
 | `POST /api/groups/:id/members/:userId/admit` **members**       | `{ roster, grants: [{ workspaceId, workspaceKeyVersion, envelope }], keySeal? }`                           | One transaction; 402 `seats` when the plan is full; 409 `stale`                                                                                                                                                                  |
 | `PATCH /api/groups/:id/members/:userId` **members**            | `{ roles, roster, keySeal?, succession? }`                                                                 | Granting `members` needs a seal; taking it away needs a succession                                                                                                                                                               |
 | `DELETE /api/groups/:id/members/:userId` **members**           | `{ roster, rotations: [{ workspaceId, fromVersion, toVersion, rootNode }], grants }`                       | One transaction. In a family the roster rotates every area (2.4), and every rotation and the new keys' grants to the remaining members come with it; a company's are queued. A `members` holder's removal makes a succession due |
@@ -2023,7 +2038,7 @@ Each fails on a defect a person would notice (see AGENTS.md).
         - a wipe re-reads a floor moved while it awaited;
         - an acceptance begun before a wipe commits nothing after it;
     - a real iOS 0.10.0 join over a planted entry: the new core's pair code for the newcomer's device refuses, the manager's pair code is not the 0.10.0 code, and the one-way path writes nothing;
-    - `roster_entry_new` builds from a first-seen pin and refuses one whose keys are not the served identity's, or a `trustedVia` pin; an admission still needs a verified pin until the manager rule ships;
+    - `roster_entry_new` builds from a first-seen pin and refuses one whose keys are not the served identity's, or a `trustedVia` pin; an admission over either applies only the roles a signed invitation statement gives on the committed chain (changed roles, another group, invitation or address, a signer who is not an active manager: a plain member; shared fixtures `web-invitations.json` / `core-invitations.json`), sealing the group key in the same call for `members`;
     - the F1 scan fails on any new setter of an anchor.
 - **Child accounts:**
     - registration without a seal for every `guardian` entry is refused;

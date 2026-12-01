@@ -34,6 +34,7 @@ export type {
     DeviceStore,
     GroupRekeyCheck,
     GroupRotationTrust,
+    AdmitInvitation,
     GroupStageOp,
     GroupStaged,
     GroupView,

@@ -511,6 +511,12 @@ const cases: Record<string, Case> = {
                         acceptedAt: iso(9),
                         identity: identity(4),
                         inFamily: false,
+                        invitation: {
+                            id: invitationId,
+                            invitedBy: organizer,
+                            statement: 'WyJodXNob3MvZ3JvdXAvaW52aXRlIl0',
+                            signature: 'A'.repeat(4498),
+                        },
                     },
                     // Before acceptance times were kept, with no identity readable yet, in another family.
                     {
@@ -521,12 +527,14 @@ const cases: Record<string, Case> = {
                         acceptedAt: null,
                         identity: null,
                         inFamily: true,
+                        invitation: null,
                     },
                 ],
             } satisfies Reply<typeof groups.listPending>,
             none: { pending: [] } satisfies Reply<typeof groups.listPending>,
         },
-        stray: (v) => v.pending.flatMap((row: any) => [row, row.identity].filter(Boolean)),
+        stray: (v) =>
+            v.pending.flatMap((row: any) => [row, row.identity, row.invitation].filter(Boolean)),
         strayIn: ['two'],
         required: ['two', (v) => delete v.pending[0].identity.keysSignature],
     },

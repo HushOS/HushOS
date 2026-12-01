@@ -7,6 +7,7 @@ pub(crate) mod group_verdicts;
 // `groups::groups` on purpose: the group is named after the module it grew from.
 #[allow(clippy::module_inception)]
 pub(crate) mod groups;
+pub(crate) mod invitation;
 pub(crate) mod join;
 pub(crate) mod ledger_settings;
 pub(crate) mod roster_calls;

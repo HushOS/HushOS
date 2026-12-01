@@ -110,24 +110,6 @@ class FamilyRolesModelTest {
         assertTrue(host.read().contains("Grace is the organizer"))
     }
 
-    /*
-     * Make them the organizer from a row, for someone not verified here: Check it's Grace first, as for managing the
-     * family, and nothing confirmed. Stopping someone managing asks no check. Fails if the organizer role skips the check.
-     */
-    @Test
-    fun makingSomeoneTheOrganizerAsksForACheckFirst() {
-        runBlocking { model.refreshFamilies(force = true) }
-        val ref = com.hushos.app.data.families.FamilyMemberRef(server.grace.id, "grace@example.org", "Grace Hopper")
-        val organizer = RoleAsk(family.groupId, ref, RoleKind.ORGANIZER)
-        model.askRole(organizer, verified = false)
-        assertEquals(organizer, model.checkFirst)
-        assertEquals(null, model.roleAsk)
-        model.dismissCheckFirst()
-        val stop = RoleAsk(family.groupId, ref, RoleKind.STOP)
-        model.askRole(stop, verified = false)
-        assertEquals(stop, model.roleAsk)
-    }
-
     private fun until(what: String, check: () -> Boolean) {
         val end = System.currentTimeMillis() + 15_000
         while (!check() && System.currentTimeMillis() < end) Thread.sleep(20)
@@ -137,7 +119,7 @@ class FamilyRolesModelTest {
     private fun handOverFromTheRow() {
         runBlocking { model.refreshFamilies(force = true) }
         val ref = com.hushos.app.data.families.FamilyMemberRef(server.grace.id, "grace@example.org", "Grace Hopper")
-        model.askRole(RoleAsk(family.groupId, ref, RoleKind.ORGANIZER), verified = true)
+        model.askRole(RoleAsk(family.groupId, ref, RoleKind.ORGANIZER))
         model.confirmRole()
         until("the handover finished") { model.roleBusy == null && host.shown != null }
     }
@@ -215,14 +197,14 @@ class FamilyRolesModelTest {
         server.beforeAnswer = { method, path ->
             if (method == "PATCH" && path.contains("/members/")) (if (sends.incrementAndGet() == 1) first else second).await(15, java.util.concurrent.TimeUnit.SECONDS)
         }
-        model.askRole(RoleAsk(family.groupId, ref, RoleKind.MANAGE), verified = true)
+        model.askRole(RoleAsk(family.groupId, ref, RoleKind.MANAGE))
         model.confirmRole()
         until("the old session's change is out") { sends.get() == 1 }
         // Signed out and in again, as DriveViewModel does: a new vault, the families reset; the new session starts its own change.
         host.vault = RuntimeEnvironment.getApplication().let { Vault(it, DriveApi(Shared.session(it)!!)) }
         model.reset()
         runBlocking { model.refreshFamilies(force = true) }
-        model.askRole(RoleAsk(family.groupId, ref, RoleKind.MANAGE), verified = true)
+        model.askRole(RoleAsk(family.groupId, ref, RoleKind.MANAGE))
         model.confirmRole()
         val busy = model.roleBusy
         assertTrue(busy != null)

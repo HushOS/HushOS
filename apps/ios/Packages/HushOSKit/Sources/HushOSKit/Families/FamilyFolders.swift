@@ -42,7 +42,7 @@ extension FamilySync {
             case .refused(let words): return .refused(words)
             case .wiped: return .wiped
             case .waiting: return .refused(ManageWords.earlierWaiting(summary.name))
-            case .checkFirst, .unchanged: return .refused("Nothing was changed.")
+            case .unchanged: return .refused("Nothing was changed.")
             case .call(let call):
                 let end: CallEnd
                 do {
@@ -98,7 +98,7 @@ extension FamilySync {
             case .refused(let words): return .refused(words)
             case .wiped: return .wiped
             case .waiting: return .refused(ManageWords.earlierWaiting(summary.name))
-            case .checkFirst, .unchanged: return .refused("Nothing was changed.")
+            case .unchanged: return .refused("Nothing was changed.")
             case .call(let call):
                 let end: CallEnd
                 do {

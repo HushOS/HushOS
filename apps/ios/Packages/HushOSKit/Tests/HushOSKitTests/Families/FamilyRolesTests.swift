@@ -57,17 +57,23 @@ extension OnFakeDrive {
         static func handover(_ m: Managed) throws -> FamilyRecords.KeptHandover? { try m.phone.records.handover(userId: m.me, groupId: m.family.groupId) }
 
         /*
-         * Make them the organizer over a pin nobody checked: a check is asked for and nothing is signed
-         * or sent, nor any handover kept. Fails if billing is handed to keys nobody checked.
+         * No role waits for a check (the manager rule was dropped 2026-12-01): Let them manage the
+         * family for Grace, let in and never checked here, lands with the family's key sealed to her,
+         * and Make them the organizer for Maya, never checked either, moves billing. Fails if a
+         * promotion still stops for a check, or a grant goes without the key.
          */
-        @Test func aHandoverOverAnUncheckedPinAsksForACheckFirst() async throws {
+        @Test func promotionsOverUncheckedPinsGoAhead() async throws {
             let m = try await Self.organizer()
             defer { m.phone.done() }
-            let calls = m.server.callBodies.count
-            #expect(try await Self.quickly { try await m.phone.sync.handOver(m.summary, to: m.family.creator.userId, first: "Maya") } == .checkFirst)
-            #expect(m.server.callBodies.count == calls, "a call was sent over an unchecked pin")
+            #expect(try await Self.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let grace = m.grace.userId.lowercased()
+            #expect(await m.phone.vault.knownPins()[grace]?.verified == false)
+            #expect(try await Self.quickly { try await m.phone.sync.changeRole(m.summary, userId: grace, first: "Grace", change: .grant) } == .landed)
+            #expect(try FamilyManageTests.sentBody(m)["keySeal"] != nil, "a new manager wasn't sealed the family's key")
+            #expect(try await Self.roles(m, grace).contains("members"))
+            #expect(try await Self.quickly { try await m.phone.sync.handOver(m.summary, to: m.family.creator.userId, first: "Maya") } == .landed)
+            #expect(try await Self.roles(m, m.family.creator.userId).contains("billing"))
             #expect(try Self.handover(m) == nil)
-            #expect(try m.kept.isEmpty)
         }
 
         /*

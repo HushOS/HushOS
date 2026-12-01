@@ -1081,10 +1081,21 @@ Counterparts: Android's #265, the web's outbox.ts and stageLocked. Needs #265's 
     - Invite someone (route 11);
     - Waiting to join, with Not now (26) and Let them in;
     - Invitations, with Cancel invitation (13).
-- Let them in:
+- Invite someone (`FamilySync.invite`, the web's `signedInvitation`, `docs/optional-verification.md` 6.8):
+    - The sheet has a "Let them manage the family" toggle; on, it says "They’ll manage the family once they’re in."
+    - The app picks the invitation's id (a fresh lowercase UUID) and the core signs the invitation statement (`invitation_sign`) with roles `[members]` or `[]` and its expiry (this phone's clock + 7 days, whole seconds, once per send; the server takes it within five minutes of its own), as a manager on the committed member list. `SyncFirst`, or "Unlock your account first." on a cold start (no family sync has opened the account in the ledger yet), syncs the family once in its turn, then signs again.
+    - Route 11 gets `{ email, roles, id, statement, signature }`. The server checks the statement names exactly this invitation and inviter (400 `invalid` otherwise).
+- Let them in on a row opens the Let them in dialog (`LetInDialog`, `DriveStore.askLetIn`), shown once this phone has checked the invitation (`FamilySync.invitedRoles`, the core's `invited_roles` with route 16's statement and the inviter's ML-DSA key from route 6):
+    - "Let {first} in?", "{Name} ({email}) joins {family} and gets the family folders.", and "{first} will manage the family." only when the statement gives `members` here; Cancel and Let them in.
+    - A check that couldn't be made (the inviter's keys didn't load) says "HushOS couldn’t check this invitation right now." with Try again; Let them in is offered only after a check that succeeded.
+    - The roles it showed go with Let them in (`letIn(expected:)`): a newly staged admission whose member list (`roster.statement`, `rosterParse`) gives the newcomer other roles is refused before the outbox write (`stageCall`'s `check`), so it is never kept or sent, said as "What {first}’s invitation gives has changed. Open Let them in again." A kept admission sent again isn't judged.
+    - `AdmitInvitation.now` is this phone's clock (`FamilySync.clock`), read when staging, in the family's turn right before `admit_body`; a statement at or past its expiry gives nothing.
+    - A statement that doesn't check out gives nothing: a plain member, nothing said to the person, logged (category `family`) as the integrity failure it is.
+    - After it lands: "{first} is in {family}", plus "{first} manages the family." when the member list accepted afterwards says so. No second question.
+- Let them in, once confirmed:
     1. Pins the newcomer first-seen (`addContact`, `firstSeen: "family"`). A changed account goes to the changed-account steps.
     2. In the family's turn, sends any kept admission of theirs before signing anything new. A second press while one is unanswered sends that one again.
-    3. Only then stages (`stageAdmit`): synced first, route 3's head checked against the chain, route 16's keys read again, the settings read afresh.
+    3. Only then stages (`stageAdmit`): synced first, route 3's head checked against the chain, route 16's keys and invitation read again, the settings read afresh. `admit_body` gets `roles: []` (anything else is refused) and the invitation (`FamilySync.admitInvitation`); the core applies only what a statement verified on the committed chain gives, and for `members` seals the family's key to the newcomer in the same call (`keySeal`).
     4. Keeps the core's call (`admit_body`) in the outbox before it is sent (`FamilyRecords.outbox*`, beside the device records, one file per call).
 
 #### Sending kept calls
@@ -1092,6 +1103,7 @@ Counterparts: Android's #265, the web's outbox.ts and stageLocked. Needs #265's 
 - `sendKept` reads the settings afresh before every send. A failed read sends nothing; the call stays kept.
 - It lets the core judge the kept call (`outbox_open`: held, landed, superseded, send).
 - It sends its body byte for byte (`GroupsAPI.sendCall`, HushOS-Client `ios/` on every send, so the server never buys a place).
+- Every manager route carries `HushOS-Group-Write: 3` (`groupWriteLevel`): the server refuses an admission whose signed invitation gives roles from a lower level with 426 `unsupported`, said as "Update HushOS to do this." and never resent.
 - On no answer it resends the same bytes.
 - On `grants-due` it posts owed grants, then the same bytes.
 - A call that carried a full 256 grants (the core's cap; more were owed) fills route 3's `due.grants` on route 22 once it lands, and so does a call found landed on reading it back (`fillDueGrants`, best effort; `GroupDetail.due`; a not-member from routes 3, 6 or 22 lets go of the family, `.wiped`). iOS has no due pass: `resumeOutbox` fills `due.grants` at every open too, so a fill that got no answer (or a kill between the landing and it) finishes then. Test: `FullCallTests`.
@@ -1134,8 +1146,7 @@ Counterparts: Android's #276. Files: `HushOSKit/Families/FamilyRoles.swift`, `Ap
 - A member's menu offers:
     - Let them manage the family / Stop them managing the family (`changeRole`, route 18, `roles_body`);
     - for the organizer, Make them the organizer (`handOver`: billing `To` them, then `StepDown`, `handover_body`).
-- Each is confirmed in Android's RoleConfirm words (`FamilyRoleDialogs`).
-- A promotion over someone not verified here asks Check it's {first} first, which opens their check.
+- Each is confirmed in Android's RoleConfirm words (`FamilyRoleDialogs`) and goes. No role waits for a check of their words: the manager rule was dropped 2026-12-01, and Check it's {first} stays optional in the member's menu.
 
 #### Kept role changes
 
@@ -1148,7 +1159,6 @@ Counterparts: Android's #276. Files: `HushOSKit/Families/FamilyRoles.swift`, `Ap
     - Except the handover's billing step (`waitsKept`): it stays pending with its record kept unstaged, so the next open goes on with it once the earlier change lands, as on Android.
 - Then it stages through the gate, re-signing over another manager's win.
 - Each attempt judges the freshly synced member list:
-    - a promotion needs them verified now (`memberStandings`, settings and guard read together; `CheckFirstNeeded`);
     - billing is given only while this account holds it and no other handover is half done (`handoverToFinish`);
     - the step down only while the person it was handed to holds billing (else `organizerFirst`, or who holds it now).
 
@@ -1163,14 +1173,13 @@ Counterparts: Android's #276. Files: `HushOSKit/Families/FamilyRoles.swift`, `Ap
 - Its step down refused for good retires the handover (`handoverHears`). Both are still organizers, and Finish handing over to {first} is the person's to press.
 - The next open finishes it (`resumeOutbox(handed:)` → `finishHandover`). A failed sync is never read as done.
 - `handed` is told only after the family's turn is let go of, since its listener syncs the family and `exclusive` is not reentrant.
-- A resumed handover that needs a check first opens the same Check it's {first} first as a fresh Make them the organizer (`handed`).
 - Both organizers: the page says "{first} is an organizer now, and so are you still." with Finish handing over to {first}.
 
 #### Sessions and answers
 
 - A settings read that doesn't answer is `pending` only for the caller's own kept call. `sendKept(only:)` reads whose it is from the entry; anyone else's, or one that doesn't open, is `other`.
 - Answers land only in the session they began in (`familyAnswer`). A pending or refused end reads the family again.
-- The change in progress and the open asks are per session. `resetFamilies` clears `roleAsk`/`checkFirstAsk` and resets `RoleChanges`, whose generation keeps the old session's late `end` from freeing the new one's.
+- The change in progress and the open asks are per session. `resetFamilies` clears `roleAsk`, `lettingIn` and `letInOpening` and resets `RoleChanges`, whose generation keeps the old session's late `end` from freeing the new one's.
 - Tests: `FamilyRolesTests` (stub route 18 and `creatorSetsRoles` in `FamilyManageStub.swift`).
 
 ### Families in the Files app
@@ -1331,7 +1340,10 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - The words, the tag and which relay may be used are the core's (`notifications.rs`). Only `https://push.hushos.com`, or in a debug build `localhost`/`127.0.0.1`.
 - `apns-sandbox` on the simulator and when the profile's `aps-environment` is development; `apns` otherwise. A profile without `aps-environment` (a sideloaded build) hides the section (`PushNotifications.available`).
 - Every request refuses redirects (`RefuseRedirects`).
-- `HushOSKit/Platform/PushContent.swift`: a notice into notification content, the same for the extension and the catch-up.
+- `HushOSKit/Platform/PushContent.swift`: a notice into notification content, the same for the extension and the catch-up, with what a tap opens (`PushOpening`) in its userInfo.
+    - `push` names the place; a `family-waiting` event also carries `group` and, when the event names who waits (`waitingUserId`), `waiting`. Only lowercase UUIDs are written or read back; anything else opens less, never elsewhere.
+    - A tap on it (`.letIn`) opens Let them in only when its family is the one this account is in now (`FamilySync.waitingLanding`, families read first after a cold start); otherwise it lands on the account's own family page, nothing opened. Then it pushes the family's page in Account (`familyToOpen`) and, once route 16 is read (`reloadManaged`), opens Let them in for the person named, or with none named whoever has waited longest and isn't in another family (`FamilySync.letInTarget`). Someone no longer waiting (another manager let them in) opens nothing: the page shows as it is.
+    - Tests: `PushOpeningTests`.
 - `App/PhonePush.swift`: the token (from `AppDelegate`, 30-second timeout), permission asked from the switch and once per account by itself (`askOnce` over HushOSKit's `PushAsk`: on the drive's screen once it settles after a sign-in, a sign-up's words, or the first start of a build that asks; never while a sheet, dialog or alert is presented, checked again after the server's settings are read; where iOS allows HushOS already the app asks in its own words instead (MainView's "Turn on notifications?" alert, `PhonePush.offer`), and only Turn on registers; the record in `state/push-asked.json`, wiped with the account, marks `asked`, `retry` (a yes whose registration failed, made at the next start) and `decided` (the switch, either way), changed only by compare-and-set; tests: `PushAskTests`), a renewal at every signed-in start, the catch-up, taps (`opening`), and Account's section (`NotificationSettings`, loaded by Account: a section that draws nothing never runs its own task).
 - `Notifications/NotificationService.swift`: writes the fallback first, then the notice; quiet fallback, written notices sound. The `push` category's hidden-preview placeholder is the fallback text (`TransferNotices.start`, which is also the delegate that routes taps and shows pushes in the foreground).
 - Testing: the simulator gets a real sandbox APNs token. `xcrun simctl push` delivers a payload but does not run the service extension (seen 2026-11-09 on iOS 27), so the extension's own path is only proven on a device.
@@ -1427,8 +1439,9 @@ Families:
     - a discarded upload aborted and its plaintext removed.
 - `FamilyLinesTests`: former member, unattested re-key, mismatch naming, attested re-key lines, a bad signature's words.
 - `FamilyLeaveTests`, `FamilyWalkTests`. The stub's key changes are `FamilyRotationStub.swift`: `replaceKeys`, `rekeyedElsewhere`, the rotation routes, the change feed, route 20.
-- `FamilyManageTests`, `ManageNoticesTests` (stub: `FamilyManageStub.swift`).
-- `FamilyRolesTests` (stub route 18 and `creatorSetsRoles` in `FamilyManageStub.swift`).
+- `FamilyManageTests`, `ManageNoticesTests` (stub: `FamilyManageStub.swift`): a signed invitation to manage admits a manager with the family's key sealed; a forged, forwarded, other or expired invitation's statement admits a plain member with none; an invitation after a cold start is signed.
+- `FamilyRolesTests` (stub route 18 and `creatorSetsRoles` in `FamilyManageStub.swift`): promotions over unchecked pins go ahead.
+- `PushOpeningTests`: a waiting notice's family and person survive to the tap; whose Let them in opens.
 - `FamilyDomainsTests`, `FamilyFilesSourceTests`.
 
 ## Known residuals

@@ -4,7 +4,12 @@ import * as auth from '@hushos/auth/server';
 import { log as serverLog } from '@hushos/logging';
 import { CLIENT_HEADER, parseClientHeader } from '@hushos/drive/protocol';
 import * as groups from '@hushos/groups/server';
-import { MAX_GRANTS_PER_CALL, MAX_SEALS_PER_CALL } from '@hushos/groups/protocol';
+import {
+    GROUP_WRITE_HEADER,
+    MAX_GRANTS_PER_CALL,
+    MAX_SEALS_PER_CALL,
+} from '@hushos/groups/protocol';
+import { groupWriteNumber } from '@/lib/groups/group-write-floor';
 import {
     areaParams,
     areaSchema,
@@ -16,6 +21,7 @@ import {
     groupParams,
     groupRoleSchema,
     guards,
+    hybridSignatureSchema,
     keyEnvelopeSchema,
     memberParams,
     requestAddress,
@@ -176,6 +182,17 @@ export const groupsApi = new Elysia()
                     body: t.Object({
                         email: emailSchema,
                         roles: t.Array(groupRoleSchema, { maxItems: 3 }),
+                        // The inviter's signed invitation statement and the id it names
+                        // (docs/groups-design.md 3.2): all three, or none from older clients.
+                        id: t.Optional(uuidSchema),
+                        statement: t.Optional(
+                            t.String({
+                                minLength: 1,
+                                maxLength: 1366,
+                                pattern: '^[A-Za-z0-9_-]+$',
+                            }),
+                        ),
+                        signature: t.Optional(hybridSignatureSchema),
                     }),
                     // Always 201: a 200 schema alone would leave the reply unchecked.
                     response: { 201: invitedResponse },
@@ -269,6 +286,9 @@ export const groupsApi = new Elysia()
                             mayBuy: groups.mayBuySeatFrom(
                                 parseClientHeader(request.headers.get(CLIENT_HEADER))?.name,
                             ),
+                            // Every client's family-write number: an invited manager is let in
+                            // only by a client that applies the invitation's roles.
+                            groupWrites: groupWriteNumber(request.headers.get(GROUP_WRITE_HEADER)),
                         },
                     ),
             )

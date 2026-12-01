@@ -333,6 +333,15 @@ export const groupInvitations = pgTable(
             .notNull()
             .default(sql`'{}'::text[]`),
         invitedBy: uuid('invited_by').references(() => users.id, { onDelete: 'set null' }),
+        /*
+         * The inviter's invitation statement and their hybrid identity signature over it
+         * (docs/groups-design.md 3.2, "The invitation statement"), checked against the row on
+         * route 11 and served to managers with whoever accepted it (route 16): an admitting
+         * device applies the roles it names only when it verifies on the member list that device
+         * committed. Null on invitations from before it, and from clients that sign none.
+         */
+        statement: bytea(),
+        signature: bytea(),
         state: text().$type<InvitationState>().notNull().default('open'),
         acceptedBy: uuid('accepted_by').references(() => users.id, { onDelete: 'set null' }),
         expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
@@ -360,6 +369,10 @@ export const groupInvitations = pgTable(
             sql`${table.state} in ('open', 'accepted', 'revoked', 'expired') and (${table.acceptedBy} is null or ${table.state} = 'accepted')`,
         ),
         check('group_invitations_roles_valid', rolesCheck(table.roles)),
+        check(
+            'group_invitations_statement_valid',
+            sql`(${table.statement} is null) = (${table.signature} is null) and (${table.statement} is null or octet_length(${table.statement}) between 1 and 1024) and (${table.signature} is null or octet_length(${table.signature}) = 3373)`,
+        ),
         check(
             'group_invitations_valid',
             sql`octet_length(${table.tokenHash}) = 32 and ${table.expiresAt} > ${table.createdAt} and (${table.email} is null) = (${table.normalizedEmail} is null) and (${table.email} is null or char_length(${table.email}) between 3 and 320) and (${table.state} <> 'open' or ${table.email} is not null)`,

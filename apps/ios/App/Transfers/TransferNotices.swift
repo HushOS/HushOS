@@ -164,7 +164,7 @@ final class TransferNotices: NSObject, UNUserNotificationCenterDelegate {
         let action = response.actionIdentifier
         // A push's notice (the extension wrote where it goes); one the extension never reached opens the app as it was.
         if response.notification.request.content.categoryIdentifier == Self.pushCategory || info["aps"] != nil {
-            let open = info["push"] as? String ?? "app"
+            let open = PushOpening(userInfo: info)
             if action == UNNotificationDefaultActionIdentifier { await MainActor.run { PhonePush.shared.tapped(open) } }
             return
         }

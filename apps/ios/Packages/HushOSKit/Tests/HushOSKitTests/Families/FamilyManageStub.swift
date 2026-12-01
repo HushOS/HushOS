@@ -30,6 +30,8 @@ final class ManageStub: @unchecked Sendable {
     /* Folder deletions sent (route 21's delete), by the folder's id. */
     var deletions: [(workspaceId: String, body: Data)] = []
     var callClients: [String] = []
+    /* Each admission's HushOS-Group-Write, as sent ("" without one). */
+    var admitGroupWrites: [String] = []
     var grantPosts: [(workspaceId: String, body: Data)] = []
     var grantsAnswer: (Int, Any)?
     var failSettingsReads = false
@@ -146,6 +148,14 @@ extension FamilyServer {
         }
     }
 
+    /* Route 16 serves `invitation` (id, invitedBy, statement, signature) with `userId`'s row: the invitation they accepted. */
+    func accepted(_ userId: String, invitation: [String: Any]) {
+        lock.withLock {
+            guard let at = manage.pendingRows.firstIndex(where: { ($0["userId"] as? String) == userId.lowercased() }) else { return }
+            manage.pendingRows[at]["invitation"] = invitation
+        }
+    }
+
     /* `person` accepted an invitation and waits to be let in, with the identity HushOS serves for them now. */
     func waiting(_ person: FamilyPerson, email: String, name: String) {
         lock.withLock {
@@ -202,7 +212,8 @@ extension FamilyServer {
         case ("POST", ["invitations"]):
             return lock.withLock {
                 manage.invites.append(sent)
-                return manage.manageAnswer ?? (201, ["id": UUID().uuidString.lowercased(), "expiresAt": "2026-11-09T10:00:00.000Z"])
+                // The server keeps the id the inviter's statement was signed for.
+                return manage.manageAnswer ?? (201, ["id": (sent["id"] as? String) ?? UUID().uuidString.lowercased(), "expiresAt": "2026-11-09T10:00:00.000Z"])
             }
         case ("DELETE", let p) where p.count == 2 && p[0] == "invitations":
             return lock.withLock {
@@ -232,12 +243,16 @@ extension FamilyServer {
                 return manage.grantsAnswer ?? (200, ["ok": true])
             }
         case ("POST", let p) where p.count == 3 && p[0] == "members" && p[2] == "admit":
+            let write = request.value(forHTTPHeaderField: "HushOS-Group-Write") ?? ""
             let scripted = lock.withLock { () -> (@Sendable ([String: Any]) -> (Int, Any)?)? in
                 manage.callBodies.append(body ?? Data())
                 manage.callClients.append(request.value(forHTTPHeaderField: "HushOS-Client") ?? "")
+                manage.admitGroupWrites.append(write)
                 return manage.admitAnswers.isEmpty ? nil : manage.admitAnswers.removeFirst()
             }
             if let scripted, let answer = scripted(sent) { return answer }
+            // The server refuses an admission from a client below family-write 3 (it may give an invitation's roles).
+            if (Int(write) ?? 0) < 3 { return (426, ["code": "unsupported", "message": "Update HushOS to do this."]) }
             return lock.withLock { apply(sent, userId: p[1]) }
         case ("PATCH", let p) where p.count == 2 && p[0] == "members":
             let scripted = lock.withLock { () -> (@Sendable ([String: Any]) -> (Int, Any)?)? in

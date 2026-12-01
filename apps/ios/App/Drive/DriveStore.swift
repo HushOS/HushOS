@@ -370,9 +370,11 @@ final class DriveStore {
     var manageChange: ManageChangeAsk?
     /* What resumed calls came to, each said until read. */
     var manageNotices = NoticeQueue()
-    /* A role change or the handover asked for (RoleConfirm), a promotion that asks for a check first, and the member whose change runs. */
+    /* A role change or the handover asked for (RoleConfirm), and the member whose change runs. */
     var roleAsk: RoleAsk?
-    var checkFirstAsk: RoleAsk?
+    /* Let them in asked for someone waiting (its dialog), and a tapped notice's ask waiting for the family's list. */
+    var lettingIn: LetInAsk?
+    var letInOpening: LetInOpening?
     var roleChanges = RoleChanges()
     @ObservationIgnored var managedLoads = ManagedLoads()
     /* The leave dialog, kept here rather than by the page, so a scene change or a redraw keeps it as it was (LeaveDialog). */

@@ -2,7 +2,6 @@
 import type { ContactPin, RosterCallBody } from '@hushos/crypto';
 import { parseRoster } from '@hushos/crypto/groups';
 import { entryCommitment, keyCommitment } from '@hushos/crypto/pins';
-import { CHECK_MANAGER_FIRST } from '@hushos/crypto/protocol';
 import { digest } from '@hushos/crypto/signatures';
 import { describe, expect, test, vi } from 'vitest';
 import { GUARD_UNSAVED } from '@/lib/trust/contact-guard';
@@ -19,8 +18,9 @@ import { account, bytes, pinOf } from './worker-testkit';
  * (docs/optional-verification.md 3.2, 3.3, 3.6), against the real crypto
  * worker and a server that keeps and serves what the routes would. What is
  * checked is what reaches the server: an admission built from a first-seen
- * pin and sealed to its keys only; no role that hands over the family's key
- * to keys nobody checked; and an account change no signed chain explains
+ * pin and sealed to its keys only; a role given with no check first, the
+ * family's key sealed to the keys the entry names; and an account change no
+ * signed chain explains
  * taken only on a manager's Continue, with every family folder given new
  * keys in the same change.
  */
@@ -163,43 +163,35 @@ async function withBob(
     return { ...f, bob };
 }
 
-describe('the manager rule (3.6)', () => {
-    test('making someone a manager without a check is refused before anything is signed, and goes ahead after one', async () => {
+describe('giving a role asks for no check first (the manager rule, dropped 2026-12-01)', () => {
+    test('a member nobody checked is made a manager, with the family’s key sealed to the keys their entry names', async () => {
         const f = await withBob();
-        await expect(promote(f, BOB)).rejects.toThrow(CHECK_MANAGER_FIRST);
-        expect(f.server.sent('member')).toEqual([]);
-        expect(await f.ctx.store.outbox(ALICE, f.groupId)).toEqual([]);
-        // A check of Bob's words (or a family check that matched) leaves a verified pin.
-        await pin(f.ctx, BOB, f.bob);
         expect(landed(await promote(f, BOB))).toBe(true);
         const [call] = f.server.sent('member');
-        expect(entryOf(call!, BOB).roles).toEqual(['members']);
+        const entry = entryOf(call!, BOB);
+        expect(entry.roles).toEqual(['members']);
+        expect(entry.signingPublicKey).toBe(f.server.people[BOB].served.signingPublicKey);
         expect(
             (call as RosterCallBody & { keySeal?: { holderUserId: string } }).keySeal,
-        ).toMatchObject({ holderUserId: BOB });
+        ).toMatchObject({ holderUserId: BOB, holderKeyVersion: entry.keyVersion });
     });
 
-    test('a pin on a family’s word, or a verified pin of keys other than their entry’s, is no check', async () => {
-        const f = await withBob();
-        await pin(f.ctx, BOB, { ...f.bob, trustedVia: f.groupId } as ContactPin);
-        await expect(promote(f, BOB)).rejects.toThrow(CHECK_MANAGER_FIRST);
-        // Verified, but of keys Bob's entry doesn't name (another account's, served as his).
-        await pin(f.ctx, BOB, { ...(await pinOf(await account(BOB))), userId: BOB });
-        await expect(promote(f, BOB)).rejects.toThrow(CHECK_MANAGER_FIRST);
-        expect(f.server.sent('member')).toEqual([]);
-    });
-
-    test('a family check, then a Continue on that member’s account change, then a promotion is refused', async () => {
-        // Checked: a verified pin of Bob, over the keys he joined with.
+    test('after a Continue on their account change, the role goes to the keys Continue took', async () => {
         const f = await withBob({ verified: true });
         // Bob starts over with new keys and no signed chain; Alice continues.
         const fresh = await account(BOB);
         f.server.serveAs(BOB, fresh.served);
         await pin(f.ctx, BOB, firstSeen({ ...(await pinOf(fresh)), userId: BOB }));
         expect(landed(await continued(f, BOB))).toBe(true);
-        // The check was of the keys he had: no role on the ones Continue took.
-        await expect(promote(f, BOB)).rejects.toThrow(CHECK_MANAGER_FIRST);
-        expect(f.server.sent('member')).toEqual([]);
+        expect(landed(await promote(f, BOB))).toBe(true);
+        const [call] = f.server.sent('member');
+        expect(entryOf(call!, BOB)).toMatchObject({
+            roles: ['members'],
+            signingPublicKey: fresh.served.signingPublicKey,
+        });
+        expect(
+            (call as RosterCallBody & { keySeal?: { holderUserId: string } }).keySeal,
+        ).toMatchObject({ holderUserId: BOB });
     });
 });
 

@@ -140,6 +140,9 @@ pub struct PushEvent {
     pub granter_user_id: Option<String>,
     /// `family-invitation` and `family-waiting`: the family.
     pub group_id: Option<String>,
+    /// `family-waiting`: who waits, so a tap opens Let them in for them (absent on events from
+    /// before it was recorded: the family page then opens the oldest waiting).
+    pub waiting_user_id: Option<String>,
 }
 
 fn field_uuid(data: &Value, key: &str, what: &str) -> CoreResult<String> {
@@ -197,6 +200,7 @@ fn event_of(event: &Value) -> CoreResult<PushEvent> {
         count: 0,
         granter_user_id: None,
         group_id: None,
+        waiting_user_id: None,
     };
     match event.get("kind").and_then(Value::as_str) {
         Some("new-device") => read.kind = PushEventKind::NewDevice,
@@ -250,6 +254,9 @@ fn event_of(event: &Value) -> CoreResult<PushEvent> {
         Some("family-waiting") => {
             read.kind = PushEventKind::FamilyWaiting;
             read.group_id = Some(field_uuid(data, "groupId", "family")?);
+            if data.get("waitingUserId").is_some() {
+                read.waiting_user_id = Some(field_uuid(data, "waitingUserId", "person")?);
+            }
         }
         Some(_) => {}
         None => return Err(input("The notification could not be read.")),
@@ -580,6 +587,17 @@ mod tests {
             push_event_read(event("family-waiting", &format!(r#"{{"groupId":"{MAYA}"}}"#)), ID.into())
                 .unwrap();
         assert_eq!((waiting.kind, waiting.group_id.as_deref()), (PushEventKind::FamilyWaiting, Some(MAYA)));
+        // From before who waits was recorded: none named, and the page opens the oldest waiting.
+        assert_eq!(waiting.waiting_user_id, None);
+        let named = push_event_read(
+            event("family-waiting", &format!(r#"{{"groupId":"{MAYA}","waitingUserId":"{ID}"}}"#)),
+            ID.into(),
+        )
+        .unwrap();
+        assert_eq!(named.waiting_user_id.as_deref(), Some(ID));
+        // A waiting person who is not an id names nobody: the event is not read.
+        let garbled = event("family-waiting", &format!(r#"{{"groupId":"{MAYA}","waitingUserId":"Sam"}}"#));
+        assert!(push_event_read(garbled, ID.into()).is_err());
         // A shared event naming no one, or something that is not an id, is not read as anyone's.
         assert!(push_event_read(event("shared", "{}"), ID.into()).is_err());
         assert!(push_event_read(event("shared", r#"{"granterUserId":"Maya"}"#), ID.into()).is_err());

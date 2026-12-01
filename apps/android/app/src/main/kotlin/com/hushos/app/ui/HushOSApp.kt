@@ -299,7 +299,7 @@ private fun Main(model: DriveViewModel, state: DriveState) {
             // These are taken (and cleared) by the screen they open: the link browser, a folder, By me, Trash.
             request.startsWith("link:") || request.startsWith("shared:") -> tab = Tab.SHARED
             request.startsWith("files:") -> tab = Tab.FILES
-            request == "trash" || request == "words" || request.startsWith("family:") || request == "devices" -> tab = Tab.ACCOUNT
+            request == "trash" || request == "words" || request.startsWith("family:") || request.startsWith("letin:") || request == "devices" -> tab = Tab.ACCOUNT
             // A tapped families or two-step notice: Account, where the families and sign-in settings are.
             request == "families" || request == "account" -> { tab = Tab.ACCOUNT; model.clearRequest() }
             request.startsWith("node:") -> scope.launch {
