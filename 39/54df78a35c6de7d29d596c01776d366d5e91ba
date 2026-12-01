@@ -1,0 +1,34 @@
+crates/hushos-core/src/tools/pdf_tools/chain.rs
+  s_c60e24772e04af::t_4ed2cde3e089ea 1-374
+  s_c60e24772e04af::t_7ae4f14366571a 375-419
+apps/web/src/lib/pdf-tools/inflate.test.ts
+  s_c60e24772e04af::t_884c8406c8b983 51-67
+apps/web/src/lib/pdf-tools/inflate.ts
+  s_c60e24772e04af::t_46fa80a1590f03 43-45,47-51,61-64,66-69
+apps/web/src/lib/pdf-tools/structure.ts
+  s_c60e24772e04af::t_b99f609ee0fa6d 178,203-205,256
+crates/hushos-core/src/tools/pdf_tools.rs
+  s_c60e24772e04af::t_8cb755d55cea38 336-337,342-346,350-351,379-383,386-391,393-397,1584-1585
+docs/file-tools-design.md
+  s_c60e24772e04af::t_dea96177c6c076 641,651-652
+e2e/fixtures/pdfs/expected.json
+  s_c60e24772e04af::t_90336c81073701 396,399-422
+e2e/fixtures/pdfs/make.py
+  s_c60e24772e04af::t_d0e9411b2179ea 266-268,288-291,575-576,579-620,622-653,804-807,834-837
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3954df78a35c6de7d29d596c01776d366d5e91ba",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
