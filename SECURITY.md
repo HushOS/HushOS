@@ -4,7 +4,7 @@
 
 Please report security issues privately, never in a public issue, discussion or pull request.
 
-- **On GitHub:** open the repository's **Security** tab and choose **Report a vulnerability**. The report isn't public: it becomes a draft security advisory that only people working on the fix can see, and we work on it with you there.
+- **On GitHub:** open the repository's **Security** tab and choose **Report a vulnerability**. The report isn't public: it opens as a draft security advisory on this repository, and we work on it with you there.
 - **By email:** [security@hushos.com](mailto:security@hushos.com).
 
 Please include what is affected (the web app, the iOS or Android app, the server, or the Rust core), the version or commit, how to reproduce it, and what an attacker could do with it. A proof of concept helps.
