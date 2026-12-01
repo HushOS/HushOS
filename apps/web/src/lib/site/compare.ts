@@ -723,6 +723,444 @@ export const comparisons: Comparison[] = [
             'That is the whole move. Both keep your files readable only by you, so nothing is exposed along the way.',
         ],
     },
+    {
+        slug: 'sync-com',
+        name: 'Sync.com',
+        maker: 'Sync.com',
+        summary:
+            'Sync.com has encrypted files on your device since 2011, with folder sync on Windows and Mac. Its apps and server are closed, and it has no family plan.',
+        checked: '2026-12-01',
+        rows: [
+            {
+                topic: 'Can the company read your files?',
+                hushos: HUSHOS.locked,
+                other: {
+                    short: 'Not the files, by default.',
+                    detail: 'File contents are encrypted on your device on every plan. Some optional features, such as extended previews, streaming and Office editing, process files on Sync’s servers instead.',
+                },
+            },
+            {
+                topic: 'Your password',
+                hushos: HUSHOS.password,
+                other: {
+                    short: 'Never known to Sync, it says.',
+                    detail: 'Sync doesn’t publish how signing in works. If you turn on password reset by email, a copy of your encryption key is kept on its servers.',
+                },
+            },
+            {
+                topic: 'Two-step sign-in',
+                hushos: HUSHOS.twoStep,
+                other: {
+                    short: 'Yes, two ways.',
+                    detail: 'Codes from an authenticator app or by email, with backup codes. No security keys or passkeys.',
+                },
+            },
+            {
+                topic: 'Sharing',
+                hushos: HUSHOS.sharing,
+                other: {
+                    short: 'With Sync users, or by link.',
+                    detail: 'Links can have a password on every plan, and an end date on paid ones. A link is encrypted end to end only with Enhanced privacy on, which turns off its previews and streaming.',
+                },
+            },
+            {
+                topic: 'Free storage',
+                hushos: HUSHOS.free,
+                other: {
+                    short: '5 GB.',
+                    detail: 'With three links at a time.',
+                },
+            },
+            {
+                topic: 'Family plans',
+                hushos: HUSHOS.family,
+                other: {
+                    short: 'No family plan.',
+                    detail: 'Every personal plan is for one person. Teams plans start at three people.',
+                },
+            },
+            {
+                topic: 'Open source',
+                hushos: HUSHOS.open,
+                other: { short: 'No.' },
+            },
+            {
+                topic: 'Run it yourself',
+                hushos: HUSHOS.selfHost,
+                other: { short: 'No.' },
+            },
+            {
+                topic: 'Apps',
+                hushos: HUSHOS.apps,
+                other: {
+                    short: 'Web, Windows, Mac, Android and iOS.',
+                    detail: 'With folder sync on Windows and Mac. No Linux app.',
+                },
+            },
+            {
+                topic: 'Editing',
+                hushos: HUSHOS.editing,
+                other: {
+                    short: 'Text files, and Office through Microsoft.',
+                    detail: 'The text editor keeps files encrypted end to end. Word, Excel and PowerPoint open in Microsoft’s editor, which doesn’t: the file is processed on Sync’s servers and passed to Microsoft.',
+                },
+            },
+            {
+                topic: 'Company',
+                hushos: HUSHOS.company,
+                other: {
+                    short: 'Sync.com, Canada.',
+                    detail: 'Sync.com Inc. in Toronto, with a Delaware company for customers in the United States. Files are kept in Canada or the United States, by your data region.',
+                },
+            },
+        ],
+        theirs: [
+            'You want a folder on your Windows PC or Mac that stays in sync. Sync has desktop apps; HushOS has iPhone and Android apps and the web, and no desktop app yet.',
+            'You want a service that has been running since 2011, with a published SOC 3 report.',
+            'You need 5 GB free rather than 2 GB.',
+        ],
+        ours: [
+            'The whole thing is open source, server included, and you can run it yourself.',
+            'A family plan for up to 20 people, with everyone’s own files private to them. Sync has none.',
+            'Every link stays encrypted end to end, with its previews: the key sits after the # in the address, which never reaches us.',
+            'Sharing between accounts is post-quantum, sealed with ML-KEM-768 beside X25519.',
+        ],
+        switching: [
+            'Download your folders from Sync.com, or copy them out of the Sync folder on your computer.',
+            'Drag them onto your HushOS Drive.',
+            'Close the tab if you need to. Uploads pick up where they left off.',
+        ],
+    },
+    {
+        slug: 'tresorit',
+        name: 'Tresorit',
+        maker: 'Tresorit',
+        summary:
+            'Tresorit is a long-running Swiss service that encrypts files and their names on your device, with folder sync on every computer. It is closed source, and has no family plan.',
+        checked: '2026-12-01',
+        rows: [
+            {
+                topic: 'Can the company read your files?',
+                hushos: HUSHOS.locked,
+                other: {
+                    short: 'No.',
+                    detail: 'Files, their names and the folder structure are encrypted on your device on every plan.',
+                },
+            },
+            {
+                topic: 'Your password',
+                hushos: HUSHOS.password,
+                other: {
+                    short: 'Never sent.',
+                    detail: 'Your device proves it knows the password without sending it, Tresorit says.',
+                },
+            },
+            {
+                topic: 'Two-step sign-in',
+                hushos: HUSHOS.twoStep,
+                other: {
+                    short: 'Yes.',
+                    detail: 'Codes by text message, email, phone call or from an authenticator app.',
+                },
+            },
+            {
+                topic: 'Sharing',
+                hushos: HUSHOS.sharing,
+                other: {
+                    short: 'With Tresorit users, or by link.',
+                    detail: 'Links stay encrypted end to end and can have a password, a limit on opens and an end date. On the free plan, links end within 30 days and you can make 10 a month.',
+                },
+            },
+            {
+                topic: 'Free storage',
+                hushos: HUSHOS.free,
+                other: {
+                    short: '3 GB.',
+                    detail: 'On two devices, with files up to 500 MB. The account is deleted if you don’t sign in for 210 days.',
+                },
+            },
+            {
+                topic: 'Family plans',
+                hushos: HUSHOS.family,
+                other: {
+                    short: 'No family plan.',
+                    detail: 'Personal plans are for one person.',
+                },
+            },
+            {
+                topic: 'Open source',
+                hushos: HUSHOS.open,
+                other: { short: 'No.' },
+            },
+            {
+                topic: 'Run it yourself',
+                hushos: HUSHOS.selfHost,
+                other: {
+                    short: 'No.',
+                    detail: 'It runs on Microsoft Azure.',
+                },
+            },
+            {
+                topic: 'Apps',
+                hushos: HUSHOS.apps,
+                other: {
+                    short: 'Windows, Mac, Linux, Android, iOS and web.',
+                    detail: 'With folder sync on all three computers.',
+                },
+            },
+            {
+                topic: 'Editing',
+                hushos: HUSHOS.editing,
+                other: {
+                    short: 'Office files, on business plans.',
+                    detail: 'Word, Excel and PowerPoint in the browser, encrypted end to end, Tresorit says. Listed for Professional plans and up.',
+                },
+            },
+            {
+                topic: 'Company',
+                hushos: HUSHOS.company,
+                other: {
+                    short: 'Tresorit AG, Switzerland.',
+                    detail: 'Files are kept on Microsoft Azure in Ireland by default, or in Switzerland for Swiss customers. Business plans can choose other regions.',
+                },
+            },
+        ],
+        theirs: [
+            'You want a folder that stays in sync on Windows, Mac or Linux. Tresorit has desktop apps for all three; HushOS has no desktop app yet.',
+            'You want a service with a long track record, ISO 27001 certification and an independent study of its encryption behind it. HushOS 1.0 is new.',
+            'Your company needs to choose where its data is kept, with single sign-on and Office documents edited inside the encrypted drive.',
+        ],
+        ours: [
+            'The whole thing is open source, server included, and you can run it yourself.',
+            'A family plan for up to 20 people, with everyone’s own files private to them. Tresorit has none.',
+            'Sharing between accounts is post-quantum, sealed with ML-KEM-768 beside X25519. Tresorit claims nothing post-quantum.',
+        ],
+        switching: [
+            'Download your folders from Tresorit, or copy them out of a synced folder on your computer.',
+            'Drag them onto your HushOS Drive.',
+            'That is the whole move. Both keep your files readable only by you, so it is a plain download and upload.',
+        ],
+    },
+    {
+        slug: 'filen',
+        name: 'Filen',
+        maker: 'Filen',
+        summary:
+            'Filen is a German service with low prices, 10 GB free and open-source apps that sync on every computer. Its server is closed, and it has no family plan yet.',
+        checked: '2026-12-01',
+        rows: [
+            {
+                topic: 'Can the company read your files?',
+                hushos: HUSHOS.locked,
+                other: {
+                    short: 'No.',
+                    detail: 'Files, their names and folders are encrypted on your device on every plan, Filen’s whitepaper says.',
+                },
+            },
+            {
+                topic: 'Your password',
+                hushos: HUSHOS.password,
+                other: {
+                    short: 'Not sent, but a key made from it is.',
+                    detail: 'Your device turns the password into two keys and sends one of them to sign in.',
+                },
+            },
+            {
+                topic: 'Two-step sign-in',
+                hushos: HUSHOS.twoStep,
+                other: {
+                    short: 'Yes, one way.',
+                    detail: 'Codes from an authenticator app, with a recovery key. Filen has no plans for security keys.',
+                },
+            },
+            {
+                topic: 'Sharing',
+                hushos: HUSHOS.sharing,
+                other: {
+                    short: 'With Filen users, or by link.',
+                    detail: 'Links stay encrypted end to end and can have a password and an end date. The free plan shares only between Filen accounts, with no public links.',
+                },
+            },
+            {
+                topic: 'Free storage',
+                hushos: HUSHOS.free,
+                other: {
+                    short: '10 GB.',
+                    detail: 'Sign-ups through a VPN, Tor or a proxy may get none.',
+                },
+            },
+            {
+                topic: 'Family plans',
+                hushos: HUSHOS.family,
+                other: {
+                    short: 'Not yet.',
+                    detail: 'Filen says family accounts will come with Filen Spaces, with no date.',
+                },
+            },
+            {
+                topic: 'Open source',
+                hushos: HUSHOS.open,
+                other: {
+                    short: 'The apps only.',
+                    detail: 'Web, desktop, phone and command-line apps, under the AGPL. The server is not.',
+                },
+            },
+            {
+                topic: 'Run it yourself',
+                hushos: HUSHOS.selfHost,
+                other: { short: 'No.' },
+            },
+            {
+                topic: 'Apps',
+                hushos: HUSHOS.apps,
+                other: {
+                    short: 'Web, Windows, Mac, Linux, Android and iOS.',
+                    detail: 'With folder sync, a network drive and a command line.',
+                },
+            },
+            {
+                topic: 'Editing',
+                hushos: HUSHOS.editing,
+                other: {
+                    short: 'Notes, and files on desktop.',
+                    detail: 'Encrypted notes in rich text and Markdown, and the desktop app edits files in place.',
+                },
+            },
+            {
+                topic: 'Company',
+                hushos: HUSHOS.company,
+                other: {
+                    short: 'Filen Cloud Dienste, Germany.',
+                    detail: 'Servers in Germany.',
+                },
+            },
+        ],
+        theirs: [
+            'You want folder sync and a network drive on Windows, Mac and Linux, or a command line. HushOS has none of these yet.',
+            'You want the most storage for the least money, or 10 GB free.',
+        ],
+        ours: [
+            'The server is open too, not just the apps, and you can run a complete HushOS yourself.',
+            'A family plan for up to 20 people, with everyone’s own files private to them, today.',
+            'Public links on the free plan, with a password and an end date.',
+            'Sharing between accounts is post-quantum, sealed with ML-KEM-768 beside X25519. Filen says it has no plans for post-quantum encryption.',
+            'Passkeys and security keys for the second step, and four other ways besides.',
+        ],
+        switching: [
+            'Download your folders from Filen, or copy them out of a synced folder on your computer.',
+            'Drag them onto your HushOS Drive.',
+            'That is the whole move. Both keep your files readable only by you, so it is a plain download and upload.',
+        ],
+    },
+    {
+        slug: 'internxt',
+        name: 'Internxt',
+        maker: 'Internxt',
+        summary:
+            'Internxt is a Spanish service with open-source apps, lifetime plans and a post-quantum claim. It encrypts file contents on your device, but not file names, which its systems can see.',
+        checked: '2026-12-01',
+        rows: [
+            {
+                topic: 'Can the company read your files?',
+                hushos: HUSHOS.locked,
+                other: {
+                    short: 'Not the contents. The names, yes.',
+                    detail: 'File contents are encrypted on your device. File and folder names, the folder structure, sizes and dates are encrypted only on Internxt’s servers, where its systems can see them, Internxt says.',
+                },
+            },
+            {
+                topic: 'Your password',
+                hushos: HUSHOS.password,
+                other: {
+                    short: 'Not stored, Internxt says.',
+                    detail: 'It doesn’t publish how signing in works.',
+                },
+            },
+            {
+                topic: 'Two-step sign-in',
+                hushos: HUSHOS.twoStep,
+                other: {
+                    short: 'Yes, one way.',
+                    detail: 'Codes from an authenticator app. If you lose it, Internxt’s support turns it off for you.',
+                },
+            },
+            {
+                topic: 'Sharing',
+                hushos: HUSHOS.sharing,
+                other: {
+                    short: 'With people, or by link.',
+                    detail: 'As someone who can view or edit, and links can have a password. Internxt says it uses Kyber-512, a post-quantum method.',
+                },
+            },
+            {
+                topic: 'Free storage',
+                hushos: HUSHOS.free,
+                other: { short: '1 GB.' },
+            },
+            {
+                topic: 'Family plans',
+                hushos: HUSHOS.family,
+                other: {
+                    short: 'No family plan.',
+                    detail: 'None on its current pricing page.',
+                },
+            },
+            {
+                topic: 'Open source',
+                hushos: HUSHOS.open,
+                other: {
+                    short: 'Yes, the apps and the server code.',
+                    detail: 'Published on GitHub, mostly under the AGPL.',
+                },
+            },
+            {
+                topic: 'Run it yourself',
+                hushos: HUSHOS.selfHost,
+                other: {
+                    short: 'Not offered.',
+                    detail: 'The server code is public, but Internxt publishes no guide to running it.',
+                },
+            },
+            {
+                topic: 'Apps',
+                hushos: HUSHOS.apps,
+                other: {
+                    short: 'Web, Windows, Mac, Linux, Android and iOS.',
+                    detail: 'With desktop sync and backup, WebDAV and rclone.',
+                },
+            },
+            {
+                topic: 'Editing',
+                hushos: HUSHOS.editing,
+                other: { short: 'None that Internxt describes.' },
+            },
+            {
+                topic: 'Company',
+                hushos: HUSHOS.company,
+                other: {
+                    short: 'Internxt, Spain.',
+                    detail: 'Internxt Universal Technologies SL in Valencia, with its infrastructure in the European Union.',
+                },
+            },
+        ],
+        theirs: [
+            'You would rather pay once than every year. Internxt sells lifetime plans; HushOS doesn’t.',
+            'You want desktop sync and backup on Windows, Mac and Linux, or WebDAV and rclone. HushOS has no desktop app yet.',
+            'You want a published penetration test and a SOC 2 report today. HushOS 1.0 is new and has neither yet.',
+        ],
+        ours: [
+            'File and folder names are encrypted on your device too, not only on our servers. We can’t see what your files are called.',
+            'A family plan for up to 20 people, with everyone’s own files private to them.',
+            'Running it yourself is documented step by step, with one Docker Compose file.',
+            'Sharing is sealed with ML-KEM-768, the standardised form of Kyber (FIPS 203), beside X25519, and signed post-quantum too, with ML-DSA-65.',
+            'Passkeys and security keys for the second step, and four other ways besides.',
+        ],
+        switching: [
+            'Download your folders from Internxt, or copy them out of a synced folder on your computer.',
+            'Drag them onto your HushOS Drive.',
+            'Close the tab if you need to. Uploads pick up where they left off.',
+        ],
+    },
 ];
 
 export function findComparison(slug: string) {

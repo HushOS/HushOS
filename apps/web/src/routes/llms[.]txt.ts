@@ -77,6 +77,7 @@ ${plans}
 - [HushOS](${origin}/): product overview
 - [About](${origin}/about): what HushOS is, why it exists, what it promises
 ${comparisons.map((entry) => `- [HushOS vs ${entry.name}](${origin}/vs/${entry.slug}): HushOS compared with ${entry.name}`).join('\n')}
+- [Private cloud storage for a family](${origin}/family-cloud-storage): family plan prices compared, and which companies can read the files
 - [Security](${origin}/security): security model (sign-in, keys, Drive, sharing, reports)
 - [Roadmap](${origin}/roadmap): what has shipped, what is being built now, and what is planned
 - [Pricing](${origin}/pricing): plans and prices

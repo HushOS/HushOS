@@ -8,6 +8,7 @@ import {
     twoMonthsFree,
     priceOf,
     pricingLede,
+    startingPrice,
     tiersOf,
     yearlyPrice,
     yearsByMonth,
@@ -349,5 +350,65 @@ describe('twoMonthsFree', () => {
                 ),
             ),
         ).toBe(false);
+    });
+});
+
+describe('startingPrice', () => {
+    const GB = 2 ** 30;
+    const plus = (interval: 'month' | 'year', prices: Record<string, number>) =>
+        plan({
+            id: `plus-${interval}`,
+            name: `Plus (${interval}ly)`,
+            interval,
+            amount: prices.usd ?? 0,
+            prices,
+            quotaBytes: String(200 * GB),
+        });
+    const pro = plan({ id: 'pro', quotaBytes: String(500 * GB), prices: { usd: 100 } });
+    const catalogue = (plans: Plan[], enabled = true) => ({
+        enabled,
+        plans,
+        freeQuotaBytes: String(2 * GB),
+    });
+
+    test('leads with the smallest plan by its yearly month, not a cheaper larger plan', () => {
+        const price = startingPrice(
+            catalogue([plus('month', { usd: 500 }), plus('year', { usd: 4800 }), pro]),
+            'usd',
+        );
+        expect(price).toEqual({
+            paid: '200 GB from $4 a month, billed yearly.',
+            line: '2 GB free. 200 GB from $4 a month, billed yearly.',
+        });
+    });
+
+    test('a year that would make a month with cents falls back to the monthly price', () => {
+        expect(
+            startingPrice(
+                catalogue([plus('month', { usd: 500 }), plus('year', { usd: 4790 })]),
+                'usd',
+            )?.paid,
+        ).toBe('200 GB from $5 a month.');
+    });
+
+    test('a year with no monthly plan and no whole month is said by the year', () => {
+        expect(startingPrice(catalogue([plus('year', { usd: 4790 })]), 'usd')?.paid).toBe(
+            '200 GB from $47.90 a year.',
+        );
+    });
+
+    test('says the price in the visitor’s currency, or the default when the plan has none', () => {
+        const plans = [plus('month', { usd: 500, inr: 19900 }), plus('year', { usd: 4800, inr: 199200 })];
+        expect(startingPrice(catalogue(plans), 'inr')?.paid).toBe(
+            '200 GB from ₹166 a month, billed yearly.',
+        );
+        expect(startingPrice(catalogue(plans), 'gbp')?.paid).toBe(
+            '200 GB from $4 a month, billed yearly.',
+        );
+    });
+
+    test('nothing when the server sells nothing', () => {
+        expect(startingPrice(catalogue([plus('year', { usd: 4800 })], false), 'usd')).toBeNull();
+        expect(startingPrice(catalogue([]), 'usd')).toBeNull();
     });
 });

@@ -55,6 +55,13 @@ const fixed: Record<string, Card> = {
         ground: '#f1efff',
         art: { word: 'FREE', tone: 'lime' },
     },
+    'family-cloud-storage': {
+        title: 'Private cloud storage\nfor a family.',
+        description: 'What family plans cost, and which companies can read the files.',
+        label: 'HushOS · Compared',
+        ground: '#e9f5f7',
+        art: { word: 'FAMILY', tone: 'mint' },
+    },
     teams: {
         title: 'Private files\nfor small teams.',
         description:

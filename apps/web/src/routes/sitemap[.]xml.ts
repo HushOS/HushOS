@@ -16,6 +16,7 @@ const pages: { path: string; lastmod?: string }[] = [
     { path: '/' },
     { path: '/about' },
     ...comparisons.map((entry) => ({ path: `/vs/${entry.slug}` })),
+    { path: '/family-cloud-storage' },
     { path: '/blog' },
     ...posts.map((post) => ({ path: `/blog/${post.slug}` })),
     { path: '/security' },

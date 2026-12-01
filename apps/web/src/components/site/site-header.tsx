@@ -321,7 +321,13 @@ function FullFooter() {
         },
         {
             title: 'Compare',
-            items: comparisons.map((entry) => ({ label: `vs ${entry.name}`, vs: entry.slug })),
+            items: [
+                ...comparisons.map((entry) => ({ label: `vs ${entry.name}`, vs: entry.slug })),
+                // Only where this server sells family plans: the page is a 404 elsewhere.
+                ...(billingEnabled
+                    ? [{ label: 'Family plans compared', to: '/family-cloud-storage' } as const]
+                    : []),
+            ],
         },
         {
             title: 'Open source',

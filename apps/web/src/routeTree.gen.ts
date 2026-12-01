@@ -16,6 +16,7 @@ import { Route as AccountDeletedRouteRouteImport } from './routes/account-delete
 import { Route as AndroidRouteRouteImport } from './routes/android/route'
 import { Route as AppsRouteRouteImport } from './routes/apps/route'
 import { Route as DesignDotmdRouteImport } from './routes/design[.]md'
+import { Route as FamilyCloudStorageRouteRouteImport } from './routes/family-cloud-storage/route'
 import { Route as IosRouteRouteImport } from './routes/ios/route'
 import { Route as JoinRouteRouteImport } from './routes/join/route'
 import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
@@ -115,6 +116,11 @@ const AppsRouteRoute = AppsRouteRouteImport.update({
 const DesignDotmdRoute = DesignDotmdRouteImport.update({
   id: '/design.md',
   path: '/design.md',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FamilyCloudStorageRouteRoute = FamilyCloudStorageRouteRouteImport.update({
+  id: '/family-cloud-storage',
+  path: '/family-cloud-storage',
   getParentRoute: () => rootRouteImport,
 } as any)
 const IosRouteRoute = IosRouteRouteImport.update({
@@ -484,6 +490,7 @@ export interface FileRoutesByFullPath {
   '/account-deleted': typeof AccountDeletedRouteRoute
   '/android': typeof AndroidRouteRoute
   '/apps': typeof AppsRouteRoute
+  '/family-cloud-storage': typeof FamilyCloudStorageRouteRoute
   '/ios': typeof IosRouteRoute
   '/join': typeof JoinRouteRoute
   '/login': typeof LoginRouteRoute
@@ -557,6 +564,7 @@ export interface FileRoutesByTo {
   '/account-deleted': typeof AccountDeletedRouteRoute
   '/android': typeof AndroidRouteRoute
   '/apps': typeof AppsRouteRoute
+  '/family-cloud-storage': typeof FamilyCloudStorageRouteRoute
   '/ios': typeof IosRouteRoute
   '/join': typeof JoinRouteRoute
   '/login': typeof LoginRouteRoute
@@ -625,6 +633,7 @@ export interface FileRoutesById {
   '/account-deleted': typeof AccountDeletedRouteRoute
   '/android': typeof AndroidRouteRoute
   '/apps': typeof AppsRouteRoute
+  '/family-cloud-storage': typeof FamilyCloudStorageRouteRoute
   '/ios': typeof IosRouteRoute
   '/join': typeof JoinRouteRoute
   '/login': typeof LoginRouteRoute
@@ -702,6 +711,7 @@ export interface FileRouteTypes {
     | '/account-deleted'
     | '/android'
     | '/apps'
+    | '/family-cloud-storage'
     | '/ios'
     | '/join'
     | '/login'
@@ -775,6 +785,7 @@ export interface FileRouteTypes {
     | '/account-deleted'
     | '/android'
     | '/apps'
+    | '/family-cloud-storage'
     | '/ios'
     | '/join'
     | '/login'
@@ -842,6 +853,7 @@ export interface FileRouteTypes {
     | '/account-deleted'
     | '/android'
     | '/apps'
+    | '/family-cloud-storage'
     | '/ios'
     | '/join'
     | '/login'
@@ -918,6 +930,7 @@ export interface RootRouteChildren {
   AccountDeletedRouteRoute: typeof AccountDeletedRouteRoute
   AndroidRouteRoute: typeof AndroidRouteRoute
   AppsRouteRoute: typeof AppsRouteRoute
+  FamilyCloudStorageRouteRoute: typeof FamilyCloudStorageRouteRoute
   IosRouteRoute: typeof IosRouteRoute
   JoinRouteRoute: typeof JoinRouteRoute
   LoginRouteRoute: typeof LoginRouteRoute
@@ -999,6 +1012,13 @@ declare module '@tanstack/react-router' {
       path: '/design.md'
       fullPath: '/design.md'
       preLoaderRoute: typeof DesignDotmdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/family-cloud-storage': {
+      id: '/family-cloud-storage'
+      path: '/family-cloud-storage'
+      fullPath: '/family-cloud-storage'
+      preLoaderRoute: typeof FamilyCloudStorageRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/ios': {
@@ -1651,6 +1671,7 @@ const rootRouteChildren: RootRouteChildren = {
   AccountDeletedRouteRoute: AccountDeletedRouteRoute,
   AndroidRouteRoute: AndroidRouteRoute,
   AppsRouteRoute: AppsRouteRoute,
+  FamilyCloudStorageRouteRoute: FamilyCloudStorageRouteRoute,
   IosRouteRoute: IosRouteRoute,
   JoinRouteRoute: JoinRouteRoute,
   LoginRouteRoute: LoginRouteRoute,

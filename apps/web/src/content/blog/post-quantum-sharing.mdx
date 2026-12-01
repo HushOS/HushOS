@@ -1,6 +1,6 @@
 ---
-title: 'Post-quantum sharing between accounts: X25519 with ML-KEM-768'
-description: What you share with someone in HushOS is sealed to them with ML-KEM-768 beside X25519 and signed with ML-DSA-65 beside Ed25519, so a copy of our database taken today stays shut to a quantum computer later. There is nothing to set up.
+title: 'Post-quantum encrypted cloud storage: every HushOS share sealed with ML-KEM-768'
+description: HushOS is end-to-end encrypted cloud storage with post-quantum sharing. Every share between accounts is sealed with ML-KEM-768 beside X25519 and signed with ML-DSA-65 beside Ed25519, and your files are locked with 256-bit keys, so a copy of our database taken today stays shut to a quantum computer later. There is nothing to set up.
 date: 2026-09-18
 order: 2
 author: HushOS
@@ -10,7 +10,7 @@ tone: graphite
 
 import { Cta, Ledger } from '../../components/site/mdx';
 
-What you share with someone in HushOS is built to stay shut to a future quantum computer. Every share between accounts is sealed with two key exchanges at once, one of them designed to resist a quantum computer, so a copy of our database taken today stays shut even if the older method is broken years from now. You do nothing to get this: both keys are made on your device at sign-up and used for every share.
+Looking for cloud storage with post-quantum encryption? HushOS is end-to-end encrypted cloud storage, and sharing in it is post-quantum by default, on the free plan too. Every share between accounts is sealed with ML-KEM-768 (FIPS 203) beside X25519 and signed with ML-DSA-65 (FIPS 204) beside Ed25519, and every file is locked on your device with a 256-bit key, so a copy of our database taken today stays shut even if the older methods are broken years from now. You do nothing to get this: the keys are made on your device at sign-up and used for every share. [How HushOS protects your files](/security) lists exactly which parts are post-quantum.
 
 <Ledger
     rows={[
