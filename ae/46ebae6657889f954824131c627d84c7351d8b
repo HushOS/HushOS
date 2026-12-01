@@ -1,0 +1,21 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_118c5f59d29865::t_b455c226c56611 763
+apps/ios/App/Sharing/Sharing.swift
+  s_118c5f59d29865::t_4a260c7a11f41d 603
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ae46ebae6657889f954824131c627d84c7351d8b",
+  "prompts": {},
+  "sessions": {
+    "s_118c5f59d29865": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b94a2265-3108-4be7-8440-f9ca5150e915",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
