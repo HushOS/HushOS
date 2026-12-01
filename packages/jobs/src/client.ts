@@ -28,6 +28,7 @@ export const queues = {
     reportsRequests: 'reports.requests',
     groupsPurgeDissolved: 'groups.purge-dissolved',
     groupsDissolveNotices: 'groups.dissolve-notices',
+    releaseIndexNow: 'release.indexnow',
 } as const;
 
 export type QueueName = (typeof queues)[keyof typeof queues];
@@ -59,6 +60,8 @@ export type JobPayloads = {
     [queues.reportsRequests]: Record<string, never>;
     [queues.groupsPurgeDissolved]: { batchSize?: number };
     [queues.groupsDissolveNotices]: Record<string, never>;
+    // The release's commit (HUSHOS_RELEASE_SHA), 40 hex characters.
+    [queues.releaseIndexNow]: { release: string };
 };
 
 export const SCHEMA = 'pgboss';
@@ -221,6 +224,21 @@ export async function ensureQueues(boss: PgBoss) {
             expireInSeconds: 30 * 60,
             retentionSeconds: 7 * 24 * 60 * 60,
         });
+    /*
+     * Once per release (jobs/release.ts). An id derived from the release keeps each task to
+     * one run however many workers start; finished jobs are kept a month so a restart within
+     * it doesn't run them again.
+     */
+    // Waits for the web app to serve the new release by failing until it does: from a minute
+    // apart, doubling, for about two hours before giving up on this release.
+    await boss.createQueue(queues.releaseIndexNow, {
+        retryLimit: 7,
+        retryDelay: 60,
+        retryBackoff: true,
+        expireInSeconds: 2 * 60,
+        retentionSeconds: 7 * 24 * 60 * 60,
+        deleteAfterSeconds: 30 * 24 * 60 * 60,
+    });
 }
 
 /*
