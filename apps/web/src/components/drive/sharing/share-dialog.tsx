@@ -80,6 +80,7 @@ import { cue } from '@/lib/platform/sounds';
 import { copySecret } from '@/lib/platform/clipboard';
 import { cleanedName, cleanPlan, type CleanMode } from '@/lib/images/clean-plan';
 import type { Cleaned } from '@/lib/images/clean-copy';
+import { mergeAccess } from '@/lib/images/who-can-open';
 import { ToolCancelled } from '@/lib/tools/run';
 
 const ROLES: { value: ShareRole; label: string }[] = [
@@ -1258,22 +1259,22 @@ function ReplaceQuestion({
         (listing.isPending && !listing.data);
     const unknown = people === 'unknown' || mine.isError || links.isError || listing.isError;
     const above = listing.data ? [listing.data.folder, ...listing.data.ancestors] : [];
-    const names = new Map<string, string>();
-    for (const share of Array.isArray(people) ? people : [])
-        names.set(share.grantee.id, share.grantee.name);
-    let linked = (links.data?.length ?? 0) > 0;
-    for (const folder of above) {
-        const access = index.get(folder.id);
-        if (!access) continue;
-        for (const person of access.people)
-            if (!names.has(person.id)) names.set(person.id, person.name);
-        if (access.links) linked = true;
-    }
+    // The file's own people and links, then every folder above's, once each (the image editor's
+    // own merge, who-can-open.ts).
+    const merged = mergeAccess([
+        {
+            people: (Array.isArray(people) ? people : []).map((share) => share.grantee),
+            links: links.data?.length ?? 0,
+        },
+        ...above.map((folder) => index.get(folder.id)),
+    ]);
+    const names = merged.kind === 'known' ? merged.people.map((person) => person.name) : [];
+    const linked = merged.kind === 'known' && merged.links > 0;
     const who = loading
         ? 'Checking who could already have it.'
         : unknown
-          ? `HushOS couldn’t check who else could already have it.${names.size || linked ? ` ${alreadyOpened([...names.values()], linked)}` : ''}`
-          : alreadyOpened([...names.values()], linked);
+          ? `HushOS couldn’t check who else could already have it.${names.length || linked ? ` ${alreadyOpened(names, linked)}` : ''}`
+          : alreadyOpened(names, linked);
     return (
         <>
             <DialogHeader>

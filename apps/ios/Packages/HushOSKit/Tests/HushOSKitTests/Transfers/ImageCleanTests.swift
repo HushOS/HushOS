@@ -24,6 +24,8 @@ import Testing
         var versions: [String]
         var stuck: Set<String> = []
         var discarded: [String] = []
+        /* The version each deletion was held to. */
+        var namedCurrent: [String] = []
         /* What the cleaning made, as it went to the save path; whether the file's bytes were read at all. */
         var made: Data?
         var read = false
@@ -69,10 +71,13 @@ import Testing
                                 createdAt: "2026-12-01")
             }
         }
-        func discard(_ version: VersionListView, of item: Opened) async throws {
+        func discard(_ version: VersionListView, of item: Opened, whileCurrent: String) async throws {
             discarded.append(version.id)
+            namedCurrent.append(whileCurrent)
             onDiscard?()
-            // As the server does: the current version is never deleted, a stuck one refuses.
+            // As the server does: refused stale once `whileCurrent` isn't current (under the file's lock), the current
+            // version is never deleted, a stuck one refuses.
+            if versions.first != whileCurrent { throw DriveAPIError.stale("Someone else saved a newer version.") }
             if stuck.contains(version.id) || versions.first == version.id { throw DriveAPIError.server(500, "refused") }
             versions.removeAll { $0 == version.id }
         }
@@ -102,6 +107,8 @@ import Testing
         #expect(out.properties[kCGImagePropertyGPSDictionary] == nil)
         #expect(out.properties[kCGImagePropertyTIFFDictionary].flatMap { ($0 as? [CFString: Any])?[kCGImagePropertyTIFFMake] } == nil)
         #expect(bytes.range(of: Data("HushCanaryCam".utf8)) == nil)
+        // Nothing the image editor's own location check looks for is left (the core's image_has_location).
+        #expect(!imageHasLocation(bytes: bytes))
         #expect(out.profile == CGColorSpace.displayP3 as String)
         #expect((out.width, out.height) == (48, 64))
         #expect(ImageConvertTests.near(out.at(4, 4), ImageConvertTests.blue))
@@ -112,6 +119,7 @@ import Testing
     }
 
     @Test func theFixtureReallyCarriesWhatIsRemoved() {
+        #expect(imageHasLocation(bytes: Self.quadrants))
         let source = ImageConvertTests.Read(Self.quadrants)
         #expect(source.latitude != nil)
         #expect(Self.quadrants.range(of: Data("HushCanaryCam".utf8)) != nil)
@@ -290,6 +298,22 @@ import Testing
         let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["ver-1", "v-original"])
         drive.stuck = ["v-original"]
         await #expect(throws: ImageConvertRefused(ImageClean.purgeWords("quadrants.jpg"))) { _ = try await Self.clean(drive, .replace) }
+    }
+
+    @Test func deletingStopsAtTheFirstVersionTheServerRefusesAsStale() async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants,
+                                         versions: ["ver-1", "v-a", "v-b", "v-c"])
+        // Between the first deletion and the second, another device saves: theirs is current.
+        var deletions = 0
+        drive.onDiscard = {
+            deletions += 1
+            if deletions == 2 { drive.versions.insert("v-theirs", at: 0) }
+        }
+        await #expect(throws: ImageConvertRefused(ImageClean.purgeWords("quadrants.jpg"))) { _ = try await Self.clean(drive, .replace) }
+        // Each deletion was held to the cleaned version; the second was refused stale and nothing after it was asked.
+        #expect(drive.namedCurrent.allSatisfy { $0 == "ver-1" })
+        #expect(drive.discarded == ["v-a", "v-b"])
+        #expect(drive.versions == ["v-theirs", "ver-1", "v-b", "v-c"])
     }
 
     @Test func aSheetClosedWhileItDeletesStopsBeforeTheNext() async throws {

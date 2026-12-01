@@ -4,6 +4,7 @@ import { endRun, type SaveRun } from '@hushos/drive/save-runs';
 import type { QueryClient } from '@tanstack/react-query';
 import { clientFor, folderQueryOptions, nodeSize } from '@/lib/drive/drive';
 import { startSaveRun, type RunStopped } from '@/lib/drive/runs/save-runs';
+import { purgeEarlierVersions } from './edit-save';
 import { RESULT_MAX_BYTES, TOOL_FAILED } from '@/lib/tools/protocol';
 import { startToolRun, ToolCancelled, type ToolRun } from '@/lib/tools/run';
 import { driveSource } from '@/lib/tools/sources';
@@ -260,11 +261,12 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
 }
 
 /*
- * Deletes every version of `node` but `kept`, the version this save minted, as the versions
- * dialog deletes one. The list deleted from is the one checked: its current version must be
- * `kept` before anything goes (someone else's save since leaves everything as it is), and the
- * list is read again after: only `kept` may be left. A sheet closed meanwhile stops before the
- * next deletion. Resolves with the file as listed now, still at `kept`.
+ * Deletes every version of `node` but `kept`, the version this save minted, by the image editor's
+ * own purge (edit-save.ts `purgeEarlierVersions`): nothing goes unless `kept` is current in the list
+ * deleted from, and each delete names `kept` (`whileCurrent`), so the server refuses it, in the
+ * delete's own transaction, once another version is current (a save or a restore since) and the
+ * purge stops there. A sheet closed meanwhile stops before the next deletion. The list is read again
+ * after: only `kept` may be left. Resolves with the file as listed now, still at `kept`.
  */
 async function purgeEarlier(
     queryClient: QueryClient,
@@ -273,14 +275,19 @@ async function purgeEarlier(
     signal: AbortSignal,
 ) {
     const client = clientFor(node.workspaceId);
-    const versions = await client.versions(node);
-    const current = versions.find((version) => version.current);
-    if (!current || current.id !== kept) throw new Error(PURGE_INCOMPLETE(node.name));
-    for (const version of versions) {
-        if (version.id === kept) continue;
-        if (signal.aborted) throw new ToolCancelled();
-        await client.discardVersion(node, version.id).catch(() => {});
-    }
+    const purged = await purgeEarlierVersions(
+        {
+            versions: (file) => client.versions(file),
+            discardVersion: async (file, versionId, whileCurrent) => {
+                if (signal.aborted) throw new ToolCancelled();
+                await client.discardVersion(file, versionId, whileCurrent);
+            },
+        },
+        node,
+        kept,
+    );
+    if (signal.aborted) throw new ToolCancelled();
+    if (purged.status !== 'purged') throw new Error(PURGE_INCOMPLETE(node.name));
     const left = await client.versions(node);
     if (left.length !== 1 || left[0]!.id !== kept || !left[0]!.current)
         throw new Error(PURGE_INCOMPLETE(node.name));

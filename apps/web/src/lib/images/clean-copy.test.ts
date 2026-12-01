@@ -40,6 +40,7 @@ const server = vi.hoisted(() => ({
     // Versions that refuse to go (the server answered an error for them).
     stuck: new Set<string>(),
     discarded: [] as string[],
+    whileCurrent: [] as (string | undefined)[],
     onDiscard: null as (() => void) | null,
 }));
 vi.mock('@/lib/drive/drive', () => ({
@@ -55,10 +56,14 @@ vi.mock('@/lib/drive/drive', () => ({
         }),
     clientFor: () => ({
         versions: async () => server.versions,
-        discardVersion: async (_node: unknown, id: string) => {
+        discardVersion: async (_node: unknown, id: string, whileCurrent?: string) => {
             server.discarded.push(id);
+            server.whileCurrent.push(whileCurrent);
             server.onDiscard?.();
-            // As the server does: the current version is never deleted, a stuck one refuses.
+            // As the server does: refused stale once `whileCurrent` isn't current (checked under the
+            // file's lock), the current version is never deleted, a stuck one refuses.
+            if (whileCurrent && server.versions.find((v) => v.current)?.id !== whileCurrent)
+                throw Object.assign(new Error('stale'), { code: 'stale' });
             if (server.stuck.has(id) || server.versions.find((v) => v.id === id)?.current)
                 throw new Error('refused');
             server.versions = server.versions.filter((version) => version.id !== id);
@@ -191,6 +196,7 @@ beforeEach(() => {
     server.stuck = new Set();
     server.discarded = [];
     server.onDiscard = null;
+    server.whileCurrent = [];
 });
 
 describe('which images offer it, and the copy’s name', () => {
@@ -425,6 +431,28 @@ describe('replace and delete the original', () => {
             cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
         ).rejects.toThrow(CLEAN_STALE('IMG.jpg'));
         expect(server.discarded).toEqual([]);
+    });
+
+    test('deleting stops at the first version the server refuses as stale: someone saved since', async () => {
+        server.versions = versions('v-a', 'v-b', 'v-c');
+        let deletions = 0;
+        // Between the first deletion and the second, another device saves: theirs is current.
+        server.onDiscard = () => {
+            if (++deletions === 2)
+                server.versions = [
+                    { id: 'v-theirs', current: true },
+                    ...server.versions.map((version) => ({ ...version, current: false })),
+                ];
+        };
+        await expect(
+            cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
+        ).rejects.toThrow(PURGE_INCOMPLETE('IMG.jpg'));
+        // Each delete named the cleaned version; the second was refused stale, and nothing after it
+        // was asked for.
+        expect(server.whileCurrent.every((id) => id === 'v-clean')).toBe(true);
+        expect(server.discarded).toHaveLength(2);
+        expect(server.versions.map((version) => version.id)).toContain(server.discarded[1]);
+        expect(server.versions).toHaveLength(4);
     });
 
     test('a sheet closed while it deletes stops before the next deletion, and nothing is shared', async () => {

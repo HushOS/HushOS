@@ -2,7 +2,6 @@ import Vips from 'wasm-vips';
 import { imageSize } from '@/lib/images-pdf/dimensions';
 import { RESULT_MAX_BYTES } from '@/lib/tools/protocol';
 import { serveTool, ToolError, type RangeSource, type ToolContext } from '@/lib/tools/worker';
-import { isAnimated, isMotionPhoto } from './animated';
 import { BrowserCannotDecode, decodeInBrowser } from './browser-decode';
 import {
     ImageRefused,
@@ -18,6 +17,7 @@ import { EditRefused } from './edit-apply';
 import type { Annotation, Rect } from './edit-ops';
 import { renderEdit } from './edit-render';
 import { isAnimated } from './animation';
+import { isMotionPhoto } from './motion';
 import { jpegGrid } from './jpeg-crop';
 import { hasLocation } from './location';
 import { CONVERT_MAX_BYTES, convertedName, convertSize, MIME, type ConvertFormat } from './limits';

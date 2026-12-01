@@ -249,7 +249,8 @@ public enum ImageClean {
         func sources(of item: Opened) async throws -> SaveSources
         func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun
         func versions(of item: Opened) async throws -> [VersionListView]
-        func discard(_ version: VersionListView, of item: Opened) async throws
+        /* Deleted only while `whileCurrent` is the file's current version (409 `stale` otherwise). */
+        func discard(_ version: VersionListView, of item: Opened, whileCurrent: String) async throws
     }
 
     /*
@@ -335,20 +336,17 @@ public enum ImageClean {
     }
 
     /*
-     * Deletes every version of the file but `kept` (the one this save minted), as Versions deletes
-     * one. The list deleted from is the one checked: its current version must be `kept` before
-     * anything goes, so someone else's save since is never touched. A stop (the sheet closed) ends it
-     * before the next deletion. The list is read again after: only `kept` may be left.
+     * Deletes every version of the file but `kept` (the one this save minted) by the image editor's own purge
+     * (`ImageSave.purge`): nothing unless the listing names `kept` current, and each deletion only while `kept` is still
+     * current (`whileCurrent`), so a save or a restore since stops it at the server's first `stale`. A stop (the sheet
+     * closed) ends it before the next deletion. The list is read again after: only `kept` may be left.
      */
     static func purgeEarlier(_ drive: some Drive, _ landed: Opened, kept: String, name: String) async throws -> Opened {
-        let listed = try await drive.versions(of: landed)
-        guard let current = listed.first(where: \.current), current.id == kept else {
-            throw ImageConvertRefused(purgeWords(name))
-        }
-        for version in listed where version.id != kept {
-            try Task.checkCancellation()
-            try? await drive.discard(version, of: landed)
-        }
+        let history = ImageSave.History(versions: { try await drive.versions(of: landed) },
+                                        discard: { version, current in try await drive.discard(version, of: landed, whileCurrent: current) })
+        let purged = await ImageSave.purge(keeping: kept, history: history, stillOn: { !Task.isCancelled })
+        try Task.checkCancellation()
+        guard purged == .deleted else { throw ImageConvertRefused(purgeWords(name)) }
         let left = try await drive.versions(of: landed)
         guard left.count == 1, left[0].id == kept, left[0].current else { throw ImageConvertRefused(purgeWords(name)) }
         return landed
@@ -379,7 +377,7 @@ struct VaultCleanDrive: ImageClean.Drive {
     func versions(of item: Opened) async throws -> [VersionListView] {
         try await vault.api.versions(of: item.id, workspaceId: item.node.workspaceId)
     }
-    func discard(_ version: VersionListView, of item: Opened) async throws {
-        try await vault.api.discardVersion(version.id, workspaceId: item.node.workspaceId)
+    func discard(_ version: VersionListView, of item: Opened, whileCurrent: String) async throws {
+        try await vault.discardVersion(version, of: item, whileCurrent: whileCurrent)
     }
 }

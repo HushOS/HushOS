@@ -272,7 +272,8 @@ object ImageClean {
         fun sources(item: Opened): SaveSources
         fun start(targets: List<Opened>, results: List<PlannedResult>): Run
         fun versions(item: Opened): List<VersionListView>
-        fun discard(version: VersionListView, item: Opened)
+        /* Deleted only while `whileCurrent` is the file's current version; the server's 409 `stale` is VersionMovedOn. */
+        fun discard(version: VersionListView, item: Opened, whileCurrent: String)
     }
 
     /*
@@ -355,20 +356,23 @@ object ImageClean {
     }
 
     /*
-     * Deletes every version of the file but `kept` (the one this save minted), as Versions deletes one. The list deleted
-     * from is the one checked: its current version must be `kept` before anything goes, so someone else's save since is
-     * never touched. A stop (the sheet closed) ends it before the next deletion. The list is read again after: only
-     * `kept` may be left.
+     * Deletes every version of the file but `kept` (the one this save minted) by the image editor's own purge
+     * (`ImageSave.purgeEarlier`): nothing unless the listing names `kept` current, and each deletion only while `kept` is
+     * still current (`whileCurrent`), so a save or a restore since stops it at the server's first `stale`. A stop (the
+     * sheet closed) ends it before the next deletion. The list is read again after: only `kept` may be left.
      */
     internal fun purgeEarlier(drive: Drive, landed: Opened, kept: String, name: String, stillOn: () -> Boolean = { true }): Opened {
-        val listed = drive.versions(landed)
-        val current = listed.firstOrNull { it.current }
-        if (current == null || current.id != kept) throw ImageConvertRefused(purgeWords(name))
-        for (version in listed) {
-            if (version.id == kept) continue
-            if (!stillOn()) throw kotlinx.coroutines.CancellationException("Stopped.")
-            runCatching { drive.discard(version, landed) }
+        var listed: List<VersionListView> = emptyList()
+        val history = object : com.hushos.app.data.editor.ImageVersions {
+            override fun list() = drive.versions(landed).also { listed = it }
+            override fun discard(versionId: String, whileCurrent: String?) {
+                val version = listed.firstOrNull { it.id == versionId } ?: return
+                drive.discard(version, landed, whileCurrent ?: kept)
+            }
         }
+        val purged = com.hushos.app.data.editor.ImageSave.purgeEarlier(kept, history, stillOn)
+        if (!stillOn()) throw kotlinx.coroutines.CancellationException("Stopped.")
+        if (purged != com.hushos.app.data.editor.Purged.ALL) throw ImageConvertRefused(purgeWords(name))
         val left = drive.versions(landed)
         if (left.size != 1 || left[0].id != kept || !left[0].current) throw ImageConvertRefused(purgeWords(name))
         return landed
@@ -413,5 +417,13 @@ class VaultCleanDrive(
         }
     }
     override fun versions(item: Opened): List<VersionListView> = vault.versions(item.id)
-    override fun discard(version: VersionListView, item: Opened) = vault.discardVersion(item, version)
+    override fun discard(version: VersionListView, item: Opened, whileCurrent: String) {
+        // Through the vault (its family write gate first), only while the cleaned version is current.
+        try {
+            vault.discardVersion(item, version, whileCurrent)
+        } catch (error: com.hushos.app.data.drive.ApiError) {
+            if (error.status == 409 && error.code == "stale") throw com.hushos.app.data.editor.VersionMovedOn()
+            throw error
+        }
+    }
 }

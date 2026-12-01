@@ -46,6 +46,8 @@ class ImageCleanTest {
         val versions = versions.toMutableList()
         val stuck = HashSet<String>()
         val discarded = ArrayList<String>()
+        /* The version each deletion was held to. */
+        val namedCurrent = ArrayList<String>()
         val files = ArrayList<Triple<String, String, ByteArray>>()
         val made = ArrayList<Pair<String, String?>>()
         var stale = false
@@ -92,10 +94,13 @@ class ImageCleanTest {
         override fun versions(item: Opened) = versions.mapIndexed { index, id ->
             VersionListView(id, "o-$id", "", "ready", 3u, "n", null, index == 0, "2026-12-01", if (index == 0) null else "2026-12-01")
         }
-        override fun discard(version: VersionListView, item: Opened) {
+        override fun discard(version: VersionListView, item: Opened, whileCurrent: String) {
             discarded += version.id
+            namedCurrent += whileCurrent
             onDiscard()
-            // As the server does: the current version is never deleted, a stuck one refuses.
+            // As the server does: refused stale once `whileCurrent` isn't current (under the file's lock), the current
+            // version is never deleted, a stuck one refuses.
+            if (versions.firstOrNull() != whileCurrent) throw com.hushos.app.data.editor.VersionMovedOn()
             if (version.id in stuck || versions.firstOrNull() == version.id) throw IllegalStateException("refused")
             versions.remove(version.id)
         }
@@ -261,6 +266,20 @@ class ImageCleanTest {
         drive.stuck += "v-original"
         val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
         assertEquals(ImageClean.purgeWords("quadrants.jpg"), refused.message)
+    }
+
+    @Test
+    fun deletingStopsAtTheFirstVersionTheServerRefusesAsStale() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-a", "v-b", "v-c"))
+        // Between the first deletion and the second, another device saves: theirs is current.
+        var deletions = 0
+        drive.onDiscard = { if (++deletions == 2) drive.versions.add(0, "v-theirs") }
+        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
+        assertEquals(ImageClean.purgeWords("quadrants.jpg"), refused.message)
+        // Each deletion was held to the cleaned version; the second was refused stale and nothing after it was asked.
+        assertTrue(drive.namedCurrent.all { it == "ver-1" })
+        assertEquals(listOf("v-a", "v-b"), drive.discarded)
+        assertEquals(listOf("v-theirs", "ver-1", "v-b", "v-c"), drive.versions)
     }
 
     @Test

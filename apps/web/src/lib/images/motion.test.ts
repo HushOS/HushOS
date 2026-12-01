@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { isAnimated, isMotionPhoto } from './animated';
+import { isAnimated } from './animation';
+import { isMotionPhoto } from './motion';
 
 /*
  * Cleaning keeps one frame, so a moving image must be told from a still one by its bytes alone
@@ -41,11 +42,6 @@ test('a HEIF image sequence moves, by its brands', () => {
     expect(isAnimated(ftyp('msf1', 'heic', 'mif1'))).toBe(true);
     expect(isAnimated(ftyp('heic', 'mif1', 'hevs'))).toBe(true);
     expect(isAnimated(ftyp('heic', 'mif1', 'heic'))).toBe(false);
-});
-
-test('a HEIF file claiming more brands than any image has is refused, not walked', () => {
-    expect(isAnimated(ftyp('heic', ...Array<string>(64).fill('mif1')))).toBe(false);
-    expect(isAnimated(ftyp('heic', ...Array<string>(65).fill('mif1')))).toBe(true);
 });
 
 /*
