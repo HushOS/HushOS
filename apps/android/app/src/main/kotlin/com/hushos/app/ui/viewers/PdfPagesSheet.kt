@@ -35,7 +35,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -67,6 +66,8 @@ import com.hushos.core.PdfPage
 import com.hushos.core.PdfPagePlan
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /*
@@ -121,22 +122,26 @@ fun PdfPagesSheet(model: DriveViewModel, state: DriveState, files: List<Opened>,
             dismiss()
         }
     }
-    // Each PDF opened once for drawing, off the main thread (each is written into a memory file first), and
-    // closed with the sheet on a thread of its own, after any page still being drawn.
+    // Each PDF opened once for drawing, off the main thread (each is written into a memory file first). One
+    // owner, this effect: what it opened is closed when it ends (the sheet went, or other PDFs were read), on a
+    // thread of its own after any page still being drawn, however far the opening got.
     var renderers by remember(read) { mutableStateOf<List<PdfRenderer?>?>(null) }
     LaunchedEffect(read) {
         val data = read?.data ?: return@LaunchedEffect
-        // Opened whole even if the sheet goes meanwhile, so what was opened is always closed.
-        val opened = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { data.map { PdfPages.renderer(it) } }
-        if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) renderers = opened
-        else Thread { opened.forEach { r -> r?.let { synchronized(it) { runCatching { it.close() } } } } }.start()
-    }
-    DisposableEffect(renderers) {
-        val opened = renderers.orEmpty()
-        onDispose {
-            if (opened.isNotEmpty()) Thread {
-                opened.forEach { r -> r?.let { synchronized(it) { runCatching { it.close() } } } }
-            }.start()
+        val opened = mutableListOf<PdfRenderer?>()
+        try {
+            withContext(Dispatchers.IO) {
+                for (bytes in data) {
+                    ensureActive()
+                    opened += PdfPages.renderer(bytes)
+                }
+            }
+            renderers = opened.toList()
+            awaitCancellation()
+        } finally {
+            renderers = null
+            val closing = opened.toList()
+            if (closing.isNotEmpty()) Thread { closing.forEach { r -> r?.let { synchronized(it) { runCatching { it.close() } } } } }.start()
         }
     }
 

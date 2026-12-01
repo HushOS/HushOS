@@ -166,4 +166,91 @@ class PdfPagesTest {
         assertTrue(PdfPages.afterStop(reason, session) === session)
         assertTrue(PdfPages.afterStop(kotlinx.coroutines.CancellationException(), clean) === clean)
     }
+
+    /* A PDF of `count` blank pages, written out with its cross-reference table. */
+    private fun manyPages(count: Int): ByteArray {
+        val out = StringBuilder("%PDF-1.7\n")
+        val offsets = mutableListOf<Int>()
+        fun add(body: String) {
+            offsets += out.length
+            out.append("${offsets.size} 0 obj\n$body\nendobj\n")
+        }
+        add("<< /Type /Catalog /Pages 2 0 R >>")
+        add("<< /Type /Pages /Kids [${(0 until count).joinToString(" ") { "${it + 3} 0 R" }}] /Count $count >>")
+        repeat(count) { add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>") }
+        val xref = out.length
+        out.append("xref\n0 ${offsets.size + 1}\n0000000000 65535 f \n")
+        offsets.forEach { out.append(String.format("%010d 00000 n \n", it)) }
+        out.append("trailer\n<< /Size ${offsets.size + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+        return out.toString().toByteArray(Charsets.ISO_8859_1)
+    }
+
+    @Test
+    fun pdfsPastTwoThousandPagesTogetherAreRefusedTogether() {
+        val many = manyPages(1_999)
+        val plain = fixture("plain.pdf")
+        // Alone, each is fine; together they have 2,002 pages, and the words say so, not that plain.pdf has 2,000.
+        assertEquals(1_999, PdfPages.inspect(listOf("many.pdf"), control(), read = { many }).inspections[0].pages.size)
+        try {
+            PdfPages.inspect(listOf("many.pdf", "plain.pdf"), control(), read = { listOf(many, plain)[it] })
+            fail("2,002 pages were read")
+        } catch (refused: ImagesPdfRefused) {
+            assertEquals("These PDFs have more than 2,000 pages together, too many to edit here.", refused.message)
+        }
+    }
+
+    @Test
+    fun aGeneratedNameStaysWithinDrivesLimitItsEndingWhole() {
+        // 250 code points before ".pdf", emoji where the cut falls (two chars each, so a cut by char splits one).
+        val long = "é".repeat(200) + "😀".repeat(50) + ".pdf"
+        val made = listOf(PdfPages.splitName(long, 1, 2000), PdfPages.mergedName(long), PdfPages.imagesFolderName(long))
+        for (name in made) {
+            assertTrue(name, name.codePointCount(0, name.length) <= 255)
+            // No half of an emoji left behind: every high surrogate has its low one, and none is alone.
+            assertTrue(name, name.indices.none { i ->
+                (name[i].isHighSurrogate() && name.getOrNull(i + 1)?.isLowSurrogate() != true) ||
+                    (name[i].isLowSurrogate() && name.getOrNull(i - 1)?.isHighSurrogate() != true)
+            })
+        }
+        assertTrue(made[0].endsWith("😀 (pages 1–2000).pdf"))
+        assertTrue(made[1].endsWith(" (merged).pdf"))
+        assertTrue(made[2].endsWith(" (images)"))
+        assertEquals("a".repeat(242) + " (merged).pdf", PdfPages.mergedName("a".repeat(242) + ".pdf"))
+    }
+
+    @Test
+    fun pagesAreSizedByWhatTheirCropBoxShows() {
+        // cropped.pdf: Letter cropped 36 points in; an A4 page under a tree's CropBox reaching past it; a CropBox that
+        // misses its page (the MediaBox shown).
+        val pages = read("cropped.pdf").inspections[0].pages
+        assertEquals(listOf(540.0 to 720.0, 400.0 to 300.0, 400.0 to 600.0), pages.map { it.width to it.height })
+        // Save as images sizes each image from it: 1125 by 1500 at 150 dpi, not the MediaBox's 1275 by 1650.
+        assertEquals(listOf(1125 to 1500), PdfPages.imagePlan(listOf(plan(0, 0, 0)), read("cropped.pdf").inspections, 150u, 40_000_000L))
+    }
+
+    @Test
+    fun theRoomASaveReservesCountsOnlyThePagesKept() {
+        // One page kept of a hundred: a hundredth of the PDF, not all of it.
+        assertEquals(listOf(10L), PdfPages.outputSizes(listOf(1000L), listOf(100), listOf(listOf(plan(0, 41, 0)))))
+        // Merged then split: four pages of four and one of two, then the other one of two.
+        val outputs = listOf(listOf(plan(0, 0, 0), plan(0, 1, 0), plan(0, 2, 0), plan(0, 3, 0), plan(1, 0, 0)), listOf(plan(1, 1, 0)))
+        assertEquals(listOf(1500L, 500L), PdfPages.outputSizes(listOf(1000L, 1000L), listOf(4, 2), outputs))
+    }
+
+    @Test
+    fun saveAsImagesHoldsItsPixelsToTheHeap() {
+        // A 256 MB heap: a page's PNG may take twelve bytes a pixel of it while made, so 22,369,621 pixels, under
+        // the core's 40 million. A roomy heap keeps the core's.
+        assertEquals(22_369_621uL, PdfPages.limits(8L shl 30, 256L shl 20).imagesMaxPixels)
+        assertEquals(40_000_000uL, PdfPages.limits(8L shl 30, 1L shl 30).imagesMaxPixels)
+        // 300 dpi Letter (8.4 million) fits a 192 MB heap; A3 at 300 dpi (17.4 million) is refused there before drawing.
+        val small = PdfPages.limits(8L shl 30, 192L shl 20).imagesMaxPixels.toLong()
+        val letter = com.hushos.core.PdfInspection(listOf(com.hushos.core.PdfPage(612.0, 792.0, 0u), com.hushos.core.PdfPage(842.0, 1191.0, 0u)), false, false, false)
+        assertEquals(listOf(2550 to 3300), PdfPages.imagePlan(listOf(plan(0, 0, 0)), listOf(letter), 300u, small))
+        try {
+            PdfPages.imagePlan(listOf(plan(0, 1, 0)), listOf(letter), 300u, small)
+            fail("an A3 page past a small heap's share was planned")
+        } catch (_: ImagesPdfRefused) {
+        }
+    }
 }

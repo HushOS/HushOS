@@ -488,6 +488,57 @@ def null_inherited():
     return pdf.write("/Root 1 0 R /Info 4 0 R"), [page_entry(A4)]
 
 
+def null_indirect():
+    """The page's own /MediaBox and /Resources are references to null, its /CropBox a reference to
+    nothing: each is absent, so the tree's A4 and font are the page's."""
+    pdf, _ = simple([LETTER], tree_extra=f" /MediaBox [0 0 {A4[0]} {A4[1]}] /Resources << /Font << /F1 3 0 R >> >>")
+    pdf.add(10, "<< /Type /Page /Parent 2 0 R /MediaBox 20 0 R /Resources 21 0 R /CropBox 29 0 R /Contents 11 0 R >>")
+    pdf.add(11, stream(b"", content(1, A4)))
+    pdf.add(20, "null")
+    pdf.add(21, "null")
+    return pdf.write("/Root 1 0 R /Info 4 0 R"), [page_entry(A4)]
+
+
+def cropped():
+    """What a reader shows is the CropBox clipped to the MediaBox. Page 1 is cropped inside Letter
+    (its corners written in reverse), page 2 inherits a CropBox from its tree that runs past its A4
+    MediaBox, page 3's CropBox misses its MediaBox altogether (so the MediaBox is shown)."""
+    pdf, _ = simple(
+        [LETTER, A4, SMALL],
+        page_extra={0: " /CropBox [576 756 36 36]", 2: " /CropBox [1000 1000 1200 1200]"},
+        tree_extra=" /CropBox [-100 -100 400 300]",
+    )
+    return pdf.write("/Root 1 0 R /Info 4 0 R"), [page_entry((540, 720)), page_entry((400, 300)), page_entry(SMALL)]
+
+
+MiB = 1024 * 1024
+
+
+def bomb(sizes):
+    """A plain one-page PDF beside object streams that each unpack to `sizes` MiB: a header, one
+    null, and spaces, deflated twice so the file stays small."""
+    pdf, _ = simple([LETTER])
+    for index, size in enumerate(sizes):
+        head = f"{90 + index} 0\n".encode()
+        data = head + b"null" + b" " * (size * MiB)
+        packed = zlib.compress(zlib.compress(data, 9), 9)
+        pdf.add(
+            30 + index,
+            stream(f"/Type /ObjStm /N 1 /First {len(head)} /Filter [/FlateDecode /FlateDecode]".encode(), packed),
+        )
+    return pdf.write("/Root 1 0 R /Info 4 0 R"), None
+
+
+def inflate_stream():
+    """One object stream unpacking past 64 MiB: refused, never inflated whole."""
+    return bomb([65])
+
+
+def inflate_document():
+    """Three object streams of 50 MiB each, every one within 64 MiB but past 128 MiB together."""
+    return bomb([50, 50, 50])
+
+
 def user_unit():
     """A 300 by 200 page in units of two points (/UserUnit 2): 600 by 400 points."""
     size = (300, 200)
@@ -600,6 +651,10 @@ FILES = {
     "layered.pdf": (layered, "Two layers, one switched off: it stays off in every copy."),
     "layered-base-off.pdf": (layered_base_off, "Layers off unless listed on: the unlisted one stays off."),
     "null-inherited.pdf": (null_inherited, "A page whose own /Resources and /MediaBox are null: its tree's count."),
+    "null-indirect.pdf": (null_indirect, "A page whose /MediaBox and /Resources are references to null: its tree's count."),
+    "cropped.pdf": (cropped, "CropBoxes inside, past and outside the MediaBox: the size shown is the clipped CropBox."),
+    "inflate-stream.pdf": (inflate_stream, "An object stream unpacking past 64 MiB: refused as too complex."),
+    "inflate-document.pdf": (inflate_document, "Object streams unpacking past 128 MiB together: refused as too complex."),
     "user-unit.pdf": (user_unit, "A page in units of two points: its size is twice its MediaBox."),
     "empty-wide.pdf": (empty_wide, "2,300 empty page tree nodes: more work than 2,000 pages allow."),
     "annotated.pdf": (annotated, "A square annotation with its own appearance: drawn in images."),
@@ -620,6 +675,8 @@ REFUSED = {
     "deep-tree.pdf": "damaged",
     "deep-array.pdf": "damaged",
     "empty-wide.pdf": "too-many-pages",
+    "inflate-stream.pdf": "too-complex",
+    "inflate-document.pdf": "too-complex",
 }
 
 # Optional content: how many groups a file (or an output) has, and how many of them are off.
@@ -675,6 +732,10 @@ def operations(files):
         "copy the layered page turned": [[page("layered.pdf", 0, 90)]],
         "merge both layered PDFs": [[page("layered.pdf", 0), page("layered-base-off.pdf", 0)]],
         "copy the null-inherited page": [[page("null-inherited.pdf", 0)]],
+        "copy the null-indirect page": [[page("null-indirect.pdf", 0)]],
+        "copy the cropped pages, the first turned": [
+            [page("cropped.pdf", 0, 90), page("cropped.pdf", 1), page("cropped.pdf", 2)]
+        ],
         "copy the user-unit page": [[page("user-unit.pdf", 0, 270)]],
         "copy the transparency and the annotated": [[page("transparency.pdf", 0), page("annotated.pdf", 0)]],
         "split the scans per page": [[page("scans.pdf", 0)], [page("scans.pdf", 1)], [page("scans.pdf", 2)]],

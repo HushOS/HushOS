@@ -36,13 +36,27 @@ import java.util.concurrent.atomic.AtomicReference
  * results go through the save path (SaveRuns), signed as the weakest of the PDFs their pages are from.
  */
 object PdfPages {
-    /* This phone's limits: the input held to a sixteenth of its memory, and to what one array on the app's heap takes. */
+    /*
+     * This phone's limits: the input held to a sixteenth of its memory, and to what one array on the app's heap
+     * takes; Save as images' pixels to what the heap holds of one page's encoded image while it is made.
+     */
     fun limits(deviceMemory: Long, heapBytes: Long = Long.MAX_VALUE): PdfToolsLimits {
         val core = pdfToolsLimits(deviceMemory.coerceAtLeast(0).toULong())
         val heap = (heapBytes / 3).coerceAtLeast(0).toULong()
         val input = minOf(core.maxInputBytes, heap)
-        return core.copy(maxInputBytes = input, cardBytes = minOf(core.cardBytes, input / 2u), maxOutputBytes = minOf(core.maxOutputBytes, heap))
+        // The bitmap is native memory, but its PNG grows on the heap in a ByteArrayOutputStream (up to four bytes
+        // a pixel for a noisy page, doubling as it grows) and is copied out once more: twelve bytes a pixel.
+        val pixels = (heapBytes.coerceAtLeast(0) / IMAGE_HEAP_BYTES_PER_PIXEL).toULong()
+        return core.copy(
+            maxInputBytes = input,
+            cardBytes = minOf(core.cardBytes, input / 2u),
+            maxOutputBytes = minOf(core.maxOutputBytes, heap),
+            imagesMaxPixels = minOf(core.imagesMaxPixels, pixels),
+        )
     }
+
+    /* What one pixel of a page saved as an image can take of the heap at most, while its PNG is made. */
+    private const val IMAGE_HEAP_BYTES_PER_PIXEL = 12L
 
     enum class Stage { FINE, OFFER, CEILING }
 
@@ -66,6 +80,8 @@ object PdfPages {
     }
 
     const val MIXED_FOLDERS = "These PDFs are in different folders. Edit pages from one folder at a time."
+    /* More pages than a run takes, only with the PDFs together: the web's words. */
+    const val TOO_MANY_TOGETHER = "These PDFs have more than 2,000 pages together, too many to edit here."
     const val SIGNED = "Its digital signature won’t be valid in the new file."
     const val FORMS = "Bookmarks and form fields may not carry over."
     /* Before Android 11 PdfRenderer would need a file, and a PDF is never written to one. */
@@ -83,11 +99,25 @@ object PdfPages {
         return (if (dot > 0) name.substring(0, dot) else name).trim().ifEmpty { "PDF" }
     }
 
-    fun splitName(source: String, first: Int, last: Int): String =
-        "${baseName(source)} (${if (first == last) "page $first" else "pages $first–$last"}).pdf"
+    /* Drive's most for a name, in code points (the server's NAME_MAX_CODE_POINTS). */
+    private const val NAME_MAX_CODE_POINTS = 255
 
-    fun mergedName(first: String) = "${baseName(first)} (merged).pdf"
-    fun imagesFolderName(source: String) = "${baseName(source)} (images)"
+    /*
+     * A name made of a source's base and what is added to it: the base cut between whole code points, its end
+     * trimmed, so the whole stays within Drive's 255 code points and what was added is always there. The web's
+     * `fittedName`.
+     */
+    fun fittedName(base: String, added: String): String {
+        val room = (NAME_MAX_CODE_POINTS - added.codePointCount(0, added.length)).coerceAtLeast(0)
+        if (base.codePointCount(0, base.length) <= room) return base + added
+        return base.substring(0, base.offsetByCodePoints(0, room)).trimEnd() + added
+    }
+
+    fun splitName(source: String, first: Int, last: Int): String =
+        fittedName(baseName(source), " (${if (first == last) "page $first" else "pages $first–$last"}).pdf")
+
+    fun mergedName(first: String) = fittedName(baseName(first), " (merged).pdf")
+    fun imagesFolderName(source: String) = fittedName(baseName(source), " (images)")
     fun pageImageName(index: Int, png: Boolean) = "page ${(index + 1).toString().padStart(3, '0')}.${if (png) "png" else "jpg"}"
 
     /* The ranges `count` pages are cut into, after each index in `cuts`: as the web's `rangesOf`. */
@@ -108,6 +138,8 @@ object PdfPages {
         "encrypted" -> name?.let { "“$it” has a password. Remove it in another app, then try again." }
             ?: "This PDF has a password. Remove it in another app, then try again."
         "too-many-pages" -> "${name?.let { "“$it”" } ?: "This PDF"} has more than 2,000 pages, too many to edit here."
+        "too-many-pages-together" -> TOO_MANY_TOGETHER
+        "too-complex" -> "${name?.let { "“$it”" } ?: "This PDF"} is too complex to edit here."
         "too-large" -> "“${name ?: "The PDF"}” would be too large to make on this phone. Split it into smaller files."
         else -> name?.let { "“$it” is damaged, or isn’t something HushOS can read." }
             ?: "This PDF is damaged, or isn’t something HushOS can read."
@@ -157,6 +189,21 @@ object PdfPages {
                 made(index, bytes)
             }
         }
+    }
+
+    /*
+     * What each PDF output is reckoned to take before it is made, for the room a save reserves: each source's
+     * size shared out by the pages of it the output keeps, of all it has, so pages removed or split off count
+     * for nothing (at least a byte an output). The web's `outputSizes`.
+     */
+    fun outputSizes(sizes: List<Long>, pageCounts: List<Int>, outputs: List<List<PdfPagePlan>>): List<Long> = outputs.map { pages ->
+        var total = 0.0
+        sizes.forEachIndexed { source, size ->
+            val kept = pages.count { it.source.toInt() == source }
+            val of = pageCounts.getOrElse(source) { 0 }
+            if (kept > 0 && of > 0) total += size.toDouble() * minOf(kept, of) / of
+        }
+        maxOf(1L, kotlin.math.ceil(total).toLong())
     }
 
     /* An image's size for a page as the core sizes it (and the web): points at `dpi`, turned with the page. */
@@ -309,7 +356,8 @@ object PdfPages {
         if (!oneFolder(files) || files.any { it.node.parentId != folder.id }) throw ImagesPdfRefused(MIXED_FOLDERS)
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val stillOn = { job?.isActive != false }
-        val total = files.sumOf { it.size ?: 0L }
+        val sizes = files.map { it.size ?: 0L }
+        val pageCounts = read.inspections.map { it.pages.size }
         val sources = files.map { (writer.copySources(it) as SaveSources.From).sources }
         // Every result signed as the weakest of all the PDFs read for it, as the web signs them: never as
         // stronger than the weakest PDF the work held, whichever pages it was asked for.
@@ -373,7 +421,8 @@ object PdfPages {
                 }
             }
             is Choice.Version -> {
-                val run = SaveRun.start(writer, listOf(choice.file), listOf(PlannedResult.FromSources(total.toULong(), true)), journal)
+                val size = outputSizes(sizes, pageCounts, listOf(choice.pages)).first()
+                val run = SaveRun.start(writer, listOf(choice.file), listOf(PlannedResult.FromSources(size.toULong(), true)), journal)
                 try {
                     run.holdTo(stillOn)
                     var saved: VersionSaved? = null
@@ -392,8 +441,8 @@ object PdfPages {
                 }
             }
             is Choice.Files -> {
-                val count = choice.outputs.sumOf { it.second.size }.coerceAtLeast(1)
-                val results = choice.outputs.map { PlannedResult.FromSources((total * it.second.size / count).coerceAtLeast(1).toULong(), true) }
+                // Each output's share of each source, by the pages of it kept: pages removed count for nothing.
+                val results = outputSizes(sizes, pageCounts, choice.outputs.map { it.second }).map { PlannedResult.FromSources(it.toULong(), true) }
                 val run = SaveRun.start(writer, listOf(folder), results, journal)
                 try {
                     run.holdTo(stillOn)

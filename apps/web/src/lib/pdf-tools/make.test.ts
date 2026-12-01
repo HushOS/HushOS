@@ -19,8 +19,12 @@ const run = vi.hoisted(() => ({
     version: vi.fn(),
     cancel: vi.fn(async () => ({ message: 'Cancelled.', cleanup: 'deleted' })),
 }));
+const reserved = vi.hoisted(() => ({ results: [] as unknown[] }));
 vi.mock('@/lib/drive/runs/save-runs', () => ({
-    startSaveRun: async () => run,
+    startSaveRun: async (_client: unknown, options: { results: unknown[] }) => {
+        reserved.results = options.results;
+        return run;
+    },
     RunStopped: class extends Error {},
     SaveRefused: class extends Error {},
 }));
@@ -37,6 +41,14 @@ vi.mock('@/lib/drive/runs/tool-run-rows', () => ({
 }));
 vi.mock('@/lib/tools/sources', () => ({ driveSource: () => ({}) }));
 vi.mock('@/lib/viewers/pdf-assets', () => ({ pdfAssetFiles: async () => ({}) }));
+/* What the worker says of its progress while the row is first drawn. */
+const progress = vi.hoisted(() => ({
+    state: { status: 'running', done: 0, total: null } as {
+        status: string;
+        done: number;
+        total: number | null;
+    },
+}));
 /* A worker that hands back every result it was asked for, by name, then is done. */
 vi.mock('@/lib/tools/run', () => ({
     ToolCancelled: class extends Error {},
@@ -60,7 +72,7 @@ vi.mock('@/lib/tools/run', () => ({
         return {
             result,
             cancel: () => {},
-            getState: () => ({ status: 'running', done: 0, total: null }),
+            getState: () => progress.state,
             subscribe: () => () => {},
         };
     },
@@ -83,7 +95,10 @@ const signers = (call: { sources: { node: { id: string } }[] }) =>
 beforeEach(() => {
     run.file.mockClear();
     run.folder.mockClear();
+    run.version.mockReset();
     rows.lines.length = 0;
+    reserved.results = [];
+    progress.state = { status: 'running', done: 0, total: null };
 });
 
 test('split PDFs whose pages are all from one PDF are signed as the weakest of both PDFs read', async () => {
@@ -98,6 +113,7 @@ test('split PDFs whose pages are all from one PDF are signed as the weakest of b
             { name: 'verified (page 1).pdf', pages: [page(0)], thumbnail: null },
             { name: 'verified (page 2).pdf', pages: [page(1)], thumbnail: null },
         ],
+        sourcePages: [2, 1],
     });
     expect(rows.lines.at(-1)).toBe('Saved in Docs');
     expect(run.file).toHaveBeenCalledTimes(2);
@@ -123,4 +139,68 @@ test('images of one PDF’s pages are signed as the weakest of every PDF read, a
     expect(signers(run.folder.mock.calls[0]![1])).toEqual(['unverified', 'verified']);
     expect(run.file).toHaveBeenCalledTimes(1);
     expect(signers(run.file.mock.calls[0]![0])).toEqual(['unverified', 'verified']);
+});
+
+test('the room a save reserves counts only the pages it keeps', async () => {
+    const { savePdfPages } = await import('./make');
+    run.version.mockResolvedValue({ status: 'saved' });
+    // Each PDF is 1,000 bytes (nodeSize above). One page kept of a hundred: a hundredth of it, not all.
+    await savePdfPages(new QueryClient(), {
+        folder,
+        folderName: 'Docs',
+        sources: [verified],
+        kind: 'version',
+        output: {
+            name: 'verified.pdf',
+            pages: [{ source: 0, page: 41, rotate: 0 }],
+            thumbnail: null,
+        },
+        startedFrom: 'v1',
+        sourcePages: [100],
+    });
+    expect(reserved.results).toEqual([{ sourcesSize: 10 }]);
+    // Merged and split: four pages of a four-page PDF and one of a two-page one, then one page of the second.
+    const page = (source: number, index: number) => ({ source, page: index, rotate: 0 as const });
+    await savePdfPages(new QueryClient(), {
+        folder,
+        folderName: 'Docs',
+        sources: [verified, unverified],
+        kind: 'files',
+        outputs: [
+            {
+                name: 'a.pdf',
+                pages: [page(0, 0), page(0, 1), page(0, 2), page(0, 3), page(1, 0)],
+                thumbnail: null,
+            },
+            { name: 'b.pdf', pages: [page(1, 1)], thumbnail: null },
+        ],
+        sourcePages: [4, 2],
+    });
+    expect(reserved.results).toEqual([{ sourcesSize: 1500 }, { sourcesSize: 500 }]);
+});
+
+test('saving images counts pages drawn, never the PDFs read before them', async () => {
+    const { savePdfPages } = await import('./make');
+    // The renderer read the one PDF (one step of three) and has drawn no page yet.
+    progress.state = { status: 'running', done: 1, total: 3 };
+    await savePdfPages(new QueryClient(), {
+        folder,
+        folderName: 'Docs',
+        sources: [verified],
+        kind: 'images',
+        pages: [
+            { source: 0, page: 0, rotate: 0 },
+            { source: 0, page: 1, rotate: 0 },
+        ],
+        sizes: [
+            { width: 612, height: 792, rotate: 0 },
+            { width: 612, height: 792, rotate: 0 },
+        ],
+        format: 'png',
+        dpi: 150,
+        imagesFolder: 'verified (images)',
+        names: ['page 001.png', 'page 002.png'],
+    });
+    expect(rows.lines).toContain('0 of 2 pages');
+    expect(rows.lines).not.toContain('1 of 2 pages');
 });

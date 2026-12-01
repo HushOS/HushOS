@@ -53,3 +53,55 @@ test('a range that fails rejects the drawer, destroys its task and closes its re
     expect(destroyed).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
 });
+
+test('a saved file’s thumbnail lets its canvas go once its bytes are made', async () => {
+    const { openPageDrawer } = await import('./page-thumbnails');
+    const canvases: { width: number; height: number }[] = [];
+    class FakeOffscreenCanvas {
+        constructor(
+            public width: number,
+            public height: number,
+        ) {
+            canvases.push(this);
+        }
+        async convertToBlob() {
+            return new Blob([new Uint8Array(8)]);
+        }
+    }
+    vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
+    try {
+        // A document that loads at once and draws any page as a 400 by 300 viewport.
+        const pdfjs = {
+            PDFDataRangeTransport: class {
+                constructor(
+                    readonly length: number,
+                    readonly initial: unknown,
+                ) {}
+            },
+            getDocument: () => ({
+                promise: Promise.resolve({
+                    getPage: async () => ({
+                        getViewport: ({ scale }: { scale: number }) => ({
+                            width: 400 * scale,
+                            height: 300 * scale,
+                        }),
+                        render: () => ({ promise: Promise.resolve(), cancel() {} }),
+                    }),
+                }),
+                destroy: async () => {},
+                onPassword: null,
+            }),
+        };
+        const drawer = await openPageDrawer({} as DriveNode, {
+            load: async () => pdfjs as never,
+            ready: async () => {},
+            open: () => ({ size: 4096, read: async () => new Uint8Array(0), close() {} }),
+        });
+        expect(await drawer.thumbnail(0, 0, 512, 65_536)).toHaveLength(8);
+        // Drawn at 512 by 384, then let go: a split's twenty thumbnails never hold twenty bitmaps.
+        expect(canvases).toHaveLength(1);
+        expect(canvases[0]).toMatchObject({ width: 0, height: 0 });
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});

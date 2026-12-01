@@ -18,6 +18,7 @@ import {
     type PDFObject,
 } from '@cantoo/pdf-lib';
 import { prunedResources, Unreadable } from './content';
+import { boundedDecode, TooInflated } from './inflate';
 import {
     PDF_MAX_BYTES,
     PDF_TOOLS_MAX_PAGES,
@@ -35,12 +36,17 @@ import {
  * - **Refused:** an `/Encrypt` entry in the trailer (`encrypted`), before anything else is looked at;
  *   a file that doesn't parse, a catalog or page tree that isn't a dictionary, a page tree node met
  *   twice (a cycle), deeper than PAGE_TREE_MAX_DEPTH, a kid that is missing or isn't a dictionary,
- *   or no pages at all (`damaged`); more than PDF_TOOLS_MAX_PAGES pages (`too-many-pages`).
+ *   or no pages at all (`damaged`); more than PDF_TOOLS_MAX_PAGES pages (`too-many-pages`); object
+ *   and cross-reference streams that unpack past INFLATED_STREAM_MAX one, or INFLATED_DOCUMENT_MAX
+ *   all of them (`too-complex`), refused as they are met, before pdf-lib inflates anything unbounded.
  * - **The page tree is walked here,** without recursion and never by pdf-lib (whose walk follows a
  *   cycle forever). A node is a page when its /Type is /Page, a tree node when it is /Pages, and
- *   otherwise by whether it has /Kids. MediaBox, CropBox, Resources and Rotate are inherited down.
- * - **A page's size** is its MediaBox (US Letter when it has none); its rotation is /Rotate when it is
- *   a whole multiple of 90, turned into 0, 90, 180 or 270, and 0 otherwise.
+ *   otherwise by whether it has /Kids. MediaBox, CropBox, Resources and Rotate are inherited down; an
+ *   entry that is null, directly or through a reference, is absent.
+ * - **A page's size** is what a reader shows of it: its CropBox clipped to its MediaBox (the MediaBox
+ *   alone without a CropBox, or when they don't meet; US Letter without either), times its /UserUnit;
+ *   its rotation is /Rotate when it is a whole multiple of 90, turned into 0, 90, 180 or 270, and 0
+ *   otherwise.
  * - **Warnings:** `signed` when an AcroForm field (its /FT inherited from its parents) is /Sig and its
  *   value is a dictionary with /ByteRange; `outline` when the catalog's /Outlines has a /First;
  *   `form` when the AcroForm's /Fields is a non-empty array.
@@ -61,8 +67,16 @@ const FIELDS_MAX = 10_000;
 const NESTING_MAX_DEPTH = 512;
 /* Letter, when a page has no MediaBox anywhere above it (what readers assume). */
 const DEFAULT_SIZE = { width: 612, height: 792 };
+const MiB = 1024 * 1024;
+/*
+ * Object and cross-reference streams unpacked while a PDF is parsed: at most this much one of them, and
+ * this much all of them in one PDF. Real files need a few MiB; the core holds lopdf to the same
+ * (PDF_INFLATED_STREAM_MAX, PDF_INFLATED_DOCUMENT_MAX).
+ */
+export const INFLATED_STREAM_MAX = 64 * MiB;
+export const INFLATED_DOCUMENT_MAX = 128 * MiB;
 
-export type PdfRefusal = 'encrypted' | 'damaged' | 'too-many-pages' | 'too-large';
+export type PdfRefusal = 'encrypted' | 'damaged' | 'too-many-pages' | 'too-complex' | 'too-large';
 
 export class PdfRefused extends Error {
     constructor(readonly reason: PdfRefusal) {
@@ -112,13 +126,77 @@ export function rotationOf(value: number | null): Rotation {
     return (((value % 360) + 360) % 360) as Rotation;
 }
 
-function sizeOf(context: PDFContext, box: PDFObject | undefined) {
+/* A box as left, bottom, right, top, its corners in either order; null unless it is four numbers. */
+function boxOf(context: PDFContext, box: PDFObject | undefined) {
     const array = resolve(context, box);
-    if (!(array instanceof PDFArray) || array.size() !== 4) return DEFAULT_SIZE;
+    if (!(array instanceof PDFArray) || array.size() !== 4) return null;
     const values = array.asArray().map((item) => numberOf(resolve(context, item)));
-    if (values.some((value) => value === null)) return DEFAULT_SIZE;
-    const [x1, y1, x2, y2] = values as number[];
-    return { width: Math.abs(x2! - x1!), height: Math.abs(y2! - y1!) };
+    if (values.some((value) => value === null)) return null;
+    const [x1, y1, x2, y2] = values as [number, number, number, number];
+    return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)] as const;
+}
+
+/*
+ * What a reader shows of a page, as pdf.js, PDFKit and PdfRenderer draw it: the CropBox clipped to the
+ * MediaBox. The MediaBox alone without a CropBox or when the two don't meet; Letter without a MediaBox.
+ */
+function sizeOf(
+    context: PDFContext,
+    mediaBox: PDFObject | undefined,
+    cropBox: PDFObject | undefined,
+) {
+    const media = boxOf(context, mediaBox);
+    if (!media) return DEFAULT_SIZE;
+    const crop = boxOf(context, cropBox);
+    const clipped: readonly [number, number, number, number] | null = crop && [
+        Math.max(crop[0], media[0]),
+        Math.max(crop[1], media[1]),
+        Math.min(crop[2], media[2]),
+        Math.min(crop[3], media[3]),
+    ];
+    const [x1, y1, x2, y2] =
+        clipped && clipped[2] > clipped[0] && clipped[3] > clipped[1] ? clipped : media;
+    return { width: x2 - x1, height: y2 - y1 };
+}
+
+/* A value that is null, directly or through a reference (to null, or to nothing): absent, as readers take it. */
+function isNullIn(context: PDFContext, value: PDFObject) {
+    const resolved = resolve(context, value);
+    return resolved === undefined || resolved === PDFNull;
+}
+
+/*
+ * Holds pdf-lib's parse of one PDF to the inflation bounds: each object or cross-reference stream is
+ * decoded here first, a bounded piece at a time, and handed on already decoded (its filters gone), so
+ * pdf-lib's own decoders, which have no bound, never see a compressed one. Says whether a bound was
+ * passed, which the parse turns into `too-complex`.
+ */
+function boundParse(parser: PDFParser) {
+    const state = { left: INFLATED_DOCUMENT_MAX, over: false };
+    const target = parser as unknown as { parseObject(ref?: PDFRef): PDFObject };
+    const parseObject = target.parseObject.bind(parser);
+    target.parseObject = (ref) => {
+        const object = parseObject(ref);
+        if (!(object instanceof PDFRawStream)) return object;
+        const type = object.dict.lookup(name('Type'));
+        if (type !== name('ObjStm') && type !== name('XRef')) return object;
+        // pdf-lib takes a throw here for one damaged object and carries on, so the refusal is kept
+        // aside (and every later such stream refused unread) for the parse's end to see.
+        if (state.over) throw new TooInflated();
+        let decoded: Uint8Array;
+        try {
+            decoded = boundedDecode(object, Math.min(INFLATED_STREAM_MAX, state.left));
+        } catch (error) {
+            if (error instanceof TooInflated) state.over = true;
+            throw error;
+        }
+        state.left -= decoded.length;
+        const dict = object.dict.clone(object.dict.context);
+        dict.delete(name('Filter'));
+        dict.delete(name('DecodeParms'));
+        return PDFRawStream.of(dict, decoded);
+    };
+    return state;
 }
 
 /*
@@ -138,15 +216,18 @@ export async function readPdf(
         if (now !== seen) onProgress();
         seen = now;
     }, 1000);
+    const inflation = boundParse(parser);
     let context: PDFContext;
     try {
         context = await parser.parseDocument();
     } catch {
+        if (inflation.over) throw new PdfRefused('too-complex');
         // pdf-lib's own refusals, and a stack overflowing on nesting it recursed into.
         throw new PdfRefused('damaged');
     } finally {
         clearInterval(ticker);
     }
+    if (inflation.over) throw new PdfRefused('too-complex');
     if (context.trailerInfo.Encrypt) throw new PdfRefused('encrypted');
     const catalog = resolve(context, context.trailerInfo.Root);
     if (!(catalog instanceof PDFDict)) throw new PdfRefused('damaged');
@@ -227,7 +308,7 @@ function walkPages(
         const own: Inherited = { ...inherited };
         for (const key of INHERITED) {
             const value = dict.get(name(key));
-            if (value !== undefined && value !== PDFNull) own[key] = value;
+            if (value !== undefined && !isNullIn(context, value)) own[key] = value;
         }
         const type = resolve(context, dict.get(name('Type')));
         const kids = resolve(context, dict.get(name('Kids')));
@@ -244,7 +325,7 @@ function walkPages(
             continue;
         }
         if (pages.length >= maxPages) throw new PdfRefused('too-many-pages');
-        const box = sizeOf(context, own.MediaBox);
+        const box = sizeOf(context, own.MediaBox, own.CropBox);
         const unit = userUnitOf(context, dict);
         const size = { width: box.width * unit, height: box.height * unit };
         pages.push({
@@ -404,8 +485,7 @@ export async function buildPdf(
 }
 
 function isNull(source: SourcePdf, value: PDFObject) {
-    const resolved = resolve(source.context, value);
-    return resolved === undefined || resolved === PDFNull;
+    return isNullIn(source.context, value);
 }
 
 /* Copies objects of one source into the new document: each reference once, without recursing into references. */

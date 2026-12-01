@@ -9,12 +9,17 @@
 //!   at; a file that doesn't load, a catalog or page tree that isn't a dictionary, a page tree node
 //!   met twice (a cycle), deeper than [`PAGE_TREE_MAX_DEPTH`], a kid that is missing or isn't a
 //!   dictionary, or no pages at all (`damaged`); more than [`PDF_TOOLS_MAX_PAGES`] pages
-//!   (`too-many-pages`); an output past its limit (`too-large`).
+//!   (`too-many-pages`, or `too-many-pages-together` when only the PDFs before it make them more);
+//!   object and cross-reference streams that unpack past [`PDF_INFLATED_STREAM_MAX`] one, or
+//!   [`PDF_INFLATED_DOCUMENT_MAX`] all of them (`too-complex`); an output past its limit (`too-large`).
 //! - **The page tree is walked here,** without recursion and never by lopdf's own page walk. A node
 //!   is a page when its /Type is /Page, a tree node when it is /Pages, and otherwise by whether it
-//!   has /Kids. MediaBox, CropBox, Resources and Rotate are inherited down.
-//! - **A page's size** is its MediaBox (US Letter when it has none); its rotation is /Rotate when it
-//!   is a whole multiple of 90, turned into 0, 90, 180 or 270, and 0 otherwise.
+//!   has /Kids. MediaBox, CropBox, Resources and Rotate are inherited down; an entry that is null,
+//!   directly or through a reference, is absent.
+//! - **A page's size** is what a reader shows of it: its CropBox clipped to its MediaBox (the
+//!   MediaBox alone without a CropBox, or when they don't meet; US Letter without either), times its
+//!   /UserUnit; its rotation is /Rotate when it is a whole multiple of 90, turned into 0, 90, 180 or
+//!   270, and 0 otherwise.
 //! - **Warnings:** `signed` when an AcroForm field (its /FT inherited from its parents) is /Sig and
 //!   its value is a dictionary with /ByteRange; `outline` when the catalog's /Outlines has a /First;
 //!   `form` when the AcroForm's /Fields is a non-empty array.
@@ -26,7 +31,8 @@
 //!   recursion through references (a reference cycle is copied as a cycle); a reference to another
 //!   page or to a page tree node becomes null, so an annotation's /P never drags the whole source
 //!   in; direct nesting deeper than [`NESTING_MAX_DEPTH`] is damage. lopdf's own parser refuses
-//!   brackets nested past 100 and bounds each decompressed stream (here to the output limit).
+//!   brackets nested past 100 and bounds each stream it decompresses while loading; the whole
+//!   PDF's object streams are counted here as lopdf meets them ([`count_inflation`]).
 //!
 //! Hostile input is the normal case: the caller caps the input (the limits below), every step calls
 //! the run's [`RunControl`] so the watchdog hears of it and a cancel stops it at the next, and
@@ -35,7 +41,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use lopdf::xref::XrefType;
+use lopdf::xref::{XrefRecovery, XrefType};
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Stream};
 use zeroize::Zeroizing;
 
@@ -59,6 +65,13 @@ pub const PDF_IMAGES_CARD_PAGES: u32 = 50;
 pub const PDF_IMAGES_MAX_PAGES: u32 = 500;
 pub const PDF_IMAGES_MAX_PIXELS: u64 = 40_000_000;
 
+/// Object and cross-reference streams unpacked while a PDF loads: at most this much one of them,
+/// and this much all of a PDF's object streams together. Real files need a few MiB; a crafted one
+/// inflating past either is refused as `too-complex` rather than exhausting the phone's memory.
+/// The web holds pdf-lib to the same (structure.ts).
+pub const PDF_INFLATED_STREAM_MAX: u64 = 64 * MIB;
+pub const PDF_INFLATED_DOCUMENT_MAX: u64 = 128 * MIB;
+
 /// Page tree levels walked before a file is taken for damaged; real files use a handful.
 pub const PAGE_TREE_MAX_DEPTH: usize = 256;
 /// Arrays and dictionaries inside one another, directly, past which a page is damaged.
@@ -78,6 +91,9 @@ pub enum PdfRefusal {
     Encrypted,
     Damaged,
     TooManyPages,
+    /* More pages than a run takes only with the PDFs added before this one. */
+    TooManyPagesTogether,
+    TooComplex,
     TooLarge,
 }
 
@@ -87,6 +103,8 @@ impl PdfRefusal {
             PdfRefusal::Encrypted => "encrypted",
             PdfRefusal::Damaged => "damaged",
             PdfRefusal::TooManyPages => "too-many-pages",
+            PdfRefusal::TooManyPagesTogether => "too-many-pages-together",
+            PdfRefusal::TooComplex => "too-complex",
             PdfRefusal::TooLarge => "too-large",
         }
     }
@@ -177,7 +195,8 @@ pub fn pdf_image_size(width: f64, height: f64, rotate: u32, dpi: u32) -> Vec<u32
     }
 }
 
-/// A page as its PDF has it: the MediaBox's size in points, unrotated, and its /Rotate.
+/// A page as its PDF has it: the size a reader shows (its CropBox clipped to its MediaBox) in
+/// points, unrotated, and its /Rotate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PdfPage {
@@ -261,41 +280,154 @@ fn number(doc: &Document, object: Option<&Object>) -> Option<f64> {
     }
 }
 
-fn size_of(doc: &Document, media_box: Option<&Object>) -> (f64, f64) {
-    let Some(Object::Array(items)) = media_box.and_then(|object| resolve(doc, object)) else {
-        return DEFAULT_SIZE;
-    };
+/* A box as left, bottom, right, top, its corners in either order; None unless it is four numbers. */
+fn box_of(doc: &Document, value: Option<&Object>) -> Option<[f64; 4]> {
+    let Some(Object::Array(items)) = value.and_then(|object| resolve(doc, object)) else { return None };
     if items.len() != 4 {
-        return DEFAULT_SIZE;
+        return None;
     }
-    let values: Option<Vec<f64>> = items.iter().map(|item| number(doc, Some(item))).collect();
-    match values {
-        Some(v) => ((v[2] - v[0]).abs(), (v[3] - v[1]).abs()),
-        None => DEFAULT_SIZE,
-    }
+    let v: Vec<f64> = items.iter().map(|item| number(doc, Some(item))).collect::<Option<_>>()?;
+    Some([v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
+}
+
+/*
+ * What a reader shows of a page, as pdf.js, PDFKit and PdfRenderer draw it: the CropBox clipped to the
+ * MediaBox. The MediaBox alone without a CropBox or when the two don't meet; Letter without a MediaBox.
+ */
+fn page_size(doc: &Document, media_box: Option<&Object>, crop_box: Option<&Object>) -> (f64, f64) {
+    let Some(media) = box_of(doc, media_box) else { return DEFAULT_SIZE };
+    let [x1, y1, x2, y2] = shown_box(doc, media_box, crop_box).unwrap_or(media);
+    (x2 - x1, y2 - y1)
+}
+
+/* The CropBox clipped to the MediaBox, or None without both or when they don't meet. */
+fn shown_box(doc: &Document, media_box: Option<&Object>, crop_box: Option<&Object>) -> Option<[f64; 4]> {
+    let media = box_of(doc, media_box)?;
+    let crop = box_of(doc, crop_box)?;
+    let clipped =
+        [crop[0].max(media[0]), crop[1].max(media[1]), crop[2].min(media[2]), crop[3].min(media[3])];
+    (clipped[2] > clipped[0] && clipped[3] > clipped[1]).then_some(clipped)
+}
+
+/* A value that is null, directly or through a reference (to null, or to nothing): absent, as readers take it. */
+fn is_null(doc: &Document, value: &Object) -> bool {
+    matches!(resolve(doc, value), None | Some(Object::Null))
 }
 
 fn is_name(object: Option<&Object>, name: &[u8]) -> bool {
     matches!(object, Some(Object::Name(value)) if value == name)
 }
 
+/* What is left of a PDF's object streams' allowance while lopdf loads it on this thread, and whether it ran out. */
+#[derive(Clone, Copy)]
+struct Inflation {
+    left: u64,
+    /* The most one stream may unpack to. */
+    stream: u64,
+    over: bool,
+}
+
+thread_local! {
+    static INFLATION: std::cell::Cell<Option<Inflation>> = const { std::cell::Cell::new(None) };
+}
+
+/*
+ * lopdf's object filter, called for each object as it loads (on the loading thread: lopdf runs without
+ * rayon here), before it unpacks an object stream: each object stream is counted against what is left
+ * of the PDF's allowance, and one past it is dropped unread (the load is then refused). lopdf bounds each
+ * stream alone; this bounds them all. Objects found inside object streams come back through here too,
+ * and are kept as they are; a stream is never one of them, so the value handed back for a stream (which
+ * lopdf discards for a top-level object) needn't be a copy.
+ */
+fn count_inflation(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
+    let Object::Stream(stream) = object else { return Some((id, object.clone())) };
+    if stream.dict.has_type(b"ObjStm") {
+        let mut kept = true;
+        INFLATION.with(|cell| {
+            let Some(mut inflation) = cell.get() else { return };
+            if inflation.over {
+                kept = false;
+                return;
+            }
+            match stream.get_plain_content_with_limit(inflation.left.min(inflation.stream) as usize) {
+                Ok(content) => inflation.left -= content.len() as u64,
+                Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. })) => {
+                    inflation.over = true;
+                    kept = false;
+                }
+                // Damage of another kind: lopdf's own reading decides what it is.
+                Err(_) => {}
+            }
+            cell.set(Some(inflation));
+        });
+        if !kept {
+            return None;
+        }
+    }
+    Some((id, Object::Null))
+}
+
 /*
  * Parses `bytes`, refusing a password before anything else is looked at: by the trailer as written
  * (lopdf's metadata reader, which decrypts nothing), then by what loading found, since lopdf opens
- * a PDF whose user password is empty and takes /Encrypt out of the trailer it keeps.
+ * a PDF whose user password is empty and takes /Encrypt out of the trailer it keeps. Each stream
+ * lopdf unpacks is held to `max_stream`, and all the object streams together to `max_document`.
  */
-fn load(bytes: &[u8], max_stream: u64) -> Result<Document, PdfRefusal> {
+fn load(bytes: &[u8], max_stream: u64, max_document: u64) -> Result<Document, PdfRefusal> {
     if Document::load_metadata_mem(bytes).is_ok_and(|metadata| metadata.encrypted) {
         return Err(PdfRefusal::Encrypted);
     }
-    let options = LoadOptions { max_decompressed_size: Some(max_stream as usize), ..LoadOptions::default() };
-    match Document::load_mem_with_options(bytes, options) {
-        Ok(doc) if doc.trailer.has(b"Encrypt") || doc.encryption_state.is_some() => {
-            Err(PdfRefusal::Encrypted)
+    let mut doc = load_counted(bytes, max_stream, max_document, false)?;
+    // lopdf reads a file again from a scan of its objects when its cross-reference data leads to no page
+    // tree, but only for a load without a filter: so the counted load does the same here.
+    if doc.xref_recovery != Some(XrefRecovery::Reconstructed) && !page_tree_loaded(&doc) {
+        if let Ok(rebuilt) = load_counted(bytes, max_stream, max_document, true) {
+            if page_tree_loaded(&rebuilt) {
+                doc = rebuilt;
+            }
         }
+    }
+    if doc.trailer.has(b"Encrypt") || doc.encryption_state.is_some() {
+        return Err(PdfRefusal::Encrypted);
+    }
+    Ok(doc)
+}
+
+/* One load, its object streams counted by `count_inflation` from a fresh allowance. */
+fn load_counted(
+    bytes: &[u8],
+    max_stream: u64,
+    max_document: u64,
+    rebuild: bool,
+) -> Result<Document, PdfRefusal> {
+    let options = LoadOptions {
+        max_decompressed_size: Some(max_stream as usize),
+        filter: Some(count_inflation),
+        force_reconstruct: rebuild,
+        ..LoadOptions::default()
+    };
+    INFLATION.with(|cell| cell.set(Some(Inflation { left: max_document, stream: max_stream, over: false })));
+    let loaded = Document::load_mem_with_options(bytes, options);
+    let over = INFLATION.with(|cell| cell.take()).is_some_and(|inflation| inflation.over);
+    match loaded {
+        _ if over => Err(PdfRefusal::TooComplex),
         Ok(doc) => Ok(doc),
+        Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. })) => {
+            Err(PdfRefusal::TooComplex)
+        }
         Err(_) => Err(PdfRefusal::Damaged),
     }
+}
+
+/* Whether the catalog leads to a page tree's root with /Kids: lopdf's test for a load worth keeping. */
+fn page_tree_loaded(doc: &Document) -> bool {
+    doc.catalog()
+        .and_then(|catalog| catalog.get(b"Pages"))
+        .and_then(Object::as_reference)
+        .and_then(|root| doc.get_dictionary(root))
+        .and_then(|root| root.get_deref(b"Kids", doc))
+        .and_then(Object::as_array)
+        .is_ok()
 }
 
 fn walk_pages(
@@ -338,7 +470,7 @@ fn walk_pages(
         let mut own = inherited;
         for key in INHERITED {
             if let Ok(value) = dict.get(key) {
-                if !matches!(value, Object::Null) {
+                if !is_null(doc, value) {
                     let entries = Arc::make_mut(&mut own);
                     entries.retain(|(name, _)| *name != key);
                     entries.push((key, value.clone()));
@@ -366,7 +498,7 @@ fn walk_pages(
             return Err(PdfRefusal::TooManyPages.into());
         }
         let find = |key: &[u8]| own.iter().find(|(name, _)| *name == key).map(|(_, value)| value);
-        let (width, height) = size_of(doc, find(b"MediaBox"));
+        let (width, height) = page_size(doc, find(b"MediaBox"), find(b"CropBox"));
         // The boxes are in the page's own units: /UserUnit points each (not inherited).
         let unit = number(doc, dict.get(b"UserUnit").ok())
             .filter(|unit| unit.is_finite() && *unit > 0.0)
@@ -451,7 +583,8 @@ fn read(
     control: &RunControl,
 ) -> Result<Source, PdfToolsError> {
     control.progress()?;
-    let doc = load(bytes, max_stream)?;
+    let doc =
+        load(bytes, max_stream.min(PDF_INFLATED_STREAM_MAX), max_stream.min(PDF_INFLATED_DOCUMENT_MAX))?;
     control.progress()?;
     let (pages, tree) = walk_pages(&doc, max_pages, control)?;
     let layers = layers_of(&doc);
@@ -1004,9 +1137,7 @@ fn build(
                 continue;
             }
             // A null inherited entry is absent: the tree's value, found by the walk, is copied below.
-            if INHERITED.contains(&key.as_slice())
-                && matches!(resolve(&copier.source.doc, value), None | Some(Object::Null))
-            {
+            if INHERITED.contains(&key.as_slice()) && is_null(&copier.source.doc, value) {
                 continue;
             }
             leaf.set(key.clone(), copier.value(value, &mut out, 0)?);
@@ -1017,12 +1148,10 @@ fn build(
             }
         }
         // Only the resources this page's drawing names: never a shared dictionary's whole contents.
-        let resources = node
-            .leaf
-            .get(b"Resources")
-            .ok()
-            .filter(|value| !matches!(resolve(&copier.source.doc, value), None | Some(Object::Null)))
-            .or_else(|| node.inherited.iter().find(|(key, _)| *key == b"Resources").map(|(_, value)| value));
+        let resources =
+            node.leaf.get(b"Resources").ok().filter(|value| !is_null(&copier.source.doc, value)).or_else(
+                || node.inherited.iter().find(|(key, _)| *key == b"Resources").map(|(_, value)| value),
+            );
         if let Some(resources) = resources {
             let pruned = pruned_resources(&copier.source.doc, resources, node.leaf.get(b"Contents").ok())?;
             leaf.set("Resources", copier.value(&pruned, &mut out, 0)?);
@@ -1042,6 +1171,19 @@ fn build(
                 })
                 .unwrap_or_default();
             flatten_annotations(&mut out, &mut leaf, &hidden);
+            // What is shown, written out: the CropBox clipped to the MediaBox, or none when it misses it. A renderer
+            // that takes the CropBox as written (PdfRenderer draws nothing of one that misses) draws what the page's
+            // size says.
+            let doc = &copier.source.doc;
+            let find =
+                |key: &[u8]| node.inherited.iter().find(|(name, _)| *name == key).map(|(_, value)| value);
+            match shown_box(doc, find(b"MediaBox"), find(b"CropBox")) {
+                Some(shown) => leaf
+                    .set("CropBox", Object::Array(shown.iter().map(|v| Object::Real(*v as f32)).collect())),
+                None => {
+                    leaf.remove(b"CropBox");
+                }
+            }
         }
         out.objects.insert(*target, Object::Dictionary(leaf));
     }
@@ -1331,7 +1473,8 @@ impl PdfPagesWriter {
     }
 
     /// Reads the next PDF and keeps it for [`build`](Self::build); its pages and warnings, or why it
-    /// is refused. All of them together have at most [`PDF_TOOLS_MAX_PAGES`] pages.
+    /// is refused. All of them together have at most [`PDF_TOOLS_MAX_PAGES`] pages: one that passes
+    /// them only with those added before it is refused as `too-many-pages-together`.
     pub fn add(&self, bytes: Vec<u8>, control: Arc<RunControl>) -> Result<PdfInspection, PdfToolsError> {
         let bytes = Zeroizing::new(bytes);
         let (left, max_stream) = {
@@ -1345,7 +1488,15 @@ impl PdfPagesWriter {
             let pages: usize = state.sources.iter().map(|source| source.pages.len()).sum();
             (PDF_TOOLS_MAX_PAGES as usize - pages, state.max_output)
         };
-        let source = read(&bytes, left, max_stream, &control)?;
+        // Past the run's pages only with the PDFs before it: said of them together, as the web says it.
+        let source = match read(&bytes, left, max_stream, &control) {
+            Err(PdfToolsError::Refused { code })
+                if code == PdfRefusal::TooManyPages.code() && left < PDF_TOOLS_MAX_PAGES as usize =>
+            {
+                return Err(PdfRefusal::TooManyPagesTogether.into());
+            }
+            other => other?,
+        };
         drop(bytes);
         let read = inspection(&source);
         let mut state = lock(&self.state);

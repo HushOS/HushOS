@@ -212,6 +212,77 @@ import Testing
         #expect(budget.waiting() == 0)
     }
 
+    /* A PDF of `count` blank pages, written out with its cross-reference table. */
+    static func manyPages(_ count: Int) -> Data {
+        var out = "%PDF-1.7\n"
+        var offsets: [Int] = []
+        func add(_ body: String) {
+            offsets.append(out.utf8.count)
+            out += "\(offsets.count) 0 obj\n\(body)\nendobj\n"
+        }
+        add("<< /Type /Catalog /Pages 2 0 R >>")
+        add("<< /Type /Pages /Kids [\((0 ..< count).map { "\($0 + 3) 0 R" }.joined(separator: " "))] /Count \(count) >>")
+        for _ in 0 ..< count { add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>") }
+        let xref = out.utf8.count
+        out += "xref\n0 \(offsets.count + 1)\n0000000000 65535 f \n"
+        for offset in offsets { out += String(format: "%010d 00000 n \n", offset) }
+        out += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        return Data(out.utf8)
+    }
+
+    @Test func pdfsPastTwoThousandPagesTogetherAreRefusedTogether() throws {
+        let many = Self.manyPages(1_999)
+        let plain = try Self.fixture("plain.pdf")
+        // Alone, each is fine; together they have 2,002 pages, and the words say so, not that plain.pdf has 2,000.
+        #expect(try PdfPages.inspect(names: ["many.pdf"], control: Self.control(), read: { _ in many }).inspections[0].pages.count == 1_999)
+        #expect(throws: ImagesPdfRefused(PdfPages.tooManyTogether)) {
+            try PdfPages.inspect(names: ["many.pdf", "plain.pdf"], control: Self.control(), read: { [many, plain][$0] })
+        }
+    }
+
+    @Test func aGeneratedNameStaysWithinDrivesLimitItsEndingWhole() {
+        // 250 code points before ".pdf", emoji where the cut falls.
+        let long = String(repeating: "é", count: 200) + String(repeating: "😀", count: 50) + ".pdf"
+        let made = [PdfPages.splitName(long, first: 1, last: 2000), PdfPages.mergedName(long), PdfPages.imagesFolderName(long)]
+        for name in made { #expect(name.unicodeScalars.count <= 255) }
+        #expect(made[0].hasSuffix("😀 (pages 1\u{2013}2000).pdf"))
+        #expect(made[1].hasSuffix(" (merged).pdf"))
+        #expect(made[2].hasSuffix(" (images)"))
+        let fits = String(repeating: "a", count: 242)
+        #expect(PdfPages.mergedName(fits + ".pdf") == fits + " (merged).pdf")
+    }
+
+    @Test func pagesAreSizedAndDrawnAsTheirCropBoxShowsThem() throws {
+        // cropped.pdf's first page is Letter cropped 36 points in on every side: 540 by 720.
+        let read = try Self.read(["cropped.pdf"])
+        let info = read.inspections[0].pages[0]
+        #expect(info.width == 540 && info.height == 720)
+        let document = try #require(PDFDocument(data: read.data[0]))
+        let image = try #require(PdfPages.draw(document, page: 0, rotate: 0, width: 540, height: 720))
+        // The red band starts 36 points in on the page, so at the crop's left edge: drawn from the MediaBox,
+        // the first 32 pixels would be white.
+        let rgba = Self.pixels(image)
+        let i = ((720 - 20) * image.width + 4) * 4
+        #expect(rgba[i] > 150 && rgba[i + 1] < 90 && rgba[i + 2] < 90, "red at the crop's left edge")
+        // The third page's CropBox misses its MediaBox: sized and drawn as the MediaBox, its blue band shown.
+        let third = read.inspections[0].pages[2]
+        #expect(third.width == 400 && third.height == 600)
+        let missed = try #require(PdfPages.draw(document, page: 2, rotate: 0, width: 400, height: 600))
+        let blue = Self.pixels(missed)
+        let j = (550 * missed.width + 200) * 4
+        #expect(blue[j + 2] > 150 && blue[j] < 90, "blue where the band is")
+    }
+
+    @Test func theRoomASaveReservesCountsOnlyThePagesKept() {
+        // One page kept of a hundred: a hundredth of the PDF, not all of it.
+        let one = [PdfPagePlan(source: 0, page: 41, rotate: 0)]
+        #expect(PdfPages.outputSizes(sizes: [1000], pageCounts: [100], outputs: [one]) == [10])
+        // Merged then split: four pages of four and one of two, then the other one of two.
+        let page = { (source: UInt32, index: UInt32) in PdfPagePlan(source: source, page: index, rotate: 0) }
+        let outputs = [[page(0, 0), page(0, 1), page(0, 2), page(0, 3), page(1, 0)], [page(1, 1)]]
+        #expect(PdfPages.outputSizes(sizes: [1000, 1000], pageCounts: [4, 2], outputs: outputs) == [1500, 500])
+    }
+
     static func pixels(_ image: CGImage) -> [UInt8] {
         var rgba = [UInt8](repeating: 0, count: image.width * image.height * 4)
         rgba.withUnsafeMutableBytes { buffer in

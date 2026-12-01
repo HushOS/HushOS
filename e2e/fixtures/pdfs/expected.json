@@ -327,6 +327,64 @@
             "hiddenLayers": 0
         },
         {
+            "file": "null-indirect.pdf",
+            "note": "A page whose /MediaBox and /Resources are references to null: its tree's count.",
+            "sha256": "8ffee3f44e23c74db975195b807d5d6a05ef746abe9231895c7e46f3baab97e1",
+            "outcome": "ok",
+            "pages": [
+                {
+                    "width": 595,
+                    "height": 842,
+                    "rotate": 0
+                }
+            ],
+            "signed": false,
+            "outline": false,
+            "form": false,
+            "layers": 0,
+            "hiddenLayers": 0
+        },
+        {
+            "file": "cropped.pdf",
+            "note": "CropBoxes inside, past and outside the MediaBox: the size shown is the clipped CropBox.",
+            "sha256": "f4a20a6e0ed9251ad0b746c114d67e4661b4add1673696ebce213b1814ad4d8f",
+            "outcome": "ok",
+            "pages": [
+                {
+                    "width": 540,
+                    "height": 720,
+                    "rotate": 0
+                },
+                {
+                    "width": 400,
+                    "height": 300,
+                    "rotate": 0
+                },
+                {
+                    "width": 400,
+                    "height": 600,
+                    "rotate": 0
+                }
+            ],
+            "signed": false,
+            "outline": false,
+            "form": false,
+            "layers": 0,
+            "hiddenLayers": 0
+        },
+        {
+            "file": "inflate-stream.pdf",
+            "note": "An object stream unpacking past 64 MiB: refused as too complex.",
+            "sha256": "bcd2b5bd1dabfcf51f4720875ddeb18bd9a529492badf2466abbc2bb6907dd09",
+            "outcome": "too-complex"
+        },
+        {
+            "file": "inflate-document.pdf",
+            "note": "Object streams unpacking past 128 MiB together: refused as too complex.",
+            "sha256": "40bfc9423d82e3397874f1d939a4cdbe252dac3f5811a8583427ff42ca4c2cd4",
+            "outcome": "too-complex"
+        },
+        {
             "file": "user-unit.pdf",
             "note": "A page in units of two points: its size is twice its MediaBox.",
             "sha256": "ed96341594683e5fc213072d5f214cf7226420ef6af3fb5cab4d3465977d8ed1",
@@ -1026,6 +1084,76 @@
                         {
                             "width": 595,
                             "height": 842,
+                            "rotate": 0
+                        }
+                    ],
+                    "layers": 0,
+                    "hiddenLayers": 0,
+                    "present": [],
+                    "absent": []
+                }
+            ]
+        },
+        {
+            "name": "copy the null-indirect page",
+            "outputs": [
+                {
+                    "pages": [
+                        {
+                            "file": "null-indirect.pdf",
+                            "page": 0,
+                            "rotate": 0
+                        }
+                    ],
+                    "expected": [
+                        {
+                            "width": 595,
+                            "height": 842,
+                            "rotate": 0
+                        }
+                    ],
+                    "layers": 0,
+                    "hiddenLayers": 0,
+                    "present": [],
+                    "absent": []
+                }
+            ]
+        },
+        {
+            "name": "copy the cropped pages, the first turned",
+            "outputs": [
+                {
+                    "pages": [
+                        {
+                            "file": "cropped.pdf",
+                            "page": 0,
+                            "rotate": 90
+                        },
+                        {
+                            "file": "cropped.pdf",
+                            "page": 1,
+                            "rotate": 0
+                        },
+                        {
+                            "file": "cropped.pdf",
+                            "page": 2,
+                            "rotate": 0
+                        }
+                    ],
+                    "expected": [
+                        {
+                            "width": 540,
+                            "height": 720,
+                            "rotate": 90
+                        },
+                        {
+                            "width": 400,
+                            "height": 300,
+                            "rotate": 0
+                        },
+                        {
+                            "width": 400,
+                            "height": 600,
                             "rotate": 0
                         }
                     ],
