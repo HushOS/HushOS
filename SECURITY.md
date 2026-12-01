@@ -4,7 +4,7 @@
 
 Please report security issues privately, never in a public issue, discussion or pull request.
 
-- **On GitHub:** open the repository's **Security** tab and choose **Report a vulnerability**. Only the maintainers see the report, and it becomes a draft advisory we can work on with you.
+- **On GitHub:** open the repository's **Security** tab and choose **Report a vulnerability**. The report isn't public: it becomes a draft security advisory that only people working on the fix can see, and we work on it with you there.
 - **By email:** [security@hushos.com](mailto:security@hushos.com).
 
 Please include what is affected (the web app, the iOS or Android app, the server, or the Rust core), the version or commit, how to reproduce it, and what an attacker could do with it. A proof of concept helps.
@@ -20,8 +20,8 @@ A server someone else runs is theirs: report a problem with how it's configured 
 
 ## Supported versions
 
-Fixes go into the latest release and into hushos.com, which runs `main`. Older releases don't get patches: update to the latest one.
+Fixes land on `main`, which hushos.com runs, and ship in the next release. Released versions aren't patched in place, so if you run HushOS yourself, update to the version the advisory names as fixed once it's out.
 
 ## How the encryption is meant to work
 
-[hushos.com/security](https://hushos.com/security) explains what is encrypted, with which keys, and what the server can and can't see. The design documents in [`docs/`](docs/) go further. A finding that the code doesn't do what those pages say is a vulnerability too.
+[hushos.com/security](https://hushos.com/security) states what HushOS promises: what is encrypted, with which keys, and what the server can and can't see. A finding that the code doesn't do what that page says is a vulnerability too. The design documents in [`docs/`](docs/) are background on how it was built, and some describe plans that later designs replaced, so they aren't promises.
