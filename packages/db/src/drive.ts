@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm';
 import { db } from './client';
 import { holdsWorkspace } from './membership';
 import { heldObjectCondition } from './reports';
@@ -1936,6 +1936,11 @@ async function amendable(
                 eq(driveUploads.status, 'completed'),
                 eq(driveUploads.editSessionId, input.sessionId),
                 eq(driveUploads.editedBy, input.userId),
+                // And the version is this account's writing, as signed: the writer, or the writer a key
+                // change kept (a re-keyed version is signed by the account that re-keyed it, with the
+                // writer kept as its origin). An attach by another account on an older server, which
+                // re-signs without clearing the upload's session, never leaves it amendable.
+                sql`coalesce(${fileVersions.originSignerId}, ${fileVersions.signerId}) = ${input.userId}`,
                 sql`${fileVersions.createdAt} > ${at} - make_interval(secs => ${AMEND_WINDOW_SECONDS})`,
             ),
         )
@@ -2566,9 +2571,22 @@ async function stillAmendable(tx: Tx, row: UploadRow, signer: string | null, cha
     // may publish over (and purge) the session's version. Completion keeps begin's signature.
     if (signer !== null && signer !== row.editedBy) return false;
     // And that account may still write the file, now, under this lock: an editor whose share went
-    // while the bytes were stored (or before the expiry job finished the upload) purges nothing.
+    // while the bytes were stored (or before the expiry job finished the upload) purges nothing,
+    // nor does a family member a manager paused (a hold), whoever completes the upload.
     const access = await accessFor(tx, row.editedBy, chain);
     if (!access || !atLeast(access.role, 'editor')) return false;
+    const [held] = await tx
+        .select({ userId: groupHolds.userId })
+        .from(groupHolds)
+        .innerJoin(workspaces, eq(workspaces.groupId, groupHolds.groupId))
+        .where(
+            and(
+                eq(workspaces.id, row.workspaceId),
+                eq(groupHolds.userId, row.editedBy),
+                gt(groupHolds.expiresAt, sql`now()`),
+            ),
+        );
+    if (held) return false;
     return amendable(tx, {
         nodeId: row.nodeId,
         versionId: row.amendsVersionId,
@@ -3253,6 +3271,14 @@ export async function restoreVersion(workspaceId: string, versionId: string, wri
             .update(fileVersions)
             .set({ supersededAt: null })
             .where(eq(fileVersions.id, versionId));
+        // A version restored is the file's again by choice, not an editing session's: no later save
+        // of the session that made it may amend (and purge) it.
+        await tx
+            .update(driveUploads)
+            .set({ editSessionId: null, editedBy: null, amendsVersionId: null })
+            .where(
+                and(eq(driveUploads.versionId, versionId), isNotNull(driveUploads.editSessionId)),
+            );
         await tx
             .update(driveNodes)
             .set({ currentVersionId: versionId, changeSeq, updatedAt: now })

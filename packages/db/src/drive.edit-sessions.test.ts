@@ -4,6 +4,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
     closeDatabase,
     createTestAccount,
+    createTestFamily,
     createTestIdentity,
     resetDatabase,
 } from '../test/helpers';
@@ -16,6 +17,7 @@ import {
     driveObjects,
     driveUploads,
     fileVersions,
+    groupHolds,
     workspaceKeys,
     workspaceStorage,
 } from './schema';
@@ -827,6 +829,232 @@ describe('another account', () => {
         expect(versions.find((v) => v.id === v0.versionId)?.status).toBe('ready');
         expect(await objectRow(v1.objectId)).not.toBeNull();
     });
+});
+
+describe('whose version it is', () => {
+    test('a version another account re-signed on an older server (the session left on its upload) is never amended', async () => {
+        const { session, v1, node } = await fileWithSessionVersion();
+        const other = await createTestAccount();
+        // An older server's attach signs the version as the attaching account and leaves the upload's
+        // session as it was.
+        await db
+            .update(fileVersions)
+            .set({ signerId: other.userId })
+            .where(eq(fileVersions.id, v1.versionId));
+        const next = await begin(1n * MiB, {
+            nodeId: node.id,
+            keyEpoch: node.keyEpoch,
+            expectedVersionId: v1.versionId,
+            editSession: { id: session, amends: v1.versionId },
+        });
+        expect(next.result).toEqual({
+            status: 'stale',
+            currentVersionId: v1.versionId,
+            amendRefused: true,
+        });
+    });
+
+    test('a version a key change re-signed, its writer kept as the origin, is still the session’s to amend', async () => {
+        const { session, v1, node } = await fileWithSessionVersion();
+        const rekeyer = await createTestAccount();
+        const [version] = await db
+            .select({ envelope: fileVersions.contentKeyEnvelope })
+            .from(fileVersions)
+            .where(eq(fileVersions.id, v1.versionId));
+        await db
+            .update(fileVersions)
+            .set({
+                signerId: rekeyer.userId,
+                originSignerId: account.userId,
+                originEnvelope: randomBytes(version!.envelope!.length),
+                originKeyEnvelope: randomBytes(72),
+                originSignature: randomBytes(64),
+                rekeySignature: randomBytes(64),
+            })
+            .where(eq(fileVersions.id, v1.versionId));
+        const next = await save(1n * MiB, {
+            nodeId: node.id,
+            keyEpoch: node.keyEpoch,
+            expectedVersionId: v1.versionId,
+            editSession: { id: session, amends: v1.versionId },
+        });
+        expect((await versionsOf(node.id)).find((v) => v.id === v1.versionId)?.status).toBe(
+            'purged',
+        );
+        expect(next.node.currentVersionId).toBe(next.versionId);
+    });
+
+    test('a version restored after someone else’s save is the file’s by choice: the session’s next save keeps it as the earlier one', async () => {
+        const { session, v1, node } = await fileWithSessionVersion();
+        const theirs = await save(1n * MiB, {
+            nodeId: node.id,
+            keyEpoch: node.keyEpoch,
+            expectedVersionId: v1.versionId,
+            editSession: { id: randomUUID(), amends: null },
+        });
+        expect((await drive.restoreVersion(account.workspaceId, v1.versionId)).status).toBe('ok');
+        // v1 is current again, made by this session: still no amend of it.
+        const amend = await begin(1n * MiB, {
+            nodeId: node.id,
+            keyEpoch: node.keyEpoch,
+            expectedVersionId: v1.versionId,
+            editSession: { id: session, amends: v1.versionId },
+        });
+        expect(amend.result).toEqual({
+            status: 'stale',
+            currentVersionId: v1.versionId,
+            amendRefused: true,
+        });
+        // Saved as a new version instead (what a client does on that answer): v1 stays the earlier one.
+        const next = await save(1n * MiB, {
+            nodeId: node.id,
+            keyEpoch: node.keyEpoch,
+            expectedVersionId: v1.versionId,
+            editSession: { id: session, amends: null },
+        });
+        const ready = (await versionsOf(node.id))
+            .filter((v) => v.status === 'ready')
+            .map((v) => v.id);
+        expect(ready.sort()).toEqual([v1.versionId, next.versionId].sort());
+        expect(theirs.versionId).not.toBe(v1.versionId);
+    });
+});
+
+describe('a family folder', () => {
+    /* A family of the account and Ben, with an area both hold, its top folder, and a file in it. */
+    async function family() {
+        const ben = await createTestAccount();
+        await createTestIdentity(ben.userId);
+        const { groupId, areaIds } = await createTestFamily({
+            organizerId: account.userId,
+            members: [{ userId: ben.userId }],
+            areaQuotaBytes: 100n * MiB,
+        });
+        const areaId = areaIds[0]!;
+        for (const userId of [account.userId, ben.userId])
+            await db.insert(workspaceKeys).values({
+                workspaceId: areaId,
+                userId,
+                keyVersion: 1,
+                workspaceKeyVersion: 1,
+                wrappingSalt: randomBytes(32),
+                wrappingNonce: randomBytes(24),
+                encryptedKey: randomBytes(48),
+            });
+        const created = await signed.createRoot({
+            workspaceId: areaId,
+            userId: account.userId,
+            id: randomUUID(),
+            envelopes: {
+                keyEpoch: (await drive.allocateKeyEpochs(areaId, 1))!.from,
+                parentKeyEpoch: 1,
+                keyEnvelope: keyEnvelope(),
+                metadataEnvelope: metadataEnvelope(),
+            },
+        });
+        if (created.status !== 'created') throw new Error(created.status);
+        return { ben, groupId, areaId, top: created.root };
+    }
+
+    /* Begins a save of `node` (or a new file under `top`) in `areaId` as `userId`. */
+    async function beginIn(
+        areaId: string,
+        userId: string,
+        target:
+            | { top: { id: string; keyEpoch: number } }
+            | {
+                  node: { id: string; keyEpoch: number };
+                  expected: string;
+                  session: { id: string; amends: string | null };
+              },
+    ) {
+        const objectId = randomUUID();
+        const versionId = randomUUID();
+        const ciphertext = MiB + 16n;
+        const result = await signed.beginUpload({
+            workspaceId: areaId,
+            userId,
+            node:
+                'node' in target
+                    ? {
+                          existing: true,
+                          id: target.node.id,
+                          keyEpoch: target.node.keyEpoch,
+                          expectedVersionId: target.expected,
+                          editSession: target.session,
+                      }
+                    : {
+                          existing: false,
+                          id: randomUUID(),
+                          parentId: target.top.id,
+                          envelopes: {
+                              keyEpoch: (await drive.allocateKeyEpochs(areaId, 1))!.from,
+                              parentKeyEpoch: target.top.keyEpoch,
+                              keyEnvelope: keyEnvelope(),
+                              metadataEnvelope: metadataEnvelope(),
+                          },
+                      },
+            version: { id: versionId, contentKeyEnvelope: keyEnvelope() },
+            object: {
+                id: objectId,
+                objectKey: `ws/${areaId}/${objectId}`,
+                contentSuite: 3,
+                chunkSize: Number(8n * MiB),
+                chunkCount: 1,
+                contentNonce: randomBytes(16),
+                ciphertextSize: ciphertext,
+            },
+            multipartId: `mp-${objectId}`,
+            expiresAt: new Date(Date.now() + 24 * 3600 * 1000),
+        });
+        if (result.status !== 'ok') throw new Error(`begin: ${result.status}`);
+        return { uploadId: result.uploadId, versionId, ciphertext };
+    }
+
+    async function publishIn(areaId: string, begun: { uploadId: string; ciphertext: bigint }) {
+        expect((await drive.startCompleting(areaId, begun.uploadId)).status).toBe('ok');
+        const done = await drive.finishCompleting(areaId, begun.uploadId, begun.ciphertext);
+        if (done.status !== 'published') throw new Error(`complete: ${done.status}`);
+        return done.node;
+    }
+
+    test.each(['without a writer (the expiry job)', 'by another member'])(
+        'an amend whose editor a manager paused meanwhile publishes nothing when completed %s',
+        async (how) => {
+            const { ben, groupId, areaId, top } = await family();
+            const node = await publishIn(areaId, await beginIn(areaId, account.userId, { top }));
+            const session = randomUUID();
+            const v1 = await beginIn(areaId, ben.userId, {
+                node,
+                expected: node.currentVersionId!,
+                session: { id: session, amends: null },
+            });
+            await publishIn(areaId, v1);
+            const mine = await beginIn(areaId, ben.userId, {
+                node,
+                expected: v1.versionId,
+                session: { id: session, amends: v1.versionId },
+            });
+            // Ben is paused after the amend began.
+            await db.insert(groupHolds).values({
+                groupId,
+                userId: ben.userId,
+                expiresAt: new Date(Date.now() + 86_400_000),
+            });
+            const writer = how === 'by another member' ? account.userId : undefined;
+            expect((await drive.startCompleting(areaId, mine.uploadId, writer)).status).toBe('ok');
+            const done = await drive.finishCompleting(
+                areaId,
+                mine.uploadId,
+                mine.ciphertext,
+                writer,
+            );
+            expect(done).toEqual({ status: 'conflicted', currentVersionId: v1.versionId });
+            const versions = await versionsOf(node.id);
+            expect(versions.find((v) => v.id === v1.versionId)?.status).toBe('ready');
+            expect(versions.find((v) => v.id === node.currentVersionId)?.status).toBe('ready');
+        },
+    );
 });
 
 describe('signatures', () => {
