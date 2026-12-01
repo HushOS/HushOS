@@ -1,0 +1,82 @@
+diff -ru wa/src/bindings/utils.cpp wb/src/bindings/utils.cpp
+--- wa/src/bindings/utils.cpp	2026-12-01 11:29:30
++++ wb/src/bindings/utils.cpp	2026-12-01 12:37:49
+@@ -48,9 +48,15 @@
+ }
+ 
+ bool proxy_sync(const std::function<void()> &func) {
++#ifndef __EMSCRIPTEN_PTHREADS__
++    // HushOS: one thread, the runtime's own: the callback runs here, now.
++    func();
++    return true;
++#else
+     em_proxying_queue *q = emscripten_proxy_get_system_queue();
+     return emscripten_proxy_sync(q, emscripten_main_runtime_thread_id(), run,
+                                  (void *)&func);
++#endif
+ }
+ 
+ }  // namespace vips
+diff -ru wa/src/meson.build wb/src/meson.build
+--- wa/src/meson.build	2026-12-01 11:29:30
++++ wb/src/meson.build	2026-12-01 16:07:27
+@@ -85,10 +85,11 @@
+     '-sMODULARIZE',
+     '-sEXPORT_NAME=Vips',
+     '-sEXIT_RUNTIME',
+-    '-sINITIAL_MEMORY=256MB',
++    '-sINITIAL_MEMORY=64MB',
+     '-sSTACK_SIZE=256KB',
+     '-sALLOW_MEMORY_GROWTH',
+-    '-sGROWABLE_ARRAYBUFFERS',
++    # HushOS: not -sGROWABLE_ARRAYBUFFERS. Chrome's crypto.getRandomValues refuses a view of a
++    # resizable buffer, which is what the memory becomes with it, and libc's getentropy calls it.
+     '-sALLOW_TABLE_GROWTH',
+     '-sTEXTDECODER=2',
+     '-sASSERTIONS=@0@'.format(get_option('debug') ? '2' : '0'),
+@@ -97,6 +98,12 @@
+     '-sEXPORTED_RUNTIME_METHODS=FS,ENV,deletionQueue,addFunction,setAutoDeleteLater,setDelayFunction',
+     '-sEXCEPTION_STACK_TRACES',
+     '-sBINARYEN_EXTRA_PASSES=--emit-target-features',
++    # HushOS: no eval or new Function (embind's invokers are made without them),
++    # so the glue runs where script-src allows only 'wasm-unsafe-eval'.
++    '-sDYNAMIC_EXECUTION=0',
++    # HushOS: the heap may never pass a tools run's 512 MiB budget (docs/file-tools-design.md,
++    # section 3, Memory): a malloc past it returns null and the conversion is refused, the tab unharmed.
++    '-sMAXIMUM_MEMORY=512MB',
+ ]
+ 
+ if get_option('optimization') not in ['0', 'g']
+@@ -123,14 +130,13 @@
+     # two concurrent pipelines, we need to double that number. Therefore, build with:
+     # `-sPTHREAD_POOL_SIZE='Math.max(navigator.hardwareConcurrency, 6)'`.
+     # Only needed on the web, pthreads on Node.js can be spawned synchronously without waiting for an event loop tick.
++    # HushOS: single-threaded, for a dedicated module worker: no pthread pool and
++    # no blob: worker workaround.
+     web_link_args = [
+-        '--use-preload-plugins',
+-        '-sENVIRONMENT=web',
+-        '-sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency>6?navigator.hardwareConcurrency:6',
++        '-sENVIRONMENT=worker',
+         '-sMIN_CHROME_VERSION=95',
+-        '-sMIN_FIREFOX_VERSION=100',
++        '-sMIN_FIREFOX_VERSION=114',
+         '-sMIN_SAFARI_VERSION=160400',
+-        '--pre-js=@0@'.format(source_dir / 'workaround-cors-pre.js'),
+     ]
+ 
+     executable('vips',
+diff -ru wa/src/vips-library.js wb/src/vips-library.js
+--- wa/src/vips-library.js	2026-12-01 11:29:30
++++ wb/src/vips-library.js	2026-12-01 11:29:30
+@@ -18,8 +18,10 @@
+         // (virtual calls, bounds checks and buffer resizing).
+         ENV['VIPS_DISC_THRESHOLD'] = {{{ MAXIMUM_MEMORY }}};
+ 
++#if PTHREADS
+         // Enforce a fixed thread pool by default on the web.
+         ENV['VIPS_MAX_THREADS'] = {{{ PTHREAD_POOL_SIZE }}};
++#endif
+ 
+         // We cannot safely spawn dedicated workers on the web. Therefore, to avoid any potential deadlocks, we reduce
+         // the concurrency to 1. For more details, see:

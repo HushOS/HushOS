@@ -1,0 +1,11 @@
+[package]
+name = "hushos-webp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+description = "WebP encoding for the HushOS core on iOS, whose ImageIO can't write WebP: libwebp's simple encoder behind a safe interface, so the core keeps forbidding unsafe code."
+
+[dependencies]
+# libwebp 1.6.0 (BSD-3-Clause), built from the crate's bundled source with cc. Exactly this release.
+libwebp-sys = { version = "=0.14.4", default-features = false, features = ["std"] }

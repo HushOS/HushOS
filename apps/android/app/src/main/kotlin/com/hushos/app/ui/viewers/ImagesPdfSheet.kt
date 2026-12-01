@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DragHandle
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -240,11 +241,12 @@ private fun smallBitmap(bytes: ByteArray, edge: Int): androidx.compose.ui.graphi
     return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
 }
 
-/* Convert's choices for an image: for now, One PDF. */
+/* Convert's choices for images: another format or size, or One PDF. */
 @Composable
-fun ConvertSheet(onePdf: () -> Unit, dismiss: () -> Unit) {
+fun ConvertSheet(formatOrSize: () -> Unit, onePdf: () -> Unit, dismiss: () -> Unit) {
     Sheet(onDismissRequest = dismiss) {
         Column(Modifier.padding(bottom = AlpineSpace.S4)) {
+            SheetRow("Format or size", Icons.Outlined.Image) { formatOrSize() }
             SheetRow("One PDF", Icons.Outlined.PictureAsPdf) { onePdf() }
         }
     }

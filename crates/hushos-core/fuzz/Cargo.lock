@@ -677,6 +677,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
 name = "group"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -729,6 +735,7 @@ dependencies = [
  "flate2",
  "generic-array",
  "hkdf",
+ "hushos-webp",
  "lopdf",
  "ml-dsa",
  "ml-kem",
@@ -756,6 +763,13 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "x25519-dalek",
+]
+
+[[package]]
+name = "hushos-webp"
+version = "0.1.0"
+dependencies = [
+ "libwebp-sys",
 ]
 
 [[package]]
@@ -848,6 +862,17 @@ checksum = "a9fd2f41a1cba099f79a0b6b6c35656cf7c03351a7bae8ff0f28f25270f929d2"
 dependencies = [
  "arbitrary",
  "cc",
+]
+
+[[package]]
+name = "libwebp-sys"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b3a87b44e34d17161e4f17d92a463d596cb13825dcd1758ed18fd3a721e189c"
+dependencies = [
+ "cc",
+ "glob",
+ "pkg-config",
 ]
 
 [[package]]
@@ -1037,6 +1062,12 @@ dependencies = [
  "der 0.8.3",
  "spki 0.8.1",
 ]
+
+[[package]]
+name = "pkg-config"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "poly1305"

@@ -113,6 +113,7 @@ import com.hushos.app.ui.sharing.sharedAbove
 import com.hushos.app.ui.sortItems
 import com.hushos.app.ui.sortLabel
 import com.hushos.app.ui.viewers.ConvertSheet
+import com.hushos.app.ui.viewers.ConvertImagesSheet
 import com.hushos.app.ui.viewers.ImagesPdfSheet
 import com.hushos.app.ui.viewers.PdfPagesSheet
 import com.hushos.tokens.AlpineSpace
@@ -256,6 +257,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     // Convert's choices, then One PDF, for the selection.
     var convertingMany by retain { mutableStateOf<List<Opened>?>(null) }
     var pdfMany by retain { mutableStateOf<List<Opened>?>(null) }
+    var convertMany by retain { mutableStateOf<List<Opened>?>(null) }
     var pagesMany by retain { mutableStateOf<List<Opened>?>(null) }
     var compressingMany by retain { mutableStateOf<List<Opened>?>(null) }
     var taggingMany by retain { mutableStateOf<List<Opened>?>(null) }
@@ -538,7 +540,11 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     if (movingMany) MovePicker(model, state, chosen) { movingMany = false; clearSelection() }
     sharing?.let { item -> ShareSheet(model, state, item) { sharing = null; clearSelection(); model.refreshAccess() } }
     sendingMany?.let { items -> SendCopy(model, state, items) { sendingMany = null } }
-    convertingMany?.let { items -> ConvertSheet(onePdf = { convertingMany = null; pdfMany = items }, dismiss = { convertingMany = null }) }
+    convertingMany?.let { items ->
+        ConvertSheet(formatOrSize = { convertingMany = null; convertMany = items }, onePdf = { convertingMany = null; pdfMany = items },
+            dismiss = { convertingMany = null })
+    }
+    convertMany?.let { items -> ConvertImagesSheet(model, items) { convertMany = null } }
     pdfMany?.let { items -> ImagesPdfSheet(model, state, items) { pdfMany = null } }
     pagesMany?.let { items -> PdfPagesSheet(model, state, items) { pagesMany = null } }
     compressingMany?.let { items -> com.hushos.app.ui.viewers.CompressSheet(model, state, items) { compressingMany = null } }

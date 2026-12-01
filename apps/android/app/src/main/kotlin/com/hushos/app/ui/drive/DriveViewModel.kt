@@ -652,6 +652,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun leaveSession() {
         if (state.value.gate != Gate.SIGNED_IN) return
         endImagesPdf()
+        endConvertImages()
         endPdfPages()
         endExtract()
         endCompress()
@@ -984,6 +985,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun signOut() {
         endTwoStepFlow()
         endImagesPdf()
+        endConvertImages()
         endPdfPages()
         endExtract()
         endCompress()
@@ -1027,6 +1029,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (ownChange.mutesSessionEnd) return
         endTwoStepFlow()
         endImagesPdf()
+        endConvertImages()
         endPdfPages()
         endExtract()
         endCompress()
@@ -2701,6 +2704,78 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Stopped (Stop, or the run cancelled): how the run's clean-up ended, in its words.
         if (error is kotlinx.coroutines.CancellationException) return stopped?.message ?: com.hushos.app.data.transfers.SaveRuns.CANCELLED
         return (error as? com.hushos.app.data.transfers.ImagesPdfRefused)?.message
+            ?: com.hushos.app.data.transfers.SaveRuns.reason(error)
+            ?: (error as? com.hushos.app.data.transfers.ToolFailed)?.message
+            ?: com.hushos.core.toolFailedMessage()
+    }
+
+    /*
+     * Convert's run (data/transfers/ImageConvert.kt), held here and not by its sheet, as One PDF's is: progress
+     * (images done of all), what to say when it failed or stopped, and done.
+     */
+    private val _convertRun = kotlinx.coroutines.flow.MutableStateFlow(PdfRun())
+    val convertRun: kotlinx.coroutines.flow.StateFlow<PdfRun> = _convertRun
+    private var convertJob: kotlinx.coroutines.Job? = null
+    private var convertSession = 0
+
+    /* The session ends: the run stops and cleans up, and nothing of it stays. */
+    private fun endConvertImages() {
+        convertSession++
+        convertJob?.cancel()
+        convertJob = null
+        _convertRun.value = PdfRun()
+    }
+
+    /* Convert, then Format or size: each of `images` beside it, in the folder they are in. */
+    fun startConvertImages(images: List<Opened>, format: com.hushos.core.ImageFormat, longest: UInt?, strip: Boolean) {
+        if (convertJob?.isActive == true) return
+        _convertRun.value = PdfRun(running = true, progress = 0 to images.size)
+        val session = convertSession
+        convertJob = viewModelScope.launch {
+            val said = convertImages(images, format, longest, strip) { done, all ->
+                if (session == convertSession) _convertRun.update { it.copy(progress = done to all) }
+            }
+            if (session == convertSession) _convertRun.value = PdfRun(failure = said, done = said == null)
+        }
+    }
+
+    fun stopConvertImages() {
+        convertJob?.cancel()
+    }
+
+    fun forgetConvertImages() {
+        if (convertJob?.isActive != true) _convertRun.value = PdfRun()
+    }
+
+    /* Null once saved, else what to say; a cancel of the calling coroutine stops it and cleans up what was made. */
+    private suspend fun convertImages(images: List<Opened>, format: com.hushos.core.ImageFormat, longest: UInt?, strip: Boolean,
+                                      progress: (Int, Int) -> Unit): String? {
+        val opening = vault ?: return com.hushos.core.toolFailedMessage()
+        if (!com.hushos.app.data.transfers.ImagesPdf.oneFolder(images)) return com.hushos.app.data.transfers.ImageConvert.MIXED_FOLDERS
+        val signedIn = Shared.session(context)
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val memory = android.app.ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }.totalMem
+        val large = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP != 0
+        val heap = (if (large) manager.largeMemoryClass else manager.memoryClass).toLong() shl 20
+        var stopped: com.hushos.app.data.transfers.SaveRunStopped? = null
+        val result = runCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                val (folder, _) = writer.editTarget(images.first())
+                val saved = com.hushos.app.data.transfers.ImageConvert.make(writer, opening, com.hushos.app.data.transfers.SaveRunJournal.of(context),
+                    images, folder, format, longest, strip, memory, heap, progress, stopped = { stopped = it })
+                folder to saved
+            }
+        }
+        result.onSuccess { (folder, saved) ->
+            refresh(folder.id)
+            notify(if (saved.size == 1) "Saved “${saved[0].name}”." else "Saved ${saved.size} images.")
+            return null
+        }
+        val error = result.exceptionOrNull()!!
+        if (sessionGone(error, signedIn)) return null
+        if (error is kotlinx.coroutines.CancellationException) return stopped?.message ?: com.hushos.app.data.transfers.SaveRuns.CANCELLED
+        return (error as? com.hushos.app.data.transfers.ImageConvertRefused)?.message
             ?: com.hushos.app.data.transfers.SaveRuns.reason(error)
             ?: (error as? com.hushos.app.data.transfers.ToolFailed)?.message
             ?: com.hushos.core.toolFailedMessage()

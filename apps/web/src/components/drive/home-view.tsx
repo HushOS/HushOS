@@ -6,6 +6,7 @@ import { cn } from 'cn';
 import { CheckIcon, FileUpIcon, FolderPlusIcon } from 'lucide-react';
 import { lazy, Suspense, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { MIXED_FOLDERS } from '@/lib/images-pdf/limits';
+import { MIXED_FOLDERS as MIXED_CONVERT } from '@/lib/images/limits';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
 import { AccessCell, useAccessIndex } from '@/components/drive/sharing/access';
 import { AddMenu } from '@/components/drive/add-menu';
@@ -98,6 +99,11 @@ const PdfPagesDialog = lazy(() =>
         default: m.PdfPagesDialog,
     })),
 );
+const ConvertImagesDialog = lazy(() =>
+    import('@/components/drive/dialogs/convert-images-dialog').then((m) => ({
+        default: m.ConvertImagesDialog,
+    })),
+);
 const ImagesPdfDialog = lazy(() =>
     import('@/components/drive/dialogs/images-pdf-dialog').then((m) => ({
         default: m.ImagesPdfDialog,
@@ -158,6 +164,11 @@ export function HomeView() {
         name: string;
         images: DriveNode[];
     } | null>(null);
+    const [convertFor, setConvertFor] = useState<{
+        folder: DriveNode;
+        name: string;
+        images: DriveNode[];
+    } | null>(null);
     const [pagesFor, setPagesFor] = useState<{
         folder: DriveNode;
         name: string;
@@ -206,6 +217,7 @@ export function HomeView() {
         previewing !== null ||
         // One PDF's and Edit pages' dialogs: Delete or Enter there acts on their controls, never the files behind.
         pdfFor !== null ||
+        convertFor !== null ||
         pagesFor !== null ||
         extractFor !== null ||
         compressFor !== null
@@ -416,7 +428,8 @@ export function HomeView() {
         onSaveCopy: null,
         onReport: null,
         onTrash: (nodes) => void trash(nodes),
-        onImagesPdf: (nodes) => void onePdf(nodes),
+        onImagesPdf: (nodes) => void imagesInto(nodes, setPdfFor, MIXED_FOLDERS),
+        onConvertImages: (nodes) => void imagesInto(nodes, setConvertFor, MIXED_CONVERT),
         onPdfPages: (nodes) => void editPages(nodes),
         onExtract: (node) => void extract(node),
         onCompress: (nodes) => void compress(nodes),
@@ -467,10 +480,15 @@ export function HomeView() {
         }
     }
     /*
-     * Convert, then One PDF, from Home: into the folder the images are in (the catalogue holds only one's own),
-     * the same folder for all of them, or the same refusal as everywhere else, never a PDF of some of them.
+     * Convert, from Home (One PDF, or Format or size): into the folder the images are in (the catalogue
+     * holds only one's own), the same folder for all of them, or the same refusal as everywhere else,
+     * never a result of some of them.
      */
-    async function onePdf(nodes: DriveNode[]) {
+    async function imagesInto(
+        nodes: DriveNode[],
+        open: (target: { folder: DriveNode; name: string; images: DriveNode[] }) => void,
+        mixed: string,
+    ) {
         const [first] = nodes;
         if (!first?.parentId) return;
         if (
@@ -479,7 +497,7 @@ export function HomeView() {
                     node.parentId !== first.parentId || node.workspaceId !== first.workspaceId,
             )
         ) {
-            toast.add({ type: 'error', title: MIXED_FOLDERS });
+            toast.add({ type: 'error', title: mixed });
             return;
         }
         try {
@@ -487,7 +505,7 @@ export function HomeView() {
                 folderQueryOptions(first.parentId, first.workspaceId),
             );
             const target = listing.folder;
-            setPdfFor({
+            open({
                 folder: target,
                 name: target.parentId === null ? 'My files' : target.name,
                 images: nodes,
@@ -833,7 +851,10 @@ export function HomeView() {
                     onInfo={toggleInfo}
                     onSelectAll={selectAll}
                     onClear={clear}
-                    onImagesPdf={(nodes) => void onePdf(nodes)}
+                    onImagesPdf={(nodes) => void imagesInto(nodes, setPdfFor, MIXED_FOLDERS)}
+                    onConvertImages={(nodes) =>
+                        void imagesInto(nodes, setConvertFor, MIXED_CONVERT)
+                    }
                     onPdfPages={(nodes) => void editPages(nodes)}
                     onExtract={(node) => void extract(node)}
                     onCompress={(nodes) => void compress(nodes)}
@@ -906,6 +927,28 @@ export function HomeView() {
                                     folder: into,
                                     folderName: name,
                                     sources: files,
+                                    ...choice,
+                                });
+                            });
+                        }}
+                    />
+                </Suspense>
+            )}
+            {convertFor && (
+                <Suspense fallback={null}>
+                    <ConvertImagesDialog
+                        images={convertFor.images}
+                        onOpenChange={(open) => !open && setConvertFor(null)}
+                        onConvert={(choice) => {
+                            const { folder: into, name } = convertFor;
+                            clear();
+                            // A lock while the engine loads drops this start before it names anything.
+                            const from = toolRunRows.epoch();
+                            void import('@/lib/images/convert').then(({ convertImages }) => {
+                                if (toolRunRows.epoch() !== from) return;
+                                void convertImages(queryClient, {
+                                    folder: into,
+                                    folderName: name,
                                     ...choice,
                                 });
                             });

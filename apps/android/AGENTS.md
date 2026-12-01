@@ -698,6 +698,14 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
 - Not yet: a row in the transfers sheet, and the interrupted-run prompt.
 - Tests: `data/ImagesPdfTest` on the JVM (the JPEG path, which never decodes) and `ImagesPdfDeviceTest` on the emulator (`PdfRenderer` reads the PDF back; PNG transparency, WebP as JPEG, the pixel cap): `ANDROID_SERIAL=emulator-5560 ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.hushos.app.ImagesPdfDeviceTest`.
 
+### Image conversion
+
+- Convert's sheet (`ConvertSheet`) has Format or size beside One PDF, opening `ui/viewers/ConvertImagesSheet.kt`; the run lives in `DriveViewModel` (`startConvertImages`, `convertRun`), so a rotation keeps it.
+- `data/transfers/ImageConvert.kt`: one `ToolRuns` run an image, saved beside its source through `SaveRun.file` under the core's `imageConvertedName`, sized by `imageConvertSize`. ImageDecoder decodes upright at the target size (HEIC included) in the source's colour space, refused past the core's cap (the pixels stay in the Bitmap's native memory, so the heap doesn't bound them); `Bitmap.compress` writes JPEG, PNG and WebP. It writes no metadata, so the core reads the source's EXIF, sets its pixel size to the result's (`imageExifResize`) and puts it in (`imageExif`, `imageAddExif`); never ExifInterface, which writes only to a file.
+- The result is bounded while it is written (`ImageConvert.BoundedBytes`, a sixth of the app's heap from `make`, so with its copy a third, as One PDF's output; the source read has another third): its buffer never grows past the limit, and a write past it fails (`Bitmap.compress` swallows that and returns false, so the stream keeps `overflowed`), refused as `too-large-here`.
+- A failed run goes through `ImageConvert.stoppedWith`: a cancel (or Stop while saving) throws the clean-up's `SaveRunStopped`; a refusal stays itself, with the clean-up's words added when something saved before it may remain (`SaveCleanup.LEFT`).
+- Tests: `ImageConvertTest` on the JVM and `ImageConvertDeviceTest` on a device (`androidTest` reads `e2e/fixtures/images/convert` as its assets).
+
 ### Archives
 
 - A zip (name `.zip`, or `application/zip` / `application/x-zip-compressed`) opens as its list in the app (`ui/viewers/ArchiveScreen.kt`), drawn while `DriveState.archive` is set (`DriveViewModel.showArchive`, called before `downloadOpened` at each place a file opens). It is never decrypted to a cache file nor handed to another app. A zip kept on the phone opens from its kept copy through the core's `ZipArchiveSession.openLocal` (`FileLocalSource` reads ranges into memory), so it opens offline and no further copy is made. Link visitors' files still open the old way.

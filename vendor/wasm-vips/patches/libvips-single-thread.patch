@@ -1,0 +1,145 @@
+diff -ru pa/libvips/include/vips/internal.h pb/libvips/include/vips/internal.h
+--- pa/libvips/include/vips/internal.h	2026-12-01 11:27:17
++++ pb/libvips/include/vips/internal.h	2026-12-01 11:27:42
+@@ -35,6 +35,13 @@
+ #ifndef VIPS_INTERNAL_H
+ #define VIPS_INTERNAL_H
+ 
++/* HushOS: an Emscripten build without -pthread (no SharedArrayBuffer, no
++ * workers of its own) runs every pipeline on the calling thread.
++ */
++#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
++#define VIPS_SINGLE_THREADED
++#endif
++
+ #ifdef __cplusplus
+ extern "C" {
+ #endif /*__cplusplus*/
+diff -ru pa/libvips/iofuncs/semaphore.c pb/libvips/iofuncs/semaphore.c
+--- pa/libvips/iofuncs/semaphore.c	2026-09-26 16:59:16
++++ pb/libvips/iofuncs/semaphore.c	2026-12-01 11:27:42
+@@ -121,6 +121,14 @@
+ 	g_mutex_lock(&s->mutex);
+ 
+ 	while (s->v < n) {
++#ifdef VIPS_SINGLE_THREADED
++		if (end_time != -1) {
++			g_mutex_unlock(&s->mutex);
++			VIPS_GATE_STOP("vips__semaphore_downn_until: wait");
++			return -1;
++		}
++		g_error("vips_semaphore_down: no other thread can raise %s", s->name);
++#endif /*VIPS_SINGLE_THREADED*/
+ 		if (end_time == -1)
+ 			vips__worker_cond_wait(&s->cond, &s->mutex);
+ 		else if (!g_cond_wait_until(&s->cond, &s->mutex, end_time)) {
+diff -ru pa/libvips/iofuncs/sinkdisc.c pb/libvips/iofuncs/sinkdisc.c
+--- pa/libvips/iofuncs/sinkdisc.c	2026-09-26 16:59:16
++++ pb/libvips/iofuncs/sinkdisc.c	2026-12-01 11:27:42
+@@ -246,6 +246,12 @@
+ 	 */
+ 	vips__region_no_ownership(wbuffer->region);
+ 
++#ifdef VIPS_SINGLE_THREADED
++	/* No background writer: wbuffer_flush() writes in place.
++	 */
++	return wbuffer;
++#endif /*VIPS_SINGLE_THREADED*/
++
+ 	/* Make this last (picks up parts of wbuffer on startup).
+ 	 */
+ 	if (vips_thread_execute("wbuffer", wbuffer_write_thread, wbuffer)) {
+@@ -264,6 +270,21 @@
+ wbuffer_flush(Write *write)
+ {
+ 	VIPS_DEBUG_MSG("wbuffer_flush:\n");
++
++#ifdef VIPS_SINGLE_THREADED
++	/* Every tile of this buffer was made before allocate got here (the
++	 * one worker does them in turn), so it is written now, in order.
++	 */
++	wbuffer_write(write->buf);
++	vips_semaphore_up(&write->buf->done);
++	if (write->buf->write_errno) {
++		vips_error_system(write->buf->write_errno,
++			"wbuffer_write", "%s", _("write failed"));
++		return -1;
++	}
++
++	return 0;
++#endif /*VIPS_SINGLE_THREADED*/
+ 
+ 	/* Block until the other buffer has been written. We have to do this
+ 	 * before we can set this buffer writing or we'll lose output ordering.
+diff -ru pa/libvips/iofuncs/threadpool.c pb/libvips/iofuncs/threadpool.c
+--- pa/libvips/iofuncs/threadpool.c	2026-09-26 16:59:16
++++ pb/libvips/iofuncs/threadpool.c	2026-12-01 11:27:42
+@@ -148,6 +148,10 @@
+ int
+ vips_thread_execute(const char *domain, GFunc func, gpointer data)
+ {
++#ifdef VIPS_SINGLE_THREADED
++	vips_error("vips_thread_execute", "%s", _("no threads in this build"));
++	return -1;
++#endif /*VIPS_SINGLE_THREADED*/
+ 	return vips_threadset_run(vips__threadset, domain, func, data);
+ }
+ 
+@@ -460,6 +464,9 @@
+ {
+ 	VipsWorker *worker = (VipsWorker *) g_private_get(&worker_key);
+ 
++#ifdef VIPS_SINGLE_THREADED
++	g_error("vips__worker_cond_wait: no other thread can wake this one");
++#endif /*VIPS_SINGLE_THREADED*/
+ 	if (worker)
+ 		g_atomic_int_inc(&worker->pool->n_waiting);
+ 	g_cond_wait(cond, mutex);
+@@ -646,6 +653,47 @@
+ 	pool->allocate = allocate;
+ 	pool->work = work;
+ 	pool->a = a;
++
++#ifdef VIPS_SINGLE_THREADED
++	{
++		/* No threads: the caller is the one worker. Each work unit is
++		 * allocated and done in turn, in order, so a sequential source
++		 * and the write-behind buffers never wait on another thread.
++		 */
++		VipsWorker worker = { 0 };
++
++		worker.pool = pool;
++		g_private_set(&worker_key, &worker);
++
++		while (!pool->stop &&
++			!worker.stop &&
++			!pool->error) {
++			vips_worker_work_unit(&worker);
++
++			if (!pool->error &&
++				progress &&
++				progress(pool->a))
++				pool->error = TRUE;
++		}
++
++		VIPS_FREEF(g_object_unref, worker.state);
++		g_private_set(&worker_key, NULL);
++
++		result = pool->error ? -1 : 0;
++		n_working = 1;
++
++		pool->stop = TRUE;
++		g_mutex_clear(&pool->allocate_lock);
++		vips_semaphore_destroy(&pool->n_workers);
++		vips_semaphore_destroy(&pool->tick);
++		VIPS_FREE(pool);
++
++		if (!vips_image_get_typeof(im, "vips-no-minimise"))
++			vips_image_minimise_all(im);
++
++		return result;
++	}
++#endif /*VIPS_SINGLE_THREADED*/
+ 
+ 	/* Start with half of the max number of threads, then let it drift up
+ 	 * and down with load.

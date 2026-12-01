@@ -636,6 +636,7 @@ private struct SelectBar: View {
                     .disabled(items.contains { !$0.isFolder || store.role(of: $0) == .viewer })
                 // Convert, then One PDF: every one an image a PDF takes, in a folder this person may add to.
                 Menu("Convert", systemImage: "photo.on.rectangle") {
+                    Button("Format or size", systemImage: "photo") { action = .convert(items); done() }
                     Button("One PDF", systemImage: "doc.richtext") { action = .onePdf(items); done() }
                 }
                 .disabled(!items.allSatisfy { ImagesPdf.takes($0) && store.mayEdit($0) })

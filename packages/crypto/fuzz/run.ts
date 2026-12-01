@@ -40,6 +40,8 @@ import { TARGETS, type Target } from './verdicts';
  * same bytes (apps/web/src/lib/archives/differential.ts) for the same time,
  * replaying the Rust corpus first. `tar` is the same for tar and tar.gz: the
  * web's TarArchive against the core, seeded with e2e/fixtures/archives/tar.
+ * `heif_exif` is the same for HEIF's Exif: the web's HEIF reader against the
+ * core (apps/web/src/lib/images/differential.ts), seeded with the phone photo's HEIC.
  */
 
 const root = repository();
@@ -56,9 +58,9 @@ if (!Number.isInteger(seconds) || seconds < 1 || seconds > cap)
     throw new Error(`--time is 1 to ${cap} seconds${process.env.CI ? '' : ' locally'}.`);
 const [engine = 'all', which = 'all'] = args;
 if (!['rust', 'js', 'all'].includes(engine)) throw new Error('The engine is rust, js or all.');
-/* Every target: the twins', and `archive` and `tar`, whose other side is the web's zip or tar reader. */
-type RunTarget = Target | 'archive' | 'tar';
-const WEB_TARGETS = ['archive', 'tar'] as const;
+/* Every target: the twins', and `archive`, `tar` and `heif_exif`, whose other side is a web reader. */
+type RunTarget = Target | 'archive' | 'tar' | 'heif_exif';
+const WEB_TARGETS = ['archive', 'tar', 'heif_exif'] as const;
 const RUN_TARGETS: RunTarget[] = [...TARGETS, ...WEB_TARGETS];
 const isWeb = (target: RunTarget): target is (typeof WEB_TARGETS)[number] =>
     (WEB_TARGETS as readonly string[]).includes(target);
@@ -89,6 +91,8 @@ const MAX_LEN: Record<RunTarget, number> = {
     archive: 65536,
     // A tar's headers are 512 bytes and its records 10 KiB: a few entries, or a tar.gz of a few.
     tar: 65536,
+    // A phone photo's HEIC is a few KB here; a real one's boxes come well inside this.
+    heif_exif: 65536,
 };
 
 /* Waits (up to two minutes) until at least a fifth of memory is free: a heavy run beside another once took the machine down. */
@@ -226,14 +230,22 @@ async function js(target: Target) {
 }
 
 /* The archive fixtures, as the `archive` (zips) or `tar` target's seeds (named by their hash, as the rest). */
-function seedArchive(target: 'archive' | 'tar') {
+function seedArchive(target: (typeof WEB_TARGETS)[number]) {
     const fixtures = join(
         root,
-        target === 'tar' ? 'e2e/fixtures/archives/tar' : 'e2e/fixtures/archives',
+        target === 'tar'
+            ? 'e2e/fixtures/archives/tar'
+            : target === 'heif_exif'
+              ? 'e2e/fixtures/images/convert'
+              : 'e2e/fixtures/archives',
     );
     const corpus = join(root, `crates/hushos-core/fuzz/corpus/${target}`);
     const seed = (file: string) =>
-        target === 'tar' ? /\.(tar|tar\.gz|tgz)$/.test(file) : file.endsWith('.zip');
+        target === 'tar'
+            ? /\.(tar|tar\.gz|tgz)$/.test(file)
+            : target === 'heif_exif'
+              ? file.endsWith('.heic')
+              : file.endsWith('.zip');
     mkdirSync(corpus, { recursive: true });
     for (const name of readdirSync(fixtures).filter(seed)) {
         const seed = readFileSync(join(fixtures, name));
@@ -241,8 +253,8 @@ function seedArchive(target: 'archive' | 'tar') {
     }
 }
 
-/* The web's zip or tar reader against the core's on the same bytes, for `seconds`: the target's other side. */
-function webArchive(target: 'archive' | 'tar') {
+/* The web's zip, tar or HEIF reader against the core's on the same bytes, for `seconds`: the target's other side. */
+function webArchive(target: (typeof WEB_TARGETS)[number]) {
     if (merge) return 0;
     // From the fuzz crate's own folder, so its pinned nightly (rust-toolchain.toml) builds it, as cargo-fuzz does.
     const built = run(
@@ -252,17 +264,11 @@ function webArchive(target: 'archive' | 'tar') {
         { CARGO_BUILD_JOBS: '8' },
     );
     if (built !== 0) return built;
-    return run(
-        'bun',
-        [
-            'apps/web/src/lib/archives/differential.ts',
-            '--target',
-            target,
-            '--time',
-            String(seconds),
-        ],
-        root,
-    );
+    const differential =
+        target === 'heif_exif'
+            ? ['apps/web/src/lib/images/differential.ts']
+            : ['apps/web/src/lib/archives/differential.ts', '--target', target];
+    return run('bun', [...differential, '--time', String(seconds)], root);
 }
 
 const failed: string[] = [];

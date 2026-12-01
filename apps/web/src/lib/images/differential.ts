@@ -1,0 +1,195 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { isDeepStrictEqual } from 'node:util';
+import { heifExtras } from './heif';
+import { heifWith } from './heif.testkit';
+
+/*
+ * The web's HEIF reader (heif.ts) against the core's (`image_exif` in
+ * crates/hushos-core/src/tools/image_convert.rs), on the same bytes: the Exif each finds for the
+ * primary image (the `Exif` item a `cdsc` reference ties to the `pitm` item, its extents from
+ * `iloc`, from the file or `idat`). The core's side is the `heif_exif` verdict of
+ * crates/hushos-core/fuzz (targets.rs), served by its `verdicts` example; the cargo-fuzz target
+ * `heif_exif` fuzzes that verdict alone, with its invariants asserted.
+ *
+ *     bun apps/web/src/lib/images/differential.ts [--time <seconds>] [--seed <n>] [--invert]
+ *
+ * Inputs: the phone photo's HEIC and built files (collections whose Exif describes another
+ * picture, extents past the end), the cargo-fuzz corpus (crates/hushos-core/fuzz/corpus/heif_exif,
+ * when there is one), then edits of them (bytes flipped, fields set to edge values, cut short,
+ * spliced) until the time is up. `--invert` is the runner's own check: the web's Exif is inverted,
+ * and the run must fail.
+ *
+ * Two intentional differences are taken out before comparing: the web hands the block on as JPEG's
+ * APP1 holds it ("Exif\0\0" first) and the core as the TIFF structure alone, and only a TIFF either
+ * app carries counts (within one APP1 segment, starting as TIFF does). The core sets the
+ * orientation upright afterwards, outside what this compares. Everything else must match.
+ *
+ * A divergence or a core panic is written to crates/hushos-core/fuzz/artifacts/heif-diff/<hash>.heic
+ * and counted. Exits 1 if any.
+ */
+
+const root = join(import.meta.dirname, '../../../../..');
+const fixture = join(root, 'e2e/fixtures/images/convert/quadrants.heic');
+const corpus = join(root, 'crates/hushos-core/fuzz/corpus/heif_exif');
+const artifacts = join(root, 'crates/hushos-core/fuzz/artifacts/heif-diff');
+const binary = join(root, 'crates/hushos-core/fuzz/target/release/examples/verdicts');
+/* One APP1 segment's Exif, less its "Exif\0\0": what either app carries. */
+const EXIF_MAX = 65_533 - 6;
+
+const args = process.argv.slice(2);
+const option = (name: string, fallback: number) => {
+    const at = args.indexOf(name);
+    return at >= 0 ? Number(args[at + 1]) : fallback;
+};
+const seconds = option('--time', 60);
+let seed = option('--seed', Date.now() % 2 ** 31) >>> 0;
+const invert = args.includes('--invert');
+
+const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
+
+/* The web's verdict: the same JSON as the core's `heif_exif` verdict. */
+function web(bytes: Uint8Array) {
+    const block = heifExtras(bytes).exif;
+    let tiff = block && block.length >= 6 ? block.subarray(6) : null;
+    const fits =
+        tiff !== null &&
+        tiff.length >= 8 &&
+        tiff.length <= EXIF_MAX &&
+        (hex(tiff.subarray(0, 4)) === '49492a00' || hex(tiff.subarray(0, 4)) === '4d4d002a');
+    if (!fits) tiff = null;
+    if (tiff && invert) tiff = tiff.map((byte) => byte ^ 0xff);
+    return { ok: true, out: { exif: tiff ? hex(tiff) : null } };
+}
+
+/* The core's verdict, from one `verdicts` process for the whole run. */
+if (!existsSync(binary))
+    throw new Error(
+        'Build the core verdicts first: cargo build --release --manifest-path crates/hushos-core/fuzz/Cargo.toml --example verdicts',
+    );
+const core = spawn(binary, [], { stdio: ['pipe', 'pipe', 'inherit'] });
+const waiting: { resolve: (reply: unknown) => void; reject: (error: Error) => void }[] = [];
+createInterface({ input: core.stdout }).on('line', (line) =>
+    waiting.shift()?.resolve(JSON.parse(line)),
+);
+let coreGone: Error | null = null;
+function lose(error: Error) {
+    coreGone ??= error;
+    for (const waiter of waiting.splice(0)) waiter.reject(coreGone);
+}
+core.on('exit', (code, signal) => lose(new Error(`the core exited (${signal ?? code}) mid-run`)));
+core.on('error', lose);
+core.stdin.on('error', lose);
+core.stdout.on('error', lose);
+const rust = (data: Uint8Array) =>
+    new Promise<unknown>((resolve, reject) => {
+        if (coreGone) return reject(coreGone);
+        waiting.push({ resolve, reject });
+        core.stdin.write(
+            `${JSON.stringify({ target: 'heif_exif', data: Buffer.from(data).toString('base64url') })}\n`,
+        );
+    });
+
+/* A small seeded generator, so a run can be repeated with its --seed. */
+function random() {
+    seed = (seed + 0x6d2b79f5) >>> 0;
+    let t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+}
+const below = (n: number) => Math.floor(random() * n);
+const EDGES = [0, 1, 2, 4, 8, 0x7f, 0x80, 0xff, 0xfffe, 0xffff, 0x10000, 0x7fffffff, 0xffffffff];
+
+/* One edit: bytes flipped, a big-endian field set to an edge value, cut short, or spliced. Mostly in the boxes, where the walk is. */
+function edit(seeds: Uint8Array[]) {
+    const out = new Uint8Array(seeds[below(seeds.length)]!);
+    if (out.length === 0) return out;
+    const view = new DataView(out.buffer);
+    const head = Math.min(out.length, 2_048);
+    for (let edits = 1 + below(4); edits > 0; edits--) {
+        const at = below(below(4) === 0 ? out.length : head);
+        switch (below(6)) {
+            case 0:
+                out[at] = below(256);
+                break;
+            case 1:
+                out[at]! ^= 1 << below(8);
+                break;
+            case 2:
+                if (at + 2 <= out.length) view.setUint16(at, EDGES[below(EDGES.length)]! & 0xffff);
+                break;
+            case 3:
+                if (at + 4 <= out.length) view.setUint32(at, EDGES[below(EDGES.length)]! >>> 0);
+                break;
+            case 4:
+                return out.subarray(0, at);
+            case 5: {
+                const other = seeds[below(seeds.length)]!;
+                const from = below(other.length);
+                const length = Math.min(below(256), other.length - from, out.length - at);
+                out.set(other.subarray(from, from + length), at);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+const seeds = [
+    new Uint8Array(readFileSync(fixture)),
+    // A collection: the primary's Exif second, another picture's first.
+    heifWith([
+        { id: 2, describes: 3, text: 'OTHER' },
+        { id: 4, describes: 1, text: 'PRIMARY' },
+    ]),
+    heifWith([{ id: 2, describes: 1, text: 'ONLY' }]),
+    // The last extent past the file's end.
+    heifWith([{ id: 2, describes: 1, text: 'SHORT' }], 64),
+];
+const replayed = existsSync(corpus)
+    ? readdirSync(corpus)
+          .filter((name) => !name.startsWith('.'))
+          .map((name) => new Uint8Array(readFileSync(join(corpus, name))))
+    : [];
+
+let compared = 0;
+let found = 0;
+async function compare(bytes: Uint8Array) {
+    let theirs: unknown;
+    let ours: unknown;
+    const name = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+    try {
+        theirs = await rust(bytes);
+        ours = web(bytes);
+    } catch (error) {
+        mkdirSync(artifacts, { recursive: true });
+        writeFileSync(join(artifacts, `${name}.heic`), bytes);
+        console.log(`lost on ${name}: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+    }
+    compared++;
+    if (isDeepStrictEqual(ours, theirs)) return;
+    found++;
+    mkdirSync(artifacts, { recursive: true });
+    writeFileSync(join(artifacts, `${name}.heic`), bytes);
+    writeFileSync(
+        join(artifacts, `${name}.json`),
+        JSON.stringify({ web: ours, core: theirs }, null, 1),
+    );
+    const panicked = typeof theirs === 'object' && theirs !== null && 'panic' in theirs;
+    console.log(`divergence ${name}: ${panicked ? 'core panic' : 'outcomes differ'}`);
+}
+
+const started = Date.now();
+console.log(
+    `seed ${seed}: ${seeds.length} seeds, ${replayed.length} corpus inputs, then edits for ${seconds} s`,
+);
+for (const bytes of [...seeds, ...replayed]) await compare(bytes);
+while (Date.now() - started < seconds * 1000) await compare(edit(seeds));
+core.stdin.end();
+console.log(`${compared} inputs compared, ${found} divergences`);
+process.exit(found ? 1 : 0);

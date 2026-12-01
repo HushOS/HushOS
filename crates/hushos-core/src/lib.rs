@@ -62,6 +62,14 @@ pub use tools::extract::{
     EXTRACT_DRIVE_DEPTH, EXTRACT_HOLD_BYTES, EXTRACT_MAX_DEPTH, EXTRACT_MAX_ENTRIES, EXTRACT_MAX_FOLDERS,
     EXTRACT_MAX_TOTAL_BYTES,
 };
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+pub use tools::image_convert::image_webp_encode;
+pub use tools::image_convert::{
+    image_add_exif, image_convert_limits, image_convert_size, image_converted_name, image_exif,
+    image_exif_resize, ConvertedSize, ImageConvertError, ImageConvertLimits, ImageFormat,
+    IMAGE_CONVERT_CARD_PIXELS, IMAGE_CONVERT_LONGEST_MAX, IMAGE_CONVERT_LONGEST_MIN, IMAGE_CONVERT_MAX_BYTES,
+    IMAGE_CONVERT_MAX_IMAGES, IMAGE_CONVERT_MAX_PIXELS,
+};
 pub use tools::images_pdf::{
     cut_jpeg, images_pdf_limits, images_pdf_max_pixels, jpeg_icc_profile, page_layout, CutJpeg, ImageRefusal,
     ImagesPdfError, ImagesPdfLimits, ImagesPdfWriter, PageLayout, PageSize, IMAGES_PDF_CARD_BYTES,
@@ -94,6 +102,12 @@ pub use trust::rollback_marks::*;
 #[doc(hidden)]
 pub mod fuzzing {
     use serde_json::Value;
+
+    /// HEIF's Exif for the primary image, as a TIFF structure, before its orientation is set
+    /// upright; none when the file has none HushOS would carry.
+    pub fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {
+        crate::tools::image_convert::heif_tiff(bytes)
+    }
 
     /// Each entry of a zip as its central directory records it, by index: its method (inside
     /// AES, the real one) and its CRC. None when the archive doesn't list.

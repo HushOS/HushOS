@@ -62,6 +62,9 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "archive" => archive(data),
         // Not in TARGETS either: its twin is the web's tar reader (differential.ts --target tar).
         "tar" => tar(data),
+        // Not in TARGETS either: its twin is the web's HEIF reader (heif.ts), compared by
+        // apps/web/src/lib/images/differential.ts.
+        "heif_exif" => heif_exif(data),
         _ => return None,
     })
 }
@@ -2250,6 +2253,19 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// show as well as wrong refusals. Invariants: no panic; every folder after its parent with a name
 /// a path could hold; every entry in a folder that exists; a preview or a download never other
 /// than the size the entry declares.
+/// HEIF's Exif for the primary image (`cdsc` to the `pitm` item, its extents from `iloc`, bounded),
+/// as the TIFF structure the apps carry, before its orientation is set upright, in hex; null when
+/// there is none HushOS would carry. The web's verdict is the same JSON. Invariants: no panic; a
+/// TIFF within one APP1 segment that starts as TIFF does.
+pub fn heif_exif(data: &[u8]) -> Value {
+    let tiff = fuzzing::heif_exif(data);
+    if let Some(tiff) = &tiff {
+        assert!((8..=65_527).contains(&tiff.len()), "an Exif past one APP1 segment, or no TIFF header");
+        assert!(tiff.starts_with(b"II*\0") || tiff.starts_with(b"MM\0*"), "not a TIFF structure");
+    }
+    ok(json!({ "exif": tiff.map(|tiff| tiff.iter().map(|byte| format!("{byte:02x}")).collect::<String>()) }))
+}
+
 pub fn archive(data: &[u8]) -> Value {
     listed_archive(data, false)
 }
@@ -2398,6 +2414,18 @@ fn listed_archive(data: &[u8], tar: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /* The phone photo's HEIC through the HEIF verdict: its Exif, the TIFF the core reads from it. */
+    #[test]
+    fn the_heif_verdict_reads_the_fixtures_exif() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../e2e/fixtures/images/convert/quadrants.heic");
+        let verdict = heif_exif(&std::fs::read(path).unwrap());
+        let exif = verdict["out"]["exif"].as_str().expect("the fixture's Exif");
+        assert!(exif.starts_with("4d4d002a") || exif.starts_with("49492a00"), "{exif}");
+        // Not a HEIF: nothing.
+        assert_eq!(heif_exif(b"not a heif")["out"]["exif"], Value::Null);
+    }
 
     /* Every archive fixture through the archive verdict: none panics, and what it says matches the table. */
     #[test]
