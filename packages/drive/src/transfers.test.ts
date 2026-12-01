@@ -2470,7 +2470,7 @@ describe('produced results', () => {
         expect(new Set(fresh).size).toBe(3);
     });
 
-    test('an amend refused while its version is still current is looked at again, then saved as a new version', async () => {
+    test('an amend the server refuses for the amend alone is saved as a new version at once, in the same session', async () => {
         const h = harness({
             serverVersion: () => 'v1',
             staleNamesCurrent: true,
@@ -2483,6 +2483,7 @@ describe('produced results', () => {
                 h.server.begins.push(input);
                 throw new DriveApiError('This item changed since you last saw it.', 'stale', 409, {
                     currentVersionId: 'v1',
+                    amendRefused: true,
                 });
             }
             return begin(ws, input);
@@ -2501,8 +2502,48 @@ describe('produced results', () => {
         const sent = h.server.begins.map(
             (b) => b.node as { editSessionId?: string; amends?: string | null },
         );
-        expect(sent.map((n) => n.amends)).toEqual(['v1', 'v1', null]);
+        expect(sent.map((n) => n.amends)).toEqual(['v1', null]);
         expect(new Set(sent.map((n) => n.editSessionId))).toEqual(new Set(['session-1']));
+    });
+
+    test('after waiting out a key change, an amend refused for the amend alone still saves as a new version', async () => {
+        const h = harness({
+            serverVersion: () => 'v1',
+            staleNamesCurrent: true,
+            ...listedAt(() => 'v1'),
+            keyChangePause: () => new Promise((resolve) => setTimeout(resolve, 500)),
+            keyChangeGiveUpMs: 3_000,
+        });
+        const begin = h.api.beginUpload;
+        let calls = 0;
+        h.api.beginUpload = async (ws, input) => {
+            calls += 1;
+            // A family key change hasn't reached the file yet: wait it out.
+            if (calls === 1) {
+                h.server.begins.push(input);
+                throw new DriveApiError('Keys are being rotated.', 'rotating', 409);
+            }
+            if (input.node.existing && input.node.amends) {
+                h.server.begins.push(input);
+                throw new DriveApiError('This item changed since you last saw it.', 'stale', 409, {
+                    currentVersionId: 'v1',
+                    amendRefused: true,
+                });
+            }
+            return begin(ws, input);
+        };
+        const [id] = h.manager.enqueue([
+            {
+                file: memory('doc.txt'),
+                parent: node('root', null),
+                replaces: fileAt('v1'),
+                produced: { startedFrom: 'v1', editSession: { id: 'session-1', amends: 'v1' } },
+            },
+        ]);
+        await settle(8_000);
+        expect(h.item(id!).error ?? null).toBeNull();
+        expect(h.item(id!).status).toBe('done');
+        expect(h.server.begins.at(-1)!.node).toMatchObject({ amends: null });
     });
 
     test('a key that moved under an amend is looked up again and the amend kept', async () => {

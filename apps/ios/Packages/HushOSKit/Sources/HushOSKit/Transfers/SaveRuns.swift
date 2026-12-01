@@ -1659,6 +1659,12 @@ public actor SaveRun {
                 if !recorded { throw await stop(.failed, SaveRuns.unrecorded) }
                 minted?.id = begun.ids?.versionId
                 return landed
+            } catch is AmendRefused where session?.amends != nil {
+                // The session's version no longer takes an amend (the server said so at begin, nothing begun): saved as a
+                // new version after it, in the same session (the web's transfers.ts). A key that moved keeps the amend.
+                try? state.settled(begun.ids, landed: nil, tracked: false)
+                session?.amends = nil
+                continue
             } catch let stale as SaveStale {
                 if let id = stale.unreleased { state.keepUnreleased(id) } else { try? state.settled(begun.ids, landed: nil, tracked: false) }
                 throw stale
@@ -1675,9 +1681,6 @@ public actor SaveRun {
                     if rekeyed {
                         rekeys += 1
                         if rekeys > 3 { throw await stop(.failed, SaveRuns.reason(error)) }
-                        // Refused again with its version still current after a fresh look: the session's version no longer
-                        // takes an amend (past the hour). Saved as a new version after it instead (the web's transfers.ts).
-                        if rekeys >= 2, session?.amends != nil { session?.amends = nil }
                     } else {
                         let start = since ?? now()
                         since = start

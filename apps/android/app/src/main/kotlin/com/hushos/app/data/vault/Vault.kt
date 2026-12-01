@@ -2252,6 +2252,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // its folder, or someone else's version current, is stale (never a new file where it was); the same version is only
             // its key having moved, sealed afresh. A family's key-change refusal (KeyChangeConflict) is waited out by the run.
             if (error is KeyChangeConflict || error.status != 409 || (error.code != "stale" && error.code != "conflict")) throw error
+            // An editing session's amend refused for the amend alone (its version still current): never a key that moved,
+            // so never looked up and sealed again with the amend; the save run saves a new version instead.
+            if (error.code == "stale" && error.data?.optBoolean("amendRefused") == true) throw AmendRefused()
             // A completion's `conflicted` only (finishCompleting): "This upload was cancelled" is a 409 `conflict` too.
             val conflicted = error.code == "conflict" && error.data?.optBoolean("conflicted") == true
             if (error.code == "conflict" && !conflicted) throw error
@@ -2636,6 +2639,12 @@ class SaveRekeyed : Exception("This file’s keys changed while it was saving.")
  * account's, made in this session within the hour.
  */
 data class EditSessionSave(val id: String, val amends: String?)
+
+/*
+ * A begin's amend refused for the amend alone (409 `stale` with `amendRefused`): the editing session's version is still
+ * current but no longer takes an amend (past the hour). The save run saves a new version in the same session instead.
+ */
+class AmendRefused : Exception("This editing session’s version can no longer be amended.")
 
 /*
  * A tool's result whose completion named another item than the one written: it may have landed, but there is nothing here

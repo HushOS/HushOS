@@ -17,7 +17,7 @@ import { e2eDatabase, grip, PASSWORD } from './helpers';
 
 /*
  * Editing on the web, when the file moves on under the editor: saves in one editing session leave
- * one version, its replaced objects deleted at once; a save after someone else's offers
+ * one version, its replaced objects queued for deletion at once; a save after someone else's offers
  * Save on top, Save as a copy and Open theirs, and each does what it says; a lock drops the
  * editor's text, and its draft offers it back after the unlock. The other editing specs:
  * editing-files (open, save, encodings, leaving), editing-preview (Markdown, diagrams, what the
@@ -53,7 +53,7 @@ async function save(p: Page, text: string) {
     await expect(dialog(p).getByText('Saved', { exact: true })).toBeVisible({ timeout: 60_000 });
 }
 
-test('saves in one editing session leave one version, the ones it replaced gone from the store', async () => {
+test('saves in one editing session leave one version, the ones it replaced queued for deletion', async () => {
     const id = await row(page, 'notes.txt').getAttribute('data-node-id');
     expect(id).toMatch(/^[0-9a-f-]{36}$/);
     await openEditor(page, 'notes.txt');
@@ -78,15 +78,17 @@ test('saves in one editing session leave one version, the ones it replaced gone 
             true,
             true,
         ]);
-        // The amended objects: out of the object table at once, out of the store once the worker runs.
+        // The amended objects: out of the object table and queued for deletion from the store in the
+        // same step (the deletion worker's own schedule removes them from the bucket later; its suite
+        // covers that). The two versions kept are still in the store.
         const client = storage();
         for (const replaced of versions.slice(1, 3)) {
             const [object] = await database`
                 select 1 from drive_objects where object_key = ${replaced.object_key}`;
             expect(object).toBeUndefined();
-            await expect
-                .poll(() => client.file(replaced.object_key).exists(), { timeout: 60_000 })
-                .toBe(false);
+            const [queued] = await database`
+                select published from drive_object_deletions where object_key = ${replaced.object_key}`;
+            expect(queued?.published).toBe(true);
         }
         for (const kept of [versions[0], versions[3]])
             expect(await client.file(kept.object_key).exists()).toBe(true);

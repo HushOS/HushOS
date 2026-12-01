@@ -137,12 +137,16 @@ describe('a session’s saves through the routes', () => {
         expect(await readyVersions()).toEqual([target.currentVersion!.id, second].sort());
     });
 
-    test('the owner can’t amend the editor’s version, even naming the session: 409 stale with the current version', async () => {
+    test('the owner can’t amend the editor’s version, even naming the session: 409 stale with the current version, the amend said refused', async () => {
         const session = crypto.randomUUID();
         const first = await saveAs(guest, target.currentVersion!.id, { editSessionId: session });
         expect(
             await refusal(() => beginAs(owner, first, { editSessionId: session, amends: first })),
-        ).toEqual({ status: 409, code: 'stale', data: { currentVersionId: first } });
+        ).toEqual({
+            status: 409,
+            code: 'stale',
+            data: { currentVersionId: first, amendRefused: true },
+        });
         expect(await readyVersions()).toEqual([target.currentVersion!.id, first].sort());
     });
 

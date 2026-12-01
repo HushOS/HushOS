@@ -2,7 +2,7 @@
     "type": "diff",
     "version": "10",
     "dialect": "postgres",
-    "id": "2082bc07-f13c-44ea-9d9a-83051dd7b917",
+    "id": "2cbb3758-3d01-48f2-a5e9-d8f9714690ea",
     "prevIds": ["0bf02950-c938-448c-be16-30a1238662c2"],
     "footprints": [
         {
@@ -109,7 +109,7 @@
                 "schema": "public",
                 "table": "drive_uploads",
                 "name": "drive_uploads_edit_session_whole",
-                "value": "(\"edit_session_id\" is null) = (\"edited_by\" is null) and (\"amends_version_id\" is null or (\"edit_session_id\" is not null and \"amends_version_id\" = \"expected_version_id\"))",
+                "value": "(\"edit_session_id\" is null) = (\"edited_by\" is null) and (\"amends_version_id\" is null or (\"edit_session_id\" is not null and \"expected_version_id\" is not null and \"amends_version_id\" = \"expected_version_id\"))",
                 "entityType": "checks"
             }
         }

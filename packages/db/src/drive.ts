@@ -1977,14 +1977,16 @@ async function beginUploadOnce(input: UploadBegin) {
                 .from(driveNodes)
                 .where(eq(driveNodes.id, input.node.id));
             const currentVersionId = current?.currentVersionId ?? null;
-            // Every `stale` below names the version current now (docs/editing-design.md section 6):
-            // one that is still the version the save started from is a key that moved, or an amend
-            // refused, never someone else's save.
-            if (chain.node.key_epoch !== input.node.keyEpoch)
-                return { status: 'stale' as const, currentVersionId };
-            // Moved since the editor looked: refused as a version race is (the client finds it gone from its folder).
+            // Moved since the editor looked: refused as a version race is (the client finds it gone
+            // from its folder), naming no version. Asked first: a file moved and re-keyed must never
+            // be answered with a version, which a client would offer to save on top of where it isn't.
             if (input.node.expectedParentId && chain.node.parent_id !== input.node.expectedParentId)
                 return { status: 'stale' as const, currentVersionId: null };
+            // Every `stale` below names the version current now (docs/editing-design.md section 6):
+            // one that is still the version the save started from is a key that moved, or an amend
+            // refused (which says so), never someone else's save.
+            if (chain.node.key_epoch !== input.node.keyEpoch)
+                return { status: 'stale' as const, currentVersionId };
             expectedVersionId = currentVersionId;
             if (expectedVersionId !== input.node.expectedVersionId)
                 return { status: 'stale' as const, currentVersionId };
@@ -2002,7 +2004,8 @@ async function beginUploadOnce(input: UploadBegin) {
                         at: null,
                     })))
             )
-                return { status: 'stale' as const, currentVersionId };
+                // Said apart from a key that moved: the client saves a new version instead, at once.
+                return { status: 'stale' as const, currentVersionId, amendRefused: true as const };
             keyEpoch = input.node.keyEpoch;
         } else {
             const parent = await walk(tx, input.node.parentId);
@@ -2517,7 +2520,7 @@ async function finishCompletingOnce(
         } else if (node.currentVersionId !== row.expectedVersionId) conflicted = true;
         // An amend asks begin's question again under the lock: its version (the one expected, so
         // current) still the session's own and still there.
-        else if (!(await stillAmendable(tx, row))) conflicted = true;
+        else if (!(await stillAmendable(tx, row, null))) conflicted = true;
         // Moved since the editor looked, under the lock: nothing is published there. Answered as
         // conflicted naming no current version, which a client takes for a file gone from its folder.
         // Trashing (the file or a folder above it) moves nothing and changes no version: for a
@@ -2551,12 +2554,16 @@ async function finishCompletingOnce(
 /*
  * An amending upload's version is still amendable, under the completion's lock:
  * begin's check (amendable), with the hour counted to the upload's begin, so only
- * the amended version going (purged, discarded) changes the answer. Any other
- * upload amends nothing and passes.
+ * the amended version going (purged, discarded) changes the answer. `signer`: the
+ * account signing the version now (an attach), which must be the session's; null at
+ * completion, whose signature begin checked. Any other upload amends nothing and passes.
  */
-async function stillAmendable(tx: Tx, row: UploadRow) {
+async function stillAmendable(tx: Tx, row: UploadRow, signer: string | null) {
     if (row.amendsVersionId === null) return true;
     if (row.editSessionId === null || row.editedBy === null) return false;
+    // An attach signs the version afresh, as the account attaching: only the session's own account
+    // may publish over (and purge) the session's version. Completion keeps begin's signature.
+    if (signer !== null && signer !== row.editedBy) return false;
     return amendable(tx, {
         nodeId: row.nodeId,
         versionId: row.amendsVersionId,
@@ -2781,7 +2788,7 @@ async function attachUploadOnce(
             if (
                 row.newNode ||
                 node.currentVersionId !== row.expectedVersionId ||
-                !(await stillAmendable(tx, row))
+                !(await stillAmendable(tx, row, input.userId))
             )
                 return { status: 'conflicted' as const, currentVersionId: node.currentVersionId };
             await tx

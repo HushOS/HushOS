@@ -1,5 +1,13 @@
 import Foundation
 
+/*
+ * A begin's amend refused for the amend alone (409 `stale` with `amendRefused`): the editing session's version is still
+ * current but no longer takes an amend (past the hour). The save path saves a new version in the same session instead.
+ */
+public struct AmendRefused: Error, Equatable, Sendable {
+    public init() {}
+}
+
 public enum DriveAPIError: Error, LocalizedError, Sendable {
     /* A 401: the session the request went under (`SharedKeychain.Session.tag`) is over; nil when it isn't known. */
     case notAuthenticated(session: String? = nil)
@@ -153,6 +161,11 @@ public final class DriveAPI: Sendable {
             }
             if status == 403, DriveAPI.held(code: body?["code"] as? String, message: message) { throw DriveAPIError.held(message ?? DriveAPI.legacyHeld) }
             if status == 403, body?["code"] is String { throw DriveAPIError.forbidden(message ?? "You can’t change this.") }
+            // An editing session's amend the server no longer takes, its version still current (docs/editing-design.md
+            // section 6): not a key that moved, so never waited out or looked up again; the save goes as a new version.
+            if status == 409, body?["code"] as? String == "stale", (body?["data"] as? [String: Any])?["amendRefused"] as? Bool == true {
+                throw AmendRefused()
+            }
             if status == 409, body?["code"] as? String == "stale" { throw DriveAPIError.stale(message ?? "This item changed since you last saw it. Refresh and try again.") }
             throw DriveAPIError.server(status, message ?? DriveAPIError.noReply)
         }

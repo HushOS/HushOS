@@ -2573,9 +2573,9 @@ To roll back to the previous release:
 
 #### One version per editing session (`20261201055842_upload_edit_sessions`)
 
-- Adds three nullable columns with no default to `drive_uploads` (`edit_session_id`, `edited_by`, `amends_version_id`) and a check added `NOT VALID`, so nothing is rewritten or scanned. The `ALTER`s hold an exclusive lock on `drive_uploads` (every upload's begin and completion) until drizzle's transaction commits: milliseconds. A later release validates the check.
-- A later save from the same editing session replaces that session's own version: completion deletes the replaced version and sends its object to the deletion outbox in the same transaction, and gives its bytes back at once. The version from before the session stays as the earlier version.
-- A begin refused `stale` for an existing file now names the version current there (`data.currentVersionId`).
+- Adds three nullable columns with no default to `drive_uploads` (`edit_session_id`, `edited_by`, `amends_version_id`) and a check added `NOT VALID` (the session's two set together; an amend names a non-null version the upload expected), so nothing is rewritten or scanned. The `ALTER`s hold an exclusive lock on `drive_uploads` (every upload's begin and completion) until drizzle's transaction commits: milliseconds. A later release validates the check.
+- A later save from the same editing session replaces that session's own version: completion takes the replaced version out of the file's history and sends its object to the deletion outbox in the same transaction, and gives its bytes back at once. The deletion job removes the object from the store on its usual schedule (held reports and the replica's undo window apply as for any deletion). The version from before the session stays as the earlier version.
+- A begin refused `stale` for an existing file now names the version current there (`data.currentVersionId`), and says `data.amendRefused` when only the amend was refused.
 - Containers of the previous release beside the new ones drop the two new fields from a request (unknown fields are stripped) and never read the columns: an editor's save that one of them begins is a new version, as before, and one it completes after a new container began it is published as a plain new version too (the earlier version it displaces is purged, as any save does). Roll quickly.
 - This release's worker exits without the migration. To roll back, the columns and the check can stay: the previous release never reads or writes them.
 

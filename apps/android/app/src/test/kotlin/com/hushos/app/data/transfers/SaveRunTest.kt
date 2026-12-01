@@ -16,6 +16,7 @@ import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.trust.Prior
 import com.hushos.app.data.trust.copyVersionSignature
+import com.hushos.app.data.vault.AmendRefused
 import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.ResultLanded
@@ -447,22 +448,27 @@ class SaveRunTest {
 
     /*
      * One version per editing session (docs/editing-design.md section 3): an editor's version carries its session to the
-     * writer; refused with its version still current after a fresh look (the server no longer takes the amend), it is saved
-     * as a new version in the same session. Fails if the session is dropped on the way, a refused amend fails the save, or it
-     * keeps being sent.
+     * writer; an amend the server refuses for the amend alone (AmendRefused) is saved as a new version in the same session.
+     * A key that moved (SaveRekeyed) keeps the amend however often it comes: dropping it would publish a plain version,
+     * which purges the version from before the session. Fails if the session is dropped, a refused amend fails the save,
+     * or a key change loses the amend.
      */
     @Test
-    fun anAmendRefusedWhileItsVersionIsCurrentIsSavedAsANewVersionAfterALookAgain() {
-        val writer = FakeWriter().apply {
+    fun anAmendRefusedForTheAmendAloneIsSavedAsANewVersionAndAKeyChangeKeepsIt() {
+        val writer = FakeWriter().apply { answers.add { throw AmendRefused() } }
+        val doc = opened("doc", parent = "f", version = "v1")
+        val run = SaveRun.start(writer, listOf(doc), emptyList(), journal(), pause = {})
+        assertTrue(run.version(byteArrayOf(1), doc, opened("f"), "v1", own, editSession = EditSessionSave("session-1", "v1")) is VersionSaved.Saved)
+        assertEquals(listOf("session-1", "session-1"), writer.sessions.map { it?.id })
+        assertEquals(listOf("v1", null), writer.sessions.map { it?.amends })
+        val rekeyed = FakeWriter().apply {
             answers.add { throw SaveRekeyed() }
             answers.add { throw SaveRekeyed() }
             fresh = { file -> opened(file.id, parent = "f", version = "v1") }
         }
-        val doc = opened("doc", parent = "f", version = "v1")
-        val run = SaveRun.start(writer, listOf(doc), emptyList(), journal(), pause = {})
-        assertTrue(run.version(byteArrayOf(1), doc, opened("f"), "v1", own, editSession = EditSessionSave("session-1", "v1")) is VersionSaved.Saved)
-        assertEquals(listOf("session-1", "session-1", "session-1"), writer.sessions.map { it?.id })
-        assertEquals(listOf("v1", "v1", null), writer.sessions.map { it?.amends })
+        SaveRun.start(rekeyed, listOf(doc), emptyList(), journal(), pause = {})
+            .version(byteArrayOf(1), doc, opened("f"), "v1", own, editSession = EditSessionSave("session-1", "v1"))
+        assertEquals(listOf("v1", "v1", "v1"), rekeyed.sessions.map { it?.amends })
         // A tool's version names none.
         val tool = FakeWriter()
         SaveRun.start(tool, listOf(doc), emptyList(), journal()).version(byteArrayOf(1), doc, opened("f"), "v1", own)
@@ -2452,6 +2458,24 @@ class SaveResultTest {
         val node = server.begins.last().getJSONObject("node")
         assertEquals("8c1f1c6e-35b8-4f73-a4a5-0d1d0f1f0e01", node.getString("editSessionId"))
         assertEquals(first, node.getString("amends"))
+    }
+
+    /*
+     * An amend the server refuses for the amend alone (`amendRefused`) reaches the save run as AmendRefused, never as a key
+     * that moved (SaveRekeyed), which would keep sending the amend. Fails if the refusal is read as a key change.
+     */
+    @Test
+    fun anAmendRefusedForTheAmendAloneIsSaidSoNotTakenForAKeyChange() {
+        val id = server.file(server.root, "doc.txt", "first".toByteArray())
+        val doc = vault.listChildren(server.root).single { it.id == id }
+        val current = doc.node.currentVersion!!.id
+        server.refuseAmends = true
+        assertThrows(AmendRefused::class.java) {
+            vault.uploadResult("edited".toByteArray(), doc.name, null, server.root, doc, current, copy = null,
+                editSession = EditSessionSave("8c1f1c6e-35b8-4f73-a4a5-0d1d0f1f0e01", current))
+        }
+        server.refuseAmends = false
+        assertEquals(0, server.begins.size)
     }
 
     /*

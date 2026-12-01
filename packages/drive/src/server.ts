@@ -1605,7 +1605,11 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
                 // save started from (a key that moved, an amend refused).
                 throw stale(
                     'currentVersionId' in result
-                        ? { currentVersionId: result.currentVersionId }
+                        ? {
+                              currentVersionId: result.currentVersionId,
+                              // An amend the session's version no longer takes (not a key that moved).
+                              ...('amendRefused' in result && { amendRefused: true }),
+                          }
                         : undefined,
                 );
             case 'bad-signature':

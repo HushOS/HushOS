@@ -246,10 +246,15 @@ describe('a later save in the same session', () => {
 });
 
 describe('an amend that isn’t the session’s own current version is refused stale', () => {
-    async function refused(existing: Save, currentVersionId: string) {
+    /* `amend`: refused for the amend alone (its version current), which the answer says, so a client saves a new version. */
+    async function refused(existing: Save, currentVersionId: string, amend = false) {
         const before = await storage();
         const begun = await begin(1n * MiB, existing);
-        expect(begun.result).toEqual({ status: 'stale', currentVersionId });
+        expect(begun.result).toEqual({
+            status: 'stale',
+            currentVersionId,
+            ...(amend && { amendRefused: true }),
+        });
         // Nothing reserved, nothing pending.
         expect(await storage()).toEqual(before);
         expect(
@@ -267,6 +272,7 @@ describe('an amend that isn’t the session’s own current version is refused s
                 editSession: { id: randomUUID(), amends: v1.versionId },
             },
             v1.versionId,
+            true,
         );
     });
 
@@ -283,6 +289,7 @@ describe('an amend that isn’t the session’s own current version is refused s
                 userId: other.userId,
             },
             v1.versionId,
+            true,
         );
     });
 
@@ -300,7 +307,7 @@ describe('an amend that isn’t the session’s own current version is refused s
             editSession: { id: session, amends: v1.versionId },
         };
         await age(drive.AMEND_WINDOW_SECONDS + 60);
-        await refused(amend, v1.versionId);
+        await refused(amend, v1.versionId, true);
         await age(drive.AMEND_WINDOW_SECONDS - 60);
         const amended = await save(1n * MiB, amend);
         expect(amended.node.currentVersionId).toBe(amended.versionId);
@@ -332,6 +339,7 @@ describe('an amend that isn’t the session’s own current version is refused s
                 editSession: { id: session, amends: v1.versionId },
             },
             theirs.versionId,
+            true,
         );
     });
 
@@ -355,6 +363,79 @@ describe('an amend that isn’t the session’s own current version is refused s
             { nodeId: node.id, keyEpoch: node.keyEpoch, expectedVersionId: v0.versionId },
             v1.versionId,
         );
+    });
+});
+
+describe('a file moved and re-keyed since the save looked', () => {
+    test('is answered as gone from its folder, naming no version, before its key', async () => {
+        const { session, v1, node } = await fileWithSessionVersion();
+        const folderId = randomUUID();
+        const folders = await signed.createFolders({
+            workspaceId: account.workspaceId,
+            userId: account.userId,
+            folders: [
+                {
+                    id: folderId,
+                    parentId: rootId,
+                    envelopes: {
+                        keyEpoch: await epoch(),
+                        parentKeyEpoch: rootEpoch,
+                        keyEnvelope: keyEnvelope(),
+                        metadataEnvelope: metadataEnvelope(),
+                    },
+                },
+            ],
+        });
+        if (folders.status !== 'created') throw new Error(folders.status);
+        // Moved into another folder and re-keyed there, as a move and a rotation leave it.
+        await db
+            .update(driveNodes)
+            .set({ parentId: folderId, keyEpoch: node.keyEpoch + 1 })
+            .where(eq(driveNodes.id, node.id));
+        const begun = await signed.beginUpload({
+            workspaceId: account.workspaceId,
+            userId: account.userId,
+            node: {
+                existing: true,
+                id: node.id,
+                keyEpoch: node.keyEpoch,
+                expectedVersionId: v1.versionId,
+                expectedParentId: rootId,
+                editSession: { id: session, amends: v1.versionId },
+            },
+            version: { id: randomUUID(), contentKeyEnvelope: keyEnvelope() },
+            object: {
+                id: randomUUID(),
+                objectKey: `ws/${account.workspaceId}/${randomUUID()}`,
+                contentSuite: 3,
+                chunkSize: Number(8n * MiB),
+                chunkCount: 1,
+                contentNonce: randomBytes(16),
+                ciphertextSize: MiB + 16n,
+            },
+            multipartId: `mp-${randomUUID()}`,
+            expiresAt: new Date(Date.now() + 24 * 3600 * 1000),
+        });
+        expect(begun).toEqual({ status: 'stale', currentVersionId: null });
+    });
+});
+
+describe('the upload row', () => {
+    test('an amend that names no version it started from is refused by the database', async () => {
+        const { session, v1, node } = await fileWithSessionVersion();
+        const mine = await begin(1n * MiB, {
+            nodeId: node.id,
+            keyEpoch: node.keyEpoch,
+            expectedVersionId: v1.versionId,
+            editSession: { id: session, amends: v1.versionId },
+        });
+        if (mine.result.status !== 'ok') throw new Error(mine.result.status);
+        await expect(
+            db
+                .update(driveUploads)
+                .set({ expectedVersionId: null })
+                .where(eq(driveUploads.id, mine.result.uploadId)),
+        ).rejects.toThrow();
     });
 });
 
@@ -487,6 +568,44 @@ describe('between begin and complete', () => {
         expect(ready.sort()).toEqual([v0.versionId, mine.versionId].sort());
         expect(await objectRow(v1.objectId)).toBeNull();
         expect(await storage()).toEqual({ used: v0.ciphertext + mine.ciphertext, reserved: 0n });
+    });
+
+    test('attached to the same file by another account, an amend publishes nothing and purges nothing', async () => {
+        const { session, v1, node } = await fileWithSessionVersion();
+        const other = await createTestAccount();
+        await createTestIdentity(other.userId);
+        const mine = await begin(1n * MiB, {
+            nodeId: node.id,
+            keyEpoch: node.keyEpoch,
+            expectedVersionId: v1.versionId,
+            editSession: { id: session, amends: v1.versionId },
+        });
+        if (mine.result.status !== 'ok') throw new Error(mine.result.status);
+        await db
+            .update(driveNodes)
+            .set({ keyEpoch: node.keyEpoch + 1 })
+            .where(eq(driveNodes.id, node.id));
+        expect((await complete(mine.result.uploadId, mine.ciphertext)).status).toBe('conflicted');
+        // Another editor of the file attaches it, signing the version as their own.
+        const attached = await signed.attachUpload(account.workspaceId, mine.result.uploadId, {
+            mode: 'same-node',
+            userId: other.userId,
+            keyEpoch: node.keyEpoch + 1,
+            contentKeyEnvelope: keyEnvelope(),
+        });
+        expect(attached).toEqual({ status: 'conflicted', currentVersionId: v1.versionId });
+        const versions = await versionsOf(node.id);
+        expect(versions.find((v) => v.id === v1.versionId)?.status).toBe('ready');
+        expect(versions.find((v) => v.id === mine.versionId)?.status).toBe('pending');
+        expect(await objectRow(v1.objectId)).not.toBeNull();
+        // The session's own account still may.
+        const own = await signed.attachUpload(account.workspaceId, mine.result.uploadId, {
+            mode: 'same-node',
+            userId: account.userId,
+            keyEpoch: node.keyEpoch + 1,
+            contentKeyEnvelope: keyEnvelope(),
+        });
+        expect(own.status).toBe('published');
     });
 
     test('attached as a new file, a conflicted amend amends nothing', async () => {

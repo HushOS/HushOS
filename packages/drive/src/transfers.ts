@@ -197,7 +197,7 @@ export type Produced = {
      * For a new version saved from an editor (docs/editing-design.md section 3): its editing
      * session, and the session's own version this save amends (null: a new version). The server
      * refuses an amend `stale` unless that version is still current, this account's, made in this
-     * session within the hour; one refused while still current is saved as a new version instead.
+     * session within the hour; one it refuses for that (`amendRefused`) is saved as a new version.
      */
     editSession?: { id: string; amends: string | null };
     /*
@@ -1566,6 +1566,20 @@ export function createTransferManager(options: TransferManagerOptions) {
                 beginning.set(u, { workspaceId, answer });
                 begun = await request;
             } catch (error) {
+                // An amend the session's version no longer takes (the server says so: its version
+                // is still the one this save started from): saved as a new version after it, in the
+                // same session, at once. Asked before any key-change wait, which it isn't.
+                const session = u.produced?.editSession;
+                if (
+                    u.replaces &&
+                    session?.amends &&
+                    isStale(error) &&
+                    ((error as DriveApiError).data as { amendRefused?: unknown } | undefined)
+                        ?.amendRefused === true
+                ) {
+                    u.produced!.editSession = { ...session, amends: null };
+                    continue;
+                }
                 // A produced version the server found stale: named by the version current now,
                 // as the server says it (`currentVersionId`), or as looked up afresh when it doesn't.
                 if (u.produced && u.replaces && isStale(error) && u.keyChangePauses === 0) {
@@ -1576,23 +1590,13 @@ export function createTransferManager(options: TransferManagerOptions) {
                     );
                     if (stale instanceof StaleVersionError) throw stale;
                     if (u.generation !== generation) return;
-                    // Its version still current: never a version race. Only its key moved, or an
-                    // amend the server no longer takes. The file is looked up again and sealed
-                    // afresh under the keys found, once.
-                    if (!keyOnlyLooked && openNodes && u.queued) {
-                        keyOnlyLooked = true;
-                        u.lookAgain = true;
-                        continue;
-                    }
-                    // Refused again with its version current: an amend the session's version no
-                    // longer takes (past the hour) is saved as a new version after it, once.
-                    const session = u.produced.editSession;
-                    if (session?.amends) {
-                        u.produced.editSession = { ...session, amends: null };
-                        continue;
-                    }
-                    // A second such refusal (or no way to look) is a failure, never `stale`.
-                    throw new Error(KEY_MOVED);
+                    // Only its key moved, its version the same: never a version race. The file is
+                    // looked up again and sealed afresh under the keys found, once, its amend kept;
+                    // a second such refusal (or no way to look) is a failure, never `stale`.
+                    if (keyOnlyLooked || !openNodes || !u.queued) throw new Error(KEY_MOVED);
+                    keyOnlyLooked = true;
+                    u.lookAgain = true;
+                    continue;
                 }
                 // Without a way to look the folder up again there is nothing to seal afresh from.
                 if (!openNodes || !u.queued) throw error;

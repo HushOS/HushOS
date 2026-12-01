@@ -16,6 +16,7 @@ import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.trust.Prior
+import com.hushos.app.data.vault.AmendRefused
 import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.ResultLanded
@@ -1330,6 +1331,14 @@ class SaveRun private constructor(
                 if (!recorded) throw stop(SaveRunStopped.Reason.FAILED, SaveRuns.UNRECORDED)
                 minted?.set(started?.versionId)
                 return landed
+            } catch (refused: AmendRefused) {
+                // The session's version no longer takes an amend (the server said so at begin, nothing begun): saved as a
+                // new version after it, in the same session (the web's transfers.ts). A key that moved keeps the amend.
+                val asked = session ?: throw refused
+                if (asked.amends == null) throw refused
+                runCatching { settled(started, null, false) }
+                session = asked.copy(amends = null)
+                continue
             } catch (stale: SaveStale) {
                 runCatching { settled(started, null, false) }
                 throw stale
@@ -1350,9 +1359,6 @@ class SaveRun private constructor(
                     runCatching { settled(started, null, false) }
                     if (rekeyed) {
                         if (++rekeys > 3) throw stop(SaveRunStopped.Reason.FAILED, SaveRuns.reason(error))
-                        // Refused again with its version still current after a fresh look: the session's version no longer
-                        // takes an amend (past the hour). Saved as a new version after it instead (the web's transfers.ts).
-                        if (rekeys >= 2 && session?.amends != null) session = session.copy(amends = null)
                     } else {
                         val start = since ?: now()
                         since = start

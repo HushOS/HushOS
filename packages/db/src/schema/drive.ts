@@ -413,7 +413,7 @@ export const driveUploads = pgTable(
         ),
         check(
             'drive_uploads_edit_session_whole',
-            sql`(${table.editSessionId} is null) = (${table.editedBy} is null) and (${table.amendsVersionId} is null or (${table.editSessionId} is not null and ${table.amendsVersionId} = ${table.expectedVersionId}))`,
+            sql`(${table.editSessionId} is null) = (${table.editedBy} is null) and (${table.amendsVersionId} is null or (${table.editSessionId} is not null and ${table.expectedVersionId} is not null and ${table.amendsVersionId} = ${table.expectedVersionId}))`,
         ),
         check(
             'drive_uploads_status_valid',

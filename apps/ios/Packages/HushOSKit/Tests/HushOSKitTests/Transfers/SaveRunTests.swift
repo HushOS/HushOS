@@ -470,23 +470,31 @@ let own = SaveSources.ownWriting
 
     /*
      * One version per editing session (docs/editing-design.md section 3): an editor's version carries its session to the
-     * writer; refused with its version still current after a fresh look (the server no longer takes the amend), it is
-     * saved as a new version in the same session. Fails if the session is dropped on the way, or if a refused amend
-     * fails the save, or keeps being sent.
+     * writer; an amend the server refuses for the amend alone (AmendRefused) is saved as a new version in the same session.
+     * A key that moved (SaveRekeyed, at begin or at completion) keeps the amend however often it comes: dropping it would
+     * publish a plain version, which purges the version from before the session. Fails if the session is dropped on the way,
+     * a refused amend fails the save, or a key change loses the amend.
      */
-    @Test func anAmendRefusedWhileItsVersionIsCurrentIsSavedAsANewVersionAfterALookAgain() async throws {
+    @Test func anAmendRefusedForTheAmendAloneIsSavedAsANewVersionAndAKeyChangeKeepsIt() async throws {
         let writer = FakeWriter()
-        await writer.answer { _ in throw SaveRekeyed() }
-        await writer.answer { _ in throw SaveRekeyed() }
-        await writer.set(fresh: opened("doc", parent: "f", version: "v1"))
+        await writer.answer { _ in throw AmendRefused() }
         let doc = opened("doc", parent: "f", version: "v1")
         let run = try await SaveRun.start(writer: writer, targets: [doc], results: [], journal: journal(), pause: { _ in })
         let saved = try await run.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: own,
                                           editSession: EditSessionSave(id: "session-1", amends: "v1"))
         guard case .saved = saved else { Issue.record("not saved: \(saved)"); return }
         let sessions = await writer.sessions
-        #expect(sessions.map { $0?.id } == ["session-1", "session-1", "session-1"])
-        #expect(sessions.map { $0?.amends } == ["v1", "v1", nil])
+        #expect(sessions.map { $0?.id } == ["session-1", "session-1"])
+        #expect(sessions.map { $0?.amends } == ["v1", nil])
+
+        let rekeyed = FakeWriter()
+        await rekeyed.answer { _ in throw SaveRekeyed() }
+        await rekeyed.answer { _ in throw SaveRekeyed() }
+        await rekeyed.set(fresh: opened("doc", parent: "f", version: "v1"))
+        let again = try await SaveRun.start(writer: rekeyed, targets: [doc], results: [], journal: journal(), pause: { _ in })
+        _ = try await again.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: own,
+                                    editSession: EditSessionSave(id: "session-1", amends: "v1"))
+        #expect(await rekeyed.sessions.map { $0?.amends } == ["v1", "v1", "v1"])
         // A tool's version names none.
         let tool = FakeWriter()
         let other = try await SaveRun.start(writer: tool, targets: [doc], results: [], journal: journal())
@@ -2175,6 +2183,24 @@ extension OnFakeDrive {
             let fresh = try #require(nodes.last?["editSessionId"] as? String)
             #expect(UUID(uuidString: fresh) != nil && fresh != "8c1f1c6e-35b8-4f73-a4a5-0d1d0f1f0e01")
             #expect(nodes.last?["amends"] is NSNull)
+        }
+
+        /*
+         * An amend the server refuses for the amend alone (`amendRefused`) reaches the save run as AmendRefused, never as a
+         * key that moved (SaveRekeyed), which would keep sending the amend. Fails if the refusal is read as a key change.
+         */
+        @Test func anAmendRefusedForTheAmendAloneIsSaidSoNotTakenForAKeyChange() async throws {
+            let server = try FakeDrive()
+            let vault = try await vault(server)
+            let b = try await vault.children(of: server.root).first { $0.id == server.b }!
+            let g = try await vault.children(of: server.b).first { $0.id == server.g }!
+            server.refuseAmends = true
+            let current = g.node.currentVersion!.id
+            await #expect(throws: AmendRefused()) {
+                _ = try await vault.uploadResult(Data([1]), name: g.name, mime: nil, in: b.id, replacing: g, startedFrom: current,
+                                                 signing: (.own, .own), editSession: EditSessionSave(id: "session-1", amends: current))
+            }
+            #expect(server.begins.isEmpty)
         }
 
         /*
