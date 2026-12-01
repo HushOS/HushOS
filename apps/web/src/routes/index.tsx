@@ -1,6 +1,6 @@
 import { publicOrigin, publicSocialMeta, structuredData } from '@/lib/site/social';
 import { Await, createFileRoute, Link } from '@tanstack/react-router';
-import type { QueryClient } from '@tanstack/react-query';
+import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { cn } from 'cn';
 import { ArrowRightIcon, CheckIcon, CopyIcon } from 'lucide-react';
 import { Suspense, useEffect, useState } from 'react';
@@ -30,14 +30,11 @@ import {
     readCatalogue,
 } from '@/lib/billing/billing';
 import { createIsomorphicFn } from '@tanstack/react-start';
-import { pickCurrency } from '@/lib/billing/currency';
-import { currenciesOf, startingPrice } from '@/lib/billing/plans';
+import { type HomeQuote, quoteWithin } from '@/lib/billing/home-quote';
 import { moneyFontLinks } from '@/lib/platform/fonts';
 
 /* How long the price line may take before it is left out; the rest of the page never waits. */
 const PRICE_WAIT_MS = 1_500;
-
-type Quote = { paid: string; line: string; currency: string };
 
 /*
  * The catalogue for the quote. On the server it is read directly, not through the query cache:
@@ -49,29 +46,14 @@ const catalogueForQuote = createIsomorphicFn()
     .server((_queryClient: QueryClient) => readCatalogue())
     .client((queryClient: QueryClient) => queryClient.ensureQueryData(catalogueQueryOptions));
 
-/*
- * The starting price in the visitor's currency, as the pricing page picks it, or null when the
- * catalogue can't be read or takes longer than PRICE_WAIT_MS. A catalogue read in time goes into
- * the query cache, settled, so /pricing reuses it after hydration instead of asking again.
- */
-async function quoteStartingPrice(queryClient: QueryClient): Promise<Quote | null> {
-    const deadline = new Promise<null>((resolve) => setTimeout(() => resolve(null), PRICE_WAIT_MS));
-    const catalogue = await Promise.race([
-        catalogueForQuote(queryClient).catch(() => null),
-        deadline,
-    ]);
-    if (!catalogue) return null;
-    queryClient.setQueryData(catalogueQueryOptions.queryKey, catalogue);
-    const hint = await queryClient.ensureQueryData(localeHintQueryOptions);
-    const currencies = currenciesOf(catalogue.plans);
-    const currency = pickCurrency({
-        hint,
-        available: currencies,
-        fallback: currencies[0] ?? 'usd',
-    });
-    const price = startingPrice(catalogue, currency);
-    return price && { ...price, currency };
-}
+const quoteStartingPrice = (queryClient: QueryClient) =>
+    quoteWithin(
+        {
+            catalogue: () => catalogueForQuote(queryClient),
+            hint: () => queryClient.ensureQueryData(localeHintQueryOptions),
+        },
+        PRICE_WAIT_MS,
+    );
 
 /* The questions as structured data, for answer engines; streamed in with the price. */
 function FaqData({ price }: { price: string | null | undefined }) {
@@ -86,6 +68,23 @@ function FaqData({ price }: { price: string | null | undefined }) {
     }).replace(/</g, '\\u003c');
     return <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: json }} />;
 }
+
+/*
+ * The catalogue the server read for the quote, into the browser's cache when it has none yet, as
+ * of when the server read it: going on to /pricing then asks for nothing again, and a catalogue
+ * the browser already has is never made to look fresher than it is.
+ */
+function SeedCatalogue({ quote }: { quote: HomeQuote }) {
+    const queryClient = useQueryClient();
+    useEffect(() => {
+        if (queryClient.getQueryData(catalogueQueryOptions.queryKey)) return;
+        queryClient.setQueryData(catalogueQueryOptions.queryKey, quote.catalogue, {
+            updatedAt: quote.readAt,
+        });
+    }, [queryClient, quote]);
+    return null;
+}
+
 import { cue } from '@/lib/platform/sounds';
 
 const commands = [
@@ -144,15 +143,16 @@ function CopyCommands() {
  */
 
 /* The questions, the cost one with the price line when the server sells plans. */
+const COST_QUESTION = 'What does it cost?';
+
+/* The cost answer, led by the price line when there is one. */
+function costAnswer(price: string | null | undefined) {
+    const plain = faq.find((item) => item.q === COST_QUESTION)!.a;
+    return price ? `${price} ${plain.replace('It starts free, and inviting', 'Inviting')}` : plain;
+}
+
 const faqFor = (price: string | null | undefined) =>
-    faq.map((item) =>
-        price && item.q === 'What does it cost?'
-            ? {
-                  ...item,
-                  a: `${price} ${item.a.replace('It starts free, and inviting', 'Inviting')}`,
-              }
-            : item,
-    );
+    faq.map((item) => (item.q === COST_QUESTION ? { ...item, a: costAnswer(price) } : item));
 
 const faq = [
     {
@@ -257,7 +257,7 @@ export const Route = createFileRoute('/')({
         origin: publicOrigin(),
         price: context.billingEnabled
             ? quoteStartingPrice(context.queryClient)
-            : Promise.resolve<Quote | null>(null),
+            : Promise.resolve<HomeQuote | null>(null),
     }),
     headers: () => ({ 'Cache-Control': 'private, no-store', Vary: 'Cookie' }),
     head: ({ loaderData }) =>
@@ -330,7 +330,14 @@ function LandingPage() {
                                 without it a pending price would hold back the whole page. */}
                             <Suspense fallback={null}>
                                 <Await promise={price}>
-                                    {(quote) => (quote ? <PriceLine quote={quote} /> : null)}
+                                    {(quote) =>
+                                        quote ? (
+                                            <>
+                                                <PriceLine quote={quote} />
+                                                <SeedCatalogue quote={quote} />
+                                            </>
+                                        ) : null
+                                    }
                                 </Await>
                             </Suspense>
                         </div>
@@ -522,15 +529,28 @@ function LandingPage() {
                         )}
                     >
                         <H2 id="faq-title">Questions people ask</H2>
-                        {/* Without the price first, then with it once it streams in. */}
-                        <Await promise={price} fallback={<Faq items={faq} />}>
-                            {(quote) => (
-                                <>
-                                    <Faq items={faqFor(quote?.line)} />
-                                    <FaqData price={quote?.line} />
-                                </>
+                        {/* One FAQ throughout: only the cost answer and the structured data stream. */}
+                        <Faq
+                            items={faq.map((item) =>
+                                item.q === COST_QUESTION
+                                    ? {
+                                          ...item,
+                                          a: (
+                                              <Suspense fallback={item.a}>
+                                                  <Await promise={price}>
+                                                      {(quote) => costAnswer(quote?.line)}
+                                                  </Await>
+                                              </Suspense>
+                                          ),
+                                      }
+                                    : item,
                             )}
-                        </Await>
+                        />
+                        <Suspense fallback={null}>
+                            <Await promise={price}>
+                                {(quote) => <FaqData price={quote?.line} />}
+                            </Await>
+                        </Suspense>
                     </div>
                 </section>
 
@@ -559,7 +579,7 @@ function LandingPage() {
 }
 
 /* The hero's price line. Its currency glyph (₹, say) is preloaded as on /pricing. */
-function PriceLine({ quote }: { quote: Quote }) {
+function PriceLine({ quote }: { quote: HomeQuote }) {
     for (const link of moneyFontLinks(quote.currency))
         preload(link.href, { as: 'font', type: link.type, crossOrigin: link.crossOrigin });
     return (
