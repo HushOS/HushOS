@@ -1,0 +1,21 @@
+apps/ios/scripts/submit-review.ts
+  s_1cb98e4561352d::t_fd7ec90f83a7d7 250-255,261-262,264-277,291-309,344-345,369-374
+docs/release/apple.md
+  s_1cb98e4561352d::t_f63ffc3ab70cf1 128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "48affd5f009870fd92e6783ae32a04f6ca2b3e19",
+  "prompts": {},
+  "sessions": {
+    "s_1cb98e4561352d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "018114dc-ddf1-405e-8029-e3059c3d6c85",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
