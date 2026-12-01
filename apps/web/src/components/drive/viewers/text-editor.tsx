@@ -115,6 +115,13 @@ import {
     type SaveState,
     type TextFormat,
 } from '@/lib/editor/text-edit';
+import {
+    decodedAsIs,
+    openTable,
+    tableSaveBytes,
+    TOO_LARGE_WORDS,
+    type TableOpened,
+} from '@/lib/editor/table-edit';
 import { startCheck, type Check } from '@/lib/editor/text-check';
 import { parseWarning, preloadParsers, structuredKindOf } from '@/lib/editor/text-parse';
 import {
@@ -134,6 +141,11 @@ import { cn } from '@/lib/utils';
 /* The viewer's Markdown renderer, for the preview beside the source: one of the editor's assets (editorAssets). */
 const EditorPreview = lazy(() =>
     import('@/components/drive/viewers/editor-preview').then((m) => ({ default: m.EditorPreview })),
+);
+
+/* The Table tab's grid over the same text: one of the editor's assets (editorAssets). */
+const TableGrid = lazy(() =>
+    import('@/components/drive/viewers/table-grid').then((m) => ({ default: m.TableGrid })),
 );
 
 /*
@@ -182,6 +194,8 @@ function editorAssets() {
         // The Markdown preview's renderer too, whatever kind of file is open. Its failure is the
         // preview's to show (PreviewBoundary), never a reason to leave the text uncoloured or unchecked.
         import('@/components/drive/viewers/editor-preview').catch(() => {}),
+        // The Table tab's grid too, whatever kind of file is open: a CSV never fetches anything of its own.
+        import('@/components/drive/viewers/table-grid').catch(() => {}),
     ]).then(() => {});
 }
 
@@ -228,6 +242,9 @@ export const editorWords = {
     restore: 'Restore',
     discardDraft: 'Discard',
     draftNotKept: 'Your unsaved changes couldn’t be kept on this device.',
+    table: 'Table',
+    text: 'Text',
+    tableTooLarge: TOO_LARGE_WORDS,
 };
 
 /* A file's slot in this browser, for the lookup's hold on writes. */
@@ -503,6 +520,11 @@ class PreviewBoundary extends Component<
     }
 }
 
+/* What a save writes: a table's in its dialect's line breaks (each row's and each cell's kept). */
+function bytesToSave(table: TableOpened | null, state: SaveState, text: string) {
+    return table ? tableSaveBytes(state, table.dialect, text) : saveBytes(state, text);
+}
+
 /* Large text isn't checked as it changes: parsing megabytes of YAML on every pause would stall typing. */
 const CHECK_LIMIT = 2 * 1024 * 1024;
 
@@ -636,6 +658,13 @@ export function TextEditor({
      */
     const [markdown, setMarkdown] = useState(false);
     const [pane, setPane] = useState<'source' | 'preview'>('source');
+    /*
+     * A delimited file (lib/editor/table-edit.ts): its dialect, found once when it opened, and the
+     * tab shown. Table and Text are the same text; a save writes it in the dialect's line breaks.
+     */
+    const [table, setTable] = useState<TableOpened | null>(null);
+    const tableNow = useRef<TableOpened | null>(null);
+    const [tab, setTab] = useState<'table' | 'text'>('text');
     /*
      * What the preview shows: the text it rendered (null: too long to render), and whether the editor
      * has changed since while too long to follow typing (Refresh preview renders it again).
@@ -788,6 +817,20 @@ export function TextEditor({
                     );
                 }
                 target.current = openedTarget(file);
+                // A table opens on the Table tab when it is named as one, on Text when found by reading it.
+                const tabled = text.editable
+                    ? openTable(
+                          file.name,
+                          file.metadata?.mime,
+                          text.format,
+                          text.text,
+                          decodedAsIs(bytes, text.format),
+                          bytes.length,
+                      )
+                    : null;
+                tableNow.current = tabled;
+                setTable(tabled);
+                setTab(tabled?.byName && tabled.fits ? 'table' : 'text');
                 // A copy of its own: what a save writes unchanged is exactly these bytes, nothing around them.
                 saveState.current = text.editable
                     ? { format: text.format, text: text.text, bytes: bytes.slice() }
@@ -1293,7 +1336,7 @@ export function TextEditor({
             const from = onTopOf ?? startedFrom;
             const { session: using, send } = sessionSave(session, from, Date.now());
             // In the file's encoding, byte order mark and line breaks; unchanged, the bytes it had.
-            const bytes = saveBytes(state, doc.toString());
+            const bytes = bytesToSave(tableNow.current, state, doc.toString());
             // Half of a character can't be written as typed: nothing is saved, and the text stays.
             if (!bytes) return setFailure(editorWords.halfCharacter);
             let landed = false;
@@ -1371,7 +1414,7 @@ export function TextEditor({
         const state = saveState.current;
         if (!state) return;
         // The copy keeps the file's encoding and line breaks too.
-        const bytes = saveBytes(state, doc.toString());
+        const bytes = bytesToSave(tableNow.current, state, doc.toString());
         if (!bytes) return setFailure(editorWords.halfCharacter);
         let landed = false;
         beginSaving();
@@ -1569,6 +1612,9 @@ export function TextEditor({
     );
 
     const format = useFormatForDisplay();
+    const tableShown = table !== null && table.fits && tab === 'table' && shownText !== null;
+    // Read at each render while shown: every change (the editor counts them in `edits`) renders again.
+    const tableText = tableShown ? (sourceView?.state.doc ?? null) : null;
     const savable = editable && dirty && !saving && !ended && !reloading && !offer;
     const header = actions
         ? createPortal(
@@ -1596,6 +1642,33 @@ export function TextEditor({
                                   )}
                               >
                                   {value === 'source' ? editorWords.source : editorWords.preview}
+                              </button>
+                          ))}
+                      </fieldset>
+                  )}
+                  {table?.fits && shownText !== null && (
+                      // The same text two ways, at every width.
+                      <fieldset
+                          className={cn(
+                              'm-0 inline-flex min-w-0 shrink-0 rounded-md border-0 p-0.5',
+                              segmentTrack,
+                          )}
+                      >
+                          <legend className="sr-only">Show</legend>
+                          {(['table', 'text'] as const).map((value) => (
+                              <button
+                                  key={value}
+                                  type="button"
+                                  aria-pressed={tab === value}
+                                  onClick={() => setTab(value)}
+                                  className={cn(
+                                      'h-8 cursor-pointer rounded-sm px-2.5 text-[13px] font-semibold outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring sm:px-3',
+                                      tab === value
+                                          ? segmentOn
+                                          : 'text-muted-foreground hover:text-foreground',
+                                  )}
+                              >
+                                  {value === 'table' ? editorWords.table : editorWords.text}
                               </button>
                           ))}
                       </fieldset>
@@ -1692,11 +1765,20 @@ export function TextEditor({
                         {READ_ONLY_WORDS[phase.reason]}
                     </p>
                 )}
-                {phase.kind === 'editing' && textFormat && mixedNote(textFormat) && (
+                {phase.kind === 'editing' && table && !table.fits && (
                     <p className="shrink-0 border-b border-rule bg-accent px-5 py-2.5 text-sm text-accent-foreground">
-                        {mixedNote(textFormat)}
+                        {editorWords.tableTooLarge}
                     </p>
                 )}
+                {phase.kind === 'editing' &&
+                    textFormat &&
+                    // A table that keeps its breaks writes each one as it was: nothing is rewritten.
+                    !table?.dialect.breaksKept &&
+                    mixedNote(textFormat) && (
+                        <p className="shrink-0 border-b border-rule bg-accent px-5 py-2.5 text-sm text-accent-foreground">
+                            {mixedNote(textFormat)}
+                        </p>
+                    )}
                 {draftNotKept && (
                     // On a phone the header has no room for it: said here instead.
                     <output className="shrink-0 border-b border-rule px-5 py-2 text-[13px] text-muted-foreground sm:hidden">
@@ -1717,8 +1799,21 @@ export function TextEditor({
                         className={cn(
                             'min-h-0 min-w-0 flex-1 overflow-hidden',
                             markdown && pane === 'preview' && 'max-lg:hidden',
+                            tableShown && 'hidden',
                         )}
                     />
+                    {tableShown && table && (
+                        // Over the same text: CodeMirror stays underneath, hidden, with its history.
+                        <Suspense fallback={null}>
+                            <TableGrid
+                                view={sourceView}
+                                text={tableText}
+                                dialect={table.dialect}
+                                readOnly={!editable || ended || reloading || offer !== null}
+                                name={loadFrom.name}
+                            />
+                        </Suspense>
+                    )}
                     {previewShown && (
                         // Beside the source on a wide screen; in its place on a narrow one, when chosen.
                         <section

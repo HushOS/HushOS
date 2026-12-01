@@ -1,0 +1,149 @@
+package com.hushos.app.data.editor
+
+import android.text.SpannableStringBuilder
+import com.hushos.core.LineEnding
+import com.hushos.core.TableChange
+import com.hushos.core.TableDialect
+import com.hushos.core.TableDocument
+import com.hushos.core.tableFormula
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/*
+ * Tables on the phone (TableEditing.kt), held to the web's verdicts (fixtures/table-edit-cases.json): which files open as
+ * which table; each edit's change, made to the EditText's own buffer in UTF-16 units, gives exactly the table's text; and a
+ * save of an edited table through the session's SaveState writes the fixture's bytes, every untouched cell and line break as
+ * it was.
+ */
+@RunWith(RobolectricTestRunner::class)
+class TableEditingTest {
+    private val cases = JSONObject(java.io.File("../../../crates/hushos-core/fixtures/table-edit-cases.json").readText())
+
+    private fun bytes(parts: JSONArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        for (i in 0 until parts.length()) {
+            val part = parts.getJSONObject(i)
+            val one = if (part.has("hex")) {
+                val hex = part.getString("hex")
+                ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+            } else part.getString("utf8").toByteArray(Charsets.UTF_8)
+            repeat(part.optInt("repeat", 1)) { out.write(one) }
+        }
+        return out.toByteArray()
+    }
+
+    private fun word(ending: LineEnding) = if (ending == LineEnding.CRLF) "crlf" else "lf"
+
+    private fun run(doc: TableDocument, op: String, args: JSONArray, from: Int = 0): TableChange? {
+        val at = { index: Int -> args.getInt(from + index).toUInt() }
+        return when (op) {
+            "set" -> doc.set(at(0), at(1), args.getString(from + 2))
+            "insertRow" -> doc.insertRow(at(0))
+            "removeRow" -> doc.removeRow(at(0))
+            "insertColumn" -> doc.insertColumn(at(0))
+            "removeColumn" -> doc.removeColumn(at(0))
+            else -> error(op)
+        }
+    }
+
+    @Test fun everyFileOpensAsTheFixtureSays() {
+        val list = cases.getJSONArray("open")
+        assertTrue(list.length() >= 25)
+        for (i in 0 until list.length()) {
+            val case = list.getJSONObject(i)
+            val name = case.getString("name")
+            val mime = if (case.has("mime")) case.getString("mime") else null
+            val found = TableEditing.open(case.getString("file"), mime, bytes(case.getJSONArray("bytes")))
+            if (case.isNull("table")) {
+                assertNull(name, found)
+                continue
+            }
+            val expected = case.getJSONObject("table")
+            assertNotNull(name, found)
+            found!!
+            assertEquals(name, expected.getString("delimiter"), found.dialect.delimiter)
+            assertEquals(name, expected.getString("quote"), found.dialect.quote)
+            assertEquals(name, expected.getString("recordBreak"), word(found.dialect.recordBreak))
+            assertEquals(name, expected.getString("cellBreak"), word(found.dialect.cellBreak))
+            assertEquals(name, expected.getBoolean("breaksKept"), found.dialect.breaksKept)
+            assertEquals(name, expected.getBoolean("byName"), found.byName)
+            assertEquals(name, expected.getBoolean("fits"), found.fits)
+            assertEquals(name, expected.getInt("rows"), found.rows.toInt())
+        }
+    }
+
+    @Test fun everyFormulaVerdictIsTheFixtures() {
+        val list = cases.getJSONArray("formulas")
+        for (i in 0 until list.length()) {
+            val case = list.getJSONObject(i)
+            assertEquals(case.getString("value"), case.getBoolean("formula"), tableFormula(case.getString("value")))
+        }
+    }
+
+    /* Each edit's change, made to the EditText's buffer as the app makes it (UTF-16 ranges), is the table's own text. */
+    @Test fun everyEditChangesTheBufferAsTheFixtureSays() {
+        val list = cases.getJSONArray("edits")
+        for (i in 0 until list.length()) {
+            val case = list.getJSONObject(i)
+            val name = case.getString("name")
+            val text = case.getString("text")
+            val dialect = TableDialect(case.getString("delimiter"), case.getString("quote"), LineEnding.LF, LineEnding.LF, true)
+            val doc = TableDocument(text, dialect)
+            val change = run(doc, case.getString("op"), case.getJSONArray("args"))
+            if (case.isNull("change")) assertNull(name, change)
+            else {
+                val expected = case.getJSONObject("change")
+                assertEquals(name, TableChange(expected.getInt("from").toUInt(), expected.getInt("to").toUInt(), expected.getString("insert")), change)
+            }
+            val buffer = SpannableStringBuilder(text)
+            change?.let { TableEditing.apply(it, buffer) }
+            assertEquals(name, case.getString("after"), buffer.toString())
+            assertEquals(name, case.getString("after"), doc.text())
+        }
+    }
+
+    /* Through the session's own SaveState, as the editor saves: an edited table is the fixture's bytes, an untouched one its own. */
+    @Test fun everySaveWritesWhatTheFixtureSays() {
+        val list = cases.getJSONArray("saves")
+        assertTrue(list.length() >= 8)
+        for (i in 0 until list.length()) {
+            val case = list.getJSONObject(i)
+            val name = case.getString("name")
+            val original = bytes(case.getJSONArray("bytes"))
+            val state = TextEditing.SaveState.opening(original)!!
+            val table = TableEditing.open(case.getString("file"), null, original)!!
+            assertArrayEquals(name, original, state.bytes(state.text, table.dialect))
+            var text = state.text
+            val ops = case.getJSONArray("ops")
+            for (o in 0 until ops.length()) {
+                val op = ops.getJSONArray(o)
+                val change = run(TableDocument(text, table.dialect), op.getString(0), op, from = 1)
+                assertNotNull(name, change)
+                text = TableEditing.applied(change!!, text)
+            }
+            assertArrayEquals(name, bytes(case.getJSONArray("saved")), state.bytes(text, table.dialect))
+        }
+    }
+
+    /* The text editor's own encoder would rewrite an Excel file's LF inside a cell as CRLF on any edit: the table's never does. */
+    @Test fun anExcelFileKeepsTheLineBreakInsideACell() {
+        val original = "id,note\r\n1,\"one\ntwo\"\r\n2,x\r\n".toByteArray()
+        val state = TextEditing.SaveState.opening(original)!!
+        val table = TableEditing.open("notes.csv", null, original)!!
+        val edited = state.text.replace("2,x", "2,y")
+        assertArrayEquals("id,note\r\n1,\"one\r\ntwo\"\r\n2,y\r\n".toByteArray(), state.bytes(edited))
+        assertArrayEquals("id,note\r\n1,\"one\ntwo\"\r\n2,y\r\n".toByteArray(), state.bytes(edited, table.dialect))
+    }
+
+    @Test fun columnNamesRunAToZThenAA() {
+        assertEquals(listOf("A", "Z", "AA", "AB", "AZ", "BA", "ZZ", "AAA"), listOf(0, 25, 26, 27, 51, 52, 701, 702).map(TableEditing::columnName))
+    }
+}

@@ -205,20 +205,25 @@ export function readOnlyReason(bytes: Uint8Array): ReadOnlyReason | null {
  */
 export function encodeText(format: TextFormat, text: string) {
     const lines = text.replace(/\r\n?|\n/g, format.lineEnding === 'crlf' ? '\r\n' : '\n');
-    if (format.encoding === 'utf-8' || format.encoding === 'utf-8-bom') {
+    return encodeAsIs(format.encoding, lines);
+}
+
+/* Text whose line breaks are already the file's, in `encoding`, the byte order mark first (the table editor's saves). */
+export function encodeAsIs(encoding: TextEncoding, lines: string) {
+    if (encoding === 'utf-8' || encoding === 'utf-8-bom') {
         const body = new TextEncoder().encode(lines);
-        if (format.encoding === 'utf-8') return body;
+        if (encoding === 'utf-8') return body;
         const out = new Uint8Array(body.length + 3);
         out.set(UTF8_BOM);
         out.set(body, 3);
         return out;
     }
     const out = new Uint8Array(2 + lines.length * 2);
-    out.set(format.encoding === 'utf-16le' ? UTF16_LE_BOM : UTF16_BE_BOM);
+    out.set(encoding === 'utf-16le' ? UTF16_LE_BOM : UTF16_BE_BOM);
     for (let at = 0; at < lines.length; at++) {
         const unit = lines.charCodeAt(at);
         const [first, second] =
-            format.encoding === 'utf-16le' ? [unit & 0xff, unit >> 8] : [unit >> 8, unit & 0xff];
+            encoding === 'utf-16le' ? [unit & 0xff, unit >> 8] : [unit >> 8, unit & 0xff];
         out[2 + at * 2] = first;
         out[3 + at * 2] = second;
     }
@@ -280,16 +285,16 @@ export function viewText(bytes: Uint8Array) {
 
 /*
  * Whether a file is one the editor opens, from its recorded type and name: what
- * the viewer shows as text or Markdown, CSV and TSV (as text, before the table
- * of Editing 2), and SVG (always as text, never rendered from the editor). The
- * bytes decide after that (readOnlyReason).
+ * the viewer shows as text or Markdown, CSV and TSV (with the Table tab beside
+ * the text, lib/editor/table-edit.ts), and SVG (always as text, never rendered
+ * from the editor). The bytes decide after that (readOnlyReason).
  */
 export function editableKind(name: string, mime: string | null | undefined) {
     const type = (mime ?? '').split(';')[0]!.trim().toLowerCase();
     const ext = extensionOf(name);
     if (type === 'image/svg+xml' || ext === 'svg') return true;
     if (type === 'text/csv' || type === 'text/tab-separated-values') return true;
-    if (ext === 'csv' || ext === 'tsv') return true;
+    if (ext === 'csv' || ext === 'tsv' || ext === 'tab') return true;
     const kind = previewKindOf(name, mime);
     return kind === 'text' || kind === 'markdown';
 }

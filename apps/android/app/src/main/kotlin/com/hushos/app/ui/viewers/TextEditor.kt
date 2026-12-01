@@ -75,7 +75,9 @@ import com.hushos.app.data.transfers.SaveRunJournal
 import com.hushos.app.data.transfers.SaveRunStopped
 import com.hushos.app.data.transfers.SaveRuns
 import com.hushos.app.data.editor.SaveSession
+import com.hushos.app.data.editor.TableEditing
 import com.hushos.app.data.editor.TextEditing
+import com.hushos.app.data.editor.bytes
 import com.hushos.app.data.editor.TextSave
 import com.hushos.app.data.editor.TextLines
 import com.hushos.app.data.editor.TextSaved
@@ -99,6 +101,8 @@ import com.hushos.core.DraftFrame
 import com.hushos.core.DraftOffer
 import com.hushos.core.DraftSelection
 import com.hushos.core.RunControl
+import com.hushos.core.TableDocument
+import com.hushos.core.TableOpened
 import com.hushos.core.TextFormat
 import com.hushos.core.TextReadOnly
 import com.hushos.core.toolWatchdogMillis
@@ -208,6 +212,9 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     /* Someone else's version is current (null: the file is gone from its folder). */
     data class Stale(val currentVersionId: String?)
 
+    /* A version read for the editor: the row, its text as opened, its bytes, and its table (with the table read) if it is one. */
+    private data class Loaded(val file: Opened, val open: TextEditing.Open, val bytes: ByteArray?, val table: Pair<TableOpened, TableDocument?>?)
+
     var phase by mutableStateOf<Phase>(Phase.Loading); private set
     var target by mutableStateOf(item); private set
     /*
@@ -280,6 +287,63 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     var textLines: TextLines? = null; private set
     /* A narrow switch's line, until the pane switched to can be put there. */
     var keptLine: Double? = null
+
+    /*
+     * A delimited file (TableEditing): its dialect, found once when it opened (off the main thread, with the read); whether
+     * the Table tab shows; and the table read from the buffer, read again when the text changed elsewhere (the Text tab, a
+     * draft restored). `tableRevision` moves on with every table edit, so the rows on screen read the table again.
+     */
+    var table by mutableStateOf<TableOpened?>(null); private set
+    var showTable by mutableStateOf(false)
+    var tableDoc by mutableStateOf<TableDocument?>(null); private set
+    var tableRevision by mutableStateOf(0); private set
+    /* A table edit is being made to the buffer: its own change never counts as typing in the Text tab. */
+    private var applyingTable = false
+
+    /* The Table tab is offered: a table within 100,000 rows and 8 MiB whose columns the grid draws. */
+    val tableShowable: Boolean
+        get() = table?.fits == true && (tableDoc?.let { it.columns() <= TableEditing.COLUMNS_DRAWN } ?: true)
+
+    /* The table of the buffer as it is now: read again when it changed outside the table. */
+    fun currentTable(): TableDocument? {
+        val opened = table ?: return null
+        val text = buffer.toString()
+        tableDoc?.let { if (it.text() == text) return it }
+        return TableDocument(text, opened.dialect).also {
+            tableDoc = it
+            tableRevision += 1
+        }
+    }
+
+    /* Table or Text: the table is read from the text as it is now when it shows. */
+    fun showTable(now: Boolean) {
+        showTable = now
+        if (now && currentTable()?.let { it.columns() > TableEditing.COLUMNS_DRAWN } == true) showTable = false
+    }
+
+    /*
+     * A table edit: made against the text as it is now, then to the buffer as one change, so a save, a draft and the Text
+     * tab see it as typing.
+     */
+    fun tableEdit(change: (TableDocument) -> com.hushos.core.TableChange?) {
+        if (phase != Phase.Editing || offer != null || saving) return
+        val doc = currentTable() ?: return
+        val made = change(doc) ?: return
+        applyingTable = true
+        try {
+            TableEditing.apply(made, buffer)
+        } finally {
+            applyingTable = false
+        }
+        tableRevision += 1
+        markEdited()
+    }
+
+    /* Typed in the Text tab: the table is read again when it shows. */
+    fun textTyped() {
+        if (!applyingTable) tableDoc = null
+        markEdited()
+    }
 
     /* A draft found at the first open: what it holds, how it is restored, and the file and version it opened at. */
     data class PendingDraft(val draft: Draft, val kind: DraftOffer, val openedVersionId: String?, val file: Opened)
@@ -485,16 +549,20 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                     // The row in the file's own folder and workspace, and its bytes read for that row's version, in memory:
                     // nothing decrypted is written to disk for a killed process to leave behind.
                     val file = writer(vault).editTarget(from, destination).second ?: return@runCatching null
-                    if ((file.size ?: 0L) > TextEditing.LIMIT) return@runCatching Triple(file, TextEditing.Open.ReadOnly(TextReadOnly.TOO_LARGE, null), null)
+                    if ((file.size ?: 0L) > TextEditing.LIMIT) return@runCatching Loaded(file, TextEditing.Open.ReadOnly(TextReadOnly.TOO_LARGE, null), null, null)
                     val bytes = TextEditing.bytesOf(vault, file, TextEditing.LIMIT, control)
-                    Triple(file, TextEditing.open(bytes), bytes)
+                    val open = TextEditing.open(bytes)
+                    // A table's dialect, found once as it opens, and its table read from the text.
+                    val table = (open as? TextEditing.Open.Editable)?.let { TableEditing.open(file.name, file.metadata.mime, bytes) }
+                    val doc = table?.takeIf { it.fits }?.let { TableDocument((open as TextEditing.Open.Editable).text, it.dialect) }
+                    Loaded(file, open, bytes, table?.let { it to doc })
                 }
             }
             // The first open only: a draft of this file from an earlier session (a closed app, a kill), answered before the
             // text can be changed.
             val opened0 = opened.getOrNull()
-            val looked = if (!draftAsked && opened0 != null && opened0.second is TextEditing.Open.Editable) {
-                withContext(draftLane) { vault.readDraft(drafts, opened0.first) }
+            val looked = if (!draftAsked && opened0 != null && opened0.open is TextEditing.Open.Editable) {
+                withContext(draftLane) { vault.readDraft(drafts, opened0.file) }
             } else null
             if (sessionRefused(opened.exceptionOrNull())) return@launch
             if (!session.live(token)) return@launch
@@ -503,7 +571,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 phase = Phase.Failed
                 return@launch
             }
-            val (file, text, bytes) = loaded
+            val (file, text, bytes, tabled) = loaded
             target = file
             marked = file
             startedFrom = file.node.currentVersion?.id
@@ -537,6 +605,11 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                     format = null
                 }
             }
+            // A table opens on the Table tab when it is named as one, on Text when found by reading it.
+            table = tabled?.first
+            tableDoc = tabled?.second
+            tableRevision += 1
+            showTable = tabled?.first?.byName == true && tableShowable
             topOffset = 0
             selection = null
             textLines = null
@@ -555,6 +628,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         // The text as it is now, taken here; written out in the file's format off the main thread.
         val text = buffer.toString()
         val state = saveState ?: return
+        val dialect = table?.dialect
         val file = target
         // One version per editing session: a later save amends the session's own version while it is the one this save
         // starts from (never Save on top's, which is someone else's).
@@ -567,8 +641,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         saveJob = scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    // In the file's encoding, byte order mark and line breaks; unchanged, the bytes it had.
-                    val bytes = state.bytes(text)
+                    // In the file's encoding, byte order mark and line breaks (a table's, each row's and cell's); unchanged, the bytes it had.
+                    val bytes = state.bytes(text, dialect)
                     val writer = writer(vault)
                     val (folder, listed) = writer.editTarget(file, destination)
                     bytes to (if (listed == null) TextSaved.Stale(null)
@@ -617,6 +691,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         val vault = token.owner
         val text = buffer.toString()
         val state = saveState ?: return
+        val dialect = table?.dialect
         val file = target
         val from = source
         saving = true
@@ -626,7 +701,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     // The copy keeps the file's encoding and line breaks too, written out off the main thread.
-                    val bytes = state.bytes(text)
+                    val bytes = state.bytes(text, dialect)
                     val writer = writer(vault)
                     val (folder, _) = writer.editTarget(file, destination)
                     bytes to TextSave.copy(bytes, file, folder, writer.copySources(from, named = file, contentKnown = sourceKnown), TextSave.runs(writer, SaveRunJournal.of(context)),
@@ -794,6 +869,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         contentUnknown = !sourceKnown
         sourceVersionId = draft.sourceVersionId
         buffer.replace(0, buffer.length, draft.text)
+        tableDoc = null
+        if (showTable) currentTable()
         draft.selection?.let {
             val end = buffer.length
             val from = it.from.toInt().coerceIn(0, end)
@@ -916,6 +993,14 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                     }
                     marks(edit.marked)
                     val phase = edit.phase
+                    if (phase == TextEdit.Phase.Editing && edit.tableShowable) {
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
+                            SegmentedButton(selected = edit.showTable, onClick = { edit.showTable(true) },
+                                shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text(TableWords.TABLE) }
+                            SegmentedButton(selected = !edit.showTable, onClick = { edit.showTable(false) },
+                                shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text(TableWords.TEXT) }
+                        }
+                    }
                     if (!side && edit.markdown && (phase == TextEdit.Phase.Editing || (phase is TextEdit.Phase.ReadOnly && phase.text != null))) {
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
                             // Each keeps the line the other had at its top.
@@ -954,12 +1039,19 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                         val line = if (edit.closing) EditorWords.FINISHING else edit.failure ?: edit.status.takeIf { !edit.edited }
                         line?.let { Note(it, failed = !edit.closing && edit.failure != null) }
                         if (edit.previewTooLong && !side) Note(EditorWords.PREVIEW_TOO_LONG)
-                        edit.format?.let(TextEditing::mixedNote)?.let { Note(it) }
+                        if (edit.table != null && !edit.tableShowable) Note(TableEditing.TOO_LARGE)
+                        // A table that keeps its breaks writes each one as it was: nothing is rewritten.
+                        if (edit.table?.dialect?.breaksKept != true) edit.format?.let(TextEditing::mixedNote)?.let { Note(it) }
                         if (edit.draftNotKept) Note(EditorWords.DRAFT_NOT_KEPT)
-                        // The EditText stays while the preview shows (out of sight, focus and TalkBack): it holds the text.
-                        SourceAndPreview(side) {
-                            PlainText(text = null, buffer = edit.buffer, onEdit = edit::markEdited, scroll = scroll, hidden = edit.previewing && !side)
-                            if (side || edit.previewing) MarkdownPreview(edit.preview, listState, divided = side, unavailable = edit.previewTooLong)
+                        val tableShown = edit.showTable && edit.tableShowable
+                        // The EditText stays while the preview or the table shows (out of sight, focus and TalkBack): it holds the text.
+                        Box(Modifier.fillMaxSize()) {
+                            SourceAndPreview(side) {
+                                PlainText(text = null, buffer = edit.buffer, onEdit = edit::textTyped, scroll = scroll, hidden = (edit.previewing && !side) || tableShown)
+                                if (side || edit.previewing) MarkdownPreview(edit.preview, listState, divided = side, unavailable = edit.previewTooLong)
+                            }
+                            val doc = edit.tableDoc
+                            if (tableShown && doc != null) TableGrid(doc, edit.tableRevision, editable = edit.offer == null && !edit.saving, onEdit = edit::tableEdit)
                         }
                     }
                 }

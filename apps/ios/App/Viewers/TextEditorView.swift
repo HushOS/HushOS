@@ -85,6 +85,14 @@ struct TextEditorScreen: View {
     @State private var previewTooLong = false
 
     private enum Pane: Hashable { case source, preview }
+    /*
+     * A delimited file (TableEditing): its dialect, found once when it opened; whether the Table tab shows; and the table
+     * read from the text view's text, read again when the text changed elsewhere (the Text tab, Undo, a draft restored).
+     */
+    @State private var table: TableOpened?
+    @State private var showTable = false
+    @State private var tableDoc: TableDocument?
+    @State private var tableRevision = 0
     @State private var edited = false
     @State private var saving = false
     @State private var status: String?
@@ -358,23 +366,30 @@ struct TextEditorScreen: View {
         case .editing:
             VStack(spacing: 0) {
                 if isMarkdown, !sideBySide { panes }
+                if tableShowable { tablePanes }
                 if previewTooLong, !sideBySide { note(EditorWords.previewTooLong) }
                 if let line = closing ? EditorWords.finishing : failure ?? (edited ? nil : status) {
                     note(line, failed: !closing && failure != nil)
                 }
-                if let mixed = format.flatMap(TextEditing.mixedNote) { note(mixed) }
+                if table != nil, !tableShowable { note(TableEditing.tooLarge) }
+                // A table that keeps its breaks writes each one as it was: nothing is rewritten.
+                if table?.dialect.breaksKept != true, let mixed = format.flatMap(TextEditing.mixedNote) { note(mixed) }
                 if draftNotKept { note(EditorWords.draftNotKept) }
                 if accessUnsure { accessNote }
-                // The text view stays while the preview shows: it holds the text and its undo.
-                sourceAndPreview(PlainTextView(box: editor, text: editor.opening, editable: draft == nil, onChange: {
-                    if !edited { edited = true }
-                    draftTimer.changed { draftTurn() }
-                    status = nil
-                    scroll.revision += 1
-                    // Said of the text as it was when Preview was chosen; the size is asked again at the next one.
-                    if previewTooLong { previewTooLong = false }
-                    if sideBySide { render() }
-                }, onScroll: sourceScrolled))
+                // The text view stays while the preview or the table shows: it holds the text and its undo.
+                ZStack {
+                    sourceAndPreview(PlainTextView(box: editor, text: editor.opening, editable: draft == nil, onChange: {
+                        textChanged()
+                        // Typed in the Text tab: the table is read again when it shows.
+                        tableDoc = nil
+                    }, onScroll: sourceScrolled))
+                    .hiddenWhile(showTable && tableShowable)
+                    if showTable, tableShowable, let doc = tableDoc {
+                        TableGridView(doc: doc, revision: tableRevision, editable: draft == nil && !accessUnsure && !saving) {
+                            tableEdit($0)
+                        }
+                    }
+                }
             }
         }
     }
@@ -489,6 +504,73 @@ struct TextEditorScreen: View {
         }
     }
 
+    /* An edit of the text, typed or made by the table: unsaved from here, its draft written a moment later. */
+    private func textChanged() {
+        if !edited { edited = true }
+        draftTimer.changed { draftTurn() }
+        status = nil
+        scroll.revision += 1
+        // Said of the text as it was when Preview was chosen; the size is asked again at the next one.
+        if previewTooLong { previewTooLong = false }
+        if sideBySide { render() }
+    }
+
+    /* Whether the Table tab is offered: a table within 100,000 rows and 8 MiB whose columns the grid draws. */
+    private var tableShowable: Bool {
+        guard let table, table.fits else { return false }
+        return tableDoc.map { $0.columns() <= TableEditing.columnsDrawn } ?? true
+    }
+
+    /* Whether `text` shows as this file's table (reading it into one). */
+    private func tableUsable(_ text: String) -> Bool {
+        guard let table, table.fits else { return false }
+        let doc = TableDocument(text: text, dialect: table.dialect)
+        tableDoc = doc
+        tableRevision += 1
+        return doc.columns() <= TableEditing.columnsDrawn
+    }
+
+    /* The table of the text view's text as it is now: read again when it changed outside the table. */
+    private func currentTable() -> TableDocument? {
+        guard let table else { return nil }
+        let text = editor.text
+        if let doc = tableDoc, TextEditing.same(doc.text(), text) { return doc }
+        let doc = TableDocument(text: text, dialect: table.dialect)
+        tableDoc = doc
+        tableRevision += 1
+        return doc
+    }
+
+    /*
+     * A table edit: made against the text as it is now, then to the text view as one change (one step of its undo), so a
+     * save, a draft and the Text tab see it as typing.
+     */
+    private func tableEdit(_ action: TableEditAction) {
+        guard phase == .editing, draft == nil, !saving, !accessUnsure, let doc = currentTable(),
+              let change = action.change(in: doc) else { return }
+        editor.apply(change)
+        tableRevision += 1
+        textChanged()
+    }
+
+    /* Table or Text, the system's segmented control: the same text either way. */
+    private var tablePanes: some View {
+        Picker(EditorWords.show, selection: $showTable) {
+            Text(TableWords.table).tag(true)
+            Text(TableWords.text).tag(false)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(.horizontal, Alpine.Space.s4)
+        .padding(.vertical, Alpine.Space.s2)
+        .onChange(of: showTable) { _, now in
+            guard now else { return }
+            // Nothing is typed into a table: the keyboard goes, and the table is read from the text as it is now.
+            editor.endEditing()
+            if currentTable().map({ $0.columns() > TableEditing.columnsDrawn }) == true { showTable = false }
+        }
+    }
+
     /*
      * The viewer's rendering: raw HTML dropped, links only on a tap, images named and never fetched. Not selectable: a copy
      * from here would skip the editor's local-only, expiring one.
@@ -573,7 +655,7 @@ struct TextEditorScreen: View {
 
     /* What changes the state the store keeps for this editor (EditorWork.state). */
     private var remembered: String {
-        "\(phase)|\(edited)|\(pane)|\(confirmLeave)|\(status ?? "")|\(startedFrom ?? "")|\(target?.id ?? "")|\(target?.node.currentVersion?.id ?? "")|\(marked?.node.currentVersion?.id ?? "")|\(loadFrom?.id ?? "")|\(format?.mixed ?? false)|\(draft != nil)|\(textSource.known)"
+        "\(phase)|\(edited)|\(pane)|\(confirmLeave)|\(status ?? "")|\(startedFrom ?? "")|\(target?.id ?? "")|\(target?.node.currentVersion?.id ?? "")|\(marked?.node.currentVersion?.id ?? "")|\(loadFrom?.id ?? "")|\(format?.mixed ?? false)|\(draft != nil)|\(textSource.known)|\(showTable)|\(table != nil)"
     }
 
     /* The editor's state, held by the store with its text view (DriveStore.editorWork), for the editor presented again. */
@@ -588,7 +670,8 @@ struct TextEditorScreen: View {
         let state = EditorState(held: held, loadFrom: loadFrom, target: target, startedFrom: startedFrom, saveSession: saveSession, source: source,
                                 destination: destination, marked: marked, savedText: savedText, saveState: saveState,
                                 format: format, edited: edited, status: status, previewing: pane == .preview,
-                                askingLeave: confirmLeave, draft: draft, draftSession: draftSession, textSource: textSource)
+                                askingLeave: confirmLeave, draft: draft, draftSession: draftSession, textSource: textSource,
+                                table: table, showingTable: showTable)
         // The share that let this person edit, recorded once: a later listing says whether that grant itself went.
         let work = heldWork() ?? EditorWork(file: item, box: editor, grant: store.editGrant(for: item))
         work.remember(state)
@@ -624,6 +707,10 @@ struct TextEditorScreen: View {
         // The same session's hold on its draft: a write that lands after the rebuild counts here too.
         draftSession = state.draftSession
         textSource = state.textSource
+        // The table's dialect is the session's: kept across the rebuild, its table read again from the same text view.
+        table = state.table
+        tableDoc = nil
+        showTable = state.showingTable && (table.map { _ in tableUsable(work.box.text) } ?? false)
         // "Discard your changes?" was open when the screens went, or a link still waits on it: asked again, and the link
         // goes on only once it is answered.
         if state.askingLeave || store.editorHoldsSomething { confirmLeave = true }
@@ -719,11 +806,18 @@ struct TextEditorScreen: View {
                 // From what was just opened, never decoded again.
                 saveState = TextEditing.SaveState(format: opened, text: text, bytes: data)
                 format = opened
+                // A table opens on the Table tab when it is named as one, on Text when found by reading it.
+                table = TableEditing.open(name: file.name, mime: file.metadata.mime, data: data)
+                tableDoc = nil
+                showTable = table?.byName == true && tableUsable(text)
                 phase = .editing
                 if sideBySide { render() }
             case .readOnly(let reason, let text):
                 saveState = nil
                 format = nil
+                table = nil
+                tableDoc = nil
+                showTable = false
                 editor.open(text ?? "")
                 phase = .readOnly(reason, text)
                 if sideBySide, text != nil { render() }
@@ -771,7 +865,7 @@ struct TextEditorScreen: View {
         status = nil
         defer { saving = false }
         // In the file's encoding, byte order mark and line breaks; unchanged, the bytes it opened as.
-        let bytes = await Self.encoded(text, in: state)
+        let bytes = await Self.encoded(text, in: state, table: table?.dialect)
         guard stillOn(token) else { return }
         do {
             let (folder, listed) = try await vault.editTarget(file, at: destination)
@@ -831,7 +925,7 @@ struct TextEditorScreen: View {
         failure = nil
         defer { saving = false }
         // The copy keeps the file's encoding and line breaks too, written out off the main actor.
-        let bytes = await Self.encoded(text, in: state)
+        let bytes = await Self.encoded(text, in: state, table: table?.dialect)
         guard stillOn(token) else { return }
         do {
             let (folder, _) = try await vault.editTarget(file, at: destination)
@@ -869,8 +963,9 @@ struct TextEditorScreen: View {
      * What a save of `text` writes (SaveState.bytes), worked out off the main actor: encoding up to 8 MiB never holds up
      * typing or the screen.
      */
-    private nonisolated static func encoded(_ text: String, in state: TextEditing.SaveState) async -> Data {
-        await Task.detached(priority: .userInitiated) { state.bytes(for: text) }.value
+    private nonisolated static func encoded(_ text: String, in state: TextEditing.SaveState, table: TableDialect?) async -> Data {
+        // A table's in its dialect's line breaks (each row's and each cell's kept).
+        await Task.detached(priority: .userInitiated) { state.bytes(for: text, table: table) }.value
     }
 
     /* A save or a copy of `text` landed as `bytes`: in one line break from here, unless it sent the bytes it had. */
@@ -893,8 +988,9 @@ struct TextEditorScreen: View {
         editor.drop()
         savedText = ""
         saveState = nil
-        // Their text opens on Source: the preview showed the text just discarded.
+        // Their text opens on Source: the preview showed the text just discarded. Its table is read again at the load.
         pane = .source
+        tableDoc = nil
         pieces = nil
         previewRevision += 1
         previewTooLong = false
@@ -1013,6 +1109,8 @@ extension TextEditorScreen {
         textSource = TextSource(versionId: found.sourceVersionId,
                                 known: found.sourceVersionId != nil && found.sourceVersionId == textSource.versionId)
         editor.replaceAll(found.text, selection: found.selection)
+        tableDoc = nil
+        if showTable { _ = currentTable() }
         edited = !TextEditing.same(found.text, savedText)
         scroll.revision += 1
         if sideBySide { render() }
@@ -1077,6 +1175,9 @@ struct EditorState {
     let draft: PendingDraft?
     let draftSession: DraftSession
     let textSource: TextSource
+    /* The table's dialect, found when the file opened (TableEditing), and whether the Table tab showed. */
+    let table: TableOpened?
+    let showingTable: Bool
 }
 
 /* The editor's words, the web's (text-editor.tsx editorWords). */
@@ -1173,6 +1274,22 @@ private extension View {
         let to = min(Int(selection.to), length)
         view.selectedRange = NSRange(location: min(from, to), length: abs(to - from))
         view.scrollRangeToVisible(view.selectedRange)
+    }
+
+    /*
+     * A table's change (UTF-16 units, as the text view counts them) made to the text as one edit the person can undo. The
+     * table's line breaks are LF already, so nothing in it is converted on the way in.
+     */
+    func apply(_ change: TableChange) {
+        guard let view else {
+            opening = TableEditing.applied(change, to: opening)
+            return
+        }
+        let range = TableEditing.range(of: change)
+        guard let start = view.position(from: view.beginningOfDocument, offset: range.location),
+              let end = view.position(from: start, offset: range.length),
+              let replaced = view.textRange(from: start, to: end) else { return }
+        view.replace(replaced, withText: change.insert)
     }
 
     /* Emptied, the view kept (Open theirs puts their text in it). */

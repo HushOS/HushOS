@@ -1,0 +1,1258 @@
+{
+    "_about": "Table editing (docs/editing-design.md section 1, Tables: CSV and TSV): hand-written outcomes every client is held to. Bytes are parts, each utf8 text or hex, repeated `repeat` times. `open`: what a file opens as (table null: not a table). `cells`: values by row, in the dialect given (comma and double quote unless said). `edits`: one edit of a text, the change in UTF-16 units and the text after. `saves`: bytes opened, edited and saved.",
+    "open": [
+        {
+            "name": "Excel semicolons with a byte order mark and CRLF",
+            "file": "prices.csv",
+            "bytes": [
+                {
+                    "hex": "efbbbf"
+                },
+                {
+                    "utf8": "Name;Price;Note\r\nApple;1,50;\"Red; sweet\"\r\nPear;2,25;\r\n"
+                }
+            ],
+            "table": {
+                "delimiter": ";",
+                "quote": "\"",
+                "recordBreak": "crlf",
+                "cellBreak": "crlf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 3
+            }
+        },
+        {
+            "name": "Excel multi-line cells: CRLF rows, LF inside cells",
+            "file": "notes.csv",
+            "bytes": [
+                {
+                    "utf8": "id,note\r\n1,\"line one\nline two\"\r\n2,plain\r\n"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "crlf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 3
+            }
+        },
+        {
+            "name": "TSV",
+            "file": "data.tsv",
+            "bytes": [
+                {
+                    "utf8": "a\tb\tc\n1\t2\t3\n"
+                }
+            ],
+            "table": {
+                "delimiter": "\t",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 2
+            }
+        },
+        {
+            "name": "pipes",
+            "file": "x.csv",
+            "bytes": [
+                {
+                    "utf8": "a|b|c\n1|2|3\n4|5|6\n"
+                }
+            ],
+            "table": {
+                "delimiter": "|",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 3
+            }
+        },
+        {
+            "name": "uneven rows, empty trailing fields, no final newline",
+            "file": "u.csv",
+            "bytes": [
+                {
+                    "utf8": "a,b,c\n1,2\n3,4,5,6\n7,,\n,,,"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 5
+            }
+        },
+        {
+            "name": "ambiguous: decimal commas and no header take semicolons",
+            "file": "m.csv",
+            "bytes": [
+                {
+                    "utf8": "x;1,5;2,5\ny;3,5;4,5\n"
+                }
+            ],
+            "table": {
+                "delimiter": ";",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 2
+            }
+        },
+        {
+            "name": "ambiguous: a semicolon inside a quoted cell keeps commas",
+            "file": "a.csv",
+            "bytes": [
+                {
+                    "utf8": "name,city\nAnn,\"Paris; France\"\nBob,Rome\n"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 3
+            }
+        },
+        {
+            "name": "named TSV whose content is commas",
+            "file": "w.tsv",
+            "bytes": [
+                {
+                    "utf8": "a,b\nc,d\n"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 2
+            }
+        },
+        {
+            "name": "single quotes as the quote",
+            "file": "q.csv",
+            "bytes": [
+                {
+                    "utf8": "'a,b',c\n'd',e\n"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "'",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 2
+            }
+        },
+        {
+            "name": "plain text that reads as a table",
+            "file": "export.txt",
+            "mime": "text/plain",
+            "bytes": [
+                {
+                    "utf8": "a;b\nc;d\ne;f\n"
+                }
+            ],
+            "table": {
+                "delimiter": ";",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": false,
+                "fits": true,
+                "rows": 3
+            }
+        },
+        {
+            "name": "plain text of two rows is not a table",
+            "file": "two.txt",
+            "bytes": [
+                {
+                    "utf8": "a,b\nc,d\n"
+                }
+            ],
+            "table": null
+        },
+        {
+            "name": "prose with commas is not a table",
+            "file": "notes.txt",
+            "bytes": [
+                {
+                    "utf8": "Hello, world.\nThis is a note\nBye, then.\n"
+                }
+            ],
+            "table": null
+        },
+        {
+            "name": "code is never a table",
+            "file": "main.rs",
+            "bytes": [
+                {
+                    "utf8": "a,b\nc,d\ne,f\n"
+                }
+            ],
+            "table": null
+        },
+        {
+            "name": "Latin-1 opens read-only, not as a table",
+            "file": "latin.csv",
+            "bytes": [
+                {
+                    "hex": "636166e92c780a"
+                }
+            ],
+            "table": null
+        },
+        {
+            "name": "UTF-16 LE with CRLF",
+            "file": "u16.csv",
+            "bytes": [
+                {
+                    "hex": "fffe61002c0062000d000a0063002c0064000d000a00"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "crlf",
+                "cellBreak": "crlf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 2
+            }
+        },
+        {
+            "name": "rows ending both ways write the majority",
+            "file": "mix.csv",
+            "bytes": [
+                {
+                    "utf8": "a,b\r\nc,d\ne,f\r\n"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "crlf",
+                "cellBreak": "crlf",
+                "breaksKept": false,
+                "byName": true,
+                "fits": true,
+                "rows": 3
+            }
+        },
+        {
+            "name": "100,000 rows fit",
+            "file": "big.csv",
+            "bytes": [
+                {
+                    "utf8": "1,2\n",
+                    "repeat": 100000
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 100000
+            }
+        },
+        {
+            "name": "100,001 rows don't fit",
+            "file": "bigger.csv",
+            "bytes": [
+                {
+                    "utf8": "1,2\n",
+                    "repeat": 100001
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": false,
+                "rows": 100001
+            }
+        },
+        {
+            "name": "an empty CSV",
+            "file": "empty.csv",
+            "bytes": [],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 0
+            }
+        },
+        {
+            "name": "a blank line between rows",
+            "file": "b.csv",
+            "bytes": [
+                {
+                    "utf8": "a,b\n\nc,d\n"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 3
+            }
+        },
+        {
+            "name": "quoted cells with doubled quotes, delimiters and line breaks",
+            "file": "q2.csv",
+            "bytes": [
+                {
+                    "utf8": "\"a \"\"quoted\"\" word\",\"x,y\",\"multi\nline\"\nplain,2,3\n"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 2
+            }
+        },
+        {
+            "name": ".tab is TSV",
+            "file": "x.tab",
+            "bytes": [
+                {
+                    "utf8": "a\tb\n"
+                }
+            ],
+            "table": {
+                "delimiter": "\t",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 1
+            }
+        },
+        {
+            "name": "one column keeps the comma",
+            "file": "one.csv",
+            "bytes": [
+                {
+                    "utf8": "a\nb\nc\n"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 3
+            }
+        },
+        {
+            "name": "one column TSV keeps the tab",
+            "file": "one.tsv",
+            "bytes": [
+                {
+                    "utf8": "a\nb\n"
+                }
+            ],
+            "table": {
+                "delimiter": "\t",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 2
+            }
+        },
+        {
+            "name": "typed text/csv under another name",
+            "file": "report.txt",
+            "mime": "text/csv",
+            "bytes": [
+                {
+                    "utf8": "a;b\n"
+                }
+            ],
+            "table": {
+                "delimiter": ";",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 1
+            }
+        },
+        {
+            "name": "CRLF inside cells and at row ends",
+            "file": "c.csv",
+            "bytes": [
+                {
+                    "utf8": "a,\"b\r\nc\"\r\n"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "crlf",
+                "cellBreak": "crlf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 1
+            }
+        },
+        {
+            "name": "cells breaking lines both ways write the majority",
+            "file": "d.csv",
+            "bytes": [
+                {
+                    "utf8": "a,\"b\nc\"\r\nd,\"e\r\nf\"\r\n"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "crlf",
+                "cellBreak": "lf",
+                "breaksKept": false,
+                "byName": true,
+                "fits": true,
+                "rows": 2
+            }
+        },
+        {
+            "name": "a byte order mark, LF and no final newline",
+            "file": "n.csv",
+            "bytes": [
+                {
+                    "hex": "efbbbf"
+                },
+                {
+                    "utf8": "a,b\n1,2"
+                }
+            ],
+            "table": {
+                "delimiter": ",",
+                "quote": "\"",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true,
+                "byName": true,
+                "fits": true,
+                "rows": 2
+            }
+        }
+    ],
+    "cells": [
+        {
+            "name": "quotes, doubled quotes and what follows a closing quote",
+            "text": "\"a \"\"b\"\"\",\"x\"yz,plain\n",
+            "rows": [["a \"b\"", "xyz", "plain"]],
+            "columns": 3
+        },
+        {
+            "name": "a quote never closed runs to the end",
+            "text": "a,\"b\nc,d\n",
+            "rows": [["a", "b\nc,d\n"]],
+            "columns": 2
+        },
+        {
+            "name": "uneven rows and empty trailing fields",
+            "text": "a,b,c\n1,2\n,,\n",
+            "rows": [
+                ["a", "b", "c"],
+                ["1", "2"],
+                ["", "", ""]
+            ],
+            "columns": 3
+        },
+        {
+            "name": "the final newline starts no row; a blank line is one",
+            "text": "a\n\nb\n",
+            "rows": [["a"], [""], ["b"]],
+            "columns": 1
+        },
+        {
+            "name": "no final newline",
+            "text": "a,b\nc,d",
+            "rows": [
+                ["a", "b"],
+                ["c", "d"]
+            ],
+            "columns": 2
+        },
+        {
+            "name": "empty",
+            "text": "",
+            "rows": [],
+            "columns": 0
+        },
+        {
+            "name": "single quotes",
+            "text": "'it''s',b\n",
+            "quote": "'",
+            "rows": [["it's", "b"]],
+            "columns": 2
+        },
+        {
+            "name": "a quote inside a cell is a character",
+            "text": "5\" disk,ok\n",
+            "rows": [["5\" disk", "ok"]],
+            "columns": 2
+        },
+        {
+            "name": "a tab inside a quoted TSV cell",
+            "text": "a\t\"b\tc\"\n",
+            "delimiter": "\t",
+            "rows": [["a", "b\tc"]],
+            "columns": 2
+        },
+        {
+            "name": "formula-looking cells",
+            "text": "=1+1,-5,+x,@me,-,+3.2e5,=\n",
+            "rows": [["=1+1", "-5", "+x", "@me", "-", "+3.2e5", "="]],
+            "columns": 7,
+            "formulas": [
+                [0, 0],
+                [0, 2],
+                [0, 3]
+            ]
+        }
+    ],
+    "formulas": [
+        {
+            "value": "=SUM(A1:A3)",
+            "formula": true
+        },
+        {
+            "value": "-12.5",
+            "formula": false
+        },
+        {
+            "value": "-12,5",
+            "formula": false
+        },
+        {
+            "value": "+1e3",
+            "formula": false
+        },
+        {
+            "value": "-1e",
+            "formula": true
+        },
+        {
+            "value": "@",
+            "formula": false
+        },
+        {
+            "value": "-",
+            "formula": false
+        },
+        {
+            "value": "--1",
+            "formula": true
+        },
+        {
+            "value": "-.5",
+            "formula": false
+        },
+        {
+            "value": "- 5",
+            "formula": true
+        },
+        {
+            "value": "=",
+            "formula": false
+        },
+        {
+            "value": "",
+            "formula": false
+        },
+        {
+            "value": "a=b",
+            "formula": false
+        },
+        {
+            "value": " =1",
+            "formula": false
+        },
+        {
+            "value": "-1.2.3",
+            "formula": true
+        },
+        {
+            "value": "+",
+            "formula": false
+        },
+        {
+            "value": "@SUM(1)",
+            "formula": true
+        },
+        {
+            "value": "-1,000",
+            "formula": false
+        },
+        {
+            "value": "-1,000.50",
+            "formula": true
+        },
+        {
+            "value": "+1E-7",
+            "formula": false
+        },
+        {
+            "value": "=HYPERLINK(\"x\")",
+            "formula": true
+        }
+    ],
+    "edits": [
+        {
+            "name": "one cell",
+            "text": "a,b\nc,d\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "set",
+            "args": [1, 0, "x"],
+            "change": {
+                "from": 4,
+                "to": 5,
+                "insert": "x"
+            },
+            "after": "a,b\nx,d\n"
+        },
+        {
+            "name": "a delimiter in the new value quotes it",
+            "text": "a,b\nc,d\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "set",
+            "args": [0, 1, "x,y"],
+            "change": {
+                "from": 2,
+                "to": 3,
+                "insert": "\"x,y\""
+            },
+            "after": "a,\"x,y\"\nc,d\n"
+        },
+        {
+            "name": "a quoted cell given a plain value loses its quotes",
+            "text": "\"a\",b\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "set",
+            "args": [0, 0, "z"],
+            "change": {
+                "from": 0,
+                "to": 3,
+                "insert": "z"
+            },
+            "after": "z,b\n"
+        },
+        {
+            "name": "quotes in the new value are doubled",
+            "text": "a,b\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "set",
+            "args": [0, 0, "say \"hi\""],
+            "change": {
+                "from": 0,
+                "to": 1,
+                "insert": "\"say \"\"hi\"\"\""
+            },
+            "after": "\"say \"\"hi\"\"\",b\n"
+        },
+        {
+            "name": "a line break typed as CRLF goes in as LF, quoted",
+            "text": "a,b\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "set",
+            "args": [0, 1, "x\r\ny"],
+            "change": {
+                "from": 2,
+                "to": 3,
+                "insert": "\"x\ny\""
+            },
+            "after": "a,\"x\ny\"\n"
+        },
+        {
+            "name": "the same value changes nothing, quotes and all",
+            "text": "\"a\",b\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "set",
+            "args": [0, 0, "a"],
+            "change": null,
+            "after": "\"a\",b\n"
+        },
+        {
+            "name": "a cell past the row's end is reached with empty cells",
+            "text": "a,b,c\n1\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "set",
+            "args": [1, 2, "z"],
+            "change": {
+                "from": 7,
+                "to": 7,
+                "insert": ",,z"
+            },
+            "after": "a,b,c\n1,,z\n"
+        },
+        {
+            "name": "an empty value past the row's end changes nothing",
+            "text": "a,b,c\n1\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "set",
+            "args": [1, 2, ""],
+            "change": null,
+            "after": "a,b,c\n1\n"
+        },
+        {
+            "name": "emptying the last row's only cell keeps the row",
+            "text": "a\nb",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "set",
+            "args": [1, 0, ""],
+            "change": {
+                "from": 2,
+                "to": 3,
+                "insert": "\"\""
+            },
+            "after": "a\n\"\""
+        },
+        {
+            "name": "a comma needs no quotes when semicolons delimit",
+            "text": "a;b\n",
+            "delimiter": ";",
+            "quote": "\"",
+            "op": "set",
+            "args": [0, 0, "1,5"],
+            "change": {
+                "from": 0,
+                "to": 1,
+                "insert": "1,5"
+            },
+            "after": "1,5;b\n"
+        },
+        {
+            "name": "a tab in a TSV cell quotes it",
+            "text": "a\tb\n",
+            "delimiter": "\t",
+            "quote": "\"",
+            "op": "set",
+            "args": [0, 1, "x\ty"],
+            "change": {
+                "from": 2,
+                "to": 3,
+                "insert": "\"x\ty\""
+            },
+            "after": "a\t\"x\ty\"\n"
+        },
+        {
+            "name": "single quotes are doubled in a single-quote file",
+            "text": "a,b\n",
+            "delimiter": ",",
+            "quote": "'",
+            "op": "set",
+            "args": [0, 0, "it's"],
+            "change": {
+                "from": 0,
+                "to": 1,
+                "insert": "'it''s'"
+            },
+            "after": "'it''s',b\n"
+        },
+        {
+            "name": "a row in the middle",
+            "text": "a,b\nc,d\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "insertRow",
+            "args": [1],
+            "change": {
+                "from": 4,
+                "to": 4,
+                "insert": ",\n"
+            },
+            "after": "a,b\n,\nc,d\n"
+        },
+        {
+            "name": "a row at the end, after the final newline",
+            "text": "a,b\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "insertRow",
+            "args": [1],
+            "change": {
+                "from": 4,
+                "to": 4,
+                "insert": ",\n"
+            },
+            "after": "a,b\n,\n"
+        },
+        {
+            "name": "a row at the end of a file with no final newline adds none",
+            "text": "a,b",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "insertRow",
+            "args": [1],
+            "change": {
+                "from": 3,
+                "to": 3,
+                "insert": "\n,"
+            },
+            "after": "a,b\n,"
+        },
+        {
+            "name": "a one-column row at the end with no final newline is written as an empty quoted cell",
+            "text": "a",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "insertRow",
+            "args": [1],
+            "change": {
+                "from": 1,
+                "to": 1,
+                "insert": "\n\"\""
+            },
+            "after": "a\n\"\""
+        },
+        {
+            "name": "a row in an empty file",
+            "text": "",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "insertRow",
+            "args": [0],
+            "change": {
+                "from": 0,
+                "to": 0,
+                "insert": "\n"
+            },
+            "after": "\n"
+        },
+        {
+            "name": "a new row is as wide as the widest",
+            "text": "a\nb,c,d\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "insertRow",
+            "args": [0],
+            "change": {
+                "from": 0,
+                "to": 0,
+                "insert": ",,\n"
+            },
+            "after": ",,\na\nb,c,d\n"
+        },
+        {
+            "name": "removing a row in the middle",
+            "text": "a,b\nc,d\ne,f\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "removeRow",
+            "args": [1],
+            "change": {
+                "from": 4,
+                "to": 8,
+                "insert": ""
+            },
+            "after": "a,b\ne,f\n"
+        },
+        {
+            "name": "removing the last row of a file with no final newline adds none",
+            "text": "a,b\nc,d",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "removeRow",
+            "args": [1],
+            "change": {
+                "from": 3,
+                "to": 7,
+                "insert": ""
+            },
+            "after": "a,b"
+        },
+        {
+            "name": "removing the only row",
+            "text": "a,b",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "removeRow",
+            "args": [0],
+            "change": {
+                "from": 0,
+                "to": 3,
+                "insert": ""
+            },
+            "after": ""
+        },
+        {
+            "name": "removing the last row keeps the final newline",
+            "text": "a\nb\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "removeRow",
+            "args": [1],
+            "change": {
+                "from": 2,
+                "to": 4,
+                "insert": ""
+            },
+            "after": "a\n"
+        },
+        {
+            "name": "a column in the middle",
+            "text": "a,b\nc,d\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "insertColumn",
+            "args": [1],
+            "change": {
+                "from": 2,
+                "to": 6,
+                "insert": ",b\nc,,"
+            },
+            "after": "a,,b\nc,,d\n"
+        },
+        {
+            "name": "a column after the last reaches only the rows that are that wide",
+            "text": "a,b\nc\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "insertColumn",
+            "args": [2],
+            "change": {
+                "from": 3,
+                "to": 3,
+                "insert": ","
+            },
+            "after": "a,b,\nc\n"
+        },
+        {
+            "name": "a column leaves blank lines alone",
+            "text": "a\n\nb\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "insertColumn",
+            "args": [0],
+            "change": {
+                "from": 0,
+                "to": 3,
+                "insert": ",a\n\n,"
+            },
+            "after": ",a\n\n,b\n"
+        },
+        {
+            "name": "removing the first column",
+            "text": "a,b\nc,d\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "removeColumn",
+            "args": [0],
+            "change": {
+                "from": 0,
+                "to": 6,
+                "insert": "b\n"
+            },
+            "after": "b\nd\n"
+        },
+        {
+            "name": "removing a column rows don't reach leaves them",
+            "text": "a,b,c\nd\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "removeColumn",
+            "args": [1],
+            "change": {
+                "from": 1,
+                "to": 3,
+                "insert": ""
+            },
+            "after": "a,c\nd\n"
+        },
+        {
+            "name": "removing the only column keeps the rows",
+            "text": "a\nb",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "removeColumn",
+            "args": [0],
+            "change": {
+                "from": 0,
+                "to": 3,
+                "insert": "\n\"\""
+            },
+            "after": "\n\"\""
+        },
+        {
+            "name": "removing a column keeps its neighbours' raw text",
+            "text": "\"x,1\",b,\"c\"\"d\"\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "removeColumn",
+            "args": [1],
+            "change": {
+                "from": 5,
+                "to": 7,
+                "insert": ""
+            },
+            "after": "\"x,1\",\"c\"\"d\"\n"
+        },
+        {
+            "name": "an edit after an emoji counts UTF-16 units",
+            "text": "é😀,b\nc,d\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "set",
+            "args": [0, 1, "x"],
+            "change": {
+                "from": 4,
+                "to": 5,
+                "insert": "x"
+            },
+            "after": "é😀,x\nc,d\n"
+        }
+    ],
+    "saves": [
+        {
+            "name": "Excel semicolons: one cell changes only that cell's bytes",
+            "file": "prices.csv",
+            "bytes": [
+                {
+                    "hex": "efbbbf"
+                },
+                {
+                    "utf8": "Name;Price\r\nApple;1,50\r\nPear;2,25\r\n"
+                }
+            ],
+            "ops": [["set", 2, 1, "3,10"]],
+            "saved": [
+                {
+                    "hex": "efbbbf"
+                },
+                {
+                    "utf8": "Name;Price\r\nApple;1,50\r\nPear;3,10\r\n"
+                }
+            ]
+        },
+        {
+            "name": "Excel multi-line: an edit elsewhere keeps the LF inside a cell",
+            "file": "notes.csv",
+            "bytes": [
+                {
+                    "utf8": "id,note\r\n1,\"one\ntwo\"\r\n2,x\r\n"
+                }
+            ],
+            "ops": [["set", 2, 1, "y"]],
+            "saved": [
+                {
+                    "utf8": "id,note\r\n1,\"one\ntwo\"\r\n2,y\r\n"
+                }
+            ]
+        },
+        {
+            "name": "Excel multi-line: a line break typed in a cell is the file's LF",
+            "file": "notes.csv",
+            "bytes": [
+                {
+                    "utf8": "id,note\r\n1,\"one\ntwo\"\r\n2,x\r\n"
+                }
+            ],
+            "ops": [["set", 2, 1, "p\nq"]],
+            "saved": [
+                {
+                    "utf8": "id,note\r\n1,\"one\ntwo\"\r\n2,\"p\nq\"\r\n"
+                }
+            ]
+        },
+        {
+            "name": "a row added to a CRLF file ends with CRLF",
+            "file": "notes.csv",
+            "bytes": [
+                {
+                    "utf8": "id,note\r\n1,\"one\ntwo\"\r\n2,x\r\n"
+                }
+            ],
+            "ops": [["insertRow", 3]],
+            "saved": [
+                {
+                    "utf8": "id,note\r\n1,\"one\ntwo\"\r\n2,x\r\n,\r\n"
+                }
+            ]
+        },
+        {
+            "name": "UTF-16 LE keeps its mark and CRLF",
+            "file": "u16.csv",
+            "bytes": [
+                {
+                    "hex": "fffe61002c0062000d000a0063002c0064000d000a00"
+                }
+            ],
+            "ops": [["set", 1, 1, "é"]],
+            "saved": [
+                {
+                    "hex": "fffe61002c0062000d000a0063002c00e9000d000a00"
+                }
+            ]
+        },
+        {
+            "name": "no final newline stays none",
+            "file": "n.csv",
+            "bytes": [
+                {
+                    "hex": "efbbbf"
+                },
+                {
+                    "utf8": "a,b\n1,2"
+                }
+            ],
+            "ops": [["set", 0, 0, "z"]],
+            "saved": [
+                {
+                    "hex": "efbbbf"
+                },
+                {
+                    "utf8": "z,b\n1,2"
+                }
+            ]
+        },
+        {
+            "name": "rows ending both ways are written as the majority",
+            "file": "mix.csv",
+            "bytes": [
+                {
+                    "utf8": "a,b\r\nc,d\ne,f\r\n"
+                }
+            ],
+            "ops": [["set", 0, 0, "z"]],
+            "saved": [
+                {
+                    "utf8": "z,b\r\nc,d\r\ne,f\r\n"
+                }
+            ]
+        },
+        {
+            "name": "a column removed from an Excel file",
+            "file": "prices.csv",
+            "bytes": [
+                {
+                    "hex": "efbbbf"
+                },
+                {
+                    "utf8": "Name;Price;Note\r\nApple;1,50;\"Red; sweet\"\r\n"
+                }
+            ],
+            "ops": [["removeColumn", 1]],
+            "saved": [
+                {
+                    "hex": "efbbbf"
+                },
+                {
+                    "utf8": "Name;Note\r\nApple;\"Red; sweet\"\r\n"
+                }
+            ]
+        },
+        {
+            "name": "a column added to a TSV",
+            "file": "data.tsv",
+            "bytes": [
+                {
+                    "utf8": "a\tb\n1\t2\n"
+                }
+            ],
+            "ops": [["insertColumn", 2]],
+            "saved": [
+                {
+                    "utf8": "a\tb\t\n1\t2\t\n"
+                }
+            ]
+        },
+        {
+            "name": "several edits in a row",
+            "file": "notes.csv",
+            "bytes": [
+                {
+                    "utf8": "id,note\r\n1,\"one\ntwo\"\r\n2,x\r\n"
+                }
+            ],
+            "ops": [
+                ["insertColumn", 1],
+                ["set", 0, 1, "when"],
+                ["removeRow", 2],
+                ["set", 1, 2, "a \"b\""]
+            ],
+            "saved": [
+                {
+                    "utf8": "id,when,note\r\n1,,\"a \"\"b\"\"\"\r\n"
+                }
+            ]
+        }
+    ]
+}

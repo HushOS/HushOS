@@ -177,6 +177,18 @@ fn open(bytes: &[u8]) -> TextOpened {
     TextOpened::Editable { format: TextFormat { encoding, line_ending, mixed }, text }
 }
 
+/// The text of bytes that opened for editing in `encoding`, without the byte
+/// order mark and with every line break as it is in the file (the table editor
+/// reads each break's style from it).
+pub(crate) fn decoded_as_is(bytes: &[u8], encoding: TextEncoding) -> Option<String> {
+    match encoding {
+        TextEncoding::Utf8 => std::str::from_utf8(bytes).ok().map(str::to_owned),
+        TextEncoding::Utf8Bom => std::str::from_utf8(bytes.strip_prefix(&UTF8_BOM)?).ok().map(str::to_owned),
+        TextEncoding::Utf16Le => decode_utf16(bytes.strip_prefix(&UTF16_LE_BOM)?, encoding),
+        TextEncoding::Utf16Be => decode_utf16(bytes.strip_prefix(&UTF16_BE_BOM)?, encoding),
+    }
+}
+
 /// UTF-16 code units of `payload`, or `None` for an odd length or a surrogate
 /// without its pair.
 fn decode_utf16(payload: &[u8], encoding: TextEncoding) -> Option<String> {
@@ -307,7 +319,13 @@ fn encode(format: TextFormat, text: &str) -> Vec<u8> {
             other => lines.push(other),
         }
     }
-    match format.encoding {
+    encode_in(format.encoding, lines)
+}
+
+/// Text whose line breaks are already the file's, in `encoding`, its byte order
+/// mark first (the table editor's saves, which choose each break themselves).
+pub(crate) fn encode_in(encoding: TextEncoding, lines: String) -> Vec<u8> {
+    match encoding {
         TextEncoding::Utf8 => lines.into_bytes(),
         TextEncoding::Utf8Bom => [&UTF8_BOM[..], lines.as_bytes()].concat(),
         TextEncoding::Utf16Le => {
@@ -492,7 +510,12 @@ pub fn text_editable_kind(name: String, mime: Option<String>) -> bool {
     if essence == "image/svg+xml" || ext == "svg" {
         return true;
     }
-    if essence == "text/csv" || essence == "text/tab-separated-values" || ext == "csv" || ext == "tsv" {
+    if essence == "text/csv"
+        || essence == "text/tab-separated-values"
+        || ext == "csv"
+        || ext == "tsv"
+        || ext == "tab"
+    {
         return true;
     }
     // The web's previewKindOf, in its order, on the whole recorded type.
