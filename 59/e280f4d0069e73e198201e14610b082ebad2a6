@@ -1,0 +1,75 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_c60e24772e04af::t_a408d9b43a4b98 19,1334-1341
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_c60e24772e04af::t_69c40f07e2f479 2255-2257,2643-2648
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_c60e24772e04af::t_334c0639cd43c3 151-152,809-811
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_c60e24772e04af::t_25be99fda43997 19,451-454,457-464,469-471,2463-2480
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_fe732417ee9cdb::t_570354cb6139ee 3-10,164-168
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_fe732417ee9cdb::t_d91d52a99a72bb 1662-1667
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_c60e24772e04af::t_179e42ea582526 473-476,478,480,487-497,2188-2205
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/RotationTests.swift
+  s_c60e24772e04af::t_3f702488c830ae 352-353,588-591
+apps/web/src/content/security.mdx
+  s_c60e24772e04af::t_031ef79512f8d6 395
+docs/editing-design.md
+  s_c60e24772e04af::t_282f2735e895fb 198-200,202-203,206-207
+docs/self-hosting.md
+  s_c60e24772e04af::t_f068d795e44a69 2562-2564
+e2e/editing-conflicts.spec.ts
+  s_c60e24772e04af::t_a9b6067dbd367e 20,56,81-83,89-91
+packages/db/drizzle/20261201055842_upload_edit_sessions/migration.sql
+  s_c60e24772e04af::t_e78a254b561b69 4
+packages/db/drizzle/20261201055842_upload_edit_sessions/snapshot.json
+  s_c60e24772e04af::t_87609f9abee63a 5,112
+packages/db/src/drive.edit-sessions.test.ts
+  s_c60e24772e04af::t_8f7f73889867a4 249-250,253-257,275,292,310,342,369-441,573-610
+packages/db/src/drive.ts
+  s_c60e24772e04af::t_320195741505fa 1980-1984,1987,2007-2008,2523,2557-2559,2561,2564-2566,2791
+packages/db/src/schema/drive.ts
+  s_c60e24772e04af::t_52ee7f2d884a96 416
+packages/drive/src/server.edit-sessions.test.ts
+  s_c60e24772e04af::t_aa341a91800b0b 140,145-149
+packages/drive/src/server.ts
+  s_c60e24772e04af::t_ee1dd5b373faa1 1608-1612
+packages/drive/src/transfers.test.ts
+  s_c60e24772e04af::t_0f8a02ffcf5bd4 2473,2486,2505,2509-2548
+packages/drive/src/transfers.ts
+  s_dbf64ddced3b62::t_25ba889a08c7da 200,1569-1582,1593-1599
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "59e280f4d0069e73e198201e14610b082ebad2a6",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_dbf64ddced3b62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2310d-98cf-75a1-8f66-437824344cc3",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fe732417ee9cdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b6666194-df82-46a7-a1ef-33e06788ffe9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
