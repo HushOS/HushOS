@@ -3,7 +3,7 @@ import { Await, createFileRoute, Link } from '@tanstack/react-router';
 import type { QueryClient } from '@tanstack/react-query';
 import { cn } from 'cn';
 import { ArrowRightIcon, CheckIcon, CopyIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { preload } from 'react-dom';
 import { DitherGradient } from '@/components/dither-kit/gradient';
 import { Cover } from '@/components/site/cover';
@@ -51,27 +51,26 @@ const catalogueForQuote = createIsomorphicFn()
 
 /*
  * The starting price in the visitor's currency, as the pricing page picks it, or null when the
- * catalogue can't be read or takes longer than PRICE_WAIT_MS.
+ * catalogue can't be read or takes longer than PRICE_WAIT_MS. A catalogue read in time goes into
+ * the query cache, settled, so /pricing reuses it after hydration instead of asking again.
  */
-function quoteStartingPrice(queryClient: QueryClient): Promise<Quote | null> {
-    const quote = Promise.all([
-        catalogueForQuote(queryClient),
-        queryClient.ensureQueryData(localeHintQueryOptions),
-    ]).then(
-        ([catalogue, hint]) => {
-            const currencies = currenciesOf(catalogue.plans);
-            const currency = pickCurrency({
-                hint,
-                available: currencies,
-                fallback: currencies[0] ?? 'usd',
-            });
-            const price = startingPrice(catalogue, currency);
-            return price && { ...price, currency };
-        },
-        () => null,
-    );
+async function quoteStartingPrice(queryClient: QueryClient): Promise<Quote | null> {
     const deadline = new Promise<null>((resolve) => setTimeout(() => resolve(null), PRICE_WAIT_MS));
-    return Promise.race([quote, deadline]);
+    const catalogue = await Promise.race([
+        catalogueForQuote(queryClient).catch(() => null),
+        deadline,
+    ]);
+    if (!catalogue) return null;
+    queryClient.setQueryData(catalogueQueryOptions.queryKey, catalogue);
+    const hint = await queryClient.ensureQueryData(localeHintQueryOptions);
+    const currencies = currenciesOf(catalogue.plans);
+    const currency = pickCurrency({
+        hint,
+        available: currencies,
+        fallback: currencies[0] ?? 'usd',
+    });
+    const price = startingPrice(catalogue, currency);
+    return price && { ...price, currency };
 }
 
 /* The questions as structured data, for answer engines; streamed in with the price. */
@@ -327,9 +326,13 @@ function LandingPage() {
                                 )}
                             </div>
                             {/* What it costs, in one line, streamed in when the catalogue answers. */}
-                            <Await promise={price} fallback={null}>
-                                {(quote) => (quote ? <PriceLine quote={quote} /> : null)}
-                            </Await>
+                            {/* Its own boundary: Await makes one only with a truthy fallback, and
+                                without it a pending price would hold back the whole page. */}
+                            <Suspense fallback={null}>
+                                <Await promise={price}>
+                                    {(quote) => (quote ? <PriceLine quote={quote} /> : null)}
+                                </Await>
+                            </Suspense>
                         </div>
                     </section>
                 </div>
