@@ -13,7 +13,9 @@ name: iOS release
 #
 #   gh workflow run ios-release.yml --ref vX.Y.Z -f action=submit -f whats-new="…"
 #
-# (add -f build=N to submit a re-upload made with HUSHOS_BUILD_NUMBER instead of the tag's build)
+# (add -f build=N to submit a re-upload made with HUSHOS_BUILD_NUMBER instead of the tag's build,
+# and -f supersede=true to withdraw an earlier version still waiting for review and submit this one
+# in its place)
 # which makes the App Store version, writes What's New, attaches the build and submits it
 # (apps/ios/scripts/submit-review.ts). action=dry-run archives and exports without uploading,
 # and reads what a submit would do without changing anything; action=ipa rebuilds only the IPA.
@@ -40,6 +42,13 @@ on:
                 description: What's New in This Version, for submit (may be left out if the version already has it).
                 type: string
                 default: ''
+            supersede:
+                description: >-
+                    For submit: when an earlier version is still only waiting for review (or was
+                    withdrawn or rejected), withdraw it and submit this release in its place, keeping
+                    its What's New after this one's.
+                type: boolean
+                default: false
             build:
                 description: >-
                     The build number to submit, when it isn't the tag's own (a re-upload with
@@ -204,6 +213,12 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 30
         environment: app-store
+        # One App Review submission at a time across every tag: supersede renumbers a version that
+        # another tag's run could be choosing too.
+        concurrency:
+            group: app-store-review
+            cancel-in-progress: false
+            queue: max
         permissions:
             contents: read
         steps:
@@ -221,6 +236,7 @@ jobs:
                   VERSION: ${{ needs.release.outputs.version }}
                   WHATS_NEW: ${{ inputs.whats-new }}
                   BUILD_OVERRIDE: ${{ inputs.build }}
+                  SUPERSEDE: ${{ inputs.supersede && '1' || '0' }}
                   DRY_RUN: ${{ needs.release.outputs.action == 'dry-run' && '1' || '0' }}
               run: |
                   if [[ -z "$KEY_P8" || -z "$ASC_KEY_ID" || -z "$ASC_ISSUER_ID" ]]; then
