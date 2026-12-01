@@ -6,8 +6,8 @@ name: Android release
 # Bundle at the tag (apps/android/scripts/bundle-release.sh) and checks it (check-bundle.sh:
 # the upload key, the version, the phones it reaches against the previous release's APK); the
 # play job puts it on the internal testing track, rolled out to the testers
-# (play-publish.sh); then the apk job builds the APK, attaches it to the GitHub release and
-# writes the notes' Android section (release-apk.sh). Production is a separate, deliberate
+# (play-publish.sh); then the apk job makes the APK from that same checked bundle, attaches it
+# to the GitHub release and writes the notes' Android section (release-apk.sh). Production is a separate, deliberate
 # step, run by hand from the tag once the internal build has been checked on a phone:
 #
 #   gh workflow run android-release.yml --ref vX.Y.Z -f action=promote
@@ -234,8 +234,10 @@ jobs:
                   CODE: ${{ needs.bundle.outputs.code }}
               run: apps/android/scripts/play-publish.sh "$ACTION" "$RUNNER_TEMP/bundle/app-release.aab" "$VERSION" "$CODE"
 
-    # The APK for phones without Google Play, once Play has the bundle, as release-apk.sh does
-    # by hand. Its own job, so a failure here is re-run alone, without a second Play upload.
+    # The APK for phones without Google Play, once Play has the bundle: release-apk.sh makes the
+    # universal APK from the bundle the bundle job checked, with bundletool and the upload key,
+    # rather than building the tag again. Its own job, so a failure here is re-run alone, without
+    # a second Play upload.
     # release-notes-section.sh reads and rewrites the whole body of the release's notes, as
     # release.yml's notes job does for the Server images section: both share one group per
     # release, so neither drops the other's section. This job holds it for its whole build; the
@@ -254,13 +256,20 @@ jobs:
         permissions:
             contents: write
         steps:
-            # release-apk.sh builds the tag in a worktree of its own, and checks it is on main.
+            # Full history: release-apk.sh counts the tag's commits for the versionCode, and
+            # checks the tag is on main.
             - uses: actions/checkout@v7
               with:
                   ref: refs/tags/${{ needs.release.outputs.tag }}
                   fetch-depth: 0
                   persist-credentials: false
             - uses: ./.github/actions/android-toolchain
+              with:
+                  native: 'false'
+            - uses: actions/download-artifact@v8
+              with:
+                  name: app-release-${{ needs.release.outputs.tag }}
+                  path: ${{ runner.temp }}/bundle
             - name: The upload key
               env:
                   KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
@@ -275,13 +284,7 @@ jobs:
                   TAG: ${{ needs.release.outputs.tag }}
                   HUSHOS_UPLOAD_STORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_STORE_PASSWORD }}
                   HUSHOS_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS || 'upload' }}
-                  # Phone notifications: the Firebase app's options (configuration, not secrets; docs/push-relay.md).
-                  # A release build without all four fails (app/build.gradle.kts).
-                  HUSHOS_FIREBASE_PROJECT_ID: ${{ vars.HUSHOS_FIREBASE_PROJECT_ID }}
-                  HUSHOS_FIREBASE_APP_ID: ${{ vars.HUSHOS_FIREBASE_APP_ID }}
-                  HUSHOS_FIREBASE_API_KEY: ${{ vars.HUSHOS_FIREBASE_API_KEY }}
-                  HUSHOS_FIREBASE_SENDER_ID: ${{ vars.HUSHOS_FIREBASE_SENDER_ID }}
-              run: apps/android/scripts/release-apk.sh "$TAG"
+              run: apps/android/scripts/release-apk.sh "$TAG" "$RUNNER_TEMP/bundle/app-release.aab"
 
     # Production: the release of this tag that internal testing holds, to every user once
     # Google's review passes. Play Console shows a device-count review before a production
