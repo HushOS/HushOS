@@ -4,6 +4,7 @@ import {
     DownloadIcon,
     EllipsisIcon,
     EyeIcon,
+    FileArchiveIcon,
     FileImageIcon,
     FileStackIcon,
     FolderOutputIcon,
@@ -129,7 +130,18 @@ export type NodeActions = {
     onPdfPages?: ((nodes: DriveNode[]) => void) | null;
     /* Extract a zip into a new folder beside it: where results may be saved into its folder. */
     onExtract?: ((node: DriveNode) => void) | null;
+    /* Compress a selection into a zip beside it: where results may be saved into its folder. */
+    onCompress?: ((nodes: DriveNode[]) => void) | null;
 };
+
+/* Compress for any selection of files and folders not in the Trash, or null. */
+export function compressEntry(
+    targets: DriveNode[],
+    onCompress: ((nodes: DriveNode[]) => void) | null | undefined,
+): MenuEntry | null {
+    if (!onCompress || targets.length === 0 || targets.some((node) => node.trashedAt)) return null;
+    return { label: 'Compress', icon: FileArchiveIcon, onSelect: () => onCompress(targets) };
+}
 
 /* Extract for one zip, or null. */
 export function extractEntry(
@@ -204,6 +216,8 @@ export function nodeEntries(
     if (pages) open.push(pages);
     const extract = extractEntry(targets, actions.onExtract);
     if (extract) open.push(extract);
+    const compress = compressEntry(targets, actions.onCompress);
+    if (compress) open.push(compress);
     const organise: MenuEntry[] = [];
     if (onRename && !many)
         organise.push({
@@ -468,6 +482,7 @@ export function NodeSelectionBar({
     onImagesPdf,
     onPdfPages,
     onExtract,
+    onCompress,
 }: {
     selection: DriveNode[];
     own: boolean;
@@ -495,6 +510,8 @@ export function NodeSelectionBar({
     onPdfPages?: ((nodes: DriveNode[]) => void) | null;
     /* Extract; absent where results may not be saved here. */
     onExtract?: ((node: DriveNode) => void) | null;
+    /* Compress; absent where results may not be saved here. */
+    onCompress?: ((nodes: DriveNode[]) => void) | null;
 }) {
     // Rows leave the list as each lands in the trash. The bar keeps what it was acting on until
     // the batch is done: its count and its actions (Share and Rename would appear for the last
@@ -509,11 +526,13 @@ export function NodeSelectionBar({
     const convert = convertEntry(items, onImagesPdf);
     const pages = pdfPagesEntry(items, onPdfPages);
     const extract = extractEntry(items, onExtract);
+    const compress = compressEntry(items, onCompress);
     /* What More holds on a wide screen: Convert, Edit pages, Colour, Versions, Info, Select all. */
     const moreWide =
         Boolean(convert) ||
         Boolean(pages) ||
         Boolean(extract) ||
+        Boolean(compress) ||
         canColour ||
         items.length === 1 ||
         !allSelected;
@@ -630,6 +649,11 @@ export function NodeSelectionBar({
                     {extract && (
                         <DropdownMenuItem onClick={extract.onSelect}>
                             <FolderOutputIcon aria-hidden="true" /> {extract.label}
+                        </DropdownMenuItem>
+                    )}
+                    {compress && (
+                        <DropdownMenuItem onClick={compress.onSelect}>
+                            <FileArchiveIcon aria-hidden="true" /> {compress.label}
                         </DropdownMenuItem>
                     )}
                     {canColour && (

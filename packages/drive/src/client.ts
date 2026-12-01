@@ -1070,6 +1070,29 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     }
 
     /*
+     * A folder's children a page at a time, each page opened before the next is asked for, with
+     * the folder the server says it listed: a walk that counts as it goes (Compress) stops between
+     * pages, at a cap or when it is closed, rather than after every page of a folder far past them.
+     * `folder` is a node this client listed, its workspace known, so no share is mounted to find it.
+     */
+    async function* folderPages(
+        folder: Pick<DriveNode, 'id' | 'workspaceId'>,
+        signal?: AbortSignal,
+    ): AsyncGenerator<{ folder: NodeView; children: DriveNode[] }> {
+        let cursor: string | undefined;
+        let chained = false;
+        do {
+            signal?.throwIfAborted();
+            const page = await api.children(folder.workspaceId, folder.id, cursor);
+            signal?.throwIfAborted();
+            if (!chained) await decorate([...page.ancestors, page.folder]);
+            chained = true;
+            yield { folder: page.folder, children: await decorate(page.children) };
+            cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+    }
+
+    /*
      * Creates a chain of folders under `parent`: ["one", "two", "three"] becomes
      * one/two/three in a single request, each wrapped under the one before it.
      * `signAs` is the statement their names are signed with (see
@@ -2401,6 +2424,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         openNode,
         exportKeys,
         listFolder,
+        folderPages,
         /*
          * Who wrote these rows' records, checked now against the trust (or the family's members) as
          * it is at this moment, never the verdict a row carried from when it was listed: what a copy

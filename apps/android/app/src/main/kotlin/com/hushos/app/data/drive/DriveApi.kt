@@ -86,13 +86,15 @@ data class VersionView(
     val contentSuite: UInt, val chunkCount: Int, val contentNonce: String, val plaintextSize: String?,
     /* The account that sealed the content-key envelope and its signature; null before signatures (and the signer on link routes). */
     val signer: Signer? = null, val signature: String? = null,
+    /* Whether the store holds the version's bytes: `missing` when the server found them gone. */
+    val objectStatus: String? = null,
 ) {
     companion object {
         fun from(json: JSONObject) = VersionView(
             json.getString("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), json.getString("status"),
             json.getInt("contentSuite").toUInt(), json.getInt("chunkCount"), json.getString("contentNonce"),
             json.optString("plaintextSize").takeIf { !json.isNull("plaintextSize") },
-            Signer.from(json.optJSONObject("signer")), json.nullableString("signature"),
+            Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus"),
         )
     }
 }

@@ -1,0 +1,435 @@
+{
+    "about": "What Compress makes of a selection (docs/file-tools-design.md, feature (f)), held on the web (apps/web/src/lib/compress/format.test.ts) and in the core (crates/hushos-core/src/tools/compress/tests.rs). `plans`: items as walked (each after its folder, `parent` an earlier item) and the entries the plan makes, or its refusal; `most` is the zip's length were every file stored. `zips`: selections of stored entries only, whose exact bytes do not depend on a deflater, written by compress.py's own writer and read back by Python's zipfile. `names`: the zip's name before the next free number. `stores`: whether a file of that name is stored rather than deflated. Written by compress.py; never edit by hand.",
+    "plans": [
+        {
+            "name": "tree",
+            "items": [
+                {
+                    "parent": null,
+                    "name": "Trip",
+                    "folder": true,
+                    "size": 0,
+                    "modifiedMillis": 1717236000000,
+                    "offsetSeconds": 7200
+                },
+                {
+                    "parent": 0,
+                    "name": "notes.txt",
+                    "folder": false,
+                    "size": 120,
+                    "modifiedMillis": 1717236000000,
+                    "offsetSeconds": 7200
+                },
+                {
+                    "parent": 0,
+                    "name": "photo.JPG",
+                    "folder": false,
+                    "size": 2000,
+                    "modifiedMillis": 1717236000000,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": 0,
+                    "name": "empty",
+                    "folder": true,
+                    "size": 0,
+                    "modifiedMillis": null,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": 0,
+                    "name": "Notes.TXT",
+                    "folder": false,
+                    "size": 5,
+                    "modifiedMillis": 0,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": 0,
+                    "name": "back\\slash.md",
+                    "folder": false,
+                    "size": 3,
+                    "modifiedMillis": -1000,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": null,
+                    "name": "café.txt",
+                    "folder": false,
+                    "size": 10,
+                    "modifiedMillis": 315532799000,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": 0,
+                    "name": "sub",
+                    "folder": true,
+                    "size": 0,
+                    "modifiedMillis": 1717236000000,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": 7,
+                    "name": "deep.pdf",
+                    "folder": false,
+                    "size": 1,
+                    "modifiedMillis": 1717236000000,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": 7,
+                    "name": "Deep.pdf",
+                    "folder": false,
+                    "size": 1,
+                    "modifiedMillis": 1717236000000,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": 7,
+                    "name": "deep (2).pdf",
+                    "folder": false,
+                    "size": 1,
+                    "modifiedMillis": null,
+                    "offsetSeconds": 0
+                }
+            ],
+            "outcome": "ok",
+            "entries": [
+                {
+                    "path": "Trip",
+                    "folder": true,
+                    "size": 0,
+                    "stored": true,
+                    "dos": 1489068032,
+                    "mtime": 1717236000
+                },
+                {
+                    "path": "Trip/notes.txt",
+                    "folder": false,
+                    "size": 120,
+                    "stored": false,
+                    "dos": 1489068032,
+                    "mtime": 1717236000
+                },
+                {
+                    "path": "Trip/photo.JPG",
+                    "folder": false,
+                    "size": 2000,
+                    "stored": true,
+                    "dos": 1489063936,
+                    "mtime": 1717236000
+                },
+                {
+                    "path": "Trip/empty",
+                    "folder": true,
+                    "size": 0,
+                    "stored": true,
+                    "dos": 2162688,
+                    "mtime": null
+                },
+                {
+                    "path": "Trip/Notes (2).TXT",
+                    "folder": false,
+                    "size": 5,
+                    "stored": false,
+                    "dos": 2162688,
+                    "mtime": 0
+                },
+                {
+                    "path": "Trip/back_slash.md",
+                    "folder": false,
+                    "size": 3,
+                    "stored": false,
+                    "dos": 2162688,
+                    "mtime": null
+                },
+                {
+                    "path": "café.txt",
+                    "folder": false,
+                    "size": 10,
+                    "stored": false,
+                    "dos": 2162688,
+                    "mtime": 315532799
+                },
+                {
+                    "path": "Trip/sub",
+                    "folder": true,
+                    "size": 0,
+                    "stored": true,
+                    "dos": 1489063936,
+                    "mtime": 1717236000
+                },
+                {
+                    "path": "Trip/sub/deep.pdf",
+                    "folder": false,
+                    "size": 1,
+                    "stored": true,
+                    "dos": 1489063936,
+                    "mtime": 1717236000
+                },
+                {
+                    "path": "Trip/sub/Deep (2).pdf",
+                    "folder": false,
+                    "size": 1,
+                    "stored": true,
+                    "dos": 1489063936,
+                    "mtime": 1717236000
+                },
+                {
+                    "path": "Trip/sub/deep (2) (2).pdf",
+                    "folder": false,
+                    "size": 1,
+                    "stored": true,
+                    "dos": 2162688,
+                    "mtime": null
+                }
+            ],
+            "files": 8,
+            "folders": 3,
+            "total": 2141,
+            "most": 3465
+        },
+        {
+            "name": "nothing",
+            "items": [],
+            "outcome": "empty"
+        },
+        {
+            "name": "a child before its folder",
+            "items": [
+                {
+                    "parent": 1,
+                    "name": "a.txt",
+                    "folder": false,
+                    "size": 1,
+                    "modifiedMillis": null,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": null,
+                    "name": "f",
+                    "folder": true,
+                    "size": 0,
+                    "modifiedMillis": null,
+                    "offsetSeconds": 0
+                }
+            ],
+            "outcome": "damaged"
+        },
+        {
+            "name": "a file as a folder",
+            "items": [
+                {
+                    "parent": null,
+                    "name": "a.txt",
+                    "folder": false,
+                    "size": 1,
+                    "modifiedMillis": null,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": 0,
+                    "name": "b.txt",
+                    "folder": false,
+                    "size": 1,
+                    "modifiedMillis": null,
+                    "offsetSeconds": 0
+                }
+            ],
+            "outcome": "damaged"
+        },
+        {
+            "name": "one byte past 1 GiB",
+            "items": [
+                {
+                    "parent": null,
+                    "name": "a.bin",
+                    "folder": false,
+                    "size": 536870912,
+                    "modifiedMillis": null,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": null,
+                    "name": "b.bin",
+                    "folder": false,
+                    "size": 536870913,
+                    "modifiedMillis": null,
+                    "offsetSeconds": 0
+                }
+            ],
+            "outcome": "too-large"
+        },
+        {
+            "name": "exactly 1 GiB",
+            "items": [
+                {
+                    "parent": null,
+                    "name": "a.bin",
+                    "folder": false,
+                    "size": 536870912,
+                    "modifiedMillis": null,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": null,
+                    "name": "b.bin",
+                    "folder": false,
+                    "size": 536870912,
+                    "modifiedMillis": null,
+                    "offsetSeconds": 0
+                }
+            ],
+            "outcome": "ok",
+            "entries": [
+                {
+                    "path": "a.bin",
+                    "folder": false,
+                    "size": 536870912,
+                    "stored": false,
+                    "dos": 2162688,
+                    "mtime": null
+                },
+                {
+                    "path": "b.bin",
+                    "folder": false,
+                    "size": 536870912,
+                    "stored": false,
+                    "dos": 2162688,
+                    "mtime": null
+                }
+            ],
+            "files": 2,
+            "folders": 0,
+            "total": 1073741824,
+            "most": 1073742018
+        }
+    ],
+    "zips": [
+        {
+            "name": "stored",
+            "items": [
+                {
+                    "parent": null,
+                    "name": "Album",
+                    "folder": true,
+                    "size": 0,
+                    "modifiedMillis": 1717236000000,
+                    "offsetSeconds": -18000
+                },
+                {
+                    "parent": 0,
+                    "name": "a.jpg",
+                    "folder": false,
+                    "size": 107,
+                    "modifiedMillis": 1717236000000,
+                    "offsetSeconds": 3600
+                },
+                {
+                    "parent": 0,
+                    "name": "empty",
+                    "folder": true,
+                    "size": 0,
+                    "modifiedMillis": null,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": 0,
+                    "name": "über.PNG",
+                    "folder": false,
+                    "size": 333,
+                    "modifiedMillis": 315532799000,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": null,
+                    "name": "readme.pdf",
+                    "folder": false,
+                    "size": 42,
+                    "modifiedMillis": 1717236000000,
+                    "offsetSeconds": 0
+                },
+                {
+                    "parent": null,
+                    "name": "zero.txt",
+                    "folder": false,
+                    "size": 0,
+                    "modifiedMillis": 1717236000000,
+                    "offsetSeconds": 0
+                }
+            ],
+            "contents": [
+                null,
+                "/9j/4CBub3QgcmVhbGx5IGEgSlBFRywgc3RvcmVkIGJ5IGl0cyBuYW1lIEhVU0hPUy1DQU5BUlktWklQLTViMWU5YwoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo=",
+                null,
+                "iVBORw0KGgogSFVTSE9TLUNBTkFSWS1aSVAtNWIxZTljICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg",
+                "JVBERi0xLjcKJSBIVVNIT1MtQ0FOQVJZLVpJUC01YjFlOWMKJSVFT0YK",
+                ""
+            ],
+            "length": 1174,
+            "sha256": "3c2725a0cd126498be92f0f0570d0edab8892824ea3034a11cc84ce36e389522",
+            "base64": "UEsDBBQAAAgAAAAowVgAAAAAAAAAAAAAAAAGAAkAQWxidW0vVVQFAAEg8VpmUEsDBBQAAAgAAABYwVihDf/vawAAAGsAAAALAAkAQWxidW0vYS5qcGdVVAUAASDxWmb/2P/gIG5vdCByZWFsbHkgYSBKUEVHLCBzdG9yZWQgYnkgaXRzIG5hbWUgSFVTSE9TLUNBTkFSWS1aSVAtNWIxZTljCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKClBLAwQUAAAIAAAAACEAAAAAAAAAAAAAAAAADAAAAEFsYnVtL2VtcHR5L1BLAwQUAAAIAAAAACEAot0rpk0BAABNAQAADwAJAEFsYnVtL8O8YmVyLlBOR1VUBQAB/6XOEolQTkcNChoKIEhVU0hPUy1DQU5BUlktWklQLTViMWU5YyAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIFBLAwQUAAAIAAAAUMFYc7yGnSoAAAAqAAAACgAJAHJlYWRtZS5wZGZVVAUAASDxWmYlUERGLTEuNwolIEhVU0hPUy1DQU5BUlktWklQLTViMWU5YwolJUVPRgpQSwMEFAAACAAAAFDBWAAAAAAAAAAAAAAAAAgACQB6ZXJvLnR4dFVUBQABIPFaZlBLAQIUAxQAAAgAAAAowVgAAAAAAAAAAAAAAAAGAAkAAAAAAAAAEADtQQAAAABBbGJ1bS9VVAUAASDxWmZQSwECFAMUAAAIAAAAWMFYoQ3/72sAAABrAAAACwAJAAAAAAAAAAAApIEtAAAAQWxidW0vYS5qcGdVVAUAASDxWmZQSwECFAMUAAAIAAAAACEAAAAAAAAAAAAAAAAADAAAAAAAAAAAABAA7UHKAAAAQWxidW0vZW1wdHkvUEsBAhQDFAAACAAAAAAhAKLdK6ZNAQAATQEAAA8ACQAAAAAAAAAAAKSB9AAAAEFsYnVtL8O8YmVyLlBOR1VUBQAB/6XOElBLAQIUAxQAAAgAAABQwVhzvIadKgAAACoAAAAKAAkAAAAAAAAAAACkgXcCAAByZWFkbWUucGRmVVQFAAEg8VpmUEsBAhQDFAAACAAAAFDBWAAAAAAAAAAAAAAAAAgACQAAAAAAAAAAAKSB0gIAAHplcm8udHh0VVQFAAEg8VpmUEsFBgAAAAAGAAYAfwEAAAEDAAAAAA=="
+        }
+    ],
+    "names": [
+        {
+            "items": ["Report.pdf"],
+            "folder": "Work",
+            "zip": "Report.pdf.zip"
+        },
+        {
+            "items": ["Photos"],
+            "folder": null,
+            "zip": "Photos.zip"
+        },
+        {
+            "items": ["a.txt", "b.txt"],
+            "folder": "Work",
+            "zip": "Work.zip"
+        },
+        {
+            "items": ["a.txt", "b.txt"],
+            "folder": null,
+            "zip": "HushOS files.zip"
+        },
+        {
+            "items": ["a.txt", "b.txt"],
+            "folder": "",
+            "zip": "HushOS files.zip"
+        },
+        {
+            "items": [
+                "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+            ],
+            "folder": null,
+            "zip": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé.zip"
+        },
+        {
+            "items": ["a.txt", "b.txt"],
+            "folder": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "zip": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.zip"
+        },
+        {
+            "items": [
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            ],
+            "folder": null,
+            "zip": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.zip"
+        }
+    ],
+    "stores": {
+        "IMG_0001.HEIC": true,
+        "song.mp3": true,
+        "clip.MOV": true,
+        "bundle.zip": true,
+        "site.tar.gz": true,
+        "paper.pdf": true,
+        "letter.docx": true,
+        "notes.txt": false,
+        "data.csv": false,
+        "image.bmp": false,
+        "Makefile": false,
+        ".jpg": false,
+        "jpg": false
+    }
+}

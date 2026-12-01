@@ -177,12 +177,14 @@ class FakeDrive : AutoCloseable {
         var previous: Triple<String, Long, Long>? = null
         /* What a family folder's walk kept of the metadata's writer, served as `metadataRekey`. */
         var metadataRekey: JSONObject? = null
+        /* The envelope suite served: a later one is a row this app can't open (NewerFormat). */
+        var envelopeSuite: Int = ENVELOPE_SUITE
 
         fun json(): JSONObject = JSONObject().put("id", id).put("workspaceId", workspaceId).put("parentId", parentId ?: JSONObject.NULL).put("kind", kind)
             .put("keyEpoch", keyEpoch).put("parentKeyEpoch", parentKeyEpoch).put("keyEnvelope", keyEnvelope)
             .put("metadataVersion", metadataVersion).put("metadataEnvelope", metadataEnvelope).put("currentVersion", version?.json() ?: JSONObject.NULL)
             .put("trashedAt", trashedAt ?: JSONObject.NULL).put("createdAt", "2026-10-01T00:00:00Z").put("updatedAt", "2026-10-01T00:00:00Z")
-            .put("changeSeq", changeSeq).put("envelopeSuite", ENVELOPE_SUITE)
+            .put("changeSeq", changeSeq).put("envelopeSuite", envelopeSuite)
             .put("metadataSigner", JSONObject().put("id", signer)).put("metadataSignature", signature.ifEmpty { null } ?: JSONObject.NULL)
             .put("metadataRekey", metadataRekey ?: JSONObject.NULL)
             .apply {

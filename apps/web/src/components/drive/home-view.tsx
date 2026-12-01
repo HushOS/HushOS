@@ -83,6 +83,11 @@ function folderLink(rootId: string, folderId: string) {
 }
 
 // One PDF's dialog arrives when it is first asked for, not with Home.
+const CompressDialog = lazy(() =>
+    import('@/components/drive/dialogs/compress-dialog').then((m) => ({
+        default: m.CompressDialog,
+    })),
+);
 const ExtractDialog = lazy(() =>
     import('@/components/drive/dialogs/extract-dialog').then((m) => ({
         default: m.ExtractDialog,
@@ -161,6 +166,11 @@ export function HomeView() {
     const [extractFor, setExtractFor] = useState<{ folder: DriveNode; archive: DriveNode } | null>(
         null,
     );
+    const [compressFor, setCompressFor] = useState<{
+        folder: DriveNode;
+        name: string;
+        nodes: DriveNode[];
+    } | null>(null);
     const [moving, setMoving] = useState<DriveNode[] | null>(null);
     const [copying, setCopying] = useState<DriveNode[] | null>(null);
     const [versionsOf, setVersionsOf] = useState<DriveNode | null>(null);
@@ -197,7 +207,8 @@ export function HomeView() {
         // One PDF's and Edit pages' dialogs: Delete or Enter there acts on their controls, never the files behind.
         pdfFor !== null ||
         pagesFor !== null ||
-        extractFor !== null
+        extractFor !== null ||
+        compressFor !== null
     );
 
     const access = useAccessIndex(true);
@@ -408,7 +419,36 @@ export function HomeView() {
         onImagesPdf: (nodes) => void onePdf(nodes),
         onPdfPages: (nodes) => void editPages(nodes),
         onExtract: (node) => void extract(node),
+        onCompress: (nodes) => void compress(nodes),
     };
+    /* Compress from Home: into the folder the items are in, all of them in that one folder. */
+    async function compress(nodes: DriveNode[]) {
+        const [first] = nodes;
+        if (!first?.parentId) return;
+        if (
+            nodes.some(
+                (node) =>
+                    node.parentId !== first.parentId || node.workspaceId !== first.workspaceId,
+            )
+        ) {
+            const { compressWords } = await import('@/lib/compress/words');
+            toast.add({ type: 'error', title: compressWords.mixedFolders });
+            return;
+        }
+        try {
+            const listing = await queryClient.fetchQuery(
+                folderQueryOptions(first.parentId, first.workspaceId),
+            );
+            const target = listing.folder;
+            setCompressFor({
+                folder: target,
+                name: target.parentId === null ? 'My files' : target.name,
+                nodes,
+            });
+        } catch (error) {
+            toast.add({ type: 'error', title: driveError(error) });
+        }
+    }
     /* Extract from Home: into the folder the archive is in (the catalogue holds only one's own). */
     async function extract(node: DriveNode) {
         if (!node.parentId) return;
@@ -796,7 +836,35 @@ export function HomeView() {
                     onImagesPdf={(nodes) => void onePdf(nodes)}
                     onPdfPages={(nodes) => void editPages(nodes)}
                     onExtract={(node) => void extract(node)}
+                    onCompress={(nodes) => void compress(nodes)}
                 />
+            )}
+            {compressFor && (
+                <Suspense fallback={null}>
+                    <CompressDialog
+                        folder={compressFor.folder}
+                        folderTitle={
+                            compressFor.folder.parentId === null ? null : compressFor.folder.name
+                        }
+                        nodes={compressFor.nodes}
+                        onOpenChange={(open) => !open && setCompressFor(null)}
+                        onCompress={({ walked, name }) => {
+                            const { folder: into, name: folderName } = compressFor;
+                            clear();
+                            // A lock while the engine loads drops this start before it names anything.
+                            const from = toolRunRows.epoch();
+                            void import('@/lib/compress/make').then(({ compressSelection }) => {
+                                if (toolRunRows.epoch() !== from) return;
+                                void compressSelection(queryClient, {
+                                    folder: into,
+                                    folderName,
+                                    walked,
+                                    name,
+                                });
+                            });
+                        }}
+                    />
+                </Suspense>
             )}
             {extractFor && (
                 <Suspense fallback={null}>

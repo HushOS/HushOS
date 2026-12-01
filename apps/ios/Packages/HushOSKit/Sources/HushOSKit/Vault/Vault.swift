@@ -314,7 +314,7 @@ public actor Vault {
         try? data.write(to: indexURL, options: .atomic)
     }
 
-    private func remember(_ listing: Listing) {
+    func remember(_ listing: Listing) {
         var changed = false
         // A newer row kept over an older one in this listing keeps its own parent (a move this listing doesn't know of).
         func kept(_ node: NodeView) -> Bool { opened[node.ref].map { !node.isOlder(than: $0.node) } ?? true }
