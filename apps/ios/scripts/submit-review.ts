@@ -162,7 +162,7 @@ const EDITABLE = [
 ];
 const busy = versions.find((v) => IN_REVIEW.includes(state(v)));
 // Never this release itself (a second run would only lose its place in the queue), nor a later one.
-if (busy && named(busy) === version)
+if (busy && compare(named(busy), version) === 0)
     throw new Error(
         `Version ${version} is already ${state(busy)}; nothing changed. To send it another build, remove it from review in App Store Connect first.`,
     );
@@ -208,7 +208,12 @@ if (target && ['READY_FOR_SALE', 'READY_FOR_DISTRIBUTION'].includes(state(target
 // Another unreleased version (the one superseded, or one withdrawn or rejected earlier) becomes
 // this release's: App Store Connect refuses a new version beside it.
 const stale = target ? undefined : (busy ?? versions.find((v) => EDITABLE.includes(state(v))));
-if (stale && compare(named(stale), version) > 0)
+// A version never submitted may be a draft someone is still writing: it is never taken over.
+if (stale && state(stale) === 'PREPARE_FOR_SUBMISSION')
+    throw new Error(
+        `Version ${named(stale)} is a draft (PREPARE_FOR_SUBMISSION), and App Store Connect makes no new version beside it; submit, rename or remove it in App Store Connect first.`,
+    );
+if (stale && compare(named(stale), version) >= 0)
     throw new Error(
         `Version ${named(stale)}, later than ${version}, is ${state(stale)}; ${version} is not submitted.`,
     );
@@ -314,7 +319,8 @@ if (stale)
                 data: {
                     type: 'appStoreVersions',
                     id: stale.id,
-                    attributes: { versionString: version },
+                    // Released once approved, as a version made here would be.
+                    attributes: { versionString: version, releaseType: 'AFTER_APPROVAL' },
                 },
             },
         )) ?? stale;

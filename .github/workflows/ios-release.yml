@@ -218,6 +218,7 @@ jobs:
         concurrency:
             group: app-store-review
             cancel-in-progress: false
+            queue: max
         permissions:
             contents: read
         steps:
