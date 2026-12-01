@@ -167,7 +167,7 @@ export const comparisons: Comparison[] = [
                 hushos: HUSHOS.editing,
                 other: {
                     short: 'Docs, Sheets and Slides.',
-                    detail: 'Built in, for writing together at the same time. Google can read them.',
+                    detail: 'Built in, for writing together at the same time. Google can read them, unless a Workspace administrator turned on client-side encryption.',
                 },
             },
             {
@@ -346,7 +346,7 @@ export const comparisons: Comparison[] = [
                 hushos: HUSHOS.sharing,
                 other: {
                     short: 'With people, or by link.',
-                    detail: 'Passwords and expiry on Professional and team plans, not on Plus or Family. Dropbox can read what you share.',
+                    detail: 'Passwords and expiry on Professional, Essentials and team plans, not on Plus or Family. Dropbox can read what you share.',
                 },
             },
             {
@@ -695,7 +695,7 @@ export const comparisons: Comparison[] = [
             {
                 topic: 'Editing',
                 hushos: HUSHOS.editing,
-                other: { short: 'Text files, in the phone apps.' },
+                other: { short: 'Text files.' },
             },
             {
                 topic: 'Company',

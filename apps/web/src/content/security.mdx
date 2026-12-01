@@ -139,7 +139,7 @@ When you sign up, your device makes the key for your account. Your password lock
 
 Your device also makes your identity keys, which are what other people lock things to when they share with you, and a key for your workspace. Every folder and file hangs off the workspace key, each with a key of its own.
 
-A browser or phone you sign in on remembers your account key, so it opens without your password next time, until you sign out. On a phone, files you keep for use without a connection are stored there unlocked, inside HushOS’s own storage, so anyone who can use your unlocked phone can open them.
+A browser or phone you sign in on remembers your account key, so it opens without your password next time. A browser forgets it when you lock HushOS or sign out; a phone, when you sign out. On a phone, files you keep for use without a connection are stored there unlocked, inside HushOS’s own storage, so anyone who can use your unlocked phone can open them.
 
 <Exact>
 
@@ -272,11 +272,11 @@ Folder and file keys hang off the workspace key, not off your account key. That 
         ],
         [
             'Backups',
-            'Nothing HushOS keeps for your account goes into an iCloud, Google or computer backup, or a transfer to a new phone. A new phone signs in as a new device',
+            'HushOS keeps its files for your account out of iCloud, Google and computer backups and transfers to a new phone. On iPhone, an encrypted computer backup can hold its keychain items, which only that same iPhone can restore. A new phone signs in as a new device',
         ],
         [
             'Signing out',
-            'Deletes the session, the remembered unlock, the device key, the tree mirror, kept and opened files, waiting uploads, drafts, rollback marks, family records and recent searches, ends the phone’s notifications, and takes HushOS out of the Files app. The server’s address and display settings (sort order, list or grid) stay. Another account signing in deletes the last one’s first. A session that ends without signing out, after 30 days unused say, keeps the remembered unlock and kept files for when you sign back in; removing the phone in Your devices deletes them the next time it checks in',
+            'Deletes the session, the remembered unlock, the device key, the tree mirror, kept and opened files, waiting uploads, drafts, rollback marks, family records and recent searches, ends the phone’s notifications, and closes HushOS in the Files app. The server’s address and display settings (sort order, list or grid) stay. Another account signing in deletes the last one’s first. A session that ends without signing out, after 30 days unused say, keeps the remembered unlock and kept files for when you sign back in; removing the phone in Your devices deletes them the next time it checks in',
         ],
     ]}
 />
@@ -656,7 +656,7 @@ Every page carries a Content Security Policy: scripts run only from the app’s 
 - If you lose your password, your recovery phrase and every browser or phone that remembers you, your files are gone. Nobody can get them back, including us.
 - Someone who downloaded a file while they had access keeps that copy. Stopping a share protects what comes next; it can’t reach into someone else’s device.
 - Signing out other browsers, or removing a device, takes effect when they next check in with the server. It can’t erase keys or files a device already holds offline.
-- HushOS has no lock of its own on a phone or in a browser that remembers you: anyone who can use your unlocked phone or computer can open your drive. On a phone, files you keep for use offline, and copies of files you open, are stored decrypted, protected by the phone’s own encryption rather than by HushOS.
+- The phone apps have no lock of their own: anyone who can use your unlocked phone can open your drive. On a phone, files you keep for use offline, and copies of files you open, are stored decrypted, protected by the phone’s own encryption rather than by HushOS. In a browser, Lock on this browser, in the account menu, makes HushOS ask for your password again; until you lock it, anyone at your unlocked computer can open your drive there.
 - Replacing your recovery phrase stops the old one from resetting your password. A recovery kit you downloaded earlier still holds the old phrase and your account key as it was then, so it can still open that key offline. Password resets and a new recovery phrase keep the same account key; only replacing the account key makes a different one.
 - Replacing your account key can’t erase old locked copies, or take back private identity keys someone already pulled out of an older key bundle.
 - The server sees what’s listed above: your email, padded sizes, times, who wrote each change and how your folders nest. Padding hides a file’s exact size, not roughly how big it is.

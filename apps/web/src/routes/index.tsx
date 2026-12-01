@@ -106,7 +106,7 @@ const faq = [
     },
     {
         q: 'Can my family share a plan?',
-        a: 'Yes. Up to 20 people share one plan’s storage, for their own files and the family’s folders. Everyone’s own files stay private to them, even from the person who pays.',
+        a: 'Yes, at hushos.com. Up to 20 people share one plan’s storage, for their own files and the family’s folders. Everyone’s own files stay private to them, even from the person who pays. A server someone runs themselves may not offer family plans.',
     },
     {
         q: 'Can I add a second step to signing in?',

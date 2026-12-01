@@ -50,11 +50,11 @@ export const Route = createFileRoute('/llms.txt')({
 ## Key facts
 
 - HushOS Drive: folders, resumable uploads, previews (images, PDF, video, audio, Markdown, code, Word, spreadsheets, CSV), versions, trash, a grid with thumbnails, folder colours, tags, and search that runs on the device.
-- Apps: the web, and native iPhone (App Store, iOS 26 and later) and Android (Google Play) apps that do everything the web does, plus offline files, HushOS in the phone's Files app, saving from the share menu, and Scan document. No desktop apps yet.
+- Apps: the web, and native iPhone (App Store, iOS 26 and later) and Android (Google Play) apps with the same folders, sharing, links, families, editing and file tools as the web, plus offline files, HushOS in the phone's Files app, saving from the share menu, and Scan document. No desktop apps yet.
 - Editing and file tools, all on the device: edit text, code and Markdown (each save is a new encrypted version); rotate, reorder, remove, split and merge PDF pages; make one PDF from photos; browse zip archives and extract them into a folder.
-- Family plans: up to 20 people share one plan's storage, which covers everyone's own files and the family's folders. Everyone's own files stay private to them.
+- Family plans, on servers that offer them, including hushos.com: up to 20 people share one plan's storage, which covers everyone's own files and the family's folders. Everyone's own files stay private to them.
 - Two-step sign-in: after the password, a passkey or security key, an authenticator code, an approval on another signed-in device, one of ten backup codes, or the recovery phrase.
-- Notifications for new sign-ins, removed devices, shares and family invitations, in the browser and on phones. A push carries only a random event ID, encrypted to the device.
+- Notifications for new sign-ins, removed devices, shares and family invitations, in the browser and on phones. A push carries only a random event ID (encrypted to the browser on the web); the device fetches the event itself and writes the words.
 - Sharing: a folder or file can be shared with another HushOS account as viewer or editor, or by a link that needs no account, with an optional password and expiry. Shares between accounts are sealed with X25519 and ML-KEM-768 together and signed with Ed25519 and ML-DSA-65. Stopping a share or link rotates the keys beneath it.
 - Anyone who can see shared content can report it; operators triage reports, remove content, and can file with authorities. Privacy is not a shield for abuse.
 - Sign-in uses OPAQUE, a password-authenticated key exchange. The server never receives the password, not even a hash of it.
