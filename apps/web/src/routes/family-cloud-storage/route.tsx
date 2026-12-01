@@ -92,7 +92,7 @@ function FamilyComparePage() {
             people: `${plan.includedMembers}, up to ${plan.maxMembers} at ${dollars(price.perMember)} a year each`,
             storage: formatQuota(plan.quotaBytes),
             year: dollars(price.base),
-            reads: 'No.',
+            reads: 'No. Family folders too, once members have checked each other.',
             hushos: true,
         })),
         ...otherFamilyPlans.map((plan) => ({
@@ -261,7 +261,7 @@ function FamilyComparePage() {
                                 {dollars(six)} a year for {formatQuota(first.plan.quotaBytes)}. The
                                 same six on iCloud+ 2 TB pay {dollars(icloud.perYear)}, and Apple
                                 can read each person’s files unless they turn on Advanced Data
-                                Protection, and the shared folders unless all six do.
+                                Protection, and shared folders unless everyone in them has.
                             </p>
                             <p>
                                 Sync.com, Tresorit, Filen, Internxt and MEGA keep files private but
@@ -282,7 +282,7 @@ function FamilyComparePage() {
                     <ul className="flex flex-col">
                         {[
                             `Everyone in the family uses an iPhone or a Mac and will turn on Advanced Data Protection. iCloud+ also backs up the phones and syncs photos, with nothing to install.`,
-                            `Six people need ${proton.storage} or more, and you want mail, calendar and a password manager in the same private account. Proton Family does all of that.`,
+                            `Six people need up to ${proton.storage}, and you want mail, calendar and a password manager in the same private account. Proton Family does all of that.`,
                             `You want a folder on your computer that stays in sync. HushOS has iPhone and Android apps and the web, and no desktop app yet.`,
                         ].map((item) => (
                             <li
