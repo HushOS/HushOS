@@ -26,12 +26,16 @@ import { Button } from '@/components/ui/button';
 import { formatDate, posts } from '@/lib/site/content';
 import {
     catalogueQueryOptions,
+    getLocaleHintServerFn,
     localeHintQueryOptions,
     readCatalogue,
 } from '@/lib/billing/billing';
 import { createIsomorphicFn } from '@tanstack/react-start';
 import { type HomeQuote, quoteWithin } from '@/lib/billing/home-quote';
 import { moneyFontLinks } from '@/lib/platform/fonts';
+
+/* The price line's box, the same while it loads: two lines on a phone, where it wraps, one above. */
+const PRICE_LINE = 'min-h-[3em] text-[15px] leading-normal sm:min-h-[1.5em]';
 
 /* How long the price line may take before it is left out; the rest of the page never waits. */
 const PRICE_WAIT_MS = 1_500;
@@ -46,11 +50,16 @@ const catalogueForQuote = createIsomorphicFn()
     .server((_queryClient: QueryClient) => readCatalogue())
     .client((queryClient: QueryClient) => queryClient.ensureQueryData(catalogueQueryOptions));
 
+/* The visitor's locale for the quote, kept out of the query cache on the server for the same reason. */
+const hintForQuote = createIsomorphicFn()
+    .server((_queryClient: QueryClient) => getLocaleHintServerFn())
+    .client((queryClient: QueryClient) => queryClient.ensureQueryData(localeHintQueryOptions));
+
 const quoteStartingPrice = (queryClient: QueryClient) =>
     quoteWithin(
         {
             catalogue: () => catalogueForQuote(queryClient),
-            hint: () => queryClient.ensureQueryData(localeHintQueryOptions),
+            hint: () => hintForQuote(queryClient),
         },
         PRICE_WAIT_MS,
     );
@@ -328,7 +337,14 @@ function LandingPage() {
                             {/* What it costs, in one line, streamed in when the catalogue answers. */}
                             {/* Its own boundary: Await makes one only with a truthy fallback, and
                                 without it a pending price would hold back the whole page. */}
-                            <Suspense fallback={null}>
+                            {/* The line's height is kept while it loads, so a late price moves nothing. */}
+                            <Suspense
+                                fallback={
+                                    billingEnabled ? (
+                                        <p aria-hidden="true" className={PRICE_LINE} />
+                                    ) : null
+                                }
+                            >
                                 <Await promise={price}>
                                     {(quote) =>
                                         quote ? (
@@ -583,7 +599,7 @@ function PriceLine({ quote }: { quote: HomeQuote }) {
     for (const link of moneyFontLinks(quote.currency))
         preload(link.href, { as: 'font', type: link.type, crossOrigin: link.crossOrigin });
     return (
-        <p className="text-[15px] text-foreground max-sm:text-center">
+        <p className={cn(PRICE_LINE, 'text-foreground max-sm:text-center')}>
             {quote.paid}{' '}
             <Link
                 to="/pricing"
