@@ -78,10 +78,11 @@ const today = [
 ];
 
 const coming = [
-    'A team plan with one bill for everyone',
-    'Folders that belong to the team, not to whoever made them',
-    'Adding and removing people from one place',
-    'Desktop apps',
+    'A company plan with one bill for everyone',
+    'Folders that belong to the company, not to whoever made them',
+    'Admins who add and remove people, with policies and an audit log',
+    'Your own domain and single sign-on',
+    'A choice of where files are kept, including your own storage',
 ];
 
 function TeamsPage() {

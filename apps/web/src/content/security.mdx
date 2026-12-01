@@ -1,7 +1,7 @@
 ---
 title: How HushOS protects your files
 heading: How HushOS protects your files.
-updated: 2026-11-17
+updated: 2026-12-01
 summary: How HushOS signs you in, makes and keeps your keys, locks your files, shares them, and handles reports, in plain words with the exact terms underneath so you can check each claim against the code.
 lede: What happens to a file from the moment you add it, in plain words. Each step keeps the exact terms underneath for anyone who wants to check them against the code. Where this page and the code disagree, the code is right and this page has a bug.
 ---
@@ -139,9 +139,11 @@ When you sign up, your device makes the key for your account. Your password lock
 
 Your device also makes your identity keys, which are what other people lock things to when they share with you, and a key for your workspace. Every folder and file hangs off the workspace key, each with a key of its own.
 
+A browser or phone you sign in on remembers your account key, so it opens without your password next time. A browser forgets it when you lock HushOS or sign out; a phone, when you sign out. On a phone, files you keep for use without a connection are stored there unlocked, inside HushOS’s own storage, so anyone who can use your unlocked phone can open them.
+
 <Exact>
 
-Your account key, also called the master key, is 32 random bytes generated in your browser. It is not derived from your password. Two independent wrappings of the same key exist:
+Your account key, also called the master key, is 32 random bytes generated on your device. It is not derived from your password. Two independent wrappings of the same key exist:
 
 <Terms
     rows={[
@@ -154,7 +156,7 @@ Your account key, also called the master key, is 32 random bytes generated in yo
 
 Every envelope carries associated data that names its purpose, version, and owner. An envelope moved to another account or another version fails to open.
 
-At signup the browser also generates your identity: an X25519 key pair for encryption, an ML-KEM-768 key pair (the post-quantum key exchange NIST standardised as FIPS 203), and two signing key pairs, Ed25519 and ML-DSA-65 (the post-quantum signature standardised as FIPS 204). The private halves are wrapped with keys derived from the account key. Your identity signs a statement over all four public keys and your account ID with both signing keys; the server refuses an identity whose statement does not verify, and every device checks it again. Only public keys and wrapped private material reach the server. The X25519 and ML-KEM keys together are what a share is sealed to, and what a report’s key is sealed to.
+At signup your device also generates your identity: an X25519 key pair for encryption, an ML-KEM-768 key pair (the post-quantum key exchange NIST standardised as FIPS 203), and two signing key pairs, Ed25519 and ML-DSA-65 (the post-quantum signature standardised as FIPS 204). The private halves are wrapped with keys derived from the account key. Your identity signs a statement over all four public keys and your account ID with both signing keys; the server refuses an identity whose statement does not verify, and every device checks it again. Only public keys and wrapped private material reach the server. The X25519 and ML-KEM keys together are what a share is sealed to, and what a report’s key is sealed to.
 
 <Terms
     title="Identity keys"
@@ -181,7 +183,7 @@ At signup the browser also generates your identity: an X25519 key pair for encry
 
 The twelve words two people compare are version 3: a digest of the X25519 and Ed25519 keys and of the ML-DSA and ML-KEM keys, so comparing words checks all four.
 
-Every workspace has its own 32-byte key, generated in your browser. It is random, not derived from your account key, so it can be granted to another person later without giving them anything of yours. What you hold is a **grant**: the workspace key wrapped under a key derived from your account key.
+Every workspace has its own 32-byte key, generated on your device. It is random, not derived from your account key, so it can be granted to another person later without giving them anything of yours. What you hold is a **grant**: the workspace key wrapped under a key derived from your account key.
 
 <Terms
     title="Workspace key"
@@ -225,6 +227,56 @@ Folder and file keys hang off the workspace key, not off your account key. That 
         [
             'Signing out',
             'Deletes everything this browser kept for the account, databases included rather than emptied: the remembered unlock, the device key, the rollback marks, the tree mirror, the upload journal and stash, the editor’s drafts, family records, a saved return to a link, and the email address a sign-up link went to. Only display settings stay: theme, contrast, sounds, list or grid, and sort order',
+        ],
+    ]}
+/>
+
+<Terms
+    title="On your phone"
+    rows={[
+        [
+            'Account key',
+            'Opened into memory when the app, or HushOS in the Files app or the share menu, needs it, and held there while that process runs. Your identity keys, settings key and workspace key are never stored unlocked: each is opened from its envelope, and the phone keeps the workspace key’s envelope in the tree mirror so the drive opens without a connection',
+        ],
+        [
+            'Remembered unlock',
+            'The account key, sealed with AES-256-GCM under a random 32-byte device key, kept with that key in the phone’s protected storage: on iPhone, a keychain item for this device only, readable after the phone’s first unlock since it starts and shared with HushOS’s extensions; on Android, an encrypted preferences file under a key in the Android Keystore. No Face ID, fingerprint or passcode is asked before HushOS opens',
+        ],
+        [
+            'Session and device key',
+            'The session token and the Ed25519 device key, in the same protected storage as the remembered unlock, not in the phone’s secure hardware. The device key signs this phone back in to its own entry in Your devices',
+        ],
+        [
+            'Tree mirror',
+            'Your tree as the server holds it, ciphertext only, thumbnails still sealed, in a SQLite database so the drive opens and searches without a connection. Its IDs, sizes and times are as readable as they are to the server',
+        ],
+        [
+            'Files kept on the phone',
+            'Decrypted, in the app’s private storage, so they open without a connection, with a list of them that names each file. The phone’s own encryption protects them (on iPhone, from start-up until the first unlock), not HushOS’s. Kept until you stop keeping them or sign out',
+        ],
+        [
+            'Files you open',
+            'A decrypted copy in the app’s temporary storage, for the viewer or the app you open it in, deleted the first time the app starts after it is a day old, or when you sign out. A file opened from the phone’s Files app is decrypted by HushOS’s Files extension, without the app open, and handed to the app that asked',
+        ],
+        [
+            'Uploads',
+            'What you add, scan or send from another app’s share menu is copied into HushOS’s storage as it is and sealed there before it is sent; the copy is deleted once the upload finishes',
+        ],
+        [
+            'Rollback marks and drafts',
+            'Sealed as in a browser. On iPhone, drafts can’t be read while the phone is locked',
+        ],
+        [
+            'Notifications',
+            'The app fetches the event with the session and writes the words itself. To name someone you checked, the iPhone keeps their names in the keychain while notifications are on, and Android opens your settings with the remembered unlock',
+        ],
+        [
+            'Backups',
+            'HushOS keeps its files for your account out of iCloud, Google and computer backups and transfers to a new phone. On iPhone, an encrypted computer backup can hold its keychain items, which only that same iPhone can restore. A new phone signs in as a new device',
+        ],
+        [
+            'Signing out',
+            'Deletes the session, the remembered unlock, the device key, the tree mirror, kept and opened files, waiting uploads, drafts, rollback marks, family records and recent searches, ends the phone’s notifications, and closes HushOS in the Files app. The server’s address and display settings (sort order, list or grid) stay. Another account signing in deletes the last one’s first. A session that ends without signing out, after 30 days unused say, keeps the remembered unlock and kept files for when you sign back in; removing the phone in Your devices deletes them only if the phone still has a session and checks in within a week of being removed; otherwise it keeps them',
         ],
     ]}
 />
@@ -465,7 +517,7 @@ A link is a share without a recipient. The node key is sealed under a key derive
 
 <Step id="stop" n={7} title={contents.stop}>
 
-When you stop a share or turn off a link, that person is refused on their next request. Then your device changes the keys for that folder and everything in it, and locks them again for everyone who still has access. Nothing the removed person kept opens anything new.
+When you stop a share or turn off a link, that person is refused on their next request. Then your device changes the keys for that folder and everything in it, and locks them again for everyone who still has access. Once the keys have changed, nothing the removed person kept opens what is added under them. Something added while the change is still running can be sealed under the old keys first; the server refuses the removed person all the same, and the change moves it to the new keys.
 
 <Exact>
 
@@ -589,7 +641,7 @@ HushOS is open source, and anyone can run their own copy. Who runs the copy you 
     ]}
 />
 
-Either way, your browser sends locked files straight to the object store, and the app server never handles file bytes. Every page is served with a content security policy that limits which scripts run and where the page can connect, and with the usual protective headers.
+Either way, your device sends locked files straight to the object store, and the app server never handles file bytes. Every page is served with a content security policy that limits which scripts run and where the page can connect, and with the usual protective headers.
 
 <Exact>
 
@@ -601,9 +653,10 @@ Every page carries a Content Security Policy: scripts run only from the app’s 
 
 <Section id="limits" title={contents.limits}>
 
-- If you lose your password, your recovery phrase and every browser that remembers you, your files are gone. Nobody can get them back, including us.
+- If you lose your password, your recovery phrase and every browser or phone that remembers you, your files are gone. Nobody can get them back, including us.
 - Someone who downloaded a file while they had access keeps that copy. Stopping a share protects what comes next; it can’t reach into someone else’s device.
 - Signing out other browsers, or removing a device, takes effect when they next check in with the server. It can’t erase keys or files a device already holds offline.
+- The phone apps have no lock of their own: anyone who can use your unlocked phone can open your drive. On a phone, files you keep for use offline, and copies of files you open, are stored decrypted, protected by the phone’s own encryption rather than by HushOS. In a browser, Lock on this browser, in the account menu, makes HushOS ask for your password again; until you lock it, anyone at your unlocked computer can open your drive there.
 - Replacing your recovery phrase stops the old one from resetting your password. A recovery kit you downloaded earlier still holds the old phrase and your account key as it was then, so it can still open that key offline. Password resets and a new recovery phrase keep the same account key; only replacing the account key makes a different one.
 - Replacing your account key can’t erase old locked copies, or take back private identity keys someone already pulled out of an older key bundle.
 - The server sees what’s listed above: your email, padded sizes, times, who wrote each change and how your folders nest. Padding hides a file’s exact size, not roughly how big it is.

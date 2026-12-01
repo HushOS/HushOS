@@ -99,10 +99,10 @@ export function structuredData(origin: string) {
                         '@type': 'SoftwareApplication',
                         name: 'HushOS',
                         applicationCategory: 'BusinessApplication',
-                        operatingSystem: 'Web',
+                        operatingSystem: 'Web, iOS, Android',
                         url: origin,
                         description:
-                            'An open-source, self-hostable productivity suite. Sign-in uses OPAQUE so the password never leaves the device; account keys are generated and wrapped in the browser.',
+                            'An open-source, self-hostable, end-to-end encrypted drive for the web, iPhone and Android. Sign-in uses OPAQUE so the password never leaves the device; account keys are generated and wrapped on the device.',
                         license: 'https://www.gnu.org/licenses/agpl-3.0.html',
                         offers: {
                             '@type': 'Offer',
