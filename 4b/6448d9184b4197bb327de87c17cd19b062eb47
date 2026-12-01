@@ -1,0 +1,91 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/VersionGrantRoutesTest.kt
+  s_c60e24772e04af::t_d74dcb499755cf 1-56
+packages/drive/src/client.grants.test.ts
+  s_c60e24772e04af::t_951881afbac960 1-198
+  s_c60e24772e04af::t_6eff2020867bb4 199-208
+e2e/fixtures/images/convert/make_motion.py
+  s_c60e24772e04af::t_a298cb2b017cc5 1-56
+apps/web/src/lib/api/grant-version-body.test.ts
+  s_c60e24772e04af::t_9f3b101c6c3941 9-13,18-33,35,37-38,48-65,67-82
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/VersionGrantTests.swift
+  s_c60e24772e04af::t_aa46618027c44c 1-159
+  s_c60e24772e04af::t_1cf712f1ad4be3 160-161
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_c60e24772e04af::t_f357563c3d646a 373-379,430-432
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ImageClean.kt
+  s_c60e24772e04af::t_21f34c5cf27258 91-92,163-165,168-246,251-254,263-264,316-318,412
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ImageConvert.kt
+  s_c60e24772e04af::t_92ffc01cec6600 71
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_c60e24772e04af::t_f362b6f2bb0467 297-306,580-584,595-603,830-831,842-850
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_c60e24772e04af::t_be08d5521602e7 125,329,333-336,342,361,365-371,377,402,405-407,413
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImageCleanTest.kt
+  s_c60e24772e04af::t_9968b630bbd885 60-66,77,83,90,277-323
+apps/ios/App/Sharing/Sharing.swift
+  s_c60e24772e04af::t_8b761487f51c06 557,559-564,572,615,617-621,629,656,660-663,675-680,686
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Links.swift
+  s_c60e24772e04af::t_b9080f03a1cda9 56-59,157-162,170-174,191-198
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageClean.swift
+  s_c60e24772e04af::t_7133766c61f94a 81-82,92-188,214-217,280-293,358-365
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageConvert.swift
+  s_c60e24772e04af::t_1915078dc03f92 56
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_c60e24772e04af::t_fe387d9b0659eb 1171-1178,1182,1276-1278
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Contacts.swift
+  s_c60e24772e04af::t_40c1d04fe1ca7c 96-108,254-261,335-337,348,352-361
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageCleanTests.swift
+  s_c60e24772e04af::t_b626b951f192b7 206-230,303-319
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_c60e24772e04af::t_f8580731d3774c 55-56,166,303,340-343,409,424,503,602-678
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_c60e24772e04af::t_06dd8aece38e03 2,232,383-403,414,418-420,435,469,473-475,485,570,574-588,591
+apps/web/src/content/security.mdx
+  s_c60e24772e04af::t_ef6fcb3be04d65 611
+apps/web/src/lib/api/drive-responses.test.ts
+  s_c60e24772e04af::t_3645e0b008d51d 1378,1382
+apps/web/src/lib/api/drive.server.ts
+  s_c60e24772e04af::t_621182116d6729 88-146,640,650-673,723,729-742
+apps/web/src/lib/drive/drive-api.ts
+  s_c60e24772e04af::t_681e76e4b20771 201-207,226-232
+apps/web/src/lib/images/animated.test.ts
+  s_c60e24772e04af::t_317221895de195 4,28-39,45-77
+apps/web/src/lib/images/animated.ts
+  s_c60e24772e04af::t_c78efd9d7a0c0c 86-94,97-219
+apps/web/src/lib/images/clean-copy.test.ts
+  s_c60e24772e04af::t_88bf58fec8fad6 141,340-345
+apps/web/src/lib/images/clean-copy.ts
+  s_c60e24772e04af::t_dfd205c5b3fbfa 45-46,152-156
+apps/web/src/lib/images/images.tool-worker.ts
+  s_c60e24772e04af::t_bc9f96bdd2f06d 5,106-107
+docs/editing-design.md
+  s_c60e24772e04af::t_4271ceb855f0bc 131,283-285,288,293-300
+e2e/clean-copies.spec.ts
+  s_c60e24772e04af::t_b10694000ef091 148-152,164,341-381
+packages/db/src/drive.links.test.ts
+  s_c60e24772e04af::t_65c66d3daf2630 55-59,65-77,237-253
+packages/db/src/drive.shares.test.ts
+  s_c60e24772e04af::t_3b117d12e9801e 56-60,66-78,314-336
+packages/db/src/drive.ts
+  s_c60e24772e04af::t_293b0b1f1d841a 4249-4253,4261-4276
+packages/drive/src/api.ts
+  s_c60e24772e04af::t_cc0280fbec18ee 639-654,679-695
+packages/drive/src/client.ts
+  s_c60e24772e04af::t_ea9206a95f8ecf 388-418,1538,1556,1561-1568,1695,1707,1717-1724
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4b6448d9184b4197bb327de87c17cd19b062eb47",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
