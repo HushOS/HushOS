@@ -74,6 +74,117 @@ object ImageEditing {
         }
     }
 
+    /*
+     * Whether the image is animated (more than one frame): an APNG whose acTL names more than one, a WebP with more than
+     * one ANMF frame, a GIF with more than one image, a HEIF image sequence (a top-level moov box: a sequence track). The
+     * editor draws and saves one frame, so these never open for editing (a GIF never does anyway; this says why). Every
+     * walk is bounded by the file.
+     */
+    fun animated(bytes: ByteArray): Boolean = when {
+        bytes.at(0, "GIF8") -> gifFrames(bytes) > 1
+        else -> when (kind(bytes)) {
+            Kind.PNG -> apngFrames(bytes) > 1
+            Kind.WEBP -> webpFrames(bytes) > 1
+            Kind.HEIC -> heifSequence(bytes)
+            else -> false
+        }
+    }
+
+    /* A GIF's images, counted along its blocks (extensions skipped by their sub-blocks), up to two. */
+    private fun gifFrames(bytes: ByteArray): Int {
+        if (bytes.size < 13) return 0
+        var at = 13
+        val flags = bytes[10].toInt() and 255
+        if (flags and 0x80 != 0) at += 3 * (1 shl ((flags and 7) + 1))
+        fun subBlocks(from: Int): Int {
+            var p = from
+            while (p < bytes.size) {
+                val n = bytes[p].toInt() and 255
+                p += 1 + n
+                if (n == 0) return p
+            }
+            return bytes.size
+        }
+        var images = 0
+        while (at < bytes.size && images < 2) {
+            when (bytes[at].toInt() and 255) {
+                0x21 -> at = subBlocks(at + 2)
+                0x2C -> {
+                    images++
+                    if (at + 10 > bytes.size) return images
+                    val local = bytes[at + 9].toInt() and 255
+                    at += 10
+                    if (local and 0x80 != 0) at += 3 * (1 shl ((local and 7) + 1))
+                    at = subBlocks(at + 1)
+                }
+                else -> return images
+            }
+        }
+        return images
+    }
+
+    private fun u32(bytes: ByteArray, at: Int, little: Boolean = false): Long {
+        if (at < 0 || at + 4 > bytes.size) return -1
+        val b = (0 until 4).map { bytes[at + it].toLong() and 255 }
+        return if (little) b[0] or (b[1] shl 8) or (b[2] shl 16) or (b[3] shl 24) else (b[0] shl 24) or (b[1] shl 16) or (b[2] shl 8) or b[3]
+    }
+
+    /* The frame count an APNG's acTL names (before the first IDAT), else 1. */
+    private fun apngFrames(bytes: ByteArray): Long {
+        var at = 8
+        while (at + 8 <= bytes.size) {
+            val length = u32(bytes, at)
+            if (length < 0) return 1
+            val type = String(bytes, at + 4, 4, Charsets.ISO_8859_1)
+            if (type == "acTL") return u32(bytes, at + 8).takeIf { it >= 0 } ?: 1
+            if (type == "IDAT" || type == "IEND") return 1
+            val next = at.toLong() + 12 + length
+            if (next > bytes.size) return 1
+            at = next.toInt()
+        }
+        return 1
+    }
+
+    /* A WebP's ANMF frames, up to two (a still has none). */
+    private fun webpFrames(bytes: ByteArray): Int {
+        var at = 12
+        var frames = 0
+        while (at + 8 <= bytes.size && frames < 2) {
+            val type = String(bytes, at, 4, Charsets.ISO_8859_1)
+            val length = u32(bytes, at + 4, little = true)
+            if (length < 0) return frames
+            if (type == "ANMF") frames++
+            val next = at.toLong() + 8 + length + (length and 1)
+            if (next > bytes.size) return frames
+            at = next.toInt()
+        }
+        return frames
+    }
+
+    /* A top-level moov box: the file holds a track (an image sequence), whatever its still image is. */
+    private fun heifSequence(bytes: ByteArray): Boolean {
+        var at = 0
+        var boxes = 0
+        while (at + 8 <= bytes.size && boxes++ < 4096) {
+            var size = u32(bytes, at)
+            val type = String(bytes, at + 4, 4, Charsets.ISO_8859_1)
+            if (type == "moov") return true
+            if (size == 1L) size = if (at + 16 <= bytes.size) (u32(bytes, at + 8) shl 32) or u32(bytes, at + 12) else return false
+            if (size == 0L) return false
+            if (size < 8) return false
+            val next = at.toLong() + size
+            if (next > bytes.size) return false
+            at = next.toInt()
+        }
+        return false
+    }
+
+    /*
+     * Whether the image carries a location, for the save's location question: the core's image_has_location and nothing
+     * else (EXIF GPS, XMP and IPTC locations, PNG text and zipped XMP, WebP XMP), as the web and iOS ask it.
+     */
+    fun hasLocation(bytes: ByteArray): Boolean = com.hushos.core.imageHasLocation(bytes)
+
     /* Whether a WebP is lossless (its image is VP8L), so its edit saves lossless too. */
     fun losslessWebp(bytes: ByteArray): Boolean {
         var at = 12
@@ -200,6 +311,7 @@ object ImageEditing {
     // The editor's words (the contract's, the web's and iOS's).
     const val TOO_LARGE = "This image is too large to edit here."
     const val FAILED = "This image couldn’t be opened for editing."
+    const val ANIMATED = "This image is animated, so HushOS can’t edit it without losing its frames."
     const val METADATA_NOTE = "Location and camera details are removed when you save."
     const val HEIC_NOTE = "Saved as a new JPEG beside the original."
     const val REDACTED_TITLE = "Save the redacted image"
@@ -225,8 +337,15 @@ object ImageEditing {
 /* A file's versions as the server lists them now, and deleting one for good (DELETE /api/drive/versions/:id). */
 interface ImageVersions {
     fun list(): List<VersionListView>
-    fun discard(versionId: String)
+    /*
+     * Deletes `versionId` for good only while `whileCurrent` is the file's current version: the server asks it in the
+     * delete's own transaction and refuses with 409 `stale` otherwise, thrown here as VersionMovedOn.
+     */
+    fun discard(versionId: String, whileCurrent: String?)
 }
+
+/* A purge's delete refused because another version became current (someone saved): nothing more is deleted. */
+class VersionMovedOn : Exception("Someone saved a newer version, so the earlier versions were kept.")
 
 /* How Replace and delete's deletion went. */
 enum class Purged {
@@ -325,7 +444,11 @@ object ImageSave {
         for (version in listed.filter { !it.current }) {
             if (!stillOn()) return Purged.SOME_LEFT
             try {
-                versions.discard(version.id)
+                // Only while the version this save made is still current, asked by the server in the delete itself.
+                versions.discard(version.id, whileCurrent = savedVersionId)
+            } catch (_: VersionMovedOn) {
+                // Someone saved since the listing: their version and everything under it stay. Stop at once.
+                return Purged.SOME_LEFT
             } catch (_: Exception) {
                 left = true
             }

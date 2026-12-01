@@ -78,8 +78,10 @@ import {
 } from '@/lib/editor/text-save';
 import { IMAGE_EDIT_MAX_BYTES } from '@/lib/images/editable';
 import {
+    canRecord,
     defaultStroke,
     defaultTextSize,
+    EDIT_MAX_OPERATIONS,
     EDIT_COLOURS,
     EDIT_MAX_POINTS,
     EDIT_MAX_TEXT,
@@ -93,8 +95,11 @@ import {
 } from '@/lib/images/edit-ops';
 import { IMAGE_EDIT_WORDS, openImage, renderImage, type Running } from '@/lib/images/edit-run';
 import {
+    copyAfterStale,
     purgeEarlierVersions,
+    saveOnTop,
     saveQuestion,
+    type StaleAttempt,
     whoCouldHaveIt,
     type SaveQuestion,
     type WhoCanOpen,
@@ -203,6 +208,8 @@ export const imageEditorWords = {
     discard: 'Discard changes',
     theirsGone: 'This file is no longer there.',
     finishing: 'Finishing your save, then closing',
+    tooManyChanges:
+        'This edit has 1,000 changes, the most one can hold. Save it, then close and reopen the image to go on.',
 };
 
 type Tool = 'none' | 'crop' | 'redact' | 'arrow' | 'box' | 'highlight' | 'text';
@@ -307,6 +314,10 @@ export function ImageEditor({
     const [ops, setOps] = useState<EditOp[]>([]);
     const [redo, setRedo] = useState<EditOp[]>([]);
     const [savedOps, setSavedOps] = useState<EditOp[]>([]);
+    const opsNow = useRef<EditOp[]>([]);
+    useEffect(() => {
+        opsNow.current = ops;
+    }, [ops]);
     /* How many saves this session has made: the first asks about a location, later ones don't. */
     const [saveCount, setSaveCount] = useState(0);
     const dirty = !sameOps(ops, savedOps);
@@ -345,8 +356,16 @@ export function ImageEditor({
     const [status, setStatus] = useState<string | null>(null);
     const [failure, setFailure] = useState<string | null>(null);
     const [question, setQuestion] = useState<Exclude<SaveQuestion, null> | null>(null);
-    const [confirming, setConfirming] = useState<Exclude<SaveQuestion, null> | null>(null);
-    const [stale, setStale] = useState<{ currentVersionId: string | null } | null>(null);
+    /* Replace and delete the original, to confirm: why, and (after a stale save) whose version it goes on top of. */
+    const [confirming, setConfirming] = useState<{
+        reason: Exclude<SaveQuestion, null>;
+        onTopOf?: string;
+    } | null>(null);
+    /* Someone else's version is current: what was being saved, so Save on top saves the same (`saveOnTop`). */
+    const [stale, setStale] = useState<{
+        currentVersionId: string | null;
+        attempt: StaleAttempt;
+    } | null>(null);
     const [confirmTheirs, setConfirmTheirs] = useState(false);
     const running = useRef<Running<unknown> | null>(null);
 
@@ -540,10 +559,14 @@ export function ImageEditor({
 
     const record = useCallback(
         (op: EditOp) => {
-            setOps((list) => {
-                if (!size || !editSize(size.width, size.height, [op])) return list;
-                return [...list, op];
-            });
+            if (!size) return;
+            // The list's own bound, said rather than drawn: a mark past it would never save.
+            if (!canRecord(opsNow.current, op, size)) {
+                if (opsNow.current.length >= EDIT_MAX_OPERATIONS)
+                    setFailure(imageEditorWords.tooManyChanges);
+                return;
+            }
+            setOps((list) => (canRecord(list, op, size) ? [...list, op] : list));
             setRedo([]);
             setStatus(null);
         },
@@ -576,7 +599,7 @@ export function ImageEditor({
             how:
                 | { mode: 'version'; onTopOf?: string }
                 | { mode: 'file'; mark: 'none' | 'redacted' | 'no-location'; asCopy?: boolean }
-                | { mode: 'replace'; mark: 'redacted' | 'no-location' },
+                | { mode: 'replace'; mark: 'redacted' | 'no-location'; onTopOf?: string },
         ) => {
             const current = opened;
             if (!current || !size || savingNow.current || askedToLeave()) return;
@@ -650,10 +673,10 @@ export function ImageEditor({
                 }
                 const listed = listing.file;
                 if (!listed) {
-                    setStale({ currentVersionId: null });
+                    setStale({ currentVersionId: null, attempt: attemptOf(how) });
                     return;
                 }
-                const from = how.mode === 'version' ? (how.onTopOf ?? startedFrom) : startedFrom;
+                const from = how.onTopOf ?? startedFrom;
                 const { session: using, send } = sessionSave(session, from, Date.now());
                 const result = await saveVersion(
                     start,
@@ -670,7 +693,10 @@ export function ImageEditor({
                 );
                 if (!live(taken)) return;
                 if (result.status === 'stale') {
-                    setStale({ currentVersionId: result.currentVersionId });
+                    setStale({
+                        currentVersionId: result.currentVersionId,
+                        attempt: attemptOf(how),
+                    });
                     return;
                 }
                 landed = true;
@@ -784,9 +810,13 @@ export function ImageEditor({
         const offset = cropOffset(ops);
         return offset ? { grid: opened.summary.grid, offset } : null;
     }, [opened, ops]);
+    /* A free crop of a JPEG kept to its block grid, inward, as it is dragged; a fixed ratio is kept as drawn. */
     const snapped = useCallback(
-        (box: Rect) => (grid && size ? snapCrop(box, grid.offset, grid.grid, size) : box),
-        [grid, size],
+        (box: Rect) =>
+            grid && size && cropRatio === null
+                ? (snapCrop(box, grid.offset, grid.grid, size) ?? box)
+                : box,
+        [grid, size, cropRatio],
     );
     const chooseTool = (next: Tool) => {
         if (!size) return;
@@ -798,7 +828,8 @@ export function ImageEditor({
     };
     const applyCrop = () => {
         if (!size || !cropBox) return;
-        const box = snapped(cropBox);
+        // The box as shown: kept to the grid while it was dragged, never moved again here.
+        const box = cropBox;
         if (
             box.left !== 0 ||
             box.top !== 0 ||
@@ -1006,14 +1037,17 @@ export function ImageEditor({
                             >
                                 <HighlighterIcon />
                             </ToolButton>
-                            <ToolButton
-                                label={imageEditorWords.text}
-                                pressed={tool === 'text'}
-                                onClick={() => chooseTool(tool === 'text' ? 'none' : 'text')}
-                                disabled={saving}
-                            >
-                                <TypeIcon />
-                            </ToolButton>
+                            {/* Text is drawn by the worker's OffscreenCanvas: offered only where there is one. */}
+                            {typeof OffscreenCanvas === 'function' && (
+                                <ToolButton
+                                    label={imageEditorWords.text}
+                                    pressed={tool === 'text'}
+                                    onClick={() => chooseTool(tool === 'text' ? 'none' : 'text')}
+                                    disabled={saving}
+                                >
+                                    <TypeIcon />
+                                </ToolButton>
+                            )}
                             {(annotating || tool === 'redact') && (
                                 <Swatches
                                     colours={tool === 'redact' ? ['black', 'white'] : EDIT_COLOURS}
@@ -1061,7 +1095,7 @@ export function ImageEditor({
                     tool={tool}
                     cropBox={cropBox}
                     cropRatio={orientedRatio(cropRatio, size)}
-                    onCropBox={(box) => setCropBox(box)}
+                    onCropBox={(box) => setCropBox(snapped(box))}
                     colour={
                         tool === 'redact'
                             ? redactColour
@@ -1240,7 +1274,7 @@ export function ImageEditor({
                         <Button
                             variant="outline"
                             onClick={() => {
-                                setConfirming(question);
+                                if (question) setConfirming({ reason: question });
                                 setQuestion(null);
                             }}
                         >
@@ -1266,7 +1300,7 @@ export function ImageEditor({
                     <AlertDialogHeader>
                         <AlertDialogTitle>{imageEditorWords.confirmTitle}</AlertDialogTitle>
                         <AlertDialogDescription>
-                            {confirming === 'location'
+                            {confirming?.reason === 'location'
                                 ? imageEditorWords.confirmLocation
                                 : imageEditorWords.confirmRedacted}
                             {confirmWho && <> {imageEditorWords.couldHaveIt(confirmWho)}</>}
@@ -1277,9 +1311,11 @@ export function ImageEditor({
                         <Button
                             variant="destructive"
                             onClick={() => {
-                                const mark = confirming === 'location' ? 'no-location' : 'redacted';
+                                if (!confirming) return;
+                                const mark =
+                                    confirming.reason === 'location' ? 'no-location' : 'redacted';
                                 setConfirming(null);
-                                void save({ mode: 'replace', mark });
+                                void save({ mode: 'replace', mark, onTopOf: confirming.onTopOf });
                             }}
                         >
                             {imageEditorWords.replaceButton}
@@ -1310,8 +1346,9 @@ export function ImageEditor({
                         <Button
                             variant={gone ? 'default' : 'outline'}
                             onClick={() => {
+                                if (!stale) return;
                                 setStale(null);
-                                void save({ mode: 'file', mark: 'none', asCopy: true });
+                                void save(copyAfterStale(stale.attempt));
                             }}
                         >
                             {imageEditorWords.copy}
@@ -1319,9 +1356,22 @@ export function ImageEditor({
                         {!gone && (
                             <Button
                                 onClick={() => {
-                                    const onTop = stale?.currentVersionId ?? undefined;
+                                    if (!stale) return;
+                                    const next = saveOnTop(
+                                        stale.attempt,
+                                        stale.currentVersionId ?? undefined,
+                                    );
                                     setStale(null);
-                                    void save({ mode: 'version', onTopOf: onTop });
+                                    // Replace and delete asks again before it deletes under their version.
+                                    if (next.how.mode === 'replace')
+                                        setConfirming({
+                                            reason:
+                                                next.how.mark === 'no-location'
+                                                    ? 'location'
+                                                    : 'redacted',
+                                            onTopOf: next.how.onTopOf,
+                                        });
+                                    else void save(next.how);
                                 }}
                             >
                                 {imageEditorWords.onTop}
@@ -1358,6 +1408,13 @@ export function ImageEditor({
             </AlertDialog>
         </>
     );
+}
+
+/* What a refused save was, for its stale choices. */
+function attemptOf(how: { mode: string; mark?: string }): StaleAttempt {
+    return how.mode === 'replace' && (how.mark === 'redacted' || how.mark === 'no-location')
+        ? { mode: 'replace', mark: how.mark }
+        : { mode: 'version' };
 }
 
 /* A HEIC's first save: its new JPEG's name says why it was saved apart, when it was. */
@@ -1465,7 +1522,6 @@ function Stage({
     disabled: boolean;
 }) {
     const box = useRef<HTMLDivElement>(null);
-    const canvas = useRef<HTMLCanvasElement>(null);
     const svg = useRef<SVGSVGElement>(null);
     const [space, setSpace] = useState<{ width: number; height: number } | null>(null);
     const [drag, setDrag] = useState<Drag | null>(null);
@@ -1478,14 +1534,20 @@ function Stage({
         observer.observe(element);
         return () => observer.disconnect();
     }, []);
-    // The screen's canvas drawn into the one on the page.
-    useLayoutEffect(() => {
-        const target = canvas.current;
-        if (!target) return;
-        target.width = screen.width;
-        target.height = screen.height;
-        target.getContext('2d')?.drawImage(screen, 0, 0);
-    }, [screen]);
+    /*
+     * The screen's canvas drawn into the one on the page: when that canvas mounts (once the space
+     * is measured, after the first render) and whenever the screen changes. A ref, not an effect on
+     * `screen` alone, which ran before the canvas was there and left it blank until the first edit.
+     */
+    const canvas = useCallback(
+        (target: HTMLCanvasElement | null) => {
+            if (!target) return;
+            target.width = screen.width;
+            target.height = screen.height;
+            target.getContext('2d')?.drawImage(screen, 0, 0);
+        },
+        [screen],
+    );
     const fit = space
         ? Math.min((space.width - 32) / size.width, (space.height - 32) / size.height)
         : 0;

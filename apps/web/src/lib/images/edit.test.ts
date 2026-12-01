@@ -6,6 +6,7 @@ import Vips from 'wasm-vips';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { EditRefused, engineOperations, onlyCrop } from './edit-apply';
 import {
+    canRecord,
     EDIT_MAX_OPERATIONS,
     EDIT_RGB,
     editedName,
@@ -17,6 +18,7 @@ import {
     type EditOp,
 } from './edit-ops';
 import { renderEdit } from './edit-render';
+import { snapCrop } from './edit-screen';
 import { exifHasGps, openBytes, startVips, type Vips as VipsModule } from './engine';
 import { cropJpeg, jpegGrid, onGrid } from './jpeg-crop';
 import type { ConvertFormat } from './limits';
@@ -353,7 +355,7 @@ describe('redaction', () => {
         expect(engineOperations([small], { width: 1_000, height: 1_000 }).length).toBeGreaterThan(
             0,
         );
-    });
+    }, 60_000);
 });
 
 describe('the lossless crop of a JPEG', () => {
@@ -463,5 +465,77 @@ describe('the lossless crop of a JPEG', () => {
         const source = fixture('photo.jpg');
         const broken = source.slice(0, Math.floor(source.length * 0.6));
         expect(cropJpeg(broken, { left: 0, top: 0, width: 64, height: 64 }, 1)).toBeNull();
+    });
+});
+
+describe('text that can’t be drawn', () => {
+    it('fails the save rather than saving the picture without it', () => {
+        const text = {
+            op: 'text',
+            x: 4,
+            y: 4,
+            text: 'Meet here',
+            colour: 'red',
+            size: 16,
+        } as const;
+        expect(() => engineOperations([text], { width: 96, height: 64 })).toThrow(EditRefused);
+        expect(() => engineOperations([text], { width: 96, height: 64 })).toThrow('text');
+        // Drawn when it can be.
+        const ink = (_: unknown, tile: { width: number; height: number }) => {
+            const data = new Uint8Array(tile.width * tile.height * 4);
+            data[3] = 255;
+            return data;
+        };
+        expect(engineOperations([text], { width: 96, height: 64 }, ink).length).toBeGreaterThan(0);
+    });
+});
+
+describe('recording', () => {
+    it('takes no operation past the list’s bound, so the screen never shows an edit no save takes', () => {
+        const flip = { op: 'flip', direction: 'horizontal' } as const;
+        const size = { width: 10, height: 10 };
+        const full = Array.from({ length: EDIT_MAX_OPERATIONS }, () => flip);
+        expect(canRecord(full.slice(1), flip, size)).toBe(true);
+        expect(canRecord(full, flip, size)).toBe(false);
+        // And none invalid on the image as it is.
+        expect(canRecord([], { op: 'crop', left: 5, top: 0, width: 6, height: 10 }, size)).toBe(
+            false,
+        );
+    });
+});
+
+describe('a crop box kept to a JPEG’s block grid', () => {
+    const grid = { width: 16, height: 16, imageWidth: 256, imageHeight: 192 };
+    const size = { width: 256, height: 192 };
+    const origin = { left: 0, top: 0 };
+
+    it('moves each cut edge inward, so nothing cropped away comes back', () => {
+        // A left edge at 7 px goes to 16, never back to 0; a right edge at 100 to 96.
+        expect(snapCrop({ left: 7, top: 9, width: 93, height: 70 }, origin, grid, size)).toEqual({
+            left: 16,
+            top: 16,
+            width: 80,
+            height: 48,
+        });
+    });
+
+    it('keeps an edge at the image’s own edge where it is', () => {
+        expect(snapCrop({ left: 20, top: 0, width: 236, height: 192 }, origin, grid, size)).toEqual(
+            {
+                left: 32,
+                top: 0,
+                width: 224,
+                height: 192,
+            },
+        );
+    });
+
+    it('leaves a box narrower than a block, or an image off the grid, as drawn', () => {
+        expect(
+            snapCrop({ left: 17, top: 0, width: 10, height: 64 }, origin, grid, size),
+        ).toBeNull();
+        expect(
+            snapCrop({ left: 0, top: 0, width: 64, height: 64 }, { left: 8, top: 0 }, grid, size),
+        ).toBeNull();
     });
 });

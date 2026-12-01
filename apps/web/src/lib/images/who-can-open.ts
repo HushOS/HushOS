@@ -21,3 +21,20 @@ export function mergeAccess(
     }
     return { kind: 'known', people: [...people.values()], links };
 }
+
+/*
+ * Who can open a file as a list knows it, or null when the list can't tell: the sharing index not
+ * loaded (still on its way, or failed), or the folders above the file not all known. Null is never
+ * "only you": the image editor then treats the file as possibly shared and asks.
+ */
+export function audience(known: {
+    /* The sharing index answered. */
+    ready: boolean;
+    /* Every folder from the file up to the top is in `entries`' chain. */
+    complete: boolean;
+    /* What the index holds for the file and each folder above it. */
+    entries: readonly ({ people: { id: string; name: string }[]; links: number } | undefined)[];
+}): WhoCanOpen | null {
+    if (!known.ready || !known.complete) return null;
+    return mergeAccess(known.entries);
+}

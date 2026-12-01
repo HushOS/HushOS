@@ -263,15 +263,26 @@ extension TextBench {
         }
     }
 
-    /* DELETE /drive/versions/:id: an earlier version only. */
-    func discard(_ versionId: String, of id: String) throws {
+    /*
+     * DELETE /drive/versions/:id as the server takes it: an earlier version only, and with `whileCurrent` only while
+     * that version is the current one (409 `stale` in the same step otherwise). Each one asked for is recorded.
+     */
+    func discard(_ versionId: String, of id: String, whileCurrent: String? = nil) throws {
+        discards.append((versionId, whileCurrent))
         guard let list = versions[id], let at = list.firstIndex(where: { $0.id == versionId }), at != list.count - 1 else {
             throw DriveAPIError.server(409, "The current version cannot be discarded.")
         }
+        if let whileCurrent, list.last?.id != whileCurrent { throw DriveAPIError.stale("This item changed since you last saw it.") }
         versions[id]!.remove(at: at)
     }
 
+    /* The file's history as Replace and delete reaches it here. */
+    nonisolated func history(_ id: String) -> ImageSave.History {
+        ImageSave.History(versions: { await self.listing(id) }, discard: { version, current in try await self.discard(version.id, of: id, whileCurrent: current) })
+    }
+
     func allNames() -> [String] { Array(names.values).sorted() }
+    func discarded() -> [(id: String, whileCurrent: String?)] { discards }
 }
 
 @Suite(.serialized) struct ImageSaveTests {
@@ -345,15 +356,13 @@ extension TextBench {
         drawn.off()
         await #expect(throws: CancellationError.self) {
             _ = try await ImageSave.replace({ drawn.on(); return RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: current, in: opened("f"), startedFrom: current.node.currentVersion?.id, start: start(bench),
-                                            confirm: { false }, versions: { await bench.listing($0) },
-                                            discard: { try await bench.discard($0, of: file.id) })
+                                            confirm: { false }, history: bench.history(file.id))
         }
         #expect(await bench.versions[file.id]?.count == 2)
         #expect(await bench.text(file.id) == "second")
         #expect(!drawn.isOn)
         let (saved, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: current, in: opened("f"), startedFrom: current.node.currentVersion?.id,
-                                                         start: start(bench), confirm: { true }, versions: { await bench.listing($0) },
-                                                         discard: { try await bench.discard($0, of: file.id) })
+                                                         start: start(bench), confirm: { true }, history: bench.history(file.id))
         guard case .saved(_, let versionId) = saved else { Issue.record("not saved"); return }
         #expect(purge == .deleted)
         let left = await bench.versions[file.id] ?? []
@@ -372,8 +381,7 @@ extension TextBench {
         await bench.set(theirsAfterLanding: "theirs")
         let edited = try ImageEditing.edit(try Self.photo(), operations: [.redact(left: 0, top: 0, width: 16, height: 16, colour: .black)])
         let (saved, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"), startedFrom: file.node.currentVersion?.id,
-                                                         start: start(bench), confirm: { true }, versions: { await bench.listing($0) },
-                                                         discard: { try await bench.discard($0, of: file.id) })
+                                                         start: start(bench), confirm: { true }, history: bench.history(file.id))
         guard case .saved(_, let versionId) = saved else { Issue.record("not saved"); return }
         #expect(purge == .notAll)
         let left = await bench.versions[file.id] ?? []
@@ -388,8 +396,9 @@ extension TextBench {
         let file = await bench.add("photo.jpg", "first")
         let edited = try ImageEditing.edit(try Self.photo(), operations: [.redact(left: 0, top: 0, width: 16, height: 16, colour: .black)])
         let (_, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"), startedFrom: file.node.currentVersion?.id,
-                                                     start: start(bench), confirm: { true }, versions: { await bench.listing($0) },
-                                                     discard: { _ in throw DriveAPIError.transport("offline") })
+                                                     start: start(bench), confirm: { true },
+                                                     history: ImageSave.History(versions: { await bench.listing(file.id) },
+                                                                                discard: { _, _ in throw DriveAPIError.transport("offline") }))
         #expect(purge == .notAll)
         #expect(await bench.versions[file.id]?.count == 2)
     }
@@ -517,5 +526,306 @@ extension TextBench {
             == "The unredacted original and its earlier versions are deleted for good. Sam and anyone with the link could already have opened or kept it.")
         #expect(ImageEditing.confirmText(.location, who: nil)
             == "The original, with its location and camera details, and its earlier versions are deleted for good.")
+    }
+}
+
+// MARK: Review round 1
+
+/* DELETE /drive/versions/:id as sent: the body recorded, the answer the test says. */
+final class VersionDeleteProtocol: URLProtocol {
+    nonisolated(unsafe) static var bodies: [[String: String]] = []
+    nonisolated(unsafe) static var status = 200
+    nonisolated(unsafe) static var reply = "{\"discarded\":true}"
+    static let lock = NSLock()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        var data = request.httpBody ?? Data()
+        if data.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                data.append(buffer, count: count)
+            }
+            stream.close()
+        }
+        let body = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
+        let (status, reply) = Self.lock.withLock {
+            Self.bodies.append(body.merging(["method": request.httpMethod ?? "", "path": request.url?.path ?? ""]) { a, _ in a })
+            return (Self.status, Self.reply)
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(reply.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+@Suite(.serialized) struct ImageReviewTests {
+    private func start(_ bench: TextBench) -> TextSave.Start {
+        let rows = journal()
+        return { targets, results in try await SaveRun.start(writer: bench, targets: targets, results: results, journal: rows) }
+    }
+
+    private static func listed(_ id: String, current: Bool) -> VersionListView {
+        VersionListView(id: id, objectId: "o", contentKeyEnvelope: "", status: "ready", contentSuite: 3, contentNonce: "",
+                        plaintextSize: nil, ciphertextSize: nil, current: current, supersededAt: nil, createdAt: "")
+    }
+
+    /*
+     * Not knowing who can open a photo is not knowing it is private: an index that never loaded, or a folder above the
+     * file this phone hasn't loaded, is possibly shared (the location question is asked, and the confirmation names
+     * "People who can open this folder"); someone else's place too. Only a complete walk to the top with no sharing
+     * says private. Fails if an empty or partial index reads as private.
+     */
+    @Test func unknownSharingIsNeverPrivate() {
+        let sam = SharingIndex.Entry(people: [ShareView.Grantee(id: "u-sam", name: "Sam Ortiz", email: "sam@example.org")], roles: ["u-sam": "viewer"], links: 0)
+        let tree: [String: String?] = ["photos": "trip", "trip": "root", "root": nil]
+        func who(loaded: Bool = true, own: Bool = true, entries: [String: SharingIndex.Entry] = [:], known: [String: String?] = tree) -> (Bool, String?) {
+            let answer = ImageEditing.whoCanOpen(file: "f", parentOf: "photos", ownPlace: own, indexLoaded: loaded, entry: { entries[$0] },
+                                                 parent: { known[$0] }, firstName: { String($0.name.split(separator: " ").first ?? "") })
+            return (answer.shared, answer.who)
+        }
+        #expect(who() == (false, nil))
+        #expect(who(entries: ["trip": sam]) == (true, "Sam"))
+        #expect(who(loaded: false) == (true, ImageEditing.peopleWhoCanOpen))
+        #expect(who(own: false) == (true, ImageEditing.peopleWhoCanOpen))
+        #expect(who(known: ["photos": "trip"]) == (true, ImageEditing.peopleWhoCanOpen))
+        // Possibly shared asks the location question at the first save.
+        let unknown = who(loaded: false)
+        #expect(ImageSaveState(heic: false).plan([.rotate(turns: 1)], hasLocation: true, shared: unknown.0) == .ask(.location))
+    }
+
+    /*
+     * Replace and delete's purge: every deletion carries the version the save made as `whileCurrent`, and once the
+     * server answers `stale` (someone else's version became current between the listing and a deletion) nothing more
+     * is deleted. Fails if the purge sends no precondition, or goes on deleting after a stale answer.
+     */
+    @Test func aPurgeHoldsTheSavedVersionCurrentAndStopsAtStale() async throws {
+        let bench = TextBench()
+        let file = await bench.add("photo.jpg", "first")
+        _ = await bench.theirs(file.id, "second")
+        let mine = await bench.theirs(file.id, "mine")
+        #expect(await ImageSave.purge(keeping: mine, history: bench.history(file.id)) == .deleted)
+        #expect(await bench.discarded().map(\.whileCurrent) == [mine])
+        #expect(await bench.versions[file.id]?.map(\.id) == [mine])
+
+        // Three earlier versions listed; someone else's version lands before the first deletion.
+        let asked = SentIds()
+        let history = ImageSave.History(versions: {
+            [Self.listed("mine", current: true), Self.listed("e1", current: false), Self.listed("e2", current: false), Self.listed("e3", current: false)]
+        }, discard: { version, current in
+            asked.add(["\(version.id) while \(current)"])
+            throw DriveAPIError.stale("This item changed since you last saw it.")
+        })
+        #expect(await ImageSave.purge(keeping: "mine", history: history) == .notAll)
+        #expect(asked.ids == ["e1 while mine"])
+    }
+
+    /* The request itself: `whileCurrent` in the DELETE's body only when given, and the server's 409 `stale` read as stale. */
+    @Test func theDeleteSendsWhileCurrentAndReadsStale() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VersionDeleteProtocol.self]
+        let api = DriveAPI(session: SharedKeychain.Session(origin: "https://drive.test", token: "t", userId: "u"), configuration: configuration)
+        VersionDeleteProtocol.lock.withLock {
+            VersionDeleteProtocol.bodies = []
+            VersionDeleteProtocol.status = 200
+            VersionDeleteProtocol.reply = "{\"discarded\":true}"
+        }
+        try await api.discardVersion("v-old", workspaceId: "ws", whileCurrent: "v-new")
+        try await api.discardVersion("v-old", workspaceId: "ws")
+        let sent = VersionDeleteProtocol.lock.withLock { VersionDeleteProtocol.bodies }
+        #expect(sent.map { $0["whileCurrent"] } == ["v-new", nil])
+        #expect(sent.allSatisfy { $0["method"] == "DELETE" && $0["path"]?.hasSuffix("/versions/v-old") == true && $0["workspaceId"] == "ws" })
+        VersionDeleteProtocol.lock.withLock {
+            VersionDeleteProtocol.status = 409
+            VersionDeleteProtocol.reply = "{\"code\":\"stale\",\"message\":\"This version is no longer current.\",\"data\":{\"currentVersionId\":\"v-theirs\"}}"
+        }
+        await #expect {
+            try await api.discardVersion("v-old", workspaceId: "ws", whileCurrent: "v-new")
+        } throws: { error in
+            if case DriveAPIError.stale = error { return true }
+            return false
+        }
+    }
+
+    /*
+     * After a stale Replace and delete, Save on top is Replace and delete again: asked again ("Delete the original for
+     * good?") against the newer version, nothing saved or deleted on No, and on Yes saved on top with every earlier
+     * version (theirs included) deleted. A guard: iOS already did this.
+     */
+    @Test func saveOnTopAfterAStaleReplaceAsksAgainAndPurgesAgainstTheNewerVersion() async throws {
+        let bench = TextBench()
+        let file = await bench.add("photo.jpg", "first")
+        let opened = file.node.currentVersion?.id
+        let theirs = await bench.theirs(file.id, "theirs")
+        let edited = try ImageEditing.edit(try EditFixture.data("photo.jpg"), operations: [.redact(left: 0, top: 0, width: 8, height: 8, colour: .black)])
+        let render: @Sendable () async throws -> RenderedEdit = { RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }
+        let first = try await ImageSave.replace(render, of: file, in: HushOSKitTests.opened("f"), startedFrom: opened, start: start(bench),
+                                                confirm: { true }, history: bench.history(file.id))
+        #expect(first.saved == .stale(currentVersionId: theirs))
+        #expect(first.purge == nil)
+        let asks = SentIds()
+        await #expect(throws: CancellationError.self) {
+            _ = try await ImageSave.replace(render, of: file, in: HushOSKitTests.opened("f"), startedFrom: theirs, start: start(bench),
+                                            confirm: { asks.add(["asked"]); return false }, history: bench.history(file.id))
+        }
+        #expect(await bench.text(file.id) == "theirs")
+        let onTop = try await ImageSave.replace(render, of: file, in: HushOSKitTests.opened("f"), startedFrom: theirs, start: start(bench),
+                                                confirm: { asks.add(["asked again"]); return true }, history: bench.history(file.id))
+        guard case .saved(_, let versionId) = onTop.saved else { Issue.record("not saved"); return }
+        #expect(asks.ids.count == 2)
+        #expect(onTop.purge == .deleted)
+        #expect(await bench.versions[file.id]?.map(\.id) == versionId.map { [$0] })
+    }
+
+    /*
+     * The location question asks the core (EXIF GPS, XMP, IPTC, PNG and WebP metadata), held to the shared table
+     * (edit.json `locations`); never ImageIO's GPS dictionary, which misses all but the first.
+     */
+    @Test func theLocationIsFoundAsTheSharedTableSays() throws {
+        let rows = EditFixture.table["locations"] as! [[String: Any]]
+        #expect(!rows.isEmpty)
+        for row in rows {
+            let name = row["file"] as! String
+            #expect(ImageEditing.hasLocation(try EditFixture.data(name)) == (row["location"] as! Bool), "\(name)")
+        }
+    }
+
+    /* The image pencil follows the place's edit tools (a key change on its way turns them off), as the text pencil does. */
+    @Test func thePencilFollowsThePlacesEditTools() {
+        #expect(ImageEditing.offersEdit(image: true, size: 1_000, earlierVersion: false, editTools: true))
+        #expect(!ImageEditing.offersEdit(image: true, size: 1_000, earlierVersion: false, editTools: false))
+        #expect(!ImageEditing.offersEdit(image: true, size: 1_000, earlierVersion: true, editTools: true))
+        #expect(!ImageEditing.offersEdit(image: true, size: ImageEditing.maxBytes + 1, earlierVersion: false, editTools: true))
+        #expect(!ImageEditing.offersEdit(image: false, size: 1_000, earlierVersion: false, editTools: true))
+    }
+
+    /*
+     * The header's name and mark stay on the row that was read until a save's row lists the very version it published
+     * in the editor's folder: someone else's newer version (which may be Unverified, or verified) never replaces them.
+     */
+    @Test func theMarkMovesOnlyToTheVersionASavePublished() {
+        let read = opened("n1", parent: "f", version: "v1", name: "photo.jpg")
+        let destination = EditDestination(of: read)
+        let mine = opened("n1", parent: "f", version: "v2", name: "photo.jpg")
+        let theirs = opened("n1", parent: "f", version: "v3", name: "photo.jpg")
+        #expect(ImageEditing.marked(read, after: mine, versionId: "v2", at: destination).node.currentVersion?.id == "v2")
+        #expect(ImageEditing.marked(read, after: theirs, versionId: "v2", at: destination).node.currentVersion?.id == "v1")
+        #expect(ImageEditing.marked(read, after: mine, versionId: nil, at: destination).node.currentVersion?.id == "v1")
+    }
+
+    /* A two-frame APNG, as ImageIO writes one. */
+    static func apng() -> Data {
+        let out = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 2, nil)!
+        CGImageDestinationSetProperties(destination, [kCGImagePropertyPNGDictionary: [kCGImagePropertyAPNGLoopCount: 0]] as CFDictionary)
+        for shade in [0.2, 0.8] {
+            let context = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.setFillColor(CGColor(srgbRed: shade, green: 0.4, blue: 0.4, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+            CGImageDestinationAddImage(destination, context.makeImage()!, [kCGImagePropertyPNGDictionary: [kCGImagePropertyAPNGDelayTime: 0.1]] as CFDictionary)
+        }
+        CGImageDestinationFinalize(destination)
+        return out as Data
+    }
+
+    /* A RIFF chunk: its type, little-endian length, payload and pad byte. */
+    static func chunk(_ type: String, _ payload: [UInt8]) -> [UInt8] {
+        let n = payload.count
+        return Array(type.utf8) + [UInt8(n & 0xFF), UInt8(n >> 8 & 0xFF), UInt8(n >> 16 & 0xFF), UInt8(n >> 24 & 0xFF)] + payload + (n % 2 == 1 ? [0] : [])
+    }
+
+    static func riff(_ chunks: [[UInt8]]) -> Data {
+        let body = Array("WEBP".utf8) + chunks.flatMap { $0 }
+        let n = body.count
+        return Data(Array("RIFF".utf8) + [UInt8(n & 0xFF), UInt8(n >> 8 & 0xFF), UInt8(n >> 16 & 0xFF), UInt8(n >> 24 & 0xFF)] + body)
+    }
+
+    /* A WebP's own image chunk (after its 12-byte header), made by the core's libwebp. */
+    static func webpImageChunk(lossless: Bool) throws -> [UInt8] {
+        let made = try imageWebpEncode(rgba: Data(repeating: 200, count: 8 * 8 * 4), width: 8, height: 8, lossless: lossless, quality: 90, icc: nil, exif: nil)
+        return Array(made.dropFirst(12))
+    }
+
+    /* VP8X: flags, then the canvas's width and height less one, 24 bits each. */
+    static func vp8x(flags: UInt8) -> [UInt8] { chunk("VP8X", [flags, 0, 0, 0, 7, 0, 0, 7, 0, 0]) }
+
+    /*
+     * An animated image (an APNG, an animated WebP) opens to the words and nothing editable, and a save of it is
+     * refused: a save keeps one frame. A still PNG and a still WebP open. Fails if the first frame is edited and saved.
+     */
+    @Test func anAnimatedImageIsRefusedWithItsWords() throws {
+        let refused = ImageEditing.Refused(ImageEditing.animated)
+        #expect(ImageEditing.animated == "This image is animated, so HushOS can’t edit it without losing its frames.")
+        let apng = Self.apng()
+        #expect(throws: refused) { try ImageEditing.open(apng) }
+        #expect(throws: refused) { try ImageEditing.edit(apng, operations: [.rotate(turns: 1)]) }
+        let frame = try Self.webpImageChunk(lossless: true)
+        let animatedWebp = Self.riff([Self.vp8x(flags: 0x02), Self.chunk("ANIM", [0, 0, 0, 0, 0, 0]),
+                                      Self.chunk("ANMF", [0, 0, 0, 0, 0, 0, 7, 0, 0, 7, 0, 0, 100, 0, 0, 0] + frame),
+                                      Self.chunk("ANMF", [0, 0, 0, 0, 0, 0, 7, 0, 0, 7, 0, 0, 100, 0, 0, 0] + frame)])
+        #expect(throws: refused) { try ImageEditing.open(animatedWebp) }
+        #expect(throws: refused) { try ImageEditing.edit(animatedWebp, operations: [.rotate(turns: 1)]) }
+        _ = try ImageEditing.open(try EditFixture.data("grid.png"))
+        _ = try ImageEditing.open(try EditFixture.data("photo.webp"))
+        // The shared table (edit.json `animated`): every animated file found so and, where the editor takes the kind,
+        // refused with the words; every still one that it takes opens.
+        let rows = EditFixture.table["animated"] as! [[String: Any]]
+        #expect(rows.count >= 6)
+        for row in rows {
+            let name = row["file"] as! String
+            let bytes = try EditFixture.data(name)
+            let animated = row["animated"] as! Bool
+            #expect(ImageEditing.isAnimated(bytes, source: CGImageSourceCreateWithData(bytes as CFData, nil)) == animated, "\(name)")
+            guard ImageEditing.kind(bytes) != nil else { continue }
+            if animated {
+                #expect(throws: refused, "\(name)") { try ImageEditing.open(bytes) }
+            } else {
+                #expect(throws: Never.self, "\(name)") { _ = try ImageEditing.open(bytes) }
+            }
+        }
+    }
+
+    /*
+     * A lossless WebP whose ICC profile (5,000 bytes) comes before its VP8L chunk is still found lossless, and saved
+     * lossless: the walk goes by each chunk's declared length through the file, not its first 4 KiB.
+     */
+    @Test func aLosslessWebpIsFoundPastALargeProfile() throws {
+        let image = try Self.webpImageChunk(lossless: true)
+        #expect(String(decoding: image.prefix(4), as: UTF8.self) == "VP8L")
+        let extended = Self.riff([Self.vp8x(flags: 0x20), Self.chunk("ICCP", [UInt8](repeating: 7, count: 5_000)), image])
+        #expect(extended.count > 4_096 + 100)
+        #expect(ImageEditing.isLosslessWebp(extended))
+        let lossy = Self.riff([Self.vp8x(flags: 0x20), Self.chunk("ICCP", [UInt8](repeating: 7, count: 5_000)), try Self.webpImageChunk(lossless: false)])
+        #expect(!ImageEditing.isLosslessWebp(lossy))
+        // A declared length past the end stops the walk, never reads past it.
+        #expect(!ImageEditing.isLosslessWebp(Self.riff([Self.chunk("ICCP", [1, 2, 3, 4])]) + Data([0x56, 0x50, 0x38, 0x4C, 0xFF, 0xFF, 0xFF, 0x7F])))
+    }
+
+    /*
+     * A preview render a newer one superseded stops at its next operation and gives nothing: the render asks
+     * `cancelled` between operations. Fails if a superseded render draws every operation of a long list anyway.
+     */
+    @Test func aSupersededPreviewStopsBetweenOperations() throws {
+        let source = try ImageEditing.open(try EditFixture.data("grid.png"))
+        let many = Array(repeating: ImageEditOp.rotate(turns: 1), count: 200)
+        let asked = SentIds()
+        var calls = 0
+        let image = ImageEditing.preview(source, operations: many, cancelled: {
+            calls += 1
+            asked.add(["\(calls)"])
+            return calls > 2
+        })
+        #expect(image == nil)
+        #expect(calls <= 4)
+        #expect(ImageEditing.preview(source, operations: many) != nil)
     }
 }

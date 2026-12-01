@@ -1,10 +1,11 @@
-import { mergeAccess } from '@/lib/images/who-can-open';
+import { audience } from '@/lib/images/who-can-open';
 import {
     AccessBanner,
     AccessCell,
     AccessMarker,
     accessSentence,
     useAccessIndex,
+    useAccessReady,
     type Access,
 } from '@/components/drive/sharing/access';
 import {
@@ -947,6 +948,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     // shared means everything here is open to the same people. A family folder is open to
     // the family, which its space page says.
     const access = useAccessIndex(thisFolder.share);
+    const accessReady = useAccessReady(thisFolder.share);
     const inheritedFrom = [...crumbs].reverse().find((crumb) => access.has(crumb.id)) ?? null;
     const sharedBy = shared
         ? (mounts.data?.find((mount) => mount.node.id === crumbs[0]?.id) ?? null)
@@ -2128,7 +2130,12 @@ export function FolderView({ folderId }: { folderId: string }) {
                 whoCanOpen={(node) =>
                     shared || area
                         ? { kind: 'others' }
-                        : mergeAccess([node, ...crumbs].map((item) => access.get(item.id)))
+                        : audience({
+                              ready: accessReady,
+                              // The path from the top: whole once its first crumb is the top folder.
+                              complete: crumbs.length > 0 && crumbs[0]!.parentId === null,
+                              entries: [node, ...crumbs].map((item) => access.get(item.id)),
+                          })
                 }
             />
         </div>

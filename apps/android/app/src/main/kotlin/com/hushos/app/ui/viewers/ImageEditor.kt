@@ -112,14 +112,15 @@ import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.SheetRow
-import com.hushos.app.ui.drive.receivedVia
+import com.hushos.app.ui.drive.FolderCapabilities
+import com.hushos.app.ui.drive.FolderPlace
+import com.hushos.app.ui.drive.placeOf
 import com.hushos.core.EditColour
 import com.hushos.core.EditPoint
 import com.hushos.core.EditedMark
 import com.hushos.core.ImageEditOp
 import com.hushos.core.RunControl
 import com.hushos.core.imageEditSize
-import com.hushos.core.imageHasLocation
 import com.hushos.core.toolWatchdogMillis
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.CancellationException
@@ -170,10 +171,24 @@ object ImageEditorWords {
  * case" and "Replace and delete"): a family folder's or someone else's share is shared ("People who can open this folder");
  * in the own drive, the people and links on the file and every folder above it. Not known yet: shared, naming no one.
  */
-fun imageSharing(model: DriveViewModel, state: DriveState, item: Opened): ImageEditing.Sharing {
-    // A family folder's earlier versions can't be deleted from a phone (Vault.refuseFamilyWrite): no Replace and delete there.
-    if (model.families.isFamilyItem(item)) return ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER, purges = false)
-    if (receivedVia(model, state, item) != null) return ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER)
+fun imageSharing(model: DriveViewModel, state: DriveState, item: Opened): ImageEditing.Sharing =
+    imageSharingIn(placeOf(model, state, item)) { ownSharing(model, state, item) }
+
+/*
+ * The same, from where the file is: a family folder's or someone else's share is shared with "People who can open this
+ * folder"; the own drive asks `own`. Replace and delete is offered wherever an earlier version may be deleted here
+ * (FolderCapabilities.change: a writable family folder too); the vault checks the family's write gate again before each
+ * deletion (Vault.discardVersion, familyTarget).
+ */
+fun imageSharingIn(place: FolderPlace, own: () -> ImageEditing.Sharing): ImageEditing.Sharing {
+    val purges = FolderCapabilities.of(place).change
+    return when (place) {
+        is FolderPlace.Family, is FolderPlace.Shared -> ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER, purges)
+        is FolderPlace.Mine -> own().copy(purges = purges)
+    }
+}
+
+private fun ownSharing(model: DriveViewModel, state: DriveState, item: Opened): ImageEditing.Sharing {
     val own = state.rootId?.let { model.item(it) }?.node?.workspaceId
     val access = state.access
     if (own == null || access == null || !own.equals(item.node.workspaceId, ignoreCase = true)) return ImageEditing.Sharing(true, null)
@@ -282,9 +297,36 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     /* The crop box at full resolution (left, top, right, bottom), and its ratio (null: free). */
     var cropBox by mutableStateOf<List<Float>?>(null)
     var cropRatio by mutableStateOf<Pair<Int, Int>?>(null); private set
-    /* Where a text goes (full resolution), while its field is open. */
+    /*
+     * Where a text goes (full resolution), while its field is open, and what has been typed in it so far; the Resize
+     * dialog's width and height as typed. In this object (session memory, held by the view model), so a rotation or an
+     * unfold reopens either dialog as it was; never in the saved-state bundle, where annotation text would be written
+     * out in plaintext.
+     */
     var textAt by mutableStateOf<EditPoint?>(null)
-    var resizing by mutableStateOf(false)
+        private set
+    var textDraft by mutableStateOf("")
+    var resizeDraft by mutableStateOf<Pair<String, String>?>(null)
+    val resizing: Boolean get() = resizeDraft != null
+
+    /* A tap with the Text tool: a new field there, empty. */
+    fun placeText(at: EditPoint) {
+        textDraft = ""
+        textAt = at
+    }
+
+    fun cancelText() {
+        textAt = null
+        textDraft = ""
+    }
+
+    fun openResize() {
+        resizeDraft = size.width.toString() to size.height.toString()
+    }
+
+    fun cancelResize() {
+        resizeDraft = null
+    }
 
     var saving by mutableStateOf(false); private set
     var status by mutableStateOf<String?>(null); private set
@@ -346,13 +388,15 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                     } finally {
                         control.finish()
                     }
+                    // One frame is drawn and saved: an animated image would lose the rest, so it never opens for editing.
+                    if (ImageEditing.animated(read)) throw Refusal(ImageEditing.ANIMATED, false)
                     val kind = ImageEditing.kind(read) ?: throw Refusal(ImageEditing.FAILED, false)
                     val decoded = try {
                         ImageRender.decode(read, ImageEditing.maxPixels(deviceMemory), ImageRender.SCREEN_LONGEST)
                     } catch (refused: ImageRender.Refused) {
                         throw Refusal(if (refused.code == "too-many-pixels") ImageEditing.TOO_LARGE else ImageEditing.FAILED, false)
                     }
-                    Loaded(file, read, kind, decoded, imageHasLocation(read))
+                    Loaded(file, read, kind, decoded, ImageEditing.hasLocation(read))
                 }
             }
             if (sessionRefused(opened.exceptionOrNull())) return@launch
@@ -517,6 +561,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     fun text(words: String) {
         val at = textAt ?: return
         textAt = null
+        textDraft = ""
         // One line, at most 500 characters (the core's limits).
         val line = words.replace('\n', ' ').trim().take(500)
         if (line.isEmpty()) return
@@ -524,7 +569,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     }
 
     fun resize(width: Int, height: Int) {
-        resizing = false
+        resizeDraft = null
         if (width == size.width && height == size.height) return
         add(ImageEditOp.Resize(width.toUInt(), height.toUInt()))
     }
@@ -700,9 +745,15 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     /* The file's versions and their deletion, as the versions screen does it. */
     private fun versionsOf(vault: Vault, file: Opened) = object : ImageVersions {
         override fun list() = vault.api.versions(file.id, file.node.workspaceId)
-        override fun discard(versionId: String) {
+        override fun discard(versionId: String, whileCurrent: String?) {
             val version = list().firstOrNull { it.id == versionId } ?: return
-            vault.discardVersion(file, version)
+            // Through the vault (its family write gate before each), only while the save's version is current.
+            try {
+                vault.discardVersion(file, version, whileCurrent)
+            } catch (error: com.hushos.app.data.drive.ApiError) {
+                if (error.status == 409 && error.code == "stale") throw com.hushos.app.data.editor.VersionMovedOn()
+                throw error
+            }
         }
     }
 
@@ -734,6 +785,10 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         operations = emptyList()
         redone = emptyList()
         record = ImageEditing.SaveRecord()
+        // What was typed into a dialog goes with the image.
+        textAt = null
+        textDraft = ""
+        resizeDraft = null
         phase = Phase.Loading
     }
 }
@@ -887,7 +942,7 @@ private fun Picture(edit: ImageEdit, modifier: Modifier) {
                 null -> {}
                 ImageEdit.Tool.TEXT -> detectTapGestures { at ->
                     val full = fit.toFull(at)
-                    edit.textAt = EditPoint(full.x.roundToInt(), full.y.roundToInt())
+                    edit.placeText(EditPoint(full.x.roundToInt(), full.y.roundToInt()))
                 }
                 ImageEdit.Tool.CROP -> detectDragGestures(
                     onDragStart = { at ->
@@ -1052,7 +1107,7 @@ private fun Tools(edit: ImageEdit) {
             ToolButton(Icons.AutoMirrored.Outlined.RotateRight, ImageEditorWords.ROTATE_RIGHT, enabled = idle) { edit.add(ImageEditOp.Rotate(1u)) }
             ToolButton(Icons.Outlined.Flip, ImageEditorWords.FLIP_HORIZONTAL, enabled = idle) { edit.add(ImageEditOp.Flip(true)) }
             ToolButton(Icons.Outlined.Flip, ImageEditorWords.FLIP_VERTICAL, enabled = idle, turned = true) { edit.add(ImageEditOp.Flip(false)) }
-            ToolButton(Icons.Outlined.PhotoSizeSelectLarge, ImageEditorWords.RESIZE, enabled = idle) { edit.resizing = true }
+            ToolButton(Icons.Outlined.PhotoSizeSelectLarge, ImageEditorWords.RESIZE, enabled = idle) { edit.openResize() }
             ToolButton(Icons.Outlined.Rectangle, ImageEditorWords.REDACT, selected = edit.tool == ImageEdit.Tool.REDACT, enabled = idle) { edit.pick(ImageEdit.Tool.REDACT) }
             ToolButton(Icons.Outlined.NorthEast, ImageEditorWords.ARROW, selected = edit.tool == ImageEdit.Tool.ARROW, enabled = idle) { edit.pick(ImageEdit.Tool.ARROW) }
             ToolButton(Icons.Outlined.CropSquare, ImageEditorWords.BOX, selected = edit.tool == ImageEdit.Tool.BOX, enabled = idle) { edit.pick(ImageEdit.Tool.BOX) }
@@ -1095,18 +1150,21 @@ private fun Note(text: String, failed: Boolean = false) {
 /* The text to place where the person tapped: one field, Add. */
 @Composable
 private fun TextDialog(edit: ImageEdit) {
-    var words by remember { mutableStateOf("") }
+    val words = edit.textDraft
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(focus) { focus.requestFocus() }
     AlertDialog(
-        onDismissRequest = { edit.textAt = null },
+        onDismissRequest = edit::cancelText,
         title = { Text(ImageEditorWords.TEXT) },
         text = {
-            OutlinedTextField(words, { words = it.take(500) }, label = { Text(ImageEditorWords.TEXT) }, singleLine = true,
-                modifier = Modifier.focusRequester(focus))
+            // No suggestions and no keyboard learning, as the text editor's fields: what is written on a photo stays out of it.
+            EditorInput {
+                OutlinedTextField(words, { edit.textDraft = it.take(500) }, label = { Text(ImageEditorWords.TEXT) }, singleLine = true,
+                    modifier = Modifier.focusRequester(focus))
+            }
         },
         confirmButton = { TextButton(enabled = words.isNotBlank(), onClick = { edit.text(words) }) { Text(ImageEditorWords.ADD) } },
-        dismissButton = { TextButton(onClick = { edit.textAt = null }) { Text(EditorWords.CANCEL) } },
+        dismissButton = { TextButton(onClick = edit::cancelText) { Text(EditorWords.CANCEL) } },
     )
 }
 
@@ -1114,27 +1172,26 @@ private fun TextDialog(edit: ImageEdit) {
 @Composable
 private fun ResizeDialog(edit: ImageEdit) {
     val (w, h) = edit.size.width to edit.size.height
-    var width by remember { mutableStateOf(w.toString()) }
-    var height by remember { mutableStateOf(h.toString()) }
+    val (width, height) = edit.resizeDraft ?: return
     val wanted = width.toIntOrNull()
     val tall = height.toIntOrNull()
     val fits = wanted != null && tall != null && wanted in 1..w && tall in 1..h
     AlertDialog(
-        onDismissRequest = { edit.resizing = false },
+        onDismissRequest = edit::cancelResize,
         title = { Text(ImageEditorWords.RESIZE) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 OutlinedTextField(width, { typed ->
-                    width = typed.filter(Char::isDigit).take(6)
-                    width.toIntOrNull()?.let { height = max(1, (it.toLong() * h / w.toDouble()).roundToInt()).toString() }
+                    val across = typed.filter(Char::isDigit).take(6)
+                    edit.resizeDraft = across to (across.toIntOrNull()?.let { max(1, (it.toLong() * h / w.toDouble()).roundToInt()).toString() } ?: height)
                 }, label = { Text(ImageEditorWords.WIDTH) }, singleLine = true, isError = !fits, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 OutlinedTextField(height, { typed ->
-                    height = typed.filter(Char::isDigit).take(6)
-                    height.toIntOrNull()?.let { width = max(1, (it.toLong() * w / h.toDouble()).roundToInt()).toString() }
+                    val down = typed.filter(Char::isDigit).take(6)
+                    edit.resizeDraft = (down.toIntOrNull()?.let { max(1, (it.toLong() * w / h.toDouble()).roundToInt()).toString() } ?: width) to down
                 }, label = { Text(ImageEditorWords.HEIGHT) }, singleLine = true, isError = !fits, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             }
         },
         confirmButton = { TextButton(enabled = fits && (wanted != w || tall != h), onClick = { edit.resize(wanted!!, tall!!) }) { Text(ImageEditorWords.RESIZE) } },
-        dismissButton = { TextButton(onClick = { edit.resizing = false }) { Text(EditorWords.CANCEL) } },
+        dismissButton = { TextButton(onClick = edit::cancelResize) { Text(EditorWords.CANCEL) } },
     )
 }

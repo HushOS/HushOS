@@ -342,10 +342,16 @@ public final class DriveAPI: Sendable {
         try await perform(try mutation("/workspaces/\(workspaceId)/trash/empty", body: [:]), as: EmptyTrashResult.self)
     }
 
-    /* Deletes an earlier version now rather than after its 30 days; the current one is never touched. */
-    public func discardVersion(_ versionId: String, workspaceId: String) async throws {
+    /*
+     * Deletes an earlier version now rather than after its 30 days; the current one is never touched. `whileCurrent`:
+     * only while that version is the file's current one, checked in the deletion's own transaction (409 `stale`
+     * otherwise); the Versions screen sends none.
+     */
+    public func discardVersion(_ versionId: String, workspaceId: String, whileCurrent: String? = nil) async throws {
         struct Done: Decodable {}
-        _ = try await perform(try mutation("/versions/\(versionId)", method: "DELETE", body: ["workspaceId": workspaceId]), as: Done.self)
+        var body = ["workspaceId": workspaceId]
+        if let whileCurrent { body["whileCurrent"] = whileCurrent }
+        _ = try await perform(try mutation("/versions/\(versionId)", method: "DELETE", body: body), as: Done.self)
     }
 
     public func restoreVersion(_ versionId: String, workspaceId: String) async throws -> NodeView {

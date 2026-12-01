@@ -23,6 +23,13 @@ import {
 
 export const TILE = 512;
 
+/* Text couldn't be drawn here (no OffscreenCanvas, no 2D context): the save fails rather than drop it. */
+export class TextUndrawable extends Error {
+    constructor() {
+        super('text');
+    }
+}
+
 export type Overlay = {
     left: number;
     top: number;
@@ -292,8 +299,10 @@ export function* annotationOverlays(
                 height: Math.min(TILE, bounds.top + bounds.height - top),
             };
             if (annotation.op === 'text') {
+                // Text this can't draw is never left out of a save that showed it.
                 const data = drawText?.(annotation, tile) ?? null;
-                if (data && hasInk(data)) yield { ...tile, data };
+                if (!data) throw new TextUndrawable();
+                if (hasInk(data)) yield { ...tile, data };
                 continue;
             }
             const cover = coverTile(annotation, tile);

@@ -497,9 +497,11 @@ export function Preview({
                                         variant="outline"
                                         aria-label="Edit"
                                         className="max-sm:size-9 max-sm:px-0 max-sm:pointer-coarse:size-11"
-                                        onPointerEnter={() =>
-                                            void (canEditImage ? loadImageEditor() : loadEditor())
-                                        }
+                                        // The text editor's chunk early on a hover; the image editor's
+                                        // only once Edit is pressed (it says an image is being edited).
+                                        onPointerEnter={() => {
+                                            if (!canEditImage) void loadEditor();
+                                        }}
                                         onClick={() => startEditing(current)}
                                     >
                                         <PencilIcon />

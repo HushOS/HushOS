@@ -397,6 +397,47 @@ describe('versions', () => {
         expect(node?.currentVersionId).toBe(second.node.currentVersionId);
     });
 
+    test('a discard named against a current version is refused once another version is current', async () => {
+        const first = await upload(1n * MiB);
+        const second = await upload(1n * MiB, {
+            nodeId: first.node.id,
+            keyEpoch: first.node.keyEpoch,
+            expectedVersionId: first.node.currentVersionId,
+        });
+        // Someone else's save lands after the editor's: the history is no longer the editor's to clear.
+        const third = await upload(1n * MiB, {
+            nodeId: first.node.id,
+            keyEpoch: first.node.keyEpoch,
+            expectedVersionId: second.node.currentVersionId,
+        });
+        const used = (await storage()).used;
+        expect(
+            await drive.discardVersion(
+                account.workspaceId,
+                second.node.currentVersionId!,
+                account.userId,
+                second.node.currentVersionId!,
+            ),
+        ).toEqual({ status: 'moved', currentVersionId: third.node.currentVersionId });
+        expect((await storage()).used).toBe(used);
+        expect(
+            (await drive.listVersions(account.workspaceId, first.node.id))?.versions.map(
+                (v) => v.id,
+            ),
+        ).toContain(second.node.currentVersionId);
+        // Named against the version that is current, it goes.
+        expect(
+            (
+                await drive.discardVersion(
+                    account.workspaceId,
+                    second.node.currentVersionId!,
+                    account.userId,
+                    third.node.currentVersionId!,
+                )
+            ).status,
+        ).toBe('ok');
+    });
+
     test('a third upload purges the oldest version and gives its bytes back', async () => {
         const first = await upload(1n * MiB);
         const second = await upload(1n * MiB, {

@@ -207,6 +207,10 @@ class ImageEditingTest {
         val planned = mutableListOf<List<PlannedResult>>()
         val thumbnails = mutableListOf<ByteArray?>()
         val discarded = mutableListOf<String>()
+        /* Every delete sent: the version and the version it was sent to be current. */
+        val deletes = mutableListOf<Pair<String, String?>>()
+        /* Runs after each delete lands (someone saving in between). */
+        var afterDiscard: () -> Unit = {}
         /* Someone else saves right after this one lands. */
         var theirsAfterLanding: String? = null
         /* Deleting these versions fails. */
@@ -236,12 +240,16 @@ class ImageEditingTest {
             override fun list() = versions.getValue(file.id).mapIndexed { at, (id, _) ->
                 VersionListView(id, "o", "", "ready", 3u, "n", null, at == versions.getValue(file.id).size - 1, "2026-12-01T00:00:00Z")
             }
-            override fun discard(versionId: String) {
+            /* As the server's delete: refused (409 stale) once `whileCurrent` isn't the current version, in the same step. */
+            override fun discard(versionId: String, whileCurrent: String?) {
+                deletes += versionId to whileCurrent
                 if (versionId in refuseDiscard) throw IllegalStateException("refused")
                 val list = versions.getValue(file.id)
+                if (whileCurrent != null && list.last().first != whileCurrent) throw VersionMovedOn()
                 check(list.last().first != versionId) { "the current version can't be deleted" }
                 list.removeAll { it.first == versionId }
                 discarded += versionId
+                afterDiscard()
             }
         }
 
@@ -440,5 +448,108 @@ class ImageEditingTest {
         val purged = ImageSave.purgeEarlier(file.node.currentVersion?.id, bench.versionsOf(file)) { ++asked <= 1 }
         assertEquals(Purged.SOME_LEFT, purged)
         assertEquals(listOf("b", "original"), bench.contents(file.id))
+    }
+
+    /*
+     * Every delete of Replace and delete is sent only while the version this save made is current (`whileCurrent`), so
+     * the server refuses it in the delete's own transaction once someone else's is. Fails if a purge delete goes without
+     * it (the check would be the client's listing alone, racing the next save).
+     */
+    @Test fun everyPurgeDeleteNamesTheVersionTheSaveMade() {
+        val bench = Bench()
+        val file = bench.add("photo.png", "oldest", "older", "original")
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
+        val saved = (done.saved as TextSaved.Saved).versionId
+        assertEquals(Purged.ALL, done.purged)
+        assertEquals(3, bench.deletes.size)
+        assertTrue(bench.deletes.all { it.second == saved })
+    }
+
+    /*
+     * Someone saves after the first earlier version went: the next delete is refused (stale), and nothing more is sent.
+     * Their version and every version left stay; the person is told to delete them from Versions. Fails if the purge
+     * goes on deleting after a refusal, or deletes past someone else's save.
+     */
+    @Test fun aPurgeStopsAtOnceWhenAnotherVersionBecomesCurrent() {
+        val bench = Bench()
+        val file = bench.add("photo.png", "oldest", "older", "original")
+        bench.afterDiscard = { bench.afterDiscard = {}; bench.theirs(file.id, "theirs") }
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
+        assertEquals(Purged.SOME_LEFT, done.purged)
+        assertEquals("Saved. An earlier version couldn’t be deleted: delete it from Versions.", ImageSave.status(done))
+        // The first went, the second was refused, the third never sent.
+        assertEquals(2, bench.deletes.size)
+        assertEquals(listOf("older", "original", "edited", "theirs"), bench.contents(file.id))
+    }
+
+    private fun png(vararg chunks: Pair<String, ByteArray>): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        for ((type, body) in chunks) {
+            out.write(java.nio.ByteBuffer.allocate(4).putInt(body.size).array())
+            out.write(type.toByteArray())
+            out.write(body)
+            out.write(ByteArray(4))
+        }
+        return out.toByteArray()
+    }
+
+    private fun riff(vararg chunks: Pair<String, ByteArray>): ByteArray {
+        val body = java.io.ByteArrayOutputStream()
+        body.write("WEBP".toByteArray())
+        for ((type, data) in chunks) {
+            body.write(type.toByteArray())
+            body.write(java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(data.size).array())
+            body.write(data)
+            if (data.size % 2 == 1) body.write(0)
+        }
+        val inner = body.toByteArray()
+        return "RIFF".toByteArray() + java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(inner.size).array() + inner
+    }
+
+    private fun box(type: String, body: ByteArray) = java.nio.ByteBuffer.allocate(4).putInt(8 + body.size).array() + type.toByteArray() + body
+
+    /*
+     * Animated images are refused at open, by their bytes: an APNG naming two frames, an animated WebP (VP8X's flag, or
+     * ANMF frames), a HEIF image sequence (a moov track beside its still). The shared stills open. Fails if an animated
+     * image would be opened, drawn as its first frame and saved without the rest.
+     */
+    @Test fun animatedImagesAreFoundByTheirBytes() {
+        val ihdr = "IHDR" to ByteArray(13)
+        val idat = "IDAT" to ByteArray(4)
+        assertTrue(ImageEditing.animated(png(ihdr, "acTL" to byteArrayOf(0, 0, 0, 2, 0, 0, 0, 0), idat, "IEND" to ByteArray(0))))
+        // One frame is a still, whatever it calls itself.
+        assertFalse(ImageEditing.animated(png(ihdr, "acTL" to byteArrayOf(0, 0, 0, 1, 0, 0, 0, 0), idat, "IEND" to ByteArray(0))))
+        assertTrue(ImageEditing.animated(riff("VP8X" to byteArrayOf(0x02, 0, 0, 0, 9, 0, 0, 9, 0, 0), "ANIM" to ByteArray(6), "ANMF" to ByteArray(16), "ANMF" to ByteArray(16))))
+        // The animation flag with one frame is a still: more than one frame is what's lost.
+        assertFalse(ImageEditing.animated(riff("VP8X" to byteArrayOf(0x02, 0, 0, 0, 9, 0, 0, 9, 0, 0), "ANIM" to ByteArray(6), "ANMF" to ByteArray(16))))
+        assertFalse(ImageEditing.animated(riff("VP8X" to ByteArray(10), "VP8L" to ByteArray(5))))
+        val ftyp = box("ftyp", "heic".toByteArray() + ByteArray(4) + "mif1heicmsf1hevc".toByteArray())
+        assertEquals(ImageEditing.Kind.HEIC, ImageEditing.kind(ftyp + box("meta", ByteArray(4)) + box("moov", ByteArray(8))))
+        assertTrue(ImageEditing.animated(ftyp + box("meta", ByteArray(4)) + box("moov", ByteArray(8)) + box("mdat", ByteArray(16))))
+        assertFalse(ImageEditing.animated(ftyp + box("meta", ByteArray(4)) + box("mdat", ByteArray(16))))
+        for (still in listOf("grid.png", "clear.png", "photo.jpg", "photo.webp", "photo.heic")) assertFalse(still, ImageEditing.animated(File(fixtures, still).readBytes()))
+        assertFalse(ImageEditing.animated(File(fixtures, "../photo-lossless.webp").readBytes()))
+    }
+
+    /* The shared table's `animated` rows (two frames each in WebP, APNG and GIF; one-frame twins; the photos). */
+    @Test fun everyAnimatedRowIsTheTables() {
+        val rows = edit.getJSONArray("animated")
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            assertEquals(row.toString(), row.getBoolean("animated"), ImageEditing.animated(File(fixtures, row.getString("file")).readBytes()))
+        }
+    }
+
+    /*
+     * The shared table's `locations` rows, through what the editor asks (ImageEditing.hasLocation, the core's
+     * image_has_location and nothing else): XMP and IPTC locations, PNG text and zipped XMP, WebP XMP, and their plain twins.
+     */
+    @Test fun everyLocationRowIsTheCores() {
+        val rows = edit.getJSONArray("locations")
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            assertEquals(row.toString(), row.getBoolean("location"), ImageEditing.hasLocation(File(fixtures, row.getString("file")).readBytes()))
+        }
     }
 }

@@ -23,12 +23,13 @@ that image, upright (the source's EXIF orientation applied first). edit.json hol
 """
 
 import io
+import struct
 import json
 import os
 import subprocess
 import sys
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, PngImagePlugin
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONVERT = os.path.join(HERE, "..", "convert")
@@ -209,6 +210,102 @@ def case(name, source, ops, image, marks=(), solid=(), step=4, reach=3):
 def stroke_points(name, ops, at, colour_of):
     """Points on an annotation's middle, where every client's stroke is its colour."""
     return [{"x": x, "y": y, "rgb": list(colour_of)} for x, y in at]
+
+
+# --- Location outside EXIF: what image_has_location / hasLocation find (conservatively) or don't.
+
+XMP_GPS = (
+    b'<?xpacket begin="\xef\xbb\xbf" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+    b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+    b'<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="51,30.44N" exif:GPSLongitude="0,7.65W"/>'
+    b'</rdf:RDF></x:xmpmeta><?xpacket end="w"?>'
+)
+XMP_PLAIN = XMP_GPS.replace(b'exif:GPSLatitude="51,30.44N" exif:GPSLongitude="0,7.65W"', b'exif:ExposureTime="1/60"').replace(
+    b'xmlns:exif="http://ns.adobe.com/exif/1.0/"', b'xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="Camera"'
+)
+
+
+def jpeg_with(segment):
+    buffer = io.BytesIO()
+    grid().save(buffer, format="JPEG", quality=90)
+    data = buffer.getvalue()
+    return data[:2] + segment + data[2:]
+
+
+def app(marker, body):
+    return bytes([0xFF, marker]) + struct.pack(">H", len(body) + 2) + body
+
+
+def iptc(records):
+    data = b"".join(b"\x1c" + bytes([2, dataset]) + struct.pack(">H", len(value)) + value for dataset, value in records)
+    resource = b"8BIM" + struct.pack(">H", 0x0404) + b"\x00\x00" + struct.pack(">I", len(data)) + data + (b"\x00" if len(data) % 2 else b"")
+    return app(0xED, b"Photoshop 3.0\x00" + resource)
+
+
+def png_with(extra):
+    buffer = io.BytesIO()
+    info = PngImagePlugin.PngInfo()
+    extra(info)
+    grid().save(buffer, format="PNG", pnginfo=info)
+    return buffer.getvalue()
+
+
+def webp_with(xmp):
+    buffer = io.BytesIO()
+    if xmp:
+        grid().save(buffer, format="WEBP", quality=90, xmp=xmp)
+    else:
+        grid().save(buffer, format="WEBP", quality=90)
+    return buffer.getvalue()
+
+
+def locations():
+    folder = os.path.join(HERE, "location")
+    os.makedirs(folder, exist_ok=True)
+    files = {
+        "xmp-gps.jpg": (jpeg_with(app(0xE1, b"http://ns.adobe.com/xap/1.0/\x00" + XMP_GPS)), True),
+        "xmp-plain.jpg": (jpeg_with(app(0xE1, b"http://ns.adobe.com/xap/1.0/\x00" + XMP_PLAIN)), False),
+        "iptc-city.jpg": (jpeg_with(iptc([(5, b"Harbour"), (90, b"London")])), True),
+        "iptc-country.jpg": (jpeg_with(iptc([(101, b"United Kingdom")])), True),
+        "iptc-caption.jpg": (jpeg_with(iptc([(120, b"A harbour at dawn"), (5, b"Harbour")])), False),
+        "itxt-xmp.png": (png_with(lambda info: info.add_itxt("XML:com.adobe.xmp", XMP_GPS.decode("utf-8"))), True),
+        "itxt-xmp-plain.png": (png_with(lambda info: info.add_itxt("XML:com.adobe.xmp", XMP_PLAIN.decode("utf-8"))), False),
+        # Compressed: not read, so taken to hold a place.
+        "itxt-xmp-zipped.png": (png_with(lambda info: info.add_itxt("XML:com.adobe.xmp", XMP_PLAIN.decode("utf-8"), zip=True)), True),
+        "raw-profile-exif.png": (png_with(lambda info: info.add_text("Raw profile type exif", "\nexif\n     8\n4578696600004949", zip=True)), True),
+        "comment.png": (png_with(lambda info: info.add_text("Comment", "Holiday snaps")), False),
+        "xmp-gps.webp": (webp_with(XMP_GPS), True),
+        "xmp-plain.webp": (webp_with(XMP_PLAIN), False),
+        "plain.webp": (webp_with(None), False),
+    }
+    for name, (data, _) in files.items():
+        with open(os.path.join(folder, name), "wb") as file:
+            file.write(data)
+    table = [{"file": f"location/{name}", "location": found} for name, (_, found) in files.items()]
+    table += [
+        {"file": "photo.jpg", "location": True},
+        {"file": "photo.heic", "location": True},
+        {"file": "grid.png", "location": False},
+        {"file": "photo.webp", "location": False},
+        {"file": "restart.jpg", "location": False},
+    ]
+    return table
+
+
+def animations():
+    """Two-frame images in each animated format, and their one-frame twins: an edit refuses the first."""
+    folder = os.path.join(HERE, "animated")
+    os.makedirs(folder, exist_ok=True)
+    frames = [grid(), grid().transpose(Image.Transpose.FLIP_LEFT_RIGHT)]
+    rows = []
+    for name, fmt, extra in [("two.webp", "WEBP", {}), ("two.png", "PNG", {}), ("two.gif", "GIF", {})]:
+        frames[0].save(os.path.join(folder, name), format=fmt, save_all=True, append_images=frames[1:], duration=200, loop=0, **extra)
+        rows.append({"file": f"animated/{name}", "animated": True})
+    for name, fmt in [("one.webp", "WEBP"), ("one.png", "PNG"), ("one.gif", "GIF")]:
+        frames[0].save(os.path.join(folder, name), format=fmt)
+        rows.append({"file": f"animated/{name}", "animated": False})
+    rows += [{"file": "photo.jpg", "animated": False}, {"file": "photo.heic", "animated": False}, {"file": "photo.webp", "animated": False}]
+    return rows
 
 
 def main():
@@ -393,6 +490,8 @@ def main():
         "names": [{"source": s, "kind": "heic" if s.lower().endswith((".heic", ".heif")) else "same", "mark": m, "out": o} for s, m, o in names],
         "sizes": [{"width": w, "height": h, "ops": ops, "out": out} for w, h, ops, out in sizes],
         "pixels": cases,
+        "locations": locations(),
+        "animated": animations(),
     }
     with open(os.path.join(HERE, "edit.json"), "w") as file:
         json.dump(table, file, indent=1, ensure_ascii=False)

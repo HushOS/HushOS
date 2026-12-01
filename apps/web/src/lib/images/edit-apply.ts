@@ -1,4 +1,4 @@
-import { annotationOverlays } from './edit-draw';
+import { annotationOverlays, TextUndrawable } from './edit-draw';
 import type { Operation } from './engine';
 import { editSize, type Annotation, type EditOp, type Rect, type Size } from './edit-ops';
 
@@ -13,7 +13,7 @@ import { editSize, type Annotation, type EditOp, type Rect, type Size } from './
 export const OVERLAY_MAX_BYTES = 128 * 1024 * 1024;
 
 export class EditRefused extends Error {
-    constructor(readonly reason: 'invalid' | 'too-much-memory') {
+    constructor(readonly reason: 'invalid' | 'too-much-memory' | 'text') {
         super(reason);
     }
 }
@@ -63,7 +63,7 @@ export function engineOperations(
                 });
                 break;
             default:
-                for (const overlay of annotationOverlays(op, size, drawText)) {
+                for (const overlay of overlaysOf(op, size, drawText)) {
                     overlayBytes += overlay.data.byteLength;
                     if (overlayBytes > OVERLAY_MAX_BYTES) throw new EditRefused('too-much-memory');
                     out.push({
@@ -105,4 +105,14 @@ export function onlyCrop(ops: readonly EditOp[]): Rect | null {
             : { left: op.left, top: op.top, width: op.width, height: op.height };
     }
     return rect;
+}
+
+/* An annotation's overlays, a text that can't be drawn refused in the module's words. */
+function* overlaysOf(...args: Parameters<typeof annotationOverlays>) {
+    try {
+        yield* annotationOverlays(...args);
+    } catch (error) {
+        if (error instanceof TextUndrawable) throw new EditRefused('text');
+        throw error;
+    }
 }

@@ -115,6 +115,11 @@ pub mod fuzzing {
         crate::tools::image_convert::heif_tiff(bytes)
     }
 
+    /// Whether an image may carry a location in the metadata an edit drops (`image_has_location`).
+    pub fn image_location(bytes: &[u8]) -> bool {
+        crate::tools::image_edit::location_in(bytes)
+    }
+
     /// Each entry of a zip as its central directory records it, by index: its method (inside
     /// AES, the real one) and its CRC. None when the archive doesn't list.
     pub fn zip_records(bytes: &[u8]) -> Option<Vec<(u32, u16, u32)>> {

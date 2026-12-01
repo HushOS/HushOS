@@ -1758,6 +1758,11 @@ final class FamilyServer: @unchecked Sendable {
                 guard let nodeId = earlier.first(where: { $0.value.contains { $0.id == rest[1] } })?.key, tree[nodeId]?.workspaceId == workspaceId else {
                     return (404, ["code": "not-found", "message": "This version no longer exists."])
                 }
+                // `whileCurrent`: only while that version is still the file's current one, in the same step.
+                if let whileCurrent = sent["whileCurrent"] as? String, tree[nodeId]?.currentVersion?.id != whileCurrent {
+                    return (409, ["code": "stale", "message": "This version is no longer current.",
+                                  "data": ["currentVersionId": tree[nodeId]?.currentVersion?.id as Any]])
+                }
                 earlier[nodeId]?.removeAll { $0.id == rest[1] }
                 return (200, ["ok": true])
             }

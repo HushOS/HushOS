@@ -226,3 +226,33 @@ fn a_gps_pointer_to_an_empty_or_missing_directory_is_no_location() {
     assert!(!tiff_has_gps(&block(1, 4_000)));
     assert!(!tiff_has_gps(&block(1, u32::MAX)));
 }
+
+#[test]
+fn a_location_outside_exif_is_found_as_the_table_says() {
+    let table = table();
+    let rows = table["locations"].as_array().unwrap();
+    assert!(rows.len() >= 15);
+    for row in rows {
+        let name = row["file"].as_str().unwrap();
+        assert_eq!(
+            image_has_location(fixture(&format!("edit/{name}"))),
+            row["location"].as_bool().unwrap(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn iptc_and_png_walks_stop_at_bounds_rather_than_read_past_them() {
+    // A resource whose size runs past the block, and an IPTC record cut short: no place, no panic.
+    let mut block = b"8BIM\x04\x04\x00\x00".to_vec();
+    block.extend_from_slice(&u32::MAX.to_be_bytes());
+    assert!(!photoshop_iptc_place(&block));
+    assert!(!iptc_place(b"\x1c\x02\x5a\xff"));
+    // An extended dataset can't be read, so it is taken to name a place.
+    assert!(iptc_place(b"\x1c\x02\x78\x80\x04\x00\x00\x00\x01x"));
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(&u32::MAX.to_be_bytes());
+    png.extend_from_slice(b"tEXtRaw profile type exif");
+    assert!(!png_unread_metadata(&png));
+}

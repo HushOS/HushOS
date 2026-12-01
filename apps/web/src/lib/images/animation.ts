@@ -1,0 +1,86 @@
+/*
+ * Whether an image holds more than one frame (docs/editing-design.md, "As built: image editor"):
+ * an animated WebP (VP8X's animation flag, or an ANIM or ANMF chunk), an animated PNG (an acTL
+ * chunk), a GIF with more than one image, or a HEIF image sequence (a `moov` box, or a sequence
+ * brand). The editor's save writes one frame, so such an image is refused before anything is drawn,
+ * never edited as a still and its frames lost. Bounded walks over the file's own bytes.
+ */
+
+const ascii = (bytes: Uint8Array, at: number, length: number) =>
+    String.fromCharCode(...bytes.subarray(at, at + length));
+const be32 = (b: Uint8Array, at: number) =>
+    ((b[at]! << 24) | (b[at + 1]! << 16) | (b[at + 2]! << 8) | b[at + 3]!) >>> 0;
+const le32 = (b: Uint8Array, at: number) =>
+    (b[at]! | (b[at + 1]! << 8) | (b[at + 2]! << 16) | (b[at + 3]! << 24)) >>> 0;
+
+function webp(bytes: Uint8Array) {
+    let at = 12;
+    for (let seen = 0; at + 8 <= bytes.length && seen < 4096; seen++) {
+        const kind = ascii(bytes, at, 4);
+        const length = le32(bytes, at + 4);
+        if (kind === 'VP8X' && at + 9 <= bytes.length && bytes[at + 8]! & 0x02) return true;
+        if (kind === 'ANIM' || kind === 'ANMF') return true;
+        at += 8 + length + (length & 1);
+    }
+    return false;
+}
+
+function png(bytes: Uint8Array) {
+    let at = 8;
+    for (let seen = 0; at + 8 <= bytes.length && seen < 4096; seen++) {
+        const kind = ascii(bytes, at + 4, 4);
+        if (kind === 'acTL') return true;
+        if (kind === 'IDAT' || kind === 'IEND') return false;
+        at += 12 + be32(bytes, at);
+    }
+    return false;
+}
+
+/* A second image descriptor (0x2C) after the first one's data: the blocks walked by their sizes. */
+function gif(bytes: Uint8Array) {
+    if (bytes.length < 13) return false;
+    let at = 13;
+    if (bytes[10]! & 0x80) at += 3 * (1 << ((bytes[10]! & 7) + 1));
+    let images = 0;
+    while (at < bytes.length) {
+        const block = bytes[at]!;
+        if (block === 0x3b) return false;
+        if (block === 0x21) {
+            at += 2;
+        } else if (block === 0x2c) {
+            images++;
+            if (images > 1) return true;
+            if (at + 10 > bytes.length) return false;
+            const flags = bytes[at + 9]!;
+            at += 10;
+            if (flags & 0x80) at += 3 * (1 << ((flags & 7) + 1));
+            at += 1;
+        } else return false;
+        // Sub-blocks to the terminator.
+        while (at < bytes.length && bytes[at] !== 0) at += bytes[at]! + 1;
+        at += 1;
+    }
+    return false;
+}
+
+function heif(bytes: Uint8Array) {
+    const brands = ascii(bytes, 8, Math.max(0, Math.min(be32(bytes, 0), 256) - 8));
+    if (/msf1|hevs|avis/.test(brands)) return true;
+    let at = 0;
+    for (let seen = 0; at + 8 <= bytes.length && seen < 1024; seen++) {
+        const size = be32(bytes, at);
+        if (ascii(bytes, at + 4, 4) === 'moov') return true;
+        if (size < 8) return false;
+        at += size;
+    }
+    return false;
+}
+
+export function isAnimated(bytes: Uint8Array) {
+    if (bytes.length >= 12 && ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 4) === 'WEBP')
+        return webp(bytes);
+    if (ascii(bytes, 0, 8) === '\x89PNG\r\n\x1a\n') return png(bytes);
+    if (ascii(bytes, 0, 6) === 'GIF87a' || ascii(bytes, 0, 6) === 'GIF89a') return gif(bytes);
+    if (bytes.length >= 8 && ascii(bytes, 4, 4) === 'ftyp') return heif(bytes);
+    return false;
+}

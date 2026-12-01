@@ -275,16 +275,184 @@ pub fn image_edited_name(source: String, heic: bool, mark: EditedMark) -> Option
     })
 }
 
-/// Whether the image carries a location: its EXIF (JPEG, PNG, WebP or HEIF, as `image_exif` reads
-/// it) points at a GPS directory with at least one entry. A save of an edited image drops it; when
-/// the file is shared, that save offers the redaction's choices, since the earlier version keeps it.
+/// Whether the image may carry a location, in any of the metadata an edit drops: its EXIF (JPEG,
+/// PNG, WebP or HEIF, as `image_exif` reads it) points at a GPS directory with at least one entry;
+/// an XMP packet anywhere in the file names GPS coordinates or a place; a JPEG's IPTC names a city,
+/// sub-location, state, country or content location; or a PNG holds metadata this doesn't read
+/// (a compressed XMP packet, a "Raw profile type" text, which can hold EXIF, IPTC or XMP), which is
+/// taken to hold one. A save of an edited image drops all of it; when the file is shared, that save
+/// offers the redaction's choices, since the earlier version keeps it. Conservative by design: a
+/// false yes asks a question, a false no leaves a place in a shared file's history.
 ///
 /// ```
 /// assert!(!hushos_core::image_has_location(b"not an image".to_vec()));
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn image_has_location(bytes: Vec<u8>) -> bool {
-    crate::tools::image_convert::image_exif(bytes).is_some_and(|tiff| tiff_has_gps(&tiff))
+    location_in(&bytes)
+}
+
+pub(crate) fn location_in(bytes: &[u8]) -> bool {
+    crate::tools::image_convert::image_exif(bytes.to_vec()).is_some_and(|tiff| tiff_has_gps(&tiff))
+        || xmp_location(bytes)
+        || jpeg_iptc_location(bytes)
+        || png_unread_metadata(bytes)
+}
+
+/// The XMP names that hold a place: GPS coordinates, or a city, state, country or location.
+const XMP_PLACES: [&[u8]; 10] = [
+    b"GPSLatitude",
+    b"GPSLongitude",
+    b"GPSAreaInformation",
+    b"photoshop:City",
+    b"photoshop:State",
+    b"photoshop:Country",
+    b"Iptc4xmpCore:Location",
+    b"Iptc4xmpCore:CountryCode",
+    b"Iptc4xmpExt:LocationCreated",
+    b"Iptc4xmpExt:LocationShown",
+];
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else { return true };
+    let mut at = 0;
+    while let Some(found) = haystack.get(at..).and_then(|tail| tail.iter().position(|&byte| byte == first)) {
+        let start = at + found;
+        if haystack.get(start + 1..start + 1 + rest.len()) == Some(rest) {
+            return true;
+        }
+        at = start + 1;
+    }
+    false
+}
+
+/// An XMP packet anywhere in the file (JPEG's APP1, a PNG's iTXt, a WebP's "XMP " chunk, a HEIF
+/// item: wherever it is, it is in the file as text), and a place named anywhere in the file.
+fn xmp_location(bytes: &[u8]) -> bool {
+    (contains(bytes, b"x:xmpmeta") || contains(bytes, b"rdf:RDF"))
+        && XMP_PLACES.iter().any(|name| contains(bytes, name))
+}
+
+/// IPTC datasets of record 2 that name a place: content location code and name (26, 27), city
+/// (90), sub-location (92), state (95), country code and name (100, 101).
+const IPTC_PLACES: [u8; 7] = [26, 27, 90, 92, 95, 100, 101];
+
+/// A JPEG's IPTC (APP13 "Photoshop 3.0", resource 0x0404) naming a place before the first scan.
+fn jpeg_iptc_location(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return false;
+    }
+    let mut at = 2;
+    while at + 4 <= bytes.len() {
+        if bytes[at] != 0xFF {
+            return false;
+        }
+        let marker = bytes[at + 1];
+        if marker == 0xFF {
+            at += 1;
+            continue;
+        }
+        if marker == 0xDA || marker == 0xD9 {
+            return false;
+        }
+        let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+        if length < 2 || at + 2 + length > bytes.len() {
+            return false;
+        }
+        let body = &bytes[at + 4..at + 2 + length];
+        if marker == 0xED && body.starts_with(b"Photoshop 3.0\0") && photoshop_iptc_place(&body[14..]) {
+            return true;
+        }
+        at += 2 + length;
+    }
+    false
+}
+
+/// Photoshop's image resources ("8BIM", id, a padded Pascal name, a size, padded data), and in
+/// resource 0x0404 the IPTC records; an extended dataset (its size's top bit set) is taken to hold
+/// a place, as it can't be read here.
+fn photoshop_iptc_place(resources: &[u8]) -> bool {
+    let mut at = 0;
+    let mut seen = 0;
+    while at + 12 <= resources.len() && seen < 1024 {
+        seen += 1;
+        if &resources[at..at + 4] != b"8BIM" {
+            return false;
+        }
+        let id = u16::from_be_bytes([resources[at + 4], resources[at + 5]]);
+        let name = usize::from(resources[at + 6]);
+        // The name's length byte and the name, padded to an even length.
+        let named = 1 + name + ((1 + name) & 1);
+        let Some(size_at) = (at + 6).checked_add(named) else { return false };
+        let Some(size) = resources
+            .get(size_at..size_at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        else {
+            return false;
+        };
+        let data_at = size_at + 4;
+        let Some(data) = data_at.checked_add(size).and_then(|end| resources.get(data_at..end)) else {
+            return false;
+        };
+        if id == 0x0404 && iptc_place(data) {
+            return true;
+        }
+        at = data_at + size + (size & 1);
+    }
+    false
+}
+
+fn iptc_place(records: &[u8]) -> bool {
+    let mut at = 0;
+    while at + 5 <= records.len() {
+        if records[at] != 0x1C {
+            return false;
+        }
+        let (record, dataset) = (records[at + 1], records[at + 2]);
+        let size = usize::from(u16::from_be_bytes([records[at + 3], records[at + 4]]));
+        if size & 0x8000 != 0 {
+            return true;
+        }
+        if record == 2 && IPTC_PLACES.contains(&dataset) && size > 0 {
+            return true;
+        }
+        at += 5 + size;
+    }
+    false
+}
+
+/// A PNG text chunk this doesn't read, which may hold a place: an XMP packet compressed (zTXt, or
+/// iTXt with its compression flag), or any "Raw profile type …" text (hex EXIF, IPTC or XMP).
+fn png_unread_metadata(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return false;
+    }
+    let mut at = 8;
+    let mut seen = 0;
+    while at + 12 <= bytes.len() && seen < 4096 {
+        seen += 1;
+        let length = u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
+        let Some(end) = (at + 8).checked_add(length).filter(|&end| end + 4 <= bytes.len()) else {
+            return false;
+        };
+        let kind = &bytes[at + 4..at + 8];
+        let body = &bytes[at + 8..end];
+        if kind == b"tEXt" || kind == b"zTXt" || kind == b"iTXt" {
+            let keyword = body.split(|&byte| byte == 0).next().unwrap_or_default();
+            if keyword.starts_with(b"Raw profile type") {
+                return true;
+            }
+            if keyword == b"XML:com.adobe.xmp" {
+                let compressed =
+                    kind == b"zTXt" || (kind == b"iTXt" && body.get(keyword.len() + 1) == Some(&1));
+                if compressed {
+                    return true;
+                }
+            }
+        }
+        at = end + 4;
+    }
+    false
 }
 
 /// IFD0's GPS pointer (0x8825), and a directory there with at least one entry inside the block.

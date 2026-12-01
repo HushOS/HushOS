@@ -1,4 +1,4 @@
-import { mergeAccess } from '@/lib/images/who-can-open';
+import { audience } from '@/lib/images/who-can-open';
 import { tagsOf, type DriveNode, type Tag } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHotkey } from '@tanstack/react-hotkeys';
@@ -9,7 +9,12 @@ import { lazy, Suspense, useMemo, useRef, useState, type MouseEvent } from 'reac
 import { MIXED_FOLDERS } from '@/lib/images-pdf/limits';
 import { MIXED_FOLDERS as MIXED_CONVERT } from '@/lib/images/limits';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
-import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sharing/access';
+import {
+    AccessCell,
+    FamilyAccess,
+    useAccessIndex,
+    useAccessReady,
+} from '@/components/drive/sharing/access';
 import { AddMenu } from '@/components/drive/add-menu';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
 import { DetailsPanel } from '@/components/drive/details-panel';
@@ -243,6 +248,7 @@ export function HomeView() {
     );
 
     const access = useAccessIndex(true);
+    const accessReady = useAccessReady(true);
     const inherited = (node: DriveNode) =>
         driveClient.ancestorsOf(node.id).some((ancestor) => access.has(ancestor.id));
     const location = (node: DriveNode) => {
@@ -1107,13 +1113,16 @@ export function HomeView() {
                     <AccessCell access={access.get(node.id)} inherited={inherited(node)} />
                 )}
                 editable={(node) => node.workspaceId === workspaceId}
-                whoCanOpen={(node) =>
-                    mergeAccess(
-                        [node, ...driveClient.ancestorsOf(node.id)].map((item) =>
-                            access.get(item.id),
-                        ),
-                    )
-                }
+                whoCanOpen={(node) => {
+                    const chain = [node, ...driveClient.ancestorsOf(node.id)];
+                    return audience({
+                        ready: accessReady,
+                        // Whole only up to the top folder: a folder not loaded leaves it unknown.
+                        complete:
+                            chain.at(-1)!.parentId === null || chain.at(-1)!.parentId === rootId,
+                        entries: chain.map((item) => access.get(item.id)),
+                    });
+                }}
             />
         </div>
     );

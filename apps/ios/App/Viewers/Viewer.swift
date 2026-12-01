@@ -319,7 +319,8 @@ struct FileViewer: View {
      * down), at most 64 MB, its current version, and this person may change it (the text editor's rule).
      */
     private var imageEditable: Bool {
-        version == nil && readAsImage == sniffKey(current) && (current.size ?? 0) <= ImageEditing.maxBytes && store.mayEdit(current)
+        ImageEditing.offersEdit(image: readAsImage == sniffKey(current), size: current.size, earlierVersion: version != nil,
+                                editTools: store.capabilities(of: current).editTools)
     }
 
     /* How many times the file's family was shown (FamilySync's checks): nil for a file in no family. */

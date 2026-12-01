@@ -3292,8 +3292,18 @@ export async function restoreVersion(workspaceId: string, versionId: string, wri
     });
 }
 
-/* Discards a file's earlier version now, giving its bytes back; the current version is never touched. */
-export async function discardVersion(workspaceId: string, versionId: string, writer?: string) {
+/*
+ * Discards a file's earlier version now, giving its bytes back; the current version is never touched.
+ * `whileCurrent`: only while that version is still the file's current one, decided under the node's
+ * lock in the same transaction (the image editor's Replace and delete the original: once someone else
+ * saved, the history under their version is never deleted on the strength of an older look).
+ */
+export async function discardVersion(
+    workspaceId: string,
+    versionId: string,
+    writer?: string,
+    whileCurrent?: string,
+) {
     return db.transaction(async (tx) => {
         await nextChangeSeq(tx, workspaceId, writer);
         const [version] = (await tx
@@ -3322,6 +3332,8 @@ export async function discardVersion(workspaceId: string, versionId: string, wri
             .for('update');
         if (node?.currentVersionId === versionId || !version.supersededAt)
             return { status: 'current' as const };
+        if (whileCurrent !== undefined && node?.currentVersionId !== whileCurrent)
+            return { status: 'moved' as const, currentVersionId: node?.currentVersionId ?? null };
         await purgeVersion(tx, workspaceId, version);
         return { status: 'ok' as const };
     });

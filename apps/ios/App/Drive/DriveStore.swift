@@ -103,6 +103,8 @@ final class DriveStore {
     var myWorkspace: String?
     /* Who can open each of one's own shared items, from /shares/mine, as the web's access index. */
     var sharing: [String: SharingIndex.Entry] = [:]
+    /* Whether `sharing` has been loaded in this session: before that (or while every load fails) it says nothing about who can open what. */
+    @ObservationIgnored private(set) var sharingLoaded = false
     /* Moves when what `/shares/mine` lists changed (`SharingRefresh.listing`): an open By me reads its list again then. */
     var sharingVersion = 0
     @ObservationIgnored private var listed: Set<String>?
@@ -754,6 +756,7 @@ final class DriveStore {
 
     private func loadSharing() async {
         guard let index = try? await vault.sharingIndex() else { return }
+        sharingLoaded = true
         // The marks only when they differ (the same ones would redraw every row); By me whenever what is
         // listed differs, which the marks can miss (a link replaced by another leaves the count alone).
         if index.entries != sharing { sharing = index.entries }

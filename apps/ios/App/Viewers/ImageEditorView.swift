@@ -72,7 +72,7 @@ struct ImageEditorScreen: View {
     /* Ending on purpose (Close, Discard, another session): its work is let go. Otherwise the store keeps it for a rebuild. */
     @State private var ending = false
     @State private var preview: CGImage?
-    @State private var rendering: Task<Void, Never>?
+    @State private var rendering: Task<PreviewBox, Never>?
 
     @State private var tool: Tool?
     private var colour: EditColour { tool.flatMap { colours[$0] } ?? .red }
@@ -99,6 +99,11 @@ struct ImageEditorScreen: View {
     @State private var resizeWidth = ""
     @State private var resizeHeight = ""
 
+    /*
+     * The row the header names and marks: the one the bytes were read from, moved on only by a save whose row lists the
+     * version it published (ImageEditing.marked).
+     */
+    @State private var marked: Opened?
     /* The file being written, the version this edit started from, and the session's saves. */
     @State private var target: Opened?
     @State private var startedFrom: String?
@@ -132,7 +137,7 @@ struct ImageEditorScreen: View {
     var body: some View {
         NavigationStack {
             content
-                .navigationTitle(shown.name)
+                .navigationTitle((marked ?? shown).name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbar }
                 .background(Alpine.ground.ignoresSafeArea())
@@ -155,6 +160,9 @@ struct ImageEditorScreen: View {
         // What the editor holds, kept current in the store (DriveStore.imageWork), so a rebuild of the screens (an
         // unfold, a resize) loses none of it.
         .onChange(of: remembered) { _, _ in remember() }
+        // The header's row keeps its own family verdict, judged again whenever its family's trust dropped it.
+        .onChange(of: heldKey, initial: true) { _, _ in store.holdForEditor(marked ?? shown) }
+        .task(id: "\(heldKey)-\(unjudged)") { if unjudged { await store.judgeFamilyItems([marked ?? shown]) } }
         .onAppear { store.editorOpen = true }
         .onDisappear {
             // A save on its way belongs to this screen's session: it stops with it, nothing published.
@@ -171,6 +179,7 @@ struct ImageEditorScreen: View {
             }
             store.imageWork.release(key: item.ref)
             forget()
+            store.holdForEditor(nil)
             store.editorClosed()
         }
         .confirmationDialog(asking.map(ImageEditing.askTitle) ?? "", isPresented: $choosingSave, titleVisibility: .visible,
@@ -231,7 +240,40 @@ struct ImageEditorScreen: View {
 
     // MARK: Screen
 
+    /*
+     * The name and, under it, the verdict on the version read (the viewer's marks, as the text editor shows them): the
+     * row it was read from, moved on only by a save whose row lists the version it published. An Unverified or
+     * unchecked image stays marked while it is edited and signed again.
+     */
+    private var header: some View {
+        let row = marked ?? shown
+        return VStack(spacing: 1) {
+            Text(row.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
+            if let provenance = store.provenance(of: row) {
+                UnverifiedMark(provenance: provenance).frame(minHeight: 16)
+            } else if let saved = store.savedCopy(of: row) {
+                Text(saved.line).font(.caption).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let seen = store.seenBy(of: row) {
+                Text("Added by \(seen.shown) · Not verified").font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .padding(.horizontal, Alpine.Space.s2)
+    }
+
+    /* The header's exact row, as the family verdicts know it. */
+    private var heldKey: String {
+        let row = marked ?? shown
+        return "\(row.ref.workspaceId)/\(row.id)/\(row.node.changeSeq ?? 0)/\(row.node.metadataVersion)/\(row.node.currentVersion?.id ?? "")"
+    }
+
+    private var unjudged: Bool {
+        let row = marked ?? shown
+        return store.isFamily(row) && store.familyVerdict(of: row) == nil
+    }
+
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) { header }
         ToolbarItem(placement: .cancellationAction) {
             Button { requestClose() } label: { HeaderWord(text: EditorWords.close) }
         }
@@ -675,13 +717,21 @@ struct ImageEditorScreen: View {
     }
 
     /* The screen's copy drawn again off the main actor; only the latest one lands. */
+    /*
+     * The screen's copy drawn again off the main actor. The drawing task itself is what is kept and cancelled: a newer
+     * change or the editor closing stops it at its next operation (ImageEditing.preview asks between them).
+     */
     private func render() {
         guard let source else { return }
         let operations = operations
         rendering?.cancel()
-        rendering = Task {
-            let drawn = await Task.detached(priority: .userInitiated) { PreviewBox(ImageEditing.preview(source, operations: operations)) }.value
-            guard !Task.isCancelled, operations == self.operations, let image = drawn.image else { return }
+        let drawing = Task.detached(priority: .userInitiated) { () -> PreviewBox in
+            PreviewBox(ImageEditing.preview(source, operations: operations, cancelled: { Task.isCancelled }))
+        }
+        rendering = drawing
+        Task {
+            let drawn = await drawing.value
+            guard !drawing.isCancelled, operations == self.operations, let image = drawn.image else { return }
             preview = image
         }
     }
@@ -749,6 +799,7 @@ struct ImageEditorScreen: View {
             saveState = ImageSaveState(heic: opened.kind == .heic)
             target = file
             read = file
+            marked = file
             destination = at
             startedFrom = file.node.currentVersion?.id
             saveSession = SaveSession()
@@ -764,23 +815,15 @@ struct ImageEditorScreen: View {
 
     // MARK: Saving
 
-    /* Who can open the file, for the save's question: its own sharing and its folders', or someone else's place. */
+    /*
+     * Who can open the file, for the save's question (ImageEditing.whoCanOpen): its own sharing and its folders' up to
+     * the top. A sharing index not loaded, a folder above not known here, someone else's place or a family folder is
+     * possibly shared, never private.
+     */
     private func sharing(of file: Opened) -> (shared: Bool, who: String?) {
-        if store.isFamily(file) || !store.isOwn(file) { return (true, ImageEditing.peopleWhoCanOpen) }
-        var people: [String] = []
-        var links = false
-        var cursor: String? = file.id
-        var steps = 0
-        while let id = cursor, steps < 256 {
-            if let entry = store.sharing[id] {
-                people += entry.people.map(DriveStore.firstName)
-                links = links || entry.links > 0
-            }
-            cursor = id == file.id ? file.node.parentId : store.known(id)?.node.parentId
-            steps += 1
-        }
-        let who = ImageEditing.who(people: people, links: links)
-        return (who != nil, who)
+        ImageEditing.whoCanOpen(file: file.id, parentOf: file.node.parentId, ownPlace: !store.isFamily(file) && store.isOwn(file),
+                                indexLoaded: store.sharingLoaded, entry: { store.sharing[$0] },
+                                parent: { id in store.known(id).map { $0.node.parentId } }, firstName: DriveStore.firstName)
     }
 
     private func save() {
@@ -903,15 +946,13 @@ struct ImageEditorScreen: View {
             guard let listed else { return showStale(nil, .replace(reason)) }
             let from = onTopOf ?? startedFrom
             let (using, send) = saveSession.save(from: from, at: Date())
-            let workspace = listed.node.workspaceId
-            let api = vault.api
             let name = file.name
+            // Through the vault, as the Versions screen deletes (its family guard before every request), each deletion
+            // only while this save's version is current.
             let (saved, purge) = try await ImageSave.replace(
                 { try await ImageSave.rendered(bytes, operations: operations, name: name) },
                 of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault), session: send,
-                confirm: { @MainActor in await confirm(reason) },
-                versions: { try await api.versions(of: $0, workspaceId: workspace) },
-                discard: { try await api.discardVersion($0, workspaceId: workspace) },
+                confirm: { @MainActor in await confirm(reason) }, history: .vault(vault, file: listed),
                 stillOn: { @MainActor in stillOn(token) })
             guard stillOn(token) else { return }
             switch saved {
@@ -927,6 +968,8 @@ struct ImageEditorScreen: View {
     }
 
     private func landedVersion(_ landed: Opened, versionId: String?, session using: SaveSession, operations: [ImageEditOp]) {
+        // The header moves to the row only when it lists the version this save published.
+        marked = ImageEditing.marked(marked ?? shown, after: landed, versionId: versionId, at: destination)
         if destination?.holds(landed) == true {
             target = landed
             startedFrom = versionId

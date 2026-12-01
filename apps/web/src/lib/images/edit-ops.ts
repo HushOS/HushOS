@@ -160,6 +160,15 @@ export function characterCount(text: string) {
     return count;
 }
 
+/*
+ * Whether `op` may be recorded after `list` on an image now `size`: the operation itself valid there,
+ * and the list still under EDIT_MAX_OPERATIONS. Held while recording, so the screen never shows an
+ * edit no save would take.
+ */
+export function canRecord(list: readonly EditOp[], op: EditOp, size: Size) {
+    return list.length < EDIT_MAX_OPERATIONS && editSize(size.width, size.height, [op]) !== null;
+}
+
 /* Whether the edit holds a redaction: it then saves beside its source by default. */
 export function editRedacts(ops: readonly EditOp[]) {
     return ops.some((op) => op.op === 'redact');

@@ -16,7 +16,9 @@ import { drawTextTile } from './edit-draw';
 import { EditRefused } from './edit-apply';
 import type { Annotation, Rect } from './edit-ops';
 import { renderEdit } from './edit-render';
+import { isAnimated } from './animation';
 import { jpegGrid } from './jpeg-crop';
+import { hasLocation } from './location';
 import { CONVERT_MAX_BYTES, convertedName, convertSize, MIME, type ConvertFormat } from './limits';
 import {
     PREVIEW,
@@ -160,11 +162,16 @@ async function openForEdit(context: ToolContext, maxPixels: number) {
     source.close?.();
     const kind = sniffImage(bytes);
     if (!EDIT_KINDS.has(kind)) throw new ToolError('damaged');
+    // A save writes one frame: an animated image is never edited as a still.
+    if (isAnimated(bytes)) throw new ToolError('animated');
+    // On the file's own bytes, before anything is decoded: any metadata an edit drops that may name a place.
+    const location = hasLocation(bytes);
     try {
         if (kind !== 'heif')
             return {
                 module,
                 bytes,
+                location,
                 kind: kind as EditKind,
                 image: openBytes(module, bytes, maxPixels),
             };
@@ -174,6 +181,7 @@ async function openForEdit(context: ToolContext, maxPixels: number) {
         return {
             module,
             bytes: null,
+            location,
             kind: 'heif' as const,
             image: openPixels(module, pixels, kind, maxPixels),
         };
@@ -186,7 +194,7 @@ async function openForEdit(context: ToolContext, maxPixels: number) {
 }
 
 async function editOpen(input: EditOpenInput, context: ToolContext): Promise<EditOpenSummary> {
-    const { bytes, kind, image } = await openForEdit(context, input.maxPixels);
+    const { bytes, kind, image, location } = await openForEdit(context, input.maxPixels);
     try {
         const preview = guarded(() => image.preview(input.edge));
         const summary: EditOpenSummary = {
@@ -194,7 +202,7 @@ async function editOpen(input: EditOpenInput, context: ToolContext): Promise<Edi
             height: image.upright.height,
             kind,
             alpha: image.alpha,
-            location: image.location,
+            location,
             grid: kind === 'jpeg' && bytes ? jpegGrid(bytes, image.orientation) : null,
         };
         await context.produce(

@@ -12,7 +12,9 @@ import { describe, expect, test } from 'vitest';
 import { saveCopy, saveVersion } from '@/lib/editor/text-save';
 import { editedName, type EditOp } from './edit-ops';
 import {
+    copyAfterStale,
     purgeEarlierVersions,
+    saveOnTop,
     saveQuestion,
     whoCouldHaveIt,
     type VersionsClient,
@@ -174,7 +176,7 @@ function bench() {
         };
     };
     const deleted: string[] = [];
-    const versions: VersionsClient & { refuse: Set<string> } = {
+    const versions: VersionsClient & { refuse: Set<string>; onDelete?: () => void } = {
         refuse: new Set(),
         async versions(node) {
             const list = files.get(node.id)!.versions;
@@ -182,9 +184,13 @@ function bench() {
                 .map((version, index) => ({ id: version.id, current: index === list.length - 1 }))
                 .reverse();
         },
-        async discardVersion(node, versionId) {
+        async discardVersion(node, versionId, whileCurrent) {
             if (versions.refuse.has(versionId)) throw new Error('refused');
             const stored = files.get(node.id)!;
+            // As the server decides it, in the delete's own transaction.
+            if (whileCurrent !== undefined && stored.versions.at(-1)!.id !== whileCurrent)
+                throw Object.assign(new Error('moved'), { code: 'stale' });
+            versions.onDelete?.();
             if (stored.versions.at(-1)!.id === versionId)
                 throw new Error('the current version is never deleted');
             stored.versions = stored.versions.filter((version) => version.id !== versionId);
@@ -308,5 +314,68 @@ describe('Replace and delete the original', () => {
             'v-stuck',
             'v-new',
         ]);
+    });
+
+    test('stops when someone else’s save lands part way, and deletes nothing under it', async () => {
+        const b = bench();
+        const id = b.add('photo.jpg', [1]);
+        const file = b.asNode(id);
+        b.files
+            .get(id)!
+            .versions.push({ id: 'v-a', bytes: [2], thumbnail: null, mime: 'image/jpeg' });
+        b.files
+            .get(id)!
+            .versions.push({ id: 'v-b', bytes: [3], thumbnail: null, mime: 'image/jpeg' });
+        b.files
+            .get(id)!
+            .versions.push({ id: 'v-saved', bytes: [4], thumbnail: null, mime: 'image/jpeg' });
+        // After the first delete, their save lands: the listing the purge read is out of date.
+        let landed = false;
+        b.versions.onDelete = () => {
+            if (landed) return;
+            landed = true;
+            queueMicrotask(() =>
+                b.files.get(id)!.versions.push({
+                    id: 'theirs',
+                    bytes: [9],
+                    thumbnail: null,
+                    mime: 'image/jpeg',
+                }),
+            );
+        };
+        const purged = await purgeEarlierVersions(b.versions, file, 'v-saved');
+        expect(purged).toEqual({ status: 'partial', deleted: 1, left: 0, moved: true });
+        // One earlier version went before their save; the other two stay, under their version.
+        expect(b.deleted).toHaveLength(1);
+        expect(b.files.get(id)!.versions.map((version) => version.id)).toEqual(
+            [file.currentVersion!.id, 'v-a', 'v-b', 'v-saved', 'theirs'].filter(
+                (v) => v !== b.deleted[0],
+            ),
+        );
+    });
+});
+
+describe('after someone else saved first', () => {
+    test('Save on top of a Replace and delete asks its confirmation again, never saves a plain version', () => {
+        expect(saveOnTop({ mode: 'replace', mark: 'redacted' }, 'theirs')).toEqual({
+            confirm: true,
+            how: { mode: 'replace', mark: 'redacted', onTopOf: 'theirs' },
+        });
+        expect(saveOnTop({ mode: 'version' }, 'theirs')).toEqual({
+            confirm: false,
+            how: { mode: 'version', onTopOf: 'theirs' },
+        });
+    });
+
+    test('Save as a copy of a redacted edit keeps its mark in the copy’s name', () => {
+        expect(copyAfterStale({ mode: 'replace', mark: 'redacted' })).toEqual({
+            mode: 'file',
+            mark: 'redacted',
+        });
+        expect(copyAfterStale({ mode: 'version' })).toEqual({
+            mode: 'file',
+            mark: 'none',
+            asCopy: true,
+        });
     });
 });

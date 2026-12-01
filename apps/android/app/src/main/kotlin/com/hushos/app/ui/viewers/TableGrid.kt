@@ -201,7 +201,7 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, cellEdit: Ce
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-private fun EditorInput(content: @Composable () -> Unit) {
+internal fun EditorInput(content: @Composable () -> Unit) {
     androidx.compose.ui.platform.InterceptPlatformTextInput(
         interceptor = { request, next ->
             next.startInputMethod(object : androidx.compose.ui.platform.PlatformTextInputMethodRequest by request {

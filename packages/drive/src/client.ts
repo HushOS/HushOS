@@ -1490,8 +1490,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         const result = await api.restoreVersion(node.workspaceId, versionId);
         return (await decorate([result.node]))[0]!;
     }
-    async function discardVersion(node: DriveNode, versionId: string) {
-        await api.discardVersion(node.workspaceId, versionId);
+    async function discardVersion(node: DriveNode, versionId: string, whileCurrent?: string) {
+        await api.discardVersion(node.workspaceId, versionId, whileCurrent);
     }
 
     /*

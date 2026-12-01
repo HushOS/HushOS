@@ -1277,6 +1277,48 @@ extension OnFakeDrive {
         }
 
         /*
+         * The image editor's Replace and delete purges a family folder's history through the vault, as the Versions
+         * screen does: in a writable family folder each deletion carries the version the save made as `whileCurrent`;
+         * in one this phone may no longer write (a top folder under a key the member list never committed), nothing
+         * is sent. Fails if the purge reaches the API around the family guard, or without the precondition.
+         */
+        @Test func replaceAndDeletePurgesThroughTheFamilyGuard() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let current = try #require(family.photo.currentVersion)
+            let older = VersionView(id: UUID().uuidString.lowercased(), objectId: current.objectId, contentKeyEnvelope: current.contentKeyEnvelope, status: "ready",
+                                    contentSuite: current.contentSuite, chunkCount: current.chunkCount, contentNonce: current.contentNonce,
+                                    plaintextSize: nil, ciphertextSize: current.ciphertextSize, readyAt: "2026-10-17T10:00:00.000Z")
+            let oldest = VersionView(id: UUID().uuidString.lowercased(), objectId: current.objectId, contentKeyEnvelope: current.contentKeyEnvelope, status: "ready",
+                                     contentSuite: current.contentSuite, chunkCount: current.chunkCount, contentNonce: current.contentNonce,
+                                     plaintextSize: nil, ciphertextSize: current.ciphertextSize, readyAt: "2026-10-16T10:00:00.000Z")
+            server.put(family.docs, family.photo)
+            server.earlier[family.photo.id] = [older]
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let vault = phone.vault
+            _ = try await vault.children(of: family.rootId)
+            let photo = try #require(await vault.item(family.photo.id))
+            #expect(await ImageSave.purge(keeping: current.id, history: .vault(vault, file: photo)) == .deleted)
+            #expect(try await vault.versions(of: family.photo.id).map(\.id) == [current.id])
+            let sent = server.sent("/api/drive/versions/\(older.id)", method: "DELETE")
+            #expect(sent.first?["whileCurrent"] as? String == current.id && sent.first?["workspaceId"] as? String == family.workspaceId)
+
+            // The folder becomes read only here: the purge sends nothing.
+            server.earlier[family.photo.id] = [oldest]
+            let planted = try FamilyFixture.node(id: family.rootId, in: family.workspaceId, parent: nil, parentKey: family.areaKey, key: try randomBytes(length: 32),
+                                                 kind: .folder, name: "Photos", writer: family.creator, keyEpoch: 9)
+            server.put(planted)
+            guard case .accepted(let view) = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            #expect(view.areas.first?.write == .readOnly)
+            server.clearRequests()
+            #expect(await ImageSave.purge(keeping: current.id, history: .vault(vault, file: photo)) == .notAll)
+            #expect(server.writes.isEmpty)
+            #expect(server.earlier[family.photo.id]?.map(\.id) == [oldest.id])
+        }
+
+        /*
          * Copy stays within its place: a family folder's file pasted as a copy into one's own files is
          * refused before anything is read out or sent (only Move crosses). Fails if Copy can carry a
          * family file out (the vault's copyAcross had no such check).

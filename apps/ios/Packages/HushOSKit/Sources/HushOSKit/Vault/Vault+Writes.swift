@@ -629,11 +629,12 @@ extension Vault {
     }
 
     /* An earlier version deleted now; the current one is never touched. A family folder takes it only while this device may write there. */
-    public func discardVersion(_ version: VersionListView, of item: Opened) async throws {
+    /* `whileCurrent`: only while that version is still the file's current one (Replace and delete's purge). */
+    public func discardVersion(_ version: VersionListView, of item: Opened, whileCurrent: String? = nil) async throws {
         try await writing {
             _ = try familyTarget(item.node.workspaceId)
             try sendingIntoFamily(item.node.workspaceId)
-            try await api.discardVersion(version.id, workspaceId: item.node.workspaceId)
+            try await api.discardVersion(version.id, workspaceId: item.node.workspaceId, whileCurrent: whileCurrent)
         }
     }
 

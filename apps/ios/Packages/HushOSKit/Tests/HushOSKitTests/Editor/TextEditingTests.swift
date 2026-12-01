@@ -276,6 +276,8 @@ actor TextBench: SaveRunWriter {
     var sessionOf: [String: String] = [:]
     var names: [String: String] = [:]
     var signed: [(metadata: Signing, version: Signing)] = []
+    /* Versions asked to be deleted (ImageEditingTests' Replace and delete), with the version each was to keep current. */
+    var discards: [(id: String, whileCurrent: String?)] = []
     /* Someone else saves right after this one lands, before its reply is read (the reply row shows theirs). */
     var theirsAfterLanding: String?
     func set(theirsAfterLanding: String?) { self.theirsAfterLanding = theirsAfterLanding }

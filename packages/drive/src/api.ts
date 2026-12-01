@@ -622,7 +622,12 @@ export interface DriveApi {
     copy(workspaceId: string, sourceNodeId: string, input: CopyInput): Promise<{ node: NodeView }>;
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;
-    discardVersion(workspaceId: string, versionId: string): Promise<{ discarded: boolean }>;
+    /* `whileCurrent`: only while that version is the file's current one (409 `stale` otherwise). */
+    discardVersion(
+        workspaceId: string,
+        versionId: string,
+        whileCurrent?: string,
+    ): Promise<{ discarded: boolean }>;
     share(
         workspaceId: string,
         nodeId: string,

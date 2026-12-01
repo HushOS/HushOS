@@ -53,21 +53,28 @@ export function whoCouldHaveIt(who: WhoCanOpen | null | undefined): string | nul
 
 export type VersionsClient = {
     versions(node: DriveNode): Promise<readonly { id: string; current: boolean }[]>;
-    discardVersion(node: DriveNode, versionId: string): Promise<void>;
+    /* `whileCurrent`: the server deletes only while that version is still current (409 `stale` otherwise). */
+    discardVersion(node: DriveNode, versionId: string, whileCurrent: string): Promise<void>;
 };
 
 export type Purged =
     /* Every earlier version deleted (none may have been left). */
     | { status: 'purged'; deleted: number }
-    /* Some couldn't be deleted (refused, or no answer); they are still in the file's history. */
-    | { status: 'partial'; deleted: number; left: number }
+    /*
+     * Some couldn't be deleted (refused, or no answer; or `moved`: someone else's version became
+     * current part way, and the rest were kept); they are still in the file's history.
+     */
+    | { status: 'partial'; deleted: number; left: number; moved?: boolean }
     /* The current version isn't the one this save made: nothing was deleted. */
     | { status: 'not-current' };
 
 /*
  * Deletes every version of `file` but `saved`, the version the save just made, only while `saved`
  * is the current one: a version someone else saved since stays, and so does everything under it.
- * Each earlier version is deleted on its own; one that fails leaves the rest to go on.
+ * The listing's look is only the first check: each delete names `saved` and the server refuses it,
+ * in the delete's own transaction, once another version is current, and the purge stops there.
+ * Each earlier version is deleted on its own; one that fails for any other reason leaves the rest
+ * to go on.
  */
 export async function purgeEarlierVersions(
     client: VersionsClient,
@@ -82,11 +89,52 @@ export async function purgeEarlierVersions(
     for (const version of listed) {
         if (version.current || version.id === saved) continue;
         try {
-            await client.discardVersion(file, version.id);
+            await client.discardVersion(file, version.id, saved);
             deleted++;
-        } catch {
+        } catch (error) {
+            // Someone else's version is current now: nothing more is deleted under it.
+            if (isStale(error))
+                return deleted
+                    ? { status: 'partial', deleted, left: 0, moved: true }
+                    : { status: 'not-current' };
             left++;
         }
     }
     return left ? { status: 'partial', deleted, left } : { status: 'purged', deleted };
+}
+
+/* The server's refusal of a delete whose `whileCurrent` is no longer current. */
+function isStale(error: unknown) {
+    return (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        (error as { code?: unknown }).code === 'stale'
+    );
+}
+
+/* A save that met someone else's newer version: a plain version, or Replace and delete the original. */
+export type StaleAttempt =
+    | { mode: 'version' }
+    | { mode: 'replace'; mark: 'redacted' | 'no-location' };
+
+/*
+ * Save on top after `attempt` was refused stale: the same save, now from `theirs`. A plain version
+ * just goes; Replace and delete the original asks its confirmation again first, since what it
+ * deletes is now their version's history too, never a plain version that leaves the original in it.
+ */
+export function saveOnTop(attempt: StaleAttempt, theirs: string | undefined) {
+    if (attempt.mode === 'replace')
+        return {
+            confirm: true,
+            how: { mode: 'replace' as const, mark: attempt.mark, onTopOf: theirs },
+        };
+    return { confirm: false, how: { mode: 'version' as const, onTopOf: theirs } };
+}
+
+/* Save as a copy after a stale save: a redacted or location-free edit's copy keeps its mark in its name. */
+export function copyAfterStale(attempt: StaleAttempt) {
+    return attempt.mode === 'replace'
+        ? { mode: 'file' as const, mark: attempt.mark }
+        : { mode: 'file' as const, mark: 'none' as const, asCopy: true };
 }

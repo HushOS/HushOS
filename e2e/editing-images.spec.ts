@@ -35,6 +35,7 @@ const FILES = [
     join(EDIT, 'grid.png'),
     join(EDIT, 'photo.heic'),
     join(CONVERT, 'quadrants.jpg'),
+    join(EDIT, 'animated/two.webp'),
 ];
 const CANARY = Buffer.from('HushCanaryCam');
 const WORKER_POLICY =
@@ -158,7 +159,9 @@ test('the editor and libvips come with the first image Edit, never before', asyn
         .getByRole('link', { name: 'quadrants.jpg', exact: true })
         .click();
     await expect(dialog(page).getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
-    // Long enough for the preload to have asked for everything it asks for.
+    // A pointer passing over Edit fetches nothing of the image editor: only pressing it does.
+    await dialog(page).getByRole('button', { name: 'Edit', exact: true }).hover();
+    // Long enough for the preload (and any hover) to have asked for everything it asks for.
     await page.waitForTimeout(3_000);
     expect(fetched.filter((path) => appModule('image-editor').test(path))).toEqual([]);
     expect(fetched.filter((path) => /\/assets\/vips-[\w-]+\.wasm$/.test(path))).toEqual([]);
@@ -167,6 +170,23 @@ test('the editor and libvips come with the first image Edit, never before', asyn
     );
     await dialog(page).getByRole('button', { name: 'Edit', exact: true }).click();
     await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+    // The photo is on screen before any edit: the canvas under the stage holds its pixels.
+    await expect
+        .poll(() =>
+            page.evaluate(() => {
+                const canvas = document
+                    .querySelector('[data-image-stage]')
+                    ?.parentElement?.querySelector('canvas');
+                if (!canvas || !canvas.width) return 0;
+                const { data } = canvas
+                    .getContext('2d')!
+                    .getImageData(0, 0, canvas.width, canvas.height);
+                let opaque = 0;
+                for (let i = 3; i < data.length; i += 4) if (data[i]) opaque++;
+                return opaque / (canvas.width * canvas.height);
+            }),
+        )
+        .toBeGreaterThan(0.99);
     expect((await worker).headers()['content-security-policy']).toBe(WORKER_POLICY);
     expect(fetched.filter((path) => appModule('image-editor').test(path)).length).toBe(1);
     expect(fetched.filter((path) => /\/assets\/vips-[\w-]+\.wasm$/.test(path)).length).toBe(1);
@@ -315,6 +335,17 @@ test('Replace and delete the original asks first, then leaves no earlier version
     for (let y = 34; y < 62; y += 3)
         for (let x = 2; x < 46; x += 3) expect(out.pixel(x, y)).toEqual([255, 255, 255]);
     expect(out.pixel(4, 4)).toEqual([128, 128, 0]);
+});
+
+test('an animated image is refused before anything could flatten it', async () => {
+    await openEditor(page, 'two.webp');
+    await expect(dialog(page)).toContainText(
+        'This image is animated, so HushOS can’t edit it without losing its frames.',
+        { timeout: 60_000 },
+    );
+    await expect(stage(page)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    await closeEditor(page);
 });
 
 test('HEIC opens for editing where the browser decodes it, and is refused in words elsewhere', async ({

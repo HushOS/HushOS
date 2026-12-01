@@ -6214,5 +6214,117 @@
                 }
             ]
         }
+    ],
+    "locations": [
+        {
+            "file": "location/xmp-gps.jpg",
+            "location": true
+        },
+        {
+            "file": "location/xmp-plain.jpg",
+            "location": false
+        },
+        {
+            "file": "location/iptc-city.jpg",
+            "location": true
+        },
+        {
+            "file": "location/iptc-country.jpg",
+            "location": true
+        },
+        {
+            "file": "location/iptc-caption.jpg",
+            "location": false
+        },
+        {
+            "file": "location/itxt-xmp.png",
+            "location": true
+        },
+        {
+            "file": "location/itxt-xmp-plain.png",
+            "location": false
+        },
+        {
+            "file": "location/itxt-xmp-zipped.png",
+            "location": true
+        },
+        {
+            "file": "location/raw-profile-exif.png",
+            "location": true
+        },
+        {
+            "file": "location/comment.png",
+            "location": false
+        },
+        {
+            "file": "location/xmp-gps.webp",
+            "location": true
+        },
+        {
+            "file": "location/xmp-plain.webp",
+            "location": false
+        },
+        {
+            "file": "location/plain.webp",
+            "location": false
+        },
+        {
+            "file": "photo.jpg",
+            "location": true
+        },
+        {
+            "file": "photo.heic",
+            "location": true
+        },
+        {
+            "file": "grid.png",
+            "location": false
+        },
+        {
+            "file": "photo.webp",
+            "location": false
+        },
+        {
+            "file": "restart.jpg",
+            "location": false
+        }
+    ],
+    "animated": [
+        {
+            "file": "animated/two.webp",
+            "animated": true
+        },
+        {
+            "file": "animated/two.png",
+            "animated": true
+        },
+        {
+            "file": "animated/two.gif",
+            "animated": true
+        },
+        {
+            "file": "animated/one.webp",
+            "animated": false
+        },
+        {
+            "file": "animated/one.png",
+            "animated": false
+        },
+        {
+            "file": "animated/one.gif",
+            "animated": false
+        },
+        {
+            "file": "photo.jpg",
+            "animated": false
+        },
+        {
+            "file": "photo.heic",
+            "animated": false
+        },
+        {
+            "file": "photo.webp",
+            "animated": false
+        }
     ]
 }

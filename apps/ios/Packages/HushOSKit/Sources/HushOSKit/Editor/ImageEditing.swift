@@ -53,6 +53,7 @@ public enum ImageEditing {
     public static let metadataLine = "Location and camera details are removed when you save."
     public static let heicLine = "Saved as a new JPEG beside the original."
     public static let resultTooLarge = "This image would be too large to save."
+    public static let animated = "This image is animated, so HushOS can’t edit it without losing its frames."
 
     /* Why an image doesn't open or doesn't save, in the person's words. */
     public struct Refused: Error, Equatable, WordedError {
@@ -98,18 +99,66 @@ public enum ImageEditing {
     }
 
     /* A WebP whose image is VP8L (lossless): saved lossless again. A lossy one (VP8) is saved lossy at 92. */
-    static func isLosslessWebp(_ bytes: Data) -> Bool {
-        let head = [UInt8](bytes.prefix(4096))
+    static func isLosslessWebp(_ bytes: Data) -> Bool { webpChunks(bytes).first { $0 == "VP8L" || $0 == "VP8 " } == "VP8L" }
+
+    /*
+     * A WebP's chunk types in order, walked through the whole file by each header's declared length (an ICC
+     * profile or metadata may come before the image), never reading a payload, and stopping at a length that runs
+     * past the end or after 4,096 chunks.
+     */
+    static func webpChunks(_ bytes: Data) -> [String] {
+        guard bytes.count >= 12 else { return [] }
+        let start = bytes.startIndex
+        func byte(_ at: Int) -> Int { Int(bytes[start + at]) }
+        var types: [String] = []
         var at = 12
-        while at + 8 <= head.count {
-            let fourcc = String(decoding: head[at..<(at + 4)], as: UTF8.self)
-            if fourcc == "VP8L" { return true }
-            if fourcc == "VP8 " { return false }
-            let length = Int(head[at + 4]) | Int(head[at + 5]) << 8 | Int(head[at + 6]) << 16 | Int(head[at + 7]) << 24
+        while at + 8 <= bytes.count, types.count < 4_096 {
+            let length = byte(at + 4) | byte(at + 5) << 8 | byte(at + 6) << 16 | byte(at + 7) << 24
+            // A chunk whose declared payload runs past the end isn't one: the walk stops before it.
+            guard at + 8 + length <= bytes.count else { break }
+            types.append(String(decoding: bytes[(start + at)..<(start + at + 4)], as: UTF8.self))
             at += 8 + length + (length & 1)
         }
-        return false
+        return types
     }
+
+    /*
+     * An image with more than one frame (an animated WebP or PNG, an image sequence): a save keeps one frame, so it
+     * isn't edited. Known by ImageIO's frame count, a WebP's VP8X animation flag or ANMF frames, a PNG's acTL chunk.
+     */
+    static func isAnimated(_ bytes: Data, source: CGImageSource?) -> Bool {
+        if let source, CGImageSourceGetCount(source) > 1 { return true }
+        switch kind(bytes) {
+        case .webp:
+            let start = bytes.startIndex
+            if bytes.count >= 21, String(decoding: bytes[(start + 12)..<(start + 16)], as: UTF8.self) == "VP8X",
+               bytes[start + 20] & 0x02 != 0 { return true }
+            return webpChunks(bytes).contains { $0 == "ANIM" || $0 == "ANMF" }
+        case .png:
+            return pngChunks(bytes).contains("acTL")
+        default:
+            return false
+        }
+    }
+
+    /* A PNG's chunk types before its image data (where acTL must come), by declared length, bounded. */
+    static func pngChunks(_ bytes: Data) -> [String] {
+        let start = bytes.startIndex
+        func byte(_ at: Int) -> Int { Int(bytes[start + at]) }
+        var types: [String] = []
+        var at = 8
+        while at + 12 <= bytes.count, types.count < 4_096 {
+            let type = String(decoding: bytes[(start + at + 4)..<(start + at + 8)], as: UTF8.self)
+            types.append(type)
+            if type == "IDAT" || type == "IEND" { break }
+            let length = byte(at) << 24 | byte(at + 1) << 16 | byte(at + 2) << 8 | byte(at + 3)
+            at += 12 + length
+        }
+        return types
+    }
+
+    /* Whether the photo carries a location, as the core finds it (EXIF GPS, XMP, IPTC, PNG and WebP metadata): never ImageIO's own reading. */
+    public static func hasLocation(_ bytes: Data) -> Bool { imageHasLocation(bytes: bytes) }
 
     // MARK: Opening
 
@@ -130,6 +179,7 @@ public enum ImageEditing {
     public static func open(_ bytes: Data, maxPixels: UInt64 = maxPixels, previewSide: Int = 2048) throws -> Source {
         guard let kind = kind(bytes) else { throw Refused(notOpened) }
         let (source, width, height) = try header(bytes, maxPixels: maxPixels)
+        if isAnimated(bytes, source: source) { throw Refused(animated) }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: min(previewSide, max(width, height)),
@@ -137,11 +187,13 @@ public enum ImageEditing {
             kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw Refused(notOpened) }
-        return Source(kind: kind, width: UInt32(width), height: UInt32(height), preview: preview, hasLocation: imageHasLocation(bytes: bytes))
+        return Source(kind: kind, width: UInt32(width), height: UInt32(height), preview: preview, hasLocation: hasLocation(bytes))
     }
 
     /* The source and its upright size, by its header: refused past `maxPixels`. */
     static func header(_ bytes: Data, maxPixels: UInt64) throws -> (CGImageSource, Int, Int) {
+        // An animated file is refused before ImageIO is asked anything else (it may describe only its first frame).
+        if isAnimated(bytes, source: nil) { throw Refused(animated) }
         guard let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(source) > 0,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -156,6 +208,7 @@ public enum ImageEditing {
     /* The source at full resolution, upright, in its own colour space (ImageIO applies the orientation). */
     static func decode(_ bytes: Data, maxPixels: UInt64) throws -> CGImage {
         let (source, width, height) = try header(bytes, maxPixels: maxPixels)
+        if isAnimated(bytes, source: source) { throw Refused(animated) }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: max(width, height),
@@ -415,8 +468,53 @@ extension ImageEditing {
         }
     }
 
-    /* Someone else's share or a family folder: who can open it isn't this phone's to list. */
+    /* Someone else's share or a family folder, or sharing this phone doesn't know: who can open it isn't listed. */
     public static let peopleWhoCanOpen = "People who can open this folder"
+
+    /*
+     * Whether the file may be shared, for the location question, and who to name in the confirmation. Only a
+     * complete answer says private: the sharing index loaded (`indexLoaded`), and every folder from the file up to
+     * the drive's top known (`parent` answers `.some(nil)` at the top, `nil` for a folder this phone hasn't loaded),
+     * none of them shared. Someone else's place, a family folder, an index not loaded or a folder not known is
+     * possibly shared: "People who can open this folder".
+     */
+    public static func whoCanOpen(file: String, parentOf fileParent: String?, ownPlace: Bool, indexLoaded: Bool,
+                                  entry: (String) -> SharingIndex.Entry?, parent: (String) -> String??,
+                                  firstName: (ShareView.Grantee) -> String) -> (shared: Bool, who: String?) {
+        guard ownPlace, indexLoaded else { return (true, peopleWhoCanOpen) }
+        var people: [String] = []
+        var links = false
+        func look(_ id: String) {
+            guard let here = entry(id) else { return }
+            people += here.people.map(firstName)
+            links = links || here.links > 0
+        }
+        look(file)
+        var cursor = fileParent
+        var steps = 0
+        while let id = cursor {
+            look(id)
+            steps += 1
+            guard steps < 256, let above = parent(id) else { return (true, peopleWhoCanOpen) }
+            cursor = above
+        }
+        let named = who(people: people, links: links)
+        return (named != nil, named)
+    }
+
+    /*
+     * The row whose name and mark the editor's header shows after a save: the landed row only when it lists the very
+     * version this save published in the editor's folder (TextEditing.speaksFor), else the one it showed before. Someone
+     * else's newer version, or the file elsewhere, never takes the mark off the image that was read.
+     */
+    public static func marked(_ shown: Opened, after landed: Opened, versionId: String?, at destination: EditDestination?) -> Opened {
+        TextEditing.speaksFor(landed, versionId: versionId, at: destination) ? landed : shown
+    }
+
+    /* Whether the viewer offers the image editor: an image by its bytes, small enough, the current version, and the edit tools of its place. */
+    public static func offersEdit(image: Bool, size: UInt64?, earlierVersion: Bool, editTools: Bool) -> Bool {
+        image && !earlierVersion && (size ?? 0) <= maxBytes && editTools
+    }
 
     public static let savedPurged = "Saved. Earlier versions deleted."
     public static let savedNotPurged = "Saved. An earlier version couldn’t be deleted: delete it from Versions."
@@ -526,19 +624,35 @@ public enum ImageSave {
     }
 
     /*
+     * A file's history as Replace and delete reads and deletes it: the versions listing, and one earlier version
+     * deleted while the version named (`whileCurrent`) is still the current one (the server refuses with 409 `stale`
+     * in the deletion's own transaction otherwise).
+     */
+    public struct History: Sendable {
+        public let versions: @Sendable () async throws -> [VersionListView]
+        public let discard: @Sendable (_ version: VersionListView, _ whileCurrent: String) async throws -> Void
+        public init(versions: @escaping @Sendable () async throws -> [VersionListView],
+                    discard: @escaping @Sendable (_ version: VersionListView, _ whileCurrent: String) async throws -> Void) {
+            self.versions = versions
+            self.discard = discard
+        }
+
+        /* Through the vault, as the Versions screen deletes: its family guard checked before every request. */
+        public static func vault(_ vault: Vault, file: Opened) -> History {
+            History(versions: { try await vault.versions(of: file.id) },
+                    discard: { version, current in try await vault.discardVersion(version, of: file, whileCurrent: current) })
+        }
+    }
+
+    /*
      * Replace and delete the original (docs/editing-design.md, "Redaction"): asked first (`confirm`, the
      * "Delete the original for good?" question), and nothing is drawn, saved or deleted unless it answers
      * yes. Then the edit drawn (`render`, its charge given back once the save has it) and saved as a new
-     * version (`version`'s rules), then every earlier version of the file deleted, as the versions screen
-     * deletes one (`discard`, DELETE /api/drive/versions/:id), and only while the versions listing
-     * (`versions`) names the version just saved as current: someone else's newer save leaves every
-     * version where it is. A version that won't go is `notAll`.
+     * version (`version`'s rules), then every earlier version purged (`purge`).
      */
     public static func replace(_ render: @Sendable () async throws -> RenderedEdit, of file: Opened, in folder: Opened, startedFrom: String?,
                                start: TextSave.Start, session: EditSessionSave? = nil,
-                               confirm: @Sendable () async -> Bool,
-                               versions: @Sendable (String) async throws -> [VersionListView],
-                               discard: @Sendable (String) async throws -> Void,
+                               confirm: @Sendable () async -> Bool, history: History,
                                stillOn: @Sendable () async -> Bool = { true }) async throws -> (saved: TextSaved, purge: ImagePurge?) {
         guard await confirm() else { throw CancellationError() }
         let rendered = try await render()
@@ -546,14 +660,29 @@ public enum ImageSave {
         let saved = try await version(rendered.edited, of: file, in: folder, startedFrom: startedFrom, start: start, session: session,
                                       stillOn: stillOn)
         guard case .saved(_, let versionId) = saved else { return (saved, nil) }
-        guard let versionId, let listed = try? await versions(file.id),
-              listed.first(where: \.current)?.id == versionId else { return (saved, .notAll) }
+        guard let versionId else { return (saved, .notAll) }
+        return (saved, await purge(keeping: versionId, history: history, stillOn: stillOn))
+    }
+
+    /*
+     * Every earlier version deleted, as the Versions screen deletes one, each only while `versionId` (the version the
+     * save just made) is current: nothing when the listing names another current, and no more once the server answers
+     * that another is (`stale`). A version that won't go is `notAll`.
+     */
+    public static func purge(keeping versionId: String, history: History, stillOn: @Sendable () async -> Bool = { true }) async -> ImagePurge {
+        guard let listed = try? await history.versions(), listed.first(where: \.current)?.id == versionId else { return .notAll }
         var purge = ImagePurge.deleted
         for earlier in listed where !earlier.current && earlier.status == "ready" {
-            guard await stillOn() else { return (saved, .notAll) }
-            do { try await discard(earlier.id) } catch { purge = .notAll }
+            guard await stillOn() else { return .notAll }
+            do {
+                try await history.discard(earlier, versionId)
+            } catch DriveAPIError.stale {
+                return .notAll
+            } catch {
+                purge = .notAll
+            }
         }
-        return (saved, purge)
+        return purge
     }
 
     /*
@@ -796,8 +925,16 @@ final class EditCanvas {
 
 extension ImageEditing {
     /* The operations drawn on the screen's copy (`opened.preview`): what the editor shows after each change. */
-    public static func preview(_ opened: Source, operations: [ImageEditOp]) -> CGImage? {
-        guard let canvas = try? render(opened.preview, fullWidth: opened.width, fullHeight: opened.height, operations: operations) else { return nil }
+    /*
+     * `cancelled` is asked before each operation and before the copy is made: a render a newer one superseded (or
+     * the editor closed) stops there and gives nothing.
+     */
+    public static func preview(_ opened: Source, operations: [ImageEditOp], cancelled: () -> Bool = { false }) -> CGImage? {
+        struct Superseded: Error {}
+        guard !cancelled(),
+              let canvas = try? render(opened.preview, fullWidth: opened.width, fullHeight: opened.height, operations: operations,
+                                       check: { if cancelled() { throw Superseded() } }),
+              !cancelled() else { return nil }
         return try? canvas.image(alpha: true)
     }
 

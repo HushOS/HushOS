@@ -217,17 +217,18 @@ export function fitRatio(size: Size, ratio: number | null): Rect {
 
 /*
  * A crop box kept to a JPEG's block grid, so the save keeps its pixels as they are (jpeg-crop.ts):
- * each cut edge moved to the nearest block line (a few pixels at most), an edge at the image's own
- * edge left there. `offset`: where the image on screen sits in the source, after the crops before
- * this one. The box as it was when it can't be kept to the grid (an offset off the grid, a box
- * smaller than a block).
+ * each cut edge moved inward to the next block line (never outward: nothing the person cropped away
+ * comes back), an edge at the image's own edge left there. `offset`: where the image on screen sits
+ * in the source, after the crops before this one. Null when the box can't be kept to the grid (an
+ * offset off the grid, a box narrower than a block): the crop is then saved as drawn, re-encoded.
+ * The editor shows the box this gives while it is dragged, so what is applied is what was shown.
  */
 export function snapCrop(
     box: Rect,
     offset: { left: number; top: number },
     grid: JpegGrid,
     current: Size,
-): Rect {
+): Rect | null {
     const axis = (
         start: number,
         length: number,
@@ -237,21 +238,17 @@ export function snapCrop(
         whole: number,
     ) => {
         if (origin % cell !== 0) return null;
-        const lo = origin;
-        const hi = origin + extent;
         const a0 = origin + start;
         const a1 = a0 + length;
-        let s = Math.round(a0 / cell) * cell;
-        s = Math.max(lo, Math.min(s, Math.floor((hi - 1) / cell) * cell));
-        // The image's own edge, where it is on screen, is no cut: kept.
-        let e = hi === whole && a1 > whole - cell / 2 ? whole : Math.round(a1 / cell) * cell;
-        if (e > hi) e = hi === whole ? whole : Math.floor(hi / cell) * cell;
+        const s = Math.ceil(a0 / cell) * cell;
+        // The image's own edge, where the box reaches it, is no cut: kept.
+        const e = a1 >= whole && origin + extent === whole ? whole : Math.floor(a1 / cell) * cell;
         if (e <= s) return null;
         return [s - origin, e - s] as const;
     };
     const x = axis(box.left, box.width, offset.left, grid.width, current.width, grid.imageWidth);
     const y = axis(box.top, box.height, offset.top, grid.height, current.height, grid.imageHeight);
-    if (!x || !y) return box;
+    if (!x || !y) return null;
     return { left: x[0], top: y[0], width: x[1], height: y[1] };
 }
 

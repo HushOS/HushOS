@@ -35,6 +35,8 @@ export const IMAGE_EDIT_WORDS = {
     tooMuchMemory: 'This image is too large to edit in this browser.',
     resultTooLarge: 'This image would be too large to save.',
     invalid: 'This edit couldn’t be saved.',
+    animated: 'This image is animated, so HushOS can’t edit it without losing its frames.',
+    text: 'This browser can’t draw text on images, so the edit wasn’t saved.',
 };
 
 const refusals: Record<string, string> = {
@@ -45,6 +47,8 @@ const refusals: Record<string, string> = {
     'too-much-memory': IMAGE_EDIT_WORDS.tooMuchMemory,
     'too-large': IMAGE_EDIT_WORDS.resultTooLarge,
     invalid: IMAGE_EDIT_WORDS.invalid,
+    animated: IMAGE_EDIT_WORDS.animated,
+    text: IMAGE_EDIT_WORDS.text,
 };
 
 export type Running<T> = { result: Promise<T>; cancel(): void };
