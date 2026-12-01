@@ -28,6 +28,7 @@ const KNOWN = [
     /\/extract\.tool-worker-/,
     /\/compress\.tool-worker-/,
     /\/images-pdf\.tool-worker-/,
+    /\/images\.tool-worker-/,
     /\/pdf-tools\.tool-worker-/,
     /\/pdf-render\.tool-worker-/,
     /\/pdf\.worker\.min-/,

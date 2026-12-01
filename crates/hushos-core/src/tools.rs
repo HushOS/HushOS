@@ -1,8 +1,9 @@
-//! File tools: zip and tar archives, images to PDF, PDF pages, text and table editing, and the decrypting reader and run control they share.
+//! File tools: zip and tar archives, images to PDF, image conversion, PDF pages, text and table editing, and the decrypting reader and run control they share.
 
 pub(crate) mod archive;
 pub(crate) mod compress;
 pub(crate) mod extract;
+pub(crate) mod image_convert;
 pub(crate) mod images_pdf;
 pub(crate) mod pdf_tools;
 pub(crate) mod table_edit;

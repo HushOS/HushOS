@@ -64,6 +64,12 @@ sha1 = { version = "0.10.6", features = ["compress"] }
 # parallel parsing and chrono's clock), which nothing here needs.
 lopdf = { version = "=0.47.0", default-features = false }
 
+# WebP for image conversion on iOS, whose ImageIO decodes WebP but can't write it (docs/file-tools-design.md,
+# feature (e)): libwebp behind the safe interface of crates/hushos-webp. Android writes WebP with
+# Bitmap.compress, so it isn't built there.
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+hushos-webp = { path = "../hushos-webp" }
+
 [dev-dependencies]
 # Only reports.rs's tests use it: suite 1, a libsodium sealed box, which the core no longer makes.
 crypto_secretbox = "0.1"

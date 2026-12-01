@@ -1,0 +1,581 @@
+//! Image conversion's rules for the phones (docs/file-tools-design.md, feature (e)): how much of an
+//! image a phone converts, the size each result comes out at and its name. The phones decode and
+//! encode with their own codecs (ImageIO on iOS, ImageDecoder and Bitmap on Android, section 6);
+//! what must agree with the web is here, held with the web's twin (apps/web/src/lib/images/limits.ts)
+//! to e2e/fixtures/images/convert/convert.json.
+
+use crate::tools::images_pdf::images_pdf_max_pixels;
+
+const MIB: u64 = 1024 * 1024;
+
+/// Past this an image gets the large-file card first.
+pub const IMAGE_CONVERT_CARD_PIXELS: u64 = 24_000_000;
+/// The most pixels an image may have anywhere (editing's limit), and the most bytes and images.
+pub const IMAGE_CONVERT_MAX_PIXELS: u64 = 100_000_000;
+pub const IMAGE_CONVERT_MAX_BYTES: u64 = 64 * MIB;
+pub const IMAGE_CONVERT_MAX_IMAGES: u32 = 200;
+/// A longest side asked for: at least this, at most what a JPEG holds.
+pub const IMAGE_CONVERT_LONGEST_MIN: u32 = 16;
+pub const IMAGE_CONVERT_LONGEST_MAX: u32 = 65_500;
+
+/// The formats a conversion writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum ImageFormat {
+    Jpeg,
+    Png,
+    Webp,
+}
+
+impl ImageFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            ImageFormat::Jpeg => "jpg",
+            ImageFormat::Png => "png",
+            ImageFormat::Webp => "webp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ImageConvertLimits {
+    pub card_pixels: u64,
+    pub max_pixels: u64,
+    pub max_bytes: u64,
+    pub max_images: u32,
+}
+
+/// The limits on a device with `device_memory_bytes`: an image is decoded whole at four bytes a
+/// pixel, so a sixty-fourth of the memory, 16 to 100 megapixels (as One PDF decodes), and the card
+/// no later than that.
+///
+/// ```
+/// let phone = hushos_core::image_convert_limits(4 << 30);
+/// assert_eq!(phone.max_pixels, 67_108_864);
+/// assert_eq!(phone.card_pixels, 24_000_000);
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn image_convert_limits(device_memory_bytes: u64) -> ImageConvertLimits {
+    let max_pixels = images_pdf_max_pixels(device_memory_bytes).min(IMAGE_CONVERT_MAX_PIXELS);
+    ImageConvertLimits {
+        card_pixels: IMAGE_CONVERT_CARD_PIXELS.min(max_pixels),
+        max_pixels,
+        max_bytes: IMAGE_CONVERT_MAX_BYTES,
+        max_images: IMAGE_CONVERT_MAX_IMAGES,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ConvertedSize {
+    pub width: u32,
+    pub height: u32,
+    /// Made smaller; false when the image was already within the longest side asked for.
+    pub resized: bool,
+}
+
+/// The size an upright image comes out at: its longest side brought down to `longest`, the other
+/// in proportion, rounded to the nearest pixel (a half up) and at least 1. Never enlarged.
+///
+/// ```
+/// let size = hushos_core::image_convert_size(4032, 3024, Some(2048));
+/// assert_eq!((size.width, size.height, size.resized), (2048, 1536, true));
+/// assert!(!hushos_core::image_convert_size(240, 160, Some(1024)).resized);
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn image_convert_size(width: u32, height: u32, longest: Option<u32>) -> ConvertedSize {
+    let side = width.max(height);
+    let Some(longest) = longest.filter(|&longest| side > longest) else {
+        return ConvertedSize { width, height, resized: false };
+    };
+    // Whole numbers throughout: (short * longest + side / 2) / side is the nearest, a half up.
+    let short = |other: u32| {
+        ((u64::from(other) * u64::from(longest) * 2 + u64::from(side)) / (2 * u64::from(side))).max(1) as u32
+    };
+    if width >= height {
+        ConvertedSize { width: longest, height: short(height), resized: true }
+    } else {
+        ConvertedSize { width: short(width), height: longest, resized: true }
+    }
+}
+
+/// "IMG_0001.HEIC" as JPEG is "IMG_0001.jpg", resized "IMG_0001 (resized).jpg"; the save path
+/// takes the next free one in the folder.
+///
+/// ```
+/// use hushos_core::{image_converted_name, ImageFormat};
+/// assert_eq!(image_converted_name("IMG_0001.HEIC".into(), ImageFormat::Jpeg, true), "IMG_0001 (resized).jpg");
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn image_converted_name(source: String, format: ImageFormat, resized: bool) -> String {
+    let base = match source.rfind('.') {
+        Some(dot) if dot > 0 => &source[..dot],
+        _ => source.as_str(),
+    };
+    // Trimmed of whitespace as JavaScript's trim() does (Unicode's White_Space, not only ASCII).
+    let base = base.trim();
+    let base = if base.is_empty() { "Image" } else { base };
+    format!("{base}{}.{}", if resized { " (resized)" } else { "" }, format.extension())
+}
+
+// ---------------------------------------------------------------------------
+// WebP for iOS
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
+pub enum ImageConvertError {
+    /* A code the app puts into words: `damaged`, `too-many-pixels`, `too-large`. */
+    #[error("{code}")]
+    Refused { code: String },
+}
+
+fn refused(code: &str) -> ImageConvertError {
+    ImageConvertError::Refused { code: code.into() }
+}
+
+/// A WebP of unpremultiplied 8-bit RGBA, `width` by `height`, as the web's libvips writes one:
+/// lossy at `quality` (0 to 100), or lossless; with the colour profile (`ICCP`) and the EXIF
+/// (`EXIF`, the TIFF structure: "II" or "MM" first, as JPEG's APP1 holds after "Exif\0\0") in
+/// an extended file when either is given. iOS's ImageIO reads WebP but can't write it.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn image_webp_encode(
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    lossless: bool,
+    quality: f32,
+    icc: Option<Vec<u8>>,
+    exif: Option<Vec<u8>>,
+) -> Result<Vec<u8>, ImageConvertError> {
+    let rgba = zeroize::Zeroizing::new(rgba);
+    // WebP's own limit is 16,383 a side; the pixels must be all there.
+    if width == 0 || height == 0 || width > 16_383 || height > 16_383 {
+        return Err(refused("too-large"));
+    }
+    if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+        return Err(refused("damaged"));
+    }
+    let simple = hushos_webp::encode_rgba(&rgba, width, height, lossless, quality)
+        .ok_or_else(|| refused("damaged"))?;
+    let icc = icc.filter(|icc| !icc.is_empty());
+    let exif = exif.filter(|exif| exif.starts_with(b"II") || exif.starts_with(b"MM"));
+    if icc.is_none() && exif.is_none() {
+        return Ok(simple);
+    }
+    webp_extended(&simple, width, height, icc.as_deref(), exif.as_deref()).ok_or_else(|| refused("damaged"))
+}
+
+/// The chunks of a simple WebP (`VP8 `, `VP8L`, or `VP8X` + `ALPH` + `VP8 ` for lossy with
+/// alpha) rewritten as an extended one: `VP8X` with its flags, `ICCP`, the image's own chunks,
+/// then `EXIF`, each padded to an even length, as the container specification orders them.
+pub(crate) fn webp_extended(
+    simple: &[u8],
+    width: u32,
+    height: u32,
+    icc: Option<&[u8]>,
+    exif: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    if simple.len() < 12 || &simple[..4] != b"RIFF" || &simple[8..12] != b"WEBP" {
+        return None;
+    }
+    let mut image = Vec::new();
+    let mut alpha = false;
+    let mut at = 12;
+    while at + 8 <= simple.len() {
+        let kind = &simple[at..at + 4];
+        let size = u32::from_le_bytes(simple[at + 4..at + 8].try_into().ok()?) as usize;
+        let end = at.checked_add(8)?.checked_add(size)?;
+        if end > simple.len() {
+            return None;
+        }
+        match kind {
+            b"VP8X" => {}
+            b"ALPH" => {
+                alpha = true;
+                chunk(&mut image, kind, &simple[at + 8..end]);
+            }
+            b"VP8L" => {
+                // Bit 28 of the header after its signature byte: the image uses alpha.
+                alpha |= size >= 5 && simple[at + 8 + 4] & 0x10 != 0;
+                chunk(&mut image, kind, &simple[at + 8..end]);
+            }
+            _ => chunk(&mut image, kind, &simple[at + 8..end]),
+        }
+        at = end + (size & 1);
+    }
+    let mut flags = 0u8;
+    if icc.is_some() {
+        flags |= 0x20;
+    }
+    if alpha {
+        flags |= 0x10;
+    }
+    if exif.is_some() {
+        flags |= 0x08;
+    }
+    let mut vp8x = vec![flags, 0, 0, 0];
+    vp8x.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+    vp8x.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+    let mut body = b"WEBP".to_vec();
+    chunk(&mut body, b"VP8X", &vp8x);
+    if let Some(icc) = icc {
+        chunk(&mut body, b"ICCP", icc);
+    }
+    body.extend_from_slice(&image);
+    if let Some(exif) = exif {
+        chunk(&mut body, b"EXIF", exif);
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&u32::try_from(body.len()).ok()?.to_le_bytes());
+    out.extend_from_slice(&body);
+    Some(out)
+}
+
+fn chunk(out: &mut Vec<u8>, kind: &[u8], body: &[u8]) {
+    out.extend_from_slice(kind);
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(body);
+    if body.len() % 2 == 1 {
+        out.push(0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// EXIF for Android
+// ---------------------------------------------------------------------------
+//
+// Android's Bitmap.compress writes no metadata, and its ExifInterface writes only to a file (which
+// would put the photo on disk in plaintext). So the phone reads the source's EXIF here, turns its
+// orientation upright (the pixels are), and puts it into what Bitmap.compress made: an APP1 in a
+// JPEG, an eXIf chunk in a PNG, an EXIF chunk in a WebP. Every read is bounded by the file.
+
+/// The most EXIF carried over: what one JPEG APP1 segment holds.
+const EXIF_MAX: usize = 65_533 - 6;
+
+/// The source's EXIF as a TIFF structure ("II" or "MM" first), its orientation set to upright;
+/// None when it has none (or none HushOS can read). JPEG (APP1), PNG (eXIf), WebP (EXIF) and HEIF
+/// (the `Exif` item).
+///
+/// ```
+/// assert_eq!(hushos_core::image_exif(b"not an image".to_vec()), None);
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn image_exif(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    let bytes = zeroize::Zeroizing::new(bytes);
+    let mut tiff = if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        jpeg_exif(&bytes)
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        png_chunks(&bytes).into_iter().find(|(kind, _)| kind == b"eXIf").map(|(_, body)| body.to_vec())
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        riff_chunks(&bytes)
+            .into_iter()
+            .find(|(kind, _)| kind == b"EXIF")
+            .map(|(_, body)| body.strip_prefix(b"Exif\0\0").unwrap_or(body).to_vec())
+    } else if bytes.len() >= 8 && &bytes[4..8] == b"ftyp" {
+        heif_exif(&bytes)
+    } else {
+        None
+    }?;
+    if tiff.len() > EXIF_MAX || !(tiff.starts_with(b"II*\0") || tiff.starts_with(b"MM\0*")) {
+        return None;
+    }
+    upright(&mut tiff);
+    Some(tiff)
+}
+
+/// `encoded` (a JPEG, PNG or WebP Bitmap.compress made) with `exif` (a TIFF structure) put in.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn image_add_exif(encoded: Vec<u8>, exif: Vec<u8>) -> Result<Vec<u8>, ImageConvertError> {
+    if exif.len() > EXIF_MAX || !(exif.starts_with(b"II*\0") || exif.starts_with(b"MM\0*")) {
+        return Err(refused("damaged"));
+    }
+    if encoded.starts_with(&[0xFF, 0xD8]) {
+        // After SOI and a JFIF APP0, where readers look for it.
+        let mut at = 2;
+        if encoded.len() >= 6 && encoded[2..4] == [0xFF, 0xE0] {
+            at = 4 + usize::from(u16::from_be_bytes([encoded[4], encoded[5]]));
+        }
+        if at > encoded.len() {
+            return Err(refused("damaged"));
+        }
+        let length = u16::try_from(exif.len() + 8).map_err(|_| refused("damaged"))?;
+        let mut out = Vec::with_capacity(encoded.len() + exif.len() + 10);
+        out.extend_from_slice(&encoded[..at]);
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&length.to_be_bytes());
+        out.extend_from_slice(b"Exif\0\0");
+        out.extend_from_slice(&exif);
+        out.extend_from_slice(&encoded[at..]);
+        return Ok(out);
+    }
+    if encoded.starts_with(b"\x89PNG\r\n\x1a\n") {
+        // Before the image data, as the PNG extension says eXIf must be.
+        let idat = find(&encoded, b"IDAT").filter(|&at| at >= 12).ok_or_else(|| refused("damaged"))? - 4;
+        let mut chunk = Vec::with_capacity(exif.len() + 12);
+        chunk.extend_from_slice(&(exif.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(b"eXIf");
+        chunk.extend_from_slice(&exif);
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(b"eXIf");
+        crc.update(&exif);
+        chunk.extend_from_slice(&crc.finalize().to_be_bytes());
+        let mut out = encoded[..idat].to_vec();
+        out.extend_from_slice(&chunk);
+        out.extend_from_slice(&encoded[idat..]);
+        return Ok(out);
+    }
+    if encoded.len() >= 30 && &encoded[..4] == b"RIFF" && &encoded[8..12] == b"WEBP" {
+        let (width, height) = webp_canvas(&encoded).ok_or_else(|| refused("damaged"))?;
+        let icc = riff_chunks(&encoded)
+            .into_iter()
+            .find(|(kind, _)| kind == b"ICCP")
+            .map(|(_, body)| body.to_vec());
+        return webp_extended(&encoded, width, height, icc.as_deref(), Some(&exif))
+            .ok_or_else(|| refused("damaged"));
+    }
+    Err(refused("damaged"))
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|window| window == needle)
+}
+
+/// The TIFF of the first APP1 "Exif\0\0" before the first scan.
+fn jpeg_exif(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut at = 2;
+    while at + 4 <= bytes.len() {
+        if bytes[at] != 0xFF {
+            return None;
+        }
+        let marker = bytes[at + 1];
+        if marker == 0xFF {
+            at += 1;
+            continue;
+        }
+        if marker == 0xDA || marker == 0xD9 {
+            return None;
+        }
+        let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+        if length < 2 || at + 2 + length > bytes.len() {
+            return None;
+        }
+        let body = &bytes[at + 4..at + 2 + length];
+        if marker == 0xE1 && body.starts_with(b"Exif\0\0") {
+            return Some(body[6..].to_vec());
+        }
+        at += 2 + length;
+    }
+    None
+}
+
+fn png_chunks(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
+    let mut out = Vec::new();
+    let mut at = 8;
+    while at + 12 <= bytes.len() && out.len() < 4096 {
+        let length = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap_or_default()) as usize;
+        let Some(end) = (at + 8).checked_add(length).filter(|&end| end + 4 <= bytes.len()) else { break };
+        out.push((&bytes[at + 4..at + 8], &bytes[at + 8..end]));
+        at = end + 4;
+    }
+    out
+}
+
+fn riff_chunks(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
+    let mut out = Vec::new();
+    let mut at = 12;
+    while at + 8 <= bytes.len() && out.len() < 4096 {
+        let length = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap_or_default()) as usize;
+        let Some(end) = (at + 8).checked_add(length).filter(|&end| end <= bytes.len()) else { break };
+        out.push((&bytes[at..at + 4], &bytes[at + 8..end]));
+        at = end + (length & 1);
+    }
+    out
+}
+
+/// A WebP's canvas: VP8X's, VP8L's or VP8's own.
+fn webp_canvas(bytes: &[u8]) -> Option<(u32, u32)> {
+    let u24 = |b: &[u8]| u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16;
+    for (kind, body) in riff_chunks(bytes) {
+        match kind {
+            b"VP8X" if body.len() >= 10 => return Some((u24(&body[4..7]) + 1, u24(&body[7..10]) + 1)),
+            b"VP8L" if body.len() >= 5 => {
+                let bits = u32::from_le_bytes(body[1..5].try_into().ok()?);
+                return Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1));
+            }
+            b"VP8 " if body.len() >= 10 => {
+                return Some((
+                    u32::from(u16::from_le_bytes([body[6], body[7]]) & 0x3FFF),
+                    u32::from(u16::from_le_bytes([body[8], body[9]]) & 0x3FFF),
+                ))
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// IFD0's orientation (tag 0x0112, a SHORT) set to 1, where there is one; nothing else changes.
+fn upright(tiff: &mut [u8]) {
+    let little = tiff.starts_with(b"II");
+    let u16_at = |t: &[u8], at: usize| -> Option<u16> {
+        let b: [u8; 2] = t.get(at..at + 2)?.try_into().ok()?;
+        Some(if little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+    };
+    let u32_at = |t: &[u8], at: usize| -> Option<u32> {
+        let b: [u8; 4] = t.get(at..at + 4)?.try_into().ok()?;
+        Some(if little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+    };
+    let Some(ifd) = u32_at(tiff, 4).map(|at| at as usize) else { return };
+    let Some(count) = u16_at(tiff, ifd) else { return };
+    for entry in 0..usize::from(count) {
+        let at = ifd + 2 + entry * 12;
+        if u16_at(tiff, at) == Some(0x0112)
+            && u16_at(tiff, at + 2) == Some(3)
+            && u32_at(tiff, at + 4) == Some(1)
+        {
+            if let Some(value) = tiff.get_mut(at + 8..at + 10) {
+                value.copy_from_slice(&if little { 1u16.to_le_bytes() } else { 1u16.to_be_bytes() });
+            }
+            return;
+        }
+    }
+}
+
+/// HEIF's `Exif` item (the first one), past its 32-bit offset to the TIFF header.
+fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {
+    let top = heif_boxes(bytes, 0, bytes.len())?;
+    let meta = top.iter().find(|b| &b.0 == b"meta")?;
+    let inner = heif_boxes(bytes, meta.1 + 4, meta.2)?;
+    let get = |kind: &[u8; 4]| inner.iter().find(|b| &b.0 == kind).copied();
+    let iinf = get(b"iinf")?;
+    let iloc = get(b"iloc")?;
+    let version = *bytes.get(iinf.1)?;
+    let entries = heif_boxes(bytes, iinf.1 + 4 + if version == 0 { 2 } else { 4 }, iinf.2)?;
+    let mut id = None;
+    for infe in entries.iter().filter(|b| &b.0 == b"infe") {
+        let version = *bytes.get(infe.1)?;
+        if version < 2 {
+            continue;
+        }
+        let width = if version == 2 { 2 } else { 4 };
+        let item = read_be(bytes, infe.1 + 4, width, infe.2)?;
+        let kind = bytes.get(infe.1 + 4 + width + 2..infe.1 + 4 + width + 6)?;
+        if kind == b"Exif" {
+            id = Some(item);
+            break;
+        }
+    }
+    let payload = heif_item(bytes, iloc, get(b"idat"), id?)?;
+    let skip = read_be(&payload, 0, 4, payload.len())? as usize;
+    payload.get(4usize.checked_add(skip)?..).map(<[u8]>::to_vec)
+}
+
+type HeifBox = ([u8; 4], usize, usize);
+
+fn heif_boxes(bytes: &[u8], start: usize, end: usize) -> Option<Vec<HeifBox>> {
+    let mut out = Vec::new();
+    let mut at = start;
+    while at < end {
+        if out.len() >= 1024 || at + 8 > end {
+            return None;
+        }
+        let mut size = read_be(bytes, at, 4, end)? as usize;
+        let mut header = 8;
+        if size == 1 {
+            size = usize::try_from(read_be(bytes, at + 8, 8, end)?).ok()?;
+            header = 16;
+        } else if size == 0 {
+            size = end - at;
+        }
+        if size < header || at.checked_add(size)? > end {
+            return None;
+        }
+        out.push((bytes[at + 4..at + 8].try_into().ok()?, at + header, at + size));
+        at += size;
+    }
+    Some(out)
+}
+
+fn read_be(bytes: &[u8], at: usize, width: usize, end: usize) -> Option<u64> {
+    if width == 0 {
+        return Some(0);
+    }
+    if at.checked_add(width)? > end.min(bytes.len()) {
+        return None;
+    }
+    Some(bytes[at..at + width].iter().fold(0u64, |value, &byte| value << 8 | u64::from(byte)))
+}
+
+fn heif_item(bytes: &[u8], iloc: HeifBox, idat: Option<HeifBox>, id: u64) -> Option<Vec<u8>> {
+    let version = *bytes.get(iloc.1)?;
+    if version > 2 {
+        return None;
+    }
+    let end = iloc.2;
+    let mut at = iloc.1 + 4;
+    let sizes1 = read_be(bytes, at, 1, end)? as usize;
+    let sizes2 = read_be(bytes, at + 1, 1, end)? as usize;
+    at += 2;
+    let (offset_size, length_size, base_size) = (sizes1 >> 4, sizes1 & 15, sizes2 >> 4);
+    let index_size = if version == 0 { 0 } else { sizes2 & 15 };
+    if ![offset_size, length_size, base_size, index_size].iter().all(|&size| matches!(size, 0 | 4 | 8)) {
+        return None;
+    }
+    let id_width = if version < 2 { 2 } else { 4 };
+    let items = read_be(bytes, at, id_width, end)?;
+    at += id_width;
+    if items > 4096 {
+        return None;
+    }
+    for _ in 0..items {
+        let item = read_be(bytes, at, id_width, end)?;
+        at += id_width;
+        let method = if version == 0 {
+            0
+        } else {
+            at += 2;
+            read_be(bytes, at - 2, 2, end)? & 15
+        };
+        let reference = read_be(bytes, at, 2, end)?;
+        let base = read_be(bytes, at + 2, base_size, end)?;
+        at += 2 + base_size;
+        let extents = read_be(bytes, at, 2, end)?;
+        at += 2;
+        let mut parts = Vec::new();
+        for _ in 0..extents {
+            at += index_size;
+            let offset = read_be(bytes, at, offset_size, end)?;
+            let length = read_be(bytes, at + offset_size, length_size, end)?;
+            at += offset_size + length_size;
+            parts.push((base.checked_add(offset)?, length));
+        }
+        if item != id {
+            continue;
+        }
+        if reference != 0 || method > 1 {
+            return None;
+        }
+        let (origin, limit) = match (method, idat) {
+            (0, _) => (0, bytes.len()),
+            (1, Some(idat)) => (idat.1, idat.2),
+            _ => return None,
+        };
+        let mut out = Vec::new();
+        for (offset, length) in parts {
+            let start = origin.checked_add(usize::try_from(offset).ok()?)?;
+            let stop = start.checked_add(usize::try_from(length).ok()?)?;
+            if stop > limit || out.len() + (stop - start) > EXIF_MAX + 4096 {
+                return None;
+            }
+            out.extend_from_slice(&bytes[start..stop]);
+        }
+        return Some(out);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests;

@@ -35,6 +35,7 @@ import com.hushos.app.ui.sharing.whoCanOpen
 import com.hushos.app.ui.sharing.whoCanOpenSentence
 import com.hushos.app.ui.viewers.ConvertSheet
 import com.hushos.app.ui.viewers.EditorWords
+import com.hushos.app.ui.viewers.ConvertImagesSheet
 import com.hushos.app.ui.viewers.ImagesPdfSheet
 import com.hushos.app.ui.viewers.PdfPagesSheet
 import com.hushos.core.folderSwatches
@@ -159,7 +160,7 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 
 /* Which part of the item sheet opens first: the menu, or one action straight from the selection bar or Info. */
-enum class ItemSheet { MENU, RENAME, MOVE, COLOUR, VERSIONS, TAGS, INFO, SHARE, SEND, REPORT, CONVERT, ONE_PDF, PDF_PAGES, EXTRACT, COMPRESS }
+enum class ItemSheet { MENU, RENAME, MOVE, COLOUR, VERSIONS, TAGS, INFO, SHARE, SEND, REPORT, CONVERT, CONVERT_IMAGES, ONE_PDF, PDF_PAGES, EXTRACT, COMPRESS }
 
 /*
  * Whether this person may change the file's text here: never through ownerOf's ME guess while the own root isn't loaded;
@@ -375,7 +376,8 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
         ItemSheet.TAGS -> ItemTagsSheet(model, state, listOf(item), dismiss)
         ItemSheet.SHARE -> ShareSheet(model, state, item, dismiss)
         ItemSheet.SEND -> SendCopy(model, state, listOf(item), dismiss)
-        ItemSheet.CONVERT -> ConvertSheet(onePdf = { sheet = ItemSheet.ONE_PDF }, dismiss = dismiss)
+        ItemSheet.CONVERT -> ConvertSheet(formatOrSize = { sheet = ItemSheet.CONVERT_IMAGES }, onePdf = { sheet = ItemSheet.ONE_PDF }, dismiss = dismiss)
+        ItemSheet.CONVERT_IMAGES -> ConvertImagesSheet(model, listOf(item), dismiss)
         ItemSheet.ONE_PDF -> ImagesPdfSheet(model, state, listOf(item), dismiss)
         ItemSheet.PDF_PAGES -> PdfPagesSheet(model, state, listOf(item), dismiss)
         ItemSheet.EXTRACT -> com.hushos.app.ui.viewers.ExtractSheet(model, state, item, dismiss)

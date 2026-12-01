@@ -1,0 +1,154 @@
+import CoreGraphics
+import Foundation
+import HushOSCore
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import HushOSKit
+
+/*
+ * Image conversion on the phone over the shared fixtures (e2e/fixtures/images/convert, four
+ * coloured quadrants, so which way up an output is shows in its corners), read back with ImageIO
+ * as a viewer reads them: upright, the size asked, the colour profile kept, the GPS kept unless
+ * removed, a decode bomb refused by its header.
+ */
+@Suite struct ImageConvertTests {
+    static let fixtures = Checkout.file("e2e/fixtures/images/convert")
+
+    static func fixture(_ name: String) throws -> Data { try Data(contentsOf: fixtures.appendingPathComponent(name)) }
+
+    static func convert(_ name: String, _ format: ImageFormat, longest: UInt32? = nil, strip: Bool = false) throws -> ImageConvert.Converted {
+        try ImageConvert.convert(fixture(name), format: format, longest: longest, strip: strip, maxPixels: 100_000_000)
+    }
+
+    struct Read {
+        let type: String, width: Int, height: Int, properties: [CFString: Any], rgba: [UInt8], profile: String?
+
+        init(_ data: Data) {
+            let source = CGImageSourceCreateWithData(data as CFData, nil)!
+            type = CGImageSourceGetType(source)! as String
+            properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as! [CFString: Any]
+            let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+            let w = image.width, h = image.height
+            width = w
+            height = h
+            profile = image.colorSpace?.name as String?
+            var pixels = [UInt8](repeating: 0, count: w * h * 4)
+            pixels.withUnsafeMutableBytes { buffer in
+                // Drawn as stored, in the image's own space: the file's own values, not converted.
+                let context = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                        space: image.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            rgba = pixels
+        }
+
+        func at(_ x: Int, _ y: Int) -> [Int] { (0..<4).map { Int(rgba[(y * width + x) * 4 + $0]) } }
+        var orientation: Int { (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1 }
+        var latitude: Double? { (properties[kCGImagePropertyGPSDictionary] as? [CFString: Any])?[kCGImagePropertyGPSLatitude] as? Double }
+    }
+
+    static func near(_ actual: [Int], _ expected: [Int], _ tolerance: Int = 30) -> Bool {
+        zip(actual, expected).allSatisfy { abs($0 - $1) <= tolerance }
+    }
+
+    static let blue = [20, 20, 230], red = [230, 20, 20], yellow = [240, 240, 20], green = [20, 200, 20]
+
+    @Test func aSidewaysPhotoComesOutUprightWithItsProfileAndGpsKept() throws {
+        let made = try Self.convert("quadrants.jpg", .jpeg)
+        let out = Read(made.bytes)
+        #expect(out.type == UTType.jpeg.identifier)
+        #expect((out.width, out.height) == (48, 64))
+        #expect(made.size == ConvertedSize(width: 48, height: 64, resized: false))
+        // Stored 64 x 48 at orientation 6: the stored bottom-left (blue) is the top-left now.
+        #expect(Self.near(out.at(4, 4), Self.blue))
+        #expect(Self.near(out.at(43, 59), Self.green))
+        #expect(out.orientation == 1)
+        #expect(abs((out.latitude ?? 0) - 51.5073) < 0.001)
+        #expect(made.bytes.range(of: Data("HushCanaryCam".utf8)) != nil)
+        #expect(out.profile == CGColorSpace.displayP3 as String)
+    }
+
+    @Test(arguments: [ImageFormat.jpeg, .png, .webp])
+    func removingLocationLeavesNoneButKeepsTheProfile(_ format: ImageFormat) throws {
+        let made = try Self.convert("quadrants.jpg", format, strip: true)
+        let out = Read(made.bytes)
+        #expect(out.latitude == nil)
+        #expect(made.bytes.range(of: Data("HushCanaryCam".utf8)) == nil)
+        #expect(out.profile == CGColorSpace.displayP3 as String)
+        #expect(Self.near(out.at(4, 4), Self.blue))
+    }
+
+    @Test func aHeicFromAnIPhoneConvertsUprightWithItsGps() throws {
+        for format in [ImageFormat.jpeg, .webp] {
+            let made = try Self.convert("quadrants.heic", format)
+            let out = Read(made.bytes)
+            #expect((out.width, out.height) == (48, 64))
+            #expect(Self.near(out.at(4, 4), Self.blue, 40))
+            #expect(abs((out.latitude ?? 0) - 51.5073) < 0.001)
+            #expect(out.profile == CGColorSpace.displayP3 as String)
+        }
+    }
+
+    @Test func webpResizedKeepsTheAspectAndEveryCorner() throws {
+        let made = try Self.convert("wide.png", .webp, longest: 100)
+        let out = Read(made.bytes)
+        #expect(out.type == "org.webmproject.webp")
+        #expect((out.width, out.height) == (100, 67))
+        #expect(made.size.resized)
+        #expect(imageConvertedName(source: "wide.png", format: .webp, resized: made.size.resized) == "wide (resized).webp")
+        #expect(Self.near(out.at(2, 2), Self.red))
+        #expect(Self.near(out.at(97, 64), Self.yellow))
+        // Never enlarged: a longest side past the image's keeps its size.
+        let kept = try Self.convert("wide.png", .webp, longest: 4096)
+        #expect(!kept.size.resized)
+        #expect((Read(kept.bytes).width, Read(kept.bytes).height) == (300, 200))
+    }
+
+    @Test func transparencyGoesOnWhiteForJpegAndStaysForWebpAndPng() throws {
+        let jpeg = Read(try Self.convert("transparent.png", .jpeg).bytes)
+        #expect(Self.near(jpeg.at(4, 16), [255, 255, 255], 4))
+        for format in [ImageFormat.webp, .png] {
+            let out = Read(try Self.convert("transparent.png", format).bytes)
+            #expect(out.at(4, 16)[3] == 0)
+            #expect(out.at(28, 16)[3] == 255)
+        }
+    }
+
+    @Test(arguments: ["bomb.png", "bomb.jpg"])
+    func aHeaderOf400MegapixelsIsRefusedBeforeDecoding(_ name: String) throws {
+        let started = Date()
+        // ImageIO won't even describe these (their data is a few bytes): refused either way, nothing decoded.
+        var code: String?
+        do { _ = try Self.convert(name, .jpeg) } catch let refused as ImageConvert.Refused { code = refused.code }
+        #expect(code == "too-many-pixels" || code == "damaged")
+        #expect(Date().timeIntervalSince(started) < 1)
+        // The phone's own cap holds too: 3,072 pixels allowed at 3,072, refused at 3,071.
+        _ = try ImageConvert.convert(Self.fixture("quadrants.jpg"), format: .png, longest: nil, strip: false, maxPixels: 3_072)
+        #expect(throws: ImageConvert.Refused(code: "too-many-pixels")) {
+            try ImageConvert.convert(Self.fixture("quadrants.jpg"), format: .png, longest: nil, strip: false, maxPixels: 3_071)
+        }
+    }
+
+    @Test func aDamagedFileIsRefusedInWords() throws {
+        #expect(throws: ImageConvert.Refused(code: "damaged")) { try Self.convert("damaged.jpg", .png) }
+        #expect(ImageConvert.words(code: "damaged", name: "x.jpg") == "“x.jpg” is damaged, or isn’t an image HushOS can convert.")
+    }
+
+    @Test func aStoppedRunEndsBetweenSteps() throws {
+        struct Stopped: Error {}
+        var calls = 0
+        #expect(throws: Stopped.self) {
+            try ImageConvert.convert(Self.fixture("quadrants.jpg"), format: .jpeg, longest: nil, strip: false, maxPixels: 100_000_000) {
+                calls += 1
+                if calls == 2 { throw Stopped() }
+            }
+        }
+    }
+
+    @Test func customSidesAreWholePixelsWithinBounds() {
+        #expect(ImageConvert.parseLongest("1600") == 1600)
+        for bad in ["15", "65501", "1e3", "12.5", "-20", "", "٣٠٠"] { #expect(ImageConvert.parseLongest(bad) == nil) }
+    }
+}

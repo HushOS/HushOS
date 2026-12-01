@@ -742,6 +742,13 @@ See `docs/identity-pq-design.md`.
 - Not yet: a row in the transfers list, and the interrupted-run prompt (`SaveRuns.interrupted` has no screen).
 - Tests: `ImagesPdfTests` (PDFKit reads the PDF back; an ImageIO-made HEIC with orientation 6; the shared fixtures in `e2e/fixtures/images`).
 
+### Image conversion
+
+- Convert, then Format or size: the same `Convert` submenus as One PDF (`NodeAction.convert`), opening `App/Viewers/ConvertImagesSheet.swift`: Format (JPEG, PNG, WebP), Longest side (Original, 1024, 2048, 4096 px, Custom), Remove location and camera details (off). Progress and Stop (asks first) in the sheet.
+- `HushOSKit/Transfers/ImageConvert.swift`: one `ToolRuns` run an image (read whole, `convert`, charged to the budget as a `Lease`), saved beside its source through `SaveRun.file` under the core's `imageConvertedName`, sized by `imageConvertSize`. ImageIO decodes upright at the size asked (HEIC included) and writes JPEG and PNG with the source's properties (orientation 1), or none but the colour space when stripping. ImageIO can't write WebP: the core's `imageWebpEncode` (libwebp through `crates/hushos-webp`) does, its EXIF taken from what ImageIO writes into a tiny JPEG.
+- The core's iOS static library links libwebp's C, which needs `___chkstk_darwin` from compiler-rt: Xcode links it into the app; `crates/hushos-webp/build.rs` names it for the core's own dylib only.
+- Tests: `ImageConvertTests` (the shared fixtures in `e2e/fixtures/images/convert`).
+
 ### Archives
 
 - A zip (by name, or `application/zip` / `application/x-zip-compressed`) opens in the viewer as its list (`App/Viewers/ArchiveView.swift`, `ArchiveScreen`), never fetched whole: `Opener.open` skips the download for it and `FileViewer` shows `ArchiveScreen` in QuickLook's place. An earlier version of a zip still goes to QuickLook.

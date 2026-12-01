@@ -1,0 +1,12 @@
+wasm-vips ebd94f51dae13165bd98db3f2ff99a66e64dd59c982c8722250a1f3a160c25a1 https://github.com/kleisauke/wasm-vips/archive/49ac4378f2df80e38f45491abeeac9b86dddbedd.tar.gz
+zlib-ng f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1 https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz
+ffi 7da3e2d9a171eb0a038f592ecad3ff2bb2550f3496d87b3b29ad0cf4430c0db4 https://github.com/libffi/libffi/releases/download/v3.8.0/libffi-3.8.0.tar.gz
+glib 17d15cac2af80a33271127408e0abc2748eb297c595c2a26409e81e14e7d1b8f https://download.gnome.org/sources/glib/2.90/glib-2.90.0.tar.xz
+expat 1e727b8933ec51a77a9a9d9afcf8e688bce45d907c13e36ab7393fe36e703182 https://github.com/libexpat/libexpat/releases/download/R_2_8_5/expat-2.8.5.tar.xz
+exif 4a055ed6575e61ca46c3172be3c753cc16c9becd0f99ec71d58dd0e471476c0c https://github.com/libexif/libexif/releases/download/v0.6.26/libexif-0.6.26.tar.xz
+lcms2 bfc54f7bab59fbc921012014a8032e4cba4abd46db47d46b76416a8c0b2815c8 https://github.com/mm2/Little-CMS/releases/download/lcms2.19.1/lcms2-2.19.1.tar.gz
+hwy e72241ac9524bb653ae52ced768b508045d4438726a303f10181a38f764a453c https://github.com/google/highway/archive/refs/tags/1.4.0.tar.gz
+jpeg b680167bd5d9afebdd576a12f8c49d2c9066a3b92ef96a2b2c5f7829b8600fe5 https://github.com/mozilla/mozjpeg/archive/0826579.tar.gz
+png a9d4df463d36a6e5f9c29bd6f4967312d17e996c1854f3511f833924eb1993cf https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.58.tar.gz
+webp e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564 https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz
+vips 5baaead3b0bb20ffdb9e9ff09aa9fda08620923df77b63b436654cb5e0b3bf94 https://github.com/libvips/libvips/releases/download/v8.18.7/vips-8.18.7.tar.xz

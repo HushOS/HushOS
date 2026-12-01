@@ -165,6 +165,11 @@ const CompressDialog = lazy(() =>
         default: m.CompressDialog,
     })),
 );
+const ConvertImagesDialog = lazy(() =>
+    import('@/components/drive/dialogs/convert-images-dialog').then((m) => ({
+        default: m.ConvertImagesDialog,
+    })),
+);
 const ImagesPdfDialog = lazy(() =>
     import('@/components/drive/dialogs/images-pdf-dialog').then((m) => ({
         default: m.ImagesPdfDialog,
@@ -563,6 +568,8 @@ export function FolderView({ folderId }: { folderId: string }) {
     const [colouring, setColouring] = useState<DriveNode[] | null>(null);
     // Convert, then One PDF: the images, in the order they were selected in the list.
     const [pdfImages, setPdfImages] = useState<DriveNode[] | null>(null);
+    // Convert, then Format or size.
+    const [converting, setConverting] = useState<DriveNode[] | null>(null);
     const [pdfPages, setPdfPages] = useState<DriveNode[] | null>(null);
     const [extracting, setExtracting] = useState<DriveNode | null>(null);
     const [compressing, setCompressing] = useState<DriveNode[] | null>(null);
@@ -619,6 +626,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         previewing !== null ||
         // One PDF's and Edit pages' dialogs: Delete or Enter there acts on their controls, never the files behind.
         pdfImages !== null ||
+        converting !== null ||
         pdfPages !== null ||
         extracting !== null ||
         compressing !== null;
@@ -1393,6 +1401,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         onReport: setReporting,
         onTrash: (nodes) => void trash(nodes),
         onImagesPdf: setPdfImages,
+        onConvertImages: setConverting,
         onPdfPages: setPdfPages,
         onExtract: setExtracting,
         onCompress: setCompressing,
@@ -1418,6 +1427,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             onColour: writable ? setColouring : null,
             // A result is a new file here: only where files may be added.
             onImagesPdf: canAdd && !waiting ? actions.onImagesPdf : null,
+            onConvertImages: canAdd && !waiting ? actions.onConvertImages : null,
             onPdfPages: canAdd && !waiting ? actions.onPdfPages : null,
             onExtract: canAdd && !waiting ? actions.onExtract : null,
             onCompress: canAdd && !waiting ? actions.onCompress : null,
@@ -1828,6 +1838,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                     onClear={clear}
                     onColour={writable ? () => setColouring(selection) : null}
                     onImagesPdf={canAdd && !waiting ? setPdfImages : null}
+                    onConvertImages={canAdd && !waiting ? setConverting : null}
                     onPdfPages={canAdd && !waiting ? setPdfPages : null}
                     onExtract={canAdd && !waiting ? setExtracting : null}
                     onCompress={canAdd && !waiting ? setCompressing : null}
@@ -1896,6 +1907,27 @@ export function FolderView({ folderId }: { folderId: string }) {
                                     folder,
                                     folderName: crumbName(folder),
                                     sources,
+                                    ...choice,
+                                });
+                            });
+                        }}
+                    />
+                </Suspense>
+            )}
+            {folder && converting && (
+                <Suspense fallback={null}>
+                    <ConvertImagesDialog
+                        images={converting}
+                        onOpenChange={(open) => !open && setConverting(null)}
+                        onConvert={(choice) => {
+                            clear();
+                            // A lock while the engine loads drops this start before it names anything.
+                            const from = toolRunRows.epoch();
+                            void import('@/lib/images/convert').then(({ convertImages }) => {
+                                if (toolRunRows.epoch() !== from) return;
+                                void convertImages(queryClient, {
+                                    folder,
+                                    folderName: crumbName(folder),
                                     ...choice,
                                 });
                             });

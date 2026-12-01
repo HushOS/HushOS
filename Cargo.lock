@@ -1409,6 +1409,7 @@ dependencies = [
  "generic-array",
  "hkdf 0.12.4",
  "hushos-core",
+ "hushos-webp",
  "lopdf",
  "ml-dsa",
  "ml-kem",
@@ -1443,6 +1444,13 @@ dependencies = [
  "subtle",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "hushos-webp"
+version = "0.1.0"
+dependencies = [
+ "libwebp-sys",
 ]
 
 [[package]]
@@ -1795,6 +1803,17 @@ checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
  "pkg-config",
  "vcpkg",
+]
+
+[[package]]
+name = "libwebp-sys"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b3a87b44e34d17161e4f17d92a463d596cb13825dcd1758ed18fd3a721e189c"
+dependencies = [
+ "cc",
+ "glob",
+ "pkg-config",
 ]
 
 [[package]]

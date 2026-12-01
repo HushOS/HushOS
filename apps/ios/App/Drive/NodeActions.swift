@@ -20,6 +20,8 @@ enum NodeAction: Identifiable {
     case report(Opened)
     /* Convert, then One PDF: the images, in the list's order. */
     case onePdf([Opened])
+    /* Convert, then Format or size: each image to JPEG, PNG or WebP beside it. */
+    case convert([Opened])
     /* Edit pages: one PDF, or several to merge, in the list's order. */
     case editPages([Opened])
     /* Extract a zip into a new folder beside it. */
@@ -38,6 +40,7 @@ enum NodeAction: Identifiable {
         case .info(let item): return "info-\(item.id)"
         case .report(let item): return "report-\(item.id)"
         case .onePdf(let items): return "pdf-" + items.map(\.id).joined(separator: ",")
+        case .convert(let items): return "convert-" + items.map(\.id).joined(separator: ",")
         case .editPages(let items): return "pages-" + items.map(\.id).joined(separator: ",")
         case .extract(let item): return "extract-\(item.id)"
         case .compress(let items): return "compress-" + items.map(\.id).joined(separator: ",")
@@ -108,6 +111,7 @@ private struct NodeActionSheets: ViewModifier {
                 case .tags(let item): ItemTagsSheet(item: item).environment(store)
                 case .colour(let items): FolderColourSheet(folders: items).environment(store)
                 case .onePdf(let items): ImagesPdfSheet(images: items).environment(store)
+                case .convert(let items): ConvertImagesSheet(images: items).environment(store)
                 case .editPages(let items): PdfPagesSheet(files: items).environment(store)
                 case .extract(let item): ExtractSheet(archive: item).environment(store)
                 case .compress(let items): CompressSheet(items: items).environment(store)
@@ -243,6 +247,7 @@ struct NodeMenu: View {
             // A new file beside it: only where this person may add one.
             if ImagesPdf.takes(item) && store.mayEdit(item) {
                 Menu("Convert", systemImage: "photo.on.rectangle") {
+                    Button("Format or size", systemImage: "photo") { action = .convert([item]) }
                     Button("One PDF", systemImage: "doc.richtext") { action = .onePdf([item]) }
                 }
             }

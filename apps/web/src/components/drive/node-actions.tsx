@@ -126,6 +126,8 @@ export type NodeActions = {
     onTrash: ((nodes: DriveNode[]) => void) | null;
     /* Convert, then One PDF: where results may be saved into the folder these items are in. */
     onImagesPdf?: ((nodes: DriveNode[]) => void) | null;
+    /* Convert, then Format or size: where results may be saved into the folder these items are in. */
+    onConvertImages?: ((nodes: DriveNode[]) => void) | null;
     /* Edit pages on PDFs: where results may be saved into the folder these items are in. */
     onPdfPages?: ((nodes: DriveNode[]) => void) | null;
     /* Extract a zip into a new folder beside it: where results may be saved into its folder. */
@@ -162,18 +164,28 @@ export function pdfPagesEntry(
     return { label: 'Edit pages', icon: FileStackIcon, onSelect: () => onPdfPages(targets) };
 }
 
-/* Convert's entry for a selection that is all images a PDF takes, or null. */
+/* Convert's entry for a selection that is all images (JPEG, PNG, HEIC, WebP, AVIF, GIF, BMP), or null. */
 export function convertEntry(
     targets: DriveNode[],
     onImagesPdf: ((nodes: DriveNode[]) => void) | null | undefined,
+    onConvertImages?: ((nodes: DriveNode[]) => void) | null,
 ): MenuEntry | null {
-    if (!onImagesPdf || targets.length === 0 || !targets.every(pdfable)) return null;
-    return {
-        label: 'Convert',
-        icon: FileImageIcon,
-        onSelect: () => {},
-        children: [{ label: 'One PDF', icon: FileTextIcon, onSelect: () => onImagesPdf(targets) }],
-    };
+    if ((!onImagesPdf && !onConvertImages) || targets.length === 0 || !targets.every(pdfable))
+        return null;
+    const children: MenuEntry[] = [];
+    if (onConvertImages)
+        children.push({
+            label: 'Format or size',
+            icon: FileImageIcon,
+            onSelect: () => onConvertImages(targets),
+        });
+    if (onImagesPdf)
+        children.push({
+            label: 'One PDF',
+            icon: FileTextIcon,
+            onSelect: () => onImagesPdf(targets),
+        });
+    return { label: 'Convert', icon: FileImageIcon, onSelect: () => {}, children };
 }
 
 /*
@@ -210,7 +222,7 @@ export function nodeEntries(
             icon: FolderPlusIcon,
             onSelect: () => onSaveCopy(targets),
         });
-    const convert = convertEntry(targets, actions.onImagesPdf);
+    const convert = convertEntry(targets, actions.onImagesPdf, actions.onConvertImages);
     if (convert) open.push(convert);
     const pages = pdfPagesEntry(targets, actions.onPdfPages);
     if (pages) open.push(pages);
@@ -480,6 +492,7 @@ export function NodeSelectionBar({
     onClear,
     onColour,
     onImagesPdf,
+    onConvertImages,
     onPdfPages,
     onExtract,
     onCompress,
@@ -506,6 +519,8 @@ export function NodeSelectionBar({
     onColour?: (() => void) | null;
     /* Convert, then One PDF; absent where results may not be saved here. */
     onImagesPdf?: ((nodes: DriveNode[]) => void) | null;
+    /* Convert, then Format or size; absent where results may not be saved here. */
+    onConvertImages?: ((nodes: DriveNode[]) => void) | null;
     /* Edit pages; absent where results may not be saved here. */
     onPdfPages?: ((nodes: DriveNode[]) => void) | null;
     /* Extract; absent where results may not be saved here. */
@@ -523,7 +538,7 @@ export function NodeSelectionBar({
     const [moreOpen, setMoreOpen] = useState(false);
     const single = items.length === 1 ? items[0]! : null;
     const canColour = Boolean(onColour) && items.every((node) => node.kind === 'folder');
-    const convert = convertEntry(items, onImagesPdf);
+    const convert = convertEntry(items, onImagesPdf, onConvertImages);
     const pages = pdfPagesEntry(items, onPdfPages);
     const extract = extractEntry(items, onExtract);
     const compress = compressEntry(items, onCompress);
