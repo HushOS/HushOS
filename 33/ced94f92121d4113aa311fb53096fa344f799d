@@ -1,0 +1,31 @@
+packages/auth/src/crypto-transport.ts
+  s_c60e24772e04af::t_454b418301eb52 11-12
+packages/crypto/src/session.drive.test.ts
+  s_566b8e0c4467a4::t_54e4ed643ef0fd 3,844,881,920-948,950-964,966,994,1030,1068,1073-1075,1077,1079,1081,1083,1088-1092,1138,1164,1166-1168,1174-1189,1200-1201,1213-1577
+packages/crypto/src/session.ts
+  s_566b8e0c4467a4::t_89d3406d348e8e 974-975,985-989,1324-1451,3277-3279,3614-3615,3635-3665,3673
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "33ced94f92121d4113aa311fb53096fa344f799d",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
