@@ -1,0 +1,105 @@
+packages/drive/src/api.ts
+  s_c60e24772e04af::t_36b2faf8fcc8b5 360-367
+packages/drive/src/server.edit-sessions.test.ts
+  s_c60e24772e04af::t_96c23224e54bbd 1-208
+packages/db/src/schema/drive.ts
+  s_c60e24772e04af::t_eccf4ececef6e4 361-373
+  s_c60e24772e04af::t_9d58a82c829b5e 415-417
+  s_c60e24772e04af::t_54c24af7b9ef82 414
+apps/web/src/lib/api/upload-body.test.ts
+  s_c60e24772e04af::t_dacda8cc2e7d07 1-60
+  s_c60e24772e04af::t_85e23e00be6f30 61
+packages/db/src/drive.edit-sessions.test.ts
+  s_c60e24772e04af::t_bdd45994865ff5 1-567
+  s_c60e24772e04af::t_a344ea64b4c34e 568-570
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/TextEditing.kt
+  s_c60e24772e04af::t_92e222fd405f65 11,215-243,283-284,287-288,299
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_c60e24772e04af::t_956db53176e448 19,361-362,1260-1263,1265,1272-1273,1289-1290,1293,1310,1353-1355,1566-1567,1572
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_c60e24772e04af::t_9748e365cb2a13 2214-2216,2221-2223,2240-2242,2246-2247,2262-2269,2306,2349-2352,2633-2639
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_c60e24772e04af::t_a494cf8dfa4c75 77,225-229,510,559-562,575-576,594,649-650
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_c60e24772e04af::t_68ec4b64c69bbc 795-799,804-806
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/TextEditingTest.kt
+  s_c60e24772e04af::t_1f28f543507876 17,217-218,253-254,261-263,266,268,298-350
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImagesPdfTest.kt
+  s_c60e24772e04af::t_baa2eb4d057d4f 5,135-136
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunFaultTest.kt
+  s_c60e24772e04af::t_4d01508ff9d863 8,195-196
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_c60e24772e04af::t_b64b4a7abe2bb1 19,98-99,156-157,162,448-471,2269-2271,2276-2278,2436-2469
+apps/ios/App/Viewers/TextEditorView.swift
+  s_c60e24772e04af::t_e53deafa485aab 45-49,588,609,696,784-790,803,851-852,1064
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/TextEditing.swift
+  s_c60e24772e04af::t_dfeb4645573b08 252-289,336-337,341,352-353
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_c60e24772e04af::t_01fd5d1b59c939 38-51,477-478,1575-1578,1580,1591-1592,1609,1612,1629-1630,1678-1680,1866-1867,1873
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_c60e24772e04af::t_af628be33e6f24 735-736,803-806,979-980,985,1066-1068,1074,1077-1078,1101,1103-1104,1111
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/TextEditingTests.swift
+  s_c60e24772e04af::t_075f69b4459892 275-276,314-315,323-326,330,332,417-478
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunFaultTests.swift
+  s_c60e24772e04af::t_75db61c0d65ce3 230-231
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_c60e24772e04af::t_cd914aba2fe007 35-36,128-129,134,471-496,2121,2155-2195
+apps/web/src/components/drive/viewers/text-editor.tsx
+  s_c60e24772e04af::t_9ee5615c459c63 126-128,1242-1249,1259,1288,1291-1294,1318,1320,1329-1335
+apps/web/src/content/roadmap.ts
+  s_c60e24772e04af::t_d9a3549f49f807 284
+apps/web/src/content/security.mdx
+  s_c60e24772e04af::t_a4a596ba97aa11 393-396
+apps/web/src/lib/api/shared.server.ts
+  s_c60e24772e04af::t_ccce2e7e89dc44 440-442
+apps/web/src/lib/editor/text-save.test.ts
+  s_c60e24772e04af::t_211c4b730cb1db 20,22-24,38-42,107-119,543-640
+apps/web/src/lib/editor/text-save.ts
+  s_c60e24772e04af::t_639335e59bb87c 10-14,61-66,68-109,111-116,119-122,127,129,162-165,168-174,192
+docs/editing-design.md
+  s_c60e24772e04af::t_a12364af37328c 147,193-208
+docs/file-tools-design.md
+  s_c60e24772e04af::t_def2ddfd4374fe 112,529
+docs/self-hosting.md
+  s_c60e24772e04af::t_43ecd43e78d4d1 2574-2581
+e2e/editing-conflicts.spec.ts
+  s_c60e24772e04af::t_6d82856aca1b63 2,8,16,19-20,40-100
+packages/db/drizzle/20261201055842_upload_edit_sessions/migration.sql
+  s_c60e24772e04af::t_aad83dd465ed7c 1-4
+packages/db/drizzle/20261201055842_upload_edit_sessions/snapshot.json
+  s_c60e24772e04af::t_92baa15462cd15 1-117
+packages/db/src/drive.ts
+  s_c60e24772e04af::t_6734e0205e2637 1755-1759,1898-1945,1965-1966,1969,1979-1988,1990-2005,2124-2129,2162-2164,2180-2187,2191-2193,2518-2520,2551-2568,2591-2607,2781-2785,2853-2854
+packages/db/src/readiness.ts
+  s_c60e24772e04af::t_b83c1b27dc168d 14
+packages/db/test/signed.ts
+  s_c60e24772e04af::t_d160a8a00a80ed 120
+packages/drive/src/save-runs.test.ts
+  s_c60e24772e04af::t_ba8a058ab2253a 935-967
+packages/drive/src/save-runs.ts
+  s_c60e24772e04af::t_4facfed5bb4d44 580-584,1011,1041-1043,1414
+packages/drive/src/server.ts
+  s_c60e24772e04af::t_01c716d88671e8 1375-1381,1518-1519,1550-1555,1603-1610
+packages/drive/src/transfers.harness.ts
+  s_c60e24772e04af::t_3f53f71db11517 122-127,414-421
+packages/drive/src/transfers.test.ts
+  s_c60e24772e04af::t_7049a48215766a 2400-2409,2420-2547
+packages/drive/src/transfers.ts
+  s_c60e24772e04af::t_9878fb59377a39 192-193,196-202,1456-1459,1469-1472,1569-1570,1572-1576,1579-1595
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "137673a33791984318a18c218e1c7707ab593cf6",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
