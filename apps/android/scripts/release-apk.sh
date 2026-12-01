@@ -102,6 +102,9 @@ if [[ -n "$AAB" ]]; then
         [[ "$got" == "$BUNDLETOOL_SHA256" ]] || { echo "bundletool $BUNDLETOOL_VERSION has SHA-256 $got, not $BUNDLETOOL_SHA256: not used." >&2; exit 1; }
         mv "$WORK/bundletool.jar" "$JAR"
     fi
+    # Only a release bundle of this tag: the upload key alone, the Firebase options, this
+    # version and versionCode, the 64-bit ABIs. bundletool would sign anything with the upload key.
+    "$ROOT/apps/android/scripts/check-bundle.sh" "$AAB" "$VERSION" "$BUILD"
     echo "Making the HushOS $VERSION ($BUILD) APK from $(basename "$AAB") with bundletool $BUNDLETOOL_VERSION"
     # The passwords go in files readable by this user only, never on a command line.
     (

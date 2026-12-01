@@ -137,13 +137,18 @@ commit_edit() {
 # commit): Play would refuse a second one, and the track is then set to the one it has.
 upload_bundle() {
     local existing response uploaded sha
-    existing=$(api GET "$API/edits/$EDIT/bundles" | jq --argjson code "$CODE" '[.bundles[]? | select(.versionCode == $code)] | length')
-    if [[ "$existing" != 0 ]]; then
-        echo "::notice title=Already on Google Play::versionCode $CODE was uploaded before; it is not uploaded again."
-        return
-    fi
     AAB_SHA256=$(sha256sum "$AAB" 2> /dev/null || shasum -a 256 "$AAB")
     AAB_SHA256=${AAB_SHA256%% *}
+    existing=$(api GET "$API/edits/$EDIT/bundles" | jq -r --argjson code "$CODE" '[.bundles[]? | select(.versionCode == $code) | .sha256] | first // empty')
+    if [[ -n "$existing" ]]; then
+        # The workflow's APK job makes the APK from this bundle, so it must be the one Play has.
+        if [[ "$existing" != "$AAB_SHA256" ]]; then
+            echo "Google Play already holds versionCode $CODE with SHA-256 $existing, not this bundle's $AAB_SHA256: an APK made from it would not be what Play users run. Re-run the failed jobs of the run that uploaded it instead." >&2
+            exit 1
+        fi
+        echo "::notice title=Already on Google Play::versionCode $CODE was uploaded before, the same bundle; it is not uploaded again."
+        return
+    fi
     echo "Uploading $AAB ($(wc -c < "$AAB" | tr -d ' ') bytes, SHA-256 $AAB_SHA256)"
     response=$(api POST "$UPLOAD_API/edits/$EDIT/bundles?uploadType=media" \
         -H 'Content-Type: application/octet-stream' --data-binary "@$AAB")
