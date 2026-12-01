@@ -2,7 +2,7 @@ import { createEnv } from '@t3-oss/env-core';
 import { z } from 'zod';
 
 /*
- * Notifications (docs/devices-design.md 5; docs/push-relay.md). Off by default: with
+ * Notifications (docs/devices-design.md 5; docs/push-relay.md). On by default: with
  * NOTIFICATIONS_ENABLED=false the notification routes answer 501 and no event is recorded.
  *
  * PUSH_RELAY_URL is where pings for the apps go, `https://push.hushos.com` by default, and the
@@ -15,7 +15,7 @@ export const notificationsEnv = createEnv({
     server: {
         NOTIFICATIONS_ENABLED: z
             .enum(['true', 'false'])
-            .default('false')
+            .default('true')
             .transform((value) => value === 'true'),
         // Empty is meaningful here (no pings), so this env keeps empty strings as they are.
         PUSH_RELAY_URL: z

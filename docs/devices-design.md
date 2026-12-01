@@ -451,7 +451,7 @@ Milestone 1 is built. Where it differs from sections 1 and 8, this section is wh
 
 Milestone 3 and the notification parts of milestone 5 are built, on the web, iPhone and Android. Where they differ from section 5, this section is what the code does. The relay itself is in `docs/push-relay.md`.
 
-**The server.** Behind `NOTIFICATIONS_ENABLED`, off by default. The kinds are `NOTIFICATION_KINDS` in `packages/db/src/schema/notifications.ts`: a new sign-in, a device removed or several, repeated password attempts, two-step sign-in's notices (`docs/two-step-design.md` 7), the approval request an approving device is pinged for (`docs/two-step-design.md` 12), Shared with you, a family invitation and someone waiting to join. Events for features not built yet arrive with them.
+**The server.** Behind `NOTIFICATIONS_ENABLED`, on by default. The kinds are `NOTIFICATION_KINDS` in `packages/db/src/schema/notifications.ts`: a new sign-in, a device removed or several, repeated password attempts, two-step sign-in's notices (`docs/two-step-design.md` 7), the approval request an approving device is pinged for (`docs/two-step-design.md` 12), Shared with you, a family invitation and someone waiting to join. Events for features not built yet arrive with them.
 
 - `notification_events`, `GET /api/notifications/:id`, `GET /api/notifications` and `PUT /api/notifications/registration`.
 - `other` pings are coalesced: no new ping while the device has an unfetched one from the last minute.

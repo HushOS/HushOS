@@ -859,7 +859,7 @@ Every page carries one:
 
 ## Notifications
 
-Off by default: `NOTIFICATIONS_ENABLED=true` turns them on. The web service reads it and `PUSH_RELAY_URL`; the worker only deletes events past 30 days, flag or not. The design is `docs/devices-design.md` 5; the relay is `docs/push-relay.md`.
+On by default: `NOTIFICATIONS_ENABLED=false` turns them off. The web service reads it and `PUSH_RELAY_URL`; the worker only deletes events past 30 days, flag or not. The design is `docs/devices-design.md` 5; the relay is `docs/push-relay.md`.
 
 - **What happens.** Each event (a new sign-in, a device removed, something shared, a family invitation, someone waiting to join) is a row. A push names it by a random id, and the device fetches it over its own session and writes the notification itself. Nothing in a push says what happened.
 - **The phone apps** can only be reached through Apple and Google with HushOS's own credentials, so pings for them go to the relay: `PUSH_RELAY_URL`, `https://push.hushos.com` by default. Set it empty to send none.
@@ -2107,6 +2107,16 @@ From a deployment that still runs a separate API service:
 - `GROUPS_ENABLED` used to default to `false`, and now defaults to `true`.
 - A deployment that never set it starts offering families to every account once the new web containers are up.
 - To keep families off, set `GROUPS_ENABLED=false` before upgrading.
+
+### Notifications on by default
+
+**Upgrading to 1.11 changes behaviour.**
+
+- `NOTIFICATIONS_ENABLED` used to default to `false`, and now defaults to `true`.
+- A deployment that never set it starts recording notification events once the new web containers are up, and offers each browser and phone to turn notifications on.
+- The published `compose.yaml` carries the default itself (`${NOTIFICATIONS_ENABLED:-false}` before 1.11). An upgrade that changes only `HUSHOS_IMAGE_TAG` keeps the old file, so notifications stay off: take the new `compose.yaml`, or set `NOTIFICATIONS_ENABLED=true`.
+- A phone that turns on **On this phone** registers with `push.hushos.com`, and from then on its events are pinged through it, which learns your server's address (see [Notifications](#notifications)). Signing in alone sends nothing there. Set `PUSH_RELAY_URL` empty to keep browser notifications and send none to phones.
+- To keep notifications off, set `NOTIFICATIONS_ENABLED=false` before upgrading.
 
 ### Release migration notes
 

@@ -20,7 +20,7 @@ import {
  * (`PUSH_RELAY_URL`, docs/push-relay.md); browsers' go straight to their push service, signed
  * with this server's VAPID key (webpush.ts).
  *
- * Off by default (NOTIFICATIONS_ENABLED): then nothing is recorded and the routes answer 501.
+ * On by default; with NOTIFICATIONS_ENABLED=false nothing is recorded and the routes answer 501.
  */
 
 export function notificationsEnabled() {
