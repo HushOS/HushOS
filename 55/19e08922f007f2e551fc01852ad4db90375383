@@ -1,0 +1,21 @@
+apps/android/scripts/check-bundle.sh
+  s_c60e24772e04af::t_c689947a630b54 52-60
+apps/android/scripts/release-apk.sh
+  s_c60e24772e04af::t_65a17cd86bfa4d 87,95-97
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5519e08922f007f2e551fc01852ad4db90375383",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
