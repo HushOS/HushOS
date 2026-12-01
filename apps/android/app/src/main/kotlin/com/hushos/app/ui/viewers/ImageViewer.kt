@@ -1,0 +1,562 @@
+package com.hushos.app.ui.viewers
+
+import android.graphics.ImageDecoder
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.retain.retain
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.hushos.app.data.transfers.ArchiveWords
+import com.hushos.app.data.transfers.ImagesPdf
+import com.hushos.app.data.vault.Opened
+import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.DestinationBar
+import com.hushos.app.ui.LocalInfo
+import com.hushos.app.ui.drive.DriveState
+import com.hushos.app.ui.drive.DriveViewModel
+import com.hushos.app.ui.drive.ItemActions
+import com.hushos.app.ui.drive.SendCopy
+import com.hushos.app.ui.drive.capabilitiesOf
+import com.hushos.app.ui.drive.formatBytes
+import com.hushos.app.ui.drive.mimeOf
+import com.hushos.app.ui.openElsewhere
+import com.hushos.tokens.AlpineSpace
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
+
+/*
+ * Images (and PDFs, on Android 11 and later) open in the app, a page each, swiped between in the order the list they
+ * were opened from shows them: the folder's sort, a search's hits, Recent. Each page's bytes are read into memory with
+ * the tool reader (or from the copy kept on this phone) while it shows; nothing decrypted is written to a file. Open with
+ * is the one way a copy leaves, as it always has. The web's viewer and iOS's FileViewer page the same way; the swipe
+ * needs a quarter of the width or a flick of 400 dp a second there too.
+ */
+
+/*
+ * The files the viewer pages through and the one it opened on. `fromKept`: pages opened from On this phone, by key
+ * (ViewerPages.key), shown only from their kept copy; `kept`: those whose copy is still admitted here (not let go of,
+ * not proven a family's since), with the copy's own name and type. `token`: this viewer, which its reads are held to.
+ */
+data class Viewing(
+    val pages: List<Opened>,
+    val start: Int,
+    val fromKept: Set<String> = emptySet(),
+    val kept: Map<String, KeptCopy> = emptyMap(),
+    val token: Long = tokens.incrementAndGet(),
+) {
+    companion object {
+        private val tokens = java.util.concurrent.atomic.AtomicLong()
+    }
+}
+
+/* A kept copy a page shows: the file, and the name and type it was kept under (what Open with and Send a copy hand on). */
+data class KeptCopy(val file: java.io.File, val name: String, val mime: String?)
+
+/* An image or PDF bigger than a third of the app's heap: refused before a byte is read, as One PDF refuses one. */
+class ViewerTooLarge(val size: Long) : Exception("Too large to show here.")
+
+/* A read the family's state ended (the family folder let go of meanwhile), in the family's words. */
+class ViewerRefused(message: String) : Exception(message)
+
+object ViewerPages {
+    enum class Kind { IMAGE, PDF }
+
+    /* PdfRenderer reads the bytes through an anonymous memory file (memfd_create), which is Android 11's. */
+    const val PDF_SDK = 30
+
+    /* What the viewer shows `item` as: an image ImageDecoder takes (One PDF's list), a PDF, or nothing (it opens elsewhere). */
+    fun kindOf(item: Opened, sdk: Int = Build.VERSION.SDK_INT): Kind? {
+        if (item.isFolder) return null
+        if (ImagesPdf.takes(item)) return Kind.IMAGE
+        val pdf = item.metadata.mime?.lowercase() == "application/pdf" || item.name.substringAfterLast('.', "").equals("pdf", ignoreCase = true)
+        return if (pdf && sdk >= PDF_SDK) Kind.PDF else null
+    }
+
+    /* The same row: one node of one workspace (a share's ids are the sharer's, so an id alone could be another's). */
+    fun same(a: Opened, b: Opened) = a.id == b.id && a.node.workspaceId.equals(b.node.workspaceId, ignoreCase = true)
+
+    /* A page's identity: its workspace and node, never the id alone. */
+    fun key(item: Opened): String = item.node.workspaceId.lowercase() + "/" + item.id.lowercase()
+
+    /*
+     * The pages as the listings now stand, and which pages a listing has shown (`seen`). A loaded listing that holds a
+     * page gives its row (a rename shows); one that doesn't removes the page only once a listing has shown it, so a
+     * listing older than the row it was opened from (Recent, a search) never closes the viewer or moves it off the file.
+     * Each folder's listing is indexed once.
+     */
+    fun reconcile(pages: List<Opened>, listings: Map<String, List<Opened>>, seen: Set<String>): Pair<List<Opened>, Set<String>> {
+        val index = HashMap<String, Map<String, Opened>?>()
+        val nowSeen = HashSet(seen)
+        val shown = pages.mapNotNull { page ->
+            val parent = page.node.parentId ?: return@mapNotNull page
+            val listed = index.getOrPut(parent) { listings[parent]?.associateBy(::key) } ?: return@mapNotNull page
+            val key = key(page)
+            val row = listed[key]
+            when {
+                // The newer of the two: a listing loaded before the row it was opened from (Recent, a search) never wins.
+                row != null -> { nowSeen.add(key); com.hushos.app.ui.drive.freshest(page, row) }
+                key in seen -> null
+                else -> page
+            }
+        }
+        return shown to nowSeen
+    }
+
+    /* Where `key` sits in `pages`, or the nearest place to `fallback` when it left them. */
+    fun indexOf(pages: List<Opened>, key: String?, fallback: Int): Int =
+        pages.indexOfFirst { key(it) == key }.takeIf { it >= 0 } ?: fallback.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+
+    /*
+     * Whether Move to Trash on `item` would move this row: the trash is asked by id, and resolves the id to the row this
+     * device finds first (this account's own before a share's), so a share's file with the same id as one of this account's
+     * would trash the other. Offered only when the id resolves to `item` itself.
+     */
+    fun trashTargets(item: Opened, found: Opened?): Boolean = found != null && same(found, item)
+
+    /* Whether any page is in one of `workspaces` (a family's clear closes the viewer then): by workspace, never by id. */
+    fun inWorkspaces(viewing: Viewing, workspaces: Set<String>): Boolean =
+        viewing.pages.any { page -> workspaces.any { it.equals(page.node.workspaceId, ignoreCase = true) } }
+
+    /*
+     * How far a picture zoomed to `zoom` may move from the centre on each axis: half of what its fitted size, scaled,
+     * overhangs the viewport; nothing on an axis where it still fits (a wide photo's letterbox never shows past its edge).
+     */
+    fun panLimit(viewW: Float, viewH: Float, imageW: Float, imageH: Float, zoom: Float): Pair<Float, Float> {
+        if (viewW <= 0f || viewH <= 0f || imageW <= 0f || imageH <= 0f) return 0f to 0f
+        val fit = minOf(viewW / imageW, viewH / imageH)
+        return maxOf(0f, (imageW * fit * zoom - viewW) / 2f) to maxOf(0f, (imageH * fit * zoom - viewH) / 2f)
+    }
+
+    /*
+     * Whether these bytes may hold an animation, worth an animated decode: any GIF, or a WebP whose VP8X header sets its
+     * animation flag. A still image decodes to a picture that zooms.
+     */
+    fun mayAnimate(bytes: ByteArray): Boolean {
+        fun at(i: Int, text: String) = bytes.size >= i + text.length && text.indices.all { bytes[i + it] == text[it].code.toByte() }
+        if (at(0, "GIF87a") || at(0, "GIF89a")) return true
+        return at(0, "RIFF") && at(8, "WEBP") && at(12, "VP8X") && bytes.size > 20 && (bytes[20].toInt() and 0x02) != 0
+    }
+
+    /*
+     * A row for a file kept on this phone, from its record, when the tree has none yet (On this phone works offline and
+     * before the drive loads): enough to name and page it, nothing to act on.
+     */
+    fun keptRow(id: String, workspace: String?, name: String, mime: String?, size: Long?): Opened {
+        val node = com.hushos.app.data.drive.NodeView(id, workspace ?: "", null, "file", 0uL, 0uL, "", 0uL, "", null, null, null, null)
+        return Opened(node, com.hushos.core.NodeMetadata(name, mime, size?.toULong(), null, emptyMap()))
+    }
+
+    /*
+     * What opening `opened` from a list of `among` shows: the files of it the viewer can show, in its order, starting at
+     * `opened`. Null when `opened` itself isn't one (it opens in another app, as before). A list that doesn't hold it (a
+     * link straight to the file) pages nowhere.
+     */
+    fun of(opened: Opened, among: List<Opened>, sdk: Int = Build.VERSION.SDK_INT): Viewing? {
+        if (kindOf(opened, sdk) == null) return null
+        val pages = among.filter { kindOf(it, sdk) != null }
+        val start = pages.indexOfFirst { same(it, opened) }
+        return if (start < 0) Viewing(listOf(opened), 0) else Viewing(pages, start)
+    }
+
+    /* Whether `size` bytes may be read into one array here: a third of the app's heap, as One PDF reads its images. */
+    fun fits(size: Long, heapBytes: Long): Boolean = size >= 0 && size <= heapBytes / 3
+
+    /* The longest side an image is decoded to: about 64 MB of pixels at most, as an archive's preview. */
+    const val LONGEST_SIDE = 4096
+}
+
+/*
+ * A page's bytes, in the order that decides what a person sees. A local copy (`local`: the page's kept copy, or the copy
+ * this phone keeps of the file) is read only while it is admitted here (`admitted`: its folder not let go of nor proven
+ * a family's since it was kept); a page opened from On this phone (`keptOnly`) is never read from anywhere else, so one
+ * whose copy isn't admitted is refused before anything is read. Otherwise the row as it is now (`current`: a family file
+ * another member replaced), whose size is the one judged, then the read (`read`, which judges the reader's own size again
+ * before it allocates). Too large is refused with ViewerTooLarge before a byte is read.
+ */
+object ViewerRead {
+    /*
+     * Whether a local copy may be handed to another app now (Open with, Send a copy), judged live, as sendKept judges a
+     * kept zip: a page opened from On this phone only from its own copy, still on the phone and still allowed to leave
+     * (`mayLeave`: Vault.keptMayLeave); a drive row's own kept copy only while it may leave (a download otherwise).
+     */
+    fun mayHandOn(local: java.io.File?, mayLeave: Boolean, keptOnly: Boolean): Boolean =
+        if (keptOnly) local != null && local.exists() && mayLeave else local == null || !local.exists() || mayLeave
+
+    suspend fun bytes(asked: Opened, heap: Long, local: java.io.File?, admitted: Boolean, keptOnly: Boolean,
+                      current: suspend (Opened) -> Opened, read: suspend (Opened) -> ByteArray): ByteArray {
+        if (local != null || keptOnly) {
+            if (local == null || !admitted) throw ViewerRefused(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+            val size = local.length()
+            if (!ViewerPages.fits(size, heap)) throw ViewerTooLarge(size)
+            return withContext(Dispatchers.IO) { local.readBytes() }
+        }
+        val item = current(asked)
+        item.size?.let { if (!ViewerPages.fits(it, heap)) throw ViewerTooLarge(it) }
+        return read(item)
+    }
+}
+
+/* Decoded upright and no larger than LONGEST_SIDE on its longest side; null when ImageDecoder can't read it. */
+private fun picture(bytes: ByteArray): ImageBitmap? = runCatching {
+    ImageDecoder.decodeBitmap(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+        val longest = maxOf(info.size.width, info.size.height)
+        if (longest > ViewerPages.LONGEST_SIDE) {
+            val scale = ViewerPages.LONGEST_SIDE.toFloat() / longest
+            decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
+        }
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+    }.asImageBitmap()
+}.getOrNull()
+
+/*
+ * An animated GIF or WebP as its animation, no larger than LONGEST_SIDE; null for a still one (a picture then, which
+ * zooms) or one ImageDecoder can't read.
+ */
+private fun animation(bytes: ByteArray): PageShown? = runCatching {
+    val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+        val longest = maxOf(info.size.width, info.size.height)
+        if (longest > ViewerPages.LONGEST_SIDE) {
+            val scale = ViewerPages.LONGEST_SIDE.toFloat() / longest
+            decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
+        }
+    }
+    (drawable as? android.graphics.drawable.AnimatedImageDrawable)?.let { PageShown.Animated(it) }
+}.getOrNull()
+
+private sealed interface PageShown {
+    data object Loading : PageShown
+    data class Picture(val image: ImageBitmap) : PageShown
+    data class Animated(val drawable: android.graphics.drawable.AnimatedImageDrawable) : PageShown
+    data class Pdf(val document: PdfDocumentHolder) : PageShown
+    data class TooLarge(val size: Long) : PageShown
+    data class Failed(val message: String) : PageShown
+    data object Undecodable : PageShown
+}
+
+@Composable
+fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, close: () -> Unit) {
+    val alpine = Alpine.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // A file trashed, moved or deleted (a loaded listing that showed it no longer does) leaves the pages; a rename shows.
+    // A listing that never showed it (older than the Recent or search row it was opened from) removes nothing.
+    var seen by retain(viewing.token) { mutableStateOf(emptySet<String>()) }
+    val (pages, seenNow) = remember(viewing.pages, state.folders, seen) { ViewerPages.reconcile(viewing.pages, state.folders, seen) }
+    LaunchedEffect(seenNow) { if (seenNow != seen) seen = seenNow }
+    if (pages.isEmpty()) {
+        LaunchedEffect(Unit) { close() }
+        return
+    }
+    // The file on screen by workspace and node: when pages leave, the pager stays on it, never on whatever slid into its place.
+    // Retained (in memory, never the saved state), so a rotation or an unfold after a swipe stays on the file swiped to.
+    var anchor by retain(viewing.token) { mutableStateOf(viewing.pages.getOrNull(viewing.start)?.let(ViewerPages::key)) }
+    // Any vault of the session recording a proof or a forget (the Files app's, a job's): what was read is judged again.
+    val revocations = model.familyRevocations()?.collectAsState()
+    LaunchedEffect(revocations?.value) { model.recheckViewer() }
+    val pager = rememberPagerState(initialPage = ViewerPages.indexOf(pages, anchor, viewing.start)) { pages.size }
+    LaunchedEffect(pages) {
+        val want = ViewerPages.indexOf(pages, anchor, pager.currentPage)
+        if (want != pager.currentPage) pager.scrollToPage(want)
+    }
+    LaunchedEffect(pager.settledPage) { pages.getOrNull(pager.settledPage)?.let { anchor = ViewerPages.key(it) } }
+    val current = pages[pager.currentPage.coerceIn(0, pages.lastIndex)]
+    // Whether the page on screen is zoomed in: its finger pans the picture then, and the pages don't move.
+    val zoomed = remember { mutableStateMapOf<String, Boolean>() }
+    // Kept in memory across a rotation or a fold (never the saved-state bundle: they are decrypted rows).
+    var sheet by retain { mutableStateOf<Opened?>(null) }
+    var sending by retain { mutableStateOf<Opened?>(null) }
+    // A page opened from On this phone shows its kept copy: Open with and Send a copy hand on that copy, as it was kept.
+    fun keptCopy(item: Opened): KeptCopy? = viewing.kept[ViewerPages.key(item)]
+    fun fromKept(item: Opened) = ViewerPages.key(item) in viewing.fromKept
+    // Judged again at the tap, never from what was true when the viewer opened: another vault may have let the folder go.
+    fun handsOn(item: Opened): Boolean {
+        val ok = ViewerRead.mayHandOn(if (fromKept(item)) keptCopy(item)?.file else model.keptCopyOf(item), model.keptMayLeave(item), fromKept(item))
+        if (!ok) model.notify(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+        return ok
+    }
+    fun openWith(item: Opened) = scope.launch {
+        if (!handsOn(item)) return@launch
+        val (uri, name, mime) = if (fromKept(item)) {
+            val copy = keptCopy(item) ?: return@launch
+            Triple(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", copy.file), copy.name, copy.mime)
+        } else {
+            val (uri, opened) = model.downloadOpened(item) ?: return@launch
+            Triple(uri, opened.name, mimeOf(opened))
+        }
+        // Out of the viewer first: with no app for the type, the notice offering Send a copy is drawn beneath it.
+        close()
+        openElsewhere(context, uri, mime, model, name)
+    }
+    fun send(item: Opened) {
+        if (!handsOn(item)) return
+        if (fromKept(item)) keptCopy(item)?.let { model.sendKeptCopy(it, item.node.workspaceId.takeIf(String::isNotEmpty), item.id) }
+        else sending = item
+    }
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        BackHandler(onBack = close)
+        Box(Modifier.fillMaxSize()) {
+            Scaffold(
+                containerColor = alpine.ground,
+                topBar = {
+                    DestinationBar(current.name, onBack = close) {
+                        // A row of the tree has its item sheet; a kept page with no row (or an older version than the tree's) only its copy.
+                        val can = if (current.node.currentVersion == null) null else capabilitiesOf(model, state, current)
+                        val handsOn = if (fromKept(current)) keptCopy(current) != null else can?.open == true
+                        if (handsOn) IconButton(onClick = { send(current) }) { Icon(Icons.AutoMirrored.Outlined.Send, "Send a copy") }
+                        if (handsOn) IconButton(onClick = { openWith(current) }) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, "Open with") }
+                        if (can != null) IconButton(onClick = { sheet = current }) { Icon(Icons.Outlined.MoreVert, "More") }
+                    }
+                },
+            ) { padding ->
+                Column(Modifier.fillMaxSize().padding(padding)) {
+                    // The version on screen's verdict (docs/integrity-design.md, "Reading"): Unverified or Couldn't check,
+                    // a family's mark, Saved from a link, as the editor and the rows show it. Paging changes it with the file.
+                    if (current.node.currentVersion != null) key(ViewerPages.key(current)) { ViewerMarks(model, state, current) }
+                    HorizontalPager(
+                        state = pager,
+                        key = { ViewerPages.key(pages[it]) },
+                        // Not while the picture on screen is zoomed in: the finger pans it.
+                        userScrollEnabled = zoomed[ViewerPages.key(current)] != true,
+                        // The web's and iOS's rule: a quarter of the width, or a flick (the pager's own 400 dp a second).
+                        flingBehavior = PagerDefaults.flingBehavior(pager, snapPositionalThreshold = 0.25f),
+                        modifier = Modifier.weight(1f).semantics {
+                            // The pages by TalkBack, as iOS's side strips and the web's buttons offer them.
+                            customActions = listOfNotNull(
+                                CustomAccessibilityAction("Previous file") { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }; true }
+                                    .takeIf { pager.currentPage > 0 },
+                                CustomAccessibilityAction("Next file") { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }; true }
+                                    .takeIf { pager.currentPage < pages.lastIndex },
+                            )
+                        },
+                    ) { index ->
+                        val page = pages[index]
+                        val key = ViewerPages.key(page)
+                        ViewerPage(model, page, viewing, onZoomed = { zoomed[key] = it }, openWith = { openWith(page) })
+                    }
+                    // Where you are, its size and when it changed: the web's and iOS's line.
+                    Text(
+                        listOfNotNull(
+                            if (pages.size > 1) "${pager.currentPage + 1} of ${pages.size}" else null,
+                            current.size?.let { formatBytes(it) },
+                            com.hushos.app.ui.drive.whenText(current.modifiedMillis),
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1,
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S3),
+                    )
+                }
+            }
+            // The app's notices over the viewer, not under it: a failed Open with, Undo after Move to Trash.
+            state.notice?.let { notice ->
+                com.hushos.app.ui.NoticeBar(notice, model, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().widthIn(max = 560.dp).padding(12.dp))
+            }
+        }
+        // The item sheet as a row's ⋮ opens it, for the file on screen. Info opens as a sheet here, never beside the list
+        // under the viewer.
+        sheet?.let { item ->
+            CompositionLocalProvider(LocalInfo provides null) {
+                ItemActions(model, state, item, trash = ViewerPages.trashTargets(item, model.resolveById(item.id)), dismiss = { sheet = null })
+            }
+        }
+        sending?.let { item -> SendCopy(model, state, listOf(item), dismiss = { sending = null }) }
+    }
+}
+
+/*
+ * The verdict on the file on screen, under the bar: Unverified or Couldn't check as its row marks it (UnverifiedMark, which
+ * says why on a tap), a family's mark by its member list, and "Saved from a link". Nothing for a verified file.
+ */
+@Composable
+private fun ViewerMarks(model: DriveViewModel, state: DriveState, row: Opened) {
+    val alpine = Alpine.colors
+    val unjudged = model.families.familyOf(row) != null && model.families.verdict(row) == null
+    LaunchedEffect(row.node, unjudged) { if (unjudged) model.families.judge(listOf(row)) }
+    val saved = remember(row.node, state.trust) { com.hushos.app.data.trust.savedLineOf(row.node, state.trust) }
+    if (!model.marked(row, state) && saved == null) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2)) {
+        com.hushos.app.ui.sharing.UnverifiedMark(model, state, row)
+        saved?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted) }
+    }
+}
+
+@Composable
+private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, onZoomed: (Boolean) -> Unit, openWith: () -> Unit) {
+    val alpine = Alpine.colors
+    val kind = ViewerPages.kindOf(item)
+    val version = item.node.currentVersion?.id
+    var attempt by remember(item.id) { mutableIntStateOf(0) }
+    var shown by remember(item.id, version, attempt) { mutableStateOf<PageShown>(PageShown.Loading) }
+    // A PDF's renderer is this page's from the moment it is shown until the page goes; an animation stops with it.
+    DisposableEffect(item.id, version, attempt) {
+        onDispose {
+            (shown as? PageShown.Pdf)?.document?.close()
+            (shown as? PageShown.Animated)?.drawable?.stop()
+        }
+    }
+    LaunchedEffect(item.id, version, attempt) {
+        shown = try {
+            val bytes = model.viewerBytes(item, viewing)
+            var made: PageShown? = null
+            try {
+                withContext(Dispatchers.Default) {
+                    made = when (kind) {
+                        ViewerPages.Kind.PDF -> if (Build.VERSION.SDK_INT >= ViewerPages.PDF_SDK) PdfDocumentHolder.open(bytes)?.let { PageShown.Pdf(it) } else null
+                        else -> (if (ViewerPages.mayAnimate(bytes)) animation(bytes) else null) ?: picture(bytes)?.let { PageShown.Picture(it) }
+                    } ?: PageShown.Undecodable
+                }
+                made!!.also { made = null }
+            } finally {
+                (made as? PageShown.Pdf)?.document?.close()
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: ViewerTooLarge) {
+            PageShown.TooLarge(error.size)
+        } catch (error: Throwable) {
+            PageShown.Failed(model.viewerFailure(error))
+        }
+    }
+    when (val now = shown) {
+        PageShown.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = alpine.primary) }
+        is PageShown.Picture -> ZoomableImage(now.image, item.name, onZoomed)
+        // An animated GIF or WebP plays, fitted; it doesn't zoom (the pager keeps the finger).
+        is PageShown.Animated -> androidx.compose.ui.viewinterop.AndroidView(
+            factory = { android.widget.ImageView(it).apply { scaleType = android.widget.ImageView.ScaleType.FIT_CENTER; contentDescription = item.name } },
+            update = { view -> view.setImageDrawable(now.drawable); now.drawable.start() },
+            modifier = Modifier.fillMaxSize(),
+        )
+        is PageShown.Pdf -> PdfView(now.document, onDownload = openWith)
+        is PageShown.TooLarge -> Notice(ArchiveWords.tooLarge(now.size)) { Button(onClick = openWith) { Text("Open with") } }
+        PageShown.Undecodable -> Notice(ArchiveWords.CANT_SHOW) { Button(onClick = openWith) { Text("Open with") } }
+        is PageShown.Failed -> Notice(ArchiveWords.CANT_SHOW, now.message) { OutlinedButton(onClick = { attempt++ }) { Text(ArchiveWords.TRY_AGAIN) } }
+    }
+}
+
+/*
+ * A picture that pinches and double-taps to zoom (up to five times), and pans while zoomed. At its own size a finger is
+ * left to the pager, so a swipe pages; zoomed in, every move is the picture's.
+ */
+@Composable
+private fun ZoomableImage(image: ImageBitmap, name: String, onZoomed: (Boolean) -> Unit) {
+    var scale by remember(image) { mutableFloatStateOf(1f) }
+    var offset by remember(image) { mutableStateOf(Offset.Zero) }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(scale > 1f) { onZoomed(scale > 1f) }
+    DisposableEffect(Unit) { onDispose { onZoomed(false) } }
+    // Kept so the picture never leaves an empty edge: per axis, half of what the fitted picture overhangs the view.
+    fun bounded(at: Offset, zoom: Float): Offset {
+        val (x, y) = ViewerPages.panLimit(size.width.toFloat(), size.height.toFloat(), image.width.toFloat(), image.height.toFloat(), zoom)
+        return Offset(at.x.coerceIn(-x, x), at.y.coerceIn(-y, y))
+    }
+    Box(
+        // Clipped: a zoomed picture never draws over the bar or the line under it.
+        Modifier.fillMaxSize().clipToBounds().onSizeChanged { size = it }
+            .pointerInput(image) {
+                detectTapGestures(onDoubleTap = { tap ->
+                    if (scale > 1f) {
+                        scale = 1f
+                        offset = Offset.Zero
+                    } else {
+                        // Into where it was tapped.
+                        val zoom = 2.5f
+                        val centre = Offset(size.width / 2f, size.height / 2f)
+                        offset = bounded((centre - tap) * (zoom - 1f), zoom)
+                        scale = zoom
+                    }
+                })
+            }
+            .pointerInput(image) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val fingers = event.changes.count { it.pressed }
+                        // One finger at the picture's own size is the pager's.
+                        if (fingers >= 2 || (fingers == 1 && scale > 1f)) {
+                            val centroid = event.calculateCentroid(useCurrent = true)
+                            val next = (scale * event.calculateZoom()).coerceIn(1f, 5f)
+                            if (centroid != Offset.Unspecified) {
+                                val from = centroid - Offset(size.width / 2f, size.height / 2f)
+                                // The point under the fingers stays under them as the scale changes.
+                                offset = if (next <= 1f) Offset.Zero else bounded(from - (from - offset) * (next / scale) + event.calculatePan(), next)
+                            }
+                            scale = next
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            image, contentDescription = name, contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offset.x
+                translationY = offset.y
+            },
+        )
+    }
+}

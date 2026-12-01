@@ -74,6 +74,8 @@ import {
 } from '@/lib/viewers/previews';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { editableFile, TEXT_EDIT_LIMIT, viewText } from '@/lib/editor/text-edit';
+import { swipeAllowed } from '@/lib/viewers/swipe';
+import { useSwipe } from '@/components/drive/viewers/use-swipe';
 
 /*
  * The viewer: one file at a time over the folder, with the neighbours a key
@@ -209,6 +211,22 @@ export function Preview({
     const open = shown !== null;
     useStepKey('ArrowLeft', previous, open, onChange);
     useStepKey('ArrowRight', next, open, onChange);
+    // On a touch screen, a swipe across the body does what the arrows do.
+    const swipeSurface = useSwipe({
+        allowed: (zoom) =>
+            swipeAllowed({
+                editing: editing !== null,
+                version: Boolean(version),
+                files: files.length,
+                zoom,
+            }),
+        hasPrevious: previous !== undefined,
+        hasNext: next !== undefined,
+        onStep: (by) => {
+            const to = by < 0 ? previous : next;
+            if (to) onChange(to);
+        },
+    });
     /* "Discard your changes?", answered true to discard. Only while there are changes to lose. */
     /*
      * The session an editor's late result belongs to: a save that lands after its editor closed (and
@@ -551,15 +569,24 @@ export function Preview({
                             </Suspense>
                         ) : (
                             current && (
-                                <SourceSwitch.Provider value={switchValue}>
-                                    <SniffedText.Provider value={setSniffed}>
-                                        <PreviewBody
-                                            key={current.currentVersion?.id ?? current.id}
-                                            node={current}
-                                            onDownload={onDownload}
-                                        />
-                                    </SniffedText.Provider>
-                                </SourceSwitch.Provider>
+                                // Where a swipe is read, and inside it what it moves: the body, never the header.
+                                <div
+                                    ref={swipeSurface}
+                                    data-viewer-swipe
+                                    className="flex min-h-0 flex-1 flex-col"
+                                >
+                                    <div className="flex min-h-0 flex-1 flex-col *:min-w-0">
+                                        <SourceSwitch.Provider value={switchValue}>
+                                            <SniffedText.Provider value={setSniffed}>
+                                                <PreviewBody
+                                                    key={current.currentVersion?.id ?? current.id}
+                                                    node={current}
+                                                    onDownload={onDownload}
+                                                />
+                                            </SniffedText.Provider>
+                                        </SourceSwitch.Provider>
+                                    </div>
+                                </div>
                             )
                         )}
                     </>

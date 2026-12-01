@@ -205,6 +205,7 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
     )
     state.editing?.let { id -> model.textEdit?.takeIf { it.item.id == id }?.let { edit -> TextEditorScreen(edit, close = model::closeEditor, marks = { row -> EditorMarks(model, state, row, edit.contentUnknown) }) } }
     state.archive?.let { item -> model.archiveBrowse?.takeIf { it.id == item.id }?.let { browse -> ArchiveScreen(model, browse, close = model::closeArchive) } }
+    state.viewing?.let { viewing -> com.hushos.app.ui.viewers.ImageViewer(model, state, viewing, close = model::closeViewer) }
     state.reading?.let { reading ->
         val context = LocalContext.current
         // Open with leaves the viewer first: with no app for the type, the notice offering Send a copy is drawn

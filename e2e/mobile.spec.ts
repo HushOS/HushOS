@@ -110,6 +110,51 @@ test('the viewer opens full screen and closes from its own control', async () =>
     await noSidewaysScroll(page);
 });
 
+test('a swipe across the viewer goes to the next file and back, and a short one stays', async () => {
+    // Real touches through the DevTools protocol: Playwright has a tap but no swipe.
+    const cdp = await page.context().newCDPSession(page);
+    const { width, height } = page.viewportSize()!;
+    const y = Math.round(height * 0.6);
+    const swipe = async (from: number, to: number, steps: number, pause: number) => {
+        await cdp.send('Input.dispatchTouchEvent', {
+            type: 'touchStart',
+            touchPoints: [{ x: from, y }],
+        });
+        for (let step = 1; step <= steps; step++) {
+            const x = from + ((to - from) * step) / steps;
+            await cdp.send('Input.dispatchTouchEvent', {
+                type: 'touchMove',
+                touchPoints: [{ x, y }],
+            });
+            // Slow on purpose where it must not read as a flick; a slower runner only makes it slower.
+            if (pause) await page.waitForTimeout(pause);
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    await row(page, 'notes.md').locator('button').first().dblclick(grip);
+    const dialog = page.locator('[data-slot=dialog-content]');
+    await expect(dialog.locator('.rt-markdown')).toBeVisible({ timeout: 60_000 });
+    const where = dialog.locator('[data-slot=dialog-description]');
+    const content = dialog.locator('[data-viewer-swipe] > div');
+    await expect(where).toContainText('1 of 3');
+    // A slow move of a tenth of the width: the page follows, then settles back on the same file.
+    await swipe(Math.round(width * 0.8), Math.round(width * 0.7), 8, 50);
+    await expect(content).not.toHaveAttribute('style', /translateX/);
+    await expect(where).toContainText('1 of 3');
+    await expect(dialog.getByRole('heading', { name: 'notes.md' })).toBeVisible();
+    // Most of the width to the left: the next file in the folder's order.
+    await swipe(Math.round(width * 0.85), Math.round(width * 0.2), 10, 0);
+    await expect(where).toContainText('2 of 3');
+    await expect(dialog.getByRole('heading', { name: 'payload.bin' })).toBeVisible();
+    // And back to the right.
+    await swipe(Math.round(width * 0.15), Math.round(width * 0.8), 10, 0);
+    await expect(where).toContainText('1 of 3');
+    await expect(dialog.getByRole('heading', { name: 'notes.md' })).toBeVisible();
+    await cdp.detach();
+    await dialog.getByRole('button', { name: /close preview/i }).click();
+    await expect(dialog).toHaveCount(0);
+});
+
 test('on a touch screen taps toggle rows into the selection, and a second tap removes one', async () => {
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-selection-bar]')).toHaveCount(0);

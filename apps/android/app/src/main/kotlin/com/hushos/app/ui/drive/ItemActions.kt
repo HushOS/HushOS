@@ -229,7 +229,9 @@ private fun SheetDivider() = HorizontalDivider(Modifier.padding(horizontal = Alp
  * about it (Versions, Info), Report on others' items, and Move to Trash, last and red.
  */
 @Composable
-fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: ItemSheet = ItemSheet.MENU, onSelect: (() -> Unit)? = null, dismiss: () -> Unit) {
+fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: ItemSheet = ItemSheet.MENU, onSelect: (() -> Unit)? = null,
+                /* False where Move to Trash can't be sure to move this row (ViewerPages.trashTargets): it isn't offered. */
+                trash: Boolean = true, dismiss: () -> Unit) {
     // Saved, so a fold, an unfold or a rotation keeps the sheet that was open (Rename, Share, Move), not the menu.
     var sheet by rememberSaveable { mutableStateOf(open) }
     val context = LocalContext.current
@@ -310,7 +312,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                 SheetDivider()
                 SheetRow("Report", Icons.Outlined.Flag) { sheet = ItemSheet.REPORT }
             }
-            if (can.change) {
+            if (can.change && trash) {
                 SheetDivider()
                 SheetRow("Move to Trash", Icons.Outlined.Delete, danger = true) { model.trash(item); dismiss() }
             }
