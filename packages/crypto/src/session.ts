@@ -971,7 +971,8 @@ export type SessionHooks = {
     progress?: (value: UploadPartProgress | DownloadChunkProgress) => void;
     /*
      * The request's turn came: operations run one at a time, so one may wait behind another for
-     * as long as that one takes (a part's PUT on a slow line). The transport starts its timer here.
+     * as long as that one takes (an 8 MiB chunk encrypted). A part's PUT holds the line only to
+     * start: the queue moves on while the store answers. The transport starts its timer here.
      */
     started?: () => void;
 };
@@ -980,6 +981,11 @@ export type WorkspaceSetup = { id: string; grant: WorkspaceKeyEnvelope };
 type Message = {
     [K in keyof CryptoRequests]: { id: number; operation: K; input: CryptoRequests[K] };
 }[keyof CryptoRequests];
+
+/* A part's PUT is given up after this long with no byte of it moving (then tried again). */
+export const PART_SILENCE_MS = 10 * 60_000;
+/* While a PUT is out, the worker tells the page it is still alive this often (under its 120 s watch). */
+export const PART_HEARTBEAT_MS = 30_000;
 
 export function createCryptoSession() {
     const security = createSecurityChange();
@@ -1315,6 +1321,134 @@ export function createCryptoSession() {
         }
         return { cancelled };
     }
+    /*
+     * One part's PUT. It throws before anything goes out (no such upload, no such chunk, that
+     * part already on its way) and rejects if the browser will not send it; once the request is
+     * sent it only ever resolves, with the store's answer or why there was none.
+     * The bytes are taken when the request is sent, so zeroing the chunk afterwards (a forget,
+     * a lock) cannot change what the store receives.
+     */
+    function sendPart(
+        input: CryptoRequests['driveUploadSend'],
+        hooks: SessionHooks,
+    ): Promise<UploadPartResult> {
+        const { objectId, index, url } = input;
+        const upload = uploads.get(objectId);
+        if (!upload) throw new CryptoError('This upload is no longer prepared. Start it again.');
+        const ciphertext = upload.encrypted.get(index);
+        if (!ciphertext) throw new CryptoError('This chunk was not encrypted yet.');
+        // One PUT a part at a time: a second beside it would be out of reach of a cancel, a forget
+        // or a lock, which abort the request they find here.
+        if (upload.requests.has(index))
+            throw new CryptoError('This part is already on its way to the store.');
+        return new Promise<UploadPartResult>((resolve, reject) => {
+            const request = new XMLHttpRequest();
+            upload.requests.set(index, request);
+            const total = ciphertext.byteLength;
+            let loaded = 0;
+            let stalled = false;
+            // Given up only after a long silence: parts share the line, so a slow one that still
+            // moves may take far longer than any fixed deadline would allow.
+            let quiet: ReturnType<typeof setTimeout> | undefined;
+            const moved = () => {
+                clearTimeout(quiet);
+                quiet = setTimeout(() => {
+                    stalled = true;
+                    request.abort();
+                }, PART_SILENCE_MS);
+            };
+            // The page watches the worker, not the line: while the PUT is out (or waits in the
+            // browser for a connection), the worker says it is still here, with what has gone.
+            const beat = setInterval(
+                () => hooks.progress?.({ objectId, index, loaded, total }),
+                PART_HEARTBEAT_MS,
+            );
+            const done = (result: UploadPartResult) => {
+                clearTimeout(quiet);
+                clearInterval(beat);
+                // Only its own: the part may have been sealed anew and sent again since.
+                if (upload.requests.get(index) === request) upload.requests.delete(index);
+                // Sent or given up: the ciphertext is not kept around either way.
+                if (result.ok || !result.cancelled) {
+                    ciphertext.fill(0);
+                    if (upload.encrypted.get(index) === ciphertext) upload.encrypted.delete(index);
+                }
+                resolve(result);
+            };
+            request.upload.onprogress = (event) => {
+                loaded = event.loaded;
+                moved();
+                hooks.progress?.({ objectId, index, loaded, total });
+            };
+            request.onload = () => {
+                const etag = request.getResponseHeader('ETag');
+                if (request.status >= 200 && request.status < 300 && etag)
+                    done({ ok: true, etag, bytes: ciphertext.byteLength });
+                else
+                    done({
+                        ok: false,
+                        status: request.status,
+                        retryable:
+                            request.status === 0 ||
+                            request.status === 408 ||
+                            request.status === 429 ||
+                            request.status >= 500,
+                        message:
+                            !etag && request.status < 300
+                                ? 'The storage server did not return an ETag. Check its CORS settings.'
+                                : `The storage server answered ${request.status}.`,
+                    });
+            };
+            request.onerror = () =>
+                done({
+                    ok: false,
+                    status: 0,
+                    retryable: true,
+                    message: 'The connection dropped.',
+                });
+            request.ontimeout = () =>
+                done({
+                    ok: false,
+                    status: 0,
+                    retryable: true,
+                    message: 'The storage server timed out.',
+                });
+            request.onabort = () =>
+                done(
+                    stalled
+                        ? {
+                              ok: false,
+                              status: 0,
+                              retryable: true,
+                              message: 'The storage server timed out.',
+                          }
+                        : {
+                              ok: false,
+                              status: 0,
+                              retryable: true,
+                              message: 'Paused.',
+                              cancelled: true,
+                          },
+                );
+            try {
+                request.open('PUT', url, true);
+                request.setRequestHeader('Content-Type', 'application/octet-stream');
+                request.send(ciphertext);
+                moved();
+            } catch (error) {
+                // Never went out (an address the browser refuses): the caller hears why.
+                clearTimeout(quiet);
+                clearInterval(beat);
+                if (upload.requests.get(index) === request) upload.requests.delete(index);
+                reject(
+                    error instanceof CryptoError
+                        ? error
+                        : new CryptoError('This part could not be sent to the store.'),
+                );
+            }
+        });
+    }
+
     /* A cancel for this part came after the send did (cancelUpload). */
     function cancelledSince(objectId: string, index: number, arrival: number) {
         const mark = cancels.get(objectId);
@@ -3140,79 +3274,9 @@ export function createCryptoSession() {
                 upload.encrypted.set(index, ciphertext);
                 return { digest: encode(digest), bytes: ciphertext.byteLength };
             }
-            case 'driveUploadSend': {
-                const { objectId, index, url } = message.input;
-                const upload = uploads.get(objectId);
-                if (!upload)
-                    throw new CryptoError('This upload is no longer prepared. Start it again.');
-                const ciphertext = upload.encrypted.get(index);
-                if (!ciphertext) throw new CryptoError('This chunk was not encrypted yet.');
-                return await new Promise<UploadPartResult>((resolve) => {
-                    const request = new XMLHttpRequest();
-                    upload.requests.set(index, request);
-                    const done = (result: UploadPartResult) => {
-                        upload.requests.delete(index);
-                        // Sent or given up: the ciphertext is not kept around either way.
-                        if (result.ok || !result.cancelled) {
-                            ciphertext.fill(0);
-                            upload.encrypted.delete(index);
-                        }
-                        resolve(result);
-                    };
-                    request.upload.onprogress = (event) =>
-                        hooks.progress?.({
-                            objectId,
-                            index,
-                            loaded: event.loaded,
-                            total: ciphertext.byteLength,
-                        });
-                    request.onload = () => {
-                        const etag = request.getResponseHeader('ETag');
-                        if (request.status >= 200 && request.status < 300 && etag)
-                            done({ ok: true, etag, bytes: ciphertext.byteLength });
-                        else
-                            done({
-                                ok: false,
-                                status: request.status,
-                                retryable:
-                                    request.status === 0 ||
-                                    request.status === 408 ||
-                                    request.status === 429 ||
-                                    request.status >= 500,
-                                message:
-                                    !etag && request.status < 300
-                                        ? 'The storage server did not return an ETag. Check its CORS settings.'
-                                        : `The storage server answered ${request.status}.`,
-                            });
-                    };
-                    request.onerror = () =>
-                        done({
-                            ok: false,
-                            status: 0,
-                            retryable: true,
-                            message: 'The connection dropped.',
-                        });
-                    request.ontimeout = () =>
-                        done({
-                            ok: false,
-                            status: 0,
-                            retryable: true,
-                            message: 'The storage server timed out.',
-                        });
-                    request.onabort = () =>
-                        done({
-                            ok: false,
-                            status: 0,
-                            retryable: true,
-                            message: 'Paused.',
-                            cancelled: true,
-                        });
-                    request.open('PUT', url, true);
-                    request.timeout = 10 * 60_000;
-                    request.setRequestHeader('Content-Type', 'application/octet-stream');
-                    request.send(ciphertext);
-                });
-            }
+            case 'driveUploadSend':
+                // Sent from the queue by handle, which does not wait here for the store's answer.
+                return await sendPart(message.input, hooks);
             case 'driveUploadCancel':
                 // Handled out of band (handle), never on the queue behind the PUT it stops.
                 return cancelUpload(message.input, arrival);
@@ -3547,6 +3611,8 @@ export function createCryptoSession() {
             // Keep a cancelled operation on the queue until its local secrets are cleared.
             // Reset rejects callers immediately; later generations cannot share its state.
             queue = queue.then(async () => {
+                // A send answers after its turn: the queue moves on once the PUT is out.
+                let answered = true;
                 try {
                     hooks.started?.();
                     checkGeneration(expected);
@@ -3566,6 +3632,37 @@ export function createCryptoSession() {
                         });
                         return;
                     }
+                    if (message.operation === 'driveUploadSend') {
+                        /*
+                         * Started in the order it was asked for, after the prepare and the
+                         * encryption ahead of it and never past a cancel or a forget, but not
+                         * waited for: a PUT takes as long as the line does (seconds a part on a
+                         * home uplink), and everything else (a folder listed, a folder made,
+                         * the other parts' sends) would wait behind it.
+                         */
+                        await ready;
+                        checkGeneration(expected);
+                        const sending = sendPart(message.input, hooks);
+                        answered = false;
+                        void sending.then(
+                            (result) => {
+                                pending.delete(reject);
+                                // A lock or another account meanwhile: its answer is no one's.
+                                if (expected === generation) resolve(result);
+                                else
+                                    reject(
+                                        new CryptoError(
+                                            'Your account was locked. Please try again.',
+                                        ),
+                                    );
+                            },
+                            (error: unknown) => {
+                                pending.delete(reject);
+                                reject(error);
+                            },
+                        );
+                        return;
+                    }
                     const result = await execute(message, expected, hooks, arrival);
                     checkGeneration(expected);
                     resolve(result);
@@ -3573,7 +3670,7 @@ export function createCryptoSession() {
                     reject(error);
                 } finally {
                     if (expected !== generation) clearState();
-                    pending.delete(reject);
+                    if (answered) pending.delete(reject);
                 }
             });
         });
