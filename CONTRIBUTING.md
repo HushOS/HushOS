@@ -650,7 +650,7 @@ bun run e2e -- --project=webkit
 - `bun run test` in five jobs side by side (web, the web app's database tests, crypto, db and drive, the rest), each with its own Postgres.
 - The Chromium suite (projects `chromium` and `mobile`) and the families-on suite, both against that one production build (`bun run start`, web and jobs worker).
 - Both suites are split into three shards each by measured time: `scripts/e2e-shard.ts` reads `e2e/durations.json` (see [e2e/README.md](e2e/README.md#shards)).
-- A pull request that touches only Markdown or `docs/` skips the browser suites. MDX pages and `DESIGN.md` render in the app, so they do not count. A push to `main` always runs them.
+- A pull request that touches only Markdown, `docs/`, the phone apps (`apps/ios/`, `apps/android/`) or the release workflows and scripts runs lint, format and typecheck alone: no unit tests, build or browser suites. Deleting or renaming a doc still runs the unit tests (the roadmap's links are checked). MDX pages and `DESIGN.md` render in the app, so they do not count. A push to `main` always runs everything.
 - `CI ok` passes when every job that ran passed. It is the one check to require.
 
 ### Images and deploys
