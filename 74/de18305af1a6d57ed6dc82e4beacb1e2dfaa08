@@ -1,0 +1,25 @@
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_96436ebeb5c560 750
+apps/ios/App/Viewers/ExtractSheet.swift
+  s_c60e24772e04af::t_2cd4b4734057d6 81,143,147,164
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Extract.swift
+  s_c60e24772e04af::t_b9bff5b5e4bf66 145-146,149-151,231,241-243
+docs/file-tools-design.md
+  s_c60e24772e04af::t_075a46134cea18 723,733
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "74de18305af1a6d57ed6dc82e4beacb1e2dfaa08",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
