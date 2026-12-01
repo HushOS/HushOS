@@ -1,0 +1,33 @@
+.github/actions/android-toolchain/action.yml
+  s_c60e24772e04af::t_65ceb91dad9a06 8-14,31-32,34-38,51
+.github/workflows/android-release.yml
+  s_c60e24772e04af::t_8bafbeae8d962f 9-10,237-240,259-260,267-272,287
+CONTRIBUTING.md
+  s_c60e24772e04af::t_d3f524f9d4bdad 864,903,908-909
+apps/android/scripts/release-apk.sh
+  s_c60e24772e04af::t_b80146782bbc95 5-7,10,12-17,28-29,33,36-40,87,92-128
+docs/release/README.md
+  s_c60e24772e04af::t_df6ecd99683da2 29-44
+docs/release/google-play-ci.md
+  s_c60e24772e04af::t_e2ea3d90e1eb2d 11
+docs/release/google.md
+  s_c60e24772e04af::t_cfeaf5e50438b3 178
+scripts/build-number.sh
+  s_c60e24772e04af::t_47f7724c17e31e 3,10,21-25,28,30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e782673d0a8d905f79c2e8f3917aa99c0e4478f9",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
