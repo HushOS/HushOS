@@ -26,7 +26,10 @@ concurrency:
 
 jobs:
     # What a pull request touches, so the jobs it cannot affect stay skipped (and `CI ok` still
-    # passes). Anything unlisted, or a diff that cannot be read, runs everything. A push to main
+    # passes): `app` the unit tests, the build and check's database and spec steps (lint, format
+    # and typecheck always run), `browser` the browser suites, `rust` the core's tests. Browser
+    # implies app, since the suites test the build. Anything unlisted, or a diff that cannot be
+    # read, runs everything. A push to main
     # always runs everything: its diff is only against the previous push, so a docs-only commit
     # after a failed or cancelled one would otherwise deploy code no suite passed.
     # A pull request event can arrive after the merge: release-please labels its release pull
@@ -38,6 +41,7 @@ jobs:
         if: github.event_name != 'pull_request' || github.event.pull_request.state == 'open'
         runs-on: ubuntu-latest
         outputs:
+            app: ${{ steps.paths.outputs.app }}
             browser: ${{ steps.paths.outputs.browser }}
             rust: ${{ steps.paths.outputs.rust }}
         steps:
@@ -49,30 +53,40 @@ jobs:
               id: paths
               env:
                   EVENT: ${{ github.event_name }}
+                  FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
               run: |
                   files=''
-                  if [ "$EVENT" = pull_request ]; then
-                      files=$(git diff --name-only HEAD^1 HEAD)
+                  # Both sides of a rename: a file moved out of the app into docs/ is an app change.
+                  if [ "$EVENT" = pull_request ] && [ "$FULL" != true ]; then
+                      files=$(git diff --name-only --no-renames HEAD^1 HEAD)
                   fi
                   if [ -z "$files" ]; then
-                      echo "Not a pull request, or no diff to read: running everything."
+                      echo "Not a pull request, labelled full-ci, or no diff to read: running everything."
+                      echo "app=true" >> "$GITHUB_OUTPUT"
                       echo "browser=true" >> "$GITHUB_OUTPUT"
                       echo "rust=true" >> "$GITHUB_OUTPUT"
                       exit 0
                   fi
+                  app=false
                   browser=false
                   rust=false
+                  # roadmap.test.ts checks every docs/ file the roadmap links to exists. An
+                  # assignment, so a failed diff fails this step (bash -e) rather than reading as none.
+                  deleted=$(git diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD -- docs)
+                  if [ -n "$deleted" ]; then
+                      app=true
+                  fi
                   while IFS= read -r file; do
                       case "$file" in
                           # Served at /design.md, and the suite's own fixtures. In a case
                           # pattern `*` crosses `/`, so these come before the prose patterns.
-                          DESIGN.md | e2e/*) browser=true ;;
+                          DESIGN.md | e2e/*) app=true browser=true ;;
                           # Prose only.
                           docs/* | *.md) ;;
                           # The pages' prose (terms, privacy, about, blog). It renders in the
                           # app, so check and build still compile it; no browser suite reads
                           # its words, and it changes no header or script.
-                          apps/web/src/content/*.mdx) ;;
+                          apps/web/src/content/*.mdx) app=true ;;
                           # The phone apps: native code the web build never reads. Their own
                           # workflows build and ship them.
                           apps/ios/* | apps/android/*) ;;
@@ -81,19 +95,21 @@ jobs:
                           .github/workflows/release.yml | .github/workflows/android-release.yml | .github/workflows/ios-release.yml) ;;
                           .github/actions/android-toolchain/* | .github/actions/ios-toolchain/*) ;;
                           scripts/build-number.sh | scripts/release-notes-section.sh | scripts/release-images-notes.sh | scripts/release-wizard.sh) ;;
-                          *) browser=true ;;
+                          *) app=true browser=true ;;
                       esac
                       # The core, its bindings, and the TypeScript twin its fixtures are checked against.
                       case "$file" in
                           crates/* | Cargo.toml | Cargo.lock | rust-toolchain* | packages/crypto/* | .github/workflows/ci.yml) rust=true ;;
                       esac
                   done <<< "$files"
+                  echo "app=$app" >> "$GITHUB_OUTPUT"
                   echo "browser=$browser" >> "$GITHUB_OUTPUT"
                   echo "rust=$rust" >> "$GITHUB_OUTPUT"
-                  echo "browser suites: $browser, Rust core tests: $rust"
+                  echo "unit tests and build: $app, browser suites: $browser, Rust core tests: $rust"
 
     check:
         name: Check and migrate
+        needs: changes
         if: github.event_name != 'pull_request' || github.event.pull_request.state == 'open'
         runs-on: ubuntu-latest
         services:
@@ -124,6 +140,7 @@ jobs:
             # Loads every browser spec without a server or a browser: an import Bun can't resolve
             # or a spec that throws at load fails here, not in each browser job with no test run.
             - name: Browser specs load
+              if: needs.changes.outputs.app == 'true'
               run: bun --bun playwright test --list > /dev/null
             # Release versioning: a copy of the version that disagrees with package.json is a
             # warning, never a failure, so it cannot hold up a deploy. The store build scripts and
@@ -131,8 +148,10 @@ jobs:
             - name: Versions agree
               run: bun run check:versions || echo "::warning title=Versions disagree::Run bun run check:versions; release.yml will not tag images for a release whose versions disagree."
             - name: Apply migrations to a fresh database
+              if: needs.changes.outputs.app == 'true'
               run: bun run --cwd packages/db db:migrate
             - name: Check the schema matches the checked-in migrations
+              if: needs.changes.outputs.app == 'true'
               run: |
                   bun run --cwd packages/db db:generate
                   if [ -n "$(git status --porcelain packages/db/drizzle)" ]; then
@@ -141,6 +160,7 @@ jobs:
                     exit 1
                   fi
             - name: Check the rendered emails match the templates
+              if: needs.changes.outputs.app == 'true'
               run: |
                   bun run email:render
                   if [ -n "$(git status --porcelain packages/emails/src/rendered)" ]; then
@@ -157,7 +177,8 @@ jobs:
     # its own test database within it, as before.
     test:
         name: Unit tests (${{ matrix.name }})
-        if: github.event_name != 'pull_request' || github.event.pull_request.state == 'open'
+        needs: changes
+        if: needs.changes.outputs.app == 'true'
         runs-on: ubuntu-latest
         strategy:
             fail-fast: false
@@ -214,7 +235,8 @@ jobs:
     # of the one above, so the browser jobs wait for a minute of build, not four of unit tests.
     build:
         name: Build
-        if: github.event_name != 'pull_request' || github.event.pull_request.state == 'open'
+        needs: changes
+        if: needs.changes.outputs.app == 'true'
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v7
