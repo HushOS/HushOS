@@ -1,0 +1,78 @@
+apps/web/src/lib/viewers/swipe.ts
+  s_566b8e0c4467a4::t_d0f3dff37df31f 1-76,81,84,94
+  s_566b8e0c4467a4::t_14f9c0aca075ad 77-80,82-83,85-93
+apps/web/src/components/drive/viewers/use-swipe.ts
+  s_566b8e0c4467a4::t_5eb678fd31c814 1,3-49,51-54,57-63,65,67-76,81-127,129-147,149-155,157-164,166,168-173,176-183,185,187,189-190,192-193,195-196,198,204,212-216
+  s_566b8e0c4467a4::t_200dae50180e76 2,50,55-56,64,66,77-80,128,148,156,165,167,174-175,184,186,188,191,194,197,199-203,205-211
+apps/android/app/src/test/kotlin/com/hushos/app/ui/viewers/ViewerPagesTest.kt
+  s_566b8e0c4467a4::t_3a9b6ee4e4cac8 1-4,8-250
+  s_566b8e0c4467a4::t_31b235df49b469 5-7
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_566b8e0c4467a4::t_8b7add3018814c 1-96,100-102,110-286,292-295,308-310,317,324-326,328,332-339,346-351,353,355-357,359-374,377-382,386-395,397-401,403-404,407-410,412-416,418-458,460,462-464,467-514
+  s_566b8e0c4467a4::t_214149e23ed15e 97-99,103-109,287-291,296-307,311-316,318-323,327,329-331,340-345,352,354,358,375-376,383-385,396,402,405-406,411,417,459,461,465-466,515-562
+apps/web/src/lib/viewers/swipe.test.ts
+  s_566b8e0c4467a4::t_ce086d9b55e3af 1-60
+  s_566b8e0c4467a4::t_a3f36204ff7c68 61-74
+apps/android/AGENTS.md
+  s_566b8e0c4467a4::t_4443265f98a233 104,341-350
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySessions.kt
+  s_566b8e0c4467a4::t_6e0e2aedb4ccf6 6,43-48
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_566b8e0c4467a4::t_2de4126c52e59c 1774-1782
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_566b8e0c4467a4::t_b839312d5ce974 176,461,469-475,531-555
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_566b8e0c4467a4::t_210c20aea7cbfb 208
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_566b8e0c4467a4::t_2774c2716651d3 23-25,30,172-173,1476-1477,1514,1865,2565-2698,3309,3316,3966
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_566b8e0c4467a4::t_8811f84aec2072 212,511-512
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/HomeScreen.kt
+  s_566b8e0c4467a4::t_b486b13619661e 222,327,357-359
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_566b8e0c4467a4::t_e3679009ef59ec 232-234,315
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_566b8e0c4467a4::t_bdce8c7d281789 156-157,1232-1233,1397-1398
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_566b8e0c4467a4::t_c605ded5d3ba7c 172
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ArchiveScreen.kt
+  s_566b8e0c4467a4::t_f0c3913d3546f3 368,646
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/ViewerMarksTest.kt
+  s_566b8e0c4467a4::t_8c45689470581b 1-96
+apps/ios/AGENTS.md
+  s_566b8e0c4467a4::t_db5a7280beee26 218-222
+apps/ios/App/Viewers/PagedContent.swift
+  s_566b8e0c4467a4::t_8f0b1ce012f258 1-161
+apps/ios/App/Viewers/SwipeAcross.swift
+  s_566b8e0c4467a4::t_fcd79ed40bea7b 1-90
+apps/ios/App/Viewers/Viewer.swift
+  s_566b8e0c4467a4::t_0f4f9f6f5e9e23 11,28-34,127,132-133,164-172,212-249,357-385
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ViewerDrawing.swift
+  s_566b8e0c4467a4::t_2e6e906638709f 1-79
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ViewerSwipe.swift
+  s_566b8e0c4467a4::t_ebc8e5b16aa2e3 1-45
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ViewerDrawingTests.swift
+  s_566b8e0c4467a4::t_486216589a4b17 1-103
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ViewerSwipeTests.swift
+  s_566b8e0c4467a4::t_b999c5cb87d224 1-50
+apps/web/src/components/drive/viewers/preview.tsx
+  s_566b8e0c4467a4::t_47f5a67f72644c 77-78,214-229,572-589
+e2e/mobile.spec.ts
+  s_566b8e0c4467a4::t_3884129f5a9bc2 113-157
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "659436e813218e896f7f20d5d4d9ac9c78a09732",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
