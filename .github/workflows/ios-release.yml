@@ -213,6 +213,11 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 30
         environment: app-store
+        # One App Review submission at a time across every tag: supersede renumbers a version that
+        # another tag's run could be choosing too.
+        concurrency:
+            group: app-store-review
+            cancel-in-progress: false
         permissions:
             contents: read
         steps:

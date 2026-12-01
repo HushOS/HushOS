@@ -21,7 +21,10 @@
  * number, since App Store Connect makes no new version beside an unreleased one. The same goes for
  * a version withdrawn or rejected earlier. That version never reached the App Store, so its What's
  * New is kept after WHATS_NEW (its lines not already there), and WHATS_NEW is then required.
- * Without SUPERSEDE it stops in both cases and says so.
+ * Without SUPERSEDE it stops in both cases and says so. It never supersedes this version itself or
+ * a later one, and reads the waiting submission again just before withdrawing it; a review that
+ * starts in the instant between that read and the withdrawal would still be withdrawn (Apple has
+ * no conditional withdrawal).
  */
 import { createPrivateKey, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -134,6 +137,12 @@ const versions = await list(`/v1/apps/${app.id}/appStoreVersions?filter[platform
 // appVersionState, or the older appStoreState where Apple sends only that; their names differ.
 const state = (v: Resource) => text(v, 'appVersionState') || text(v, 'appStoreState');
 const named = (v: Resource) => text(v, 'versionString');
+// X.Y.Z compared by number: below 0 when a is earlier than b.
+const compare = (a: string, b: string) => {
+    const [x, y] = [a, b].map((v) => v.split('.').map(Number));
+    for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return (x[i] ?? 0) - (y[i] ?? 0);
+    return 0;
+};
 const IN_REVIEW = [
     'WAITING_FOR_REVIEW',
     'IN_REVIEW',
@@ -152,6 +161,15 @@ const EDITABLE = [
     'INVALID_BINARY',
 ];
 const busy = versions.find((v) => IN_REVIEW.includes(state(v)));
+// Never this release itself (a second run would only lose its place in the queue), nor a later one.
+if (busy && named(busy) === version)
+    throw new Error(
+        `Version ${version} is already ${state(busy)}; nothing changed. To send it another build, remove it from review in App Store Connect first.`,
+    );
+if (busy && compare(named(busy), version) > 0)
+    throw new Error(
+        `Version ${named(busy)}, later than ${version}, is ${state(busy)}; ${version} is not submitted.`,
+    );
 if (busy && !(supersede && state(busy) === 'WAITING_FOR_REVIEW'))
     throw new Error(
         state(busy) === 'WAITING_FOR_REVIEW'
@@ -190,6 +208,10 @@ if (target && ['READY_FOR_SALE', 'READY_FOR_DISTRIBUTION'].includes(state(target
 // Another unreleased version (the one superseded, or one withdrawn or rejected earlier) becomes
 // this release's: App Store Connect refuses a new version beside it.
 const stale = target ? undefined : (busy ?? versions.find((v) => EDITABLE.includes(state(v))));
+if (stale && compare(named(stale), version) > 0)
+    throw new Error(
+        `Version ${named(stale)}, later than ${version}, is ${state(stale)}; ${version} is not submitted.`,
+    );
 if (stale && !supersede)
     throw new Error(
         `Version ${named(stale)} is ${state(stale)}, and App Store Connect makes no new version beside it; run with SUPERSEDE=1 (-f supersede=true) to make it ${version}, or remove it in App Store Connect.`,
@@ -220,8 +242,9 @@ if (others.length)
 // A new version has no What's New to keep, so it must be given one: refused here, before any change.
 if (!planned && !whatsNew) throw new Error(`Version ${version} is new: set WHATS_NEW.`);
 
-// What's New for every language the version has (en-US today). A superseded version's own lines
-// follow WHATS_NEW, those not already in it: people never got that release.
+// What's New for every language the version has (en-US today). Under SUPERSEDE the version's own
+// lines follow WHATS_NEW, those not already in it: people never got that release. It holds for a
+// run again after one that renumbered the version and then failed, whose merged text is kept.
 const localizations = planned
     ? await list(`/v1/appStoreVersions/${planned.id}/appStoreVersionLocalizations`)
     : [];
@@ -229,7 +252,7 @@ if (!whatsNew && localizations.some((l) => !text(l, 'whatsNew').trim()))
     throw new Error(`Version ${version} has no What's New yet: set WHATS_NEW.`);
 const given = new Set(whatsNew.split('\n').map((line) => line.trim()));
 const notes = (localization: Resource) => {
-    if (!stale) return whatsNew;
+    if (!(supersede && planned)) return whatsNew;
     const kept = text(localization, 'whatsNew')
         .split('\n')
         .filter((line) => line.trim() && !given.has(line.trim()));
@@ -244,11 +267,26 @@ let pending = whatsNew
 for (const { localization, notes } of pending)
     if (notes.length > 4000)
         throw new Error(
-            `What's New (${text(localization, 'locale') || 'en-US'}) with ${named(stale!)}'s lines kept is ${notes.length} characters, over App Store Connect's 4,000: shorten WHATS_NEW.`,
+            `What's New (${text(localization, 'locale') || 'en-US'}) with the earlier lines kept is ${notes.length} characters, over App Store Connect's 4,000: shorten WHATS_NEW.`,
         );
 
 // Everything is checked; the changes start here.
 if (busy && waiting) {
+    // Read again just before: App Review may have started since the checks above. Apple offers no
+    // withdrawal on condition, so a review starting in the moment between this read and the next
+    // request would still be withdrawn.
+    if (!dryRun) {
+        const submissionNow = (await call('GET', `/v1/reviewSubmissions/${waiting.id}`))
+            .data as Resource;
+        const versionNow = (await call('GET', `/v1/appStoreVersions/${busy.id}`)).data as Resource;
+        if (
+            text(submissionNow, 'state') !== 'WAITING_FOR_REVIEW' ||
+            state(versionNow) !== 'WAITING_FOR_REVIEW'
+        )
+            throw new Error(
+                `Version ${named(busy)} is now ${state(versionNow)} (its submission ${text(submissionNow, 'state')}); nothing changed.`,
+            );
+    }
     await write(
         `withdraw version ${named(busy)} from App Review`,
         'PATCH',
@@ -318,6 +356,23 @@ if (target)
         { data: { type: 'builds', id: buildId } },
     );
 else console.log(`would attach build ${build}`);
+
+// A submission App Review sent back holds the rejected item: it is marked resolved, or the
+// submission can't be sent again.
+if (draft && text(draft, 'state') === 'UNRESOLVED_ISSUES')
+    for (const item of draftItems.filter((item) => text(item, 'state') === 'REJECTED'))
+        await write(
+            `mark the rejected item resolved`,
+            'PATCH',
+            `/v1/reviewSubmissionItems/${item.id}`,
+            {
+                data: {
+                    type: 'reviewSubmissionItems',
+                    id: item.id,
+                    attributes: { resolved: true },
+                },
+            },
+        );
 
 // The draft, or a new submission; the version in it; then sent.
 const submission =
