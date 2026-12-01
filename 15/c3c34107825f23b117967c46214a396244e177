@@ -1,0 +1,21 @@
+README.md
+  s_e994b8b537511c::t_0b136c20c38149 139
+SECURITY.md
+  s_e994b8b537511c::t_c7c5b2dffdab93 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "15c3c34107825f23b117967c46214a396244e177",
+  "prompts": {},
+  "sessions": {
+    "s_e994b8b537511c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ec48539a-6ff8-4562-a9c3-e57a2630cc47",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
