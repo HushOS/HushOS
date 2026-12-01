@@ -365,7 +365,7 @@ private fun EntryRow(name: String, line: String, folder: Boolean = false, locked
 
 /* One card in the middle: what happened, a line, and the way forward. */
 @Composable
-private fun Notice(title: String, text: String? = null, icon: (@Composable () -> Unit)? = null, actions: @Composable () -> Unit = {}) {
+internal fun Notice(title: String, text: String? = null, icon: (@Composable () -> Unit)? = null, actions: @Composable () -> Unit = {}) {
     val alpine = Alpine.colors
     Box(Modifier.fillMaxSize().padding(AlpineSpace.S4), contentAlignment = Alignment.Center) {
         Column(
@@ -643,7 +643,7 @@ internal class PdfDocumentHolder private constructor(private val renderer: PdfRe
 }
 
 @Composable
-private fun PdfView(document: PdfDocumentHolder, onDownload: () -> Unit) {
+internal fun PdfView(document: PdfDocumentHolder, onDownload: () -> Unit) {
     DisposableEffect(document) { onDispose { document.close() } }
     if (document.pages == 0) { Notice(ArchiveWords.CANT_SHOW, ArchiveWords.ELSEWHERE) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }; return }
     val width = with(androidx.compose.ui.platform.LocalDensity.current) { (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - 32.dp).roundToPx() }

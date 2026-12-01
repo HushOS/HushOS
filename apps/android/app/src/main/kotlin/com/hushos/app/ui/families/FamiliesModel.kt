@@ -154,6 +154,8 @@ interface FamilyHost {
     fun accountChanged() {}
     /* Someone's account changed since this phone pinned them: the changed-account notice (ContactStep.Changed). */
     fun accountChangedFor(change: com.hushos.app.data.trust.AccountChange) {}
+    /* A family's state was shown: the in-app viewer closes if what it read was overtaken by a proof or a forget. */
+    fun recheckViewer() {}
 }
 
 /* Invite someone's dialog, kept by the model so a rotation or a fold redraws it as it was. */
@@ -1278,6 +1280,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // The trust generation moves only with a sync that changed something: an accepted one (rejudge) or a clear. No
         // answer keeps the rows on screen with the verdicts they had ("Keys don't match" stays said).
         folders.noteAreas(sync.familyAreas())
+        // Before the purged ids are drained: a kept page known only by its node is judged against them.
+        model.recheckViewer()
         dropPurged(s.owner)
         when {
             state is FamilyState.Accepted -> {
@@ -1445,6 +1449,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 recents = st.recents.filterNot(theirs), latest = st.latest.filterNot(theirs),
                 // A Markdown file of the family's open in the viewer closes with the rest; its copy is deleted below.
                 reading = st.reading?.takeUnless { r -> r.workspace in workspaces || r.node?.lowercase()?.let { it in items || it in ids } == true },
+                // The viewer too, when it pages through any of the family's files: what it read of them goes with it.
+                viewing = st.viewing?.takeUnless { com.hushos.app.ui.viewers.ViewerPages.inWorkspaces(it, workspaces) },
             )
         }
         // The family's zip open in the viewer closes too: its listing and password go, its downloads stop.

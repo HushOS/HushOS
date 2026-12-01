@@ -8,7 +8,7 @@ import SwiftUI
  * since QuickLook shows it as raw text. The header has Done, the
  * name and where you are in the folder, Share and More (the same item menu as a
  * long-press); the foot says who can open it, its size and when it changed, with Send
- * a copy. Tap the left or right edge for the previous or next file. An earlier version
+ * a copy. Swipe across, or tap the left or right edge, for the previous or next file. An earlier version
  * opens in the same viewer with a banner saying which it is, and Restore.
  */
 struct FileViewer: View {
@@ -25,6 +25,13 @@ struct FileViewer: View {
     @State private var action: NodeAction?
     /* The text editor over the file on screen (TextEditorScreen). */
     @State private var editing: Opened?
+    /* The file on screen (id and version) that the app's own image or PDF view couldn't read: QuickLook shows it instead. */
+    @State private var unreadable: String?
+    /* Which file and version `url` is the copy of, and whether the app draws it (ViewerDrawing), set with `url`. */
+    @State private var fetched: (key: String, kind: ViewerDrawing.Kind?)?
+    /* How far the content follows a finger swiping across it (SwipeAcross), or comes in from after a swipe. */
+    @State private var dragX: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /* Moved on when something asks the viewer to go (a link): the editor asks about its changes, then closes. */
     @State private var leaveAsked = 0
     /* The file on screen (id and version) read as text although its name says nothing: offered Edit too. */
@@ -117,38 +124,13 @@ struct FileViewer: View {
     private var page: some View {
         VStack(spacing: 0) {
             ZStack {
-                if isArchive {
-                    // A zip opens as the list of what is inside it, read by range; it is never fetched whole to a file.
-                    ArchiveScreen(item: current, adopted: { current = $0 })
-                        // A view of its own per file: paging from one zip to another never carries its failure,
-                        // listing or download rows over (a newer row of the same file keeps its id, and its view).
-                        .id(current.id)
-                } else if let url {
-                    // Markdown as a document (MarkdownView); QuickLook shows it as raw text. Past the limit, QuickLook.
-                    // The limit is the opened file's own size: an earlier version's isn't the current one's.
-                    if MarkdownDocument.handles(name: current.name, mime: current.metadata.mime),
-                       let bytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes <= MarkdownDocument.limit {
-                        MarkdownView(url: url)
-                    } else {
-                        QuickLookView(url: url).ignoresSafeArea(edges: .horizontal)
-                    }
-                } else if failed {
-                    EmptyStateView(title: "“\(current.name)” couldn’t be opened",
-                                   message: store.offline ? "You’re offline. Files you keep on this phone open without a connection." : "Check your connection and try again.") {
-                        Button("Try again") { failed = false; attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
-                    }
-                } else {
-                    VStack(spacing: Alpine.Space.s3) {
-                        FileMark(item: current, box: 72)
-                        Text(current.name).font(Theme.Text.headline).foregroundStyle(Alpine.ink).multilineTextAlignment(.center)
-                        ProgressView(value: store.opening[current.id] ?? 0).tint(Alpine.primary).frame(maxWidth: 200)
-                    }
-                    .padding(Alpine.Space.s8)
-                }
+                content.offset(x: dragX)
                 // Not over an archive's list: its rows and crumbs run to the edges, and a tap there must open them.
                 if version == nil, items.count > 1, !isArchive { edges }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // A swipe across goes to the previous or next file, as the strips do (ViewerSwipe: a quarter of the width or a flick).
+            .gesture(SwipeAcross(rule: swipeRule))
             if version != nil { versionFoot }
         }
         // Under the keyboard too: an archive's password field shrinks the page while the keyboard is up, and as it goes
@@ -179,7 +161,15 @@ struct FileViewer: View {
             if isArchive { return }
             // Paged past before it came down: the next page's task is the one that counts. A newer version the vault learned
             // comes down instead, and the viewer shows that row.
-            do { url = try await store.fetch(current, version: version, adopted: { current = $0 }) } catch where !ErrorWords.isCancellation(error) { failed = true } catch {}
+            do {
+                let copy = try await store.fetch(current, version: version, adopted: { current = $0 })
+                // What the app draws itself, decided before the copy is shown: an animated image stays with QuickLook.
+                var kind = ViewerDrawing.kind(name: current.name, mime: current.metadata.mime)
+                if kind == .image, await Task.detached(operation: { ViewerDrawing.animated(at: copy) }).value { kind = nil }
+                try Task.checkCancellation()
+                fetched = (sniffKey(current), kind)
+                url = copy
+            } catch where !ErrorWords.isCancellation(error) { failed = true } catch {}
             // A file of no kind it knows whose bytes read as text (an extensionless README): offered Edit, as the web's
             // viewer does after its sniff. The editor reads and checks it again for itself.
             if let url, version == nil, !TextEditing.opens(current), ItemKind.of(current) == nil, (current.size ?? 0) <= TextEditing.limit {
@@ -216,6 +206,44 @@ struct FileViewer: View {
         // this viewer is covered by it: a link released then reaches .onChange(of: store.route) above.
         .onChange(of: editing == nil) { _, closed in
             if closed, removed || store.route != nil { dismiss() }
+        }
+    }
+
+    /* What the file shows as: a zip's list, Markdown, QuickLook, why it couldn't open, or its progress coming down. */
+    @ViewBuilder private var content: some View {
+        if isArchive {
+            // A zip opens as the list of what is inside it, read by range; it is never fetched whole to a file.
+            ArchiveScreen(item: current, adopted: { current = $0 })
+                // A view of its own per file: paging from one zip to another never carries its failure,
+                // listing or download rows over (a newer row of the same file keeps its id, and its view).
+                .id(current.id)
+        } else if let url {
+            // Markdown as a document (MarkdownView); QuickLook shows it as raw text. Past the limit, QuickLook.
+            // The limit is the opened file's own size: an earlier version's isn't the current one's.
+            if MarkdownDocument.handles(name: current.name, mime: current.metadata.mime),
+               let bytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes <= MarkdownDocument.limit {
+                MarkdownView(url: url)
+            } else if let (key, kind) = drawnHere, kind == .image {
+                // Drawn here, not by QuickLook (in another process, where a swipe never reaches the app): PagedContent.swift.
+                // A failure is held for the file and version this copy is of, never whatever is on screen when it lands.
+                ZoomableImageView(url: url, name: current.name, failed: { unreadable = key })
+            } else if let (key, kind) = drawnHere, kind == .pdf {
+                PDFPagesView(url: url, failed: { unreadable = key })
+            } else {
+                QuickLookView(url: url).ignoresSafeArea(edges: .horizontal)
+            }
+        } else if failed {
+            EmptyStateView(title: "“\(current.name)” couldn’t be opened",
+                           message: store.offline ? "You’re offline. Files you keep on this phone open without a connection." : "Check your connection and try again.") {
+                Button("Try again") { failed = false; attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
+            }
+        } else {
+            VStack(spacing: Alpine.Space.s3) {
+                FileMark(item: current, box: 72)
+                Text(current.name).font(Theme.Text.headline).foregroundStyle(Alpine.ink).multilineTextAlignment(.center)
+                ProgressView(value: store.opening[current.id] ?? 0).tint(Alpine.primary).frame(maxWidth: 200)
+            }
+            .padding(Alpine.Space.s8)
         }
     }
 
@@ -324,6 +352,35 @@ struct FileViewer: View {
             .highPriorityGesture(TapGesture().onEnded(run))
             .accessibilityElement().accessibilityLabel(label).accessibilityAddTraits(.isButton)
             .accessibilityAction { run() }
+    }
+
+    /* The copy on screen when the app draws it itself (so a swipe across it pages): its file and version, and as what. */
+    private var drawnHere: (key: String, kind: ViewerDrawing.Kind)? {
+        guard let fetched, let kind = fetched.kind,
+              ViewerDrawing.draws(fetched: fetched.key, showing: sniffKey(current), unreadable: unreadable) else { return nil }
+        return (fetched.key, kind)
+    }
+
+    private var swipeRule: SwipeRule {
+        SwipeRule(files: items.count, version: version != nil, archive: isArchive, moved: { dragX = $0 }, lifted: swiped, cancelled: settle)
+    }
+
+    /* A swipe lifted: on to the file it went towards, coming in from where the finger left this one, or back in place. */
+    private func swiped(dx: CGFloat, dy: CGFloat, velocity: CGFloat, width: CGFloat) {
+        let by = ViewerSwipe.step(dx: dx, dy: dy, velocity: velocity, width: width)
+        guard by != 0 else { return settle() }
+        step(by)
+        guard !reduceMotion else { dragX = 0; return }
+        // From the right after a swipe left: placed there first, then moved in on the next turn of the run loop, so
+        // the move starts from there and not from where the finger lifted.
+        var placed = Transaction()
+        placed.disablesAnimations = true
+        withTransaction(placed) { dragX = dx + CGFloat(by) * width }
+        DispatchQueue.main.async { withAnimation(.snappy(duration: 0.22)) { dragX = 0 } }
+    }
+
+    private func settle() {
+        if reduceMotion { dragX = 0 } else { withAnimation(.snappy(duration: 0.2)) { dragX = 0 } }
     }
 
     private func step(_ by: Int) {

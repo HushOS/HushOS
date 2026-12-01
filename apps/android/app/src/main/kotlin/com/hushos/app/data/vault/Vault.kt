@@ -1774,12 +1774,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * writes again, and every family folder it knew is let go of. `deleteCopies` when the account's copies were wiped
      * before this (deletion): what a download wrote between the wipe and now goes too.
      */
-    fun close(deleteCopies: Boolean = false) = synchronized(familyCopiesLock) {
-        // The session's end for every vault of it (the Files app's, a job's): the next vault of the session starts afresh.
-        familyState.closed = true
-        for (ws in familyAreas.keys + familyNodes.values.map { it.lowercase() } + familyEpochs.keys)
-            familyEpochs.compute(ws) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
-        if (deleteCopies) for (folder in DecryptedCopies.FOLDERS) File(context.cacheDir, folder).deleteRecursively()
+    fun close(deleteCopies: Boolean = false) {
+        synchronized(familyCopiesLock) {
+            // The session's end for every vault of it (the Files app's, a job's): the next vault of the session starts afresh.
+            familyState.closed = true
+            for (ws in familyAreas.keys + familyNodes.values.map { it.lowercase() } + familyEpochs.keys)
+                familyEpochs.compute(ws) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
+            if (deleteCopies) for (folder in DecryptedCopies.FOLDERS) File(context.cacheDir, folder).deleteRecursively()
+        }
+        familyState.revoked()
     }
 
     fun thumbnail(id: String, workspaceId: String? = null): ByteArray? {

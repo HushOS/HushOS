@@ -173,6 +173,7 @@ internal fun Vault.noteFamilyWorkspaces(ids: List<String>, groupId: String) {
     }
     ArchiveSessions.shared.finish(closing)
     forgetParents(gone)
+    if (proven.isNotEmpty()) familyState.revoked()
 }
 
 /*
@@ -457,6 +458,7 @@ internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = Fam
     }
     ArchiveSessions.shared.finish(closing, words)
     forgetParents(gone)
+    if (theirs.isNotEmpty()) familyState.revoked()
     return gone
 }
 
@@ -464,10 +466,13 @@ internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = Fam
  * The plaintext copies of these family folders, deleted (a family's clear on screen): under the copies lock, moving
  * their invalidation counts first so no download of them writes after, and never from a vault whose session ended.
  */
-fun Vault.forgetFamilyCopies(ids: Collection<String>) = synchronized(familyCopiesLock) {
-    if (closed) return@synchronized
-    for (id in ids) familyEpochs.compute(id.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
-    FamilyCopies.delete(context.cacheDir, context.filesDir, ids)
+fun Vault.forgetFamilyCopies(ids: Collection<String>) {
+    synchronized(familyCopiesLock) {
+        if (closed) return
+        for (id in ids) familyEpochs.compute(id.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
+        FamilyCopies.delete(context.cacheDir, context.filesDir, ids)
+    }
+    if (ids.isNotEmpty()) familyState.revoked()
 }
 
 /*
@@ -521,6 +526,31 @@ suspend fun Vault.openKeptArchive(file: java.io.File, workspace: String?, node: 
     val scope = archiveScope(workspace, node)
     if (!keptAdmits(workspace, node)) throw FamilyFailure(FamilyWords.OPEN_AGAIN)
     return sessions.openLocal(FileLocalSource(file), scope = scope, tar = tar)
+}
+
+/*
+ * What a page of the in-app viewer was read under (ImageViewer): its workspace (null for a kept copy recorded before its
+ * workspace was), its node, that workspace's revocation count, and whether it was a family folder then. Taken before the
+ * read, under the lock proofs and forgets take.
+ */
+data class ViewerMark(val workspace: String?, val node: String, val epoch: Long, val family: Boolean)
+
+fun Vault.viewerMark(workspace: String?, node: String): ViewerMark = synchronized(familyCopiesLock) {
+    val ws = workspace?.lowercase()
+    ViewerMark(ws, node.lowercase(), ws?.let { familyEpoch(it) } ?: 0L, ws != null && isFamilyWorkspace(ws))
+}
+
+/*
+ * Whether what the viewer read under `mark` may still be on screen: the session open, the folder's count unmoved (no
+ * forget), and a folder read as a share's or this account's not proven a family's since (route 25): content opened under
+ * a share's key never outlives the proof. A mark without a workspace stands while its node was not purged.
+ */
+fun Vault.viewerStands(mark: ViewerMark): Boolean = synchronized(familyCopiesLock) {
+    if (closed) return false
+    val ws = mark.workspace
+        ?: return mark.node !in familyState.archivePurged && familyPurged.none { it.equals(mark.node, ignoreCase = true) }
+    if (ws == ownWorkspaceId?.lowercase()) return true
+    familyEpoch(ws) == mark.epoch && (mark.family || !isFamilyWorkspace(ws))
 }
 
 /* A family folder's invalidation count (0 until a forget): a download or a listing captures it before it begins. */

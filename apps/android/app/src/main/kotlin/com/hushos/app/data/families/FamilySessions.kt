@@ -3,6 +3,7 @@ package com.hushos.app.data.families
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.Shared
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.update
 
 /*
  * What this process knows of a session's families, shared by every Vault of that session: the app's, the Files app's
@@ -39,6 +40,12 @@ class FamilySessionState internal constructor(val userId: String) {
     /* The session ended (a sign-out, a lost session, another sign-in): nothing of it is written again, by any of its vaults. */
     @Volatile var closed = false
         internal set
+    /*
+     * Moves with every revocation any vault of the session records (a proof, a forget, the session's end), after it is
+     * recorded: what shows decrypted content without a vault call of its own to fail (the in-app viewer) listens.
+     */
+    val revocations = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    internal fun revoked() { revocations.update { it + 1 } }
     /* Whether the device records' folders were read in (a job's process may start without the app's). */
     @Volatile internal var seeded = false
 }

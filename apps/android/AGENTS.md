@@ -101,6 +101,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `ui/sharing/ContactsUi.kt`                                 | `ContactStepSheet`                                                                                    |
 | `ui/Adaptive.kt`                                           | Window-size frame decisions                                                                           |
 | `ui/viewers/MarkdownViewer.kt`                             | The in-app Markdown viewer                                                                            |
+| `ui/viewers/ImageViewer.kt`                                | The in-app image and PDF viewer, paged with a swipe                                                   |
 | `ui/families/Families.kt`, `ui/families/FamiliesModel.kt`  | Family screens and their model                                                                        |
 | `ui/account/SignupScreen.kt`                               | Creating an account in the app                                                                        |
 
@@ -336,6 +337,16 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - It has the add-by-email field, then a Your twelve words row, then the list sorted by name, with Find someone from eight contacts.
 - Your twelve words is one `OwnWordsSheet`, drawn by `Main` while `DriveViewModel.showingOwnWords`.
     - It checks the served identity first (`Vault.currentOwnFingerprint`).
+
+### Image and PDF viewer
+
+- Images (`ImagesPdf.takes`: what ImageDecoder reads) and, on Android 11 and later, PDFs open in `ImageViewer` (`ui/viewers/ImageViewer.kt`), drawn by the app's root while `DriveState.viewing` is set (`DriveViewModel.showViewer`, asked at each place a file opens after `showArchive`). Anything else opens as before.
+- A `HorizontalPager` over the files of the list it was opened from that it can show, in that list's order (the folder's sort and filter, a search's hits, Recent), starting at the one tapped (`ViewerPages.of`, by workspace and id). It stops at the ends. A page turns at a quarter of the width or the pager's 400 dp a second flick, the web's and iOS's rule.
+- Each page's bytes are read into memory while it shows (`DriveViewModel.viewerBytes`, `ViewerRead`): the kept copy when there is one, otherwise the current version through the tool reader under the session's vault, a family file as it is now (`currentOpened`). Nothing decrypted is written. Past a third of the app's heap, judged on the row as it is now and again on the reader's size, a page is refused before a byte is read and offers Open with (`ViewerPages.fits`, as One PDF reads its images). A page swiped past cuts its read off. A 401 goes to the session check with the vault's own session (`api.session`).
+- Every read is held to its folder's family lifecycle (`Vault.viewerMark`, `viewerStands`, taken before the read): a read a forget or a route 25 proof overtook is refused in the family's words, and whenever any vault of the session records a proof or a forget (the app's, the Files app's, a job's: `FamilySessionState.revocations`, which the viewer listens to) `recheckViewer` closes the viewer if a page it read was (content a share opened never outlives the proof). Marks belong to one viewer (`Viewing.token`). A local copy is read only while `keptAdmits` admits it, and a page opened from On this phone only from its own admitted copy (`ViewerRead`). A navigation (a link, a notification, a shortcut) ends the viewer. A family's clear closes it by workspace (`ViewerPages.inWorkspaces`). Tests: `ViewerMarksTest`.
+- On this phone opens kept images and PDFs in the viewer too (`showKeptViewer`), paging the loose kept files from their copies, with or without a row of the tree. Open with and Send a copy hand on the kept copy under the name and type it was kept with (`KeptCopy`), offline too; More only for a tree row of that same version.
+- Images decode to at most 4096 pixels on their longest side, pinch and double-tap to zoom (up to five times) and pan while zoomed, never past the fitted picture's edge (`ViewerPages.panLimit`); the pager doesn't move while the picture on screen is zoomed in. An animated GIF or WebP plays (`AnimatedImageDrawable`, no zoom). PDFs are `ArchiveScreen`'s `PdfView` over a memfd (no zoom).
+- The bar: Send a copy, Open with (the decrypted copy as before; the viewer closes first) and More, the file's item sheet (`ItemActions`, Info as a sheet), its targets retained. Notices show over the viewer. A file trashed or moved (a loaded listing that showed it no longer does) leaves the pages; a listing older than the row it was opened from removes nothing, a listing's row replaces a page only when it isn't older (`freshest`), and the pager stays on its file by workspace and node, across a rotation or an unfold too (`ViewerPages.reconcile`, the anchor retained). Tests: `ViewerPagesTest`.
 
 ### Markdown viewer
 

@@ -215,6 +215,11 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - Add someone and Your twelve words rows sit above the list, sorted by name. Find someone appears from eight contacts.
 - Your twelve words is `OwnWordsSheet` in `Sharing.swift`. It checks the served identity first (`Vault.currentOwnFingerprint`) and closes when the session ends.
 
+### Viewer
+
+- `FileViewer` (App/Viewers/Viewer.swift) pages through the folder's files: a swipe across (`SwipeAcross`, a UIKit pan recognizer attached through SwiftUI, beside the content's own gestures) or the side strips, wrapping at the ends.
+- QuickLook draws in another process, and touches on what it draws never reach the app's recognizers, so a swipe can't page over it. Images and PDFs are therefore drawn in the app (App/Viewers/PagedContent.swift): `ZoomingImage` (a zooming scroll view whose zoomed view is the fitted picture, centred by insets (`ZoomFit`); ImageIO-decoded to 4096 pixels at most, one decode at a time, latest first (`LatestWins`); pinch and double tap) and PDFKit's `PDFView`. Anything they can't read (an SVG, a damaged file) falls back to QuickLook for that version, as does an animated image, which QuickLook plays. Which copy is drawn is paired with the file and version it was fetched for (`ViewerDrawing`, HushOSKit), so paging from an image to a PDF never reads the image as a PDF. Tests: `ViewerDrawingTests`. Other kinds still open in QuickLook, where only the strips step. It never begins over a scroll view that is zoomed in or can still scroll that way (a zoomed photo, a wide page), on an earlier version or over a zip's list. Whether a lifted swipe steps is HushOSKit's `ViewerSwipe` (a quarter of the width or a 400 points a second flick, the web's and Android's rule). Tests: `ViewerSwipeTests`.
+
 ### Markdown viewer
 
 Markdown files (`text/markdown`, or `.md`, `.markdown`, `.mdx`) up to 2 MB open in `MarkdownView` instead of QuickLook's raw text. Larger ones go to QuickLook.

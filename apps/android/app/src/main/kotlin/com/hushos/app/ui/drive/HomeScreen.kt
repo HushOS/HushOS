@@ -268,7 +268,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                         // Offline, a file that isn't on this phone can't open: it dims and says so.
                         val away = state.unreachable && !item.isFolder && item.id !in kept
                         NodeRow(model, state, item, away = away, recent = true,
-                            onClick = { if (item.isFolder) go(folderScreen(item, model.families.isFamilyItem(item))) else if (!model.showArchive(item)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } } },
+                            onClick = { if (item.isFolder) go(folderScreen(item, model.families.isFamilyItem(item))) else if (!model.showArchive(item) && !model.showViewer(item, rows)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } } },
                             onLongClick = { selected = item }, onMore = { selected = item })
                     }
                 }
@@ -368,7 +368,7 @@ fun SearchScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
                 NodeRow(model, state, item, note = "In ${model.placeOf(item)}",
                     onClick = {
                         model.rememberSearch(query)
-                        if (item.isFolder) folder = item else if (!model.showArchive(item)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } }
+                        if (item.isFolder) folder = item else if (!model.showArchive(item) && !model.showViewer(item, hits)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } }
                     },
                     onLongClick = { selected = item }, onMore = { selected = item })
             }
@@ -398,8 +398,9 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
     val looseFiles = state.offline.filter { it.via == null }
     val open = { entry: Offline.Entry ->
         val file = Offline.file(context, entry)
-        // A kept zip opens as its list, from the kept copy, never in another app.
-        if (file.exists() && !model.showKeptArchive(entry)) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
+        // A kept zip opens as its list, from the kept copy, never in another app; an image or a PDF in the viewer, paging
+        // through the loose kept files from their copies.
+        if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles.filter { Offline.file(context, it).exists() })) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
     }
     Column(Modifier.fillMaxSize()) {
         DestinationBar("On this phone", onBack = onBack)

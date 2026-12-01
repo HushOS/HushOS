@@ -20,6 +20,9 @@ import com.hushos.app.data.vault.openKeptArchive
 import com.hushos.app.data.vault.familyWordsSince
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.isFamilyWorkspace
+import com.hushos.app.data.vault.viewerMark
+import com.hushos.app.data.vault.viewerStands
+import com.hushos.app.data.vault.keptAdmits
 import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.drive.areaAll
 import com.hushos.app.data.drive.areaGroup
@@ -28,6 +31,7 @@ import com.hushos.app.data.drive.catalogueAll
 import com.hushos.app.data.drive.indexedAreas
 import com.hushos.app.data.drive.saveFromLink
 import com.hushos.app.data.transfers.openArchive
+import com.hushos.app.data.transfers.toolReader
 import com.hushos.app.data.account.BillingSummary
 import com.hushos.app.data.account.StorageAllowance
 import com.hushos.app.data.drive.NotAuthenticated
@@ -169,6 +173,8 @@ data class DriveState(
     val reading: Reading? = null,
     /* A zip open as its list (ArchiveScreen), over every screen: never decrypted to a file, nor handed to another app. */
     val archive: ArchiveSubject? = null,
+    /* Images and PDFs open in the app's own viewer (ImageViewer), paged through the list they were opened from. */
+    val viewing: com.hushos.app.ui.viewers.Viewing? = null,
     /* The text editor open over every screen (TextEditorScreen), by the id of the file it opened on. */
     val editing: String? = null,
     /* An alert's words: a title, what to do, and the raw detail for Details only. */
@@ -1508,7 +1514,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val item = find(id) ?: return null
         return id.takeIf { item.isFolder && item.node.trashedAt == null && ownDrive(id) }
     }
-    fun openRequest(request: String) = _state.update { it.copy(request = request) }
+    // A navigation ends the viewer: what it leads to is never drawn under it.
+    fun openRequest(request: String) = _state.update { it.copy(request = request, viewing = null) }
 
     private var pendingLink: String? = null
 
@@ -1545,7 +1552,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val origin = state.value.origin
         when (val result = com.hushos.app.data.platform.AppLinks.parse(link, origin)) {
             is com.hushos.app.data.platform.AppLinkResult.Open -> _state.update {
-                it.copy(request = when (val target = result.link) {
+                it.copy(viewing = null, request = when (val target = result.link) {
                     com.hushos.app.data.platform.AppLink.Home -> "home"
                     is com.hushos.app.data.platform.AppLink.Files -> "files:${target.folder.orEmpty()}:${target.preview.orEmpty()}"
                     is com.hushos.app.data.platform.AppLink.Shared -> "shared:${target.byMe}"
@@ -1896,7 +1903,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* Opens a HushOS link in the Shared tab's link browser, from wherever it was pasted or retyped. */
-    fun openLinkRequest(url: String) = _state.update { it.copy(request = "link:$url") }
+    fun openLinkRequest(url: String) = _state.update { it.copy(request = "link:$url", viewing = null) }
 
     /* The link open in Shared, kept here so a rotation doesn't lock it again; see LinkSession. */
     internal var link by mutableStateOf<LinkSession?>(null)
@@ -2599,6 +2606,140 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun read(name: String, uri: Uri, mime: String?, node: String?, workspace: String?) = _state.update { it.copy(reading = Reading(name, uri, mime, node, workspace)) }
     fun closeReading() = _state.update { it.copy(reading = null) }
 
+    /*
+     * An image or a PDF opens in the app's own viewer (ImageViewer), paging through the files of `among` it can show, in
+     * that order; false for anything else, which opens as before.
+     */
+    fun showViewer(item: Opened, among: List<Opened>): Boolean {
+        val viewing = com.hushos.app.ui.viewers.ViewerPages.of(item, among) ?: return false
+        _state.update { it.copy(viewing = viewing) }
+        return true
+    }
+    fun closeViewer() {
+        viewerMarks.clear()
+        _state.update { it.copy(viewing = null) }
+    }
+
+    /* The row Move to Trash resolves `id` to (by id alone, this account's own first): what it would really move. */
+    fun resolveById(id: String): Opened? = vault?.nodes?.find(id)
+
+    /* This phone's kept copy of `item`'s version, if any, and whether a kept copy of it may leave now (keptMayLeave). */
+    fun keptCopyOf(item: Opened): java.io.File? = if (item.node.currentVersion == null) null else Offline.localCopy(context, item)
+    fun keptMayLeave(item: Opened): Boolean = vault?.keptMayLeave(item.node.workspaceId.takeIf { it.isNotEmpty() }, item.id) == true
+
+    /* The kept copy a viewer page shows, to another app (Send a copy), only while it may still leave. */
+    fun sendKeptCopy(copy: com.hushos.app.ui.viewers.KeptCopy, workspace: String?, node: String?) = sendKept(copy.name, copy.file, workspace, node, copy.mime)
+
+    /*
+     * A file kept on this phone, from On this phone: an image or a PDF opens in the viewer, paging through `among` (the
+     * kept files as that list shows them) from their kept copies, with or without a row of the tree yet. False for
+     * anything else, which opens as before.
+     */
+    fun showKeptViewer(entry: Offline.Entry, among: List<Offline.Entry>): Boolean {
+        val vault = vault ?: return false
+        // The tree's row only when it is the version kept; otherwise the record's own name and type, as the copy is.
+        fun row(e: Offline.Entry): Opened = e.workspaceId?.let { vault.item(it, e.id) }?.takeIf { it.node.currentVersion?.id == e.versionId }
+            ?: com.hushos.app.ui.viewers.ViewerPages.keptRow(e.id, e.workspaceId, e.name, e.mime, e.size)
+        val rows = among.map { it to row(it) }
+        val opened = rows.firstOrNull { it.first.id == entry.id }?.second ?: row(entry)
+        val viewing = com.hushos.app.ui.viewers.ViewerPages.of(opened, rows.map { it.second }) ?: return false
+        val keys = rows.map { (_, r) -> com.hushos.app.ui.viewers.ViewerPages.key(r) }.toSet() + com.hushos.app.ui.viewers.ViewerPages.key(opened)
+        // Only what is still kept and still admitted here; the rest of the pages are refused before anything is read.
+        val kept = (rows + (entry to opened)).filter { (e, _) -> vault.keptAdmits(e.workspaceId, e.id) }
+            .associate { (e, r) -> com.hushos.app.ui.viewers.ViewerPages.key(r) to com.hushos.app.ui.viewers.KeptCopy(Offline.file(context, e), e.name, e.mime) }
+        _state.update { it.copy(viewing = viewing.copy(fromKept = keys, kept = kept)) }
+        return true
+    }
+
+    /*
+     * A file's bytes for the viewer, into memory only: `kept` (a page opened from On this phone) or the copy kept on this
+     * phone when there is one, otherwise its current version read with the tool reader under this session's vault (a
+     * family file as it is now, as an open reads it). Nothing decrypted is written anywhere. Refused before a byte is read
+     * past a third of the app's heap, judged on the row as it is now (ViewerTooLarge). The read is held to its folder's
+     * proof and forgets (ViewerMark, taken before anything is read): one that a proof or a forget overtook is refused in the
+     * family's words, and what it showed is closed by recheckViewer. A 401 goes to the session check with the session the
+     * vault was opened under.
+     */
+    suspend fun viewerBytes(asked: Opened, viewing: com.hushos.app.ui.viewers.Viewing): ByteArray {
+        val opening = vault ?: throw kotlin.coroutines.cancellation.CancellationException("Signed out.")
+        val heap = extractHeap()
+        val ws = asked.node.workspaceId.takeIf { it.isNotEmpty() }
+        val key = com.hushos.app.ui.viewers.ViewerPages.key(asked)
+        val mark = opening.viewerMark(ws, asked.id)
+        val signedIn = opening.api.session
+        val keptOnly = key in viewing.fromKept
+        val local = if (keptOnly) viewing.kept[key]?.file else Offline.localCopy(context, asked)
+        val bytes = try {
+            com.hushos.app.ui.viewers.ViewerRead.bytes(asked, heap, local, admitted = local != null && opening.keptAdmits(ws, asked.id),
+                keptOnly = keptOnly, current = { currentOpened(it) }) { item -> readForViewer(opening, item, heap) }
+        } catch (error: NotAuthenticated) {
+            archiveRefused(signedIn)
+            throw error
+        }
+        if (!opening.viewerStands(mark)) {
+            throw com.hushos.app.ui.viewers.ViewerRefused(ws?.let { opening.familyWordsSince(it, mark.epoch) } ?: com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+        }
+        viewerMarks.add(viewing.token to mark)
+        return bytes
+    }
+
+    /*
+     * What the viewer read and under what, by the viewer that read it: checked again whenever any vault of the session
+     * records a proof or a forget (recheckViewer). Marks of a viewer no longer on screen, however it went, count for nothing.
+     */
+    private val viewerMarks = java.util.concurrent.ConcurrentLinkedQueue<Pair<Long, com.hushos.app.data.vault.ViewerMark>>()
+
+    /* The session's revocations (a proof, a forget, the end), whichever vault recorded them: the viewer listens. */
+    fun familyRevocations(): kotlinx.coroutines.flow.StateFlow<Long>? = vault?.familyState?.revocations
+
+    /*
+     * A proof or a forget, recorded by any vault of the session (the app's, the Files app's, a job's): a page read under a
+     * folder since proven a family's, or let go of, closes the viewer with everything it drew, as a family's clear does.
+     */
+    override fun recheckViewer() {
+        val vault = vault ?: return
+        val token = state.value.viewing?.token
+        viewerMarks.removeIf { it.first != token }
+        if (token != null && viewerMarks.any { !vault.viewerStands(it.second) }) closeViewer()
+    }
+
+    /* The read itself: the reader's own size judged before the array is made, cut off when the page goes. */
+    private suspend fun readForViewer(opening: Vault, item: Opened, heap: Long): ByteArray {
+        val control = com.hushos.core.RunControl(com.hushos.core.toolWatchdogMillis(), null)
+        val refused = java.util.concurrent.atomic.AtomicReference<NotAuthenticated?>(null)
+        return kotlinx.coroutines.coroutineScope {
+            val reading = async(Dispatchers.IO) {
+                try {
+                    opening.toolReader(item, control, refused = refused).use { reader ->
+                        val size = reader.size().toLong()
+                        if (!com.hushos.app.ui.viewers.ViewerPages.fits(size, heap)) throw com.hushos.app.ui.viewers.ViewerTooLarge(size)
+                        com.hushos.app.data.transfers.ImagesPdf.readWhole(size) { offset, length -> reader.readAt(offset.toULong(), length.toULong()) }
+                    }
+                } catch (error: com.hushos.app.ui.viewers.ViewerTooLarge) {
+                    throw error
+                } catch (error: Exception) {
+                    throw refused.get() ?: error
+                } finally {
+                    control.finish()
+                }
+            }
+            try {
+                reading.await()
+            } catch (cancel: kotlin.coroutines.cancellation.CancellationException) {
+                // The page went (swiped past, closed): the read in flight is cut off, not left to finish.
+                control.cancel()
+                throw cancel
+            }
+        }
+    }
+
+    /* What a viewer page says when its file couldn't be read, in the words an open says. */
+    fun viewerFailure(error: Throwable): String = when {
+        error is com.hushos.app.ui.viewers.ViewerRefused -> error.message ?: com.hushos.core.toolFailedMessage()
+        state.value.unreachable -> "You’re offline. Files you keep on this phone open without a connection."
+        else -> "Check your connection and try again."
+    }
+
     /* A zip opens as its list in the app (ArchiveScreen); false for anything else, which opens as before. */
     fun showArchive(item: Opened): Boolean {
         if (item.isFolder || !com.hushos.app.data.transfers.ArchiveTree.isArchive(item.name, item.metadata.mime)) return false
@@ -3209,14 +3350,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * (Vault.keptMayLeave: its folder not proven a family's, let go of or purged since) and the copy is still there;
      * refused in the family's words otherwise, nothing handed on.
      */
-    fun sendKept(name: String, file: java.io.File, workspace: String?, node: String?) {
+    fun sendKept(name: String, file: java.io.File, workspace: String?, node: String?, mime: String? = "application/zip") {
         val vault = vault
         if (vault == null || !vault.keptMayLeave(workspace, node) || !file.exists()) {
             notify(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
             return
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
-        val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("application/zip").putExtra(android.content.Intent.EXTRA_STREAM, uri)
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType(mime ?: "*/*").putExtra(android.content.Intent.EXTRA_STREAM, uri)
             .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { context.startActivity(shareChooser(context, send, name).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
@@ -3866,7 +4007,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         // A failure is said on a notice, not an alert: the row it came from is still there to try again.
         if (!ok && !quiet && !state.value.unreachable) notify("Couldn’t open “${item.name}”. ${reason ?: "Try again."}")
-        if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files you keep on this phone open without a connection.", action = "Show") { _state.update { it.copy(request = "phone") } }
+        if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files you keep on this phone open without a connection.", action = "Show") { _state.update { it.copy(request = "phone", viewing = null) } }
         return if (ok) FileProvider.getUriForFile(context, "${context.packageName}.shared", file) to item else null
     }
 }
