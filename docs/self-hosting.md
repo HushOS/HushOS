@@ -859,13 +859,15 @@ Every page carries one:
 
 #### Search engines (IndexNow)
 
-| Variable       | Purpose                                                                                                                                         |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `INDEXNOW_KEY` | Optional, web only. An [IndexNow](https://www.indexnow.org) key: 8 to 128 letters, digits or dashes, of your choosing (`openssl rand -hex 16`). |
+| Variable       | Purpose                                                                                                                                               |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INDEXNOW_KEY` | Optional, web and worker. An [IndexNow](https://www.indexnow.org) key: 8 to 128 letters, digits or dashes, of your choosing (`openssl rand -hex 16`). |
 
-- Unset, the server never contacts a search engine.
-- Set, the key is served at `/indexnow.txt`, and a minute after each start the web server sends the pages in `/sitemap.xml` to IndexNow, which shares them with Bing, Yandex and the other engines that take part.
-- Only pages on `APP_ORIGIN` are sent, and a failed send is logged as a warning, never retried.
+- Unset, nothing is ever sent to a search engine and there is no key file.
+- Set it on both services. The web app serves the key at `/<key>.txt` (every other name is a 404, so only you and the search engines know where it is).
+- Once per release, the worker's `release.indexnow` job waits until the web app answers with that release, reads its `/sitemap.xml`, and sends the pages on `APP_ORIGIN` to IndexNow, which shares them with Bing, Yandex and the other engines that take part. The worker needs `APP_ORIGIN` for this.
+- A release is the image's commit (`HUSHOS_RELEASE_SHA`, set when the images are built). A worker started from source has none and sends nothing; restarting the same release sends nothing again.
+- A failure is retried with backoff for about two hours, then left for the next release. IndexNow refusing the key or a URL is logged as a warning and not retried.
 
 ## Notifications
 

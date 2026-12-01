@@ -142,14 +142,6 @@ export const appEnv = createEnv({
             .string()
             .regex(/^[A-Za-z0-9-]{8,64}$/)
             .optional(),
-        // An IndexNow key (8 to 128 letters, digits or dashes; IndexNow's own rule). Set, the
-        // key is served at /indexnow.txt and each start of the web server tells the IndexNow
-        // search engines (Bing, Yandex and others) about the sitemap's pages. Unset, nothing
-        // is ever sent to a search engine.
-        INDEXNOW_KEY: z
-            .string()
-            .regex(/^[A-Za-z0-9-]{8,128}$/)
-            .optional(),
     },
     runtimeEnv: process.env,
     emptyStringAsUndefined: true,

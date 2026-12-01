@@ -16,7 +16,6 @@ import { Route as AccountDeletedRouteRouteImport } from './routes/account-delete
 import { Route as AndroidRouteRouteImport } from './routes/android/route'
 import { Route as AppsRouteRouteImport } from './routes/apps/route'
 import { Route as DesignDotmdRouteImport } from './routes/design[.]md'
-import { Route as IndexnowDottxtRouteImport } from './routes/indexnow[.]txt'
 import { Route as IosRouteRouteImport } from './routes/ios/route'
 import { Route as JoinRouteRouteImport } from './routes/join/route'
 import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
@@ -33,6 +32,7 @@ import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as SupportRouteRouteImport } from './routes/support/route'
 import { Route as TeamsRouteRouteImport } from './routes/teams/route'
 import { Route as TermsRouteRouteImport } from './routes/terms/route'
+import { Route as Char123keyChar125DottxtRouteImport } from './routes/{$key}[.]txt'
 import { Route as DotwellKnownAppleAppSiteAssociationRouteImport } from './routes/[.]well-known/apple-app-site-association'
 import { Route as DotwellKnownAssetlinksDotjsonRouteImport } from './routes/[.]well-known/assetlinks[.]json'
 import { Route as DotwellKnownSecurityDottxtRouteImport } from './routes/[.]well-known/security[.]txt'
@@ -117,11 +117,6 @@ const DesignDotmdRoute = DesignDotmdRouteImport.update({
   path: '/design.md',
   getParentRoute: () => rootRouteImport,
 } as any)
-const IndexnowDottxtRoute = IndexnowDottxtRouteImport.update({
-  id: '/indexnow.txt',
-  path: '/indexnow.txt',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const IosRouteRoute = IosRouteRouteImport.update({
   id: '/ios',
   path: '/ios',
@@ -200,6 +195,11 @@ const TeamsRouteRoute = TeamsRouteRouteImport.update({
 const TermsRouteRoute = TermsRouteRouteImport.update({
   id: '/terms',
   path: '/terms',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const Char123keyChar125DottxtRoute = Char123keyChar125DottxtRouteImport.update({
+  id: '/{$key}.txt',
+  path: '/{$key}.txt',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DotwellKnownAppleAppSiteAssociationRoute =
@@ -497,11 +497,11 @@ export interface FileRoutesByFullPath {
   '/teams': typeof TeamsRouteRoute
   '/terms': typeof TermsRouteRoute
   '/design.md': typeof DesignDotmdRoute
-  '/indexnow.txt': typeof IndexnowDottxtRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/og.jpg': typeof OgDotjpgRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
+  '/{$key}.txt': typeof Char123keyChar125DottxtRoute
   '/app': typeof AuthenticatedAppRouteRouteWithChildren
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
@@ -568,11 +568,11 @@ export interface FileRoutesByTo {
   '/teams': typeof TeamsRouteRoute
   '/terms': typeof TermsRouteRoute
   '/design.md': typeof DesignDotmdRoute
-  '/indexnow.txt': typeof IndexnowDottxtRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/og.jpg': typeof OgDotjpgRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
+  '/{$key}.txt': typeof Char123keyChar125DottxtRoute
   '/app': typeof AuthenticatedAppDriveIndexRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
@@ -639,11 +639,11 @@ export interface FileRoutesById {
   '/terms': typeof TermsRouteRoute
   '/_authenticated': typeof AuthenticatedRouteWithChildren
   '/design.md': typeof DesignDotmdRoute
-  '/indexnow.txt': typeof IndexnowDottxtRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/og.jpg': typeof OgDotjpgRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
+  '/{$key}.txt': typeof Char123keyChar125DottxtRoute
   '/_authenticated/app': typeof AuthenticatedAppRouteRouteWithChildren
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
@@ -715,11 +715,11 @@ export interface FileRouteTypes {
     | '/teams'
     | '/terms'
     | '/design.md'
-    | '/indexnow.txt'
     | '/llms.txt'
     | '/og.jpg'
     | '/robots.txt'
     | '/sitemap.xml'
+    | '/{$key}.txt'
     | '/app'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
@@ -786,11 +786,11 @@ export interface FileRouteTypes {
     | '/teams'
     | '/terms'
     | '/design.md'
-    | '/indexnow.txt'
     | '/llms.txt'
     | '/og.jpg'
     | '/robots.txt'
     | '/sitemap.xml'
+    | '/{$key}.txt'
     | '/app'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
@@ -856,11 +856,11 @@ export interface FileRouteTypes {
     | '/terms'
     | '/_authenticated'
     | '/design.md'
-    | '/indexnow.txt'
     | '/llms.txt'
     | '/og.jpg'
     | '/robots.txt'
     | '/sitemap.xml'
+    | '/{$key}.txt'
     | '/_authenticated/app'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
@@ -932,11 +932,11 @@ export interface RootRouteChildren {
   TermsRouteRoute: typeof TermsRouteRoute
   AuthenticatedRoute: typeof AuthenticatedRouteWithChildren
   DesignDotmdRoute: typeof DesignDotmdRoute
-  IndexnowDottxtRoute: typeof IndexnowDottxtRoute
   LlmsDottxtRoute: typeof LlmsDottxtRoute
   OgDotjpgRoute: typeof OgDotjpgRoute
   RobotsDottxtRoute: typeof RobotsDottxtRoute
   SitemapDotxmlRoute: typeof SitemapDotxmlRoute
+  Char123keyChar125DottxtRoute: typeof Char123keyChar125DottxtRoute
   DotwellKnownAppleAppSiteAssociationRoute: typeof DotwellKnownAppleAppSiteAssociationRoute
   DotwellKnownAssetlinksDotjsonRoute: typeof DotwellKnownAssetlinksDotjsonRoute
   DotwellKnownSecurityDottxtRoute: typeof DotwellKnownSecurityDottxtRoute
@@ -999,13 +999,6 @@ declare module '@tanstack/react-router' {
       path: '/design.md'
       fullPath: '/design.md'
       preLoaderRoute: typeof DesignDotmdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/indexnow.txt': {
-      id: '/indexnow.txt'
-      path: '/indexnow.txt'
-      fullPath: '/indexnow.txt'
-      preLoaderRoute: typeof IndexnowDottxtRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/ios': {
@@ -1118,6 +1111,13 @@ declare module '@tanstack/react-router' {
       path: '/terms'
       fullPath: '/terms'
       preLoaderRoute: typeof TermsRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/{$key}.txt': {
+      id: '/{$key}.txt'
+      path: '/{$key}.txt'
+      fullPath: '/{$key}.txt'
+      preLoaderRoute: typeof Char123keyChar125DottxtRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/.well-known/apple-app-site-association': {
@@ -1665,11 +1665,11 @@ const rootRouteChildren: RootRouteChildren = {
   TermsRouteRoute: TermsRouteRoute,
   AuthenticatedRoute: AuthenticatedRouteWithChildren,
   DesignDotmdRoute: DesignDotmdRoute,
-  IndexnowDottxtRoute: IndexnowDottxtRoute,
   LlmsDottxtRoute: LlmsDottxtRoute,
   OgDotjpgRoute: OgDotjpgRoute,
   RobotsDottxtRoute: RobotsDottxtRoute,
   SitemapDotxmlRoute: SitemapDotxmlRoute,
+  Char123keyChar125DottxtRoute: Char123keyChar125DottxtRoute,
   DotwellKnownAppleAppSiteAssociationRoute:
     DotwellKnownAppleAppSiteAssociationRoute,
   DotwellKnownAssetlinksDotjsonRoute: DotwellKnownAssetlinksDotjsonRoute,

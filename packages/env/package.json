@@ -16,7 +16,8 @@
         "./groups": "./src/groups.ts",
         "./group-limits": "./src/group-limits.ts",
         "./notifications": "./src/notifications.ts",
-        "./two-step": "./src/two-step.ts"
+        "./two-step": "./src/two-step.ts",
+        "./indexnow": "./src/indexnow.ts"
     },
     "scripts": {
         "typecheck": "tsc --noEmit",
