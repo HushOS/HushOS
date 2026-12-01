@@ -221,9 +221,10 @@ function ShareForm({
     /* The version this sheet opened: what a replacement saves on top of, never one seen since. */
     const [openedVersion] = useState(() => node.currentVersion?.id ?? null);
     /*
-     * Every share or link under way, each with its own stop: closing the sheet stops them all,
+     * Every share or link that cleans, each with its own stop: closing the sheet stops them all,
      * whatever step they are at (a contact looked up, the clean, the purge, the grant), so nothing
-     * goes on unattended after it.
+     * goes on unattended after it. A share or link of the item as it is, once pressed, goes ahead
+     * as it always has: its stop is never pulled.
      */
     const operations = useRef(new Set<AbortController>());
     useEffect(() => {
@@ -232,9 +233,9 @@ function ShareForm({
             for (const operation of running) operation.abort(new ToolCancelled());
         };
     }, []);
-    function begin() {
+    function begin(choice: CleanChoice) {
         const operation = new AbortController();
-        operations.current.add(operation);
+        if (choice !== 'off') operations.current.add(operation);
         return {
             signal: operation.signal,
             // Asked after every wait: a sheet closed meanwhile ends the act there.
@@ -403,7 +404,7 @@ function ShareForm({
     }
 
     async function share(pin: Pin, as: ShareRole, choice: CleanChoice) {
-        const operation = begin();
+        const operation = begin(choice);
         setPending('share');
         setError('');
         try {
@@ -448,7 +449,7 @@ function ShareForm({
     }
     /* Someone new by their email (6.3): added as 6.2 adds them, and shared with, in one step. */
     async function shareWithNew(email: string, as: ShareRole, choice: CleanChoice) {
-        const operation = begin();
+        const operation = begin(choice);
         setPending('share');
         setError('');
         const act: Interrupted = { kind: 'new', email, role: as, choice };
@@ -562,7 +563,7 @@ function ShareForm({
     };
     /* A link with no password and no end date, to the item or, as asked, its cleaned copy. */
     async function createLink(choice: CleanChoice) {
-        const operation = begin();
+        const operation = begin(choice);
         setCreating(true);
         setError('');
         try {

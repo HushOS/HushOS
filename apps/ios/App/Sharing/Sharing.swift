@@ -44,10 +44,12 @@ struct ShareItemSheet: View {
     /* The share or link waiting for "Replace and delete the original?". */
     @State private var replacing: ReplaceAct?
     /*
-     * The share or link under way, one at a time, whole: closing the sheet cancels it at whatever step it is (a contact
-     * looked up, the clean, the deleting, the grant), and nothing goes on after.
+     * The share or link under way, one at a time, whole. Closing the sheet cancels one that cleans at whatever step it is (a
+     * contact looked up, the clean, the deleting, the grant), and nothing goes on after; a share or link of the item as it
+     * is, once pressed, goes ahead as it always has (`workCleans`).
      */
     @State private var work: Task<Void, Never>?
+    @State private var workCleans = false
     /* Whether who has the item could be read: a failed read is never taken for nobody. */
     @State private var loadFailed = false
 
@@ -275,9 +277,9 @@ struct ShareItemSheet: View {
             } message: { _ in
                 Text(replaceMessage)
             }
-            // Closing the sheet stops the share or link on its way, whatever step it is at: a copy it made is deleted,
-            // nothing is deleted or granted after.
-            .onDisappear { work?.cancel() }
+            // Closing the sheet stops a cleaning share or link on its way, whatever step it is at: a copy it made is
+            // deleted, nothing is deleted or granted after.
+            .onDisappear { if workCleans { work?.cancel() } }
         }
         .presentationDetents([.large])
     }
@@ -550,6 +552,7 @@ struct ShareItemSheet: View {
         error = ""
         let role = role
         let source = item
+        workCleans = choice != .off
         work = Task {
             do {
                 // Checked before anything is cleaned or replaced: a changed account stops it before anything changes.
@@ -594,6 +597,7 @@ struct ShareItemSheet: View {
         error = ""
         let role = role
         let source = item
+        workCleans = choice != .off
         work = Task {
             do {
                 let pin: ContactPin
@@ -649,6 +653,7 @@ struct ShareItemSheet: View {
         making = true
         error = ""
         let source = item
+        workCleans = choice != .off
         work = Task {
             do {
                 var made: (link: LinkView, url: URL)?

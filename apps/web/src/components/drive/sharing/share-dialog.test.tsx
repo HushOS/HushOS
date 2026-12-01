@@ -627,6 +627,30 @@ describe('Remove location and camera details', () => {
         expect(cleaned.keep).not.toHaveBeenCalled();
     });
 
+    test('closing the sheet after Share for the photo itself lets the share go ahead, as it always has', async () => {
+        // Only an act that cleans is stopped by closing: a share of the item as it is, once
+        // pressed, is made (e2e editing-access closes the sheet right after pressing Share).
+        let bound: Bound | undefined;
+        let sending!: () => void;
+        share.mockImplementationOnce(async (...args: unknown[]) => {
+            bound = args[3] as Bound;
+            await new Promise<void>((resolve) => {
+                sending = resolve;
+            });
+            bound.signal?.throwIfAborted();
+            return {};
+        });
+        const view = open(photo);
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+        view.unmount();
+        expect(bound!.signal?.aborted ?? false).toBe(false);
+        sending();
+        await expect(share.mock.results[0]!.value).resolves.toEqual({});
+        expect(cleanForSharing).not.toHaveBeenCalled();
+    });
+
     test('a share made whose note in the settings failed keeps the copy, and says so', async () => {
         const { GrantUnrecordedError } = await import('@hushos/drive/client');
         const { toast } = await import('@/components/ui/toast');
