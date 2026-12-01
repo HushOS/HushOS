@@ -1,0 +1,77 @@
+.github/workflows/fuzz.yml
+  s_c60e24772e04af::t_64f1cd4e82d5ab 91,185-186,235-236
+apps/android/AGENTS.md
+  s_c60e24772e04af::t_e831a3394d0be1 706
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_c60e24772e04af::t_4bdeea3388215d 2569
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ArchiveBrowse.kt
+  s_c60e24772e04af::t_051f70de1cea87 49-50,52-56,151-156,158-162,172,188-191,206-207
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/ArchiveBrowseTest.kt
+  s_c60e24772e04af::t_e8f7856f2c6ce0 285-316
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_b481ff70ca8999 750
+apps/ios/App/Drive/RecentsView.swift
+  s_c60e24772e04af::t_ba32724887c668 858
+apps/ios/App/Viewers/ArchiveView.swift
+  s_c60e24772e04af::t_a42953d44d82cc 25,27,62-63,72,79,84,87-88,122,169,176,179-181
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ArchiveSessions.swift
+  s_c60e24772e04af::t_d81adfa5c085fb 18-22,600-601,606-607,616-617,635-645
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/TarTests.swift
+  s_c60e24772e04af::t_91d7f9716f61f9 146-166
+apps/web/src/content/security.mdx
+  s_c60e24772e04af::t_9008614c418542 599,663
+apps/web/src/lib/archives/differential.ts
+  s_c60e24772e04af::t_5135822b87de92 7,20-25,47-52,54-57,80,86,88,90-92,146-150,157,229,251-252,276-280,293,314,327,339
+apps/web/src/lib/archives/tar-archive.test.ts
+  s_c60e24772e04af::t_d6c986f79cb0d9 7,11-12,177-219,252-280
+apps/web/src/lib/archives/tar-archive.ts
+  s_c60e24772e04af::t_aacdf0360ad768 119,121,199-200,216,242,244-305,314,321-325,329-335,399-408
+apps/web/src/lib/archives/tar-format.ts
+  s_118c5f59d29865::t_c757675da3845b 33-39,71-81,87,172,239-244,262,271,278,290,304-306
+crates/hushos-core/AGENTS.md
+  s_c60e24772e04af::t_bb09a6c1a6686d 78-113,1407
+crates/hushos-core/fuzz/Cargo.toml
+  s_c60e24772e04af::t_5370955abefd40 38-44
+crates/hushos-core/fuzz/fuzz_targets/tar.rs
+  s_c60e24772e04af::t_6698ee0cb4a7b9 1-3
+crates/hushos-core/fuzz/src/targets.rs
+  s_c60e24772e04af::t_c6300184e09ee1 63-64,2254-2264,2266-2284,2341,2345-2349,2359-2361,2430-2460
+crates/hushos-core/src/tools/tar.rs
+  s_c60e24772e04af::t_40c1b3c8653ca8 29-35,148,174-177,184-185,284-293,320,327,331,338,357,383-385,475-476,558-559,578,689-693,722,725-732,798-809
+crates/hushos-core/src/tools/tar/tests.rs
+  s_c60e24772e04af::t_2f5c9fee347159 529-644
+docs/file-tools-design.md
+  s_c60e24772e04af::t_f1eb9eb0edaa78 703-706,710,712-713,715,721-723
+e2e/fixtures/archives/make-tar.ts
+  s_c60e24772e04af::t_fa49ccec817710 451-457,662-672,711-734,897,905,1003-1008,1018-1033
+e2e/fixtures/archives/tar/tar.json
+  s_c60e24772e04af::t_c65eadfb1f0376 618-623,640-644,1236-1244,1281-1323
+e2e/tar.spec.ts
+  s_c60e24772e04af::t_651bec55efa963 14-21,86
+packages/crypto/fuzz/run.ts
+  s_c60e24772e04af::t_f915aa3853966f 41-42,59-64,90-91,228-236,238,244-245,257-263,272,277
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "96dba44f68d862babcba0321610f3b9e1dec02f6",
+  "prompts": {},
+  "sessions": {
+    "s_118c5f59d29865": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b94a2265-3108-4be7-8440-f9ca5150e915",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
