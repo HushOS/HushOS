@@ -47,7 +47,7 @@ const HUSHOS = {
     },
     sharing: {
         short: 'With people, or by link.',
-        detail: 'Locked on your device for each person you choose, in a way built to hold up against the computers of the future. Links can have a password and an end date. Stopping a share changes the keys, so nothing added afterwards opens for them.',
+        detail: 'Locked on your device for each person you choose, in a way built to hold up against the computers of the future. Links can have a password and an end date. Stopping a share refuses them at once and changes the keys, so what is added under the new keys never opens for them.',
     },
     open: {
         short: 'Yes, all of it.',
@@ -189,7 +189,7 @@ export const comparisons: Comparison[] = [
             'Your password is never sent anywhere.',
             'A family plan holds up to 20 people, not 6, and everyone’s own files stay private to them.',
             'The code is public, and you can run the whole thing on a machine you own.',
-            'Stopping a share actually stops it: the keys change, so nothing added afterwards opens for them.',
+            'Stopping a share actually stops it: they are refused at once and the keys change, so what is added under the new keys never opens for them.',
         ],
         switching: [
             'Download the folders you want from Google Drive. Google Takeout gives you everything at once.',
@@ -713,7 +713,7 @@ export const comparisons: Comparison[] = [
         ours: [
             'The whole thing is open source, server included, and you can run it yourself.',
             'A family plan for up to 20 people. MEGA has none.',
-            'Stopping a share rotates the keys beneath it, so nothing added afterwards opens for a former recipient.',
+            'Stopping a share rotates the keys beneath it, so what is added under the new keys never opens for a former recipient.',
             'Shares are sealed with a post-quantum key beside the classical one, and the security page says exactly how.',
             'A design written down and tested before it was built, with the security page explaining every claim.',
         ],
