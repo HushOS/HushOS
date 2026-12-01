@@ -1,0 +1,128 @@
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/TarTest.kt
+  s_c60e24772e04af::t_15295e0c5ce48d 1-169
+apps/web/src/lib/extract/tar.test.ts
+  s_c60e24772e04af::t_9493481b859be5 1-130
+  s_c60e24772e04af::t_11f576822bff05 131-134
+e2e/fixtures/archives/make-tar.ts
+  s_c60e24772e04af::t_db60e702d44e48 1-924
+  s_c60e24772e04af::t_357f5262ec34da 925-1046
+crates/hushos-core/src/tools/tar/tests.rs
+  s_c60e24772e04af::t_a7bc161e96caf4 1-511
+  s_c60e24772e04af::t_e526bb6ef6eac1 512-528
+e2e/tar.spec.ts
+  s_c60e24772e04af::t_fd6ef3b231753c 1-450
+  s_c60e24772e04af::t_9171764d402953 451-460
+crates/hushos-core/src/tools/tar.rs
+  s_c60e24772e04af::t_c3618076610a95 1-817,819-820
+  s_c60e24772e04af::t_425ed82ebca636 818,821-828
+apps/web/src/lib/archives/tar-format.ts
+  s_c60e24772e04af::t_6796e0451c7db4 1-361
+  s_c60e24772e04af::t_5f682f859dd67c 362-368
+apps/web/src/lib/archives/tar-archive.test.ts
+  s_c60e24772e04af::t_2b0b44e562fd87 1-266
+  s_c60e24772e04af::t_6af27a18486917 267-319
+apps/web/src/lib/archives/tar-archive.ts
+  s_c60e24772e04af::t_13fabe987a7869 1-555,558
+  s_c60e24772e04af::t_5613b43bc1e946 556-557,559-577
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/TarTests.swift
+  s_c60e24772e04af::t_182e77d50f684c 1-146
+apps/web/src/lib/archives/tar-fixtures.test.ts
+  s_c60e24772e04af::t_dbf27a0d7e23e2 1-165
+  s_c60e24772e04af::t_8c5a907cf3c196 166-188
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ArchiveSessions.kt
+  s_c60e24772e04af::t_8c595710291211 151-152,163-165,188,195-197,604,609,618
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ArchiveTree.kt
+  s_c60e24772e04af::t_70cf2d399e71f1 149-163
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ArchiveWords.kt
+  s_c60e24772e04af::t_1bc795401f510f 49-52,63,83
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Extract.kt
+  s_c60e24772e04af::t_8f332d3184bcec 47,50
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_c60e24772e04af::t_80925002e1c08a 520,523
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_c60e24772e04af::t_171ada863cf983 2552,2567,2569,2575
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ArchiveBrowse.kt
+  s_c60e24772e04af::t_347893c9cb5b4a 41-52,146-149,151-157
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ArchiveScreen.kt
+  s_c60e24772e04af::t_b11eddf8e6b640 184-186
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ArchiveTreeTest.kt
+  s_c60e24772e04af::t_6b4c61ce638b7b 119
+apps/ios/App/Drive/RecentsView.swift
+  s_c60e24772e04af::t_040614be2be8ad 858
+apps/ios/App/Viewers/ArchiveView.swift
+  s_c60e24772e04af::t_439856e1c4c369 25-26,59-60,69,75,79-82,85,89,116-123,127,165-166,170
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ArchiveSessions.swift
+  s_c60e24772e04af::t_66d57157901e67 599-600,602,614-616,646-647,653,660,663-665,672,675-677,1020-1043,1045
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ArchiveWords.swift
+  s_c60e24772e04af::t_313e5bb65bc9f6 46-49,55,78
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Extract.swift
+  s_c60e24772e04af::t_0367b26cb15094 27,30
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ArchiveSessionsTests.swift
+  s_c60e24772e04af::t_48474a798c58a3 813
+apps/web/src/components/drive/viewers/archive-view.tsx
+  s_c60e24772e04af::t_b71b0e13ef029c 42,46,106-110
+apps/web/src/components/drive/viewers/preview.tsx
+  s_c60e24772e04af::t_1baa00a9e4336a 55,723-729,773
+apps/web/src/components/drive/viewers/viewer-parts.tsx
+  s_c60e24772e04af::t_541e0d904b15ef 69-75,98
+apps/web/src/content/roadmap.ts
+  s_c60e24772e04af::t_1f22c62f841660 292
+apps/web/src/content/security.mdx
+  s_c60e24772e04af::t_8314cef9d40f1c 602-603,667
+apps/web/src/lib/archives/archive.tool-worker.ts
+  s_c60e24772e04af::t_46261cb4d8a563 3,7,11,21,24,35,131
+apps/web/src/lib/archives/format.test.ts
+  s_c60e24772e04af::t_cb3f231a76d114 1-31
+apps/web/src/lib/archives/format.ts
+  s_c60e24772e04af::t_023a09d4fbf06f 1-32
+apps/web/src/lib/archives/protocol.ts
+  s_c60e24772e04af::t_70f3a58a023566 2-3,13-17
+apps/web/src/lib/archives/session.ts
+  s_c60e24772e04af::t_2a903e9f7a30f7 8,213-217,449-455,457
+apps/web/src/lib/archives/words.ts
+  s_c60e24772e04af::t_ed14ff58d62b79 5,50,73-74
+apps/web/src/lib/archives/zip-format.ts
+  s_c60e24772e04af::t_ffb21dedeba5ea 66-67
+apps/web/src/lib/extract/engine.ts
+  s_c60e24772e04af::t_63e11a59ef5f12 1-2,7,16,41-47,57,73
+apps/web/src/lib/extract/entry.ts
+  s_c60e24772e04af::t_81c2bc6e0ad482 2,5-7,12
+apps/web/src/lib/extract/extract.tool-worker.ts
+  s_c60e24772e04af::t_6d3d23cdcdaf6d 7-8,25-31
+apps/web/src/lib/extract/make.ts
+  s_c60e24772e04af::t_08dd1fa3c9fb1c 14,60-64,201-205
+apps/web/src/lib/extract/protocol.ts
+  s_c60e24772e04af::t_a99d514a4f5e4b 9,12-13
+apps/web/src/lib/viewers/large-files.test.ts
+  s_c60e24772e04af::t_4c4d60c96a93f9 25-30
+apps/web/src/lib/viewers/large-files.ts
+  s_c60e24772e04af::t_2c232536faa866 19,38-45,87-88
+apps/web/src/lib/viewers/previews.ts
+  s_c60e24772e04af::t_39dee3622a6394 5,118
+crates/hushos-core/src/tools.rs
+  s_c60e24772e04af::t_7f5d7022e9ac2a 1,7
+crates/hushos-core/src/tools/archive.rs
+  s_c60e24772e04af::t_2c8ba47df51661 25,106-107,134,1672-1675,1699-1727,1792-1809,2135-2136,2191,2353-2390
+docs/file-tools-design.md
+  s_c60e24772e04af::t_59dc81ab45a916 338-350,401,527,697-721
+e2e/durations.json
+  s_c60e24772e04af::t_a34cba74943b1c 57,139
+e2e/fixtures/archives/tar/tar.json
+  s_c60e24772e04af::t_521a31dbf71c9d 1-1271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c64487cfbb34ca68284c37c9e301f2d2b5a5eb2b",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
