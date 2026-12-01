@@ -13,7 +13,7 @@ import { evidenceConfigured, replicaConfigured } from '@hushos/env/storage';
 import { cleanupExpired } from './jobs/cleanup-expired';
 import { groupsDissolveNotices, groupsPurgeDissolved } from './jobs/groups';
 import { twoStepReseal } from './jobs/two-step';
-import { currentRelease, releaseIndexNow, sendReleaseTasks } from './jobs/release';
+import { currentRelease, startReleaseTasks } from './jobs/release';
 import {
     driveAuditObjects,
     driveAuditReplica,
@@ -79,19 +79,11 @@ await ensureQueues(boss);
 log.info({ message: 'Worker started', schema: 'pgboss' });
 
 /*
- * Once per release (jobs/release.ts): this build's commit queues each release task that is
- * on. A development worker has no commit and sends nothing; a restart sends the same ids
- * again, which pg-boss skips.
+ * Once per release (jobs/release.ts): each release task that is on gets its consumer and this
+ * build's job; a task that is off gets neither. A development worker has no commit and queues
+ * nothing; a restart queues the same ids again, which pg-boss skips.
  */
-await boss.work<JobPayloads[typeof queues.releaseIndexNow]>(
-    queues.releaseIndexNow,
-    { batchSize: 1, pollingIntervalSeconds: 10 },
-    async ([job]) => {
-        if (job) await releaseIndexNow(job);
-    },
-);
-const release = currentRelease();
-if (release) await sendReleaseTasks(boss, release);
+await startReleaseTasks(boss, currentRelease());
 
 // Every five minutes, and once now so a backlog after downtime is cleared immediately.
 await boss.schedule(queues.cleanupExpired, '*/5 * * * *', {}, { tz: 'UTC' });

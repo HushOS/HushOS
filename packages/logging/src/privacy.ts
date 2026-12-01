@@ -270,7 +270,7 @@ const secretPaths: [RegExp, string][] = [
     [/^\/hushos-download(?:\/.*)?$/, '/hushos-download/:download'],
     // The IndexNow key file is named by the key (apps/web/src/lib/site/indexnow.ts). Any
     // root .txt name of a key's length is masked; robots.txt and llms.txt are shorter.
-    [/^\/[a-z0-9-]{8,128}\.txt$/, '/:indexnow-key.txt'],
+    [/^\/[a-z0-9-]{8,128}\.txt\/?$/, '/:indexnow-key.txt'],
 ];
 /*
  * The path as the router matches it, so every check below sees what was

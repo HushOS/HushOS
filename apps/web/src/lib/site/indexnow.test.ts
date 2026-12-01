@@ -25,12 +25,14 @@ describe('IndexNow key file', () => {
         ]) {
             const response = indexnowKeyFile(name, KEY);
             expect(response.status, name).toBe(404);
+            expect(response.headers.get('cache-control'), name).toBe('no-store');
             expect(await response.text(), name).not.toContain(KEY);
         }
     });
 
     test('with no key set, no name answers, the empty one included', () => {
         expect(indexnowKeyFile('', undefined).status).toBe(404);
+        expect(indexnowKeyFile(KEY, undefined).headers.get('cache-control')).toBe('no-store');
         expect(indexnowKeyFile(KEY, undefined).status).toBe(404);
         expect(indexnowKeyFile('undefined', undefined).status).toBe(404);
     });

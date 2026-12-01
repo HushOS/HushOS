@@ -81,7 +81,12 @@ describe('paths', () => {
 
     test('the IndexNow key in its file name never reaches the log', () => {
         const key = '5f1c0b9e7a2d4c8e93b6a1f0d7e24c58';
-        for (const path of [`/${key}.txt`, `/${key.toUpperCase()}.txt`, `//${key}.txt`]) {
+        for (const path of [
+            `/${key}.txt`,
+            `/${key.toUpperCase()}.txt`,
+            `//${key}.txt`,
+            `/${key}.txt/`,
+        ]) {
             const event = redact({ path });
             expect(event.path, path).toBe('/:indexnow-key.txt');
             expect(JSON.stringify(event).toLowerCase()).not.toContain(key);
