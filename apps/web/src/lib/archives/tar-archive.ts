@@ -1,4 +1,4 @@
-import { Gunzip } from 'fflate';
+import { Gunzip, Inflate } from 'fflate';
 import {
     listTar,
     RangeInput,
@@ -247,42 +247,110 @@ async function* fflateGunzip(source: Source, counter: GzipCounter): AsyncGenerat
 /*
  * The last member's deflate stream ends exactly where the file's last eight bytes begin. fflate
  * drops up to three bytes after a member unread, so the trailer test alone can't tell a trailer
- * from padding that happens to match it (an empty member's trailer is all zeros). The member is
- * read again from its header: its deflate data, up to the file's last eight bytes, must decode
- * whole with nothing after its end (the browser's raw inflater refuses anything after), to
- * `isize` bytes, as the core's own framing reads it.
+ * from padding that happens to match it (an empty member's trailer is all zeros). The member's
+ * header is read again; its deflate data then goes through the browser's raw inflater where there
+ * is one, else is checked by framing with fflate alone (the fallback may run with no browser
+ * decoder at all): its deflate data up to the trailer must decode to its end, to `isize` bytes (fflate's
+ * Gunzip can call a stream cut short finished: a non-final stored block of nothing, then zeros),
+ * and without the last byte before the trailer must NOT. A stream that ends exactly there needs that
+ * byte (it holds the final block's last bits); one that ends sooner, with anything after it,
+ * decodes whole without it. The main pass already held the stream to the bomb rules.
  */
 async function lastMemberEndsAtTrailer(source: Source, start: number, isize: number) {
-    if (typeof DecompressionStream !== 'function') throw new GzipDamage();
     const end = source.size - 8;
-    // The header: magic and method, then the optional fields its flags name.
+    // The header, read through a window of up to 64 KiB at a time: the optional names are scanned
+    // for their NUL in the window, never a read a byte, within the quiet rule's bound.
     let at = start;
-    const take = async (length: number) => {
-        if (at + length > end) throw new GzipDamage();
-        const bytes = await source.read(at, length);
-        at += length;
-        return bytes;
+    let window: Uint8Array = new Uint8Array(0);
+    let windowAt = start;
+    const byte = async () => {
+        if (at >= end || at - start > TAR_LIMITS.quietBytes) throw new GzipDamage();
+        if (at >= windowAt + window.length) {
+            windowAt = at;
+            window = await source.read(at, Math.min(64 * 1024, end - at));
+            if (!window.length) throw new GzipDamage();
+        }
+        return window[at++ - windowAt]!;
     };
-    const head = await take(10);
+    const head: number[] = [];
+    for (let k = 0; k < 10; k++) head.push(await byte());
     if (head[0] !== 0x1f || head[1] !== 0x8b || head[2] !== 8) throw new GzipDamage();
     const flags = head[3]!;
     if (flags & 4) {
-        const xlen = await take(2);
-        await take(xlen[0]! | (xlen[1]! << 8));
+        const xlen = (await byte()) | ((await byte()) << 8);
+        for (let k = 0; k < xlen; k++) await byte();
     }
-    for (const flag of [8, 16])
-        if (flags & flag)
-            for (;;) {
-                if (at - start > TAR_LIMITS.quietBytes) throw new GzipDamage();
-                if ((await take(1))[0] === 0) break;
-            }
-    if (flags & 2) await take(2);
-    const stream = new DecompressionStream('deflate-raw');
+    for (const flag of [8, 16]) if (flags & flag) while ((await byte()) !== 0);
+    if (flags & 2) for (let k = 0; k < 2; k++) await byte();
+    if (at >= end) throw new GzipDamage();
+    // The browser's raw inflater where there is one: as strict as the core's (a stored block's
+    // length check, a code set that doesn't add up), and it refuses anything after the stream.
+    const native = rawInflater();
+    if (native) return nativeEndsAt(native, source, at, end, isize);
+    // Else by framing with fflate. Its inflater is laxer than the core's (it checks neither a stored
+    // block's length against its complement nor every code set), so a member damaged only there
+    // opens here and not in the core: no browser HushOS supports lacks the raw inflater.
+    // The deflate data to the trailer, pushed as final: it must end, having brought out `isize`.
+    let produced = 0;
+    const whole = new Inflate((chunk) => (produced += chunk.length));
+    try {
+        for (let from = at; from < end;) {
+            const bytes = await source.read(from, Math.min(FEED_BYTES, end - from));
+            if (!bytes.length) throw new GzipDamage();
+            from += bytes.length;
+            whole.push(bytes, from >= end);
+        }
+    } catch (error) {
+        throw error instanceof ZipError ? error : new GzipDamage();
+    }
+    if (produced % 2 ** 32 !== isize) throw new GzipDamage();
+    // The same less its last byte, pushed as final: it must run out before its end.
+    const short = end - 1;
+    const inflate = new Inflate(() => {});
+    let ended = false;
+    try {
+        if (at >= short) inflate.push(new Uint8Array(0), true);
+        for (let from = at; from < short;) {
+            const bytes = await source.read(from, Math.min(FEED_BYTES, short - from));
+            if (!bytes.length) throw new GzipDamage();
+            from += bytes.length;
+            inflate.push(bytes, from >= short);
+        }
+        ended = true;
+    } catch (error) {
+        if (error instanceof ZipError || error instanceof GzipDamage) throw error;
+        // fflate's "unexpected EOF" (code 0): the stream needed the byte left out, so it ends at
+        // the trailer. Anything else is damage the main pass would have met.
+        if ((error as { code?: unknown }).code !== 0) throw new GzipDamage();
+    }
+    if (ended) throw new GzipDamage();
+}
+
+/* The browser's raw deflate decoder, or null where it has none (or no DecompressionStream at all). */
+function rawInflater() {
+    try {
+        return typeof DecompressionStream === 'function'
+            ? new DecompressionStream('deflate-raw')
+            : null;
+    } catch {
+        return null;
+    }
+}
+
+/* `[at, end)` through the browser's raw inflater: a whole stream, nothing after it, `isize` out. */
+async function nativeEndsAt(
+    stream: DecompressionStream,
+    source: Source,
+    at: number,
+    end: number,
+    isize: number,
+) {
     const writer = stream.writable.getWriter();
     const reader = stream.readable.getReader();
     const feeding = (async () => {
         for (let from = at; from < end;) {
             const bytes = await source.read(from, Math.min(READ_BYTES, end - from));
+            if (!bytes.length) throw new GzipDamage();
             await writer.write(bytes as Uint8Array<ArrayBuffer>);
             from += bytes.length;
         }

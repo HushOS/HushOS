@@ -85,6 +85,8 @@ export type PlanEntry = {
     lock: Lock;
     dos: number;
     mtime: number | null;
+    /* A tar's sparse or multi-volume entry: the run can't be made without it, wherever it sits. */
+    stops?: boolean;
 };
 
 export type PlannedFolder = { parent: number; name: string };
@@ -243,6 +245,9 @@ export function modifiedOf(entry: Pick<PlanEntry, 'dos' | 'mtime'>) {
  */
 export function planExtraction(entries: readonly PlanEntry[]): Plan {
     if (entries.length > EXTRACT_LIMITS.entries) throw new PlanError('too-many-entries');
+    // Before any path is left out: a sparse or multi-volume entry stops the run even where the
+    // plan would have left it out (a Mac resource folder, a path outside the folder).
+    if (entries.some((entry) => entry.stops)) throw new PlanError('method');
     const left: Plan['left'] = [];
     let mac = 0;
     type Kept = { entry: PlanEntry; parts: string[] };

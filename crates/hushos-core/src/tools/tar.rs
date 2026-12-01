@@ -870,7 +870,13 @@ pub(crate) fn read_entry(
         left -= piece.len() as u64;
         write(piece)?;
     }
-    *cursor.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(stream);
+    // Kept only while the archive stands, decided under the cursor's lock: a close sets `closed`
+    // before it takes that lock to clear the cursor, so whichever comes first, a closed archive
+    // keeps no stream (its inflater and what it decoded).
+    let mut kept = cursor.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !closed() {
+        *kept = Some(stream);
+    }
     Ok(())
 }
 

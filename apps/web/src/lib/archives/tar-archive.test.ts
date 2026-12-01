@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { deflateRawSync, gzipSync } from 'node:zlib';
 import { Gunzip } from 'fflate';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import table from '../../../../../e2e/fixtures/archives/tar/tar.json';
@@ -17,7 +17,7 @@ import {
 } from '../../../../../e2e/fixtures/archives/make-tar';
 import { TarArchive, type GzipEngine } from './tar-archive';
 import { TAR_LIMITS } from './tar-format';
-import type { ZipError } from './zip-format';
+import { crc32, type ZipError } from './zip-format';
 
 /*
  * Every tar fixture as tar.json says, the table the Rust core is held to as well
@@ -133,13 +133,108 @@ describe('every tar fixture, as tar.json says', () => {
 });
 
 describe('a tar.gz of several gzip members', () => {
-    it('lists completely: the platform’s stream stops after the first member, fflate goes on', async () => {
+    it('lists completely, whatever the platform’s stream makes of the second member', async () => {
         const bytes = new Uint8Array(readFileSync(pathOf('multi.tar.gz')));
-        // The platform's DecompressionStream alone (Node's, as Chromium's) fails at the second member.
-        await expect(open(bytes, ['native'])).rejects.toMatchObject({ code: 'damaged' });
         const archive = await open(bytes);
-        expect(archive.engine).toBe('fflate');
-        expect(archive.entries.map((entry) => entry.path)).toContain('notes.txt');
+        expect(archive.entries.map((entry) => entry.path)).toEqual(
+            (cases['multi.tar.gz']!.list as Item[]).map((item) => item.path),
+        );
+    });
+
+    it('lists completely through fflate when the platform’s stream stops after a member', async () => {
+        // A DecompressionStream that ends quietly at the first member's end, as Chromium's once
+        // did: what it brought out has no tar end block, so the listing is made again by fflate.
+        const real = globalThis.DecompressionStream;
+        class FirstMember extends TransformStream<Uint8Array, Uint8Array> {
+            // gzip only: a runtime without the raw format, whose fallback must not need it.
+            constructor(format: string) {
+                if (format !== 'gzip') throw new TypeError(`Unsupported format: ${format}`);
+                let done = false;
+                const gunzip = new Gunzip();
+                gunzip.onmember = () => (done = true);
+                super({
+                    transform(chunk, out) {
+                        if (done) return;
+                        gunzip.ondata = (data) => {
+                            if (!done) out.enqueue(data);
+                        };
+                        gunzip.push(chunk);
+                    },
+                });
+            }
+        }
+        globalThis.DecompressionStream = FirstMember as unknown as typeof DecompressionStream;
+        try {
+            const bytes = new Uint8Array(readFileSync(pathOf('multi.tar.gz')));
+            const archive = await open(bytes, ['native', 'fflate']);
+            expect(archive.entries.map((entry) => entry.path)).toEqual(
+                (cases['multi.tar.gz']!.list as Item[]).map((item) => item.path),
+            );
+        } finally {
+            globalThis.DecompressionStream = real;
+        }
+    });
+
+    it('lists completely with no DecompressionStream at all, and still refuses padding', async () => {
+        const real = globalThis.DecompressionStream;
+        // A runtime without it: TarArchive picks fflate, and nothing of the fallback may need it.
+        (globalThis as { DecompressionStream?: unknown }).DecompressionStream = undefined;
+        try {
+            for (const name of ['multi.tar.gz', 'basic.tar.gz', 'headers.tar.gz']) {
+                const archive = await open(new Uint8Array(readFileSync(pathOf(name))));
+                expect(
+                    archive.entries.map((entry) => entry.path),
+                    name,
+                ).toEqual((cases[name]!.list as Item[]).map((item) => item.path));
+            }
+            const padded = new Uint8Array(readFileSync(pathOf('empty-member-padded.tar.gz')));
+            await expect(open(padded)).rejects.toMatchObject({ code: 'damaged' });
+            // A gzip header, then zeros: a non-final stored block of nothing whose length check
+            // fails, which fflate's Gunzip calls a finished, empty member (found by the differential).
+            const cut = new Uint8Array(35);
+            cut.set([0x1f, 0x8b, 8]);
+            await expect(open(cut)).rejects.toMatchObject({ code: 'damaged' });
+        } finally {
+            globalThis.DecompressionStream = real;
+        }
+    });
+
+    it('reads the last member through the browser’s raw inflater, as strict as the core’s', async () => {
+        // The padded empty member, its first byte made a final stored block (0x29) whose length
+        // and complement are the zeros after it: fflate takes it, zlib (and the core) refuse it.
+        const bytes = new Uint8Array(readFileSync(pathOf('empty-member-padded.tar.gz')));
+        bytes[bytes.length - 13] = 0x29;
+        await expect(open(bytes, ['fflate'])).rejects.toMatchObject({ code: 'damaged' });
+    });
+
+    it('scans a last member’s long comment in windows, not a read a byte', async () => {
+        // Two members, the second with a 200 KiB comment in its header (FCOMMENT).
+        const tar = readFileSync(join(TAR_DIR, 'basic.tar'));
+        const rest = tar.subarray(1024);
+        const trailer = new Uint8Array(8);
+        new DataView(trailer.buffer).setUint32(0, crc32(rest), true);
+        new DataView(trailer.buffer).setUint32(4, rest.length, true);
+        const bytes = new Uint8Array(
+            Buffer.concat([
+                gzipSync(tar.subarray(0, 1024)),
+                Uint8Array.from([0x1f, 0x8b, 8, 0x10, 0, 0, 0, 0, 0, 3]),
+                Buffer.alloc(200 * 1024, 0x61),
+                Uint8Array.of(0),
+                deflateRawSync(rest),
+                trailer,
+            ]),
+        );
+        const { source } = sourceOf(bytes);
+        let reads = 0;
+        const counted = {
+            size: source.size,
+            read: (at: number, n: number) => (reads++, source.read(at, n)),
+        };
+        const archive = await TarArchive.open(counted, ['fflate']);
+        expect(archive.entries.map((entry) => entry.path)).toEqual(
+            (cases['basic.tar']!.list as Item[]).map((item) => item.path),
+        );
+        expect(reads).toBeLessThan(100);
     });
 
     it('is held to each member’s CRC and size, which fflate itself never checks', async () => {

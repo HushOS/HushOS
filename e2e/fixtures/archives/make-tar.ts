@@ -590,6 +590,22 @@ function multivolumeTar() {
     ]);
 }
 
+/*
+ * A sparse entry where the plan would leave it out (a Mac resource folder) and a multi-volume
+ * continuation at a path outside the folder: either still stops the run, wherever it sits.
+ */
+function sparseHiddenTar() {
+    const tail = new Uint8Array(155);
+    tail.set(utf8(octal(0, 12)), 386 - 345);
+    tail.set(utf8(octal(512, 12)), 398 - 345);
+    tail.set(utf8(octal(4096, 12)), 483 - 345);
+    return tar([
+        entry({ name: '__MACOSX/sparse.bin', type: 'S', magic: 'gnu', tail, data: fixed(15, 512) }),
+        entry({ name: '../continued.bin', type: 'M', magic: 'gnu', data: fixed(16, 300) }),
+        file('ok.txt', rec('ok.txt', 'Beside the hidden sparse one.')),
+    ]);
+}
+
 /* A good entry, then a header whose checksum is off by one. */
 function checksumTar() {
     return tar([
@@ -966,6 +982,20 @@ export const TAR_FIXTURES: TarFixture[] = [
                 ['sparse.bin', 'unsupported'],
                 ['ok.txt', 'file'],
             ],
+            extract: { outcome: 'method' },
+        },
+    },
+    {
+        name: 'sparse-hidden.tar',
+        large: false,
+        build: sparseHiddenTar,
+        expect: {
+            list: [
+                ['__MACOSX/sparse.bin', 'unsupported'],
+                ['../continued.bin', 'unsupported'],
+                ['ok.txt', 'file'],
+            ],
+            hidden: 1,
             extract: { outcome: 'method' },
         },
     },

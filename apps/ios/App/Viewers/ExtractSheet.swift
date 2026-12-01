@@ -23,6 +23,9 @@ struct ExtractSheet: View {
     @State private var askingStop = false
     /* The look in flight: a new one, or the sheet going, cancels it, so its reads and the tool slot go with it. */
     @State private var looking: Task<Void, Never>?
+    /* A tar past 512 MiB (the row read, OpenArchive.reader): its size, until the person goes on; then `allowLarge`. */
+    @State private var largeTar: UInt64?
+    @State private var allowLarge = false
 
     enum Phase: Equatable {
         case choosing
@@ -59,6 +62,12 @@ struct ExtractSheet: View {
                         }
                         .disabled(busy)
                     }
+                } else if let largeTar {
+                    // Reading what is inside a tar reads all of it: asked first, as the viewer asks.
+                    Section {
+                        Text(ArchiveWords.archiveLarge(bytes(largeTar)))
+                        Text(ArchiveWords.archiveLargeRisk).foregroundStyle(.secondary)
+                    }
                 } else if problem == nil {
                     Section { ProgressView { Text("Reading the archive") } }
                 }
@@ -78,7 +87,9 @@ struct ExtractSheet: View {
                     if busy { Button("Stop") { askingStop = true } } else { Button(problem == nil ? "Cancel" : "Close") { dismiss() } }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if asks {
+                    if largeTar != nil {
+                        Button("Continue") { goOnLarge() }
+                    } else if asks {
                         Button("Open") { check(password) }.disabled(checking || password.isEmpty || busy)
                     } else {
                         Button(large ? "Continue" : "Extract") { extract() }.disabled(!ready || checking || busy || folder == nil)
@@ -138,13 +149,23 @@ struct ExtractSheet: View {
         return true
     }
 
+    /* The large-file card's Continue: the look again, and the run after it, allowed past 512 MiB. */
+    private func goOnLarge() {
+        largeTar = nil
+        allowLarge = true
+        check(nil)
+    }
+
     private func check(_ tried: String?) {
         checking = true
-        let vault = store.vault, archive = archive
+        let vault = store.vault, archive = archive, allowLarge = allowLarge
         looking?.cancel()
         looking = Task {
             do {
-                look = try await Extract.inspect(vault: vault, archive: archive, password: tried)
+                look = try await Extract.inspect(vault: vault, archive: archive, password: tried, allowLarge: allowLarge)
+            } catch let large as ArchiveListConfirm {
+                if Task.isCancelled { return }
+                largeTar = large.size
             } catch {
                 if Task.isCancelled { return }
                 if sessionRefused(error) { dismiss(); return }
@@ -158,10 +179,11 @@ struct ExtractSheet: View {
         guard let folder else { return }
         let vault = store.vault, archive = archive
         let tried = look?.password == .ok ? password : nil
+        let allowLarge = allowLarge
         phase = .running(nil)
         work = Task {
             do {
-                let made = try await Extract.run(vault: vault, archive: archive, folder: folder, password: tried) { progress in
+                let made = try await Extract.run(vault: vault, archive: archive, folder: folder, password: tried, allowLarge: allowLarge) { progress in
                     Task { @MainActor in if case .running = phase { phase = .running(progress) } }
                 }
                 await store.refresh(folder: folder.id)
@@ -171,6 +193,12 @@ struct ExtractSheet: View {
                     store.notify("Extracted into “\(made.folder.name)”. \(left)", untilRead: true)
                 }
                 dismiss()
+            } catch let large as ArchiveListConfirm {
+                // The file became a tar past 512 MiB since the look (a family's replacement): asked again.
+                phase = .choosing
+                look = nil
+                self.allowLarge = false
+                largeTar = large.size
             } catch {
                 if sessionRefused(error) { work = nil; dismiss(); return }
                 phase = .failed((error as? ToolFailed)?.message ?? ErrorWords.say(error) ?? toolFailedMessage())

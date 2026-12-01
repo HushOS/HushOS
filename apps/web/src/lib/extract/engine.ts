@@ -29,6 +29,7 @@ export function planEntries(archive: Archive): PlanEntry[] {
         lock: entry.lock,
         dos: entry.dos,
         mtime: entry.mtime,
+        stops: 'kind' in entry && entry.kind === 'unsupported',
     }));
 }
 

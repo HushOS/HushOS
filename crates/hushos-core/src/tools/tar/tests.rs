@@ -642,3 +642,31 @@ fn counts_the_ratio_by_the_same_16_kib_pieces_as_the_web() {
     file.resize(file.len() + 16 * 1024, 0);
     assert_eq!(code(Zip::open_tar(&file)), "gzip-ratio");
 }
+
+/*
+ * A close while a tar.gz read hands over its last piece: the read must not put its stream back
+ * into the closed archive's cursor (the inflater and what it decoded, kept until the session goes).
+ */
+#[test]
+fn a_read_finishing_as_the_archive_closes_keeps_no_stream() {
+    let bytes = fixture("basic.tar.gz");
+    let listing = Zip::open_tar(&bytes).unwrap().listing().unwrap();
+    let entry = listing.entries.iter().find(|entry| !entry.directory && entry.size > 0).unwrap().clone();
+    let cursor = Cursor::default();
+    let closed = std::sync::atomic::AtomicBool::new(false);
+    let mut left = entry.size;
+    read_entry(&bytes, TarFormat::Gzip, &cursor, &entry, &|| closed.load(Ordering::SeqCst), &mut |piece| {
+        left -= piece.len() as u64;
+        // The close lands during the last write: `closed`, then the cursor cleared, as Zip::close does.
+        if left == 0 {
+            closed.store(true, Ordering::SeqCst);
+            cursor.lock().unwrap().take();
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(cursor.lock().unwrap().is_none());
+    // An archive left open keeps its stream for the next read further in.
+    read_entry(&bytes, TarFormat::Gzip, &cursor, &entry, &|| false, &mut |_| Ok(())).unwrap();
+    assert!(cursor.lock().unwrap().is_some());
+}

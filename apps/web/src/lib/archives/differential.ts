@@ -300,6 +300,19 @@ const judged = (verdict: unknown) =>
         key === 'code' && typeof value === 'string' ? (entryRefusalWords[value] ?? value) : value,
     ) as unknown;
 
+/*
+ * The one race left between the tar readers (docs/file-tools-design.md, As built (g), "Counted
+ * alike"): a gzip stream that passes 200:1 and breaks inside the same 16 KiB piece is a bomb to the
+ * core, which counted what came out before the break, and may be damaged to the web, whose
+ * DecompressionStream drops what it decoded when it errors and whose fflate hands back nothing of
+ * a piece it breaks in. Both refuse; only that pair, in that direction, is let pass. A core that
+ * says damaged where the web says bomb is still a divergence.
+ */
+const raced = (ours: unknown, theirs: unknown) =>
+    tar &&
+    (ours as { out?: { listing?: unknown } })?.out?.listing === 'damaged' &&
+    (theirs as { out?: { listing?: unknown } })?.out?.listing === 'gzip-ratio';
+
 let compared = 0;
 let found = 0;
 async function compare(bytes: Uint8Array) {
@@ -321,6 +334,7 @@ async function compare(bytes: Uint8Array) {
     const theirsPanicked = typeof theirs === 'object' && theirs !== null && 'panic' in theirs;
     const oursFailed = JSON.stringify(ours).includes('"failed: ');
     if (!theirsPanicked && !oursFailed && isDeepStrictEqual(judged(ours), judged(theirs))) return;
+    if (raced(ours, theirs)) return;
     found++;
     mkdirSync(artifacts, { recursive: true });
     const name = createHash('sha256').update(bytes).digest('hex').slice(0, 16);

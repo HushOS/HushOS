@@ -271,6 +271,7 @@ fn entry(index: u32, path: &str) -> PlanEntry {
         locked: false,
         dos: 0,
         mtime: None,
+        stops: false,
     }
 }
 

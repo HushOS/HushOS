@@ -1670,7 +1670,7 @@ struct Held {
 /// directory, so an entry can't be read under any other record.
 pub(crate) struct Zip {
     /* A tar or tar.gz listed into the zip's records (tar.rs), whose entries are read by tar.rs alone. */
-    tar: Option<TarFormat>,
+    pub(crate) tar: Option<TarFormat>,
     /* A tar.gz's stream kept between reads (extraction reads its files in order). */
     cursor: Cursor,
     listing: Mutex<Option<Arc<Listing>>>,

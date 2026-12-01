@@ -6,6 +6,7 @@ import { readAllowance, serveRanges, type RangeReader } from '@/lib/tools/ranges
 import { createWatchdog, type Watchdog } from '@/lib/tools/watchdog';
 import { CHUNK_BYTES, type FromArchive, type ToArchive, type WireEntry } from './protocol';
 import type { ArchiveFormat } from './format';
+import { TAR_LIMITS } from './tar-format';
 import { saveName as safeSaveName, ZIP_LIMITS } from './zip-format';
 import { entryRefusalWords, refusalWords } from './words';
 
@@ -62,10 +63,13 @@ const whole = (value: unknown, max = Number.MAX_SAFE_INTEGER): value is number =
  * The folders, checked: each after its parent, each name a part a path could hold (never empty,
  * `.` or holding a separator), no more than the directory could hold; or null.
  */
-function readFolders(sent: unknown, names: unknown): FolderList | null {
+function readFolders(sent: unknown, names: unknown, format: ArchiveFormat): FolderList | null {
     if (!(sent instanceof Uint32Array) || typeof names !== 'string') return null;
     const count = sent.length;
-    if (count < 1 || count > MAX_FOLDERS || names.length > ZIP_LIMITS.directoryBytes) return null;
+    // A zip's folder names come out of its directory (16 MiB at most); a tar's out of the names
+    // and records its listing held (32 MiB at most): each held to its own format's bound.
+    const most = format === 'tar' ? TAR_LIMITS.metadataBytes : ZIP_LIMITS.directoryBytes;
+    if (count < 1 || count > MAX_FOLDERS || names.length > most) return null;
     // Copied before it is checked, into an array of its own: the worker's could be a view onto a
     // far larger buffer (kept for the archive's life), or one it shares and changes meanwhile.
     const parents = sent.slice();
@@ -86,7 +90,11 @@ function readFolders(sent: unknown, names: unknown): FolderList | null {
 }
 
 /* The listing, rebuilt from checked fields only, or null if anything in it is out of shape. */
-export function readListing(value: unknown, archiveSize: number): Listing | null {
+export function readListing(
+    value: unknown,
+    archiveSize: number,
+    format: ArchiveFormat = 'zip',
+): Listing | null {
     const msg = value as {
         entries?: unknown;
         hidden?: unknown;
@@ -96,7 +104,7 @@ export function readListing(value: unknown, archiveSize: number): Listing | null
     const entries = msg?.entries;
     if (!Array.isArray(entries) || entries.length > MAX_ENTRIES) return null;
     if (!whole(msg?.hidden, entries.length)) return null;
-    const folders = readFolders(msg?.parents, msg?.names);
+    const folders = readFolders(msg?.parents, msg?.names, format);
     if (!folders) return null;
     let text = folders.names.length;
     const seen = new Set<number>();
@@ -384,7 +392,7 @@ export function openArchive(
                 // Exactly one, first: a second listing (or one after a failure) is a worker off its script.
                 if (listed) return broken();
                 listed = true;
-                const read = readListing(msg, reader.size);
+                const read = readListing(msg, reader.size, format);
                 idle();
                 if (!read) return broken();
                 listingResolve(read);

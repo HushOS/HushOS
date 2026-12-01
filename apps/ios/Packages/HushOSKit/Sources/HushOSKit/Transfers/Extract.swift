@@ -142,11 +142,15 @@ public enum Extract {
         kept.sessionRefusal ?? kept.saved ?? kept.refused ?? error
     }
 
-    /* The sheet's look: what the archive holds, and whether `password` opens it; throws ExtractRefused for a refusal. */
-    public static func inspect(vault: Vault, archive: Opened, password: String?) async throws -> Inspection {
+    /*
+     * The sheet's look: what the archive holds, and whether `password` opens it; throws ExtractRefused
+     * for a refusal, and ArchiveListConfirm for a tar past 512 MiB (judged on the row read) until the
+     * person asked to go on (`allowLarge`).
+     */
+    public static func inspect(vault: Vault, archive: Opened, password: String?, allowLarge: Bool = false) async throws -> Inspection {
         // The archive's gate is taken before its key, and it is registered (OpenArchive.open): a family's forget or
         // proof closes it, and with it this look.
-        let open = try await OpenArchive.open(archive, vault: vault)
+        let open = try await OpenArchive.open(archive, vault: vault, allowLarge: allowLarge)
         defer { open.close() }
         let kept = Kept()
         do {
@@ -226,7 +230,8 @@ public enum Extract {
      * file needs one. Throws SaveRefused (nothing was started: read-only, no room), ExtractRefused,
      * ToolCancelled, ToolFailed or SaveRunStopped; whatever was made is gone by then.
      */
-    public static func run(vault: Vault, archive: Opened, folder: Opened, password: String?,
+    /* `allowLarge`: the person went on past the large-file card for a tar past 512 MiB, as the look asked. */
+    public static func run(vault: Vault, archive: Opened, folder: Opened, password: String?, allowLarge: Bool = false,
                            progress: @escaping @Sendable (Progress) -> Void = { _ in }) async throws -> Extracted {
         guard archive.node.parentId == folder.id, archive.node.workspaceId == folder.node.workspaceId else {
             throw ExtractRefused(toolFailedMessage())
@@ -236,7 +241,7 @@ public enum Extract {
         let sources = try await vault.copySources(of: archive)
         // The archive's gate is taken before its key, and it is registered (OpenArchive.open): a family's forget or
         // proof closes it, ends the run, and what the run made is removed.
-        let open = try await OpenArchive.open(archive, vault: vault)
+        let open = try await OpenArchive.open(archive, vault: vault, allowLarge: allowLarge)
         defer { open.close() }
         let kept = Kept()
         let saving = Saving()

@@ -1139,6 +1139,30 @@
                 "outcome": "method"
             }
         },
+        "sparse-hidden.tar": {
+            "list": [
+                {
+                    "path": "__MACOSX/sparse.bin",
+                    "kind": "unsupported",
+                    "size": null
+                },
+                {
+                    "path": "../continued.bin",
+                    "kind": "unsupported",
+                    "size": null
+                },
+                {
+                    "path": "ok.txt",
+                    "kind": "file",
+                    "size": 55,
+                    "sha256": "d841b6592b131779abefc218d4ded925c9fa9c98c115fb9243d97ac09d27a441"
+                }
+            ],
+            "hidden": 1,
+            "extract": {
+                "outcome": "method"
+            }
+        },
         "multivolume.tar": {
             "list": [
                 {
