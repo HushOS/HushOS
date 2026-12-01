@@ -120,6 +120,10 @@ export async function compressSelection(queryClient: QueryClient, job: CompressJ
         tool?.cancel();
     };
     let stopFit = () => {};
+    // A zip held whole: its pieces, released together once its upload lands, or here when it never
+    // starts (a worker that ends short leaves its results with the run, charged to the budget).
+    const held: ToolOutput[] = [];
+    let heldUploading = false;
     const { walked } = job;
     try {
         // The zip goes beside what it is made of: the folder they are all in, in its workspace.
@@ -151,8 +155,6 @@ export async function compressSelection(queryClient: QueryClient, job: CompressJ
         let received = 0;
         let saving: Promise<unknown> | null = null;
         let feed: UploadFeed | null = null;
-        // A zip held whole: its pieces, released together once its upload lands.
-        const held: ToolOutput[] = [];
         const save_ = (bytes: Uint8Array[] | UploadFeed) => {
             const saved = run.file({
                 name: job.name,
@@ -232,6 +234,7 @@ export async function compressSelection(queryClient: QueryClient, job: CompressJ
                     held.push(output);
                     if (!cancelled) row.update({ progress: { value: received, max: length } });
                     if (last) {
+                        heldUploading = true;
                         saving = save_(held.map((each) => new Uint8Array(each.bytes)));
                         void saving
                             .finally(() => {
@@ -302,6 +305,7 @@ export async function compressSelection(queryClient: QueryClient, job: CompressJ
         });
     } finally {
         stopFit();
+        if (!heldUploading) for (const each of held.splice(0)) each.release();
     }
 }
 

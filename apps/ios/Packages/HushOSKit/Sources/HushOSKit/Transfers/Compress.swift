@@ -38,6 +38,7 @@ public enum Compress {
         case "too-many-files": "These items hold more than 10,000 files, too many to compress here. \(onComputer)"
         case "too-many-folders": "These items hold more than 10,000 folders, too many to compress here. \(onComputer)"
         case "too-large": "These items come to more than 1 GB, too much to compress here. \(onComputer)"
+        case "directory-too-large": "These items’ names are too long together to fit in a zip HushOS can open. Choose fewer items."
         default: toolFailedMessage()
         }
     }
@@ -122,6 +123,39 @@ public enum Compress {
         }
     }
 
+    /*
+     * What a listed row puts in the zip: the row this vault holds for it, when that row still belongs in this folder. The
+     * listing may be behind a row held from a newer listing (Vault.children's rule): one moved away or trashed since is
+     * left out, as the folder shows it. A row held older than the listing's, or none, means the listed one didn't open
+     * here: the zip would hold an earlier version, or miss the file, so the run is refused.
+     */
+    static func member(listed row: NodeView, held: Opened?, in folder: Opened) throws -> Opened? {
+        if row.trashedAt != nil { return nil }
+        let unreadable = CompressRefused("An item in “\(folder.name)” can’t be read here, so it can’t go into a zip.")
+        guard let held else { throw unreadable }
+        if held.node.isOlder(than: row) { throw unreadable }
+        if held.node.trashedAt != nil { return nil }
+        if row.isOlder(than: held.node), held.node.parentId?.lowercased() != folder.id.lowercased() { return nil }
+        return held
+    }
+
+    /*
+     * What a stopped run says: a 401 under a read, the cancel's clean-up, the upload's own refusal (no room, read-only, its
+     * stop: a quota refusal never turned into "couldn't be processed" by the stream it failed), the core's refusal, else
+     * the error itself.
+     */
+    static func said(_ error: Error, session: Error?, upload: Error?, core: String?, stopped: SaveRunStopped, cancelled: Bool) -> Error {
+        if let session { return session }
+        if cancelled { return stopped }
+        if error is SaveRefused || error is SaveRunStopped { return error }
+        if let upload, upload is SaveRefused || upload is SaveRunStopped || endsSession(upload) { return upload }
+        if let core {
+            let words = words(core)
+            return CompressRefused(stopped.cleanup == .left ? "\(words) \(stopped.message)" : words)
+        }
+        return error
+    }
+
     public enum Progress: Sendable, Equatable {
         case reading(done: Int, of: Int)
         case saving
@@ -151,6 +185,8 @@ public enum Compress {
         let kept = Kept()
         let refusals = SessionRefusals()
         let saving = ImagesPdf.Box<Task<Opened, Error>>()
+        // The upload's own failure, which a refused upload hands the composer only as a failed stream.
+        let uploadFailure = ImagesPdf.Box<Error>()
         let plan = walked.plan, nodes = walked.nodes, sources = walked.sources
         do {
             let task = try await ToolRuns.shared.run("Compressing \(name)") { control -> Task<Opened, Error> in
@@ -181,6 +217,7 @@ public enum Compress {
                         do {
                             return try await run.file(streaming: stream, name: name, mime: "application/zip", sources: .from(sources), in: folder)
                         } catch {
+                            uploadFailure.set(error)
                             stream.fail(error)
                             throw error
                         }
@@ -215,14 +252,7 @@ public enum Compress {
             saving.value?.cancel()
             let stopped = await run.cancel()
             _ = await saving.value?.result
-            if let refused = refusals.refused { throw refused }
-            if cancelled { throw stopped }
-            if error is SaveRefused || error is SaveRunStopped { throw error }
-            if let code = kept.refused {
-                let words = words(code)
-                throw CompressRefused(stopped.cleanup == .left ? "\(words) \(stopped.message)" : words)
-            }
-            throw error
+            throw said(error, session: refusals.refused, upload: uploadFailure.value, core: kept.refused, stopped: stopped, cancelled: cancelled)
         }
     }
 }
@@ -231,10 +261,7 @@ extension Vault {
     /* A folder's children for Compress: every row listed, each opened here, or the run is refused (one that didn't open has no name to say). */
     func compressChildren(of folder: Opened) async throws -> [Opened] {
         let listing = try await listChildren(of: folder.id, in: folder.node.workspaceId)
-        return try listing.children.filter { $0.trashedAt == nil }.map { row in
-            guard let held = opened[row.ref] else { throw CompressRefused("An item in “\(folder.name)” can’t be read here, so it can’t go into a zip.") }
-            return held
-        }
+        return try listing.children.compactMap { row in try Compress.member(listed: row, held: opened[row.ref], in: folder) }
     }
 
     /* What the zip is made from, as Save a copy's sources are: a file's two records, a folder's name record and everything inside it. */

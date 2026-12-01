@@ -23,7 +23,7 @@
 //!   the caps no field reaches ZIP64's thresholds, so none is written, and a layout that would need
 //!   one is refused. No password, ever.
 
-use super::archive::{ArchiveError, EntrySink};
+use super::archive::{ArchiveError, EntrySink, ZIP_DIRECTORY_MAX_BYTES};
 use super::extract::{name_key, numbered};
 use super::tools::{FetchError, RunControl, VersionReader};
 use std::collections::{HashMap, HashSet};
@@ -44,6 +44,10 @@ pub const COMPRESS_CARD_BYTES: u64 = 256 * MIB;
 pub const COMPRESS_KEEP_BYTES: u64 = 64 * MIB;
 /* What is read, packed and handed over at a time. */
 const PIECE: usize = MIB as usize;
+
+/* The readers' declared-ratio rule (extract.rs, archive.rs): at most 200:1 once an entry declares over 1 MiB. */
+const RATIO: u64 = 200;
+const RATIO_FROM: u64 = MIB;
 
 const LOCAL: u64 = 30;
 const CENTRAL: u64 = 46;
@@ -163,11 +167,28 @@ pub(crate) fn stored_by_name(name: &str) -> bool {
 /// download of the selection is named.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn compress_zip_name(items: Vec<String>, folder: Option<String>) -> String {
-    match (items.as_slice(), folder) {
-        ([one], _) => format!("{one}.zip"),
-        (_, Some(folder)) if !folder.is_empty() => format!("{folder}.zip"),
-        _ => "HushOS files.zip".into(),
-    }
+    let base = match (items.as_slice(), folder) {
+        ([one], _) => one.clone(),
+        (_, Some(folder)) if !folder.is_empty() => folder,
+        _ => return "HushOS files.zip".into(),
+    };
+    // Drive takes 255 code points: room for ".zip" and the next free number (" (9999)") a save may add.
+    format!("{}.zip", base.chars().take(ZIP_NAME_BASE_MAX).collect::<String>())
+}
+
+/// The most code points of a generated zip's name before ".zip": Drive's 255, less ".zip" and room
+/// for the next free number (" (9999)") a save may add.
+pub const ZIP_NAME_BASE_MAX: usize = 255 - 4 - 8;
+
+/// Whether `name` is one Drive takes as a file's name (its `checkName`): 1 to 255 code points, no
+/// slash, no control characters, not "." or "..". An edited zip name is held to it before a run starts.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn compress_name_valid(name: String) -> bool {
+    let count = name.chars().count();
+    (1..=255).contains(&count)
+        && name != "."
+        && name != ".."
+        && !name.chars().any(|c| c == '/' || (c as u32) < 0x20 || (0x7f..=0x9f).contains(&(c as u32)))
 }
 
 /* A name as the zip holds it: a backslash is a separator to some readers, so it becomes `_`. */
@@ -218,6 +239,8 @@ pub fn compress_plan(items: Vec<CompressItem>) -> Result<CompressPlan> {
     let mut paths: Vec<String> = Vec::with_capacity(items.len());
     let mut taken: HashSet<(Option<u32>, String)> = HashSet::new();
     let mut next_number: HashMap<(Option<u32>, String), u32> = HashMap::new();
+    // The central directory's bytes so far: both readers refuse one past 16 MiB, so the plan does first.
+    let mut directory = 0u64;
     for (index, item) in items.iter().enumerate() {
         if let Some(parent) = item.parent {
             if parent as usize >= index || !items[parent as usize].folder {
@@ -258,15 +281,23 @@ pub fn compress_plan(items: Vec<CompressItem>) -> Result<CompressPlan> {
             }
         }
         taken.insert((item.parent, name_key(&name)));
-        let path = match item.parent {
-            Some(parent) => format!("{}/{name}", paths[parent as usize]),
-            None => name.clone(),
-        };
         let mtime = item
             .modified_millis
             .map(|millis| millis.div_euclid(1000))
             .and_then(|seconds| u32::try_from(seconds).ok())
             .filter(|seconds| *seconds <= i32::MAX as u32);
+        let path_len = match item.parent {
+            Some(parent) => paths[parent as usize].len() + 1 + name.len(),
+            None => name.len(),
+        } as u64;
+        directory += CENTRAL + path_len + u64::from(item.folder) + if mtime.is_some() { UT_EXTRA } else { 0 };
+        if directory > ZIP_DIRECTORY_MAX_BYTES {
+            return refused("directory-too-large");
+        }
+        let path = match item.parent {
+            Some(parent) => format!("{}/{name}", paths[parent as usize]),
+            None => name.clone(),
+        };
         entries.push(CompressEntry {
             item: index as u32,
             path: path.clone(),
@@ -597,7 +628,10 @@ impl ZipComposer {
         };
         let (crc, packed) = pack(entry.size, entry.stored, &mut reading, control, &mut |_| Ok(()))?;
         // Deflated and no smaller: stored after all.
-        let measured = if entry.stored || packed >= entry.size {
+        // Stored when deflating didn't make it smaller, and when it made it smaller than both readers
+        // take (more than 200:1 once over 1 MiB: extract.rs's ratio), so HushOS opens what it wrote.
+        let beyond_ratio = entry.size > RATIO_FROM && entry.size > RATIO.saturating_mul(packed);
+        let measured = if entry.stored || packed >= entry.size || beyond_ratio {
             Measured { crc, stored: true, packed: entry.size }
         } else {
             Measured { crc, stored: false, packed }

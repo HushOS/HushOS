@@ -294,3 +294,28 @@ describe('a file that comes out different the second time', () => {
         expect(handed).toBeLessThanOrEqual(30 + 'a.txt'.length + 9 + measuring.measured[0]!.packed);
     });
 });
+
+it('stores a file that would deflate past the readers’ ratio, so our own extraction opens the zip', async () => {
+    // 2 MiB of one byte deflates about 1000:1; extraction refuses more than 200:1 past 1 MiB.
+    const zeros = new Uint8Array(2 * MiB);
+    const text = new TextEncoder().encode(
+        Array.from(
+            { length: 60_000 },
+            (_, i) => `line ${i}, deflating well but not past 200:1\n`,
+        ).join(''),
+    );
+    const { zip, error } = await compose(
+        [item(null, 'zeros.txt', zeros.length), item(null, 'text.txt', text.length)],
+        [zeros, text],
+    );
+    expect(error).toBeNull();
+    expect(methods(zip)).toEqual([
+        ['zeros.txt', 0],
+        ['text.txt', 8],
+    ]);
+    const { files } = await extracted(zip);
+    expect(files.map(([path, bytes]) => [path, sha(bytes)])).toEqual([
+        ['zeros.txt', sha(zeros)],
+        ['text.txt', sha(text)],
+    ]);
+});

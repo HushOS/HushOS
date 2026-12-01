@@ -402,3 +402,24 @@ describe('a zip too long to hold', () => {
         expect(toolBudget.waiting).toBe(0);
     });
 });
+
+test('a worker that finishes short of a held zip lets go of the pieces it handed over', async () => {
+    const walked = walkedOf([file('a.mp4', 20 * MiB)]);
+    const length = walked.plan.most;
+    const start = toolBudget.waiting;
+    const running = compressSelection(new QueryClient(), {
+        folder,
+        folderName: 'Work',
+        walked,
+        name: 'a.mp4.zip',
+    });
+    await vi.waitFor(() => expect(worker.onOutput).not.toBeNull());
+    await worker.onOutput!(sizesOf(walked));
+    await worker.onOutput!(charged(ZIP, null, pieceOf(0, length)));
+    await worker.onOutput!(charged(ZIP, null, pieceOf(1, length)));
+    // Done, two pieces short of the zip: nothing is saved, and its pieces' room goes back.
+    worker.finish!();
+    await running;
+    expect(save.run.file).not.toHaveBeenCalled();
+    expect(toolBudget.waiting).toBe(start);
+});

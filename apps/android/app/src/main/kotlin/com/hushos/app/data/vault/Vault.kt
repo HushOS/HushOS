@@ -1126,6 +1126,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* How a copy of `source` is signed (the text editor's Save as a copy): as a move or a copy takes its records. */
     fun copyPrior(source: Opened): Prior = movePrior(source)
 
+    /*
+     * copyPrior for many items (Compress's walk): personal records judged under one trust snapshot, read once with its guard,
+     * never a settings read per item; a family's as copyPrior does.
+     */
+    fun copyPriors(): (Opened) -> Prior {
+        val trust by lazy { trustForWrite() }
+        return { source -> if (isFamilyWorkspace(source.node.workspaceId)) movePrior(source) else Prior.of(source.node, trust) }
+    }
+
     private fun movePrior(source: Opened): Prior {
         val ws = source.node.workspaceId
         if (!isFamilyWorkspace(ws)) return Prior.of(source.node, trustForWrite())
@@ -1619,12 +1628,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
-     * Every page of a folder, every key along the way opened; parents first, folders before files. `fromServer`: never the
-     * catalogue, which may be behind the server (Compress must hold every file the folder holds now).
+     * Every page of a folder, every key along the way opened; parents first, folders before files. `strict` (Compress, which
+     * must hold every file the folder holds now): from the server, never the catalogue, which may be behind it; and a row
+     * that doesn't open as listed (a later format, or one only an older held row stands in for) throws ChildUnreadable
+     * rather than being left out or answered by the older row.
      */
-    fun listChildren(folderId: String, workspaceId: String? = null, fromServer: Boolean = false): List<Opened> {
+    fun listChildren(folderId: String, workspaceId: String? = null, strict: Boolean = false): List<Opened> {
         // The catalogue answers first when it can, so a folder draws before the server is asked: only this account's own.
-        if (!fromServer && (workspaceId == null || workspaceId.equals(this.workspaceId, ignoreCase = true))) catalogueChildren(folderId)?.let { return it }
+        if (!strict && (workspaceId == null || workspaceId.equals(this.workspaceId, ignoreCase = true))) catalogueChildren(folderId)?.let { return it }
         // The workspace asked for (a family folder's), never one guessed by id alone.
         val ws = workspaceId ?: workspaceOf(folderId)
         var after: String? = null
@@ -1649,8 +1660,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val row = try {
                     open(child, replace = true)
                 } catch (error: NewerFormat) {
+                    if (strict) throw ChildUnreadable()
                     continue
                 } catch (error: Exception) {
+                    if (strict) throw ChildUnreadable()
                     nodes.row(ws, child.id) ?: throw error
                 }
                 // Only when the cache knows of a move this listing doesn't (its row is newer and under another folder) is
@@ -2675,3 +2688,6 @@ fun folderStayed(name: String, count: Int) =
 
 /* A download whose session ended while it ran: nothing more of it is written. */
 class SessionEnded : java.io.IOException("You signed out.")
+
+/* A folder's row that didn't open as listed, in a strict listing (Vault.listChildren). */
+class ChildUnreadable : Exception("An item in this folder can’t be read here.")

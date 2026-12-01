@@ -5,6 +5,8 @@ import {
     crc32,
     endRecord,
     localHeader,
+    RATIO,
+    RATIO_FROM,
     zipLength,
     type CompressEntry,
     type Measured,
@@ -146,7 +148,11 @@ export async function measure(
             keptBytes += entry.size;
         }
         measured.push(
-            entry.stored || packed >= entry.size
+            // Stored when deflating didn't make it smaller, and when it made it smaller than both readers
+            // take (more than 200:1 once over 1 MiB), so HushOS opens what it wrote.
+            entry.stored ||
+                packed >= entry.size ||
+                (entry.size > RATIO_FROM && entry.size > RATIO * packed)
                 ? { crc, stored: true, packed: entry.size }
                 : { crc, stored: false, packed },
         );

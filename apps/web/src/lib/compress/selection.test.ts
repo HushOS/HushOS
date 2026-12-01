@@ -1,6 +1,8 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { sourcesSignatureForms } from '@hushos/drive/trust';
-import { expect, it } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
+import { expect, it, vi } from 'vitest';
+import * as drive from '@/lib/drive/drive';
 import { CompressRefused } from './format';
 import { Unreadable, walkSelection } from './selection';
 
@@ -93,4 +95,40 @@ it('stops listing once the folders pass the cap', async () => {
     });
     await expect(walked).rejects.toEqual(new CompressRefused('too-many-folders'));
     expect(listed).toBeLessThan(10_000);
+});
+
+it('stops listing once the dialog closes', async () => {
+    const stop = new AbortController();
+    let listed = 0;
+    // Each folder holds nine more: the walk would list for a long while.
+    const walked = walkSelection(
+        [node('root', 'folder')],
+        async () => {
+            listed++;
+            if (listed === 1) stop.abort();
+            return Array.from({ length: 9 }, (_, i) => node(`f${i}`, 'folder'));
+        },
+        stop.signal,
+    );
+    await expect(walked).rejects.toThrow();
+    expect(listed).toBe(1);
+});
+
+it('lists each folder from the server, never a listing cached moments ago', async () => {
+    const { freshListing } = await import('./selection');
+    const queryClient = new QueryClient();
+    const folder = node('Trip', 'folder');
+    let asked = 0;
+    const answer = () => ({ folder, ancestors: [], children: [node(`n${++asked}.txt`, 'file')] });
+    // A listing another screen just cached, fresh for 15 seconds by its own options.
+    queryClient.setQueryData(['drive', 'folder', folder.id], answer());
+    asked = 0;
+    vi.spyOn(drive, 'folderQueryOptions').mockReturnValue({
+        queryKey: ['drive', 'folder', folder.id],
+        queryFn: async () => answer(),
+        staleTime: 15_000,
+    } as never);
+    const children = await freshListing(queryClient)(folder);
+    expect(asked).toBe(1);
+    expect(children.map((child) => child.name)).toEqual(['n1.txt']);
 });

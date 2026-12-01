@@ -14,7 +14,7 @@ import { basename, dirname, join } from 'node:path';
 import { S3Client, SQL } from 'bun';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { CANARY as CANARY_TEXT } from './fixtures/archives/make';
-import { e2eDatabase, grip, newPersistentContext, registerAccount } from './helpers';
+import { e2eDatabase, grip, newPersistentContext, registerAccount, rightClick } from './helpers';
 
 /*
  * Compress (docs/file-tools-design.md, section 7 (f)): a folder of mixed files (a text file, a JPEG,
@@ -113,7 +113,7 @@ async function openCompress(p: Page, name: string) {
     if (await clear.isVisible()) await clear.click();
     // Nothing else selected: the menu then acts on this row alone.
     await p.keyboard.press('Escape');
-    await row(p, name).click({ button: 'right', position: grip.position });
+    await rightClick(row(p, name), grip);
     await p.getByRole('menuitem', { name: 'Compress' }).click();
     await expect(dialog(p).getByRole('heading', { name: `Compress “${name}”` })).toBeVisible();
 }
@@ -234,9 +234,10 @@ test.afterAll(async () => {
 
 test('a folder of mixed files becomes a zip in Drive that a standard unzip reads back byte for byte', async () => {
     test.setTimeout(900_000);
-    // The engine is a tools worker, served the policy that names no source.
+    // The engine is a tools worker: built, `/assets/compress.tool-worker-<hash>.js`; served from source
+    // by the dev server, `compress.tool-worker.ts`. Only a build carries the policy that names no source.
     const script = page.waitForResponse((response) =>
-        /\/assets\/compress\.tool-worker-[\w-]+\.js$/.test(new URL(response.url()).pathname),
+        /\/compress\.tool-worker(-[\w-]+\.js|\.ts)$/.test(new URL(response.url()).pathname),
     );
     await openCompress(page, 'Mixed');
     const form = dialog(page);
@@ -246,9 +247,11 @@ test('a folder of mixed files becomes a zip in Drive that a standard unzip reads
     await expect(form).toContainText('Compressing them takes a while.');
     await form.getByRole('button', { name: 'Continue' }).click();
     await expect(form).toHaveCount(0);
-    expect((await script).headers()['content-security-policy']).toBe(
-        "default-src 'none'; script-src 'wasm-unsafe-eval'; worker-src 'none'; base-uri 'none'; form-action 'none'",
-    );
+    const served = await script;
+    if (new URL(served.url()).pathname.startsWith('/assets/'))
+        expect(served.headers()['content-security-policy']).toBe(
+            "default-src 'none'; script-src 'wasm-unsafe-eval'; worker-src 'none'; base-uri 'none'; form-action 'none'",
+        );
     await expect(transfers(page)).toContainText('Compressing Mixed.zip');
     await expect(transfers(page)).toContainText('Saved in My files', { timeout: 600_000 });
     // One row for the run: its upload is under it, never a row of its own.
@@ -288,7 +291,7 @@ test('a name taken takes the next number, and several items are named after thei
         .locator('button')
         .first()
         .click({ ...grip, modifiers: ['ControlOrMeta'] });
-    await row(page, 'Mixed.zip').click({ button: 'right', position: grip.position });
+    await rightClick(row(page, 'Mixed.zip'), grip);
     await page.getByRole('menuitem', { name: 'Compress' }).click();
     await expect(dialog(page).getByRole('heading', { name: 'Compress 2 items' })).toBeVisible();
     // At the top of the Drive: "HushOS files.zip", as a download of the selection is named.

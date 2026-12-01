@@ -41,6 +41,9 @@ struct CompressSheet: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                             .disabled(busy)
+                        if !name.trimmingCharacters(in: .whitespaces).isEmpty && !compressNameValid(name: name.trimmingCharacters(in: .whitespaces)) {
+                            Text("Drive can’t save a file under that name.").foregroundStyle(Alpine.danger)
+                        }
                         Text(holds(walked.plan)).foregroundStyle(.secondary)
                         if large {
                             Text("These files come to \(bytes(walked.plan.total)). Compressing them takes a while.")
@@ -66,7 +69,7 @@ struct CompressSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(large ? "Continue" : "Compress") { compress() }
-                        .disabled(walked == nil || folder == nil || busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .disabled(walked == nil || folder == nil || busy || !compressNameValid(name: name.trimmingCharacters(in: .whitespaces)))
                 }
             }
             .confirmationDialog("Stop compressing?", isPresented: $askingStop, titleVisibility: .visible) {

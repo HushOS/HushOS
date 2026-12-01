@@ -58,7 +58,8 @@ fun CompressSheet(model: DriveViewModel, @Suppress("UNUSED_PARAMETER") state: Dr
             if (walked == null && run.failure == null) Text("Counting the files", color = alpine.inkMuted)
             walked?.let {
                 OutlinedTextField(typed ?: run.name ?: "", { value -> typed = value }, Modifier.fillMaxWidth(), enabled = !run.running,
-                    singleLine = true, label = { Text("Name") })
+                    singleLine = true, label = { Text("Name") }, isError = name.isNotEmpty() && !com.hushos.core.compressNameValid(name),
+                    supportingText = if (name.isNotEmpty() && !com.hushos.core.compressNameValid(name)) ({ Text("Drive can’t save a file under that name.") }) else null)
                 val files = if (it.plan.files == 1u) "1 file" else "${it.plan.files} files"
                 val folders = when (it.plan.folders) { 0u -> ""; 1u -> ", 1 folder"; else -> ", ${it.plan.folders} folders" }
                 Text("$files$folders, ${formatBytes(it.plan.total.toLong())}", color = alpine.inkMuted)
@@ -79,7 +80,7 @@ fun CompressSheet(model: DriveViewModel, @Suppress("UNUSED_PARAMETER") state: Dr
                 if (run.running) TextButton(onClick = { askingStop = true }) { Text("Stop") }
                 else TextButton(onClick = { model.forgetCompress(); dismiss() }) { Text(if (walked == null && run.failure != null) "Close" else "Cancel") }
                 if (walked != null) {
-                    TextButton(enabled = !run.running && name.isNotEmpty(), onClick = { model.startCompress(name) }) {
+                    TextButton(enabled = !run.running && com.hushos.core.compressNameValid(name), onClick = { model.startCompress(name) }) {
                         Text(if (large) "Continue" else "Compress")
                     }
                 }

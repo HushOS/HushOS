@@ -171,4 +171,46 @@ import Testing
             _ = try await Self.compose(try compressPlan(items: items), [big, big], keep: 0, stop: { $0.cancel() })
         }
     }
+
+    static func row(_ id: String, parent: String, changeSeq: Int?, trashed: Bool = false) -> NodeView {
+        NodeView(id: id, workspaceId: "ws", parentId: parent, kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
+                 metadataVersion: 1, metadataEnvelope: "",
+                 currentVersion: VersionView(id: "v", objectId: "o", contentKeyEnvelope: "", status: "ready", contentSuite: 3, chunkCount: 1,
+                                             contentNonce: "", plaintextSize: "4", ciphertextSize: nil, readyAt: nil),
+                 trashedAt: trashed ? "2026-12-01T00:00:00Z" : nil, changeSeq: changeSeq, createdAt: nil, updatedAt: nil)
+    }
+
+    static func held(_ node: NodeView) -> Opened {
+        Opened(node: node, metadata: NodeMetadata(name: "a.txt", mime: nil, size: 4, modified: nil, attributes: [:]), nodeKey: nil)
+    }
+
+    @Test func aListedRowGoesInOnlyAsTheVaultHoldsItInThisFolder() throws {
+        let folder = Self.held(Self.row("f", parent: "top", changeSeq: 1))
+        let listed = Self.row("a", parent: "f", changeSeq: 5)
+        // Held as listed: in.
+        #expect(try Compress.member(listed: listed, held: Self.held(listed), in: folder)?.id == "a")
+        // Trashed in the listing, or held trashed since: out.
+        #expect(try Compress.member(listed: Self.row("a", parent: "f", changeSeq: 5, trashed: true), held: Self.held(listed), in: folder) == nil)
+        #expect(try Compress.member(listed: listed, held: Self.held(Self.row("a", parent: "f", changeSeq: 6, trashed: true)), in: folder) == nil)
+        // Held newer and moved to another folder since: out, as the folder shows it.
+        #expect(try Compress.member(listed: listed, held: Self.held(Self.row("a", parent: "elsewhere", changeSeq: 7)), in: folder) == nil)
+        // Held newer, still here: the newer row.
+        #expect(try Compress.member(listed: listed, held: Self.held(Self.row("a", parent: "f", changeSeq: 7)), in: folder)?.node.changeSeq == 7)
+        // Not opened, or only an older row held (the listed one didn't open): refused, never an older version or a gap.
+        #expect(throws: CompressRefused.self) { try Compress.member(listed: listed, held: nil, in: folder) }
+        #expect(throws: CompressRefused.self) { try Compress.member(listed: listed, held: Self.held(Self.row("a", parent: "f", changeSeq: 3)), in: folder) }
+    }
+
+    @Test func aStoppedRunSaysTheUploadsOwnRefusal() {
+        let stopped = SaveRunStopped(reason: .failed, message: "Nothing was saved.", cleanup: .deleted)
+        let noRoom = SaveRefused(reason: .noRoom, message: "Your storage is full.", needed: 10, free: 1)
+        // The composer saw only its stream fail: ToolRuns calls that ToolFailed.
+        let said = Compress.said(ToolFailed(), session: nil, upload: noRoom, core: nil, stopped: stopped, cancelled: false)
+        #expect((said as? SaveRefused) == noRoom)
+        // A person's Stop says the clean-up, whatever the upload said.
+        #expect((Compress.said(ToolCancelled(), session: nil, upload: noRoom, core: nil, stopped: stopped, cancelled: true) as? SaveRunStopped) == stopped)
+        // An upload that only failed reading the abandoned stream says nothing of its own: the core's refusal does.
+        let words = Compress.said(ToolFailed(), session: nil, upload: EntryStreamFailure.short, core: "too-large", stopped: stopped, cancelled: false)
+        #expect((words as? CompressRefused)?.message == Compress.words("too-large"))
+    }
 }

@@ -10,10 +10,15 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
-import { driveKeys, folderQueryOptions } from '@/lib/drive/drive';
+import { driveKeys } from '@/lib/drive/drive';
 import { suggestedName } from '@/lib/drive/runs/save-runs';
-import { COMPRESS_LIMITS, compressZipName, CompressRefused } from '@/lib/compress/format';
-import { Unreadable, walkSelection, type Walked } from '@/lib/compress/selection';
+import {
+    COMPRESS_LIMITS,
+    compressZipName,
+    CompressRefused,
+    zipNameValid,
+} from '@/lib/compress/format';
+import { freshListing, Unreadable, walkSelection, type Walked } from '@/lib/compress/selection';
 import { compressRefusals, compressWords } from '@/lib/compress/words';
 import { TOOL_FAILED } from '@/lib/tools/protocol';
 
@@ -75,16 +80,12 @@ function CompressForm({
     const queryClient = useQueryClient();
     const [look, setLook] = useState<Look | null>(null);
     useEffect(() => {
-        let live = true;
-        walkSelection(
-            nodes,
-            async (each) =>
-                (await queryClient.fetchQuery(folderQueryOptions(each.id, each.workspaceId)))
-                    .children,
-        ).then(
-            (walked) => live && setLook({ ok: true, walked }),
+        // Closing the dialog stops the walk: no listing is asked for after it.
+        const stop = new AbortController();
+        walkSelection(nodes, freshListing(queryClient), stop.signal).then(
+            (walked) => !stop.signal.aborted && setLook({ ok: true, walked }),
             (error: unknown) => {
-                if (!live) return;
+                if (stop.signal.aborted) return;
                 const message =
                     error instanceof Unreadable
                         ? compressWords.unreadable(error.itemName)
@@ -94,9 +95,7 @@ function CompressForm({
                 setLook({ ok: false, message });
             },
         );
-        return () => {
-            live = false;
-        };
+        return () => stop.abort();
     }, [nodes, queryClient]);
     const zipName = compressZipName(
         nodes.map((node) => node.name),
@@ -111,6 +110,8 @@ function CompressForm({
     const [typed, setTyped] = useState<string | null>(null);
     const name = (typed ?? suggested.data ?? zipName).trim();
     const walked = look?.ok ? look.walked : null;
+    // Held to Drive's rules before anything is read: a name it can't save would fail only after the files were measured.
+    const nameOk = zipNameValid(name);
     const large = walked !== null && walked.plan.total > COMPRESS_LIMITS.cardFrom;
 
     return (
@@ -119,7 +120,7 @@ function CompressForm({
             noValidate
             onSubmit={(event) => {
                 event.preventDefault();
-                if (!walked || !name) return;
+                if (!walked || !nameOk) return;
                 onClose();
                 onCompress({ walked, name });
             }}
@@ -142,6 +143,7 @@ function CompressForm({
                             onChange={(event) => setTyped(event.target.value)}
                             autoComplete="off"
                             spellCheck={false}
+                            error={name && !nameOk ? compressWords.badName : undefined}
                         />
                         <p className="text-muted-foreground tabular-nums">
                             {compressWords.holds(
@@ -159,7 +161,7 @@ function CompressForm({
                     {look && !look.ok ? compressWords.close : compressWords.cancel}
                 </Button>
                 {walked && (
-                    <Button type="submit" disabled={!name}>
+                    <Button type="submit" disabled={!nameOk}>
                         {large ? 'Continue' : compressWords.compress}
                     </Button>
                 )}

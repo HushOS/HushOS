@@ -77,6 +77,12 @@ export class CompressRefused extends Error {
     }
 }
 
+/* Both readers refuse a central directory past this (zip-format.ts, archive.rs). */
+const DIRECTORY_MAX_BYTES = 16 * MiB;
+/* And an entry declaring more than 200:1 once it declares over 1 MiB (extract's plan, the viewer). */
+export const RATIO = 200;
+export const RATIO_FROM = MiB;
+
 const STORED = new Set([
     // Images
     'jpg',
@@ -161,8 +167,28 @@ export function storedByName(name: string) {
  * they are in, or "HushOS files.zip" at the top of the Drive, as a download of the selection is named.
  */
 export function compressZipName(items: readonly string[], folder: string | null) {
-    if (items.length === 1) return `${items[0]}.zip`;
-    return folder ? `${folder}.zip` : 'HushOS files.zip';
+    const base = items.length === 1 ? items[0]! : folder;
+    if (!base) return 'HushOS files.zip';
+    // Drive takes 255 code points: room for ".zip" and the next free number (" (9999)") a save may add.
+    return `${Array.from(base).slice(0, ZIP_NAME_BASE_MAX).join('')}.zip`;
+}
+
+/* The most code points of a generated zip's name before ".zip". */
+export const ZIP_NAME_BASE_MAX = 255 - 4 - 8;
+
+/* Whether `name` is one Drive takes as a file's name (checkName): 1 to 255 code points, no slash or control, not "." or "..". */
+export function zipNameValid(name: string) {
+    const count = Array.from(name).length;
+    return (
+        count >= 1 &&
+        count <= 255 &&
+        name !== '.' &&
+        name !== '..' &&
+        !Array.from(name).some((char) => {
+            const code = char.codePointAt(0)!;
+            return char === '/' || code < 0x20 || (code >= 0x7f && code <= 0x9f);
+        })
+    );
 }
 
 const zipName = (name: string) => name.normalize('NFC').replaceAll('\\', '_');
@@ -198,6 +224,8 @@ export function compressPlan(items: readonly CompressItem[]): CompressPlan {
     // Per folder (by item, -1 for the top), the names taken and the next number to try for each.
     const taken = new Set<string>();
     const next = new Map<string, number>();
+    // The central directory's bytes so far: both readers refuse one past 16 MiB, so the plan does first.
+    let directory = 0;
     items.forEach((item, index) => {
         if (item.parent !== null && (item.parent >= index || !items[item.parent]?.folder))
             throw new CompressRefused('damaged');
@@ -227,6 +255,10 @@ export function compressPlan(items: readonly CompressItem[]): CompressPlan {
         paths.push(path);
         const seconds =
             item.modifiedMillis === null ? null : Math.floor(item.modifiedMillis / 1000);
+        const mtime = seconds !== null && seconds >= 0 && seconds <= 0x7fffffff ? seconds : null;
+        directory +=
+            46 + utf8.encode(path).length + (item.folder ? 1 : 0) + (mtime === null ? 0 : 9);
+        if (directory > DIRECTORY_MAX_BYTES) throw new CompressRefused('directory-too-large');
         entries.push({
             item: index,
             path,
@@ -234,7 +266,7 @@ export function compressPlan(items: readonly CompressItem[]): CompressPlan {
             size: item.folder ? 0 : item.size,
             stored: item.folder || storedByName(name),
             dos: dosTime(item.modifiedMillis, item.offsetSeconds),
-            mtime: seconds !== null && seconds >= 0 && seconds <= 0x7fffffff ? seconds : null,
+            mtime,
         });
     });
     const most = zipLength(

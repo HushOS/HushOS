@@ -7,6 +7,7 @@ import {
     crc32,
     dosTime,
     storedByName,
+    zipNameValid,
     type CompressItem,
 } from './format';
 
@@ -114,4 +115,37 @@ it('computes CRC-32 as zlib does, across pieces', () => {
     expect(crc32(0, bytes)).toBe(0x414fa339);
     expect(crc32(crc32(0, bytes.subarray(0, 13)), bytes.subarray(13))).toBe(0x414fa339);
     expect(crc32(0, new Uint8Array(0))).toBe(0);
+});
+
+it('refuses a central directory past what the readers take while planning', () => {
+    // Twenty folders of 200-character names, then files deep inside: about 4 KB a directory entry.
+    const chain: CompressItem[] = Array.from({ length: 20 }, (_, depth) => ({
+        parent: depth === 0 ? null : depth - 1,
+        name: `${String(depth).padStart(2, '0')}${'d'.repeat(198)}`,
+        folder: true,
+        size: 0,
+        modifiedMillis: null,
+        offsetSeconds: 0,
+    }));
+    const deep = (count: number) => [
+        ...chain,
+        ...Array.from({ length: count }, (_, i) => ({
+            parent: 19,
+            name: `${String(i).padStart(5, '0')}.txt`,
+            folder: false,
+            size: 0,
+            modifiedMillis: null,
+            offsetSeconds: 0,
+        })),
+    ];
+    expect(codeOf(() => compressPlan(deep(4_000)))).toBe('ok');
+    expect(codeOf(() => compressPlan(deep(4_200)))).toBe('directory-too-large');
+});
+
+it('holds an edited name to Drive’s rules', () => {
+    expect(zipNameValid('Trip.zip')).toBe(true);
+    expect(zipNameValid('é'.repeat(255))).toBe(true);
+    expect(zipNameValid('é'.repeat(256))).toBe(false);
+    for (const bad of ['', '.', '..', 'a/b.zip', 'a\u0007.zip', 'a\u0085.zip'])
+        expect(zipNameValid(bad), JSON.stringify(bad)).toBe(false);
 });

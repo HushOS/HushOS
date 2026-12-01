@@ -512,3 +512,51 @@ fn dos_times_at_their_edges() {
     // A leap day.
     assert_eq!(dos_time(Some(951_782_400_000), 0), ((2000 - 1980) << 9 | 2 << 5 | 29) << 16);
 }
+
+#[test]
+fn a_file_deflating_past_the_readers_ratio_is_stored_so_our_own_extraction_opens_the_zip() {
+    // 2 MiB of one byte deflates by about 1000:1; the readers refuse more than 200:1 past 1 MiB.
+    let zeros = vec![0u8; 2 * PIECE];
+    let text: Vec<u8> = (0..60_000)
+        .flat_map(|i| format!("line {i}, deflating well but not past 200:1\n").into_bytes())
+        .collect();
+    let items = vec![file(None, "zeros.txt", zeros.len()), file(None, "text.txt", text.len())];
+    let (zip, _, _) = compose(items, &[Some(zeros.clone()), Some(text.clone())], COMPRESS_KEEP_BYTES);
+    assert_eq!(methods(&zip), vec![("zeros.txt".into(), 0), ("text.txt".into(), 8)]);
+    let (_, files) = extracted(zip);
+    assert_eq!(files, vec![("zeros.txt".to_string(), zeros), ("text.txt".to_string(), text)]);
+}
+
+#[test]
+fn a_central_directory_past_what_the_readers_take_is_refused_while_planning() {
+    // Twenty folders of 200-character names, then files deep inside: each directory entry is about
+    // 4 KB, so 4,200 of them pass the readers' 16 MiB though the files are few and empty.
+    let mut items: Vec<CompressItem> = Vec::new();
+    for depth in 0..20u32 {
+        items.push(folder(depth.checked_sub(1), &format!("{depth:02}{}", "d".repeat(198))));
+    }
+    let deep = |count: u32| {
+        let mut all = items.clone();
+        all.extend((0..count).map(|i| CompressItem {
+            parent: Some(19),
+            name: format!("{i:05}.txt"),
+            folder: false,
+            size: 0,
+            modified_millis: None,
+            offset_seconds: 0,
+        }));
+        all
+    };
+    assert!(compress_plan(deep(4_000)).is_ok());
+    assert_eq!(compress_plan(deep(4_200)).err().map(code).as_deref(), Some("directory-too-large"));
+}
+
+#[test]
+fn an_edited_name_is_held_to_drives_rules() {
+    assert!(compress_name_valid("Trip.zip".into()));
+    assert!(compress_name_valid("é".repeat(255)));
+    assert!(!compress_name_valid("é".repeat(256)));
+    for bad in ["", ".", "..", "a/b.zip", "a\u{0007}.zip", "a\u{0085}.zip"] {
+        assert!(!compress_name_valid(bad.into()), "{bad:?}");
+    }
+}

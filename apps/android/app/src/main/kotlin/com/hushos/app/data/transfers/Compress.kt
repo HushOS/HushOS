@@ -15,6 +15,7 @@ import com.hushos.core.compressPlan
 import com.hushos.core.compressZipName
 import com.hushos.core.toolFailedMessage
 import java.time.Instant
+import kotlinx.coroutines.ensureActive
 import java.util.TimeZone
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -54,6 +55,7 @@ object Compress {
         "too-many-files" -> "These items hold more than 10,000 files, too many to compress here. $ON_COMPUTER"
         "too-many-folders" -> "These items hold more than 10,000 folders, too many to compress here. $ON_COMPUTER"
         "too-large" -> "These items come to more than 1 GB, too much to compress here. $ON_COMPUTER"
+        "directory-too-large" -> "These items’ names are too long together to fit in a zip HushOS can open. Choose fewer items."
         else -> toolFailedMessage()
     }
 
@@ -67,7 +69,8 @@ object Compress {
      * folder refused), a file with no content or size refusing the run by its name, the caps counted as it goes.
      * Blocking: call it on Dispatchers.IO. Throws CompressRefused.
      */
-    fun walk(vault: Vault, selected: List<Opened>): Walked {
+    suspend fun walk(vault: Vault, selected: List<Opened>): Walked {
+        val context = kotlinx.coroutines.currentCoroutineContext()
         val items = mutableListOf<CompressItem>()
         val nodes = mutableListOf<Opened>()
         var files = 0uL
@@ -98,8 +101,16 @@ object Compress {
         while (level.isNotEmpty()) {
             val next = mutableListOf<Pair<UInt, Opened>>()
             for ((item, folder) in level) {
-                // From the server, never the catalogue: a zip quietly missing a file the catalogue hasn't seen is worse than none.
-                for (child in vault.listChildren(folder.id, folder.node.workspaceId, fromServer = true)) {
+                // A closed sheet stops the walk between listings.
+                context.ensureActive()
+                // From the server, never the catalogue, and nothing left out that didn't open: a zip quietly missing a file is
+                // worse than none.
+                val listed = try {
+                    vault.listChildren(folder.id, folder.node.workspaceId, strict = true)
+                } catch (_: com.hushos.app.data.vault.ChildUnreadable) {
+                    throw CompressRefused("An item in “${folder.name}” can’t be read here, so it can’t go into a zip.")
+                }
+                for (child in listed) {
                     if (child.node.trashedAt != null) continue
                     val added = add(child, item)
                     children.getOrPut(item) { mutableListOf() }.add(added)
@@ -110,9 +121,12 @@ object Compress {
         }
         // Sources bottom up: every item after its folder, so the last first.
         val built = HashMap<UInt, SaveSource>()
+        // One trust snapshot for the walk, never a settings read per item.
+        val priorOf = vault.copyPriors()
         for (index in items.indices.reversed()) {
+            context.ensureActive()
             val node = nodes[index]
-            val prior = vault.copyPrior(node)
+            val prior = priorOf(node)
             built[index.toUInt()] = if (node.isFolder) {
                 SaveSource.OfFolder(prior.metadata, children[index.toUInt()].orEmpty().mapNotNull { built[it] }, prior.fromLink)
             } else SaveSource.of(prior)

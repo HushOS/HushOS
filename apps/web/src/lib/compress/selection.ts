@@ -1,6 +1,8 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { contentSize } from '@hushos/drive/client';
 import type { ResultSource } from '@hushos/drive/trust';
+import type { QueryClient } from '@tanstack/react-query';
+import { folderQueryOptions } from '@/lib/drive/drive';
 import {
     COMPRESS_LIMITS,
     compressPlan,
@@ -50,9 +52,25 @@ function modifiedOf(node: DriveNode) {
     return Number.isFinite(millis) ? millis : null;
 }
 
+/*
+ * Each folder as the server lists it now, never a cached listing that may be behind it (another
+ * device's new file would be quietly left out, a removed one kept): the walk asks with no staleness.
+ */
+export function freshListing(queryClient: QueryClient) {
+    return async (folder: DriveNode) =>
+        (
+            await queryClient.fetchQuery({
+                ...folderQueryOptions(folder.id, folder.workspaceId),
+                staleTime: 0,
+            })
+        ).children;
+}
+
+/* `signal`: the dialog closed; no listing is asked for after it, and the walk rejects. */
 export async function walkSelection(
     selected: readonly DriveNode[],
     list: (folder: DriveNode) => Promise<readonly DriveNode[]>,
+    signal?: AbortSignal,
 ): Promise<Walked> {
     const items: CompressItem[] = [];
     const nodes: DriveNode[] = [];
@@ -96,8 +114,10 @@ export async function walkSelection(
     while (level.length) {
         const next: typeof level = [];
         for (let at = 0; at < level.length; at += LISTINGS_AT_ONCE) {
+            signal?.throwIfAborted();
             const batch = level.slice(at, at + LISTINGS_AT_ONCE);
             const listings = await Promise.all(batch.map((folder) => list(folder.node)));
+            signal?.throwIfAborted();
             batch.forEach((folder, i) => {
                 for (const child of listings[i]!) {
                     if (child.trashedAt) continue;

@@ -215,6 +215,10 @@ NAMES = [
     {"items": ["a.txt", "b.txt"], "folder": "Work", "zip": "Work.zip"},
     {"items": ["a.txt", "b.txt"], "folder": None, "zip": "HushOS files.zip"},
     {"items": ["a.txt", "b.txt"], "folder": "", "zip": "HushOS files.zip"},
+    # Drive takes 255 code points: the base is cut to 243, room for ".zip" and a save's " (9999)".
+    {"items": ["é" * 255], "folder": None, "zip": "é" * 243 + ".zip"},
+    {"items": ["a.txt", "b.txt"], "folder": "f" * 250, "zip": "f" * 243 + ".zip"},
+    {"items": ["x" * 243], "folder": None, "zip": "x" * 243 + ".zip"},
 ]
 
 STORES = {
