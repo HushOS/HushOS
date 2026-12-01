@@ -74,6 +74,7 @@ import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.transfers.SaveRunJournal
 import com.hushos.app.data.transfers.SaveRunStopped
 import com.hushos.app.data.transfers.SaveRuns
+import com.hushos.app.data.editor.SaveSession
 import com.hushos.app.data.editor.TextEditing
 import com.hushos.app.data.editor.TextSave
 import com.hushos.app.data.editor.TextLines
@@ -221,6 +222,11 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         if (TextEditing.speaksFor(row, versionId, destination)) marked = row
     }
     private var startedFrom: String? = item.node.currentVersion?.id
+    /*
+     * The editing session's saves (SaveSession): a later save amends the session's own version, so a long edit leaves one
+     * version. A new one with every version opened and every copy.
+     */
+    private var saveSession = SaveSession()
     /*
      * The row the text's bytes were read from: a copy is signed as it is (an Unverified file's copy stays Unverified). Set only
      * when a version is opened; a save or a copy moves `target` on, and the copy's row (which may already carry someone else's
@@ -501,6 +507,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             target = file
             marked = file
             startedFrom = file.node.currentVersion?.id
+            saveSession = SaveSession()
             source = file
             edited = false
             buffer.clear()
@@ -549,6 +556,10 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         val text = buffer.toString()
         val state = saveState ?: return
         val file = target
+        // One version per editing session: a later save amends the session's own version while it is the one this save
+        // starts from (never Save on top's, which is someone else's).
+        val from = onTopOf ?: startedFrom
+        val (using, send) = saveSession.save(from, System.currentTimeMillis())
         saving = true
         failure = null
         status = null
@@ -561,8 +572,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                     val writer = writer(vault)
                     val (folder, listed) = writer.editTarget(file, destination)
                     bytes to (if (listed == null) TextSaved.Stale(null)
-                    else TextSave.version(bytes, listed, folder, onTopOf ?: startedFrom, TextSave.runs(writer, SaveRunJournal.of(context)),
-                        stillOn = { session.live(token) }))
+                    else TextSave.version(bytes, listed, folder, from, TextSave.runs(writer, SaveRunJournal.of(context)),
+                        stillOn = { session.live(token) }, session = send))
                 }
             }
             if (sessionRefused(result.exceptionOrNull())) {
@@ -580,6 +591,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                         if (destination?.holds(done.item) == true) {
                             target = done.item
                             startedFrom = done.versionId
+                            saveSession = using.saved(done.versionId, System.currentTimeMillis())
                         }
                         markWith(done.item, done.versionId)
                         // The person's own version now: its own verdict speaks.
@@ -634,6 +646,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 if (TextEditing.same(buffer, text)) removeDraft(file)
                 target = made.file
                 startedFrom = if (destination?.holds(made.file) == true) made.versionId else null
+                // The copy's file starts a session of its own: its first save after this is a new version of it.
+                saveSession = SaveSession()
                 markWith(made.file, made.versionId)
                 contentUnknown = false
                 savedText = text

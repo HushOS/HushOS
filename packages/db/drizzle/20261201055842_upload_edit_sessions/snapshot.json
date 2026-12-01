@@ -1,0 +1,160 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "c0d2dcfe-7e75-4334-b675-2323a6b53b06",
+    "prevIds": ["0bf02950-c938-448c-be16-30a1238662c2"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_uploads", "edit_session_id"],
+            "writes": [
+                "s|col|public.drive_uploads.edit_session_id",
+                "n|col|public.drive_uploads.edit_session_id",
+                "e|col|public.drive_uploads.edit_session_id"
+            ],
+            "reads": ["n|tbl|public.drive_uploads", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_uploads", "edited_by"],
+            "writes": [
+                "s|col|public.drive_uploads.edited_by",
+                "n|col|public.drive_uploads.edited_by",
+                "e|col|public.drive_uploads.edited_by"
+            ],
+            "reads": ["n|tbl|public.drive_uploads", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_uploads", "amends_version_id"],
+            "writes": [
+                "s|col|public.drive_uploads.amends_version_id",
+                "n|col|public.drive_uploads.amends_version_id",
+                "e|col|public.drive_uploads.amends_version_id"
+            ],
+            "reads": ["n|tbl|public.drive_uploads", "n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_uploads",
+                "drive_uploads_edit_version_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_uploads_edit_version_idx",
+                "n|idx|public.drive_uploads_edit_version_idx",
+                "e|idx|public.drive_uploads_edit_version_idx",
+                "n|rel|public.drive_uploads_edit_version_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_uploads",
+                "n|sch|public",
+                "n|col|public.drive_uploads.version_id"
+            ]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_uploads"],
+            "writes": [
+                "s|ck|public.drive_uploads.drive_uploads_edit_session_whole",
+                "n|ck|public.drive_uploads.drive_uploads_edit_session_whole",
+                "e|ck|public.drive_uploads.drive_uploads_edit_session_whole",
+                "n|con|public.drive_uploads.drive_uploads_edit_session_whole"
+            ],
+            "reads": [
+                "n|tbl|public.drive_uploads",
+                "n|sch|public",
+                "n|col|public.drive_uploads.edit_session_id",
+                "n|col|public.drive_uploads.edited_by",
+                "n|col|public.drive_uploads.amends_version_id",
+                "n|col|public.drive_uploads.expected_version_id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "edit_session_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "edited_by",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "amends_version_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "drive_uploads_edit_version_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "version_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "edit_session_id is not null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "drive_uploads_edit_session_whole",
+                "value": "(\"edit_session_id\" is null) = (\"edited_by\" is null) and (\"amends_version_id\" is null or (\"edit_session_id\" is not null and \"expected_version_id\" is not null and \"amends_version_id\" = \"expected_version_id\"))",
+                "entityType": "checks"
+            }
+        }
+    ]
+}

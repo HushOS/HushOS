@@ -123,6 +123,9 @@ import {
     saveCopy,
     savedTarget,
     saveVersion,
+    sessionSave,
+    sessionSaved,
+    type EditSession,
     type EditTarget,
     type StartRun,
 } from '@/lib/editor/text-save';
@@ -1236,7 +1239,14 @@ export function TextEditor({
 
     /* After a save landed: the editor's text is the file's now, from that version on, as `bytes`. */
     const settled = useCallback(
-        (doc: Text, file: DriveNode, versionId: string | null, bytes: Uint8Array) => {
+        (
+            doc: Text,
+            file: DriveNode,
+            versionId: string | null,
+            bytes: Uint8Array,
+            /* A save's editing session from here (sessionSaved); a copy's file starts a new one. */
+            session?: EditSession,
+        ) => {
             const state = saveState.current;
             if (state) {
                 // Written in one line break from here on, unless the save sent the bytes it had.
@@ -1246,7 +1256,7 @@ export function TextEditor({
             // The version this save published, never one read from a listing afterwards (which may
             // already be someone else's). Unknown, the next save asks the stale question. A copy
             // is still signed from the version the text was read from, never this row.
-            target.current = savedTarget(target.current, file, versionId);
+            target.current = savedTarget(target.current, file, versionId, session);
             // The header names and marks `file` from here only if it lists this very version (a copy's row, as
             // located); a save's row from before it never does (lib/editor/editor-marks.ts nextRead).
             onRead(versionId, file);
@@ -1275,9 +1285,13 @@ export function TextEditor({
             if (askedToLeave()) return;
             const taken = token();
             const doc = current.state.doc;
-            const { file, startedFrom } = target.current;
+            const { file, startedFrom, session } = target.current;
             const state = saveState.current;
             if (!state) return;
+            // One version per editing session: a later save amends the session's own version, while
+            // it is the one this save starts from (never Save on top's, which is someone else's).
+            const from = onTopOf ?? startedFrom;
+            const { session: using, send } = sessionSave(session, from, Date.now());
             // In the file's encoding, byte order mark and line breaks; unchanged, the bytes it had.
             const bytes = saveBytes(state, doc.toString());
             // Half of a character can't be written as typed: nothing is saved, and the text stays.
@@ -1301,8 +1315,9 @@ export function TextEditor({
                     {
                         file: listed,
                         folder: listing.folder,
-                        startedFrom: onTopOf ?? startedFrom,
+                        startedFrom: from,
                         bytes,
+                        session: send,
                     },
                     { stillOn: () => live(taken) },
                 );
@@ -1311,7 +1326,13 @@ export function TextEditor({
                     setStale({ currentVersionId: result.currentVersionId });
                     return;
                 }
-                settled(doc, listed, result.versionId, bytes);
+                settled(
+                    doc,
+                    listed,
+                    result.versionId,
+                    bytes,
+                    sessionSaved(using, result.versionId, Date.now()),
+                );
                 landed = true;
                 setStatus(editorWords.saved);
             } catch (error) {

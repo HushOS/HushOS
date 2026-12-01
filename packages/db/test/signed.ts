@@ -117,6 +117,7 @@ export function beginUpload(
                   keyEpoch: number;
                   expectedVersionId: string | null;
                   expectedParentId?: string | null;
+                  editSession?: { id: string; amends: string | null } | null;
               };
         version: { id: string; contentKeyEnvelope: Buffer };
     },

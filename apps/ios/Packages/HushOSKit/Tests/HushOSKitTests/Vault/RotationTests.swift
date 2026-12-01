@@ -349,6 +349,8 @@ final class FakeDrive: @unchecked Sendable {
     private func inTrash(_ id: String) -> Bool { trashed.contains(id) || ancestors(of: id).contains { trashed.contains($0.id) } }
     /* A completion refused only because a key change re-keyed the file meanwhile (its version unchanged). */
     var rekeyAtComplete = false
+    /* Every amend a begin names is refused for the amend alone (409 `stale` with `amendRefused`), as past the hour. */
+    var refuseAmends = false
     /* A new file's completion filed under this envelope suite (one the device can't open), when set. */
     var landedSuite: Int?
     /* What aborts answer, in order, before the usual answer (a test's upload still finishing). */
@@ -582,6 +584,10 @@ final class FakeDrive: @unchecked Sendable {
             // Held to the folder its save checked (`expectedParentId`): `stale` once the file moved out of it, or is in the trash.
             if let parent = wire["expectedParentId"] as? String, nodes[nodeId]?.parentId != parent || inTrash(nodeId) {
                 return (409, ["code": "stale", "message": "This item changed since you last saw it. Refresh and try again."])
+            }
+            if refuseAmends, wire["amends"] is String {
+                return (409, ["code": "stale", "message": "This item changed since you last saw it. Refresh and try again.",
+                              "data": ["currentVersionId": nodes[nodeId]?.currentVersion?.id as Any? ?? NSNull(), "amendRefused": true]])
             }
             let suite = (sent["contentSuite"] as? NSNumber)?.uint32Value ?? 0
             guard let versionKind = try statement(version: sent["contentKeyEnvelope"] as? String ?? "", signature: sent["versionSignature"] as? String,

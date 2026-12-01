@@ -109,7 +109,7 @@ Images get **Convert**: to JPEG, PNG or WebP, optionally resized (longest side 1
 
 Editing and File tools write through one module over the transfer manager (`lib/drive/transfers/transfers.ts`, `packages/drive/src/transfers.ts`):
 
-- **A new version of the same file.** Editing's save, and page edits of one PDF. It is `enqueue` with `replaces` and the version the work started from. A version race must not quietly become a conflict copy here, as a dropped file does today. The save aborts and offers editing's choices: Save on top, Save as a copy, Open theirs (editing-design.md, "Someone else saved first"). Editing milestone 2's `versionOf`/`amends` contract replaces the client-side check when it lands.
+- **A new version of the same file.** Editing's save, and page edits of one PDF. It is `enqueue` with `replaces` and the version the work started from. A version race must not quietly become a conflict copy here, as a dropped file does today. The save aborts and offers editing's choices: Save on top, Save as a copy, Open theirs (editing-design.md, "Someone else saved first"). Since editing milestone 2a (editing-design.md, "As built: one version per session") the check is the server's: the begin names the version the work started from and the server's `stale` names the version current there; the device's own row no longer refuses anything.
 - **A new file in a folder.** File tools' main case, and editing's "Save as a copy". The name is the next free one in the destination (`nextName`), shown before saving and editable. Results never replace an existing file and never ask the drop's replace-or-keep question.
 
 What both modes add to the queue:
@@ -526,7 +526,7 @@ One sequence across both milestones, each step one pull request, ordered by what
 12. **File tools (f):** compress.
 13. **File tools (g):** tar and tar.gz.
 
-Editing milestone 2 (the CSV grid and the `versionOf`/`amends` server change) fits after step 9 and tightens page edits' stale check to the server's refusal; milestone 3 (images) comes after step 11. Steps 4, 6 and 8 and steps 5, 7, 9 and 10 touch different code and can be reviewed in parallel, one heavy verification run at a time.
+Editing milestone 2 (the CSV grid and the `versionOf`/`amends` server change) fits after step 9 and tightens page edits' stale check to the server's refusal (done in 2a, 2026-12-01); milestone 3 (images) comes after step 11. Steps 4, 6 and 8 and steps 5, 7, 9 and 10 touch different code and can be reviewed in parallel, one heavy verification run at a time.
 
 ## 9. Editors
 

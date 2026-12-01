@@ -148,6 +148,8 @@ class FakeDrive : AutoCloseable {
     @Volatile var moveSourceChangesAfterBegin = false
     /* Every upload begin's body, in order. */
     val begins = ArrayList<JSONObject>()
+    /* Every amend a begin names is refused for the amend alone (409 `stale` with `amendRefused`), as past the hour. */
+    @Volatile var refuseAmends = false
 
     /* `id` goes to the Trash, as the server keeps it: its parent's listing leaves it out, the trash listing has it. */
     fun trash(id: String) = synchronized(lock) { node(id).trashedAt = "2026-10-30T00:00:00Z"; bump(node(id)) }
@@ -792,13 +794,21 @@ class FakeDrive : AutoCloseable {
                 // A new version of a file at a key epoch it no longer has (a key change re-keyed it since): `stale`, as
                 // packages/db/src/drive.ts beginUpload answers.
                 body.optJSONObject("node")?.takeIf { it.optBoolean("existing") }?.let { n ->
-                    if (nodes[n.getString("id")]?.keyEpoch != n.getLong("keyEpoch"))
-                        return 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it.")
+                    // Every `stale` names the version current now (`currentVersionId`), null for a file gone from its folder.
+                    val current = nodes[n.getString("id")]?.version?.id
+                    fun stale(named: String?) = 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it.")
+                        .put("data", JSONObject().put("currentVersionId", named ?: JSONObject.NULL))
+                    if (nodes[n.getString("id")]?.keyEpoch != n.getLong("keyEpoch")) return stale(current)
                     // A version held to the folder its save checked (`expectedParentId`), as beginUpload answers: `stale` once moved
                     // or in the trash.
                     if (n.has("expectedParentId") && !n.isNull("expectedParentId") && nodes[n.getString("id")]?.let { held ->
                             held.parentId != n.getString("expectedParentId") || held.trashedAt != null || above(held).any { it.trashedAt != null } } != false)
+                        return stale(null)
+                    // The version the save started from, still current, as beginUpload checks it.
+                    if ((if (n.isNull("expectedVersionId")) null else n.getString("expectedVersionId")) != current) return stale(current)
+                    if (refuseAmends && n.has("amends") && !n.isNull("amends"))
                         return 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it.")
+                            .put("data", JSONObject().put("currentVersionId", current ?: JSONObject.NULL).put("amendRefused", true))
                 }
                 // A new file sealed under its folder's key as it is now, or `stale`.
                 body.optJSONObject("node")?.takeIf { !it.optBoolean("existing") && it.has("parentKeyEpoch") }?.let { n ->

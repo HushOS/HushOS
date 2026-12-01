@@ -119,6 +119,12 @@ export function harness(
          * `conflicted`, naming it, as packages/db does.
          */
         serverVersion?: () => string | null;
+        /*
+         * The begin's `stale` names the version current there (`{ currentVersionId }`), as a server
+         * with editing sessions does (docs/editing-design.md section 6). Off: as an older server,
+         * which names nothing.
+         */
+        staleNamesCurrent?: boolean;
         stash?: ReturnType<typeof fakeStash>;
         random?: () => number;
         offline?: () => boolean;
@@ -405,7 +411,14 @@ export function harness(
                 expected !== undefined &&
                 expected !== options.serverVersion()
             )
-                throw new DriveApiError('This item changed since you last saw it.', 'stale', 409);
+                throw new DriveApiError(
+                    'This item changed since you last saw it.',
+                    'stale',
+                    409,
+                    options.staleNamesCurrent
+                        ? { currentVersionId: options.serverVersion() }
+                        : undefined,
+                );
             const id = `up-${++nextUpload}`;
             const expiresAt = new Date(Date.now() + 3600_000).toISOString();
             server.uploads.set(id, {

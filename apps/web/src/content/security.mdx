@@ -390,6 +390,10 @@ An envelope moved to another folder, another version or another workspace fails 
             'Size',
             'The server records the size the store confirms for the encrypted object, which is padded (below); the file’s exact size is sealed in its envelope',
         ],
+        [
+            'Editing sessions',
+            'Every new version names a random session id, a fresh one unless it is saved from the editor. A later save in the same editing session replaces that session’s own version, so a long edit leaves one version and the one before the session stays as the earlier version. The server takes that only for a version the same account saved in the same session within the hour, while it is still the current one. In the step that saves the new version, the replaced one leaves the file’s history: its content-key envelope and signature are erased and its storage is given back. Its encrypted object is queued for deletion once no other version uses it: a copy of the file made between two saves shares that object, and it is queued only when the copy’s version goes too. A queued object is deleted from storage later, by a background job that runs every five minutes: one that an open or held report names stays until the report lets it go, and where the server keeps a replica, the primary copy goes once the replica holds it and the replica’s copy stays 30 days more, so that a mistaken deletion can be undone. So the server can tell that saves after the first came from one editing session, and that a version was replaced; never what changed',
+        ],
     ]}
 />
 

@@ -16,6 +16,8 @@ import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.trust.Prior
 import com.hushos.app.data.trust.copyVersionSignature
+import com.hushos.app.data.vault.AmendRefused
+import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.ResultLanded
 import com.hushos.app.data.vault.SaveRekeyed
@@ -94,6 +96,8 @@ class SaveRunTest {
         val aborted = ArrayList<String>()
         val uploads = ArrayList<Triple<String, Opened?, Prior?>>()
         val startedFrom = ArrayList<String?>()
+        /* The editing session each upload of a result named, in order. */
+        val sessions = ArrayList<EditSessionSave?>()
         var fresh: ((Opened) -> Opened?)? = null
         var listing: (() -> Unit)? = null
         val answers = ArrayDeque<(Int) -> Unit>()
@@ -150,11 +154,13 @@ class SaveRunTest {
             return Opened(NodeView("made-$name", "ws", folder.id, "folder", 1uL, 1uL, "", 1uL, "", null, null, null, null), NodeMetadata(name, null, null, null, emptyMap()))
         }
         override fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
-                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened {
+                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                                  editSession: EditSessionSave?): Opened {
             val n = ++count
             uploads.add(Triple(name, replacing, copy))
             folderEpochs += folder.node.keyEpoch
             this.startedFrom.add(startedFrom)
+            sessions.add(editSession)
             val nodeId = replacing?.id ?: "node-$n"
             open += "up-$n"
             beginning?.invoke()
@@ -438,6 +444,35 @@ class SaveRunTest {
             fresh = { null }
         }
         assertEquals(VersionSaved.Stale(null), SaveRun.start(gone, listOf(doc), emptyList(), journal(), pause = {}).version(byteArrayOf(1), doc, opened("f"), "v1", own))
+    }
+
+    /*
+     * One version per editing session (docs/editing-design.md section 3): an editor's version carries its session to the
+     * writer; an amend the server refuses for the amend alone (AmendRefused) is saved as a new version in the same session.
+     * A key that moved (SaveRekeyed) keeps the amend however often it comes: dropping it would publish a plain version,
+     * which purges the version from before the session. Fails if the session is dropped, a refused amend fails the save,
+     * or a key change loses the amend.
+     */
+    @Test
+    fun anAmendRefusedForTheAmendAloneIsSavedAsANewVersionAndAKeyChangeKeepsIt() {
+        val writer = FakeWriter().apply { answers.add { throw AmendRefused() } }
+        val doc = opened("doc", parent = "f", version = "v1")
+        val run = SaveRun.start(writer, listOf(doc), emptyList(), journal(), pause = {})
+        assertTrue(run.version(byteArrayOf(1), doc, opened("f"), "v1", own, editSession = EditSessionSave("session-1", "v1")) is VersionSaved.Saved)
+        assertEquals(listOf("session-1", "session-1"), writer.sessions.map { it?.id })
+        assertEquals(listOf("v1", null), writer.sessions.map { it?.amends })
+        val rekeyed = FakeWriter().apply {
+            answers.add { throw SaveRekeyed() }
+            answers.add { throw SaveRekeyed() }
+            fresh = { file -> opened(file.id, parent = "f", version = "v1") }
+        }
+        SaveRun.start(rekeyed, listOf(doc), emptyList(), journal(), pause = {})
+            .version(byteArrayOf(1), doc, opened("f"), "v1", own, editSession = EditSessionSave("session-1", "v1"))
+        assertEquals(listOf("v1", "v1", "v1"), rekeyed.sessions.map { it?.amends })
+        // A tool's version names none.
+        val tool = FakeWriter()
+        SaveRun.start(tool, listOf(doc), emptyList(), journal()).version(byteArrayOf(1), doc, opened("f"), "v1", own)
+        assertEquals(listOf<EditSessionSave?>(null), tool.sessions)
     }
 
     @Test
@@ -2237,12 +2272,16 @@ class SaveResultTest {
         val doc = vault.listChildren(server.root).single { it.id == id }
         val startedFrom = doc.node.currentVersion?.id
         assertNotNull(startedFrom)
-        // Older than what the file holds as this device listed it: stale before anything is begun.
+        // Older than what the file holds: refused by the server at begin, naming the version current there (never looked up
+        // again), and nothing begun.
+        val listings = server.requests.count { it.contains("/children") }
         val early = assertThrows(SaveStale::class.java) {
             vault.uploadResult("mine".toByteArray(), doc.name, null, server.root, doc, "an-older-version", copy = null)
         }
         assertEquals(startedFrom, early.currentVersionId)
-        assertFalse(server.requests.any { it.endsWith("drive/uploads") })
+        assertEquals(1, server.requests.count { it.endsWith("drive/uploads") })
+        assertEquals(listings, server.requests.count { it.contains("/children") })
+        assertEquals(0, server.begins.size)
         // Another device saves while this one's bytes go up: the completion is refused, aborted, and stale with theirs.
         server.beforeAnswer = { method, path -> if (method == "POST" && path.endsWith("/complete")) server.newVersion(id, "theirs".toByteArray()) }
         val raced = assertThrows(SaveStale::class.java) {
@@ -2400,6 +2439,58 @@ class SaveResultTest {
         assertEquals(server.root, edited.getString("expectedParentId"))
         assertEquals(server.root, ordinary.getString("expectedParentId"))
         assertEquals(edited.keys().asSequence().toSortedSet(), ordinary.keys().asSequence().toSortedSet())
+        // Each names an editing session of its own, amending nothing: a first save looks like any replacement.
+        assertTrue(edited.getString("editSessionId") != ordinary.getString("editSessionId"))
+        assertTrue(edited.isNull("amends") && ordinary.isNull("amends"))
+    }
+
+    /*
+     * One version per editing session (docs/editing-design.md section 6): an editor's later save names its session and the
+     * version it amends. Fails if either is not sent.
+     */
+    @Test
+    fun anEditorsLaterSaveNamesItsSessionAndTheVersionItAmends() {
+        val id = server.file(server.root, "doc.txt", "first".toByteArray())
+        val doc = vault.listChildren(server.root).single { it.id == id }
+        val first = doc.node.currentVersion!!.id
+        vault.uploadResult("edited".toByteArray(), doc.name, null, server.root, doc, first, copy = null,
+            editSession = EditSessionSave("8c1f1c6e-35b8-4f73-a4a5-0d1d0f1f0e01", first))
+        val node = server.begins.last().getJSONObject("node")
+        assertEquals("8c1f1c6e-35b8-4f73-a4a5-0d1d0f1f0e01", node.getString("editSessionId"))
+        assertEquals(first, node.getString("amends"))
+    }
+
+    /*
+     * An amend the server refuses for the amend alone (`amendRefused`) reaches the save run as AmendRefused, never as a key
+     * that moved (SaveRekeyed), which would keep sending the amend. Fails if the refusal is read as a key change.
+     */
+    @Test
+    fun anAmendRefusedForTheAmendAloneIsSaidSoNotTakenForAKeyChange() {
+        val id = server.file(server.root, "doc.txt", "first".toByteArray())
+        val doc = vault.listChildren(server.root).single { it.id == id }
+        val current = doc.node.currentVersion!!.id
+        server.refuseAmends = true
+        assertThrows(AmendRefused::class.java) {
+            vault.uploadResult("edited".toByteArray(), doc.name, null, server.root, doc, current, copy = null,
+                editSession = EditSessionSave("8c1f1c6e-35b8-4f73-a4a5-0d1d0f1f0e01", current))
+        }
+        server.refuseAmends = false
+        assertEquals(0, server.begins.size)
+    }
+
+    /*
+     * Whether the version a save started from is still current is the server's to say: a row this phone holds that is behind
+     * it (the version the editor just saved, not yet listed) is no reason to refuse. Fails if the vault refuses from its own
+     * row (the client-side check the server's replaced).
+     */
+    @Test
+    fun aRowBehindTheVersionTheSaveStartedFromIsNoReasonToRefuse() {
+        val id = server.file(server.root, "doc.txt", "first".toByteArray())
+        val doc = vault.listChildren(server.root).single { it.id == id }
+        server.newVersion(id, "mine, just saved".toByteArray())
+        val mine = server.node(id).version!!.id
+        vault.uploadResult("mine again".toByteArray(), doc.name, null, server.root, doc, mine, copy = null)
+        assertTrue(server.node(id).version!!.id != mine)
     }
 
     /*

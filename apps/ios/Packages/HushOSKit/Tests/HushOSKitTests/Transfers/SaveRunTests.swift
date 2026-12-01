@@ -32,6 +32,8 @@ actor FakeWriter: SaveRunWriter {
     var finished = Set<String>()
     var aborted: [String] = []
     var uploads: [(name: String, folder: String, replacing: String?, keyEpoch: UInt64?, startedFrom: String?, signing: (metadata: Signing, version: Signing))] = []
+    /* The editing session each upload of a result named, in order. */
+    var sessions: [EditSessionSave?] = []
     /* The destination's key epoch each upload and folder was sealed under, and each folder refresh. */
     var folderEpochs: [UInt64] = []
     var refreshes = 0
@@ -123,11 +125,13 @@ actor FakeWriter: SaveRunWriter {
     var landedAs: String?
     func set(landedAs: String?) { self.landedAs = landedAs }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
-                      signing: (metadata: Signing, version: Signing), onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                      signing: (metadata: Signing, version: Signing), editSession: EditSessionSave?,
+                      onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                       onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         count += 1
         let n = count
         uploads.append((name, folder.id, replacing?.id, replacing?.node.keyEpoch, startedFrom, signing))
+        sessions.append(editSession)
         folderEpochs.append(folder.node.keyEpoch)
         let nodeId = replacing?.id ?? "node-\(n)"
         open.insert("up-\(n)")
@@ -462,6 +466,40 @@ let own = SaveSources.ownWriting
         await gone.set(fresh: nil)
         let next = try await SaveRun.start(writer: gone, targets: [doc], results: [], journal: journal(), pause: { _ in })
         #expect(try await next.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: own) == .stale(currentVersionId: nil))
+    }
+
+    /*
+     * One version per editing session (docs/editing-design.md section 3): an editor's version carries its session to the
+     * writer; an amend the server refuses for the amend alone (AmendRefused) is saved as a new version in the same session.
+     * A key that moved (SaveRekeyed, at begin or at completion) keeps the amend however often it comes: dropping it would
+     * publish a plain version, which purges the version from before the session. Fails if the session is dropped on the way,
+     * a refused amend fails the save, or a key change loses the amend.
+     */
+    @Test func anAmendRefusedForTheAmendAloneIsSavedAsANewVersionAndAKeyChangeKeepsIt() async throws {
+        let writer = FakeWriter()
+        await writer.answer { _ in throw AmendRefused() }
+        let doc = opened("doc", parent: "f", version: "v1")
+        let run = try await SaveRun.start(writer: writer, targets: [doc], results: [], journal: journal(), pause: { _ in })
+        let saved = try await run.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: own,
+                                          editSession: EditSessionSave(id: "session-1", amends: "v1"))
+        guard case .saved = saved else { Issue.record("not saved: \(saved)"); return }
+        let sessions = await writer.sessions
+        #expect(sessions.map { $0?.id } == ["session-1", "session-1"])
+        #expect(sessions.map { $0?.amends } == ["v1", nil])
+
+        let rekeyed = FakeWriter()
+        await rekeyed.answer { _ in throw SaveRekeyed() }
+        await rekeyed.answer { _ in throw SaveRekeyed() }
+        await rekeyed.set(fresh: opened("doc", parent: "f", version: "v1"))
+        let again = try await SaveRun.start(writer: rekeyed, targets: [doc], results: [], journal: journal(), pause: { _ in })
+        _ = try await again.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: own,
+                                    editSession: EditSessionSave(id: "session-1", amends: "v1"))
+        #expect(await rekeyed.sessions.map { $0?.amends } == ["v1", "v1", "v1"])
+        // A tool's version names none.
+        let tool = FakeWriter()
+        let other = try await SaveRun.start(writer: tool, targets: [doc], results: [], journal: journal())
+        _ = try await other.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: own)
+        #expect(await tool.sessions == [nil])
     }
 
     /* A journal file it can't read is never written over or removed: the other runs' rows in it stay, and writes are refused. */
@@ -2088,7 +2126,7 @@ extension OnFakeDrive {
         }
 
         /*
-         * A new version of G whose work started at an older version: stale before anything is begun. Another
+         * A new version of G whose work started at an older version: refused by the server at begin, stale. Another
          * device saving before begin: refused at begin, stale. Another saving while the parts went up: the
          * completion is refused, the upload aborted, and stale with theirs. Fails if any lands over theirs.
          */
@@ -2120,6 +2158,65 @@ extension OnFakeDrive {
             #expect(server.completed.isEmpty)
             #expect(server.aborted.count == 1)
             #expect(server.nodes[server.g]?.currentVersion?.id == atCompletion.id)
+        }
+
+        /*
+         * Every new version names an editing session (docs/editing-design.md section 6): an editor's own, with the version it
+         * amends, and any other a fresh one of its own, so a first save looks like any replacement. Fails if the session or
+         * the amend is not sent, or if an ordinary replacement names none (an editor's save would then stand out).
+         */
+        @Test func anEditorsSaveNamesItsSessionAndAnyOtherNewVersionAFreshOne() async throws {
+            let server = try FakeDrive()
+            let vault = try await vault(server)
+            let b = try await vault.children(of: server.root).first { $0.id == server.b }!
+            let g = try await vault.children(of: server.b).first { $0.id == server.g }!
+            let first = g.node.currentVersion!.id
+            _ = try await vault.uploadResult(Data([1]), name: g.name, mime: nil, in: b.id, replacing: g, startedFrom: first, signing: (.own, .own),
+                                             editSession: EditSessionSave(id: "8c1f1c6e-35b8-4f73-a4a5-0d1d0f1f0e01", amends: first))
+            let saved = try await vault.children(of: server.b).first { $0.id == server.g }!
+            _ = try await vault.uploadResult(Data([2]), name: g.name, mime: nil, in: b.id, replacing: saved,
+                                             startedFrom: saved.node.currentVersion!.id, signing: (.own, .own))
+            let nodes = server.begins.compactMap { $0["node"] as? [String: Any] }
+            #expect(nodes.count == 2)
+            #expect(nodes.first?["editSessionId"] as? String == "8c1f1c6e-35b8-4f73-a4a5-0d1d0f1f0e01")
+            #expect(nodes.first?["amends"] as? String == first)
+            let fresh = try #require(nodes.last?["editSessionId"] as? String)
+            #expect(UUID(uuidString: fresh) != nil && fresh != "8c1f1c6e-35b8-4f73-a4a5-0d1d0f1f0e01")
+            #expect(nodes.last?["amends"] is NSNull)
+        }
+
+        /*
+         * An amend the server refuses for the amend alone (`amendRefused`) reaches the save run as AmendRefused, never as a
+         * key that moved (SaveRekeyed), which would keep sending the amend. Fails if the refusal is read as a key change.
+         */
+        @Test func anAmendRefusedForTheAmendAloneIsSaidSoNotTakenForAKeyChange() async throws {
+            let server = try FakeDrive()
+            let vault = try await vault(server)
+            let b = try await vault.children(of: server.root).first { $0.id == server.b }!
+            let g = try await vault.children(of: server.b).first { $0.id == server.g }!
+            server.refuseAmends = true
+            let current = g.node.currentVersion!.id
+            await #expect(throws: AmendRefused()) {
+                _ = try await vault.uploadResult(Data([1]), name: g.name, mime: nil, in: b.id, replacing: g, startedFrom: current,
+                                                 signing: (.own, .own), editSession: EditSessionSave(id: "session-1", amends: current))
+            }
+            #expect(server.begins.isEmpty)
+        }
+
+        /*
+         * Whether the version a save started from is still current is the server's to say: a row this phone holds that is
+         * behind it (the version the editor just saved, not yet listed) is no reason to refuse. Fails if the vault refuses
+         * from its own row (the client-side check the server's replaced).
+         */
+        @Test func aRowBehindTheVersionTheSaveStartedFromIsNoReasonToRefuse() async throws {
+            let server = try FakeDrive()
+            let vault = try await vault(server)
+            let b = try await vault.children(of: server.root).first { $0.id == server.b }!
+            let g = try await vault.children(of: server.b).first { $0.id == server.g }!
+            let mine = newer(server)
+            replaceVersion(server, mine)
+            _ = try await vault.uploadResult(Data([1]), name: g.name, mime: nil, in: b.id, replacing: g, startedFrom: mine.id, signing: (.own, .own))
+            #expect(server.completed.count == 1)
         }
 
         /*

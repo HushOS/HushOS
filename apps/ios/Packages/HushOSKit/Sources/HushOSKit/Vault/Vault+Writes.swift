@@ -732,7 +732,8 @@ extension Vault {
      */
     private func begin(source: PlainSource, name: String, mime: String?, parentId: String, replacing given: Opened?, thumbnailBytes: UInt32,
                        signing: (metadata: Signing, version: Signing), attributes: [String: String] = [:], waited: Bool = false,
-                       moveOf: MoveSource? = nil, expected: String?? = nil, keepName: Bool = false, held: NodeRef? = nil) async throws -> Begun {
+                       moveOf: MoveSource? = nil, expected: String?? = nil, keepName: Bool = false, held: NodeRef? = nil,
+                       editSession: EditSessionSave? = nil) async throws -> Begun {
         _ = try await loadWorkspace()
         var replacing = given
         // The folder the replaced file was written into, as the caller named it: taken before a family's look again
@@ -799,6 +800,10 @@ extension Vault {
             // file moved away since, at begin or before completion, publishes nothing (stale, or conflicted with no version).
             // An editor's save and an ordinary replacement send the same, so the server can't tell them apart.
             nodeInput["expectedParentId"] = expectedParent
+            // And every new version names an editing session (docs/editing-design.md section 6): an editor's own, with the
+            // session's version it amends, else a fresh one, so only an amend (a session's later save) says it is an edit.
+            nodeInput["editSessionId"] = editSession?.id ?? UUID().uuidString.lowercased()
+            nodeInput["amends"] = editSession?.amends ?? NSNull()
             // A new version has a new size and date; the sealed metadata says so too, as the lists read it.
             final = keepName ? replacing.metadata
                 : NodeMetadata(name: replacing.metadata.name, mime: mime ?? replacing.metadata.mime, size: plaintextSize, modified: modified,
@@ -971,12 +976,13 @@ extension Vault {
         source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?,
         thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String],
         moveOf: MoveSource?, expected: String?? = nil, keepName: Bool = false, onBegun: @Sendable (BegunIds) throws -> Void = { _ in },
-        onCompleting: @Sendable (String) throws -> Void = { _ in }, progress: @Sendable (Double) -> Void, held: NodeRef? = nil
+        onCompleting: @Sendable (String) throws -> Void = { _ in }, progress: @Sendable (Double) -> Void, held: NodeRef? = nil,
+        editSession: EditSessionSave? = nil
     ) async throws -> Opened {
         return try await writing {
             let begun = try await begin(source: source, name: name, mime: mime, parentId: parentId, replacing: replacing,
                                         thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: signing, attributes: attributes, moveOf: moveOf,
-                                        expected: expected, keepName: keepName, held: held)
+                                        expected: expected, keepName: keepName, held: held, editSession: editSession)
             // A result's run writes these ids down first: if it can't, nothing is sent and the reservation goes.
             do {
                 try onBegun(BegunIds(workspaceId: begun.workspaceId, uploadId: begun.uploadId, nodeId: begun.nodeId, versionId: begun.versionId))
@@ -1057,17 +1063,19 @@ extension Vault {
      * A result a tool or an editor produced (the save path, SaveRuns.swift), uploaded from memory: its
      * plaintext is never written to disk, and nothing keeps it to resume. As a new version
      * (`replacing`) it never becomes a conflict copy: unless `startedFrom` is still the file's current
-     * version, at begin and at completion, it throws `SaveStale` naming the version current now, its
-     * reservation released.
+     * version on the server, at begin and at completion, it throws `SaveStale` naming the version current
+     * now, its reservation released. `editSession`: an editor's session and the session's own version this
+     * save amends (docs/editing-design.md section 3).
      */
     public func uploadResult(
         _ bytes: Data, name: String, mime: String?, in parentId: String, replacing: Opened?, startedFrom: String?,
         thumbnail: Data? = nil, signing: (metadata: Signing, version: Signing), modified: Date = Date(),
         onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in }, onCompleting: @escaping @Sendable (String) throws -> Void = { _ in },
-        progress: @Sendable (Double) -> Void = { _ in }, held: NodeRef? = nil
+        progress: @Sendable (Double) -> Void = { _ in }, held: NodeRef? = nil, editSession: EditSessionSave? = nil
     ) async throws -> Opened {
         try await uploadProduced(.memory(bytes, modified: modified), name: name, mime: mime, in: parentId, replacing: replacing, startedFrom: startedFrom,
-                                 thumbnail: thumbnail, signing: signing, onBegun: onBegun, onCompleting: onCompleting, progress: progress, held: held)
+                                 thumbnail: thumbnail, signing: signing, onBegun: onBegun, onCompleting: onCompleting, progress: progress, held: held,
+                                 editSession: editSession)
     }
 
     /*
@@ -1090,18 +1098,17 @@ extension Vault {
         _ source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?, startedFrom: String?,
         thumbnail: Data?, signing: (metadata: Signing, version: Signing),
         onBegun: @escaping @Sendable (BegunIds) throws -> Void, onCompleting: @escaping @Sendable (String) throws -> Void,
-        progress: @Sendable (Double) -> Void, held: NodeRef?
+        progress: @Sendable (Double) -> Void, held: NodeRef?, editSession: EditSessionSave? = nil
     ) async throws -> Opened {
-        if let replacing, replacing.node.currentVersion?.id != startedFrom {
-            throw SaveStale(currentVersionId: replacing.node.currentVersion?.id)
-        }
+        // Whether `startedFrom` is still current is the server's to say, at begin and at completion: never this phone's row,
+        // which may be behind a save it just made.
         let begun = BegunBox()
         do {
             return try await upload(source: source, name: name, mime: mime, in: parentId, replacing: replacing,
                                     thumbnail: thumbnail, signing: signing, attributes: [:], moveOf: nil,
                                     expected: replacing == nil ? nil : .some(startedFrom), keepName: true,
                                     onBegun: { ids in begun.ids = ids; try onBegun(ids) }, onCompleting: onCompleting, progress: progress,
-                                    held: held)
+                                    held: held, editSession: replacing == nil ? nil : editSession)
         } catch let landed as UploadLanded {
             // Completed on the server, though this process can't file its row now: a save that landed, answered with the
             // node the completion named and the record it was sealed with (Android's result path), never a failure that

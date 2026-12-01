@@ -357,6 +357,14 @@ export type UploadNodeInput =
           expectedVersionId: string | null;
           /* An editor's save: the folder it checked the file in. The server refuses the version once the file moved. */
           expectedParentId?: string | null;
+          /*
+           * A save from an editing session (docs/editing-design.md section 6): the session's random
+           * id, and the session's own version this save amends (`expectedVersionId`). The server
+           * refuses an amend `stale` unless that version is current, this account's, made in this
+           * session within the hour.
+           */
+          editSessionId?: string | null;
+          amends?: string | null;
       };
 
 /* Either way a fresh envelope, signed over the version where it lands (the sibling's id, if so). */

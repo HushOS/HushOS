@@ -577,6 +577,11 @@ export type ProducedVersion = {
     folder: DriveNode;
     /* The version the work started from: a different one current at saving is `stale`. */
     startedFrom: string | null;
+    /*
+     * An editor's save: its editing session, and the session's own version it amends (null: a new
+     * version). Absent for a tool's result (docs/editing-design.md section 3).
+     */
+    editSession?: { id: string; amends: string | null };
     bytes: Uint8Array | Uint8Array[];
     /* What it was made from (its signature is theirs, the weakest), or OWN_WRITING. */
     sources: ResultSources;
@@ -1003,6 +1008,7 @@ function createRun(
         extra: {
             replaces?: DriveNode;
             startedFrom?: string | null;
+            editSession?: { id: string; amends: string | null };
             onVersion?: (versionId: string | null) => void;
             onQueued?: (transferId: string) => void;
         },
@@ -1032,6 +1038,9 @@ function createRun(
                     signAs: resultSignatures(sources),
                     produced: {
                         ...(extra.replaces ? { startedFrom: extra.startedFrom ?? null } : {}),
+                        ...(extra.replaces && extra.editSession
+                            ? { editSession: { ...extra.editSession } }
+                            : {}),
                         onBegun: ({ uploadId, nodeId, workspaceId }) => {
                             if (stopped || !current()) return;
                             // Begun in another workspace than the run's (a re-look that moved it):
@@ -1402,6 +1411,7 @@ function createRun(
                 return (await enqueue('version', file, result.folder, result.sources, {
                     replaces: result.file,
                     startedFrom: result.startedFrom,
+                    ...(result.editSession && { editSession: result.editSession }),
                 })) as VersionSaved;
             });
         },

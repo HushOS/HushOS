@@ -43,6 +43,11 @@ struct TextEditorScreen: View {
     @State private var target: Opened?
     @State private var startedFrom: String?
     /*
+     * The editing session's saves (SaveSession): a later save amends the session's own version, so a long edit leaves one
+     * version. A new one with every version opened and every copy.
+     */
+    @State private var saveSession = SaveSession()
+    /*
      * The row the text's bytes were read from: a copy is signed as it is (an Unverified file's copy stays Unverified). Set
      * only when a version is opened; a save or a copy moves `target` on, and the copy's row (which may already carry someone
      * else's version) never stands in for it.
@@ -580,7 +585,7 @@ struct TextEditorScreen: View {
         case .readOnly(let reason, let text): held = .readOnly(reason, text)
         case .loading, .failed: return
         }
-        let state = EditorState(held: held, loadFrom: loadFrom, target: target, startedFrom: startedFrom, source: source,
+        let state = EditorState(held: held, loadFrom: loadFrom, target: target, startedFrom: startedFrom, saveSession: saveSession, source: source,
                                 destination: destination, marked: marked, savedText: savedText, saveState: saveState,
                                 format: format, edited: edited, status: status, previewing: pane == .preview,
                                 askingLeave: confirmLeave, draft: draft, draftSession: draftSession, textSource: textSource)
@@ -601,6 +606,7 @@ struct TextEditorScreen: View {
         loadFrom = state.loadFrom
         target = state.target
         startedFrom = state.startedFrom
+        saveSession = state.saveSession
         source = state.source
         destination = state.destination
         marked = state.marked
@@ -687,6 +693,7 @@ struct TextEditorScreen: View {
             guard session.live(token, current: store.vault) else { return }
             target = file
             startedFrom = file.node.currentVersion?.id
+            saveSession = SaveSession()
             source = file
             destination = at
             marked = file
@@ -774,8 +781,13 @@ struct TextEditorScreen: View {
                 choosing = true
                 return
             }
-            let saved = try await TextSave.version(bytes, of: listed, in: folder, startedFrom: onTopOf ?? startedFrom,
-                                                   start: TextSave.runs(vault), stillOn: { @MainActor in stillOn(token) })
+            // One version per editing session: a later save amends the session's own version while it is the one this
+            // save starts from (never Save on top's, which is someone else's).
+            let from = onTopOf ?? startedFrom
+            let (using, send) = saveSession.save(from: from, at: Date())
+            let saved = try await TextSave.version(bytes, of: listed, in: folder, startedFrom: from,
+                                                   start: TextSave.runs(vault), session: send,
+                                                   stillOn: { @MainActor in stillOn(token) })
             guard stillOn(token) else { return }
             switch saved {
             case .stale(let current):
@@ -788,6 +800,7 @@ struct TextEditorScreen: View {
                 if destination?.holds(landed) == true {
                     target = landed
                     startedFrom = versionId
+                    saveSession = using.saved(versionId, at: Date())
                     onSaved(landed)
                 }
                 if TextEditing.speaksFor(landed, versionId: versionId, at: destination) { marked = landed }
@@ -835,6 +848,8 @@ struct TextEditorScreen: View {
             if TextEditing.same(editor.text, text) { removeDraft(of: file) }
             target = made.file
             startedFrom = destination?.holds(made.file) == true ? made.versionId : nil
+            // The copy's file starts a session of its own: its first save after this is a new version of it.
+            saveSession = SaveSession()
             if TextEditing.speaksFor(made.file, versionId: made.versionId, at: destination) { marked = made.file }
             contentUnknown = false
             savedText = text
@@ -1046,6 +1061,7 @@ struct EditorState {
     let loadFrom: Opened?
     let target: Opened
     let startedFrom: String?
+    let saveSession: SaveSession
     let source: Opened?
     let destination: EditDestination
     let marked: Opened?

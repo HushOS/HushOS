@@ -2211,14 +2211,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * A result a tool or an editor produced (the save path, SaveRuns.kt), uploaded from memory: its plaintext is never
      * written to disk, and nothing keeps it to resume. As a new version (`replacing`) it never becomes a conflict copy:
-     * unless `startedFrom` is still the file's current version, at begin and at completion, it throws SaveStale naming
-     * the version current now, its reservation released.
+     * unless `startedFrom` is still the file's current version on the server, at begin and at completion, it throws
+     * SaveStale naming the version current now, its reservation released. `editSession`: an editor's session and the
+     * session's own version this save amends (docs/editing-design.md section 3).
      */
     fun uploadResult(bytes: ByteArray, name: String, mime: String?, parentId: String, replacing: Opened?, startedFrom: String?,
                      copy: Prior?, thumbnail: ByteArray? = null, modified: Long = System.currentTimeMillis(),
                      onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {}, progress: (Float) -> Unit = {},
-                     held: Opened? = null): Opened =
-        uploadProduced(Plain.InMemory(bytes, modified), name, mime, parentId, replacing, startedFrom, copy, thumbnail, onBegun, onCompleting, progress, held)
+                     held: Opened? = null, editSession: EditSessionSave? = null): Opened =
+        uploadProduced(Plain.InMemory(bytes, modified), name, mime, parentId, replacing, startedFrom, copy, thumbnail, onBegun, onCompleting, progress, held,
+            editSession)
 
     /*
      * A new file a tool streams as it makes it (an extracted file too large to hold, EntryStream), uploaded as a result is:
@@ -2235,12 +2237,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     private fun uploadProduced(plain: Plain, name: String, mime: String?, parentId: String, replacing: Opened?, startedFrom: String?,
                                copy: Prior?, thumbnail: ByteArray?, onBegun: (BegunIds) -> Unit, onCompleting: (String) -> Unit,
-                               progress: (Float) -> Unit, held: Opened?): Opened {
-        if (replacing != null && replacing.node.currentVersion?.id != startedFrom) throw SaveStale(replacing.node.currentVersion?.id)
+                               progress: (Float) -> Unit, held: Opened?, editSession: EditSessionSave? = null): Opened {
+        // Whether `startedFrom` is still current is the server's to say, at begin and at completion: never this phone's row,
+        // which may be behind a save it just made.
         try {
             return writing {
                 uploadInside(plain, name, mime, parentId, replacing, thumbnail, copy, emptyMap(), "", null, progress,
-                    expected = replacing?.let { Expected(startedFrom) }, onBegun = onBegun, onCompleting = onCompleting, result = true, held = held)
+                    expected = replacing?.let { Expected(startedFrom) }, onBegun = onBegun, onCompleting = onCompleting, result = true, held = held,
+                    editSession = if (replacing != null) editSession else null)
             }
         } catch (error: ApiError) {
             // Begin refused `stale`, or completion `conflict` (aborted there, its room released). A new file refused so was only
@@ -2248,6 +2252,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // its folder, or someone else's version current, is stale (never a new file where it was); the same version is only
             // its key having moved, sealed afresh. A family's key-change refusal (KeyChangeConflict) is waited out by the run.
             if (error is KeyChangeConflict || error.status != 409 || (error.code != "stale" && error.code != "conflict")) throw error
+            // An editing session's amend refused for the amend alone (its version still current): never a key that moved,
+            // so never looked up and sealed again with the amend; the save run saves a new version instead.
+            if (error.code == "stale" && error.data?.optBoolean("amendRefused") == true) throw AmendRefused()
             // A completion's `conflicted` only (finishCompleting): "This upload was cancelled" is a 409 `conflict` too.
             val conflicted = error.code == "conflict" && error.data?.optBoolean("conflicted") == true
             if (error.code == "conflict" && !conflicted) throw error
@@ -2255,8 +2262,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 if (conflicted) throw SaveRekeyed()
                 throw error
             }
-            val current = servedNode(parentId, replacing.node.workspaceId, replacing.id) ?: throw SaveStale(null)
-            if (current.currentVersion?.id != startedFrom) throw SaveStale(current.currentVersion?.id)
+            // The version current now as the server named it (`currentVersionId`, null for a file gone from its folder), or,
+            // from a server that doesn't, as it lists the folder.
+            val named = error.data?.takeIf { it.has("currentVersionId") }
+            val current = if (named != null) {
+                if (named.isNull("currentVersionId")) throw SaveStale(null)
+                named.getString("currentVersionId")
+            } else (servedNode(parentId, replacing.node.workspaceId, replacing.id) ?: throw SaveStale(null)).currentVersion?.id
+            if (current != startedFrom) throw SaveStale(current)
             throw SaveRekeyed()
         }
     }
@@ -2293,7 +2306,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private fun uploadInside(plain: Plain, name: String, mime: String?, parentId: String, replacing: Opened?, thumbnail: ByteArray?, copy: Prior?,
                              attributes: Map<String, String>, job: String, moveOf: MoveOf?, progress: (Float) -> Unit,
                              expected: Expected? = null, onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
-                             result: Boolean = false, held: Opened? = null): Opened {
+                             result: Boolean = false, held: Opened? = null, editSession: EditSessionSave? = null): Opened {
         // The folder written into: `held`, a save run's checked destination, as the very row it names (workspace and all),
         // never looked up again by id (which answers with the own Drive's row first); else the folder its id resolves to.
         fun destination(): Opened = if (held != null) nodes.row(held.node.workspaceId, held.id) ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
@@ -2336,6 +2349,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // moved away since, at begin or before completion, publishes nothing (stale, or conflicted with no version). An
             // editor's save and an ordinary replacement send the same, so the server can't tell them apart.
             nodeInput.put("expectedParentId", held?.id ?: replacing.node.parentId ?: parentId)
+            // And every new version names an editing session (docs/editing-design.md section 6): an editor's own, with the session's
+            // version it amends, else a fresh one, so only an amend (a session's later save) says it is an edit.
+            nodeInput.put("editSessionId", editSession?.id ?: java.util.UUID.randomUUID().toString())
+                .put("amends", editSession?.amends ?: JSONObject.NULL)
             metadata = replacing.metadata
         } else {
             val parent = destination()
@@ -2615,6 +2632,19 @@ class SaveStale(val currentVersionId: String?) : Exception("Someone else saved a
 
 /* An upload refused only because a key change reached its file or folder while it went up: looked up again and sealed afresh. */
 class SaveRekeyed : Exception("This file’s keys changed while it was saving.")
+
+/*
+ * An editor's save in an editing session (docs/editing-design.md section 3): the session's random id, and the session's own
+ * version this save amends (null: a new version). The server takes an amend only while that version is current, this
+ * account's, made in this session within the hour.
+ */
+data class EditSessionSave(val id: String, val amends: String?)
+
+/*
+ * A begin's amend refused for the amend alone (409 `stale` with `amendRefused`): the editing session's version is still
+ * current but no longer takes an amend (past the hour). The save run saves a new version in the same session instead.
+ */
+class AmendRefused : Exception("This editing session’s version can no longer be amended.")
 
 /*
  * A tool's result whose completion named another item than the one written: it may have landed, but there is nothing here

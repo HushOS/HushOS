@@ -189,10 +189,17 @@ export type EnqueueInput = {
 
 export type Produced = {
     /*
-     * For a new version (with `replaces`): the version the work started from, checked against
-     * the file as held before begin, and by the server at begin and at completion.
+     * For a new version (with `replaces`): the version the work started from, checked by the
+     * server at begin and at completion (never against the file as this device holds it).
      */
     startedFrom?: string | null;
+    /*
+     * For a new version saved from an editor (docs/editing-design.md section 3): its editing
+     * session, and the session's own version this save amends (null: a new version). The server
+     * refuses an amend `stale` unless that version is still current, this account's, made in this
+     * session within the hour; one it refuses for that (`amendRefused`) is saved as a new version.
+     */
+    editSession?: { id: string; amends: string | null };
     /*
      * The server's ids once begin lands, before any byte is sent: the run's journal row keeps
      * them, so a closed tab's next open can abort the upload and delete a node it published.
@@ -1446,11 +1453,10 @@ export function createTransferManager(options: TransferManagerOptions) {
             let prepared: CryptoResults['driveUploadPrepare'];
             try {
                 if (u.replaces) {
-                    // A produced version whose file already moved on, as this device holds it, is
-                    // stale before anything is sealed; the server checks again at begin.
-                    const current = u.replaces.currentVersion?.id ?? null;
-                    if (u.produced && current !== expectedOf(u))
-                        throw new StaleVersionError(current);
+                    // A produced version names the version its work started from, and the server
+                    // decides at begin and at completion whether that is still current: never this
+                    // device's listing, which may be behind a save it just made.
+                    const session = u.produced?.editSession;
                     node = {
                         existing: true,
                         id: u.replaces.id,
@@ -1460,6 +1466,10 @@ export function createTransferManager(options: TransferManagerOptions) {
                         // moved, at begin and at completion. Every replacement says so, an editor's
                         // save and an ordinary one alike, so the server can't tell them apart.
                         expectedParentId: parent.id,
+                        // And every replacement names an editing session: a fresh one when it isn't
+                        // an editor's, so only a later save of a session (an amend) says it is one.
+                        editSessionId: session?.id ?? crypto.randomUUID(),
+                        amends: session?.amends ?? null,
                     };
                     u.keyEpoch = u.replaces.keyEpoch;
                 } else {
@@ -1556,14 +1566,48 @@ export function createTransferManager(options: TransferManagerOptions) {
                 beginning.set(u, { workspaceId, answer });
                 begun = await request;
             } catch (error) {
-                // A produced version the server found stale: named by the version current now.
+                // An amend the session's version no longer takes (the server says so: its version
+                // is still the one this save started from): saved as a new version after it, in the
+                // same session, at once. Asked before any key-change wait, which it isn't.
+                const session = u.produced?.editSession;
+                if (
+                    u.replaces &&
+                    session?.amends &&
+                    isStale(error) &&
+                    ((error as DriveApiError).data as { amendRefused?: unknown } | undefined)
+                        ?.amendRefused === true
+                ) {
+                    u.produced!.editSession = { ...session, amends: null };
+                    continue;
+                }
+                // A produced version the server found stale naming another version than the one its
+                // work started from (or none: gone from its folder): someone else's save, whatever key
+                // change this upload waited out before. The save's choices, never another wait.
+                const named = (error as DriveApiError).data as
+                    | { currentVersionId?: string | null }
+                    | undefined;
+                if (
+                    u.produced &&
+                    u.replaces &&
+                    isStale(error) &&
+                    named &&
+                    'currentVersionId' in named &&
+                    (named.currentVersionId ?? null) !== expectedOf(u)
+                )
+                    throw new StaleVersionError(named.currentVersionId ?? null);
+                // A produced version the server found stale: named by the version current now,
+                // as the server says it (`currentVersionId`), or as looked up afresh when it doesn't.
                 if (u.produced && u.replaces && isStale(error) && u.keyChangePauses === 0) {
-                    const stale = await staleOrSame(u, error);
+                    const stale = await staleOrSame(
+                        u,
+                        error,
+                        (error as DriveApiError).data as { currentVersionId?: unknown } | undefined,
+                    );
                     if (stale instanceof StaleVersionError) throw stale;
                     if (u.generation !== generation) return;
                     // Only its key moved, its version the same: never a version race. The file is
-                    // looked up again and sealed afresh under the keys found, once; a second such
-                    // refusal (or no way to look) is a failure, never `stale`.
+                    // looked up again and sealed afresh under the keys found, once, its amend kept;
+                    // a second such refusal (or no way to look) is a failure, never `stale`.
                     if (keyOnlyLooked || !openNodes || !u.queued) throw new Error(KEY_MOVED);
                     keyOnlyLooked = true;
                     u.lookAgain = true;

@@ -249,6 +249,44 @@ public struct EditDestination: Equatable, Sendable {
     public func close() { closed = true }
 }
 
+/*
+ * An editing session's saves (docs/editing-design.md section 3; the web's text-save.ts EditSession): a random id, the
+ * version its last save published (nil before one, or when it couldn't be told) and when. The first save in a session is a
+ * new version; a later one amends the session's version while it is still the one the save starts from. Ten minutes without
+ * a save ends a session: the next save starts a new one. Opening a version (Open theirs included) and a copy start one too.
+ */
+public struct SaveSession: Equatable, Sendable {
+    public let id: String
+    public let version: String?
+    public let savedAt: Date?
+
+    /* How long a session lasts without a save; the server takes an amend for an hour. */
+    public static let idle: TimeInterval = 10 * 60
+
+    public init(id: String = UUID().uuidString.lowercased(), version: String? = nil, savedAt: Date? = nil) {
+        self.id = id
+        self.version = version
+        self.savedAt = savedAt
+    }
+
+    /*
+     * What a save from `startedFrom` at `now` sends: the session it is in (this one, or a new one once ten minutes passed
+     * since the last save) and the session's version it amends, only ever the version the save starts from. Save on top
+     * starts from someone else's version: a new version in the same session, which the saves after it amend.
+     */
+    public func save(from startedFrom: String?, at now: Date) -> (session: SaveSession, send: EditSessionSave) {
+        let idle = version != nil && savedAt.map { now.timeIntervalSince($0) >= Self.idle } == true
+        let using = idle ? SaveSession() : self
+        let amends = using.version != nil && using.version == startedFrom ? using.version : nil
+        return (using, EditSessionSave(id: using.id, amends: amends))
+    }
+
+    /* After a save in this session published `versionId` at `now`: the version the next save amends. */
+    public func saved(_ versionId: String?, at now: Date) -> SaveSession {
+        SaveSession(id: id, version: versionId, savedAt: now)
+    }
+}
+
 /* What a save did: a new version, or someone else's version is current (nil: the file is gone). */
 public enum TextSaved: Equatable, Sendable {
     /* `versionId`: the version this save published, as minted; nil when not known (the next save then asks the stale question). */
@@ -295,10 +333,12 @@ public enum TextSave {
 
     /*
      * Save, and Save on top: a new version of `file` holding `bytes` (SaveState.bytes), unless the file
-     * moved on from `startedFrom` (Save on top passes the version current now). Planned as those bytes
+     * moved on from `startedFrom` (Save on top passes the version current now); in an editing session
+     * (`session`, SaveSession.save) a later save amends the session's version. Planned as those bytes
      * with no thumbnail, signed as the person's own writing.
      */
     public static func version(_ bytes: Data, of file: Opened, in folder: Opened, startedFrom: String?, start: Start,
+                               session: EditSessionSave? = nil,
                                stillOn: @Sendable () async -> Bool = { true },
                                pause: (@Sendable (Int) async -> Void)? = nil) async throws -> TextSaved {
         // Asked last thing before the run starts: a save whose session ended uploads nothing.
@@ -309,7 +349,8 @@ public enum TextSave {
             if let pause { await end(run, pause: pause) } else { await end(run) }
             throw TextEditing.SessionEnded()
         }
-        let saved = try await run.version(bytes, of: file, in: folder, startedFrom: startedFrom, sources: .ownWriting, mime: file.metadata.mime)
+        let saved = try await run.version(bytes, of: file, in: folder, startedFrom: startedFrom, sources: .ownWriting, mime: file.metadata.mime,
+                                          editSession: session)
         if let pause { await end(run, pause: pause) } else { await end(run) }
         switch saved {
         case .saved(let landed, let versionId): return .saved(landed, versionId: versionId)
