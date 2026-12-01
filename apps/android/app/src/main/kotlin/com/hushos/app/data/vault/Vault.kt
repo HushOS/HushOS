@@ -1618,10 +1618,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
         nodes.remove(workspaceId, id)
     }
 
-    /* Every page of a folder, every key along the way opened; parents first, folders before files. */
-    fun listChildren(folderId: String, workspaceId: String? = null): List<Opened> {
+    /*
+     * Every page of a folder, every key along the way opened; parents first, folders before files. `fromServer`: never the
+     * catalogue, which may be behind the server (Compress must hold every file the folder holds now).
+     */
+    fun listChildren(folderId: String, workspaceId: String? = null, fromServer: Boolean = false): List<Opened> {
         // The catalogue answers first when it can, so a folder draws before the server is asked: only this account's own.
-        if (workspaceId == null || workspaceId.equals(this.workspaceId, ignoreCase = true)) catalogueChildren(folderId)?.let { return it }
+        if (!fromServer && (workspaceId == null || workspaceId.equals(this.workspaceId, ignoreCase = true))) catalogueChildren(folderId)?.let { return it }
         // The workspace asked for (a family folder's), never one guessed by id alone.
         val ws = workspaceId ?: workspaceOf(folderId)
         var after: String? = null

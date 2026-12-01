@@ -24,6 +24,8 @@ enum NodeAction: Identifiable {
     case editPages([Opened])
     /* Extract a zip into a new folder beside it. */
     case extract(Opened)
+    /* Compress a selection into a zip beside it. */
+    case compress([Opened])
 
     var id: String {
         switch self {
@@ -38,6 +40,7 @@ enum NodeAction: Identifiable {
         case .onePdf(let items): return "pdf-" + items.map(\.id).joined(separator: ",")
         case .editPages(let items): return "pages-" + items.map(\.id).joined(separator: ",")
         case .extract(let item): return "extract-\(item.id)"
+        case .compress(let items): return "compress-" + items.map(\.id).joined(separator: ",")
         }
     }
 }
@@ -107,6 +110,7 @@ private struct NodeActionSheets: ViewModifier {
                 case .onePdf(let items): ImagesPdfSheet(images: items).environment(store)
                 case .editPages(let items): PdfPagesSheet(files: items).environment(store)
                 case .extract(let item): ExtractSheet(archive: item).environment(store)
+                case .compress(let items): CompressSheet(items: items).environment(store)
                 case .info(let item): InfoSheet(item: item, open: { next in action = next }).environment(store)
                 case .report(let item):
                     ReportSheet(item: item, from: store.mounts.first { $0.share.workspaceId == item.node.workspaceId }?.share.granter.name) { category, reason, email in
@@ -248,6 +252,10 @@ struct NodeMenu: View {
             // A new folder beside it: only where this person may add one.
             if Extract.takes(item) && store.mayEdit(item) {
                 Button("Extract", systemImage: "archivebox") { action = .extract(item) }
+            }
+            // A zip beside it: only where this person may add one.
+            if Compress.takes([item]) && store.mayEdit(item) {
+                Button("Compress", systemImage: "doc.zipper") { action = .compress([item]) }
             }
         }
         Section {

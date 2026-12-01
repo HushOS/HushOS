@@ -372,6 +372,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         dropStep()
         // An extraction (or its look) begun under the vault this sign-in replaces ends, and nothing of it is shown after.
         endExtract()
+        endCompress()
         // So are new words still held, and this phone's own change: a sign-in by any road ends both.
         heldWords = null
         signingInAfterWords = false
@@ -653,6 +654,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endImagesPdf()
         endPdfPages()
         endExtract()
+        endCompress()
         approvals.clear()
         showingOwnWords = false
         contactStep = null
@@ -984,6 +986,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endImagesPdf()
         endPdfPages()
         endExtract()
+        endCompress()
         approvals.clear()
         showingOwnWords = false
         contactStep = null
@@ -1026,6 +1029,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endImagesPdf()
         endPdfPages()
         endExtract()
+        endCompress()
         approvals.clear()
         showingOwnWords = false
         contactStep = null
@@ -2309,6 +2313,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         filesAppChanged()
         endArchive()
         endExtract()
+        endCompress()
         endTextEdit()
         _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin, accountDeleted = true)
     }
@@ -2822,6 +2827,112 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (_extractRun.value.running && extractJob?.isActive == true) return
         extractJob?.cancel()
         _extractRun.value = ExtractRun()
+    }
+
+    /*
+     * Compress's walk and run (data/transfers/Compress.kt), held here and not by its sheet, so a rotation or a fold keeps
+     * them: the selection walked (what the zip will hold), its folder and name, then the run's progress, what to say when it
+     * failed or stopped, and done. A session's end stops the run (its clean-up removes what was made) and drops all of it.
+     */
+    data class CompressRun(
+        val walked: com.hushos.app.data.transfers.Compress.Walked? = null,
+        val folder: Opened? = null,
+        val name: String? = null,
+        val running: Boolean = false,
+        val progress: com.hushos.app.data.transfers.Compress.Progress? = null,
+        val failure: String? = null,
+        val done: Boolean = false,
+    )
+    private val _compressRun = kotlinx.coroutines.flow.MutableStateFlow(CompressRun())
+    val compressRun: kotlinx.coroutines.flow.StateFlow<CompressRun> = _compressRun
+    private var compressJob: kotlinx.coroutines.Job? = null
+    private var compressSession = 0
+
+    private fun endCompress() {
+        compressSession++
+        compressJob?.cancel()
+        compressJob = null
+        _compressRun.value = CompressRun()
+    }
+
+    /* The sheet's look at `items`: the folder they are in, the zip's name there, and what it will hold, or why it is refused. */
+    fun walkForCompress(items: List<Opened>) {
+        if (compressJob?.isActive == true && _compressRun.value.running) return
+        val opening = vault ?: return
+        val session = compressSession
+        val signedIn = Shared.session(context)
+        compressJob?.cancel()
+        _compressRun.value = CompressRun()
+        compressJob = viewModelScope.launch {
+            val result = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                    val (folder, _) = writer.editTarget(items.first())
+                    val taken = opening.listChildren(folder.id, folder.node.workspaceId).map { it.name.lowercase() }.toSet()
+                    val name = com.hushos.app.data.transfers.UploadNames.freeName(com.hushos.app.data.transfers.Compress.zipName(items, folder), taken)
+                    Triple(folder, name, com.hushos.app.data.transfers.Compress.walk(opening, items))
+                }
+            }
+            if (session != compressSession) return@launch
+            result.onSuccess { (folder, name, walked) -> _compressRun.value = CompressRun(walked = walked, folder = folder, name = name) }
+                .onFailure { error ->
+                    if (sessionGone(error, signedIn)) return@onFailure
+                    if (error is kotlinx.coroutines.CancellationException) return@onFailure
+                    _compressRun.value = CompressRun(failure = (error as? com.hushos.app.data.transfers.CompressRefused)?.message
+                        ?: (error as? com.hushos.app.data.families.FamilyFailure)?.message
+                        ?: com.hushos.app.data.transfers.SaveRuns.reason(error) ?: com.hushos.core.toolFailedMessage())
+                }
+        }
+    }
+
+    /* Compresses what was walked into a zip named `name` beside it; the run cleans up after a Stop or a failure, and says how it ended. */
+    fun startCompress(name: String) {
+        val now = _compressRun.value
+        val folder = now.folder ?: return
+        val walked = now.walked ?: return
+        if (compressJob?.isActive == true) return
+        val opening = vault ?: return
+        val session = compressSession
+        val signedIn = Shared.session(context)
+        _compressRun.value = now.copy(running = true, progress = null, failure = null)
+        compressJob = viewModelScope.launch {
+            var stopped: com.hushos.app.data.transfers.SaveRunStopped? = null
+            val result = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                    com.hushos.app.data.transfers.Compress.run(writer, opening, com.hushos.app.data.transfers.SaveRunJournal.of(context),
+                        walked, folder, name, progress = { progress ->
+                            if (session == compressSession) _compressRun.update { it.copy(progress = progress) }
+                        }, stopped = { stopped = it })
+                }
+            }
+            if (session != compressSession) return@launch
+            result.onSuccess { made ->
+                refresh(folder.id)
+                notify("Saved “${made.name}”.")
+                _compressRun.value = CompressRun(done = true)
+            }.onFailure { error ->
+                if (sessionGone(error, signedIn)) return@onFailure
+                val said = if (error is kotlinx.coroutines.CancellationException) stopped?.message ?: com.hushos.app.data.transfers.SaveRuns.CANCELLED
+                else (error as? com.hushos.app.data.transfers.CompressRefused)?.message
+                    ?: (error as? com.hushos.app.data.families.FamilyFailure)?.message
+                    ?: com.hushos.app.data.transfers.SaveRuns.reason(error)
+                    ?: (error as? com.hushos.app.data.transfers.ToolFailed)?.message
+                    ?: com.hushos.core.toolFailedMessage()
+                _compressRun.update { it.copy(running = false, progress = null, failure = said) }
+            }
+        }
+    }
+
+    fun stopCompress() {
+        if (_compressRun.value.running) compressJob?.cancel()
+    }
+
+    /* The sheet went: a walk is stopped and forgotten; a run still going keeps going until it ends or is stopped. */
+    fun forgetCompress() {
+        if (_compressRun.value.running && compressJob?.isActive == true) return
+        compressJob?.cancel()
+        _compressRun.value = CompressRun()
     }
 
     /*

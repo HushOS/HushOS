@@ -645,6 +645,9 @@ private struct SelectBar: View {
                 // Extract: one zip, in a folder this person may add to.
                 Button("Extract", systemImage: "archivebox") { if let one { action = .extract(one) }; done() }
                     .disabled(one == nil || one.map { !Extract.takes($0) || !store.mayEdit($0) } ?? true)
+                // Compress: any selection, into a zip in the folder they are in, where this person may add one.
+                Button("Compress", systemImage: "doc.zipper") { action = .compress(items); done() }
+                    .disabled(!Compress.takes(items) || !items.allSatisfy { store.mayEdit($0) })
             } label: {
                 label("More", "ellipsis")
             }

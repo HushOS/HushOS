@@ -3,6 +3,7 @@ package com.hushos.app.ui.drive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Transform
 import androidx.compose.runtime.retain.retain
 import androidx.activity.compose.BackHandler
@@ -256,6 +257,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     var convertingMany by retain { mutableStateOf<List<Opened>?>(null) }
     var pdfMany by retain { mutableStateOf<List<Opened>?>(null) }
     var pagesMany by retain { mutableStateOf<List<Opened>?>(null) }
+    var compressingMany by retain { mutableStateOf<List<Opened>?>(null) }
     var taggingMany by retain { mutableStateOf<List<Opened>?>(null) }
     var colouringMany by retain { mutableStateOf<List<Opened>?>(null) }
     var selectMenu by remember { mutableStateOf(false) }
@@ -351,6 +353,10 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 if (owner != Owner.VIEW) DropdownMenuItem(text = { Text("Extract") }, leadingIcon = { Icon(Icons.Outlined.Unarchive, null) },
                                     enabled = one != null && com.hushos.app.data.transfers.Extract.takes(one) && mayEditText(model, state, one),
                                     onClick = { selectMenu = false; one?.let { sheetSelects = false; sheetFor = it to ItemSheet.EXTRACT }; clearSelection() })
+                                // Compress: the selection into a zip beside it.
+                                if (owner != Owner.VIEW) DropdownMenuItem(text = { Text("Compress") }, leadingIcon = { Icon(Icons.Outlined.FolderZip, null) },
+                                    enabled = com.hushos.app.data.transfers.Compress.takes(chosen) && chosen.all { mayEditText(model, state, it) },
+                                    onClick = { selectMenu = false; compressingMany = chosen; clearSelection() })
                                 if (owner != Owner.VIEW) DropdownMenuItem(text = { Text("Colour") }, leadingIcon = { Icon(Icons.Outlined.Palette, null) }, enabled = chosen.isNotEmpty() && chosen.all { it.isFolder },
                                     onClick = { selectMenu = false; colouringMany = chosen; clearSelection() })
                                 if (owner != Owner.ME && !family) DropdownMenuItem(text = { Text("Save a copy to my files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty(),
@@ -535,6 +541,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     convertingMany?.let { items -> ConvertSheet(onePdf = { convertingMany = null; pdfMany = items }, dismiss = { convertingMany = null }) }
     pdfMany?.let { items -> ImagesPdfSheet(model, state, items) { pdfMany = null } }
     pagesMany?.let { items -> PdfPagesSheet(model, state, items) { pagesMany = null } }
+    compressingMany?.let { items -> com.hushos.app.ui.viewers.CompressSheet(model, state, items) { compressingMany = null } }
     taggingMany?.let { items -> ItemTagsSheet(model, state, items) { taggingMany = null } }
     colouringMany?.let { items -> FolderColourDialog(items, onPick = { model.recolour(items, it); colouringMany = null }, onDismiss = { colouringMany = null }) }
     sheetFor?.let { (item, open) ->

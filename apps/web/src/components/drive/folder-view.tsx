@@ -160,6 +160,11 @@ const ExtractDialog = lazy(() =>
         default: m.ExtractDialog,
     })),
 );
+const CompressDialog = lazy(() =>
+    import('@/components/drive/dialogs/compress-dialog').then((m) => ({
+        default: m.CompressDialog,
+    })),
+);
 const ImagesPdfDialog = lazy(() =>
     import('@/components/drive/dialogs/images-pdf-dialog').then((m) => ({
         default: m.ImagesPdfDialog,
@@ -560,6 +565,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     const [pdfImages, setPdfImages] = useState<DriveNode[] | null>(null);
     const [pdfPages, setPdfPages] = useState<DriveNode[] | null>(null);
     const [extracting, setExtracting] = useState<DriveNode | null>(null);
+    const [compressing, setCompressing] = useState<DriveNode[] | null>(null);
     // Tag colours are this workspace's; a shared item's tags read by name alone.
     const registry = useQuery({ ...tagsQueryOptions, enabled: !area }).data ?? null;
     const [trashing, setTrashing] = useState(false);
@@ -614,7 +620,8 @@ export function FolderView({ folderId }: { folderId: string }) {
         // One PDF's and Edit pages' dialogs: Delete or Enter there acts on their controls, never the files behind.
         pdfImages !== null ||
         pdfPages !== null ||
-        extracting !== null;
+        extracting !== null ||
+        compressing !== null;
     const enabled = !dialogOpen;
     const page = folderLink(here, folderId);
     function showPreview(node: DriveNode | null, replace = false) {
@@ -1388,6 +1395,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         onImagesPdf: setPdfImages,
         onPdfPages: setPdfPages,
         onExtract: setExtracting,
+        onCompress: setCompressing,
     };
     /*
      * A node's menu: its own actions, or the selection's when it is part of one. A family
@@ -1412,6 +1420,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             onImagesPdf: canAdd && !waiting ? actions.onImagesPdf : null,
             onPdfPages: canAdd && !waiting ? actions.onPdfPages : null,
             onExtract: canAdd && !waiting ? actions.onExtract : null,
+            onCompress: canAdd && !waiting ? actions.onCompress : null,
         });
     }
 
@@ -1821,6 +1830,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                     onImagesPdf={canAdd && !waiting ? setPdfImages : null}
                     onPdfPages={canAdd && !waiting ? setPdfPages : null}
                     onExtract={canAdd && !waiting ? setExtracting : null}
+                    onCompress={canAdd && !waiting ? setCompressing : null}
                 />
             )}
             {folder && (
@@ -1840,6 +1850,30 @@ export function FolderView({ folderId }: { folderId: string }) {
                             void import('@/lib/extract/make').then(({ extractArchive }) => {
                                 if (toolRunRows.epoch() !== from) return;
                                 void extractArchive(queryClient, { archive, folder, password });
+                            });
+                        }}
+                    />
+                </Suspense>
+            )}
+            {folder && compressing && (
+                <Suspense fallback={null}>
+                    <CompressDialog
+                        folder={folder}
+                        folderTitle={folder.parentId === null ? null : folder.name}
+                        nodes={compressing}
+                        onOpenChange={(open) => !open && setCompressing(null)}
+                        onCompress={({ walked, name }) => {
+                            clear();
+                            // A lock while the engine loads drops this start before it names anything.
+                            const from = toolRunRows.epoch();
+                            void import('@/lib/compress/make').then(({ compressSelection }) => {
+                                if (toolRunRows.epoch() !== from) return;
+                                void compressSelection(queryClient, {
+                                    folder,
+                                    folderName: crumbName(folder),
+                                    walked,
+                                    name,
+                                });
                             });
                         }}
                     />
