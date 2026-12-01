@@ -1,0 +1,30 @@
+packages/crypto/src/drive/reports.ts
+  s_ee6287ea0126aa::t_0c450ac40eefd9 28-29
+apps/web/src/content/security.mdx
+  s_ee6287ea0126aa::t_63dfd60778d8e6 505
+  s_ee6287ea0126aa::t_46ff1b3de6adcf 564
+  s_ee6287ea0126aa::t_669d142e606a18 618
+docs/drive-design.md
+  s_ee6287ea0126aa::t_04ab12280aaf59 124-125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "37bd34951981da940abd4a78741d5b7b11c13331",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  },
+  "sessions": {
+    "s_ee6287ea0126aa": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fdc86c65-f9b2-455e-a46e-67058b23d9aa",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
