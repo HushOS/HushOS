@@ -42,3 +42,9 @@ test('a stream past its bound is refused, through each of its filters', () => {
         8 << 20,
     );
 });
+
+test('an empty filter array is no filter at all, as pdf-lib takes it', () => {
+    expect(boundedDecode(stream(text, []), 1 << 20)).toEqual(text);
+    // And still held to its bound.
+    expect(() => boundedDecode(stream(text, []), 16)).toThrow(TooInflated);
+});

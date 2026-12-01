@@ -119,12 +119,16 @@ fn every_fixture_reads_as_expected_json_says() {
     let expected = expected();
     let files = expected["files"].as_array().unwrap();
     assert!(files.len() >= 15);
+    let mut refused_wrongly = Vec::new();
     for file in files {
         let name = file["file"].as_str().unwrap();
         let outcome = file["outcome"].as_str().unwrap();
         let result = pdf_inspect(fixture(name), control());
         if outcome != "ok" {
-            assert_eq!(result, Err(PdfToolsError::Refused { code: outcome.into() }), "{name}");
+            // Every refusal checked before any fails, so one run names each fixture read wrongly.
+            if result != Err(PdfToolsError::Refused { code: outcome.into() }) {
+                refused_wrongly.push(format!("{name}: {result:?}, not {outcome}"));
+            }
             continue;
         }
         let read = result.unwrap_or_else(|error| panic!("{name}: {error:?}"));
@@ -141,6 +145,7 @@ fn every_fixture_reads_as_expected_json_says() {
             "{name}"
         );
     }
+    assert!(refused_wrongly.is_empty(), "{refused_wrongly:#?}");
 }
 
 #[test]

@@ -200,10 +200,11 @@ public enum PdfPages {
                                       space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { return nil }
-        // The CropBox clipped to the MediaBox, as the core sizes it; one that misses the MediaBox shows the MediaBox.
+        // The CropBox clipped to the MediaBox, as the core sizes it; only one that misses the MediaBox (nothing
+        // left) shows the MediaBox. A crop narrower than a point is still the crop: /UserUnit can make it wide.
         let media = cgPage.getBoxRect(.mediaBox)
         let crop = cgPage.getBoxRect(.cropBox).intersection(media)
-        let box = crop.isNull || crop.width < 1 || crop.height < 1 ? media : crop
+        let box = crop.isNull || crop.isEmpty ? media : crop
         let (w, h) = (box.width, box.height)
         let turned = rotate == 90 || rotate == 270
         let scale = CGFloat(width) / (turned ? h : w)

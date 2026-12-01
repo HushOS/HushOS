@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PDFArray, PDFDict, PDFDocument, PDFName } from '@cantoo/pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFRef } from '@cantoo/pdf-lib';
 import { usedNames, type Category } from './content';
 import { describe, expect, test, vi } from 'vitest';
 import expected from '../../../../../e2e/fixtures/pdfs/expected.json';
@@ -242,4 +242,20 @@ test('every fixture read carries the canary the end-to-end plaintext checks look
     // A fixture that stopped carrying it would make every plaintext check pass over nothing.
     for (const file of expected.files.filter((f) => f.outcome === 'ok'))
         expect(contains(fixture(file.file), text(expected.canary)), file.file).toBe(true);
+});
+
+test('a parsed PDF keeps its object and cross-reference streams compressed, never the unpacked copies', async () => {
+    // object-streams.pdf: every dictionary in object stream 20, the cross-reference stream 21. Each is
+    // unpacked to be read, then the document holds the compressed one again: a merge holds every source.
+    const bytes = fixture('object-streams.pdf');
+    const pdf = await readPdf(bytes);
+    for (const number of [20, 21]) {
+        const kept = pdf.context.lookup(PDFRef.of(number));
+        expect(kept, `object ${number}`).toBeInstanceOf(PDFRawStream);
+        const stream = kept as PDFRawStream;
+        expect(stream.dict.lookup(PDFName.of('Filter'))).toBe(PDFName.of('FlateDecode'));
+        expect(contains(bytes, stream.contents)).toBe(true);
+    }
+    // And what was inside is all there: three pages read from the object stream.
+    expect(pdf.pages).toHaveLength(3);
 });

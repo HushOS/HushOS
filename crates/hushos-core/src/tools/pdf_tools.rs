@@ -290,19 +290,23 @@ fn box_of(doc: &Document, value: Option<&Object>) -> Option<[f64; 4]> {
     Some([v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
 }
 
+/* Letter, as a box: what readers take for a page with no MediaBox anywhere above it. */
+const DEFAULT_BOX: [f64; 4] = [0.0, 0.0, DEFAULT_SIZE.0, DEFAULT_SIZE.1];
+
 /*
  * What a reader shows of a page, as pdf.js, PDFKit and PdfRenderer draw it: the CropBox clipped to the
- * MediaBox. The MediaBox alone without a CropBox or when the two don't meet; Letter without a MediaBox.
+ * MediaBox (Letter without one, as pdf.js takes it before it clips). The MediaBox alone without a CropBox
+ * or when the two don't meet.
  */
 fn page_size(doc: &Document, media_box: Option<&Object>, crop_box: Option<&Object>) -> (f64, f64) {
-    let Some(media) = box_of(doc, media_box) else { return DEFAULT_SIZE };
+    let media = box_of(doc, media_box).unwrap_or(DEFAULT_BOX);
     let [x1, y1, x2, y2] = shown_box(doc, media_box, crop_box).unwrap_or(media);
     (x2 - x1, y2 - y1)
 }
 
-/* The CropBox clipped to the MediaBox, or None without both or when they don't meet. */
+/* The CropBox clipped to the MediaBox (Letter without one), or None without a CropBox or when they don't meet. */
 fn shown_box(doc: &Document, media_box: Option<&Object>, crop_box: Option<&Object>) -> Option<[f64; 4]> {
-    let media = box_of(doc, media_box)?;
+    let media = box_of(doc, media_box).unwrap_or(DEFAULT_BOX);
     let crop = box_of(doc, crop_box)?;
     let clipped =
         [crop[0].max(media[0]), crop[1].max(media[1]), crop[2].min(media[2]), crop[3].min(media[3])];
@@ -333,15 +337,17 @@ thread_local! {
 
 /*
  * lopdf's object filter, called for each object as it loads (on the loading thread: lopdf runs without
- * rayon here), before it unpacks an object stream: each object stream is counted against what is left
- * of the PDF's allowance, and one past it is dropped unread (the load is then refused). lopdf bounds each
- * stream alone; this bounds them all. Objects found inside object streams come back through here too,
- * and are kept as they are; a stream is never one of them, so the value handed back for a stream (which
- * lopdf discards for a top-level object) needn't be a copy.
+ * rayon here). Each object stream and cross-reference stream is counted against what is left of the PDF's
+ * allowance; an object stream past it is dropped unread, before lopdf unpacks it (the load is then
+ * refused). lopdf bounds each stream alone, and unpacks the cross-reference streams it follows before any
+ * object comes here, so those are charged as soon as their objects come by: this bounds them all
+ * together. Objects found inside object streams come back through here too, and are kept as they are; a
+ * stream is never one of them, so the value handed back for a stream (which lopdf discards for a
+ * top-level object) needn't be a copy.
  */
 fn count_inflation(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
     let Object::Stream(stream) = object else { return Some((id, object.clone())) };
-    if stream.dict.has_type(b"ObjStm") {
+    if stream.dict.has_type(b"ObjStm") || stream.dict.has_type(b"XRef") {
         let mut kept = true;
         INFLATION.with(|cell| {
             let Some(mut inflation) = cell.get() else { return };
@@ -367,39 +373,69 @@ fn count_inflation(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Objec
     Some((id, Object::Null))
 }
 
+/* The name a password hangs on, and what it is spelled as for the first look: as long, so no offset moves. */
+const ENCRYPT_NAME: &[u8] = b"/Encrypt";
+const ENCRYPT_HIDDEN: &[u8] = b"/HushEnc";
+
 /*
- * Parses `bytes`, refusing a password before anything else is looked at: by the trailer as written
- * (lopdf's metadata reader, which decrypts nothing), then by what loading found, since lopdf opens
- * a PDF whose user password is empty and takes /Encrypt out of the trailer it keeps. Each stream
- * lopdf unpacks is held to `max_stream`, and all the object streams together to `max_document`.
+ * Parses `bytes`, a password refused first (it takes precedence over every other refusal, as on the web).
+ * lopdf opens a PDF whose user password is empty while it loads it, unpacking its object streams outside
+ * the document's allowance, and its metadata reader unpacks with no allowance at all. So a PDF that names
+ * /Encrypt anywhere is first loaded with that name spelled otherwise: lopdf reads it as unencrypted,
+ * counted like any other, decrypting nothing, and the trailer it read says whether it had a password.
+ * Then the file as written: each stream lopdf unpacks held to `max_stream`, and all the object and
+ * cross-reference streams together to `max_document`.
  */
 fn load(bytes: &[u8], max_stream: u64, max_document: u64) -> Result<Document, PdfRefusal> {
-    if Document::load_metadata_mem(bytes).is_ok_and(|metadata| metadata.encrypted) {
-        return Err(PdfRefusal::Encrypted);
-    }
-    let mut doc = load_counted(bytes, max_stream, max_document, false)?;
-    // lopdf reads a file again from a scan of its objects when its cross-reference data leads to no page
-    // tree, but only for a load without a filter: so the counted load does the same here.
-    if doc.xref_recovery != Some(XrefRecovery::Reconstructed) && !page_tree_loaded(&doc) {
-        if let Ok(rebuilt) = load_counted(bytes, max_stream, max_document, true) {
-            if page_tree_loaded(&rebuilt) {
-                doc = rebuilt;
+    if bytes.windows(ENCRYPT_NAME.len()).any(|window| window == ENCRYPT_NAME) {
+        let mut probe = Zeroizing::new(bytes.to_vec());
+        let mut at = 0;
+        while let Some(found) = probe[at..].windows(ENCRYPT_NAME.len()).position(|w| w == ENCRYPT_NAME) {
+            probe[at + found..at + found + ENCRYPT_NAME.len()].copy_from_slice(ENCRYPT_HIDDEN);
+            at += found + ENCRYPT_NAME.len();
+        }
+        if let Ok((doc, _)) = read_counted(&probe, max_stream, max_document) {
+            if doc.trailer.has(&ENCRYPT_HIDDEN[1..]) {
+                return Err(PdfRefusal::Encrypted);
             }
         }
     }
+    let (doc, over) = read_counted(bytes, max_stream, max_document)?;
     if doc.trailer.has(b"Encrypt") || doc.encryption_state.is_some() {
         return Err(PdfRefusal::Encrypted);
+    }
+    if over {
+        return Err(PdfRefusal::TooComplex);
     }
     Ok(doc)
 }
 
-/* One load, its object streams counted by `count_inflation` from a fresh allowance. */
+/*
+ * One counted load, and whether it passed its allowance. lopdf reads a file again from a scan of its
+ * objects when its cross-reference data leads to no page tree, but only for a load without a filter: so
+ * the counted load does the same here, and a scan that passes the allowance says so rather than leaving
+ * the first, treeless load to be called damaged.
+ */
+fn read_counted(bytes: &[u8], max_stream: u64, max_document: u64) -> Result<(Document, bool), PdfRefusal> {
+    let (doc, over) = load_counted(bytes, max_stream, max_document, false)?;
+    if over || doc.xref_recovery == Some(XrefRecovery::Reconstructed) || page_tree_loaded(&doc) {
+        return Ok((doc, over));
+    }
+    match load_counted(bytes, max_stream, max_document, true) {
+        Ok((rebuilt, true)) => Ok((rebuilt, true)),
+        Ok((rebuilt, false)) if page_tree_loaded(&rebuilt) => Ok((rebuilt, false)),
+        Err(PdfRefusal::TooComplex) => Err(PdfRefusal::TooComplex),
+        _ => Ok((doc, false)),
+    }
+}
+
+/* One load, its object and cross-reference streams counted by `count_inflation` from a fresh allowance. */
 fn load_counted(
     bytes: &[u8],
     max_stream: u64,
     max_document: u64,
     rebuild: bool,
-) -> Result<Document, PdfRefusal> {
+) -> Result<(Document, bool), PdfRefusal> {
     let options = LoadOptions {
         max_decompressed_size: Some(max_stream as usize),
         filter: Some(count_inflation),
@@ -410,8 +446,8 @@ fn load_counted(
     let loaded = Document::load_mem_with_options(bytes, options);
     let over = INFLATION.with(|cell| cell.take()).is_some_and(|inflation| inflation.over);
     match loaded {
+        Ok(doc) => Ok((doc, over)),
         _ if over => Err(PdfRefusal::TooComplex),
-        Ok(doc) => Ok(doc),
         Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. })) => {
             Err(PdfRefusal::TooComplex)
         }
@@ -1155,6 +1191,13 @@ fn build(
         if let Some(resources) = resources {
             let pruned = pruned_resources(&copier.source.doc, resources, node.leaf.get(b"Contents").ok())?;
             leaf.set("Resources", copier.value(&pruned, &mut out, 0)?);
+        }
+        // A page needs a MediaBox: one without any above it gets the Letter readers took it for.
+        if !leaf.has(b"MediaBox") {
+            leaf.set(
+                "MediaBox",
+                Object::Array(DEFAULT_BOX.iter().map(|v| Object::Real(*v as f32)).collect()),
+            );
         }
         leaf.set("Type", Object::Name(b"Page".to_vec()));
         leaf.set("Rotate", Object::Integer(page.rotate as i64));

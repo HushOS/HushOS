@@ -97,7 +97,12 @@ export function boundedDecode(stream: PDFRawStream, limit: number): Uint8Array {
             : filter instanceof PDFArray
               ? filter.asArray().map((item) => dict.context.lookup(item))
               : [];
-    if (filter !== undefined && filter !== PDFNull && filters.length === 0)
+    if (
+        filter !== undefined &&
+        filter !== PDFNull &&
+        !(filter instanceof PDFName) &&
+        !(filter instanceof PDFArray)
+    )
         throw new Error('A stream’s /Filter is neither a name nor an array.');
     let data = stream.contents;
     if (filters.length === 0 && data.length > limit) throw new TooInflated();

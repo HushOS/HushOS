@@ -239,17 +239,19 @@ class PdfPagesTest {
 
     @Test
     fun saveAsImagesHoldsItsPixelsToTheHeap() {
-        // A 256 MB heap: a page's PNG may take twelve bytes a pixel of it while made, so 22,369,621 pixels, under
-        // the core's 40 million. A roomy heap keeps the core's.
-        assertEquals(22_369_621uL, PdfPages.limits(8L shl 30, 256L shl 20).imagesMaxPixels)
+        // A 256 MB heap holds the PDFs read (a third of it, at most) and a sixth kept back for the app: a page's PNG
+        // may take twelve bytes a pixel of what is left while made, so 11,184,810 pixels. A roomy heap keeps the
+        // core's 40 million.
+        assertEquals(11_184_810uL, PdfPages.limits(8L shl 30, 256L shl 20).imagesMaxPixels)
         assertEquals(40_000_000uL, PdfPages.limits(8L shl 30, 1L shl 30).imagesMaxPixels)
-        // 300 dpi Letter (8.4 million) fits a 192 MB heap; A3 at 300 dpi (17.4 million) is refused there before drawing.
+        // A 192 MB heap: Letter at 150 dpi (2.1 million) fits; at 300 dpi (8.4 million) it is refused before drawing.
         val small = PdfPages.limits(8L shl 30, 192L shl 20).imagesMaxPixels.toLong()
-        val letter = com.hushos.core.PdfInspection(listOf(com.hushos.core.PdfPage(612.0, 792.0, 0u), com.hushos.core.PdfPage(842.0, 1191.0, 0u)), false, false, false)
-        assertEquals(listOf(2550 to 3300), PdfPages.imagePlan(listOf(plan(0, 0, 0)), listOf(letter), 300u, small))
+        assertEquals(8_388_608L, small)
+        val letter = com.hushos.core.PdfInspection(listOf(com.hushos.core.PdfPage(612.0, 792.0, 0u)), false, false, false)
+        assertEquals(listOf(1275 to 1650), PdfPages.imagePlan(listOf(plan(0, 0, 0)), listOf(letter), 150u, small))
         try {
-            PdfPages.imagePlan(listOf(plan(0, 1, 0)), listOf(letter), 300u, small)
-            fail("an A3 page past a small heap's share was planned")
+            PdfPages.imagePlan(listOf(plan(0, 0, 0)), listOf(letter), 300u, small)
+            fail("a page past a small heap's share was planned")
         } catch (_: ImagesPdfRefused) {
         }
     }

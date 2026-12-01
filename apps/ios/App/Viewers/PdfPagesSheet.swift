@@ -348,7 +348,9 @@ private actor PageDrawer {
     init(data: [Data]) { self.data = data }
 
     func draw(source: Int, page: Int, rotate: UInt32, width: Int, height: Int) -> CGImage? {
-        guard data.indices.contains(source) else { return nil }
+        // Asked for by a thumbnail that has since gone (scrolled away, turned again, the sheet closed): this
+        // runs in that thumbnail's task, so a request queued behind others opens and draws nothing.
+        guard !Task.isCancelled, data.indices.contains(source) else { return nil }
         if documents[source] == nil { documents[source] = PDFDocument(data: data[source]) }
         guard let document = documents[source] else { return nil }
         return PdfPages.draw(document, page: page, rotate: rotate, width: width, height: height)

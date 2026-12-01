@@ -539,6 +539,81 @@ def inflate_document():
     return bomb([50, 50, 50])
 
 
+def inflate_xref():
+    """Three cross-reference streams in one /Prev chain, 50 MiB each unpacked (their rows, then zeros),
+    deflated twice: every one within 64 MiB, past 128 MiB together."""
+    pdf, _ = simple([LETTER])
+    out, offsets = pdf.body()
+    size = 23
+    previous = None
+    for number in (20, 21, 22):
+        offsets[number] = len(out)
+        rows = bytearray()
+        for n in range(size):
+            if n in offsets:
+                rows += struct.pack(">BIH", 1, offsets[n], 0)
+            else:
+                rows += struct.pack(">BIH", 0, 0, 65535 if n == 0 else 0)
+        data = bytes(rows) + bytes(50 * MiB - len(rows))
+        prev = f" /Prev {previous}" if previous is not None else ""
+        out += f"{number} 0 obj\n".encode()
+        out += stream(
+            f"/Type /XRef /Size {size} /W [1 4 2] /Root 1 0 R /Info 4 0 R{prev} /Filter [/FlateDecode /FlateDecode]".encode(),
+            zlib.compress(zlib.compress(data, 9), 9),
+        )
+        out += b"\nendobj\n"
+        previous = offsets[number]
+    out += f"startxref\n{previous}\n%%EOF\n".encode()
+    return bytes(out), None
+
+
+def encrypted_inflating():
+    """A password (encrypted.pdf's) and an object stream unpacking past 64 MiB: the password is said."""
+    data, _ = encrypted()
+    head = b"90 0\n"
+    packed = zlib.compress(zlib.compress(head + b"null" + b" " * (65 * MiB), 9), 9)
+    body = (
+        b"30 0 obj\n"
+        + stream(f"/Type /ObjStm /N 1 /First {len(head)} /Filter [/FlateDecode /FlateDecode]".encode(), packed)
+        + b"\nendobj\n"
+    )
+    # The object stream goes in just before the cross-reference table: every object keeps its offset, and
+    # only startxref moves.
+    cut = data.rindex(b"xref\n")
+    table = data[cut:].replace(f"startxref\n{cut}\n".encode(), f"startxref\n{cut + len(body)}\n".encode())
+    return data[:cut] + body + table, None
+
+
+def inflate_hidden():
+    """Its cross-reference table leads to no page tree (object 2's row points at the page), and lists no
+    object stream: lopdf then reads it again from a scan of its objects, and the scan meets an object stream
+    unpacking past 64 MiB."""
+    pdf, _ = simple([LETTER])
+    head = b"90 0\n"
+    packed = zlib.compress(zlib.compress(head + b"null" + b" " * (65 * MiB), 9), 9)
+    pdf.add(30, stream(f"/Type /ObjStm /N 1 /First {len(head)} /Filter [/FlateDecode /FlateDecode]".encode(), packed))
+    out, offsets = pdf.body()
+    xref = len(out)
+    rows = {1: offsets[1], 2: offsets[10], 3: offsets[3]}
+    out += b"xref\n0 4\n0000000000 65535 f \n"
+    for number in (1, 2, 3):
+        out += f"{rows[number]:010} 00000 n \n".encode()
+    out += f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out), None
+
+
+def crop_no_media():
+    """No MediaBox anywhere, a CropBox of 300 by 400: a reader takes Letter for the MediaBox, then crops it."""
+    pdf = Pdf()
+    pdf.add(1, "<< /Type /Catalog /Pages 2 0 R >>")
+    pdf.add(2, "<< /Type /Pages /Kids [10 0 R] /Count 1 >>")
+    pdf.add(3, FONT)
+    pdf.add(4, INFO)
+    pdf.add(10, "<< /Type /Page /Parent 2 0 R /CropBox [100 100 400 500] /Resources << /Font << /F1 3 0 R >> >> /Contents 11 0 R >>")
+    pdf.add(11, stream(b"", content(1, LETTER)))
+    return pdf.write("/Root 1 0 R /Info 4 0 R"), [page_entry((300, 400))]
+
+
 def user_unit():
     """A 300 by 200 page in units of two points (/UserUnit 2): 600 by 400 points."""
     size = (300, 200)
@@ -655,6 +730,10 @@ FILES = {
     "cropped.pdf": (cropped, "CropBoxes inside, past and outside the MediaBox: the size shown is the clipped CropBox."),
     "inflate-stream.pdf": (inflate_stream, "An object stream unpacking past 64 MiB: refused as too complex."),
     "inflate-document.pdf": (inflate_document, "Object streams unpacking past 128 MiB together: refused as too complex."),
+    "inflate-xref.pdf": (inflate_xref, "Cross-reference streams unpacking past 128 MiB together: refused as too complex."),
+    "encrypted-inflating.pdf": (encrypted_inflating, "A password and a stream past 64 MiB: the password is said first."),
+    "inflate-hidden.pdf": (inflate_hidden, "A stream past 64 MiB met only when the file is read again from a scan: too complex."),
+    "crop-no-media.pdf": (crop_no_media, "A CropBox and no MediaBox: Letter, cropped to 300 by 400."),
     "user-unit.pdf": (user_unit, "A page in units of two points: its size is twice its MediaBox."),
     "empty-wide.pdf": (empty_wide, "2,300 empty page tree nodes: more work than 2,000 pages allow."),
     "annotated.pdf": (annotated, "A square annotation with its own appearance: drawn in images."),
@@ -677,6 +756,9 @@ REFUSED = {
     "empty-wide.pdf": "too-many-pages",
     "inflate-stream.pdf": "too-complex",
     "inflate-document.pdf": "too-complex",
+    "inflate-xref.pdf": "too-complex",
+    "encrypted-inflating.pdf": "encrypted",
+    "inflate-hidden.pdf": "too-complex",
 }
 
 # Optional content: how many groups a file (or an output) has, and how many of them are off.
@@ -733,6 +815,7 @@ def operations(files):
         "merge both layered PDFs": [[page("layered.pdf", 0), page("layered-base-off.pdf", 0)]],
         "copy the null-inherited page": [[page("null-inherited.pdf", 0)]],
         "copy the null-indirect page": [[page("null-indirect.pdf", 0)]],
+        "copy the page cropped without a MediaBox": [[page("crop-no-media.pdf", 0)]],
         "copy the cropped pages, the first turned": [
             [page("cropped.pdf", 0, 90), page("cropped.pdf", 1), page("cropped.pdf", 2)]
         ],

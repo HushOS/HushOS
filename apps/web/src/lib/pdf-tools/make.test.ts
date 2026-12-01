@@ -31,11 +31,20 @@ vi.mock('@/lib/drive/runs/save-runs', () => ({
 vi.mock('@hushos/drive/save-runs', () => ({ endRun: async () => true }));
 vi.mock('@/components/drive/dialogs/storage-full-dialog', () => ({ openStorageFull: vi.fn() }));
 vi.mock('@/lib/drive/drive', () => ({ nodeSize: () => 1000 }));
-const rows = vi.hoisted(() => ({ lines: [] as string[] }));
+const rows = vi.hoisted(() => ({
+    lines: [] as string[],
+    bars: [] as { value: number; max: number }[],
+}));
 vi.mock('@/lib/drive/runs/tool-run-rows', () => ({
     toolRunRows: {
         add: () => ({
-            update: (patch: { line?: string }) => patch.line && rows.lines.push(patch.line),
+            update: (patch: {
+                line?: string;
+                progress?: { value: number; max: number } | null;
+            }) => {
+                if (patch.line) rows.lines.push(patch.line);
+                if (patch.progress) rows.bars.push(patch.progress);
+            },
         }),
     },
 }));
@@ -97,6 +106,7 @@ beforeEach(() => {
     run.folder.mockClear();
     run.version.mockReset();
     rows.lines.length = 0;
+    rows.bars.length = 0;
     reserved.results = [];
     progress.state = { status: 'running', done: 0, total: null };
 });
@@ -203,4 +213,7 @@ test('saving images counts pages drawn, never the PDFs read before them', async 
     });
     expect(rows.lines).toContain('0 of 2 pages');
     expect(rows.lines).not.toContain('1 of 2 pages');
+    // The bar says the same: nothing of two pages, not a third of the renderer's steps.
+    expect(rows.bars).toContainEqual({ value: 0, max: 2 });
+    expect(rows.bars).not.toContainEqual({ value: 1, max: 3 });
 });

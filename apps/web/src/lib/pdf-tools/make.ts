@@ -471,11 +471,12 @@ async function follow(
         if (state.status === 'waiting')
             row.update({ phase: 'waiting', line: `Waiting for ${lower(state.behind)} to finish` });
         if (state.status === 'running') {
+            // The PDFs read first are not pages: the line and the bar both count pages only.
             const done = Math.max(0, Math.min(count, state.done - reading));
             row.update({
                 phase: 'making',
                 line: `${done} of ${count} ${count === 1 ? unit : `${unit}s`}`,
-                progress: { value: state.done, max: state.total ?? count + reading },
+                progress: { value: done, max: count },
             });
         }
     };

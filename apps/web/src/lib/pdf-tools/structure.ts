@@ -138,15 +138,16 @@ function boxOf(context: PDFContext, box: PDFObject | undefined) {
 
 /*
  * What a reader shows of a page, as pdf.js, PDFKit and PdfRenderer draw it: the CropBox clipped to the
- * MediaBox. The MediaBox alone without a CropBox or when the two don't meet; Letter without a MediaBox.
+ * MediaBox (Letter without one, as pdf.js takes it before it clips). The MediaBox alone without a CropBox
+ * or when the two don't meet.
  */
 function sizeOf(
     context: PDFContext,
     mediaBox: PDFObject | undefined,
     cropBox: PDFObject | undefined,
 ) {
-    const media = boxOf(context, mediaBox);
-    if (!media) return DEFAULT_SIZE;
+    const media =
+        boxOf(context, mediaBox) ?? ([0, 0, DEFAULT_SIZE.width, DEFAULT_SIZE.height] as const);
     const crop = boxOf(context, cropBox);
     const clipped: readonly [number, number, number, number] | null = crop && [
         Math.max(crop[0], media[0]),
@@ -168,12 +169,31 @@ function isNullIn(context: PDFContext, value: PDFObject) {
 /*
  * Holds pdf-lib's parse of one PDF to the inflation bounds: each object or cross-reference stream is
  * decoded here first, a bounded piece at a time, and handed on already decoded (its filters gone), so
- * pdf-lib's own decoders, which have no bound, never see a compressed one. Says whether a bound was
- * passed, which the parse turns into `too-complex`.
+ * pdf-lib's own decoders, which have no bound, never see a compressed one. Once pdf-lib has read the
+ * objects or entries out of it, the stream it keeps in the document is the compressed one again: a merge
+ * holds every source's document, and never the unpacked copies. Says whether a bound was passed, which
+ * the parse turns into `too-complex`.
  */
 function boundParse(parser: PDFParser) {
     const state = { left: INFLATED_DOCUMENT_MAX, over: false };
-    const target = parser as unknown as { parseObject(ref?: PDFRef): PDFObject };
+    const target = parser as unknown as {
+        parseObject(ref?: PDFRef): PDFObject;
+        parseIndirectObject(): Promise<PDFRef>;
+        context: PDFContext;
+    };
+    // Each decoded stream handed to pdf-lib, and the compressed one it came from.
+    const decodedFrom = new Map<PDFRawStream, PDFRawStream>();
+    const parseIndirectObject = target.parseIndirectObject.bind(parser);
+    target.parseIndirectObject = async () => {
+        const ref = await parseIndirectObject();
+        const kept = target.context.lookup(ref);
+        const compressed = kept instanceof PDFRawStream ? decodedFrom.get(kept) : undefined;
+        if (compressed) {
+            decodedFrom.delete(kept as PDFRawStream);
+            target.context.assign(ref, compressed);
+        }
+        return ref;
+    };
     const parseObject = target.parseObject.bind(parser);
     target.parseObject = (ref) => {
         const object = parseObject(ref);
@@ -194,7 +214,9 @@ function boundParse(parser: PDFParser) {
         const dict = object.dict.clone(object.dict.context);
         dict.delete(name('Filter'));
         dict.delete(name('DecodeParms'));
-        return PDFRawStream.of(dict, decoded);
+        const handed = PDFRawStream.of(dict, decoded);
+        decodedFrom.set(handed, object);
+        return handed;
     };
     return state;
 }
@@ -227,8 +249,9 @@ export async function readPdf(
     } finally {
         clearInterval(ticker);
     }
-    if (inflation.over) throw new PdfRefused('too-complex');
+    // A password first, as the core says it: the parse went on past the stream that passed a bound.
     if (context.trailerInfo.Encrypt) throw new PdfRefused('encrypted');
+    if (inflation.over) throw new PdfRefused('too-complex');
     const catalog = resolve(context, context.trailerInfo.Root);
     if (!(catalog instanceof PDFDict)) throw new PdfRefused('damaged');
     const { pages, treeRefs } = walkPages(context, catalog, maxPages, onProgress);
@@ -443,6 +466,9 @@ export async function buildPdf(
             }
             map.set(name('Resources'), copier.value(pruned, 0));
         }
+        // A page needs a MediaBox: one without any above it gets the Letter readers took it for.
+        if (!map.has(name('MediaBox')))
+            map.set(name('MediaBox'), dest.obj([0, 0, DEFAULT_SIZE.width, DEFAULT_SIZE.height]));
         map.set(name('Type'), name('Page'));
         map.set(name('Rotate'), PDFNumber.of(page.rotate));
         copier.drain();

@@ -273,6 +273,29 @@ import Testing
         #expect(blue[j + 2] > 150 && blue[j] < 90, "blue where the band is")
     }
 
+    @Test func aCropNarrowerThanAPointIsStillDrawnAsTheCrop() throws {
+        // Half a point wide and 0.8 high, red inside it and white everywhere else on the page: drawn as the crop it
+        // is all red, while falling back to the MediaBox would draw the white page around it.
+        let content = "1 0 0 rg 10 10 0.5 0.8 re f"
+        var out = "%PDF-1.7\n"
+        var offsets: [Int] = []
+        for body in ["<< /Type /Catalog /Pages 2 0 R >>",
+                     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /CropBox [10 10 10.5 10.8] /Contents 4 0 R >>",
+                     "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream"] {
+            offsets.append(out.utf8.count)
+            out += "\(offsets.count) 0 obj\n\(body)\nendobj\n"
+        }
+        let xref = out.utf8.count
+        out += "xref\n0 5\n0000000000 65535 f \n" + offsets.map { String(format: "%010d 00000 n \n", $0) }.joined()
+        out += "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        let document = try #require(PDFDocument(data: Data(out.utf8)))
+        let image = try #require(PdfPages.draw(document, page: 0, rotate: 0, width: 50, height: 80))
+        let rgba = Self.pixels(image)
+        let i = (40 * image.width + 25) * 4
+        #expect(rgba[i] > 150 && rgba[i + 1] < 90 && rgba[i + 2] < 90, "red: the crop is what is drawn")
+    }
+
     @Test func theRoomASaveReservesCountsOnlyThePagesKept() {
         // One page kept of a hundred: a hundredth of the PDF, not all of it.
         let one = [PdfPagePlan(source: 0, page: 41, rotate: 0)]

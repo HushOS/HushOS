@@ -385,6 +385,42 @@
             "outcome": "too-complex"
         },
         {
+            "file": "inflate-xref.pdf",
+            "note": "Cross-reference streams unpacking past 128 MiB together: refused as too complex.",
+            "sha256": "7081d1c099e64a73d5f2a3e1f5d2e6a05f78a74b362ee6d47b9fbb5ab1dcf461",
+            "outcome": "too-complex"
+        },
+        {
+            "file": "encrypted-inflating.pdf",
+            "note": "A password and a stream past 64 MiB: the password is said first.",
+            "sha256": "0e21e0e56503730ed3e340abe65250939b90ec19d059906bda4a2e5adb7a643a",
+            "outcome": "encrypted"
+        },
+        {
+            "file": "inflate-hidden.pdf",
+            "note": "A stream past 64 MiB met only when the file is read again from a scan: too complex.",
+            "sha256": "c8994aee42edd33af1157b0c25655576804aa429a2a88a47e2b9de1e77fb196b",
+            "outcome": "too-complex"
+        },
+        {
+            "file": "crop-no-media.pdf",
+            "note": "A CropBox and no MediaBox: Letter, cropped to 300 by 400.",
+            "sha256": "1d53181399c921f0eed92fce9ef981ff625306be1abb0e50f790674c3700474b",
+            "outcome": "ok",
+            "pages": [
+                {
+                    "width": 300,
+                    "height": 400,
+                    "rotate": 0
+                }
+            ],
+            "signed": false,
+            "outline": false,
+            "form": false,
+            "layers": 0,
+            "hiddenLayers": 0
+        },
+        {
             "file": "user-unit.pdf",
             "note": "A page in units of two points: its size is twice its MediaBox.",
             "sha256": "ed96341594683e5fc213072d5f214cf7226420ef6af3fb5cab4d3465977d8ed1",
@@ -1109,6 +1145,31 @@
                         {
                             "width": 595,
                             "height": 842,
+                            "rotate": 0
+                        }
+                    ],
+                    "layers": 0,
+                    "hiddenLayers": 0,
+                    "present": [],
+                    "absent": []
+                }
+            ]
+        },
+        {
+            "name": "copy the page cropped without a MediaBox",
+            "outputs": [
+                {
+                    "pages": [
+                        {
+                            "file": "crop-no-media.pdf",
+                            "page": 0,
+                            "rotate": 0
+                        }
+                    ],
+                    "expected": [
+                        {
+                            "width": 300,
+                            "height": 400,
                             "rotate": 0
                         }
                     ],

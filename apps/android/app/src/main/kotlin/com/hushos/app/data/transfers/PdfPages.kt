@@ -45,8 +45,11 @@ object PdfPages {
         val heap = (heapBytes / 3).coerceAtLeast(0).toULong()
         val input = minOf(core.maxInputBytes, heap)
         // The bitmap is native memory, but its PNG grows on the heap in a ByteArrayOutputStream (up to four bytes
-        // a pixel for a noisy page, doubling as it grows) and is copied out once more: twelve bytes a pixel.
-        val pixels = (heapBytes.coerceAtLeast(0) / IMAGE_HEAP_BYTES_PER_PIXEL).toULong()
+        // a pixel for a noisy page, doubling as it grows) and is copied out once more: twelve bytes a pixel, out
+        // of what the heap has left beside the PDFs read (held while each image is made, at most the input
+        // allowed) and a sixth kept back for the app.
+        val left = heapBytes.coerceAtLeast(0) - input.toLong() - heapBytes.coerceAtLeast(0) / 6
+        val pixels = (left.coerceAtLeast(0) / IMAGE_HEAP_BYTES_PER_PIXEL).toULong()
         return core.copy(
             maxInputBytes = input,
             cardBytes = minOf(core.cardBytes, input / 2u),
