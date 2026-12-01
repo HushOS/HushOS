@@ -401,6 +401,10 @@ export const driveUploads = pgTable(
             .on(table.expiresAt)
             .where(sql`status in ('open', 'completing', 'conflicted')`),
         index('drive_uploads_node_idx').on(table.nodeId),
+        // An amend's check finds the upload that published the session's version (amendable).
+        index('drive_uploads_edit_version_idx')
+            .on(table.versionId)
+            .where(sql`edit_session_id is not null`),
         // One live move per file: the bytes it frees are counted once, never by two moves at once.
         uniqueIndex('drive_uploads_one_move_idx')
             .on(table.moveNodeId)

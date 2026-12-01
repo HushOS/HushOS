@@ -236,8 +236,17 @@ class TextEditingTest {
             val node = NodeView(id, "ws", "f", "file", 1uL, 1uL, "", 1uL, "", VersionView(version, "o", "", "ready", 3u, 1, "n", null, null, null), null, null, null)
             return Opened(node, NodeMetadata(names.getValue(id), "text/plain", null, null, emptyMap()))
         }
+        /*
+         * A new version as the server keeps history (packages/db publishUpload): the version it displaces stays as the
+         * earlier one, and every version before that is purged.
+         */
+        fun keep(id: String, version: Pair<String, ByteArray>) {
+            val list = versions.getValue(id)
+            while (list.size > 1) list.removeAt(0)
+            list.add(version)
+        }
         fun theirs(id: String, text: String): String {
-            versions.getValue(id).add("v${++count}" to text.encodeToByteArray())
+            keep(id, "v${++count}" to text.encodeToByteArray())
             return "v$count"
         }
         fun text(id: String, at: Int = -1): String {
@@ -263,8 +272,11 @@ class TextEditingTest {
                 if (amends != null && (amends != list.last().first || sessionOf[amends] != editSession.id)) throw SaveStale(list.last().first)
                 onBegun(Vault.BegunIds("ws", "up-$n", replacing.id, "v$n"))
                 onCompleting("up-$n")
-                if (amends != null) list.removeAt(list.size - 1)
-                list.add("v$n" to bytes)
+                // An amend replaces the session's version and keeps the earlier one; a plain save keeps what it displaces.
+                if (amends != null) {
+                    list.removeAt(list.size - 1)
+                    list.add("v$n" to bytes)
+                } else keep(replacing.id, "v$n" to bytes)
                 editSession?.let { sessionOf["v$n"] = it.id }
                 theirsAfterLanding?.let { theirsAfterLanding = null; theirs(replacing.id, it) }
                 return file(replacing.id)
@@ -310,17 +322,22 @@ class TextEditingTest {
     @Test fun savesInOneSessionLeaveOneVersionAndAnIdleOneStartsAnother() {
         val bench = Bench()
         val file = bench.add("notes.txt", "start")
-        var at: Pair<String?, SaveSession> = file.node.currentVersion?.id to SaveSession()
+        val opened = file.node.currentVersion?.id
+        var at: Pair<String?, SaveSession> = opened to SaveSession()
         listOf("one", "two", "three").forEachIndexed { i, text -> at = editorSave(bench, file, text, at.first, at.second, 1_000L + i) }
-        assertEquals(2, bench.versions.getValue(file.id).size)
+        // The version opened is still the earlier one, as it was.
+        assertEquals(opened, bench.versions.getValue(file.id)[0].first)
         assertEquals("start", bench.text(file.id, 0))
         assertEquals("three", bench.text(file.id))
+        // Ten minutes without a save: a new session, a new version; the save after it amends that one, and the first
+        // session's version stays the earlier one.
         val before = at.second.id
+        val firstSession = at.first
         at = editorSave(bench, file, "four", at.first, at.second, 1_002L + SaveSession.IDLE_MS)
         assertTrue(at.second.id != before)
-        assertEquals(3, bench.versions.getValue(file.id).size)
         at = editorSave(bench, file, "five", at.first, at.second, 1_003L + SaveSession.IDLE_MS)
-        assertEquals(3, bench.versions.getValue(file.id).size)
+        assertEquals(firstSession, bench.versions.getValue(file.id)[0].first)
+        assertEquals("three", bench.text(file.id, 0))
         assertEquals("five", bench.text(file.id))
     }
 
@@ -334,9 +351,10 @@ class TextEditingTest {
         assertEquals(TextSaved.Stale(theirs), TextSave.version("x".encodeToByteArray(), file, folder, at.first, start(bench), session = send))
         at = editorSave(bench, file, "mine on top", theirs, at.second, 1_002L)
         at = editorSave(bench, file, "mine later", at.first, at.second, 1_003L)
-        assertEquals("theirs", bench.text(file.id, -2))
+        // Theirs stays the earlier version, as they saved it; mine is the current one.
+        assertEquals(theirs, bench.versions.getValue(file.id)[0].first)
+        assertEquals("theirs", bench.text(file.id, 0))
         assertEquals("mine later", bench.text(file.id))
-        assertEquals(4, bench.versions.getValue(file.id).size)
     }
 
     /* A save whose version can't be told, or a session with no save yet, amends nothing. */
@@ -426,8 +444,8 @@ class TextEditingTest {
         val file = bench.add("notes.txt", "start\n")
         val theirs = bench.theirs(file.id, "theirs\n")
         assertTrue(TextSave.version("mine\n".encodeToByteArray(), bench.file(file.id), folder, theirs, start(bench)) is TextSaved.Saved)
-        assertEquals(3, bench.versions.getValue(file.id).size)
-        assertEquals("theirs\n", bench.text(file.id, 1))
+        assertEquals(theirs, bench.versions.getValue(file.id)[0].first)
+        assertEquals("theirs\n", bench.text(file.id, 0))
         assertEquals("mine\n", bench.text(file.id))
     }
 
@@ -452,7 +470,8 @@ class TextEditingTest {
         val file = bench.add("notes.txt", "a")
         bench.theirsAfterLanding = "theirs"
         val saved = TextSave.version("mine".encodeToByteArray(), file, folder, file.node.currentVersion?.id, start(bench)) as TextSaved.Saved
-        assertEquals(bench.versions.getValue(file.id)[1].first, saved.versionId)
+        // Theirs displaced mine, which stays as the earlier version.
+        assertEquals(bench.versions.getValue(file.id)[0].first, saved.versionId)
         assertEquals("theirs", bench.text(file.id))
     }
 

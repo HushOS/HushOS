@@ -1580,6 +1580,21 @@ export function createTransferManager(options: TransferManagerOptions) {
                     u.produced!.editSession = { ...session, amends: null };
                     continue;
                 }
+                // A produced version the server found stale naming another version than the one its
+                // work started from (or none: gone from its folder): someone else's save, whatever key
+                // change this upload waited out before. The save's choices, never another wait.
+                const named = (error as DriveApiError).data as
+                    | { currentVersionId?: string | null }
+                    | undefined;
+                if (
+                    u.produced &&
+                    u.replaces &&
+                    isStale(error) &&
+                    named &&
+                    'currentVersionId' in named &&
+                    (named.currentVersionId ?? null) !== expectedOf(u)
+                )
+                    throw new StaleVersionError(named.currentVersionId ?? null);
                 // A produced version the server found stale: named by the version current now,
                 // as the server says it (`currentVersionId`), or as looked up afresh when it doesn't.
                 if (u.produced && u.replaces && isStale(error) && u.keyChangePauses === 0) {

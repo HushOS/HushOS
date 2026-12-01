@@ -2546,6 +2546,39 @@ describe('produced results', () => {
         expect(h.server.begins.at(-1)!.node).toMatchObject({ amends: null });
     });
 
+    test('after waiting out a key change, a begin naming someone else’s version is stale with it at once, never another wait', async () => {
+        const h = harness({
+            serverVersion: () => 'v1',
+            staleNamesCurrent: true,
+            ...listedAt(() => 'v1'),
+            keyChangePause: () => new Promise((resolve) => setTimeout(resolve, 500)),
+            keyChangeGiveUpMs: 60_000,
+        });
+        let calls = 0;
+        h.api.beginUpload = async (_ws, input) => {
+            calls += 1;
+            h.server.begins.push(input);
+            // A family key change hasn't reached the file yet: waited out.
+            if (calls === 1) throw new DriveApiError('Keys are being rotated.', 'rotating', 409);
+            // Meanwhile another editor saved.
+            throw new DriveApiError('This item changed since you last saw it.', 'stale', 409, {
+                currentVersionId: 'v-theirs',
+            });
+        };
+        const [id] = h.manager.enqueue([
+            {
+                file: memory('doc.txt'),
+                parent: node('root', null),
+                replaces: fileAt('v1'),
+                produced: { startedFrom: 'v1', editSession: { id: 'session-1', amends: null } },
+            },
+        ]);
+        await settle(5_000);
+        expect(h.item(id!).errorCode).toBe('stale');
+        expect(h.item(id!).stale).toMatchObject({ currentVersionId: 'v-theirs' });
+        expect(calls).toBe(2);
+    });
+
     test('a key that moved under an amend is looked up again and the amend kept', async () => {
         let keyEpoch = 1;
         const h = harness({

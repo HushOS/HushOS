@@ -296,8 +296,15 @@ actor TextBench: SaveRunWriter {
     /* Someone else's save from another device. */
     func theirs(_ id: String, _ text: String) -> String {
         count += 1
-        versions[id]!.append(("v\(count)", Data(text.utf8)))
+        keep(id, ("v\(count)", Data(text.utf8)))
         return "v\(count)"
+    }
+    /*
+     * A new version as the server keeps history (packages/db publishUpload): the version it displaces stays as the
+     * earlier one, and every version before that is purged.
+     */
+    private func keep(_ id: String, _ version: (id: String, bytes: Data)) {
+        versions[id] = Array(versions[id]!.suffix(1)) + [version]
     }
     func text(_ id: String, at index: Int = -1) -> String {
         let list = versions[id]!
@@ -327,8 +334,13 @@ actor TextBench: SaveRunWriter {
             let minted = "v\(count)"
             try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(count)", nodeId: replacing.id, versionId: minted))
             try onCompleting("up-\(count)")
-            if editSession?.amends != nil { versions[replacing.id]!.removeLast() }
-            versions[replacing.id]!.append((minted, bytes))
+            // An amend replaces the session's version and keeps the earlier one; a plain save keeps what it displaces.
+            if editSession?.amends != nil {
+                versions[replacing.id]!.removeLast()
+                versions[replacing.id]!.append((minted, bytes))
+            } else {
+                keep(replacing.id, (minted, bytes))
+            }
             if let session = editSession { sessionOf[minted] = session.id }
             if let theirs = theirsAfterLanding {
                 theirsAfterLanding = nil
@@ -432,20 +444,24 @@ actor TextBench: SaveRunWriter {
         let bench = TextBench()
         let file = await bench.add("notes.txt", "start")
         let t0 = Date(timeIntervalSince1970: 1_000_000)
-        var at: (versionId: String?, session: SaveSession) = (file.node.currentVersion?.id, SaveSession())
+        let opened = file.node.currentVersion?.id
+        var at: (versionId: String?, session: SaveSession) = (opened, SaveSession())
         for (i, text) in ["one", "two", "three"].enumerated() {
             at = try await editorSave(bench, file, text, from: at.versionId, session: at.session, at: t0.addingTimeInterval(Double(i)))
         }
-        #expect(await bench.versions[file.id]?.count == 2)
+        // The version opened is still the earlier one, as it was.
+        #expect(await bench.versionId(of: file.id, at: 0) == opened)
         #expect(await bench.text(file.id, at: 0) == "start")
         #expect(await bench.text(file.id) == "three")
-        // Ten minutes without a save: a new session, a new version; the save after it amends that one.
+        // Ten minutes without a save: a new session, a new version; the save after it amends that one, and the first
+        // session's version stays the earlier one.
         let before = at.session.id
+        let firstSession = at.versionId
         at = try await editorSave(bench, file, "four", from: at.versionId, session: at.session, at: t0.addingTimeInterval(2 + SaveSession.idle))
         #expect(at.session.id != before)
-        #expect(await bench.versions[file.id]?.count == 3)
         at = try await editorSave(bench, file, "five", from: at.versionId, session: at.session, at: t0.addingTimeInterval(3 + SaveSession.idle))
-        #expect(await bench.versions[file.id]?.count == 3)
+        #expect(await bench.versionId(of: file.id, at: 0) == firstSession)
+        #expect(await bench.text(file.id, at: 0) == "three")
         #expect(await bench.text(file.id) == "five")
     }
 
@@ -461,9 +477,10 @@ actor TextBench: SaveRunWriter {
             == .stale(currentVersionId: theirs))
         at = try await editorSave(bench, file, "mine on top", from: theirs, session: at.session, at: t0.addingTimeInterval(2))
         at = try await editorSave(bench, file, "mine later", from: at.versionId, session: at.session, at: t0.addingTimeInterval(3))
-        #expect(await bench.text(file.id, at: -2) == "theirs")
+        // Theirs stays the earlier version, as they saved it; mine is the current one.
+        #expect(await bench.versionId(of: file.id, at: 0) == theirs)
+        #expect(await bench.text(file.id, at: 0) == "theirs")
         #expect(await bench.text(file.id) == "mine later")
-        #expect(await bench.versions[file.id]?.count == 4)
     }
 
     /* A save whose version can't be told, or a session with no save yet, amends nothing. */
@@ -482,7 +499,8 @@ actor TextBench: SaveRunWriter {
         let file = await bench.add("notes.txt", "a")
         await bench.set(theirsAfterLanding: "theirs")
         let saved = try await TextSave.version(Data("mine".utf8), of: file, in: opened("f"), startedFrom: file.node.currentVersion?.id, start: start(bench))
-        let mine = await bench.versionId(of: file.id, at: 1)
+        // Theirs displaced mine, which stays as the earlier version.
+        let mine = await bench.versionId(of: file.id, at: 0)
         guard case .saved(_, let versionId) = saved else { Issue.record("not saved"); return }
         #expect(versionId == mine)
         #expect(await bench.text(file.id) == "theirs")
@@ -545,8 +563,8 @@ actor TextBench: SaveRunWriter {
         let fresh = await bench.file(file.id)
         let saved = try await TextSave.version(Data("mine\n".utf8), of: fresh, in: opened("f"), startedFrom: theirs, start: start(bench))
         guard case .saved = saved else { Issue.record("not saved"); return }
-        #expect(await bench.versions[file.id]?.count == 3)
-        #expect(await bench.text(file.id, at: 1) == "theirs\n")
+        #expect(await bench.versionId(of: file.id, at: 0) == theirs)
+        #expect(await bench.text(file.id, at: 0) == "theirs\n")
         #expect(await bench.text(file.id) == "mine\n")
     }
 

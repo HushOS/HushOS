@@ -16,6 +16,7 @@ import {
     driveObjects,
     driveUploads,
     fileVersions,
+    workspaceKeys,
     workspaceStorage,
 } from './schema';
 
@@ -61,7 +62,12 @@ type Save = {
 };
 
 /* Begins a new file under the root, or a save of `existing`. */
-async function begin(plaintext: bigint, existing?: Save) {
+async function begin(
+    plaintext: bigint,
+    existing?: Save,
+    /* A new file's folder, when not the root. */
+    into?: { parentId: string; parentKeyEpoch: number },
+) {
     const chunkCount = chunks(plaintext);
     const ciphertext = plaintext + 16n * BigInt(chunkCount);
     const objectId = randomUUID();
@@ -80,10 +86,10 @@ async function begin(plaintext: bigint, existing?: Save) {
             : {
                   existing: false,
                   id: randomUUID(),
-                  parentId: rootId,
+                  parentId: into?.parentId ?? rootId,
                   envelopes: {
                       keyEpoch: await epoch(),
-                      parentKeyEpoch: rootEpoch,
+                      parentKeyEpoch: into?.parentKeyEpoch ?? rootEpoch,
                       keyEnvelope: keyEnvelope(),
                       metadataEnvelope: metadataEnvelope(),
                   },
@@ -111,8 +117,12 @@ async function complete(uploadId: string, size: bigint) {
 }
 
 /* Begins and completes; throws unless it published. */
-async function save(plaintext: bigint, existing?: Save) {
-    const begun = await begin(plaintext, existing);
+async function save(
+    plaintext: bigint,
+    existing?: Save,
+    into?: { parentId: string; parentKeyEpoch: number },
+) {
+    const begun = await begin(plaintext, existing, into);
     if (begun.result.status !== 'ok') throw new Error(`begin: ${begun.result.status}`);
     const done = await complete(begun.result.uploadId, begun.ciphertext);
     if (done.status !== 'published') throw new Error(`complete: ${done.status}`);
@@ -163,6 +173,16 @@ beforeEach(async () => {
     await resetDatabase();
     account = await createTestAccount({ quotaBytes: 100n * MiB });
     await createTestIdentity(account.userId);
+    // The owner holds the workspace's key, as every owner does: an amend asks whether its account may
+    // still write the file, and holding the workspace is how an owner may.
+    await db.insert(workspaceKeys).values({
+        workspaceId: account.workspaceId,
+        userId: account.userId,
+        keyVersion: 1,
+        wrappingSalt: randomBytes(32),
+        wrappingNonce: randomBytes(24),
+        encryptedKey: randomBytes(48),
+    });
     const created = await signed.createRoot({
         workspaceId: account.workspaceId,
         userId: account.userId,
@@ -645,6 +665,167 @@ describe('between begin and complete', () => {
             .from(driveUploads)
             .where(eq(driveUploads.id, mine.result.uploadId));
         expect(row?.amends).toBeNull();
+    });
+});
+
+describe('another account', () => {
+    /* A second account with a signing identity. */
+    async function editor() {
+        const other = await createTestAccount();
+        await createTestIdentity(other.userId);
+        return other;
+    }
+
+    test('attaching a session’s first save signs it as theirs: the session can’t amend (and purge) it later', async () => {
+        const session = randomUUID();
+        const v0 = await save(1n * MiB);
+        const mine = await begin(1n * MiB, {
+            nodeId: v0.node.id,
+            keyEpoch: v0.node.keyEpoch,
+            expectedVersionId: v0.versionId,
+            editSession: { id: session, amends: null },
+        });
+        if (mine.result.status !== 'ok') throw new Error(mine.result.status);
+        await db
+            .update(driveNodes)
+            .set({ keyEpoch: v0.node.keyEpoch + 1 })
+            .where(eq(driveNodes.id, v0.node.id));
+        expect((await complete(mine.result.uploadId, mine.ciphertext)).status).toBe('conflicted');
+        const other = await editor();
+        const attached = await signed.attachUpload(account.workspaceId, mine.result.uploadId, {
+            mode: 'same-node',
+            userId: other.userId,
+            keyEpoch: v0.node.keyEpoch + 1,
+            contentKeyEnvelope: keyEnvelope(),
+        });
+        expect(attached.status).toBe('published');
+        // The version is the other account's now: the session's next save may not amend it.
+        const next = await begin(1n * MiB, {
+            nodeId: v0.node.id,
+            keyEpoch: v0.node.keyEpoch + 1,
+            expectedVersionId: mine.versionId,
+            editSession: { id: session, amends: mine.versionId },
+        });
+        expect(next.result).toEqual({
+            status: 'stale',
+            currentVersionId: mine.versionId,
+            amendRefused: true,
+        });
+    });
+
+    test('attaching a session’s save as a new file signed by another account: the session can’t amend it either', async () => {
+        const session = randomUUID();
+        const v0 = await save(1n * MiB);
+        const mine = await begin(1n * MiB, {
+            nodeId: v0.node.id,
+            keyEpoch: v0.node.keyEpoch,
+            expectedVersionId: v0.versionId,
+            editSession: { id: session, amends: null },
+        });
+        if (mine.result.status !== 'ok') throw new Error(mine.result.status);
+        await save(1n * MiB, {
+            nodeId: v0.node.id,
+            keyEpoch: v0.node.keyEpoch,
+            expectedVersionId: v0.versionId,
+        });
+        expect((await complete(mine.result.uploadId, mine.ciphertext)).status).toBe('conflicted');
+        const other = await editor();
+        const copyId = randomUUID();
+        const copyEpoch = await epoch();
+        const attached = await signed.attachUpload(account.workspaceId, mine.result.uploadId, {
+            mode: 'sibling',
+            userId: other.userId,
+            contentKeyEnvelope: keyEnvelope(),
+            node: {
+                id: copyId,
+                parentId: rootId,
+                keyEpoch: copyEpoch,
+                parentKeyEpoch: rootEpoch,
+                keyEnvelope: keyEnvelope(),
+                metadataEnvelope: metadataEnvelope(),
+            },
+        });
+        expect(attached.status).toBe('published');
+        const next = await begin(1n * MiB, {
+            nodeId: copyId,
+            keyEpoch: copyEpoch,
+            expectedVersionId: mine.versionId,
+            editSession: { id: session, amends: mine.versionId },
+        });
+        expect(next.result).toEqual({
+            status: 'stale',
+            currentVersionId: mine.versionId,
+            amendRefused: true,
+        });
+    });
+
+    test('an editor whose share goes while the amend’s bytes are stored publishes nothing and purges nothing', async () => {
+        const guest = await editor();
+        const folderId = randomUUID();
+        const folderEpoch = await epoch();
+        const folders = await signed.createFolders({
+            workspaceId: account.workspaceId,
+            userId: account.userId,
+            folders: [
+                {
+                    id: folderId,
+                    parentId: rootId,
+                    envelopes: {
+                        keyEpoch: folderEpoch,
+                        parentKeyEpoch: rootEpoch,
+                        keyEnvelope: keyEnvelope(),
+                        metadataEnvelope: metadataEnvelope(),
+                    },
+                },
+            ],
+        });
+        if (folders.status !== 'created') throw new Error(folders.status);
+        const shared = await drive.createShare({
+            workspaceId: account.workspaceId,
+            nodeId: folderId,
+            granterUserId: account.userId,
+            granteeUserId: guest.userId,
+            role: 'editor',
+            keyEpoch: folderEpoch,
+            shareEnvelope: randomBytes(4565),
+        });
+        if (shared.status !== 'ok') throw new Error(shared.status);
+        const v0 = await save(1n * MiB, undefined, {
+            parentId: folderId,
+            parentKeyEpoch: folderEpoch,
+        });
+        const session = randomUUID();
+        const v1 = await save(1n * MiB, {
+            nodeId: v0.node.id,
+            keyEpoch: v0.node.keyEpoch,
+            expectedVersionId: v0.versionId,
+            editSession: { id: session, amends: null },
+            userId: guest.userId,
+        });
+        const mine = await begin(1n * MiB, {
+            nodeId: v0.node.id,
+            keyEpoch: v0.node.keyEpoch,
+            expectedVersionId: v1.versionId,
+            editSession: { id: session, amends: v1.versionId },
+            userId: guest.userId,
+        });
+        if (mine.result.status !== 'ok') throw new Error(mine.result.status);
+        // The completion began (the route checked access then); the share goes while the store
+        // completes the object, before the publication's transaction.
+        expect(
+            (await drive.startCompleting(account.workspaceId, mine.result.uploadId)).status,
+        ).toBe('ok');
+        expect(await drive.revokeShare(account.workspaceId, shared.share.id)).not.toBeNull();
+        const done = await drive.finishCompleting(
+            account.workspaceId,
+            mine.result.uploadId,
+            mine.ciphertext,
+        );
+        expect(done).toEqual({ status: 'conflicted', currentVersionId: v1.versionId });
+        const versions = await versionsOf(v0.node.id);
+        expect(versions.find((v) => v.id === v1.versionId)?.status).toBe('ready');
+        expect(versions.find((v) => v.id === v0.versionId)?.status).toBe('ready');
+        expect(await objectRow(v1.objectId)).not.toBeNull();
     });
 });
 

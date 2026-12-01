@@ -2,7 +2,7 @@
     "type": "diff",
     "version": "10",
     "dialect": "postgres",
-    "id": "2cbb3758-3d01-48f2-a5e9-d8f9714690ea",
+    "id": "c0d2dcfe-7e75-4334-b675-2323a6b53b06",
     "prevIds": ["0bf02950-c938-448c-be16-30a1238662c2"],
     "footprints": [
         {
@@ -34,6 +34,26 @@
                 "e|col|public.drive_uploads.amends_version_id"
             ],
             "reads": ["n|tbl|public.drive_uploads", "n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_uploads",
+                "drive_uploads_edit_version_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_uploads_edit_version_idx",
+                "n|idx|public.drive_uploads_edit_version_idx",
+                "e|idx|public.drive_uploads_edit_version_idx",
+                "n|rel|public.drive_uploads_edit_version_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_uploads",
+                "n|sch|public",
+                "n|col|public.drive_uploads.version_id"
+            ]
         },
         {
             "statementType": "add_check",
@@ -101,6 +121,29 @@
                 "generated": null,
                 "identity": null,
                 "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "drive_uploads_edit_version_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "version_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "edit_session_id is not null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
             }
         },
         {

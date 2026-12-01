@@ -41,6 +41,14 @@ type Stored = {
     versions: { id: string; bytes: number[]; session?: string }[];
 };
 
+/*
+ * A new version as the server keeps history (packages/db publishUpload): the version it displaces
+ * stays as the earlier one, and every version before that is purged.
+ */
+function keep(stored: Stored, version: Stored['versions'][number]) {
+    stored.versions = [...stored.versions.slice(-1), version];
+}
+
 function bench(room = Infinity, finishFailures = 0) {
     const ends = { finishes: 0, releases: 0 };
     let failing = finishFailures;
@@ -105,18 +113,24 @@ function bench(room = Infinity, finishFailures = 0) {
                 if (current(stored.id) !== result.startedFrom)
                     return { status: 'stale', currentVersionId: current(stored.id) };
                 const session = result.editSession;
-                // An amend as the server takes it: the session's own version, current, replaced.
+                // An amend as the server takes it: the session's own version, current, replaced, and
+                // the earlier one kept as it was.
                 if (session?.amends) {
                     const last = stored.versions.at(-1)!;
                     if (last.id !== session.amends || last.session !== session.id)
                         return { status: 'stale', currentVersionId: last.id };
                     stored.versions.pop();
-                }
-                stored.versions.push({
-                    id: `v${++ids}`,
-                    bytes: flat(result.bytes),
-                    ...(session && { session: session.id }),
-                });
+                    stored.versions.push({
+                        id: `v${++ids}`,
+                        bytes: flat(result.bytes),
+                        session: session.id,
+                    });
+                } else
+                    keep(stored, {
+                        id: `v${++ids}`,
+                        bytes: flat(result.bytes),
+                        ...(session && { session: session.id }),
+                    });
                 return { status: 'saved', node: view(stored.id), versionId: current(stored.id) };
             },
             finish: async () => {
@@ -132,7 +146,7 @@ function bench(room = Infinity, finishFailures = 0) {
     };
     /* Someone else's save from another device. */
     const theirs = (id: string, text: string) => {
-        files.get(id)!.versions.push({ id: `v${++ids}`, bytes: [...utf8(text)] });
+        keep(files.get(id)!, { id: `v${++ids}`, bytes: [...utf8(text)] });
         return current(id);
     };
     const text = (id: string, at = -1) =>
@@ -178,7 +192,7 @@ describe('saving an edit', () => {
         expect(second.status).toBe('saved');
         expect(
             b.files.get(id)!.versions.map((v) => b.text(id, b.files.get(id)!.versions.indexOf(v))),
-        ).toEqual(['a', 'ab', 'abc']);
+        ).toEqual(['ab', 'abc']);
     });
 
     test('a room refusal saves nothing', async () => {
@@ -231,8 +245,8 @@ describe('when someone else saved first', () => {
         });
         expect(onTop.status).toBe('saved');
         const versions = b.files.get(id)!.versions;
-        expect(versions).toHaveLength(3);
-        expect(b.text(id, 1)).toBe('theirs\n');
+        expect(versions).toHaveLength(2);
+        expect(b.text(id, 0)).toBe('theirs\n');
         expect(b.text(id)).toBe('mine\n');
     });
 
@@ -577,12 +591,14 @@ describe('one version per editing session', () => {
     test('three saves in a session leave the opened version and one more, holding the last text', async () => {
         const b = bench();
         const id = b.add('notes.txt', 'start');
+        const opened = b.current(id);
         let target = openedTarget(b.asNode(id));
         target = await editorSave(b, target, 'one', 1_000);
         target = await editorSave(b, target, 'two', 2_000);
         target = await editorSave(b, target, 'three', 3_000);
         const versions = b.files.get(id)!.versions;
-        expect(versions).toHaveLength(2);
+        // The version opened is still the earlier one, as it was.
+        expect(versions[0]!.id).toBe(opened);
         expect(b.text(id, 0)).toBe('start');
         expect(b.text(id)).toBe('three');
         expect(target.startedFrom).toBe(versions[1]!.id);
@@ -594,12 +610,13 @@ describe('one version per editing session', () => {
         let target = openedTarget(b.asNode(id));
         target = await editorSave(b, target, 'one', 0);
         const first = target.session.id;
+        const firstVersion = target.startedFrom;
         target = await editorSave(b, target, 'two', SESSION_IDLE_MS);
         expect(target.session.id).not.toBe(first);
-        expect(b.files.get(id)!.versions).toHaveLength(3);
-        // And the saves after it amend the new session's version.
+        // And the saves after it amend the new session's version: the first session's stays earlier.
         target = await editorSave(b, target, 'three', SESSION_IDLE_MS + 1_000);
-        expect(b.files.get(id)!.versions).toHaveLength(3);
+        expect(b.files.get(id)!.versions[0]!.id).toBe(firstVersion);
+        expect(b.text(id, 0)).toBe('one');
         expect(b.text(id)).toBe('three');
     });
 
@@ -612,11 +629,11 @@ describe('one version per editing session', () => {
         await expect(editorSave(b, target, 'mine again', 2_000)).rejects.toThrow(theirs);
         target = await editorSave(b, target, 'mine on top', 3_000, theirs);
         target = await editorSave(b, target, 'mine later', 4_000);
+        // Theirs stays the earlier version, as they saved it; mine is the current one.
         const versions = b.files.get(id)!.versions;
-        expect(versions.map((v) => v.id)).toContain(theirs);
-        expect(b.text(id, -2)).toBe('theirs');
+        expect(versions[0]!.id).toBe(theirs);
+        expect(b.text(id, 0)).toBe('theirs');
         expect(b.text(id)).toBe('mine later');
-        expect(versions).toHaveLength(4);
     });
 
     test('a save whose version can’t be told amends nothing next time', () => {

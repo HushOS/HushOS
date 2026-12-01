@@ -2520,7 +2520,7 @@ async function finishCompletingOnce(
         } else if (node.currentVersionId !== row.expectedVersionId) conflicted = true;
         // An amend asks begin's question again under the lock: its version (the one expected, so
         // current) still the session's own and still there.
-        else if (!(await stillAmendable(tx, row, null))) conflicted = true;
+        else if (!(await stillAmendable(tx, row, null, chain))) conflicted = true;
         // Moved since the editor looked, under the lock: nothing is published there. Answered as
         // conflicted naming no current version, which a client takes for a file gone from its folder.
         // Trashing (the file or a folder above it) moves nothing and changes no version: for a
@@ -2556,14 +2556,19 @@ async function finishCompletingOnce(
  * begin's check (amendable), with the hour counted to the upload's begin, so only
  * the amended version going (purged, discarded) changes the answer. `signer`: the
  * account signing the version now (an attach), which must be the session's; null at
- * completion, whose signature begin checked. Any other upload amends nothing and passes.
+ * completion, whose signature begin checked. The session's account must still be able to
+ * write the file (`chain`, as walked under this lock). Any other upload amends nothing and passes.
  */
-async function stillAmendable(tx: Tx, row: UploadRow, signer: string | null) {
+async function stillAmendable(tx: Tx, row: UploadRow, signer: string | null, chain: Walk) {
     if (row.amendsVersionId === null) return true;
     if (row.editSessionId === null || row.editedBy === null) return false;
     // An attach signs the version afresh, as the account attaching: only the session's own account
     // may publish over (and purge) the session's version. Completion keeps begin's signature.
     if (signer !== null && signer !== row.editedBy) return false;
+    // And that account may still write the file, now, under this lock: an editor whose share went
+    // while the bytes were stored (or before the expiry job finished the upload) purges nothing.
+    const access = await accessFor(tx, row.editedBy, chain);
+    if (!access || !atLeast(access.role, 'editor')) return false;
     return amendable(tx, {
         nodeId: row.nodeId,
         versionId: row.amendsVersionId,
@@ -2788,7 +2793,7 @@ async function attachUploadOnce(
             if (
                 row.newNode ||
                 node.currentVersionId !== row.expectedVersionId ||
-                !(await stillAmendable(tx, row, input.userId))
+                !(await stillAmendable(tx, row, input.userId, chain))
             )
                 return { status: 'conflicted' as const, currentVersionId: node.currentVersionId };
             await tx
@@ -2797,7 +2802,13 @@ async function attachUploadOnce(
                 .where(eq(fileVersions.id, row.versionId));
             await tx
                 .update(driveUploads)
-                .set({ keyEpoch: input.keyEpoch })
+                .set({
+                    keyEpoch: input.keyEpoch,
+                    // Signed by another account than the session's: the version is theirs, and no later
+                    // save of the session may amend (and purge) it.
+                    ...(row.editedBy !== null &&
+                        row.editedBy !== input.userId && { editSessionId: null, editedBy: null }),
+                })
                 .where(eq(driveUploads.id, uploadId));
             return settled(
                 await publishUpload(
@@ -2859,6 +2870,9 @@ async function attachUploadOnce(
                 expectedVersionId: null,
                 // A new file amends nothing: the session's version stays where it was.
                 amendsVersionId: null,
+                // Signed by another account than the session's: never the session's to amend later.
+                ...(row.editedBy !== null &&
+                    row.editedBy !== input.userId && { editSessionId: null, editedBy: null }),
                 newNode: true,
             })
             .where(eq(driveUploads.id, uploadId));
