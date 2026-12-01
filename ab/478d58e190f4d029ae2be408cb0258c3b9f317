@@ -1,0 +1,54 @@
+packages/auth/src/two-step.ts
+  s_dbc68c15e776a0::t_09eb88bfba4535 31,213,221,236-237,1748
+apps/web/src/lib/api/drive.server.ts
+  s_dbc68c15e776a0::t_0d97a8ee44a537 598-600,607,610-611,615-616,621
+apps/web/src/test/auth-edge.server.ts
+  s_dbc68c15e776a0::t_2aafbdf4a1707d 116-117,158-159,485-486
+  s_dbc68c15e776a0::t_efd159477e1ea2 122,152-155
+  s_dbc68c15e776a0::t_5e753cfd7779b9 156
+apps/web/src/lib/account/device-data.test.ts
+  s_dbc68c15e776a0::t_f8f00caee1e32e 346-347
+packages/auth/src/server.ts
+  s_dbc68c15e776a0::t_09eb88bfba4535 177,1639,2285
+  s_dbc68c15e776a0::t_03e777f79fea08 38,1094
+apps/web/src/lib/api/two-step-device.db.test.ts
+  s_dbc68c15e776a0::t_28c808309d9bcf 39,46
+packages/auth/package.json
+  s_dbc68c15e776a0::t_21fa5b568325b5 9
+apps/web/src/lib/api/groups.server.ts
+  s_dbc68c15e776a0::t_0d97a8ee44a537 186-188,193,236-238,243
+packages/auth/src/notifications.ts
+  s_dbc68c15e776a0::t_900cd6357ebc25 82,118,160
+  s_dbc68c15e776a0::t_03e777f79fea08 6
+apps/web/server/plugins/database.ts
+  s_dbc68c15e776a0::t_21fa5b568325b5 1
+  s_dbc68c15e776a0::t_02f724c94fdee7 3,6-11,13-17
+packages/auth/src/after-reply.ts
+  s_dbc68c15e776a0::t_623dd34609ed70 1-6,11,15-30,47-75
+  s_dbc68c15e776a0::t_900cd6357ebc25 7-10,12-14,31-46
+apps/web/src/lib/api/system.server.ts
+  s_dbc68c15e776a0::t_b9568bc4e6f7e5 31-40,45,64-68,73
+apps/web/src/lib/api/shared.server.ts
+  s_dbc68c15e776a0::t_0d97a8ee44a537 257-259,262-263
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ab478d58e190f4d029ae2be408cb0258c3b9f317",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  },
+  "sessions": {
+    "s_dbc68c15e776a0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ce34fb8d-d06b-4372-99ea-9bb4c0107fea",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
