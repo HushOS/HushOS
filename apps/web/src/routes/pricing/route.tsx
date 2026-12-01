@@ -140,7 +140,7 @@ export const Route = createFileRoute('/pricing')({
                                 '@id': `${origin}/#app`,
                                 name: 'HushOS',
                                 applicationCategory: 'BusinessApplication',
-                                operatingSystem: 'Web',
+                                operatingSystem: 'Web, iOS, Android',
                                 url: origin,
                                 offers: [
                                     {
@@ -218,7 +218,7 @@ const included = [
     'Share with people, or by link with a password and an end date',
     'Trash keeps things for 30 days',
     'Replacing a file keeps the one before',
-    'On any computer or phone, in the browser',
+    'On the web, iPhone and Android',
     'Kept in the EU',
 ];
 
@@ -241,10 +241,11 @@ const teamToday = [
 ];
 
 const teamPlanned = [
-    'One bill for the whole team',
-    'Folders that belong to the team, not to one person',
-    'Add and remove people in one place',
-    'The same protection as every plan',
+    'One bill for the whole company',
+    'Folders that belong to the company, not to one person',
+    'Admins who add and remove people, with policies and an audit log',
+    'Your own domain and single sign-on',
+    'A choice of where files are kept, including your own storage',
 ];
 
 function PricingPage() {
@@ -864,9 +865,7 @@ function FamilySection({
                     </li>
                 ))}
             </ul>
-            <p className="text-sm text-muted-foreground">
-                {TAX_LINE} Family folders are on the web for now.
-            </p>
+            <p className="text-sm text-muted-foreground">{TAX_LINE}</p>
         </section>
     );
 }

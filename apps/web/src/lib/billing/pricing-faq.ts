@@ -68,7 +68,7 @@ export function faqFor(
         ...middle(twoMonths),
         {
             q: 'What is a family plan?',
-            a: `One plan with ${includedMembers} members included.${extra} It gives family folders that every member can open, end-to-end encrypted. ${poolsLine(family)}, and that storage covers everyone’s own files and the family folders together. You can be in one family. Family folders are on the web for now.`,
+            a: `One plan with ${includedMembers} members included.${extra} It gives family folders that every member can open, end-to-end encrypted. ${poolsLine(family)}, and that storage covers everyone’s own files and the family folders together. You can be in one family. Family folders work on the web, iPhone and Android.`,
         },
         {
             q: 'Can the family see my files?',

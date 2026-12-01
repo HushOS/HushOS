@@ -98,11 +98,19 @@ const faq = [
     },
     {
         q: 'Does it work on my phone?',
-        a: 'Yes. Open HushOS in your phone’s browser and add it to your home screen, and it works like an app. Your files are the same everywhere.',
+        a: 'Yes. There are HushOS apps for iPhone and Android, with the same folders, sharing and family folders, files kept on the phone to open without a connection, and Scan document to turn paper into a PDF. Your files are the same everywhere.',
     },
     {
         q: 'Can my team use it?',
-        a: 'Yes, today: share a folder with each person, as someone who can view or someone who can edit. A plan made for teams, with one bill, is coming.',
+        a: 'Yes, today: share a folder with each person, as someone who can view or someone who can edit. HushOS for companies, with folders the company owns, admins and one bill, is being built.',
+    },
+    {
+        q: 'Can my family share a plan?',
+        a: 'Yes. Up to 20 people share one plan’s storage, for their own files and the family’s folders. Everyone’s own files stay private to them, even from the person who pays.',
+    },
+    {
+        q: 'Can I add a second step to signing in?',
+        a: 'Yes. After your password, HushOS can ask for a passkey or security key, a code from an authenticator app, or an approval on another device you’re signed in on. Backup codes and your recovery phrase work too.',
     },
     {
         q: 'Why should I care if I have nothing to hide?',
@@ -110,7 +118,7 @@ const faq = [
     },
     {
         q: 'What does it cost?',
-        a: 'It starts free, and inviting a friend gives you both more space. Paid plans add space and nothing else; every plan is protected the same way. You can also run HushOS on your own server for free.',
+        a: 'It starts free, and inviting a friend gives you both more space. Paid plans add space, and family plans share it with up to 20 people; every plan is protected the same way. You can also run HushOS on your own server for free.',
     },
 ];
 
@@ -124,7 +132,7 @@ const facts = [
     {
         title: 'Opens right there',
         art: { word: 'PDF', tone: 'quiet' as const },
-        body: 'Photos, PDFs, video and Office files open right there in HushOS.',
+        body: 'Photos, PDFs, video and Office files open right there in HushOS, and text and Markdown files can be edited there too.',
     },
     {
         title: 'Nothing lost by accident',
@@ -224,10 +232,10 @@ function LandingPage() {
                             {/* A plain link, not a pill: the announcement is news, not a badge. */}
                             <Link
                                 to="/blog/$slug"
-                                params={{ slug: 'hushos-1-0' }}
+                                params={{ slug: 'phone-apps' }}
                                 className="inline-flex w-fit items-center gap-1.5 text-[15px] font-semibold text-primary underline-offset-4 hover:text-primary-hover hover:underline"
                             >
-                                HushOS 1.0 is out
+                                Now on iPhone and Android
                                 <ArrowRightIcon className="size-4 shrink-0" aria-hidden="true" />
                             </Link>
                             <H1>
@@ -336,8 +344,8 @@ function LandingPage() {
                             <H2 id="apps-title">On your phone, too.</H2>
                             <p className="max-w-[29.2em] text-[17px] leading-[1.6] text-muted-foreground">
                                 {appsWhere(playStoreUrl, appStoreUrl)}, with the same folders,
-                                sharing and links, and files kept on the phone to open without a
-                                connection.
+                                sharing, links and families, files kept on the phone to open without
+                                a connection, and paper scanned straight to a PDF.
                             </p>
                             <StoreLinks className="pt-2" />
                         </div>
