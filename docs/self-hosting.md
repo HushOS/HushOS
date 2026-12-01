@@ -868,7 +868,8 @@ Every page carries one:
 - Anyone who reads the key can announce this site's pages in its name. The app's own logs record the path as `/:indexnow-key.txt`, but a reverse proxy or CDN logs what it sees: keep that path out of their access logs, as for `/s/` (see [Link tokens and access logs](#link-tokens-and-access-logs)), before you set the key.
 - Once per release, the worker's `release.indexnow` job waits until the web app answers with that release, reads its `/sitemap.xml`, and sends the pages on `APP_ORIGIN` to IndexNow, which shares them with Bing, Yandex and the other engines that take part. The worker needs `APP_ORIGIN` for this.
 - A release is the image's commit (`HUSHOS_RELEASE_SHA`, set when the images are built). A worker started from source has none and sends nothing; restarting the same release sends nothing again.
-- A failure is retried with backoff for about two hours, then left for the next release. IndexNow refusing the key or a URL is logged as a warning and not retried.
+- A failure is retried with backoff for about two hours, then left for the next release. That includes IndexNow answering 403 (it couldn't verify the key yet, as can happen mid-rollout) or 429. IndexNow refusing a URL (422) or the request (400) is logged as a warning and not retried.
+- Only a worker with both `INDEXNOW_KEY` and `APP_ORIGIN` takes these jobs, so set them on every worker.
 
 ## Notifications
 

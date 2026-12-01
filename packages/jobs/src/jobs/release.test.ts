@@ -158,3 +158,51 @@ describe('release tasks', () => {
         }
     });
 });
+
+describe('worker start', () => {
+    function fakeBoss() {
+        const worked: string[] = [];
+        const sent: string[] = [];
+        return {
+            worked,
+            sent,
+            boss: {
+                work: async (name: string) => {
+                    worked.push(name);
+                    return name;
+                },
+                send: async (name: string) => {
+                    sent.push(name);
+                    return name;
+                },
+            } as never,
+        };
+    }
+
+    test('a worker with IndexNow on takes its jobs and queues this release’s', async () => {
+        const { startReleaseTasks } = await load({ key: KEY, origin: ORIGIN });
+        const { boss, worked, sent } = fakeBoss();
+        await startReleaseTasks(boss, RELEASE);
+        expect(worked).toEqual(['release.indexnow']);
+        expect(sent).toEqual(['release.indexnow']);
+    });
+
+    test('a worker without the key or the origin takes no IndexNow job, so it can’t spend one', async () => {
+        for (const env of [{ origin: ORIGIN }, { key: KEY }, {}]) {
+            const { startReleaseTasks } = await load(env);
+            const { boss, worked, sent } = fakeBoss();
+            await startReleaseTasks(boss, RELEASE);
+            expect(worked, JSON.stringify(env)).toEqual([]);
+            expect(sent, JSON.stringify(env)).toEqual([]);
+            vi.resetModules();
+        }
+    });
+
+    test('a build with no release still takes jobs, but queues none', async () => {
+        const { startReleaseTasks } = await load({ key: KEY, origin: ORIGIN });
+        const { boss, worked, sent } = fakeBoss();
+        await startReleaseTasks(boss, null);
+        expect(worked).toEqual(['release.indexnow']);
+        expect(sent).toEqual([]);
+    });
+});

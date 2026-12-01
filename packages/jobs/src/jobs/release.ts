@@ -14,7 +14,7 @@ import { queues, type JobPayloads } from '../client';
  * repeat: pg-boss forgets finished jobs after a while.
  *
  * To add a task: a queue and its payload in client.ts, its policy in ensureQueues, an entry
- * here, and its handler registered in worker.ts.
+ * here with its handler. worker.ts only calls startReleaseTasks.
  */
 
 /*
@@ -26,12 +26,17 @@ export function indexnowEnabled(): boolean {
     return Boolean(indexnowEnv.INDEXNOW_KEY && indexnowEnv.APP_ORIGIN);
 }
 
-type ReleaseTask = { queue: typeof queues.releaseIndexNow; enabled: () => boolean };
+type ReleaseTask = {
+    queue: typeof queues.releaseIndexNow;
+    enabled: () => boolean;
+    run: (job: Job<{ release: string }>) => Promise<unknown>;
+};
 
 export const RELEASE_TASKS: ReleaseTask[] = [
     {
         queue: queues.releaseIndexNow,
         enabled: indexnowEnabled,
+        run: (job) => releaseIndexNow(job),
     },
 ];
 
@@ -55,8 +60,30 @@ export function releaseJobId(release: string, queue: string): string {
     ].join('-');
 }
 
+/*
+ * On worker start: each release task that is on gets a consumer here and, when the build has a
+ * release, its job for that release. A task that is off gets neither, so this worker can't take
+ * a job another worker queued for it.
+ */
+export async function startReleaseTasks(
+    boss: Pick<PgBoss, 'work' | 'send'>,
+    release: string | null,
+) {
+    for (const task of RELEASE_TASKS) {
+        if (!task.enabled()) continue;
+        await boss.work<{ release: string }>(
+            task.queue,
+            { batchSize: 1, pollingIntervalSeconds: 10 },
+            async ([job]) => {
+                if (job) await task.run(job);
+            },
+        );
+    }
+    if (release) await sendReleaseTasks(boss, release);
+}
+
 /* One job per release task that is on, for this release. */
-export async function sendReleaseTasks(boss: PgBoss, release: string) {
+export async function sendReleaseTasks(boss: Pick<PgBoss, 'send'>, release: string) {
     for (const task of RELEASE_TASKS)
         if (task.enabled())
             await boss.send(task.queue, { release }, { id: releaseJobId(release, task.queue) });
