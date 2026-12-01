@@ -63,12 +63,39 @@ describe('quoteWithin', () => {
             ),
         );
         expect(value).toMatchObject({
-            paid: '200 GB from $4 a month, billed yearly.',
-            currency: 'usd',
+            price: { paid: '200 GB from $4 a month, billed yearly.', currency: 'usd' },
             catalogue,
         });
         expect(value?.readAt).toBe(Date.now());
         expect(ms).toBeLessThan(1_500);
+    });
+
+    test('a catalogue with family plans only still comes back, to seed /pricing, without a price', async () => {
+        const familiesOnly: Catalogue = {
+            ...catalogue,
+            plans: [],
+            families: [
+                {
+                    id: 'family-plus-year',
+                    name: 'Family Plus (yearly)',
+                    description: null,
+                    interval: 'year',
+                    tier: 'plus',
+                    recommended: false,
+                    prices: { usd: { base: 9600, perMember: 1500 } },
+                    includedMembers: 4,
+                    maxMembers: 20,
+                    quotaBytes: String(800 * GB),
+                },
+            ],
+        };
+        const { value } = await settle(
+            quoteWithin(
+                { catalogue: () => after(100, familiesOnly), hint: () => after(0, hint) },
+                1_500,
+            ),
+        );
+        expect(value).toEqual({ price: null, catalogue: familiesOnly, readAt: Date.now() });
     });
 
     test('a catalogue slower than the deadline gives no price, at the deadline', async () => {
