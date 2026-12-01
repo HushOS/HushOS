@@ -63,6 +63,8 @@ export const Route = createFileRoute('/s/$token')({
     head: ({ loaderData }) => ({
         meta: [
             { title: 'Shared with a link · HushOS' },
+            /* A link is for the people it was sent to, never a search result. */
+            { name: 'robots', content: 'noindex' },
             ...(loaderData
                 ? cardMeta({
                       origin: loaderData.origin,
