@@ -1,0 +1,19 @@
+.github/workflows/ci.yml
+  s_118c5f59d29865::t_1c7491c21dea6c 152-161,163-164
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "60f156858e0c8678ec8d6ea11e85701ff6d80363",
+  "prompts": {},
+  "sessions": {
+    "s_118c5f59d29865": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b94a2265-3108-4be7-8440-f9ca5150e915",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
