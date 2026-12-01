@@ -236,7 +236,7 @@ Folder and file keys hang off the workspace key, not off your account key. That 
     rows={[
         [
             'Account key',
-            'Opened into memory when the app, or HushOS in the Files app or the share menu, needs it, and held there while that process runs. Your identity keys, settings key and workspace key are opened from the server’s envelopes each time and never stored',
+            'Opened into memory when the app, or HushOS in the Files app or the share menu, needs it, and held there while that process runs. Your identity keys, settings key and workspace key are never stored unlocked: each is opened from its envelope, and the phone keeps the workspace key’s envelope in the tree mirror so the drive opens without a connection',
         ],
         [
             'Remembered unlock',
@@ -276,7 +276,7 @@ Folder and file keys hang off the workspace key, not off your account key. That 
         ],
         [
             'Signing out',
-            'Deletes the session, the remembered unlock, the device key, the tree mirror, kept and opened files, waiting uploads, drafts, rollback marks, family records and recent searches, ends the phone’s notifications, and closes HushOS in the Files app. The server’s address and display settings (sort order, list or grid) stay. Another account signing in deletes the last one’s first. A session that ends without signing out, after 30 days unused say, keeps the remembered unlock and kept files for when you sign back in; removing the phone in Your devices deletes them the next time it checks in',
+            'Deletes the session, the remembered unlock, the device key, the tree mirror, kept and opened files, waiting uploads, drafts, rollback marks, family records and recent searches, ends the phone’s notifications, and closes HushOS in the Files app. The server’s address and display settings (sort order, list or grid) stay. Another account signing in deletes the last one’s first. A session that ends without signing out, after 30 days unused say, keeps the remembered unlock and kept files for when you sign back in; removing the phone in Your devices deletes them if it checks in within a week of being removed; one that stays offline longer keeps them',
         ],
     ]}
 />

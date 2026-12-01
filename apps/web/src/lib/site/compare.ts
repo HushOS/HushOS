@@ -93,7 +93,7 @@ export const comparisons: Comparison[] = [
         name: 'Google Drive',
         maker: 'Google',
         summary:
-            'Google Drive is the drive most people already have. It is generous and everywhere, and Google can read everything in it.',
+            'Google Drive is the drive most people already have. It is generous and everywhere, and on personal accounts Google can read everything in it.',
         checked: '2026-12-01',
         rows: [
             {
@@ -167,7 +167,7 @@ export const comparisons: Comparison[] = [
                 hushos: HUSHOS.editing,
                 other: {
                     short: 'Docs, Sheets and Slides.',
-                    detail: 'Built in, for writing together at the same time. Google can read them, unless a Workspace administrator turned on client-side encryption.',
+                    detail: 'Built in, for writing together at the same time. Google can read them, except files made with client-side encryption, which some Workspace plans offer.',
                 },
             },
             {
@@ -567,7 +567,7 @@ export const comparisons: Comparison[] = [
                 hushos: HUSHOS.family,
                 other: {
                     short: 'Up to 6 people.',
-                    detail: 'Microsoft 365 Family bought since October 2026 shares 2 TB among them.',
+                    detail: 'Microsoft 365 Family bought from 8 October 2026 shares 2 TB among them.',
                 },
             },
             {
