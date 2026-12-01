@@ -38,7 +38,7 @@ import { extensionOf } from '@/lib/viewers/previews';
 import { saveSealedCopy } from '@/lib/drive/sealed-copy';
 import { useSharpImage } from '@/lib/viewers/sharp-image';
 import { cue } from '@/lib/platform/sounds';
-import { tagsQueryOptions } from '@/lib/drive/tags';
+import { placeTagsQueryOptions } from '@/lib/drive/tags';
 import { useThumbnail } from '@/lib/viewers/thumbnails';
 
 /*
@@ -358,10 +358,10 @@ export function ItemDetails({
     nameFirst = false,
 }: ItemDetailsProps) {
     const access = useAccessIndex(Boolean(onShare));
-    // A family folder's items: no tags here yet (they are one's own registry's), and the
-    // family's word on who wrote them.
+    // A family folder's items: the family's tag list, and the family's word on who wrote them.
     const area = useFamilyArea();
-    const registry = useQuery({ ...tagsQueryOptions, enabled: !area }).data ?? null;
+    const tagsIn = area?.workspaceId ?? null;
+    const registry = useQuery(placeTagsQueryOptions(tagsIn)).data ?? null;
     const tagIds = registry ? tagsOf(registry, node.id) : [];
     const userId = useAuthView((state) => state.unlockedUserId);
     const names = useSignerNames(userId, true);
@@ -478,33 +478,30 @@ export function ItemDetails({
                         </span>
                     </Fact>
                 )}
-                {!area && (
-                    <>
-                        <dt className="pt-0.5 text-muted-foreground">Tags</dt>
-                        <dd className="flex min-w-0 flex-wrap items-center gap-1.5">
-                            {tagIds.length ? (
-                                <TagStamps
-                                    tagIds={tagIds}
-                                    registry={registry}
-                                    itemName={node.name}
-                                    max={16}
-                                    className="flex-wrap"
-                                />
-                            ) : (
-                                <span>None</span>
-                            )}
-                            {onTags && (
-                                <button
-                                    type="button"
-                                    className="cursor-pointer text-[13px] font-semibold text-primary underline underline-offset-2 hover:text-primary-hover"
-                                    onClick={() => onTags(node)}
-                                >
-                                    Edit
-                                </button>
-                            )}
-                        </dd>
-                    </>
-                )}
+                <dt className="pt-0.5 text-muted-foreground">Tags</dt>
+                <dd className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    {tagIds.length ? (
+                        <TagStamps
+                            tagIds={tagIds}
+                            registry={registry}
+                            itemName={node.name}
+                            workspaceId={tagsIn}
+                            max={16}
+                            className="flex-wrap"
+                        />
+                    ) : (
+                        <span>None</span>
+                    )}
+                    {onTags && (
+                        <button
+                            type="button"
+                            className="cursor-pointer text-[13px] font-semibold text-primary underline underline-offset-2 hover:text-primary-hover"
+                            onClick={() => onTags(node)}
+                        >
+                            Edit
+                        </button>
+                    )}
+                </dd>
             </dl>
             <SavedFromLinkLine node={node} />
             {dropped.map((line) => (

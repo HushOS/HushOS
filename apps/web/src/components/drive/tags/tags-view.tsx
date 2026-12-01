@@ -5,12 +5,14 @@ import {
     renameTag,
     type Tag,
     type TagColour,
+    type TagRegistry,
 } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { PaletteIcon, PencilIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from 'lucide-react';
 import { useId, useState } from 'react';
 import { RenameTagDialog } from '@/components/drive/tags/tag-view';
+import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { PendingLabel } from '@/components/shared/motion';
 import { PageHeader } from '@/components/shared/page-header';
@@ -33,19 +35,105 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui/toast';
-import { driveClient, driveError } from '@/lib/drive/drive';
+import { driveError } from '@/lib/drive/drive';
+import { useTagPlaces, type TagPlace } from '@/lib/families/tag-places';
+import { errorCopy } from '@/lib/groups/copy';
 import { cue } from '@/lib/platform/sounds';
-import { invalidateTags, suggestedColour, tagsQueryOptions, useTagCounts } from '@/lib/drive/tags';
+import {
+    invalidateTags,
+    placeTagsQueryOptions,
+    saveTags,
+    suggestedColour,
+    useTagCounts,
+} from '@/lib/drive/tags';
 
 /*
- * The registry as a list: every tag, how many items on this device carry it,
- * and the three things that can happen to a tag. Each row opens the tag's
- * page; a new tag is made here without applying it to anything.
+ * Every tag list this person can open, one after another: My files', then each family folder's
+ * under its place ("<family> › <folder>"). A tag with the same name in two places is two tags.
  */
 export function TagsView() {
+    const { userId } = useDrive();
+    const { places, error, retry } = useTagPlaces(userId);
+    const shared = places.length > 1;
+    return (
+        <div className="flex flex-col">
+            <PageHeader
+                title="Tags"
+                description={
+                    shared ? undefined : 'Only you see your tags. People you share with don’t.'
+                }
+            />
+            {places.map((place) => (
+                <PlaceTags
+                    key={place.workspaceId ?? 'mine'}
+                    place={place}
+                    titled={shared}
+                    retry={retry}
+                />
+            ))}
+            {error && (
+                <EmptyState title="Family folders couldn’t be opened" body={errorCopy(error)}>
+                    <Button variant="outline" onClick={retry}>
+                        <RotateCcwIcon />
+                        Try again
+                    </Button>
+                </EmptyState>
+            )}
+        </div>
+    );
+}
+
+/*
+ * One place's list: every tag, how many items on this device carry it, and the three things
+ * that can happen to a tag (only where this device may write there). Each row opens the tag's
+ * page; a new tag is made here without applying it to anything.
+ */
+function PlaceTags({
+    place,
+    titled,
+    retry,
+}: {
+    place: TagPlace;
+    titled: boolean;
+    retry: () => void;
+}) {
+    const headingId = useId();
+    return (
+        <section
+            aria-labelledby={titled ? headingId : undefined}
+            aria-label={titled ? undefined : 'My files'}
+            data-tag-place={place.label}
+            className={titled ? 'pb-6' : undefined}
+        >
+            {titled && (
+                <h2
+                    id={headingId}
+                    className="px-5 pb-3 text-lg leading-tight font-bold tracking-[-0.015em] sm:px-8"
+                >
+                    {place.label}
+                </h2>
+            )}
+            {place.error ? (
+                <EmptyState title="This folder couldn’t be opened" body={errorCopy(place.error)}>
+                    <Button variant="outline" onClick={retry}>
+                        <RotateCcwIcon />
+                        Try again
+                    </Button>
+                </EmptyState>
+            ) : place.ready ? (
+                <PlaceTagList place={place} />
+            ) : (
+                <SkeletonRows rows={2} />
+            )}
+        </section>
+    );
+}
+
+function PlaceTagList({ place }: { place: TagPlace }) {
+    const workspaceId = place.workspaceId;
     const queryClient = useQueryClient();
-    const registry = useQuery(tagsQueryOptions);
-    const counts = useTagCounts();
+    const registry = useQuery(placeTagsQueryOptions(workspaceId));
+    const counts = useTagCounts(workspaceId);
     const id = useId();
     const [draft, setDraft] = useState('');
     const [picked, setPicked] = useState<TagColour | null>(null);
@@ -54,9 +142,9 @@ export function TagsView() {
     const [removing, setRemoving] = useState<Tag | null>(null);
     const [error, setError] = useState('');
 
-    async function save(next: Awaited<ReturnType<typeof driveClient.tags>>, what: string) {
+    async function save(next: TagRegistry, what: string) {
         try {
-            await driveClient.saveTags(next);
+            await saveTags(workspaceId, next);
             await invalidateTags(queryClient);
             cue('success', { volume: 0.4 });
         } catch (error) {
@@ -75,7 +163,7 @@ export function TagsView() {
                 name,
                 picked ?? suggestedColour(registry.data),
             );
-            if (next !== registry.data) await driveClient.saveTags(next);
+            if (next !== registry.data) await saveTags(workspaceId, next);
             await invalidateTags(queryClient);
             setDraft('');
             setPicked(null);
@@ -102,56 +190,56 @@ export function TagsView() {
     }
 
     const tags = [...(registry.data?.tags ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+    const writable = place.writable;
+    const family = workspaceId !== null;
     return (
         <div className="flex flex-col">
-            <PageHeader
-                title="Tags"
-                description="Only you see your tags. People you share with don’t."
-            />
-            <form
-                className="flex flex-col gap-2 px-5 pb-5 sm:px-8"
-                onSubmit={(event) => {
-                    event.preventDefault();
-                    void create();
-                }}
-                noValidate
-            >
-                <div className="flex max-w-md items-center gap-2">
-                    {registry.data && (
-                        <TagColourButton
-                            value={picked ?? suggestedColour(registry.data)}
-                            onChange={setPicked}
-                            disabled={busy !== null}
+            {writable && (
+                <form
+                    className="flex flex-col gap-2 px-5 pb-5 sm:px-8"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        void create();
+                    }}
+                    noValidate
+                >
+                    <div className="flex max-w-md items-center gap-2">
+                        {registry.data && (
+                            <TagColourButton
+                                value={picked ?? suggestedColour(registry.data)}
+                                onChange={setPicked}
+                                disabled={busy !== null}
+                            />
+                        )}
+                        <label htmlFor={id} className="sr-only">
+                            New tag
+                        </label>
+                        <Input
+                            id={id}
+                            value={draft}
+                            onChange={(event) => setDraft(event.target.value)}
+                            placeholder="New tag"
+                            autoComplete="off"
+                            spellCheck={false}
+                            maxLength={40}
+                            className="h-9 flex-1 pointer-coarse:h-11"
                         />
+                        <Button
+                            type="submit"
+                            variant="outline"
+                            disabled={busy !== null || !draft.trim() || !registry.data}
+                        >
+                            <PlusIcon />
+                            {busy === 'create' ? 'Adding…' : 'Add'}
+                        </Button>
+                    </div>
+                    {error && (
+                        <p role="alert" className="text-[13px] text-destructive">
+                            {error}
+                        </p>
                     )}
-                    <label htmlFor={id} className="sr-only">
-                        New tag
-                    </label>
-                    <Input
-                        id={id}
-                        value={draft}
-                        onChange={(event) => setDraft(event.target.value)}
-                        placeholder="New tag"
-                        autoComplete="off"
-                        spellCheck={false}
-                        maxLength={40}
-                        className="h-9 flex-1 pointer-coarse:h-11"
-                    />
-                    <Button
-                        type="submit"
-                        variant="outline"
-                        disabled={busy !== null || !draft.trim() || !registry.data}
-                    >
-                        <PlusIcon />
-                        {busy === 'create' ? 'Adding…' : 'Add'}
-                    </Button>
-                </div>
-                {error && (
-                    <p role="alert" className="text-[13px] text-destructive">
-                        {error}
-                    </p>
-                )}
-            </form>
+                </form>
+            )}
             {registry.isPending && <SkeletonRows rows={4} />}
             {registry.isError && (
                 <EmptyState title="Your tags couldn’t be opened" body={driveError(registry.error)}>
@@ -161,14 +249,17 @@ export function TagsView() {
                     </Button>
                 </EmptyState>
             )}
-            {registry.data && tags.length === 0 && (
+            {registry.data && tags.length === 0 && !family && (
                 <EmptyState
                     title="No tags yet"
                     body="Make one above, or select items in a folder and press T."
                 />
             )}
             {tags.length > 0 && (
-                <table aria-label="Tags" className="w-full table-fixed border-collapse">
+                <table
+                    aria-label={family ? `Tags in ${place.label}` : 'Tags'}
+                    className="w-full table-fixed border-collapse"
+                >
                     <thead>
                         <tr className="h-10 border-b border-rule text-xs font-semibold text-muted-foreground">
                             <th scope="col" className="pl-5 text-left sm:pl-8">
@@ -193,6 +284,7 @@ export function TagsView() {
                                     <Link
                                         to="/app/tags/$tagId"
                                         params={{ tagId: tag.id }}
+                                        search={workspaceId !== null ? { in: workspaceId } : {}}
                                         className="inline-flex max-w-full items-center gap-3 text-[15px] font-semibold hover:underline"
                                     >
                                         <Swatch
@@ -206,53 +298,58 @@ export function TagsView() {
                                     {counts.get(tag.id) ?? 0}
                                 </td>
                                 <td className="py-1.5 pr-5 text-right sm:pr-8">
-                                    <div className="flex justify-end gap-1.5">
-                                        <Button
-                                            variant="ghost"
-                                            size="sm"
-                                            disabled={busy !== null}
-                                            onClick={() => setRenaming(tag)}
-                                        >
-                                            <PencilIcon />
-                                            <span className="max-xl:sr-only">Rename tag</span>
-                                        </Button>
-                                        <DropdownMenu>
-                                            <DropdownMenuTrigger
-                                                render={
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="sm"
-                                                        disabled={busy !== null}
-                                                        aria-label={`Colour of ${tag.name}`}
-                                                    />
-                                                }
+                                    {writable && (
+                                        <div className="flex justify-end gap-1.5">
+                                            <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                disabled={busy !== null}
+                                                onClick={() => setRenaming(tag)}
                                             >
-                                                <PaletteIcon />
-                                                <span className="max-xl:sr-only">
-                                                    Change colour
-                                                </span>
-                                            </DropdownMenuTrigger>
-                                            <DropdownMenuContent align="end" className="w-auto p-3">
-                                                <TagColourPicker
-                                                    value={tag.colour}
-                                                    onChange={(colour) =>
-                                                        void recolour(tag, colour)
+                                                <PencilIcon />
+                                                <span className="max-xl:sr-only">Rename tag</span>
+                                            </Button>
+                                            <DropdownMenu>
+                                                <DropdownMenuTrigger
+                                                    render={
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="sm"
+                                                            disabled={busy !== null}
+                                                            aria-label={`Colour of ${tag.name}`}
+                                                        />
                                                     }
-                                                    disabled={busy !== null}
-                                                />
-                                            </DropdownMenuContent>
-                                        </DropdownMenu>
-                                        <Button
-                                            variant="ghost"
-                                            size="sm"
-                                            aria-label={`Remove ${tag.name}`}
-                                            disabled={busy !== null}
-                                            onClick={() => setRemoving(tag)}
-                                        >
-                                            <Trash2Icon />
-                                            <span className="max-xl:sr-only">Remove tag</span>
-                                        </Button>
-                                    </div>
+                                                >
+                                                    <PaletteIcon />
+                                                    <span className="max-xl:sr-only">
+                                                        Change colour
+                                                    </span>
+                                                </DropdownMenuTrigger>
+                                                <DropdownMenuContent
+                                                    align="end"
+                                                    className="w-auto p-3"
+                                                >
+                                                    <TagColourPicker
+                                                        value={tag.colour}
+                                                        onChange={(colour) =>
+                                                            void recolour(tag, colour)
+                                                        }
+                                                        disabled={busy !== null}
+                                                    />
+                                                </DropdownMenuContent>
+                                            </DropdownMenu>
+                                            <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                aria-label={`Remove ${tag.name}`}
+                                                disabled={busy !== null}
+                                                onClick={() => setRemoving(tag)}
+                                            >
+                                                <Trash2Icon />
+                                                <span className="max-xl:sr-only">Remove tag</span>
+                                            </Button>
+                                        </div>
+                                    )}
                                 </td>
                             </tr>
                         ))}
@@ -267,7 +364,7 @@ export function TagsView() {
                     onOpenChange={(open) => !open && setRenaming(null)}
                     onRename={async (name) => {
                         if (!registry.data) return;
-                        await driveClient.saveTags(renameTag(registry.data, renaming.id, name));
+                        await saveTags(workspaceId, renameTag(registry.data, renaming.id, name));
                         await invalidateTags(queryClient);
                     }}
                 />
@@ -282,7 +379,7 @@ export function TagsView() {
                         <AlertDialogDescription>
                             The tag comes off {removing ? (counts.get(removing.id) ?? 0) : 0}{' '}
                             {removing && (counts.get(removing.id) ?? 0) === 1 ? 'item' : 'items'}{' '}
-                            and leaves your list.
+                            and leaves {family ? 'the family’s list' : 'your list'}.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

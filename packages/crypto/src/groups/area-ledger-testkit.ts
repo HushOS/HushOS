@@ -10,7 +10,14 @@ import {
     type RotatingNodeKey,
 } from './area-ledger';
 import { areaKeyCommitment } from './area-keys';
-import { openNodeKey, openPreviousRootKey, wrapNodeKey, wrapPreviousRootKey } from '../drive/drive';
+import {
+    openDocument,
+    openNodeKey,
+    openPreviousRootKey,
+    sealDocument,
+    wrapNodeKey,
+    wrapPreviousRootKey,
+} from '../drive/drive';
 import { CryptoError } from '../primitives/errors';
 import type { AcceptedRosters } from './group-trust';
 import {
@@ -105,6 +112,7 @@ const CODES: Record<string, string> = {
     'This folder does not belong to the family.': 'not-the-familys',
     'This folder is not on the family’s member list.': 'not-listed',
     'This item changed since it was opened. Refresh and retry.': 'item-changed',
+    'This document is not sealed under the folder’s current key.': 'document-not-current',
     [OLDER_CHAIN]: 'older-chain',
     [SPLIT_CHAIN]: 'split-chain',
 };
@@ -248,7 +256,21 @@ export type Step =
     | { op: 'personalCreate'; node: string; parentKeyEpoch: number; keyEpoch: number }
     | { op: 'keyAt'; node: string; epoch: number }
     | { op: 'nodeKey'; node: string }
-    | { op: 'state' };
+    | { op: 'state' }
+    /* driveSealDocument in the family folder: its tag list at `version`. */
+    | { op: 'sealDocument'; version: number }
+    /*
+     * driveOpenDocument: the list a `sealDocument` step made (`from`, its index; the other twin's,
+     * when a run is handed them), or one sealed now under a named key (`under`).
+     */
+    | { op: 'openDocument'; version: number; from: number | null; under: string | null };
+
+/* What every document step seals and expects back: a tag list. */
+export const DOCUMENT = {
+    version: 2,
+    tags: [{ id: 't', name: 'Beach', colour: 'blue' }],
+    items: {},
+};
 
 function wrappedOf(value: unknown): Wrapped | undefined {
     if (!isObject(value)) return undefined;
@@ -369,6 +391,24 @@ export function readStep(value: unknown): Step | undefined {
                 return undefined;
             return { op: 'rotate', node, parent, parentKeyEpoch, target, envelope };
         }
+        case 'sealDocument': {
+            const version = epochOf(value.version);
+            return version === undefined ? undefined : { op: 'sealDocument', version };
+        }
+        case 'openDocument': {
+            const version = epochOf(value.version);
+            const from = value.from === undefined ? null : epochOf(value.from);
+            const under =
+                value.under === undefined
+                    ? null
+                    : typeof value.under === 'string' && namedKey(value.under)
+                      ? value.under
+                      : undefined;
+            if (version === undefined || from === undefined || under === undefined)
+                return undefined;
+            if ((from === null) === (under === null)) return undefined;
+            return { op: 'openDocument', version, from, under };
+        }
         case 'commitPending':
         case 'dropPending': {
             if (!Array.isArray(value.nodes) || value.nodes.length > 8) return undefined;
@@ -401,12 +441,17 @@ export type Made = {
     keyEnvelope: string;
 };
 
+/* A document a `sealDocument` step sealed: for the other twin to open in its own run. */
+export type MadeDocument = { step: number; version: number; keyVersion: number; envelope: string };
+
 /*
  * Runs `steps` on a fresh ledger: each step's outcome ({ ok, ...what it gave }
  * or { error: code }) and every envelope a step made. Keys in outcomes are
  * named (area:1, root:2, k:3), or made:NODE@EPOCH for a key a step made.
+ * `foreign`: the other twin's sealed documents by step, which an `openDocument`
+ * step opens in place of this run's own.
  */
-export async function runSteps(steps: Step[]) {
+export async function runSteps(steps: Step[], foreign: ReadonlyMap<number, string> = new Map()) {
     const catalog = await chains();
     const ledger: AreaLedger = createAreaLedger();
     /* The families that opened AREA here: forgetting one of them drops AREA's keys, pending ones included. */
@@ -457,6 +502,7 @@ export async function runSteps(steps: Step[]) {
     };
     const outcomes: Record<string, unknown>[] = [];
     const out: Made[] = [];
+    const documents: MadeDocument[] = [];
     /* Every envelope a step served the ledger, for the other twin to open under its label. */
     const served: Served[] = [];
     /* The key a parent at `epoch` has, as far as the steps know it, for the other twin to open with. */
@@ -520,7 +566,7 @@ export async function runSteps(steps: Step[]) {
             outcomes.push({ error: codeOf(error) });
         }
     }
-    return { outcomes, made: out, served, violations };
+    return { outcomes, made: out, served, violations, documents };
 
     async function run(
         index: number,
@@ -753,6 +799,56 @@ export async function runSteps(steps: Step[]) {
                     read: attemptRead(() => ledger.readVersion(AREA)),
                     write: attemptRead(() => ledger.writeVersion(AREA)),
                 };
+            case 'sealDocument': {
+                // As driveSealDocument seals it: the ledger's key and version for the write.
+                const { version, key } = ledger.documentSealKey(AREA);
+                const envelope = await sealDocument(DOCUMENT, key, {
+                    workspaceId: AREA,
+                    kind: 'tags',
+                    version: step.version,
+                });
+                documents.push({
+                    step: index,
+                    version: step.version,
+                    keyVersion: version,
+                    envelope: encode(envelope),
+                });
+                return { keyVersion: version };
+            }
+            case 'openDocument': {
+                const ctx = { workspaceId: AREA, kind: 'tags', version: step.version };
+                let envelope: Uint8Array;
+                if (step.under !== null) {
+                    envelope = await sealDocument(DOCUMENT, namedKey(step.under)!, ctx);
+                } else {
+                    const sealed =
+                        foreign.get(step.from!) ??
+                        documents.find((at) => at.step === step.from)?.envelope;
+                    if (sealed === undefined) throw new CryptoError('no document');
+                    envelope = decode(sealed);
+                }
+                // As driveOpenDocument opens it (session.ts openDocumentUnderAny).
+                const { area, versions } = ledger.documentOpenVersions(AREA);
+                let failure: unknown = new CryptoError(
+                    area
+                        ? 'This document is not sealed under the folder’s current key.'
+                        : 'This document could not be opened.',
+                );
+                for (const keyVersion of versions) {
+                    const key = ledger.workspaceKey(AREA, keyVersion);
+                    if (!key) continue;
+                    try {
+                        const opened = await openDocument(envelope, key, ctx);
+                        // Compared whole, keys in any order: the core writes them sorted.
+                        if (JSON.stringify(sorted(opened)) !== JSON.stringify(sorted(DOCUMENT)))
+                            throw new CryptoError('wrong document');
+                        return { keyVersion };
+                    } catch (error) {
+                        if (!area) failure = error;
+                    }
+                }
+                throw failure;
+            }
         }
     }
 

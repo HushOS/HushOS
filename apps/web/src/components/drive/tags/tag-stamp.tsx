@@ -33,12 +33,16 @@ export function TagStamp({
     );
 }
 
-/* A stamp that opens its tag's page; a click on it is its own, not the row's. */
-function StampLink({ tag }: { tag: Tag }) {
+/*
+ * A stamp that opens its tag's page; a click on it is its own, not the row's. A family folder's
+ * tag (`workspaceId`) opens on that folder's list: a tag of the same id elsewhere is another tag.
+ */
+function StampLink({ tag, workspaceId }: { tag: Tag; workspaceId: string | null }) {
     return (
         <Link
             to="/app/tags/$tagId"
             params={{ tagId: tag.id }}
+            search={workspaceId ? { in: workspaceId } : {}}
             aria-label={`Tag ${tag.name}`}
             draggable={false}
             onClick={(event) => event.stopPropagation()}
@@ -62,6 +66,7 @@ export function TagStamps({
     registry,
     itemName,
     onEdit,
+    workspaceId = null,
     max = 2,
     className,
 }: {
@@ -69,6 +74,8 @@ export function TagStamps({
     registry: TagRegistry | null | undefined;
     itemName: string;
     onEdit?: (() => void) | undefined;
+    /* The family folder the registry is the list of; null for My files. */
+    workspaceId?: string | null;
     max?: number;
     className?: string;
 }) {
@@ -83,7 +90,7 @@ export function TagStamps({
     return (
         <span className={cn('inline-flex shrink-0 items-center gap-1', className)}>
             {shown.map((tag) => (
-                <StampLink key={tag.id} tag={tag} />
+                <StampLink key={tag.id} tag={tag} workspaceId={workspaceId} />
             ))}
             {rest.length > 0 && (
                 <Popover open={open} onOpenChange={setOpen}>
@@ -107,7 +114,7 @@ export function TagStamps({
                         </p>
                         <div className="flex flex-col items-start gap-1 px-3 py-2">
                             {tags.map((tag) => (
-                                <StampLink key={tag.id} tag={tag} />
+                                <StampLink key={tag.id} tag={tag} workspaceId={workspaceId} />
                             ))}
                         </div>
                         <div className="flex items-center justify-between gap-3 border-t border-rule px-3 py-2">

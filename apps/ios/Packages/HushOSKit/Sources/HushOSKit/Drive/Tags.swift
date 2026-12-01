@@ -135,6 +135,19 @@ public struct TagRegistry: Sendable, Equatable {
         }
     }
 
+    /*
+     * One item's tags after a person chose them, applied to the list as it is now (read again for the save): the tags
+     * they turned on (in `chosen`, not in `read`, what the item carried when they started) are added, the ones they
+     * turned off are taken away, and every other tag on the item stays as the list now has it, so one another member
+     * added meanwhile is kept. A chosen tag the list no longer has (removed meanwhile) is not brought back.
+     */
+    public mutating func applyChoice(to nodeId: String, read: Set<String>, chosen: Set<String>) throws {
+        let removed = read.subtracting(chosen)
+        var next = tags(of: nodeId).map(\.id).filter { !removed.contains($0) }
+        for tag in tags where chosen.contains(tag.id) && !read.contains(tag.id) && !next.contains(tag.id) { next.append(tag.id) }
+        try assign(nodeId, tagIds: next)
+    }
+
     static func checkName(_ name: String) throws -> String {
         let clean = name.trimmingCharacters(in: .whitespaces).split(separator: " ").joined(separator: " ")
         let points = clean.unicodeScalars.count
@@ -159,26 +172,50 @@ extension DriveAPI {
         return try await performPublic(try requestPublic("/workspaces/\(workspaceId)/documents/\(kind)"), as: Body.self).document
     }
 
-    /* `version` is the one this write is based on; the server refuses a stale base with `stale`. */
-    public func putDocument(workspaceId: String, kind: String, version: Int, envelope: String) async throws -> DocumentView {
+    /*
+     * `version` is the one this write is based on; the server refuses a stale base with `stale`. `keyVersion`: the
+     * family folder's key version the envelope is sealed under, which the server must hold as the folder's current
+     * one (409 `key-changed` otherwise); nil for this account's own workspace.
+     */
+    public func putDocument(workspaceId: String, kind: String, version: Int, envelope: String, keyVersion: UInt64? = nil) async throws -> DocumentView {
         struct Body: Decodable { let document: DocumentView }
-        return try await performPublic(try mutationPublic("/workspaces/\(workspaceId)/documents/\(kind)", method: "PUT", body: ["version": version, "envelope": envelope]), as: Body.self).document
+        var body: [String: Any] = ["version": version, "envelope": envelope]
+        if let keyVersion { body["keyVersion"] = keyVersion }
+        return try await performPublic(try mutationPublic("/workspaces/\(workspaceId)/documents/\(kind)", method: "PUT", body: body), as: Body.self).document
     }
 }
 
 extension Vault {
     private static let tagsKind = "tags"
 
-    /* The registry as the workspace holds it, and the version to base the next write on. */
-    public func tags() async throws -> (registry: TagRegistry, version: Int) {
+    /*
+     * The registry `workspaceId` holds (nil: this account's own), and the version to base the next write on.
+     * A family folder's list is that folder's document, sealed under its area key: opened through the area
+     * ledger, under the folder's current key only: the list a key change sealed again opens, and one under a
+     * replaced key (what a removed member could have written) is refused. Any other workspace (a share's)
+     * has no list here: its owner's tags are theirs.
+     */
+    public func tags(in workspaceId: String? = nil) async throws -> (registry: TagRegistry, version: Int) {
         let workspace = try await loadWorkspace()
+        guard let workspaceId, workspaceId.lowercased() != workspace.workspaceId.lowercased() else { return try await ownTags(workspace.workspaceId) }
+        guard isFamilyWorkspace(workspaceId) else { throw FamilyWriteError.unavailable }
+        guard areaLedger.isArea(workspaceId: workspaceId) else { throw FamilyWriteError.notOpen }
+        // Never kept in the mirror: what this phone holds of a family goes with the family (forgetWorkspaces).
+        guard let document = try await api.document(workspaceId: workspaceId, kind: Self.tagsKind) else { return (.empty, 0) }
+        if let suite = document.envelopeSuite, suite != NodeView.readableEnvelopeSuite { throw DriveAPIError.newerEnvelope }
+        let json = try areaLedger.openDocument(workspaceId: workspaceId, kind: Self.tagsKind, version: UInt64(document.version),
+                                               envelope: try base64urlDecode(value: document.envelope))
+        return (try TagRegistry(json: Data(json.utf8)), document.version)
+    }
+
+    private func ownTags(_ workspaceId: String) async throws -> (registry: TagRegistry, version: Int) {
         guard let key = workspaceKeyData() else { throw DriveAPIError.server(500, "Workspace not opened") }
         // Kept sealed in the mirror, so the registry reads without network too.
         struct Cached: Codable { let envelope: String?; let version: Int; var envelopeSuite: Int? = nil }
-        let cacheKey = "tags:\(workspace.workspaceId)"
+        let cacheKey = "tags:\(workspaceId)"
         let document: DocumentView?
         do {
-            document = try await api.document(workspaceId: workspace.workspaceId, kind: Self.tagsKind)
+            document = try await api.document(workspaceId: workspaceId, kind: Self.tagsKind)
             if let data = try? JSONEncoder().encode(Cached(envelope: document?.envelope, version: document?.version ?? 0, envelopeSuite: document?.envelopeSuite)) { mirror?.putDocument(cacheKey, data) }
         } catch DriveAPIError.transport(let message) {
             guard let data = mirror?.document(cacheKey), let cached = try? JSONDecoder().decode(Cached.self, from: data) else { throw DriveAPIError.transport(message) }
@@ -187,34 +224,127 @@ extension Vault {
         guard let document else { return (.empty, 0) }
         if let suite = document.envelopeSuite, suite != NodeView.readableEnvelopeSuite { throw DriveAPIError.newerEnvelope }
         let json = try documentOpen(
-            ctx: DocumentContext(workspaceId: workspace.workspaceId, kind: Self.tagsKind, version: UInt64(document.version)),
+            ctx: DocumentContext(workspaceId: workspaceId, kind: Self.tagsKind, version: UInt64(document.version)),
             workspaceKey: key, envelope: try base64urlDecode(value: document.envelope)
         )
         let registry = try TagRegistry(json: Data(json.utf8))
         return (registry, document.version)
     }
 
-    /* Seals and writes the registry one version up; a stale base is reloaded and the change reapplied once. */
-    public func saveTags(_ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> TagRegistry {
+    /*
+     * Seals and writes the registry of `workspaceId` (nil: this account's own) one version up; a stale base is
+     * reloaded and the change reapplied once. A family folder's list is written as any family write is: through
+     * the family's write gate (familyTarget: refused before anything is sent while this device may not write
+     * there) and sealed by the area ledger under the folder's latest key. A key change that landed meanwhile
+     * (the list re-sealed under a key this device doesn't hold yet, or the folder's keys changed) is waited out
+     * once: the family checked again, then the save tried again.
+     */
+    public func saveTags(in workspaceId: String? = nil, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> TagRegistry {
         let workspace = try await loadWorkspace()
+        guard let workspaceId, workspaceId.lowercased() != workspace.workspaceId.lowercased() else { return try await saveOwnTags(workspace.workspaceId, change) }
+        guard isFamilyWorkspace(workspaceId) else { throw FamilyWriteError.unavailable }
+        do {
+            return try await saveFamilyTags(workspaceId, change)
+        } catch where Self.keyChangeMet(error) {
+            await familyJudge?.recheck(workspaceId)
+            return try await saveFamilyTags(workspaceId, change)
+        }
+    }
+
+    /* The core's words for a family list not sealed under the folder's current key (a key change re-seals it). */
+    static let notUnderCurrentKey = "This document is not sealed under the folder’s current key."
+
+    /*
+     * A family tag save that met a key change: the ledger's KEY_CHANGE_PENDING (the change hasn't reached this
+     * device), the list not under the key this device holds as current, or a stale base that didn't settle.
+     */
+    static func keyChangeMet(_ error: Error) -> Bool {
+        if let core = error as? CoreError {
+            return [FamilyWords.keyChangePending, FamilyWords.olderWorkspaceKey, notUnderCurrentKey].contains(FamilyWords.message(of: core))
+        }
+        if case DriveAPIError.stale = error { return true }
+        // The server holds the folder at a newer key version than the one this list was sealed under.
+        if error is DocumentKeyChanged { return true }
+        return false
+    }
+
+    private func saveFamilyTags(_ workspaceId: String, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> TagRegistry {
+        try await writing {
+            var attempt = 0
+            while true {
+                // Refused before anything is read or sent: a folder this device may not write in takes no tag.
+                _ = try familyTarget(workspaceId)
+                var (registry, version) = try await tags(in: workspaceId)
+                try change(&registry)
+                let sealed = try areaLedger.sealDocument(workspaceId: workspaceId, kind: Self.tagsKind, version: UInt64(version + 1), json: try registry.json())
+                try sendingIntoFamily(workspaceId)
+                do {
+                    _ = try await api.putDocument(workspaceId: workspaceId, kind: Self.tagsKind, version: version, envelope: base64urlEncode(bytes: sealed.envelope),
+                                                  keyVersion: sealed.keyVersion)
+                    return registry
+                } catch DriveAPIError.stale where attempt == 0 {
+                    attempt += 1
+                } catch DriveAPIError.server(409, _) where attempt == 0 {
+                    attempt += 1
+                }
+            }
+        }
+    }
+
+    private func saveOwnTags(_ workspaceId: String, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> TagRegistry {
         guard let key = workspaceKeyData() else { throw DriveAPIError.server(500, "Workspace not opened") }
         var attempt = 0
         while true {
-            var (registry, version) = try await tags()
+            var (registry, version) = try await ownTags(workspaceId)
             try change(&registry)
             let json = try registry.json()
             let envelope = try documentSeal(
-                ctx: DocumentContext(workspaceId: workspace.workspaceId, kind: Self.tagsKind, version: UInt64(version + 1)),
+                ctx: DocumentContext(workspaceId: workspaceId, kind: Self.tagsKind, version: UInt64(version + 1)),
                 workspaceKey: key, json: json
             )
             do {
-                _ = try await api.putDocument(workspaceId: workspace.workspaceId, kind: Self.tagsKind, version: version, envelope: base64urlEncode(bytes: envelope))
+                _ = try await api.putDocument(workspaceId: workspaceId, kind: Self.tagsKind, version: version, envelope: base64urlEncode(bytes: envelope))
                 return registry
             } catch DriveAPIError.server(409, _) where attempt == 0 {
                 attempt += 1
             } catch DriveAPIError.stale where attempt == 0 {
                 attempt += 1
             }
+        }
+    }
+}
+
+extension Vault {
+    /*
+     * The items of a family folder a tag in its list names, each opened in that folder only (never a row of
+     * another workspace with the same id): what this session opened already, then each one's folder as the
+     * parent index remembers it, then the folder walked from its top until every one is found or `limit`
+     * folders were listed. An id that isn't found (deleted, or deeper than the walk went) is left out.
+     */
+    public func familyItems(_ ids: [String], in workspaceId: String, rootId: String, limit: Int = 200) async -> [Opened] {
+        func rowStanding(_ id: String) -> RowStanding { self.standing(of: NodeRef(workspaceId: workspaceId, nodeId: id)) }
+        // Held already, live or not: a trashed item (or one under a trashed folder) is found, and left out.
+        func unfound() -> Set<String> { Set(ids.filter { rowStanding($0) == .absent }) }
+        var missing = unfound()
+        // Each remembered folder once, however many of the items it holds; the cache asked again after each.
+        var asked = Set<String>()
+        for id in ids where missing.contains(id) {
+            guard let parent = parents[id], asked.insert(parent).inserted else { continue }
+            _ = try? await children(of: parent, in: workspaceId)
+            missing = unfound()
+        }
+        var queue = [rootId]
+        var listed = 0
+        while !missing.isEmpty, !queue.isEmpty, listed < limit {
+            let folder = queue.removeFirst()
+            listed += 1
+            guard let rows = try? await children(of: folder, in: workspaceId) else { continue }
+            for row in rows where row.isFolder { queue.append(row.id) }
+            missing = unfound()
+        }
+        return ids.compactMap { id in
+            if case .live(let row) = rowStanding(id) { return row }
+            return nil
         }
     }
 }

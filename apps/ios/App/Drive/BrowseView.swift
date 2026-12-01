@@ -108,6 +108,9 @@ struct FolderView: View {
 
     private var selectedItems: [Opened] { children.filter { selection.contains($0.id) } }
 
+    /* The tag list this folder's items are tagged in: its family folder's, shared with the family, or My files'. */
+    private var tagList: TagRegistry { store.tagRegistry(ofFolder: folderId) }
+
     /* A family folder, which checks its family again while it is on screen. */
     private var family: Bool { store.isFamilyFolder(folderId) }
     /* What this folder takes (FolderCapabilities): upload, paste, a new folder, a selection. */
@@ -128,7 +131,7 @@ struct FolderView: View {
     /* The active tag when it is what empties the list: the folder has items, none carry it. */
     private var filteredOutTag: Tag? {
         guard let tagFilter, let items = store.folders[folderId], !items.isEmpty else { return nil }
-        return store.tags.tags.first { $0.id == tagFilter }
+        return tagList.tags.first { $0.id == tagFilter }
     }
 
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -150,7 +153,7 @@ struct FolderView: View {
             // Sorted in the store once per change; this is read several times a draw.
             items = store.sortedChildren(of: folderId, by: sortKey, ascending: sortAscending) ?? []
         }
-        if let tagFilter { items = items.filter { store.tags.nodes(with: tagFilter).contains($0.id) } }
+        if let tagFilter { items = items.filter { tagList.nodes(with: tagFilter).contains($0.id) } }
         return items
     }
 
@@ -265,7 +268,9 @@ struct FolderView: View {
             // A family folder checks its family again while browsing when the last check is a few minutes old.
             if family { await store.refreshFamilyIfStale(folder: folderId, maxAge: 180) }
             if store.folders[folderId] == nil { await store.refresh(folder: folderId) }
-            if store.tags.tags.isEmpty { await store.refreshTags() }
+            // A family folder's list is the family's: read again each time, as others tag in it too.
+            if let workspace = store.tagWorkspace(ofFolder: folderId) { await store.refreshTags(in: workspace) }
+            else if store.tags.tags.isEmpty { await store.refreshTags() }
             loaded = true
             #if DEBUG
             // Evidence runs: -HushOSInfo <id> or -HushOSShare <id> opens that row's Info or Share (DebugStart).
@@ -286,7 +291,7 @@ struct FolderView: View {
 
     /* Whether `header` has anything to show (it is the offline line, who can open the folder and the tag filter). */
     private var headerShown: Bool {
-        store.offline || (!searching && (banner != nil || store.receivedSentence(for: folderId) != nil)) || store.tags.tags.contains { $0.id == tagFilter }
+        store.offline || (!searching && (banner != nil || store.receivedSentence(for: folderId) != nil)) || tagList.tags.contains { $0.id == tagFilter }
     }
 
     /* The title and its actions, then search, offline, who can open it and the tag filter: the same over rows and tiles. */
@@ -301,7 +306,7 @@ struct FolderView: View {
                 // Someone else's folder: who shared it and what you can do, with nothing to manage.
                 AccessBanner(text: received, manage: nil)
             }
-            if let tag = store.tags.tags.first(where: { $0.id == tagFilter }) {
+            if let tag = tagList.tags.first(where: { $0.id == tagFilter }) {
                 // The filter says so where the rows are, so a shorter list never looks like missing files.
                 HStack(spacing: Alpine.Space.s2) {
                     Text("Showing only").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
@@ -507,7 +512,7 @@ struct FolderView: View {
         Section("Show only") {
             // Only the tags this folder's items carry.
             let here = Set((store.folders[folderId] ?? []).map(\.id))
-            let folderTags = store.tags.tags.filter { tag in !here.isDisjoint(with: store.tags.nodes(with: tag.id)) }
+            let folderTags = tagList.tags.filter { tag in !here.isDisjoint(with: tagList.nodes(with: tag.id)) }
             if folderTags.isEmpty { Text("No tags in this folder") }
             ForEach(folderTags) { tag in
                 Toggle(tag.name, isOn: Binding(get: { tagFilter == tag.id }, set: { _ in tagFilter = tagFilter == tag.id ? nil : tag.id }))

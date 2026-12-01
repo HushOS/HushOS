@@ -5,6 +5,7 @@ import {
     opensAsServed,
     readSteps,
     runSteps,
+    type MadeDocument,
     type Made,
     type Served,
 } from './area-ledger-testkit';
@@ -72,6 +73,17 @@ describe('the core’s family write rules, step for step', () => {
             const theirs = core.scenarios[index]!;
             const ours = await runSteps(readSteps(scenario.steps)!);
             expect(ours.outcomes).toEqual(theirs.outcomes);
+            // The tag lists the core sealed, opened here in their place: the same verdicts, step
+            // for step (a list under a key the change replaced refused alike).
+            const documents = (theirs as { documents?: MadeDocument[] }).documents ?? [];
+            expect(documents.length).toBe(ours.documents.length);
+            if (documents.length > 0) {
+                const crossed = await runSteps(
+                    readSteps(scenario.steps)!,
+                    new Map(documents.map((at) => [at.step, at.envelope])),
+                );
+                expect(crossed.outcomes).toEqual(theirs.outcomes);
+            }
             expect(theirs.made.length).toBe(ours.made.length);
             for (const made of theirs.made as Made[])
                 expect(await opensAsMade(made), JSON.stringify(made)).toBe(true);

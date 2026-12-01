@@ -1013,7 +1013,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         const current = registry ?? (await readRegistry(ws));
         let attempt = { value: next, base: current.base, version: current.version };
         for (let tries = 0; tries < 3; tries++) {
-            const { envelope } = await rpc('driveSealDocument', {
+            const { envelope, workspaceKeyVersion } = await rpc('driveSealDocument', {
                 workspaceId: ws,
                 kind: TAGS_DOCUMENT,
                 version: attempt.version + 1,
@@ -1023,6 +1023,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 const { document } = await api.putDocument(ws, TAGS_DOCUMENT, {
                     version: attempt.version,
                     envelope,
+                    keyVersion: workspaceKeyVersion,
                 });
                 registry = { value: attempt.value, base: attempt.value, version: document.version };
                 catalogue.setTags(registry.value);

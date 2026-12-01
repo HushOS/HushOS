@@ -2050,6 +2050,7 @@ describe('departures', () => {
                 version: 0,
                 envelope: randomBytes(64),
                 writer: stayer.userId,
+                keyVersion: 1,
             }),
         ).rejects.toBeInstanceOf(drive.AccessEndedError);
         expect(await drive.getWorkspaceDocument(group.areaId, 'tags')).toBeNull();
@@ -2063,6 +2064,7 @@ describe('departures', () => {
                 version: 0,
                 envelope: randomBytes(64),
                 writer: creator.userId,
+                keyVersion: 1,
             }),
         ).toMatchObject({ status: 'ok' });
     });
@@ -2368,6 +2370,7 @@ describe('departures', () => {
             kind,
             version,
             envelope: randomBytes(64),
+            keyVersion: (await areaRow(workspaceId)).workspaceKeyVersion,
         });
         if (written.status !== 'ok') throw new Error(written.status);
         return written.document;
@@ -2418,6 +2421,7 @@ describe('departures', () => {
                     kind: 'tags',
                     version: 2,
                     envelope: randomBytes(64),
+                    keyVersion: 2,
                 })
             ).status,
         ).toBe('stale');
@@ -2435,6 +2439,44 @@ describe('departures', () => {
         );
         expect(await documentRows(group.areaId)).toEqual([]);
         expect((await areaRow(group.areaId)).workspaceKeyVersion).toBe(2);
+    });
+
+    test('a first list sealed under the key a rotation replaced is refused under the lock, and one under the new key is taken', async () => {
+        const { creator, group, head } = await threeMembers();
+        const root = await areaRoot(group, creator.userId);
+        // No list yet when the key changes: nothing for the rotation to re-seal, nothing stale.
+        await okHead(
+            await groups.appendChain({
+                ...rotationCall(group, head, creator.userId),
+                rotations: [await rotationNow(group, root.id, creator.userId, [])],
+            }),
+        );
+        const first = (keyVersion: number | undefined) =>
+            drive.putWorkspaceDocument({
+                limits: DOCUMENT_LIMITS,
+                workspaceId: group.areaId,
+                kind: 'tags',
+                version: 0,
+                envelope: randomBytes(64),
+                writer: creator.userId,
+                keyVersion,
+            });
+        // A device still on key 1 (or one that names none) would make a list nobody caught up can open.
+        expect(await first(1)).toEqual({ status: 'key-changed', keyVersion: 2 });
+        expect(await first(undefined)).toEqual({ status: 'key-changed', keyVersion: 2 });
+        expect(await documentRows(group.areaId)).toEqual([]);
+        expect(await first(2)).toMatchObject({ status: 'ok', document: { version: 1 } });
+        // Past the first list too: an update sealed under the old key is refused before it is stale.
+        expect(
+            await drive.putWorkspaceDocument({
+                limits: DOCUMENT_LIMITS,
+                workspaceId: group.areaId,
+                kind: 'tags',
+                version: 1,
+                envelope: randomBytes(64),
+                keyVersion: 1,
+            }),
+        ).toMatchObject({ status: 'key-changed' });
     });
 
     test('a rotation whose self-grant is wrapped under a root the account has since replaced is invalid, and changes nothing', async () => {
@@ -2551,6 +2593,7 @@ describe('departures', () => {
                 version: 0,
                 envelope: randomBytes(64),
                 writer,
+                keyVersion: 1,
             });
         await expect(write(stayer.userId)).rejects.toMatchObject({
             name: 'AccessEndedError',

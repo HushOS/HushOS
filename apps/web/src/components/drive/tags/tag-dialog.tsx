@@ -10,14 +10,19 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { driveClient, driveError } from '@/lib/drive/drive';
+import { driveError } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
-import { invalidateTags, suggestedColour, tagsQueryOptions, useTagCounts } from '@/lib/drive/tags';
+import { applyTagChoice, type TagChoice } from '@/lib/drive/tag-choice';
+import {
+    invalidateTags,
+    placeTagsQueryOptions,
+    saveTags,
+    suggestedColour,
+    useTagCounts,
+} from '@/lib/drive/tags';
 import {
     addTag,
-    assign,
     findTag,
-    tagsOf,
     type DriveNode,
     type Tag,
     type TagColour,
@@ -29,19 +34,22 @@ import { cn } from 'cn';
 import { useId, useRef, useState, type RefObject } from 'react';
 
 /*
- * The tags one or more items carry. Every tag in the workspace is a row: on
- * for all of the chosen items, some, or none. A new tag is made here too, and
- * goes on at once. Saving rewrites each changed item's metadata, sealed on
- * this device, so the server sees a rename and nothing more.
+ * The tags one or more items carry. Every tag in the place's list is a row:
+ * on for all of the chosen items, some, or none. A new tag is made here too,
+ * and goes on at once. Saving writes the place's tag list, sealed on this
+ * device; no item is touched. `workspaceId` names a family folder, whose list
+ * is the family's; without it, the list is My files'.
  */
 export function TagDialog({
     nodes,
     open,
     onOpenChange,
+    workspaceId = null,
 }: {
     nodes: DriveNode[];
     open: boolean;
     onOpenChange: (open: boolean) => void;
+    workspaceId?: string | null;
 }) {
     // Focus opens in the text box, not on the colour button before it: T then a name is the whole flow.
     const field = useRef<HTMLInputElement>(null);
@@ -54,6 +62,7 @@ export function TagDialog({
                         nodes={nodes}
                         field={field}
                         onOpenChange={onOpenChange}
+                        workspaceId={workspaceId}
                     />
                 )}
             </DialogContent>
@@ -76,25 +85,39 @@ function TagForm({
     nodes,
     field,
     onOpenChange,
+    workspaceId,
 }: {
     nodes: DriveNode[];
     field: RefObject<HTMLInputElement | null>;
     onOpenChange: (open: boolean) => void;
+    workspaceId: string | null;
 }) {
     const queryClient = useQueryClient();
     const id = useId();
-    const registry = useQuery(tagsQueryOptions);
-    const [marks, setMarks] = useState<Record<string, Mark> | null>(null);
+    const registry = useQuery(placeTagsQueryOptions(workspaceId));
+    // What the person checked or cleared, and only that: the boxes they left alone follow the
+    // list as it refetches (another member's tags), and a save changes only these.
+    const [choice, setChoice] = useState<TagChoice>({});
     const [draft, setDraft] = useState('');
     const [picked, setPicked] = useState<TagColour | null>(null);
     const [pending, setPending] = useState<'save' | 'create' | null>(null);
     const [error, setError] = useState('');
-    // The starting marks come from the items once the registry is here; edits layer on top.
-    const current = marks ?? (registry.data ? marksFor(nodes, registry.data) : null);
+    // The marks the items carry in the latest list, with the person's own changes on top.
+    const current = registry.data
+        ? {
+              ...marksFor(nodes, registry.data),
+              ...Object.fromEntries(
+                  Object.entries(choice).map(([tagId, set]) => [
+                      tagId,
+                      set === 'on' ? 'all' : 'none',
+                  ]),
+              ),
+          }
+        : null;
 
     function toggle(tagId: string) {
         if (!current) return;
-        setMarks({ ...current, [tagId]: current[tagId] === 'all' ? 'none' : 'all' });
+        setChoice({ ...choice, [tagId]: current[tagId] === 'all' ? 'off' : 'on' });
     }
 
     // What the box holds: the tags it narrows to, and the one it names exactly, if any.
@@ -121,7 +144,7 @@ function TagForm({
         const name = typed;
         if (!name || !registry.data || !current || pending) return;
         if (exact) {
-            if (current[exact.id] !== 'all') setMarks({ ...current, [exact.id]: 'all' });
+            if (current[exact.id] !== 'all') setChoice({ ...choice, [exact.id]: 'on' });
             setDraft('');
             return;
         }
@@ -133,10 +156,10 @@ function TagForm({
                 name,
                 picked ?? suggestedColour(registry.data),
             );
-            if (next !== registry.data) await driveClient.saveTags(next);
+            if (next !== registry.data) await saveTags(workspaceId, next);
             await invalidateTags(queryClient);
             // Marks may have moved while the save was out; check on top of what is there now.
-            setMarks((marks) => ({ ...(marks ?? current), [tag.id]: 'all' }));
+            setChoice((choice) => ({ ...choice, [tag.id]: 'on' }));
             setDraft('');
             setPicked(null);
             cue('success', { volume: 0.4 });
@@ -153,17 +176,14 @@ function TagForm({
         setPending('save');
         setError('');
         try {
-            // One registry write for the whole selection; nothing on any node changes.
-            let next = registry.data;
-            for (const node of nodes) {
-                const had = tagsOf(next, node.id);
-                const kept = had.filter((tagId) => current[tagId] !== 'none');
-                const added = Object.entries(current)
-                    .filter(([tagId, mark]) => mark === 'all' && !kept.includes(tagId))
-                    .map(([tagId]) => tagId);
-                next = assign(next, node.id, [...kept, ...added]);
-            }
-            if (next !== registry.data) await driveClient.saveTags(next);
+            // One registry write for the whole selection; nothing on any node changes. Only what
+            // the person changed, on the list as it is now.
+            const next = applyTagChoice(
+                registry.data,
+                nodes.map((node) => node.id),
+                choice,
+            );
+            if (next !== registry.data) await saveTags(workspaceId, next);
             await invalidateTags(queryClient);
             cue('success');
             onOpenChange(false);
@@ -177,7 +197,7 @@ function TagForm({
 
     const busy = pending !== null;
     const what = nodes.length === 1 ? `“${nodes[0]!.name}”` : `${nodes.length} selected items`;
-    const counts = useTagCounts();
+    const counts = useTagCounts(workspaceId);
     return (
         <form
             className="contents"

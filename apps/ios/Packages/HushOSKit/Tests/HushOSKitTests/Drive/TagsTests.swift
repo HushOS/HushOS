@@ -102,4 +102,20 @@ struct TagRegistryTests {
         #expect(Set(json.keys) == ["version", "tags", "items"])
         #expect(members(json, tag.id) == [fileA])
     }
+
+    /*
+     * The tag sheet read fileA carrying Work and Home; the person turned Home off. Meanwhile another member put a tag
+     * of their own on fileA, so the list the save reads again has it. Only the person's change applies: Home comes off,
+     * the other member's tag stays, Work stays. Fails if the sheet's whole selection is written over the fresh list.
+     */
+    @Test func aChoiceAppliesOnlyWhatThePersonChangedOverAnotherMembersTag() throws {
+        var fresh = try TagRegistry(json: Data(document.utf8))
+        let theirs = try fresh.add(name: "Receipts")
+        try fresh.assign(fileA, tagIds: [work, home, theirs.id])
+        try fresh.applyChoice(to: fileA, read: [work, home], chosen: [work])
+        #expect(Set(fresh.tags(of: fileA).map(\.id)) == [work, theirs.id])
+        // Turned on here, it is added; a tag removed from the list meanwhile is not brought back.
+        try fresh.applyChoice(to: fileB, read: [home], chosen: [home, work, "gone"])
+        #expect(Set(fresh.tags(of: fileB).map(\.id)) == [home, work])
+    }
 }

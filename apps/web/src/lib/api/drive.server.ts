@@ -747,6 +747,8 @@ export const driveApi = new Elysia()
                     body: t.Object({
                         version: t.Integer({ minimum: 0, maximum: 2147483646 }),
                         envelope: documentEnvelopeSchema,
+                        // The area key version it was sealed under: a family folder refuses any other.
+                        keyVersion: t.Optional(t.Integer({ minimum: 1, maximum: 2147483646 })),
                     }),
                     response: { 200: putDocumentResponse },
                 },

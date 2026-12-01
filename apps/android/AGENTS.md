@@ -161,6 +161,9 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 ### Home and Files
 
 - Home has search and a tags row, with a tag manager offering presets plus any hex colour.
+- Tags come from two kinds of list (`data/drive/Tags.kt`): this account's, under its workspace key and kept sealed in the mirror, and each family folder's own, the family's, sealed and opened only by the area ledger (`seal_document`, `open_document`: the folder's write and read key versions, never an older key) and never kept on the phone.
+    - A family tag write is a family write (`writing`, `familyTarget`, the final gate): refused before any request while the folder can't be written here. One that meets a key change this phone hasn't caught up with throws `TagKeysMoved`; `DriveViewModel.editTags` syncs the family once and tries once more.
+    - Home's tags row and the tag manager group the lists by place ("My files", "<family> › <folder>"); same-named tags in two places stay two tags. Tests: `FamilyTagsTest`.
 - There are no type chips. Search's kind words (`data/drive/ItemKind.kt`, the web's split) find "photos", "videos", "documents" and "folders".
 - Files has search, tag filters and a floating add menu.
 - Long press opens the item sheet, whose first row is Select. The FAB also offers "Select items".

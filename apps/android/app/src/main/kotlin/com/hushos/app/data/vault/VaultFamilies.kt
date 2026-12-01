@@ -288,7 +288,7 @@ internal fun Vault.familyTarget(workspaceId: String): Boolean {
     try {
         areaLedger.requireWritable(workspaceId)
     } catch (refused: com.hushos.core.CoreException) {
-        throw FamilyFailure(FamilyWords.keyChangeWords(refused.message.orEmpty()))
+        throw FamilyFailure(FamilyWords.keyChangeWords(refused.message.orEmpty()), refused.message)
     }
     // The folder's invalidation count as the write begins: a removal, a fork or a refusal while it is on its way moves it,
     // and its answer is then never kept (Vault.adopt), as an open begun before a forget keeps nothing.

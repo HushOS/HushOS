@@ -9,7 +9,7 @@ import {
 } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { PaletteIcon, PencilIcon, Trash2Icon } from 'lucide-react';
+import { PaletteIcon, PencilIcon, RotateCcwIcon, Trash2Icon } from 'lucide-react';
 import { useId, useState } from 'react';
 import { EmptyState, LIST_COLUMN, SkeletonRows } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
@@ -44,7 +44,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui/toast';
+import { useDrive } from '@/components/drive/drive-shell';
 import {
+    clientFor,
     displayName,
     driveClient,
     driveError,
@@ -54,21 +56,65 @@ import {
     useCatalogueState,
 } from '@/lib/drive/drive';
 import { useOpenNode } from '@/lib/drive/open-node';
+import { MY_FILES_PLACE, useTagPlaces, type TagPlace } from '@/lib/families/tag-places';
+import { errorCopy } from '@/lib/groups/copy';
 import { cue } from '@/lib/platform/sounds';
-import { invalidateTags, tagsQueryOptions } from '@/lib/drive/tags';
+import { invalidateTags, placeTagsQueryOptions, saveTags } from '@/lib/drive/tags';
 
 /*
- * Everything carrying one tag, across every folder, from the catalogue on
- * this device. The tag itself is edited here: its name, its colour, and its
- * removal, which takes it off every item first so nothing is left pointing
- * at a tag that is gone.
+ * One tag's page: in My files, or (`workspaceId`) in a family folder, whose
+ * list is the family's. A family folder is found among those this person can
+ * open here, opened as its own page opens it.
  */
-export function TagView({ tagId }: { tagId: string }) {
+export function TagView({ tagId, workspaceId }: { tagId: string; workspaceId: string | null }) {
+    if (workspaceId === null) return <PlaceTagView tagId={tagId} place={MY_FILES_PLACE} />;
+    return <FamilyTagView tagId={tagId} workspaceId={workspaceId} />;
+}
+
+function FamilyTagView({ tagId, workspaceId }: { tagId: string; workspaceId: string }) {
+    const { userId } = useDrive();
+    const { places, checking, error, retry } = useTagPlaces(userId);
+    const place = places.find((at) => at.workspaceId === workspaceId);
+    // A folder that did not open, or a lookup that failed: said, with a retry, never "gone".
+    const failed = place?.error ?? (place ? null : error);
+    if (failed)
+        return (
+            <EmptyState title="This folder couldn’t be opened" body={errorCopy(failed)}>
+                <Button variant="outline" onClick={retry}>
+                    <RotateCcwIcon />
+                    Try again
+                </Button>
+            </EmptyState>
+        );
+    if (place?.ready) return <PlaceTagView tagId={tagId} place={place} />;
+    if (place || checking) return <SkeletonRows rows={4} />;
+    return (
+        <EmptyState
+            title="This family folder isn’t open here"
+            body="It may have been deleted, or you’re no longer in the family."
+        />
+    );
+}
+
+/*
+ * Everything carrying one tag, across every folder of its place, from the
+ * catalogue on this device; each item opens where it is. The tag itself is
+ * edited here where this device may write in its place: its name, its colour,
+ * and its removal, which takes it off every item with it.
+ */
+function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
+    const workspaceId = place.workspaceId;
+    const family = workspaceId !== null;
+    const client = family ? clientFor(workspaceId) : driveClient;
     const queryClient = useQueryClient();
     const navigate = useNavigate();
-    const catalogue = useCatalogueState();
-    const registry = useQuery(tagsQueryOptions);
-    const { folderLink } = useOpenNode();
+    const catalogue = useCatalogueState(client);
+    const registry = useQuery(placeTagsQueryOptions(workspaceId));
+    const { folderLink: driveFolderLink } = useOpenNode();
+    const folderLink = (folderId: string) =>
+        family
+            ? ({ to: '/app/family/folders/$folderId', params: { folderId } } as const)
+            : driveFolderLink(folderId);
     const [renaming, setRenaming] = useState(false);
     const [tagging, setTagging] = useState<DriveNode[] | null>(null);
     const [removing, setRemoving] = useState(false);
@@ -77,7 +123,7 @@ export function TagView({ tagId }: { tagId: string }) {
     // Read beside the catalogue state, so the list follows the build and the feed.
     const items: DriveNode[] =
         catalogue.phase === 'ready' || catalogue.phase === 'opening'
-            ? driveClient
+            ? client
                   .byTags([tagId])
                   .sort((a, b) =>
                       a.kind === b.kind
@@ -93,7 +139,7 @@ export function TagView({ tagId }: { tagId: string }) {
         if (!registry.data || !tag) return;
         setBusy('colour');
         try {
-            await driveClient.saveTags(recolourTag(registry.data, tag.id, colour));
+            await saveTags(workspaceId, recolourTag(registry.data, tag.id, colour));
             await invalidateTags(queryClient);
             cue('success', { volume: 0.4 });
         } catch (error) {
@@ -113,11 +159,11 @@ export function TagView({ tagId }: { tagId: string }) {
         if (!registry.data || !tag) return;
         setBusy('remove');
         try {
-            await driveClient.saveTags(removeTag(registry.data, tag.id));
+            await saveTags(workspaceId, removeTag(registry.data, tag.id));
             await invalidateTags(queryClient);
             cue('close');
             toast.add({ type: 'success', title: `Tag “${tag.name}” removed` });
-            await navigate({ to: '/app/drive' });
+            await navigate(family ? { to: '/app/tags' } : { to: '/app/drive' });
         } catch (error) {
             cue('error');
             toast.add({
@@ -149,11 +195,13 @@ export function TagView({ tagId }: { tagId: string }) {
                 }
                 description={
                     tag
-                        ? `${items.length} ${items.length === 1 ? 'item has' : 'items have'} this tag.${building ? ' Search is still getting ready, so this may grow.' : ''}`
-                        : 'This tag isn’t in your list any more.'
+                        ? `${family ? `In ${place.label}. ` : ''}${items.length} ${items.length === 1 ? 'item has' : 'items have'} this tag.${building ? ' Search is still getting ready, so this may grow.' : ''}`
+                        : family
+                          ? 'This tag isn’t in the family’s list any more.'
+                          : 'This tag isn’t in your list any more.'
                 }
             >
-                {tag && (
+                {tag && place.writable && (
                     <>
                         <Button variant="outline" onClick={() => setRenaming(true)}>
                             <PencilIcon />
@@ -226,7 +274,7 @@ export function TagView({ tagId }: { tagId: string }) {
                     <tbody>
                         {items.map((node) => {
                             const size = nodeSize(node);
-                            const path = driveClient.ancestorsOf(node.id).map(displayName);
+                            const path = client.ancestorsOf(node.id).map(displayName);
                             const target =
                                 node.kind === 'folder'
                                     ? folderLink(node.id)
@@ -235,7 +283,9 @@ export function TagView({ tagId }: { tagId: string }) {
                                             ...folderLink(node.parentId),
                                             search: { preview: node.id },
                                         }
-                                      : { to: '/app/drive' as const };
+                                      : family
+                                        ? { to: '/app/family/folders' as const }
+                                        : { to: '/app/drive' as const };
                             const others = registry.data
                                 ? tagsOf(registry.data, node.id).filter((id) => id !== tag.id)
                                 : [];
@@ -264,7 +314,12 @@ export function TagView({ tagId }: { tagId: string }) {
                                                 tagIds={others}
                                                 registry={registry.data}
                                                 itemName={node.name}
-                                                onEdit={() => setTagging([node])}
+                                                onEdit={
+                                                    place.writable
+                                                        ? () => setTagging([node])
+                                                        : undefined
+                                                }
+                                                workspaceId={workspaceId}
                                                 max={2}
                                             />
                                         </span>
@@ -299,6 +354,7 @@ export function TagView({ tagId }: { tagId: string }) {
                 nodes={tagging ?? []}
                 open={tagging !== null}
                 onOpenChange={(open) => !open && setTagging(null)}
+                workspaceId={workspaceId}
             />
             {tag && (
                 <RenameTagDialog
@@ -307,7 +363,7 @@ export function TagView({ tagId }: { tagId: string }) {
                     onOpenChange={setRenaming}
                     onRename={async (name) => {
                         if (!registry.data) return;
-                        await driveClient.saveTags(renameTag(registry.data, tag.id, name));
+                        await saveTags(workspaceId, renameTag(registry.data, tag.id, name));
                         await invalidateTags(queryClient);
                     }}
                 />
@@ -321,7 +377,7 @@ export function TagView({ tagId }: { tagId: string }) {
                         <AlertDialogTitle>Remove “{tag?.name}”?</AlertDialogTitle>
                         <AlertDialogDescription>
                             The tag comes off {items.length} {items.length === 1 ? 'item' : 'items'}{' '}
-                            and leaves your list.
+                            and leaves {family ? 'the family’s list' : 'your list'}.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

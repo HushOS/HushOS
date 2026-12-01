@@ -69,6 +69,7 @@ pub fn code_of(error: &CoreError) -> &'static str {
         ("This folder does not belong to the family.", "not-the-familys"),
         ("This folder is not on the family’s member list.", "not-listed"),
         ("This item changed since it was opened. Refresh and retry.", "item-changed"),
+        (DOCUMENT_NOT_CURRENT, "document-not-current"),
         (OLDER_CHAIN, "older-chain"),
         (SPLIT_CHAIN, "split-chain"),
     ];
@@ -295,6 +296,18 @@ pub enum Step {
     KeyAt { node: String, epoch: u64 },
     NodeKey(String),
     State,
+    /* `seal_document` in the family folder: its tag list at this version. */
+    SealDocument(u64),
+    /*
+     * `open_document`: the list a `SealDocument` step made (`from`, its index; the other twin's,
+     * when a run is handed them), or one sealed now under a named key (`under`).
+     */
+    OpenDocument { version: u64, from: Option<u64>, under: Option<String> },
+}
+
+/// What every document step seals and expects back: a tag list.
+pub fn document() -> Value {
+    json!({ "version": 2, "tags": [{ "id": "t", "name": "Beach", "colour": "blue" }], "items": {} })
 }
 
 /// One step from JSON; none when it does not fit.
@@ -366,6 +379,22 @@ pub fn read_step(value: &Value) -> Option<Step> {
         "writable" => Step::Writable(node_of(field("node"))?),
         "keyAt" => Step::KeyAt { node: node_of(field("node"))?, epoch: epoch_of(field("epoch"))? },
         "nodeKey" => Step::NodeKey(node_of(field("node"))?),
+        "sealDocument" => Step::SealDocument(epoch_of(field("version"))?),
+        "openDocument" => {
+            let from = match object.get("from") {
+                None => None,
+                Some(value) => Some(epoch_of(value)?),
+            };
+            let under = match object.get("under") {
+                None => None,
+                Some(Value::String(name)) if named_key(name).is_some() => Some(name.clone()),
+                Some(_) => return None,
+            };
+            if from.is_some() == under.is_some() {
+                return None;
+            }
+            Step::OpenDocument { version: epoch_of(field("version"))?, from, under }
+        }
         "rotate" => {
             let envelope = wrapped_of(field("served"))?;
             if envelope.previous_root {
@@ -413,6 +442,8 @@ pub struct Run {
     /// What the rule oracles caught (both must stay empty): a write under a parent not rooted at
     /// the area's write version, or a node a write made that is not writable at once.
     pub violations: Vec<String>,
+    /// Every document a `SealDocument` step sealed, for the other twin to open in its own run.
+    pub documents: Vec<Value>,
 }
 
 struct Runner {
@@ -426,10 +457,18 @@ struct Runner {
     opened_by: std::collections::HashSet<String>,
     out: Vec<Value>,
     served: std::cell::RefCell<Vec<Value>>,
+    documents: Vec<Value>,
+    /* The other twin's sealed documents by step, opened in place of this run's own. */
+    foreign: HashMap<u64, Vec<u8>>,
 }
 
 /// Runs `steps` on a fresh ledger, as the web's `runSteps` does.
 pub fn run_steps(steps: &[Step]) -> Run {
+    run_steps_with(steps, HashMap::new())
+}
+
+/// The same, with the other twin's sealed documents (by step) opened in place of this run's own.
+pub fn run_steps_with(steps: &[Step], foreign: HashMap<u64, Vec<u8>>) -> Run {
     let mut runner = Runner {
         ledger: AreaLedger::new(),
         made: HashMap::new(),
@@ -439,6 +478,8 @@ pub fn run_steps(steps: &[Step]) -> Run {
         opened_by: Default::default(),
         out: vec![],
         served: Default::default(),
+        documents: vec![],
+        foreign,
     };
     let mut outcomes = vec![];
     let mut violations = vec![];
@@ -475,7 +516,13 @@ pub fn run_steps(steps: &[Step]) -> Run {
             Err(error) => json!({ "error": code_of(&error) }),
         });
     }
-    Run { outcomes, made: runner.out, served: runner.served.into_inner(), violations }
+    Run {
+        outcomes,
+        made: runner.out,
+        served: runner.served.into_inner(),
+        violations,
+        documents: runner.documents,
+    }
 }
 
 fn unknown_key() -> CoreError {
@@ -818,6 +865,42 @@ impl Runner {
                     "read": attempt(ledger.read_version(AREA.into())),
                     "write": attempt(ledger.write_version(AREA.into())),
                 })
+            }
+            Step::SealDocument(version) => {
+                let sealed =
+                    ledger.seal_document(AREA.into(), "tags".into(), *version, document().to_string())?;
+                self.documents.push(json!({
+                    "step": index,
+                    "version": version,
+                    "keyVersion": sealed.key_version,
+                    "envelope": base64url_encode(sealed.envelope),
+                }));
+                json!({ "keyVersion": sealed.key_version })
+            }
+            Step::OpenDocument { version, from, under } => {
+                let ctx =
+                    DocumentContext { workspace_id: AREA.into(), kind: "tags".into(), version: *version };
+                let envelope = match (from, under) {
+                    (_, Some(name)) => {
+                        document_seal(ctx, named_key(name).ok_or_else(unknown_key)?, document().to_string())?
+                    }
+                    (Some(step), None) => match self.foreign.get(step) {
+                        Some(envelope) => envelope.clone(),
+                        None => self
+                            .documents
+                            .iter()
+                            .find(|made| made["step"] == json!(step))
+                            .and_then(|made| made["envelope"].as_str())
+                            .map(|text| base64url_decode(text.into()).expect("our own base64url"))
+                            .ok_or_else(|| CoreError::Input("no document".into()))?,
+                    },
+                    (None, None) => unreachable!("read_step takes one or the other"),
+                };
+                let opened = ledger.open_document(AREA.into(), "tags".into(), *version, envelope)?;
+                if serde_json::from_str::<Value>(&opened).ok() != Some(document()) {
+                    return Err(CoreError::Input("wrong document".into()));
+                }
+                json!({ "keyVersion": ledger.read_version(AREA.into())? })
             }
         })
     }

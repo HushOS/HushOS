@@ -15,7 +15,7 @@ mod common;
 
 use common::area_ledger::*;
 use common::{device_records, rotations};
-use hushos_core::RotatingNode;
+use hushos_core::{base64url_decode, RotatingNode};
 use serde_json::{json, Value};
 
 fn scenarios() -> Vec<Value> {
@@ -44,10 +44,28 @@ fn every_step_gives_here_what_it_gave_on_the_web_and_the_web_s_envelopes_open_he
     let runs = web["scenarios"].as_array().expect("the web's runs");
     assert_eq!(runs.len(), scenarios.len(), "the web ran every scenario");
     let mut opened = 0;
+    let mut documents_crossed = 0;
     for (scenario, theirs) in scenarios.iter().zip(runs) {
         assert_eq!(scenario["name"], theirs["name"]);
-        let ours = run_steps(&read_steps(&scenario["steps"]).unwrap());
+        let steps = read_steps(&scenario["steps"]).unwrap();
+        let ours = run_steps(&steps);
         assert_eq!(&Value::Array(ours.outcomes), &theirs["outcomes"], "{}", scenario["name"]);
+        // The tag lists the web sealed, opened here in their place: the same verdicts, step for
+        // step (a list under a key the change replaced refused alike).
+        let documents = theirs["documents"].as_array().cloned().unwrap_or_default();
+        assert_eq!(documents.len(), ours.documents.len(), "{}", scenario["name"]);
+        if !documents.is_empty() {
+            let foreign = documents
+                .iter()
+                .map(|at| {
+                    let envelope = base64url_decode(at["envelope"].as_str().unwrap().into()).unwrap();
+                    (at["step"].as_u64().unwrap(), envelope)
+                })
+                .collect();
+            let crossed = run_steps_with(&steps, foreign);
+            assert_eq!(&Value::Array(crossed.outcomes), &theirs["outcomes"], "{}: crossed", scenario["name"]);
+            documents_crossed += documents.len();
+        }
         // The other twin's envelopes, where the key change would land: each opens to its key.
         let made = theirs["made"].as_array().unwrap();
         assert_eq!(made.len(), ours.made.len(), "{}", scenario["name"]);
@@ -62,6 +80,7 @@ fn every_step_gives_here_what_it_gave_on_the_web_and_the_web_s_envelopes_open_he
         }
     }
     assert!(opened >= 60, "only {opened} envelopes were checked");
+    assert!(documents_crossed >= 2, "only {documents_crossed} of the web's tag lists were opened here");
     let previous_roots = runs
         .iter()
         .flat_map(|run| run["served"].as_array().unwrap())

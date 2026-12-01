@@ -221,7 +221,7 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
     val opening = state.opening[item.id] != null
     val linked = who == WhoCanOpen.AnyoneWithLink && !opening
     // Up to three of its tags as dots after the line, as iOS and the web mark them.
-    val tags = state.tags.tagsOf(item.id)
+    val tags = state.tagsOf(item)
     val unverified = !opening && model.marked(item, state)
     if (line.isEmpty() && !kept && keepProblem == null && tags.isEmpty() && !unverified) return
     val text = androidx.compose.ui.text.buildAnnotatedString {

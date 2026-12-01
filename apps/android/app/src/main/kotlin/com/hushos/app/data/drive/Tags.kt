@@ -2,6 +2,9 @@ package com.hushos.app.data.drive
 
 import com.hushos.app.data.account.AuthFailure
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.familyTarget
+import com.hushos.app.data.vault.isFamilyWorkspace
+import com.hushos.app.data.vault.writing
 import com.hushos.core.DocumentContext
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
@@ -14,7 +17,9 @@ import java.util.UUID
 /*
  * Tags: flat sets an item belongs to across folders. The workspace keeps one
  * registry as a sealed document under the workspace key (tags, and which
- * items carry each), so a share's recipient learns nothing of them.
+ * items carry each), so a share's recipient learns nothing of them. Each
+ * family folder keeps one list of its own the same way, under its area key:
+ * the family's, seen and used by everyone in it.
  */
 data class Tag(val id: String, val name: String, val colour: String)
 
@@ -119,9 +124,43 @@ class TagRegistry(val tags: MutableList<Tag>, val items: MutableMap<String, Muta
 
 private const val TAGS_KIND = "tags"
 
-/* The registry as the workspace holds it, with the version the next write is based on. */
-fun Vault.tags(): Pair<TagRegistry, Int> {
-    val ws = workspaceId
+/*
+ * A family folder's tag list couldn't be opened or sealed because its keys moved on (a key change this phone hasn't
+ * caught up with, or one still on its way to the folder): the caller syncs the family once and tries once more.
+ */
+class TagKeysMoved(title: String, words: String) : Refused(title, words)
+
+/* The server refused a list sealed under a key version other than the folder's current one (409 `key-changed`). */
+private const val KEY_CHANGED_WORDS = "HushOS is finishing a key change for this folder. Try again in a moment."
+
+/* The core's words for a family folder whose keys moved on (area_ledger.rs), and its document's (DOCUMENT_NOT_CURRENT). */
+private val KEYS_MOVED = setOf(
+    "This folder’s keys changed: the key change has not reached it yet.",
+    "This folder’s keys changed. Reload to continue.",
+    "This document is not sealed under the folder’s current key.",
+)
+
+/*
+ * A family folder refusal in the person's words: one a sync could cure is TagKeysMoved, the rest a plain refusal. Judged by
+ * the core's own sentence (a FamilyFailure carries it beside its worded one), never by words already reworded for a screen.
+ */
+internal fun familyTagRefusal(title: String, error: Exception): Exception {
+    val raw = (error as? com.hushos.app.data.families.FamilyFailure)?.raw ?: error.message.orEmpty()
+    val words = if (raw == "This document is not sealed under the folder’s current key.") "This folder’s tags couldn’t be opened with its current keys. Try again in a moment."
+        else com.hushos.app.data.families.FamilyWords.keyChangeWords(raw)
+    return if (raw in KEYS_MOVED) TagKeysMoved(title, words) else Refused(title, words)
+}
+
+/*
+ * The registry `ws` holds (this account's own workspace by default, or a family folder's), with the version the next
+ * write is based on. This account's own is sealed under its workspace key and kept sealed in the mirror, so it reads
+ * without network too; a family folder's is the family's, sealed under the folder's area key, which only the area ledger
+ * holds (and opens only at the folder's current key version), and is not kept on this phone: leaving the family leaves
+ * nothing of it behind.
+ */
+fun Vault.tags(ws: String = workspaceId): Pair<TagRegistry, Int> {
+    if (isFamilyWorkspace(ws)) return familyTags(ws)
+    if (!ws.equals(workspaceId, ignoreCase = true)) throw Refused("Tags aren’t available here", "Only your own files and family folders have tags.")
     // Kept sealed in the mirror, so the registry reads without network too.
     val key = "tags:$ws"
     val document = try {
@@ -136,18 +175,53 @@ fun Vault.tags(): Pair<TagRegistry, Int> {
     return TagRegistry.parse(json) to document.second
 }
 
-/* Seals and writes the registry one version up; a stale base is reloaded and the change reapplied once. */
-fun Vault.saveTags(change: (TagRegistry) -> Unit): TagRegistry {
-    val ws = workspaceId
+private fun Vault.familyTags(ws: String): Pair<TagRegistry, Int> {
+    // Never opened under any key but the family's: a folder whose family isn't open in this vault waits for it.
+    if (!areaLedger.isArea(ws)) throw Refused("Tags couldn’t be opened", com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+    val document = api.document(ws, TAGS_KIND) ?: return TagRegistry.empty() to 0
+    val json = try {
+        areaLedger.openDocument(ws, TAGS_KIND, document.second.toULong(), base64urlDecode(document.first))
+    } catch (error: com.hushos.core.CoreException) {
+        throw familyTagRefusal("Tags couldn’t be opened", error)
+    }
+    return TagRegistry.parse(json) to document.second
+}
+
+/*
+ * Seals and writes the registry of `ws` one version up; a stale base is reloaded and the change reapplied once. In a
+ * family folder it is a family write like any other (familyTarget, then the final gate as it is sent): refused before
+ * anything is asked of the server while this phone may not write there, and sealed by the area ledger under the
+ * folder's key at its write version.
+ */
+fun Vault.saveTags(ws: String = workspaceId, change: (TagRegistry) -> Unit): TagRegistry = writing { saveTagsAt(ws, change) }
+
+private fun Vault.saveTagsAt(ws: String, change: (TagRegistry) -> Unit): TagRegistry {
+    val family = try {
+        familyTarget(ws)
+    } catch (refused: com.hushos.app.data.families.FamilyFailure) {
+        throw familyTagRefusal("Tags weren’t saved", refused)
+    }
+    if (!family && !ws.equals(workspaceId, ignoreCase = true)) throw Refused("Tags aren’t available here", "Only your own files and family folders have tags.")
     var attempt = 0
     while (true) {
-        val (registry, version) = tags()
+        val (registry, version) = tags(ws)
         change(registry)
-        val envelope = documentSeal(DocumentContext(ws, TAGS_KIND, (version + 1).toULong()), workspaceKey(), registry.toJson())
+        val context = DocumentContext(ws, TAGS_KIND, (version + 1).toULong())
+        // A family folder's list names the area key version it is sealed under: the server takes it only at the folder's
+        // current one, so a phone still on a replaced key never writes the first list nobody else can open.
+        val (envelope, keyVersion) = if (family) {
+            try {
+                areaLedger.sealDocument(ws, TAGS_KIND, (version + 1).toULong(), registry.toJson()).let { it.envelope to it.keyVersion.toLong() }
+            } catch (error: com.hushos.core.CoreException) {
+                throw familyTagRefusal("Tags weren’t saved", error)
+            }
+        } else documentSeal(context, workspaceKey(), registry.toJson()) to null
         try {
-            api.putDocument(ws, TAGS_KIND, version, base64urlEncode(envelope))
+            api.putDocument(ws, TAGS_KIND, version, base64urlEncode(envelope), keyVersion)
             return registry
         } catch (error: ApiError) {
+            // The folder's keys moved on since this phone last checked its family: a sync, then one more try (TagKeysMoved).
+            if (family && error.status == 409 && error.code == "key-changed") throw TagKeysMoved("Tags weren’t saved", KEY_CHANGED_WORDS)
             if (error.status != 409 || attempt > 0) throw error
             attempt++
         }

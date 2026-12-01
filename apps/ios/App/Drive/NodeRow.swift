@@ -33,7 +33,7 @@ struct NodeRow: View {
                 Text(item.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(1)
                 HStack(spacing: 6) {
                     subtitleView.font(Theme.Text.footnote)
-                    let tags = store.tags.tags(of: item.id)
+                    let tags = store.tagRegistry(of: item).tags(of: item.id)
                     if !tags.isEmpty {
                         HStack(spacing: 3) { ForEach(tags.prefix(3)) { tag in TagDot(tag: tag) } }
                             .accessibilityLabel("Tags: " + tags.map(\.name).joined(separator: ", "))
@@ -145,7 +145,7 @@ struct NodeTile: View {
                     Text(item.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(1)
                     HStack(spacing: 6) {
                         line.font(Theme.Text.footnote).lineLimit(1)
-                        let tags = store.tags.tags(of: item.id)
+                        let tags = store.tagRegistry(of: item).tags(of: item.id)
                         if !tags.isEmpty {
                             HStack(spacing: 3) { ForEach(tags.prefix(3)) { tag in TagDot(tag: tag) } }
                                 .accessibilityLabel("Tags: " + tags.map(\.name).joined(separator: ", "))

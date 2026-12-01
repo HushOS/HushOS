@@ -886,7 +886,7 @@ type BaseResults = {
     driveResealLink: { linkEnvelope: string; salt: string; secretEnvelope: string };
     driveRotateNodes: { nodes: RotatedNode[] };
     driveOpenWorkspace: { workspaceId: string; workspaceKeyVersion: number };
-    driveSealDocument: { envelope: string };
+    driveSealDocument: { envelope: string; workspaceKeyVersion: number };
     driveOpenDocument: { document: unknown; workspaceKeyVersion: number };
     driveRotateCommit: { committed: number };
     driveRotateDrop: { dropped: number };
@@ -1020,7 +1020,6 @@ export function createCryptoSession() {
         refuseOwnWorkspace,
         rootOf,
         writableNodeKey,
-        writeVersionOf,
         wrapKeyFor,
         requireWritable,
         rememberNodeKey,
@@ -1550,14 +1549,11 @@ export function createCryptoSession() {
         version: number,
         envelope: string,
     ) {
-        const held = ledger.workspaceVersions(workspaceId);
-        if (!held) throw new CryptoError('Open Drive first.');
-        const area = ledger.readVersion(workspaceId);
-        const versions = area === null ? held : [area];
+        const { area, versions } = ledger.documentOpenVersions(workspaceId);
         let failure: unknown = new CryptoError(
-            area === null
-                ? 'This document could not be opened.'
-                : 'This document is not sealed under the folder’s current key.',
+            area
+                ? 'This document is not sealed under the folder’s current key.'
+                : 'This document could not be opened.',
         );
         for (const keyVersion of versions) {
             const key = ledger.workspaceKey(workspaceId, keyVersion);
@@ -1570,7 +1566,7 @@ export function createCryptoSession() {
                 });
                 return { document, workspaceKeyVersion: keyVersion };
             } catch (error) {
-                if (area === null) failure = error;
+                if (!area) failure = error;
             }
         }
         throw failure;
@@ -2572,12 +2568,13 @@ export function createCryptoSession() {
             case 'driveSealDocument': {
                 const { workspaceId, kind, version, document } = message.input;
                 if (!ledger.hasWorkspace(workspaceId)) throw new CryptoError('Open Drive first.');
-                const envelope = await sealDocument(document, writeVersionOf(workspaceId).key, {
+                const sealing = ledger.documentSealKey(workspaceId);
+                const envelope = await sealDocument(document, sealing.key, {
                     workspaceId,
                     kind,
                     version,
                 });
-                return { envelope: encode(envelope) };
+                return { envelope: encode(envelope), workspaceKeyVersion: sealing.version };
             }
             case 'driveOpenDocument': {
                 const { workspaceId, kind, version, envelope } = message.input;

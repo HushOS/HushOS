@@ -7,10 +7,17 @@ import SwiftUI
  * Recent with, once a tag exists, the tags row. A folder in Recent opens on top
  * of Home. Search (which finds things by kind: "photos") and Account have their own tabs.
  */
+/* A tag in one place's list: the same id or name in two places is two tags. */
+struct TagKey: Hashable {
+    let workspace: String?
+    let tagId: String
+}
+
 struct HomeView: View {
     @Environment(DriveStore.self) private var store
     @State private var loaded = false
-    @State private var tagFilter: String?
+    /* The tag Recent is narrowed to, with the place whose list it is in (nil workspace: My files). */
+    @State private var tagFilter: TagKey?
     @State private var tagged: [Opened] = []
     @State private var managingTags = false
     @State private var action: NodeAction?
@@ -23,17 +30,44 @@ struct HomeView: View {
     @State private var showingScanner = false
 
     private var rows: [Opened] {
-        tagFilter != nil ? tagged : store.recents
+        guard let tagFilter else { return store.recents }
+        // A family folder's tag whose place went (a removal, a fork, the session ended) shows nothing of it.
+        return tagPlaceOpen(tagFilter) ? tagged : []
+    }
+
+    /* Whether the place a tag filter's list is in is still one this phone shows (My files always is). */
+    private func tagPlaceOpen(_ key: TagKey) -> Bool {
+        guard let workspace = key.workspace else { return true }
+        return store.tagPlaces.contains { $0.workspace == workspace }
+    }
+
+    /* The items under `key`, shown only while it is still the filter (a later tap, a cleared family, keeps them out). */
+    private func lookUp(_ key: TagKey) {
+        Task {
+            guard let found = await store.items(tagged: key.tagId, in: key.workspace), tagFilter == key, tagPlaceOpen(key) else { return }
+            tagged = found
+        }
     }
 
     private var heading: String {
-        if let tagFilter, let tag = store.tags.tags.first(where: { $0.id == tagFilter }) { return tag.name }
+        if let tag = filteredTag { return tag.name }
         return "Recent"
     }
 
     private var kept: [Offline.Entry] {
         _ = store.offlineVersion
         return Offline.entries()
+    }
+
+    /* The tag Recent is narrowed to, as its list holds it now. */
+    private var filteredTag: Tag? {
+        guard let tagFilter else { return nil }
+        return store.registry(in: tagFilter.workspace).tags.first { $0.id == tagFilter.tagId }
+    }
+
+    /* The places whose lists hold any tag, in the tag views' order. */
+    private var placesWithTags: [DriveStore.TagPlace] {
+        store.tagPlaces.filter { !store.registry(in: $0.workspace).tags.isEmpty }
     }
 
     /* A brand-new account: nothing recent, nothing in the top folder, no tags, nothing kept. */
@@ -103,17 +137,26 @@ struct HomeView: View {
             .refreshable {
                 await store.refreshRecents()
                 await store.refreshSharing()
-                if let tagFilter { tagged = await store.items(tagged: tagFilter) }
+                if let key = tagFilter, let found = await store.items(tagged: key.tagId, in: key.workspace), tagFilter == key, tagPlaceOpen(key) { tagged = found }
             }
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: rows, store: store)
             .uploadFlow(into: store.rootId, importer: $showingImporter, folder: $showingFolder, photos: $showingPhotos, camera: $showingCamera, scan: $showingScanner)
             .sheet(isPresented: $managingTags) { TagManagerSheet().environment(store) }
+            // The filter's place gone (its family cleared, or the session over): the filter and what it found go too.
+            .onChange(of: store.tagPlaces.map(\.workspace)) {
+                if let key = tagFilter, !tagPlaceOpen(key) { tagFilter = nil; tagged = [] }
+            }
+            .onChange(of: store.sessionKey) { tagFilter = nil; tagged = [] }
             .task(id: store.sessionKey) {
                 if let root = await store.loadRoot(), store.folders[root] == nil { await store.refresh(folder: root) }
                 await store.refreshRecents()
                 await store.refreshTags()
                 loaded = true
+            }
+            // Each family folder's own list, as the families' checks open their folders: the tags row grows as they arrive.
+            .task(id: store.tagPlaces.compactMap(\.workspace)) {
+                for place in store.tagPlaces where place.workspace != nil { await store.refreshTags(in: place.workspace) }
             }
         }
     }
@@ -145,7 +188,7 @@ struct HomeView: View {
             Text(heading).font(Theme.Text.title).foregroundStyle(Alpine.ink)
                 .padding(.horizontal, Alpine.Space.s1)
                 .accessibilityAddTraits(.isHeader)
-            if !store.tags.tags.isEmpty { tagsRow }
+            if !placesWithTags.isEmpty { tagsRow }
         }
         .textCase(nil)
         .listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0))
@@ -156,14 +199,25 @@ struct HomeView: View {
             Text("Tags").font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(store.tags.tags) { tag in
-                        Button {
-                            tagFilter = tagFilter == tag.id ? nil : tag.id
-                            Task { tagged = tagFilter == nil ? [] : await store.items(tagged: tag.id) }
-                        } label: {
-                            TagPill(tag: tag, selected: tagFilter == tag.id)
+                    let places = placesWithTags
+                    // Each place's tags together; named by place once there is more than one (same names stay apart).
+                    ForEach(places) { place in
+                        if places.count > 1 {
+                            Text(place.title).font(Theme.Text.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
+                                .padding(.leading, place == places.first ? 0 : Alpine.Space.s2)
                         }
-                        .buttonStyle(.plain)
+                        ForEach(store.registry(in: place.workspace).tags) { tag in
+                            let key = TagKey(workspace: place.workspace, tagId: tag.id)
+                            Button {
+                                tagFilter = tagFilter == key ? nil : key
+                                tagged = []
+                                if let tagFilter { lookUp(tagFilter) }
+                            } label: {
+                                TagPill(tag: tag, selected: tagFilter == key)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(places.count > 1 ? "\(tag.name), \(place.title)" : tag.name)
+                        }
                     }
                 }
                 .padding(.vertical, 1)
@@ -190,7 +244,7 @@ struct HomeView: View {
     }
 
     @ViewBuilder private var emptyRecent: some View {
-        if let tagFilter, let tag = store.tags.tags.first(where: { $0.id == tagFilter }) {
+        if let tag = filteredTag {
             EmptyStateView(title: "Nothing tagged \(tag.name)", message: "Nothing carries this tag yet.")
         } else {
             EmptyStateView(title: "No recent files yet", message: "Files you add or change show up here.")
@@ -429,85 +483,52 @@ struct TrashView: View {
     }
 }
 
-/* Every tag in the workspace: rename, recolour, delete, and how many items each names. */
 /*
- * Manage tags: every tag in the list. Tap a dot for the eight swatches or a custom colour,
- * tap a name or swipe to rename, swipe to remove. Removing says how many items lose the
- * tag and asks once; the items themselves are never touched.
+ * Manage tags: every tag in every list this phone can open, a section per place (My files, then each
+ * family folder as "<family> › <folder>"; tags with the same name in two places are two tags). Tap a dot
+ * for the eight swatches or a custom colour, tap a name or swipe to rename, swipe to remove. Removing says
+ * how many items lose the tag and asks once; the items themselves are never touched. A family folder this
+ * phone may only read shows its tags and changes none.
  */
 struct TagManagerSheet: View {
     @Environment(DriveStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var newName = ""
-    @State private var picking: Tag?
-    @State private var removing: Tag?
+    /* The name being typed for a new tag, by place. */
+    @State private var newNames: [String: String] = [:]
+    @State private var picking: PlacedTag?
+    @State private var removing: PlacedTag?
     @State private var custom: Color = Alpine.primary
+
+    /* A tag with the place whose list it is in. */
+    struct PlacedTag: Identifiable {
+        let place: DriveStore.TagPlace
+        let tag: Tag
+        var id: String { "\(place.id)/\(tag.id)" }
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    HStack {
-                        TextField("New tag", text: $newName).submitLabel(.done).onSubmit(create).foregroundStyle(Alpine.ink)
-                        Button("Add", action: create).fontWeight(.semibold).disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                    .alpineRow()
-                }
-                Section {
-                    if store.tags.tags.isEmpty { Text("No tags yet. Tags group items across folders.").foregroundStyle(Alpine.inkMuted).alpineRow() }
-                    ForEach(store.tags.tags) { tag in
-                        HStack(spacing: Alpine.Space.s3) {
-                            Menu {
-                                Section("Colour for \(tag.name)") {
-                                    ForEach(TagRegistry.offered, id: \.self) { preset in
-                                        Button { Task { await store.editTags { registry in registry.recolour(tag.id, to: preset) } } } label: {
-                                            if tag.colour == preset { Label(TagColour.label(preset), systemImage: "checkmark") } else { Text(TagColour.label(preset)) }
-                                        }
-                                    }
-                                }
-                                Button("Custom colour", systemImage: "paintpalette") { custom = TagColour.swiftUI(tag.colour); picking = tag }
-                            } label: {
-                                TagDot(tag: tag, size: 18).frame(width: 32, height: 32).contentShape(Circle())
-                            }
-                            .accessibilityLabel("Colour for \(tag.name): \(TagColour.label(tag.colour))")
-                            Button { rename(tag) } label: {
-                                HStack {
-                                    Text(tag.name).foregroundStyle(Alpine.ink)
-                                    Spacer()
-                                    let count = store.tags.nodes(with: tag.id).count
-                                    Text(count == 1 ? "1 item" : "\(count) items").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .swipeActions {
-                            Button { removing = tag } label: { Label("Remove", systemImage: "trash") }.tint(Alpine.danger)
-                            Button { rename(tag) } label: { Label("Rename", systemImage: "pencil") }.tint(Alpine.primary)
-                        }
-                        .alpineRow()
-                    }
-                } footer: {
-                    Text("Tags are only for you: people you share with never see them. Tap a dot for its colour. Swipe a tag to rename or remove it.")
-                }
+                let places = store.tagPlaces
+                ForEach(places) { place in section(place, titled: places.count > 1) }
             }
             .listStyle(.insetGrouped)
             .alpineGrouped()
             .navigationTitle("Tags")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .sheet(item: $picking) { tag in
+            .sheet(item: $picking) { placed in
                 NavigationStack {
                     Form {
                         Section {
                             ColorPicker("Custom colour", selection: $custom, supportsOpacity: false).alpineRow()
                         } footer: {
-                            Text("Shown on the tag everywhere, only to you.")
+                            if placed.place.workspace == nil { Text("Shown on the tag everywhere, only to you.") }
                         }
                     }
                     .alpineGrouped()
                     .navigationTitle("Custom colour")
-                    .navigationSubtitle(Text(tag.name))
+                    .navigationSubtitle(Text(placed.tag.name))
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { picking = nil } }
@@ -515,50 +536,123 @@ struct TagManagerSheet: View {
                             Button("Apply") {
                                 let hex = TagColour.hex(custom)
                                 picking = nil
-                                Task { await store.editTags { registry in registry.recolour(tag.id, to: hex) } }
+                                Task { await store.editTags(in: placed.place.workspace) { registry in registry.recolour(placed.tag.id, to: hex) } }
                             }
                         }
                     }
                 }
                 .presentationDetents([.medium])
             }
-            .alert(removing.map { "Remove “\($0.name)”?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            .alert(removing.map { "Remove “\($0.tag.name)”?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
                 Button("Cancel", role: .cancel) { removing = nil }
                 Button("Remove tag", role: .destructive) {
-                    guard let tag = removing else { return }
+                    guard let placed = removing else { return }
                     removing = nil
                     Task {
-                        await store.editTags { registry in registry.remove(tag.id) }
-                        store.notify("“\(tag.name)” removed")
+                        await store.editTags(in: placed.place.workspace) { registry in registry.remove(placed.tag.id) }
+                        store.notify("“\(placed.tag.name)” removed")
                     }
                 }
             } message: {
-                if let tag = removing {
-                    let count = store.tags.nodes(with: tag.id).count
-                    Text("It comes off \(count) \(count == 1 ? "item" : "items") and leaves your list. The items themselves aren’t touched.")
+                if let placed = removing {
+                    let count = store.registry(in: placed.place.workspace).nodes(with: placed.tag.id).count
+                    let list = placed.place.workspace == nil ? "your list" : "the family’s list"
+                    Text("It comes off \(count) \(count == 1 ? "item" : "items") and leaves \(list). The items themselves aren’t touched.")
                 }
             }
         }
-        .task { await store.refreshTags() }
+        .task {
+            for place in store.tagPlaces { await store.refreshTags(in: place.workspace) }
+        }
     }
 
-    private func rename(_ tag: Tag) {
-        let others = store.tags.tags.filter { $0.id != tag.id }.map(\.name)
+    @ViewBuilder private func section(_ place: DriveStore.TagPlace, titled: Bool) -> some View {
+        let tags = store.registry(in: place.workspace).tags
+        Section {
+            if place.writable {
+                HStack {
+                    TextField("New tag", text: Binding(get: { newNames[place.id] ?? "" }, set: { newNames[place.id] = $0 }))
+                        .submitLabel(.done).onSubmit { create(in: place) }.foregroundStyle(Alpine.ink)
+                    Button("Add") { create(in: place) }.fontWeight(.semibold)
+                        .disabled((newNames[place.id] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                .alpineRow()
+            }
+            if tags.isEmpty { Text("No tags yet. Tags group items across folders.").foregroundStyle(Alpine.inkMuted).alpineRow() }
+            ForEach(tags) { tag in row(PlacedTag(place: place, tag: tag)) }
+        } header: {
+            if titled { Text(place.title) }
+        } footer: {
+            if place.workspace == nil {
+                Text("Tags are only for you: people you share with never see them. Tap a dot for its colour. Swipe a tag to rename or remove it.")
+            } else if !place.writable {
+                Text("These tags can’t be changed on this phone right now.")
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ placed: PlacedTag) -> some View {
+        let tag = placed.tag
+        let workspace = placed.place.workspace
+        HStack(spacing: Alpine.Space.s3) {
+            if placed.place.writable {
+                Menu {
+                    Section("Colour for \(tag.name)") {
+                        ForEach(TagRegistry.offered, id: \.self) { preset in
+                            Button { Task { await store.editTags(in: workspace) { registry in registry.recolour(tag.id, to: preset) } } } label: {
+                                if tag.colour == preset { Label(TagColour.label(preset), systemImage: "checkmark") } else { Text(TagColour.label(preset)) }
+                            }
+                        }
+                    }
+                    Button("Custom colour", systemImage: "paintpalette") { custom = TagColour.swiftUI(tag.colour); picking = placed }
+                } label: {
+                    TagDot(tag: tag, size: 18).frame(width: 32, height: 32).contentShape(Circle())
+                }
+                .accessibilityLabel("Colour for \(tag.name): \(TagColour.label(tag.colour))")
+            } else {
+                TagDot(tag: tag, size: 18).frame(width: 32, height: 32)
+            }
+            Button { rename(placed) } label: {
+                HStack {
+                    Text(tag.name).foregroundStyle(Alpine.ink)
+                    Spacer()
+                    let count = store.registry(in: workspace).nodes(with: tag.id).count
+                    Text(count == 1 ? "1 item" : "\(count) items").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!placed.place.writable)
+        }
+        .swipeActions {
+            if placed.place.writable {
+                Button { removing = placed } label: { Label("Remove", systemImage: "trash") }.tint(Alpine.danger)
+                Button { rename(placed) } label: { Label("Rename", systemImage: "pencil") }.tint(Alpine.primary)
+            }
+        }
+        .alpineRow()
+    }
+
+    private func rename(_ placed: PlacedTag) {
+        guard placed.place.writable else { return }
+        let tag = placed.tag
+        let workspace = placed.place.workspace
+        let others = store.registry(in: workspace).tags.filter { $0.id != tag.id }.map(\.name)
         TextPrompt.present(title: "Rename tag", message: nil, text: tag.name, placeholder: "Name", action: "Rename", selectStem: false,
                            validate: { name in
                                let clean = name.trimmingCharacters(in: .whitespaces)
                                if clean.isEmpty { return "Enter a name." }
                                return others.contains { $0.caseInsensitiveCompare(clean) == .orderedSame } ? "You already have a tag called “\(clean)”." : nil
                            }) { name in
-            Task { await store.editTags { registry in try registry.rename(tag.id, to: name) } }
+            Task { await store.editTags(in: workspace) { registry in try registry.rename(tag.id, to: name) } }
         }
     }
 
-    private func create() {
-        let name = newName
-        guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        newName = ""
-        Task { await store.editTags { registry in _ = try registry.add(name: name) } }
+    private func create(in place: DriveStore.TagPlace) {
+        let name = newNames[place.id] ?? ""
+        guard place.writable, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        newNames[place.id] = ""
+        Task { await store.editTags(in: place.workspace) { registry in _ = try registry.add(name: name) } }
     }
 }
 

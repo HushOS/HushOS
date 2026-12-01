@@ -15,6 +15,7 @@ const changing: (keyof FolderCapabilities)[] = [
     'add',
     'makeFolder',
     'tools',
+    'tags',
 ];
 
 describe('a family folder', () => {
@@ -35,15 +36,29 @@ describe('a family folder', () => {
         expect(caps.edit).toBe(false);
     });
 
-    test('is never shared, tagged, saved to My files or reported from, however writable', () => {
+    test('is never shared, saved to My files or reported from, however writable', () => {
         for (const writable of [true, false])
             for (const waiting of [true, false]) {
                 const caps = folderCapabilities({ kind: 'family', writable, waiting });
                 expect(caps.share).toBe(false);
-                expect(caps.tags).toBe(false);
                 expect(caps.saveCopy).toBe(false);
                 expect(caps.report).toBe(false);
             }
+    });
+
+    test('tags its items only where this device may write, even while a key change walks it', () => {
+        // The family's tag list is re-sealed with the member list, so the walk holds nothing up.
+        expect(folderCapabilities({ kind: 'family', writable: true, waiting: true }).tags).toBe(
+            true,
+        );
+        expect(folderCapabilities({ kind: 'family', writable: true, waiting: false }).tags).toBe(
+            true,
+        );
+        // Read-only: its tags show, but nothing changes them from here.
+        for (const waiting of [true, false])
+            expect(folderCapabilities({ kind: 'family', writable: false, waiting }).tags).toBe(
+                false,
+            );
     });
 
     test('offers Versions, as My files does', () => {

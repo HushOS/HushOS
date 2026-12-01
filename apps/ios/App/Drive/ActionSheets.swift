@@ -606,12 +606,15 @@ struct InfoSheet: View {
                     } else {
                         sentence("Who can open", value: whoCanOpen, chevron: false).alpineRow()
                     }
+                    let tags = store.tagRegistry(of: item).tags(of: item.id)
                     if can.tags {
                         Button { dismiss(); open(.tags(item)) } label: {
-                            let tags = store.tags.tags(of: item.id)
                             link("Tags", value: Text(tags.isEmpty ? "None" : tags.map(\.name).joined(separator: ", ")).foregroundStyle(Alpine.inkMuted))
                         }
                         .alpineRow()
+                    } else if store.tagWorkspace(of: item) != nil, !tags.isEmpty {
+                        // A family folder this phone may only read: its tags shown, not changed.
+                        sentence("Tags", value: tags.map(\.name).joined(separator: ", "), chevron: false).alpineRow()
                     }
                 }
             }
@@ -747,13 +750,19 @@ struct ItemTagsSheet: View {
     @Environment(\.dismiss) private var dismiss
     let item: Opened
     @State private var selected: Set<String> = []
+    /* What the item carried when the list was read: Done saves only the change from it, and waits for it. */
+    @State private var read: Set<String>?
     @State private var query = ""
     @State private var loaded = false
     @State private var managing = false
 
+    /* The list the item's tags are in: its family folder's, shared with the family, or My files'. */
+    private var workspace: String? { store.tagWorkspace(of: item) }
+    private var registry: TagRegistry { store.registry(in: workspace) }
+
     private var shown: [Tag] {
         let needle = query.trimmingCharacters(in: .whitespaces)
-        return store.tags.tags.filter { needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) }
+        return registry.tags.filter { needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) }
     }
 
     var body: some View {
@@ -794,7 +803,7 @@ struct ItemTagsSheet: View {
                                 TagDot(tag: tag, size: 14)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(tag.name).font(.body.weight(on ? .semibold : .regular)).foregroundStyle(Alpine.ink)
-                                    let count = store.tags.nodes(with: tag.id).count
+                                    let count = registry.nodes(with: tag.id).count
                                     Text(count == 1 ? "1 item" : "\(count) items").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                                 }
                                 Spacer()
@@ -807,7 +816,7 @@ struct ItemTagsSheet: View {
                         .alpineRow()
                     }
                 } footer: {
-                    Text("Only you see your tags. People you share with don’t.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    if workspace == nil { Text("Only you see your tags. People you share with don’t.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
                 }
                 Section {
                     Button { managing = true } label: {
@@ -815,7 +824,7 @@ struct ItemTagsSheet: View {
                     }
                     .alpineRow()
                 } footer: {
-                    Text("Rename, recolour or remove a tag from your whole list.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    if workspace == nil { Text("Rename, recolour or remove a tag from your whole list.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
                 }
             }
             .listStyle(.insetGrouped)
@@ -827,18 +836,24 @@ struct ItemTagsSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
-                        let ids = Array(selected)
+                        guard let before = read else { return }
+                        let chosen = selected
                         let nodeId = item.id
                         dismiss()
-                        Task { await store.editTags { registry in try registry.assign(nodeId, tagIds: ids) } }
+                        let workspace = workspace
+                        // Only what was turned on or off here, onto the list as the save reads it: another member's tag stays.
+                        Task { await store.editTags(in: workspace) { registry in try registry.applyChoice(to: nodeId, read: before, chosen: chosen) } }
                     }
+                    .disabled(read == nil)
                 }
             }
             .sheet(isPresented: $managing) { TagManagerSheet().environment(store) }
         }
         .task {
-            await store.refreshTags()
-            selected = Set(store.tags.tags(of: item.id).map(\.id))
+            guard await store.refreshTags(in: workspace) else { return }
+            let carried = Set(registry.tags(of: item.id).map(\.id))
+            read = carried
+            selected = carried
             loaded = true
         }
     }
@@ -847,13 +862,13 @@ struct ItemTagsSheet: View {
         let name = query.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         query = ""
-        if let existing = store.tags.tags.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+        if let existing = registry.tags.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
             selected.insert(existing.id)
             return
         }
         Task {
-            await store.editTags { registry in _ = try registry.add(name: name) }
-            if let created = store.tags.tags.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { selected.insert(created.id) }
+            await store.editTags(in: workspace) { registry in _ = try registry.add(name: name) }
+            if let created = registry.tags.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { selected.insert(created.id) }
         }
     }
 }

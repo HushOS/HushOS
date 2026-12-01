@@ -831,9 +831,10 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
             // Who can open it, as a whole sentence with you first; it opens the share sheet.
             if (familyName != null) Fact("Who can open", "Everyone in $familyName can open it.")
             else whoCanOpenSentence(model, state, item)?.let { who -> Fact("Who can open", who, onClick = if (can.share) onShare else null) }
-            if (can.tags) {
-                val tags = state.tags.tagsOf(item.id)
-                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onTags).padding(horizontal = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
+            // A family folder's tags show wherever it opens; only where this phone may write there do they change.
+            val tags = state.tagsOf(item)
+            if (can.tags || (familyName != null && tags.isNotEmpty())) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).then(if (can.tags) Modifier.clickable(onClick = onTags) else Modifier).padding(horizontal = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
                     Text("Tags", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                     if (tags.isEmpty()) Text("None", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                     else Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S1)) { for (tag in tags.take(3)) TagPill(tag) }
@@ -907,7 +908,14 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
     var colour by rememberSaveable { mutableStateOf(OFFERED_TAG_COLOURS.first()) }
     var managing by retain { mutableStateOf(false) }
     LaunchedEffect(Unit) { model.refreshTags() }
-    val carried = { tagId: String -> items.count { tagId in state.tags.tagsOf(it.id).map { t -> t.id } } }
+    // The items' place's own list: a family folder's (the family's) or this account's. A selection is one folder's.
+    val workspaceId = items.firstOrNull()?.node?.workspaceId
+    val family = workspaceId?.takeIf { model.families.isFamilyWorkspace(it) }?.let { model.families.familyNameOf(it) }
+    // Null while a family folder's list loads or when it didn't open: nothing is offered then, never another place's list.
+    val read = if (workspaceId == null) state.tags else state.tagsIn(workspaceId)
+    val failed = workspaceId?.let { state.familyTags[it.lowercase()] } as? FamilyTags.Unavailable
+    val registry = read ?: com.hushos.app.data.drive.TagRegistry.empty()
+    val carried = { tagId: String -> items.count { tagId in registry.tagsOf(it.id).map { t -> t.id } } }
     val stateOf = { tagId: String ->
         when (choice[tagId]) {
             true -> ToggleableState.On
@@ -916,11 +924,11 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
         }
     }
     val typed = query.trim()
-    val shown = state.tags.tags.filter { it.name.contains(typed, ignoreCase = true) }
+    val shown = registry.tags.filter { it.name.contains(typed, ignoreCase = true) }
     val add = {
-        if (typed.isNotEmpty()) {
+        if (typed.isNotEmpty() && read != null) {
             val name = typed; query = ""
-            model.editTags { registry -> val tag = registry.add(name, colour); choice = choice + (tag.id to true) }
+            model.editTags(workspaceId) { list -> val tag = list.add(name, colour); choice = choice + (tag.id to true) }
         }
     }
     if (managing) { TagManagerSheet(model, state) { managing = false }; return }
@@ -935,13 +943,19 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { add() }),
                     modifier = Modifier.weight(1f),
                 )
-                FilledTonalButton(enabled = typed.isNotEmpty(), onClick = add, modifier = Modifier.padding(start = AlpineSpace.S2).height(FieldHeight)) { Text("Add") }
+                FilledTonalButton(enabled = typed.isNotEmpty() && read != null, onClick = add, modifier = Modifier.padding(start = AlpineSpace.S2).height(FieldHeight)) { Text("Add") }
             }
             // The colour a new tag gets.
             FlowRow(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S1)) {
                 for (c in OFFERED_TAG_COLOURS) Swatch(c, selected = colour == c) { colour = c }
             }
-            if (shown.none { it.name.equals(typed, ignoreCase = true) } && typed.isNotEmpty()) SheetRow("Add “$typed”", Icons.Outlined.Add) { add() }
+            if (read == null) {
+                if (failed != null) Column(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S3)) {
+                    Text("Tags couldn’t be opened", style = MaterialTheme.typography.bodyLarge)
+                    Text(failed.words, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                } else com.hushos.app.ui.SkeletonRows(2)
+            }
+            if (read != null && shown.none { it.name.equals(typed, ignoreCase = true) } && typed.isNotEmpty()) SheetRow("Add “$typed”", Icons.Outlined.Add) { add() }
             for (tag in shown) {
                 val on = stateOf(tag.id)
                 Row(
@@ -954,22 +968,22 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
                     Spacer(Modifier.width(AlpineSpace.S4))
                     TagDot(tag.colour, 10.dp)
                     Text(tag.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(start = AlpineSpace.S2))
-                    Text("${state.tags.nodesWith(tag.id).size}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                    Text("${registry.nodesWith(tag.id).size}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                 }
             }
-            Text("Only you see your tags. People you share with don’t.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
+            if (family == null) Text("Only you see your tags. People you share with don’t.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                 modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S3))
             Row(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { managing = true }) { Text("Manage tags") }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = dismiss) { Text("Cancel") }
-                Button(onClick = {
+                Button(enabled = read != null, onClick = {
                     val changes = choice.filterValues { it != null }
-                    if (changes.isNotEmpty()) model.editTags { registry ->
+                    if (changes.isNotEmpty()) model.editTags(workspaceId) { list ->
                         for (item in items) {
-                            val now = registry.tagsOf(item.id).map { it.id }.toMutableSet()
+                            val now = list.tagsOf(item.id).map { it.id }.toMutableSet()
                             for ((id, on) in changes) if (on == true) now.add(id) else now.remove(id)
-                            registry.assign(item.id, now)
+                            list.assign(item.id, now)
                         }
                     }
                     dismiss()

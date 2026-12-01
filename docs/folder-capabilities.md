@@ -23,14 +23,14 @@ Every client shows My files, a family folder and something shared with you throu
 | New folder                                                                           | yes  | writable, not waiting | editor (web: not yet (2))                      |
 | Edit a file in place (each save is a new version)                                    | yes  | writable, not waiting | editor (phones: editor of a folder above it)   |
 | Convert, edit pages, extract, compress (results land beside the source)              | yes  | writable, not waiting | editor of a folder above it (web: not yet (2)) |
-| Tags                                                                                 | yes  | not yet (3)           | no                                             |
+| Tags (3)                                                                             | yes  | writable              | no                                             |
 | Share with people, links, Who can open                                               | yes  | not yet (4)           | no                                             |
 | Save a copy to My files                                                              | no   | no                    | yes                                            |
 | Report                                                                               | no   | no                    | yes                                            |
 
 1. A kept copy has to go with the family: leaving it or being removed deletes it, and it is fetched with the family folder's keys. Neither phone does that yet (iOS: `Offline.forgetUnshared` would delete it as "no longer shared"; Android: `FamilySync.wipe` keeps it).
 2. The web adds nothing to a folder shared with this person; the phones do, for an editor.
-3. Family tags, one list per family folder shared with the family: the next change.
+3. Each family folder has one tag list, the family's: everyone in the family sees it and, where they may write, changes it. It is the folder's sealed workspace document, under the folder's key like the personal list under the workspace key (sealed, not signed). A key change re-seals it together with the member list, not item by item in the walk, so a walk still on its way to an item holds up nothing, as with a colour. A read-only folder shows its tags but offers no change to them, and each client refuses a tag write there before any request. The Tags page (phones: the tag views) lists My files' tags and each family folder's under its place, "<family> › <folder>"; tags with the same name in two places are two tags.
 4. Family sharing, chosen by the family's managers: `docs/family-sharing-design.md`.
 
 A cell that reads "no" for a reason the code can name says so here, and the change that turns it on edits this table in the same pull request.

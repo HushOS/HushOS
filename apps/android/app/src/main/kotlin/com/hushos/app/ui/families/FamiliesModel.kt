@@ -42,6 +42,8 @@ import com.hushos.app.data.families.changeRole
 import com.hushos.app.data.families.handOver
 import com.hushos.app.data.families.finishHandingOver
 import com.hushos.app.ui.drive.DriveState
+import com.hushos.app.ui.drive.FamilyTags
+import com.hushos.app.data.drive.tags
 import com.hushos.app.ui.drive.thumbnailItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -241,6 +243,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     val shown = mutableStateMapOf<String, FamilyView>()
     val details = mutableStateMapOf<String, GroupDetail>()
     val syncing = mutableStateMapOf<String, Boolean>()
+    /* Each family's check while it is out, for one that must wait for it to end (catchUp). */
+    private val syncDone = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableJob>()
+    /* The family folders whose tag lists were last read (refreshTags): a change to the set reads them again. */
+    private var tagPlacesSeen: Set<String> = emptySet()
     /* Moved after every finished check of a family: the member labels are read again. */
     val refreshed = mutableStateMapOf<String, Int>()
     val problems = mutableStateMapOf<String, FamilyProblem>()
@@ -1034,6 +1040,103 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         view.areas.filter { writable(it.workspaceId) }.mapNotNull { area -> topFolder(area.workspaceId)?.let { it to name(groupId) } }
     }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.first.name })
 
+    /*
+     * The family folders whose own tag list this phone reads (Home's tags, the tag sheet): each one whose top folder opened
+     * here, with its place's name, "<family> › <folder>", writable or not. A read-only one shows its tags; only a writable
+     * one changes them (FolderCapabilities' `tags`).
+     */
+    data class TagPlace(val workspaceId: String, val name: String, val writable: Boolean)
+
+    fun tagPlaces(): List<TagPlace> = shown.flatMap { (groupId, view) ->
+        view.areas.filter { it.openable }.map { area -> TagPlace(area.workspaceId, "${name(groupId)} › ${area.name}", writable(area.workspaceId)) }
+    }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+
+    /*
+     * A family folder's family checked again now, whatever the age of its last check: a tag write there met a key change
+     * this phone hadn't caught up with. A check already out may have begun before the change: it is waited for, and the
+     * family is checked again after it, so the write's second try never runs on what the phone knew before.
+     */
+    suspend fun catchUp(workspaceId: String) {
+        val groupId = folders.groupOfWorkspace(workspaceId) ?: return
+        val summary = list?.firstOrNull { it.id == groupId } ?: return
+        syncDone[groupId]?.let { running -> kotlinx.coroutines.withTimeoutOrNull(CATCH_UP_WAIT_MS) { running.join() } }
+        refreshFamily(summary)
+    }
+
+    /*
+     * Each family folder's own tag list (docs/folder-capabilities.md, Tags), read for the places this phone can open now:
+     * a place new to the set starts loading, one gone from it drops its list, and each read is shown only while its family
+     * folder stands as it did when the read began (publishTags). No answer, or a list that didn't open, keeps one read
+     * before; with none, the place says it couldn't be opened.
+     */
+    suspend fun refreshTags(session: FamilySession? = null) {
+        val s = session ?: begin() ?: return
+        val places = tagPlaces().map { it.workspaceId.lowercase() }.toSet()
+        tagPlacesSeen = places
+        model.updateState { st -> st.copy(familyTags = st.familyTags.filterKeys { it in places } + (places - st.familyTags.keys).associateWith { FamilyTags.Loading }) }
+        for (ws in places) {
+            val epoch = s.owner.familyEpoch(ws)
+            val result = gate.run(s) { s.owner.tags(ws).first } ?: return
+            val value = result.fold({ FamilyTags.Ready(it) }) { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) { model.lostSession(); return }
+                FamilyTags.Unavailable((error as? com.hushos.app.data.drive.Refused)?.message ?: FamilyWords.error(error))
+            }
+            publishTags(s.owner, ws, epoch, value)
+        }
+    }
+
+    /*
+     * A family folder's tag list, shown: only for the vault it was read or written through, while that folder is still a
+     * place this phone opens and its family's invalidation count (familyEpoch) is where it was when the read or save
+     * began, so an answer that lands after the family was let go of (a removal, a fork, a refusal) shows nothing. A list
+     * that didn't open never replaces one read before.
+     */
+    /* One try of a family folder's tag write: saved, met a key change on its way (TagKeysMoved), or failed (said already). */
+    sealed interface TagSave {
+        data class Saved(val registry: com.hushos.app.data.drive.TagRegistry) : TagSave
+        data object Moved : TagSave
+        data object Failed : TagSave
+    }
+
+    /*
+     * A family folder's tag write, on the vault it began on (`began`), shown only while the folder stands as it did then.
+     * One that met a key change checks the family again (catchUp) and tries once more, on that same vault, and only while
+     * it is still the one in use and the folder's family epoch has not moved (a sign-in, a removal or a fork meanwhile):
+     * otherwise the edit is dropped before anything is sent, never carried into another session or past a let-go.
+     * `attempt` makes one try on the vault it is handed.
+     */
+    suspend fun saveTags(began: Vault, workspaceId: String, attempt: suspend (Vault) -> TagSave): com.hushos.app.data.drive.TagRegistry? {
+        val ws = workspaceId.lowercase()
+        val epoch = began.familyEpoch(ws)
+        val stands = { model.currentVault === began && began.familyEpoch(ws) == epoch }
+        var result = attempt(began)
+        if (result is TagSave.Moved) {
+            catchUp(ws)
+            if (!stands()) return null
+            result = attempt(began)
+        }
+        val registry = (result as? TagSave.Saved)?.registry ?: return null
+        publishTags(began, ws, epoch, FamilyTags.Ready(registry))
+        return registry
+    }
+
+    fun publishTags(vault: Vault, workspaceId: String, epoch: Long, value: FamilyTags): Boolean {
+        val ws = workspaceId.lowercase()
+        if (model.currentVault !== vault || vault.familyEpoch(ws) != epoch || tagPlaces().none { it.workspaceId.equals(ws, ignoreCase = true) }) return false
+        model.updateState { st -> if (value is FamilyTags.Unavailable && st.familyTags[ws] is FamilyTags.Ready) st else st.copy(familyTags = st.familyTags + (ws to value)) }
+        return true
+    }
+
+    /* The places with tag lists changed (a family accepted, a folder opened or let go of): their lists are read again. */
+    private fun tagPlacesMoved(s: FamilySession) {
+        val places = tagPlaces().map { it.workspaceId.lowercase() }.toSet()
+        if (places == tagPlacesSeen) return
+        tagPlacesSeen = places
+        model.updateState { st -> st.copy(familyTags = st.familyTags.filterKeys { it in places }) }
+        if (places.isNotEmpty()) model.familyScope.launch { refreshTags(s) }
+    }
+
     /* A family folder's top folder, as the family page opened it (the move picker starts there): null when it didn't open. */
     fun topFolder(workspaceId: String): Opened? {
         val groupId = folders.groupOfWorkspace(workspaceId) ?: return null
@@ -1170,6 +1273,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val s = session ?: begin() ?: return
         if (!gate.current(s) || syncing[summary.id] == true || (!fromJoin && (joining[summary.id] ?: 0) > 0)) return
         syncing[summary.id] = true
+        val done = kotlinx.coroutines.Job().also { syncDone[summary.id] = it }
         try {
             val revised = (gate.run(s) { s.owner.families.syncRevised(summary) } ?: return).getOrElse { error ->
                 error.rethrowIfCancelled()
@@ -1180,6 +1284,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         } finally {
             // A reset cleared it already; the next session may be checking the same family by now.
             if (gate.current(s)) syncing.remove(summary.id)
+            syncDone.remove(summary.id, done)
+            done.complete()
         }
     }
 
@@ -1287,6 +1393,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             state is FamilyState.Accepted -> {
                 shown[summary.id] = state.view
                 state.view.areas.forEach { area -> area.root?.let { folders.noteRoot(it.id, summary.id, it.workspaceId) } }
+                tagPlacesMoved(s)
                 sync.detail(summary.id)?.let { details[summary.id] = it }
                 // Listed again, not only judged again: a walk since may have re-keyed every row on screen; folders a
                 // refusal, a fork or a removal took off screen open again now.
@@ -1445,6 +1552,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val theirs = { item: Opened -> item.node.workspaceId.lowercase() in spaces || item.id.lowercase() in items }
         model.updateState { st ->
             st.copy(
+                // The family's tag lists go with it: a tag chosen on Home stops showing its files.
+                familyTags = st.familyTags.filterKeys { it !in workspaces.map(String::lowercase) },
                 folders = st.folders.filterKeys { it.lowercase() !in ids }, thumbnails = st.thumbnails.filterKeys { thumbnailItem(it) !in items && thumbnailItem(it) !in ids }, failedFolders = st.failedFolders - ids,
                 recents = st.recents.filterNot(theirs), latest = st.latest.filterNot(theirs),
                 // A Markdown file of the family's open in the viewer closes with the rest; its copy is deleted below.
@@ -1460,6 +1569,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         s.owner.forgetFamilyCopies(workspaces)
         verdicts.moved(groupId)
         shown.remove(groupId)
+        tagPlacesSeen = tagPlaces().map { it.workspaceId.lowercase() }.toSet()
         if (details) this.details.remove(groupId)
     }
 
@@ -1549,6 +1659,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         passRunning = null
         list = null; served = null; invitation = null; checking = null
         states.clear(); names.clear(); shown.clear(); details.clear(); syncing.clear(); refreshed.clear(); problems.clear(); verdicts.reset()
+        syncDone.values.forEach { it.complete() }; syncDone.clear(); tagPlacesSeen = emptySet()
         checkedAt.clear(); joining.clear(); syncedAt = 0L; folders = FamilyFolders(); held = null; heldStack = emptyMap(); shownRevision.clear()
         walks.clear(); walking.clear(); walkEnded.clear(); leaving = null; leftFamily = null
         waiting.clear(); invitations.clear(); managedErrors.clear(); managedLoads.clear(); waitingRows.clear(); inviting = null; turningDown = null; cancelling = null
@@ -1747,6 +1858,8 @@ fun inviteWords(error: Throwable): String {
 
 /* How old a families pass may be at the live sync's minute tick: under the minute, so a pass stamped at its end never skips a tick. */
 const val FAMILY_TICK_AGE_MS = 45_000L
+/* How long a tag write's catch-up waits for a family check already out before checking again anyway. */
+const val CATCH_UP_WAIT_MS = 60_000L
 
 /* Whether route 2 is asked again: forced, never listed, or the last pass older than `maxAgeMs`. */
 fun familiesDue(now: Long, syncedAt: Long, listed: Boolean, force: Boolean, maxAgeMs: Long): Boolean = force || !listed || now - syncedAt >= maxAgeMs

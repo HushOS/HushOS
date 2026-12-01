@@ -130,6 +130,13 @@ data class TransferItem(
     val noRoom: Boolean get() = failed && com.hushos.app.data.TransferQueue.isNoRoom(message)
 }
 
+/* A family folder's tag list as this phone has it: being read, read, or not opened (its words). */
+sealed interface FamilyTags {
+    data object Loading : FamilyTags
+    data class Ready(val registry: TagRegistry) : FamilyTags
+    data class Unavailable(val words: String) : FamilyTags
+}
+
 data class DriveState(
     val gate: Gate = Gate.CHECKING,
     val user: SessionUser? = null,
@@ -158,6 +165,13 @@ data class DriveState(
     val keepFailures: List<com.hushos.app.data.drive.KeepFailure> = emptyList(),
     val allowance: StorageAllowance? = null,
     val tags: TagRegistry = TagRegistry.empty(),
+    /* This account's own workspace: the only one `tags` is the list of. */
+    val ownWorkspace: String? = null,
+    /*
+     * Each family folder's own tag list, the family's, by its workspace id (lowercase): loading until its first read,
+     * unavailable when it didn't open, never kept on the phone, and gone with its family (FamiliesModel.clear).
+     */
+    val familyTags: Map<String, FamilyTags> = emptyMap(),
     /* What Copy or Cut picked up, until Paste places it. */
     val clipboard: Pair<List<Opened>, Boolean>? = null,
     val billing: BillingSummary? = null,
@@ -225,6 +239,16 @@ data class DriveState(
 ) {
     /* Every item this session has opened, for search across folders. */
     val everything: List<Opened> get() = (folders.values.flatten() + latest).distinctBy { it.id }
+
+    /*
+     * The tag list an item in `workspaceId` is tagged from: this account's own for its own workspace, a family folder's
+     * once it has been read, and none otherwise (a family list loading or unavailable, something shared with this person):
+     * never this account's list in place of another place's.
+     */
+    fun tagsIn(workspaceId: String): TagRegistry? =
+        if (ownWorkspace != null && workspaceId.equals(ownWorkspace, ignoreCase = true)) tags
+        else (familyTags[workspaceId.lowercase()] as? FamilyTags.Ready)?.registry
+    fun tagsOf(item: Opened): List<com.hushos.app.data.drive.Tag> = tagsIn(item.node.workspaceId)?.tagsOf(item.id).orEmpty()
     val emptyingTrash: Boolean get() = emptying != null
 }
 
@@ -243,6 +267,9 @@ data class RestoreProblem(
  * What the screens read: the gate, folder listings, recents and the trash,
  * refreshed after every write, plus thumbnails decrypted once and kept.
  */
+/* How many folders a family tag's view lists, at most, to find items this session hasn't opened yet. */
+private const val FAMILY_TAG_WALK = 200
+
 class DriveViewModel(application: Application) : AndroidViewModel(application), FamilyHost {
     private val context: Context get() = getApplication()
     // The saved origin is read with the session below, off the main thread (the store's first open is Keystore work).
@@ -1171,6 +1198,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     private suspend fun <T> io(failure: ((String) -> Unit)? = null, block: (Vault) -> T): T? {
         val vault = vault ?: return null
+        return ioOn(vault, failure, block)
+    }
+
+    /* The same on a given vault: a write that must stay on the session it began in, whatever is current by then. */
+    private suspend fun <T> ioOn(vault: Vault, failure: ((String) -> Unit)? = null, block: (Vault) -> T): T? {
         return try {
             withContext(Dispatchers.IO) { block(vault) }
         } catch (error: NotAuthenticated) {
@@ -1207,7 +1239,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Who may have written what (the trust set) loads beside the workspace: neither needs the other, and the
         // catalogue's first draw is judged against it, so it is in hand before the rows are.
         val trust = launch { refreshTrust(join = true) }
-        io { it.rootId }?.let { id -> _state.update { it.copy(rootId = id) } }
+        io { it.rootId to it.workspaceId }?.let { (id, ws) -> _state.update { it.copy(rootId = id, ownWorkspace = ws) } }
         trust.join()
         // The catalogue: the whole tree from the mirror on disk, then only the feed's changes.
         buildCatalogue()
@@ -1950,13 +1982,76 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return ok
     }
 
+    /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
     fun refreshTags() = viewModelScope.launch {
         io { it.tags().first }?.let { tags -> _state.update { it.copy(tags = tags) } }
+        refreshFamilyTags()
     }
 
-    /* A change to the registry, saved a version up and reflected here. */
-    fun editTags(change: (TagRegistry) -> Unit) = viewModelScope.launch {
-        io { it.saveTags(change) }?.let { tags -> _state.update { it.copy(tags = tags) } }
+    /* Each family folder's own tag list, as its family stands here (FamiliesModel.refreshTags). */
+    suspend fun refreshFamilyTags() = families.refreshTags()
+
+    /*
+     * A change to a tag list, saved a version up and reflected here: this account's (no `workspaceId`), or a family
+     * folder's, the family's own. A family folder's write is refused by the vault before anything is sent while this
+     * phone may not write there; one that met a key change on its way (TagKeysMoved, the server's `key-changed` among
+     * them) checks the family again and tries once more, as an upload waits a key change out. Its answer is shown only
+     * while the family folder stands as it did when the save began (FamiliesModel.publishTags).
+     */
+    fun editTags(workspaceId: String? = null, change: (TagRegistry) -> Unit) = viewModelScope.launch {
+        val ws = workspaceId?.takeIf { families.isFamilyWorkspace(it) }?.lowercase()
+        if (ws == null) {
+            io { it.saveTags(change = change) }?.let { tags -> _state.update { it.copy(tags = tags) } }
+            return@launch
+        }
+        val began = vault ?: return@launch
+        // Each try on the vault the edit began on, never whichever one is current by the retry (FamiliesModel.saveTags).
+        families.saveTags(began, ws) { on ->
+            var moved = false
+            val saved = ioOn(on) { vault ->
+                try {
+                    vault.saveTags(ws, change)
+                } catch (_: com.hushos.app.data.drive.TagKeysMoved) {
+                    moved = true
+                    null
+                }
+            }
+            when {
+                saved != null -> FamiliesModel.TagSave.Saved(saved)
+                moved -> FamiliesModel.TagSave.Moved
+                else -> FamiliesModel.TagSave.Failed
+            }
+        }
+    }
+
+    /*
+     * The items a family folder's tag names, live: those this session has opened, then the folder walked from its top, a
+     * folder at a time, until each is found (a bounded number of folders; one never seen past that is left out).
+     */
+    suspend fun taggedIn(workspaceId: String, tagId: String): List<Opened> {
+        val ws = workspaceId.lowercase()
+        val ids = (state.value.familyTags[ws] as? FamilyTags.Ready)?.registry?.nodesWith(tagId)?.toSet().orEmpty()
+        if (ids.isEmpty()) return emptyList()
+        val top = families.topFolder(ws) ?: return emptyList()
+        // Nothing found for a family let go of while the walk was out (a removal, a fork): its files are not shown.
+        val began = vault ?: return emptyList()
+        val epoch = began.familyEpoch(ws)
+        return io(failure = {}) { vault ->
+            val found = HashMap<String, Opened>()
+            for (id in ids) vault.item(ws, id)?.takeIf { vault.liveItem(id, ws) != null }?.let { found[id] = it }
+            val queue = ArrayDeque(listOf(top.id))
+            var listed = 0
+            while (found.size < ids.size && queue.isNotEmpty() && listed < FAMILY_TAG_WALK) {
+                val children = vault.listChildren(queue.removeFirst(), ws)
+                listed++
+                for (child in children) {
+                    if (child.id in ids) found[child.id] = child
+                    if (child.isFolder) queue.add(child.id)
+                }
+            }
+            found.values.toList()
+        }.orEmpty().takeIf { vault === began && began.familyEpoch(ws) == epoch }.orEmpty()
+            .sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
 
     /* The items a tag names, as far as this session can name them. */

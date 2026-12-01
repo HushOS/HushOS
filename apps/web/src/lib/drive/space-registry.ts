@@ -117,7 +117,7 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
             return entries.get(folder.workspaceId)?.waitsForKeyChange?.(folder) ?? false;
         },
         /* Nothing to learn for one's own Drive, or a family folder forgotten here. */
-        refreshKeyChange: async (folder: WriteTarget) => {
+        refreshKeyChange: async (folder: Pick<WriteTarget, 'workspaceId'>) => {
             await entries.get(folder.workspaceId)?.refreshKeyChange?.();
         },
         /* After a lock or a sign-out: every family client forgets what it opened. */

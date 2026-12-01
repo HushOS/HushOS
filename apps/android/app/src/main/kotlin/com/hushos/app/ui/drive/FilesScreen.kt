@@ -177,6 +177,9 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     // A family folder (FamiliesModel) shows its family's words and checks its family again while browsing; what it offers is
     // its capabilities' (`can`), as for any folder. A folder of a family this account was removed from has nothing to search.
     val family = folderId != null && model.families.isFamilyFolder(folderId)
+    // The tag list the folder on screen is tagged from: a family folder's own (the family's), or this account's.
+    // A family folder's list before it is read (or one that didn't open) has no tags to filter by: never this account's.
+    val tagList = current?.node?.workspaceId?.let { state.tagsIn(it) ?: com.hushos.app.data.drive.TagRegistry.empty() } ?: state.tags
     val familyProblem = folderId?.let { model.families.problems[it] }
     val removed = familyProblem == FamilyProblem.Removed
     var fabOpen by rememberSaveable { mutableStateOf(false) }
@@ -294,7 +297,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     val unfiltered = if (words.isEmpty()) sorted
         else model.searchable().filter { item -> folderId != null && item.id != folderId && words.all { item.name.lowercase().contains(it) } && isBelow(model, item, folderId) }
             .sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-    val items = tagFilter?.let { id -> unfiltered.filter { it.id in state.tags.nodesWith(id) } } ?: unfiltered
+    val items = tagFilter?.let { id -> unfiltered.filter { it.id in tagList.nodesWith(id) } } ?: unfiltered
     // Search results stay rows whatever the choice: each needs its "In …" line.
     val grid = view == "grid" && words.isEmpty()
     val chosen = here.filter { it.id in picked }
@@ -456,7 +459,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                         SortMenu(
                                             expanded = sortMenu, dismiss = { sortMenu = false }, view = view, sortKey = sortKey, ascending = sortAscending,
                                             onView = { choice -> view = choice; prefs.edit().putString("files.view", choice).apply(); sortMenu = false },
-                                            tags = state.tags.tags.filter { tag -> here.any { it.id in state.tags.nodesWith(tag.id) } }, tagFilter = tagFilter,
+                                            tags = tagList.tags.filter { tag -> here.any { it.id in tagList.nodesWith(tag.id) } }, tagFilter = tagFilter,
                                             onSort = { key ->
                                                 if (key == sortKey) sortAscending = !sortAscending else { sortKey = key; sortAscending = key == "name" || key == "kind" }
                                                 prefs.edit().putString("sortKey", sortKey).putBoolean("sortAscending", sortAscending).apply()
@@ -465,7 +468,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                             onTag = { id -> tagFilter = if (tagFilter == id) null else id; sortMenu = false },
                                         )
                                     }
-                                    state.tags.tags.firstOrNull { it.id == tagFilter }?.let { tag ->
+                                    tagList.tags.firstOrNull { it.id == tagFilter }?.let { tag ->
                                         // The filter says so where the rows are, so a shorter list never looks like missing files.
                                         AlpineChip(tag.name, selected = true, onClick = { tagFilter = null })
                                         Spacer(Modifier.weight(1f))
@@ -498,7 +501,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                             }
                             !loaded -> item(key = "loading") { if (grid) SkeletonTiles(columns) else SkeletonRows() }
                             items.isEmpty() && tagFilter != null -> item(key = "untagged") {
-                                val name = state.tags.tags.firstOrNull { it.id == tagFilter }?.name ?: ""
+                                val name = tagList.tags.firstOrNull { it.id == tagFilter }?.name ?: ""
                                 EmptyState("Nothing tagged $name", "Nothing in this folder carries this tag.", modifier = Modifier.padding(top = 64.dp))
                             }
                             items.isEmpty() -> item(key = "empty") {

@@ -439,10 +439,10 @@ export function driveError(error: unknown) {
 
 /* Where the catalogue build is, for search results and the sidebar to follow. */
 const idleCatalogue = { phase: 'idle', pulled: 0, opened: 0, error: null } as const;
-export function useCatalogueState() {
+export function useCatalogueState(client: DriveClient = driveClient) {
     return useSyncExternalStore(
-        driveClient.subscribeCatalogue,
-        () => driveClient.catalogueState,
+        client.subscribeCatalogue,
+        () => client.catalogueState,
         () => idleCatalogue,
     );
 }
