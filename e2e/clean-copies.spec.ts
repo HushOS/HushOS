@@ -146,6 +146,11 @@ test.beforeAll(async ({ browser }) => {
                 buffer: readFileSync(join(FIXTURES, 'animated.webp')),
             },
             {
+                name: 'motion-google.jpg',
+                mimeType: 'image/jpeg',
+                buffer: readFileSync(join(FIXTURES, 'motion-google.jpg')),
+            },
+            {
                 name: 'convert.json',
                 mimeType: 'application/json',
                 buffer: readFileSync(join(FIXTURES, 'convert.json')),
@@ -156,6 +161,7 @@ test.beforeAll(async ({ browser }) => {
         'quadrants.heic',
         'beach.jpg',
         'animated.webp',
+        'motion-google.jpg',
         'convert.json',
     ])
         await expect(row(owner, name)).toBeVisible({ timeout: 120_000 });
@@ -332,34 +338,47 @@ test('a HEIC is cleaned to a JPEG copy where the browser reads HEIC, refused in 
     }
 });
 
-test('a moving WebP is refused in words: never cleaned to its first frame, nothing shared', async () => {
-    await openShare('animated.webp');
-    await dialog(owner).getByRole('checkbox', { name: OPTION }).click();
-    // Typed as a still WebP: only its bytes say it moves, so it is refused when they are read.
-    await dialog(owner).getByRole('radio', { name: 'Replace and delete the original' }).click();
-    await dialog(owner).getByRole('button', { name: 'New link' }).click();
-    await dialog(owner).getByRole('button', { name: 'Replace and delete' }).click();
-    await expect(
-        owner.getByText(
-            '“animated.webp” moves, and only its first frame would be kept, so it wasn’t cleaned or shared.',
-        ),
-    ).toBeVisible({ timeout: 60_000 });
-    await closeShare();
-    const database = new SQL(e2eDatabase().url);
-    try {
-        const id = await nodeId(owner, 'animated.webp');
-        // Its history whole (nothing replaced or deleted) and no link made.
-        const versions = await database`
-            select status from file_versions where node_id = ${id}`;
-        expect(versions.map((version: { status: string }) => version.status)).toEqual(['ready']);
-        const links = await database`
-            select count(*)::int as n from drive_links where node_id = ${id}`;
-        expect(links[0].n).toBe(0);
-    } finally {
-        await database.close();
-    }
-    await expect(row(owner, 'animated (cleaned).webp')).toHaveCount(0);
-});
+for (const { name, words, copy } of [
+    {
+        // Typed as a still WebP: only its bytes say it moves.
+        name: 'animated.webp',
+        words: '“animated.webp” moves, and only its first frame would be kept, so it wasn’t cleaned or shared.',
+        copy: 'animated (cleaned).webp',
+    },
+    {
+        // A Pixel's motion photo: a JPEG with its video after the picture.
+        name: 'motion-google.jpg',
+        words: '“motion-google.jpg” is a motion photo, and its video would be lost, so it wasn’t cleaned or shared.',
+        copy: 'motion-google (cleaned).jpg',
+    },
+]) {
+    test(`${name} is refused in words: never cleaned to a still, nothing replaced or shared`, async () => {
+        await openShare(name);
+        await dialog(owner).getByRole('checkbox', { name: OPTION }).click();
+        // Refused when its bytes are read, before anything is made or deleted.
+        await dialog(owner).getByRole('radio', { name: 'Replace and delete the original' }).click();
+        await dialog(owner).getByRole('button', { name: 'New link' }).click();
+        await dialog(owner).getByRole('button', { name: 'Replace and delete' }).click();
+        await expect(owner.getByText(words)).toBeVisible({ timeout: 60_000 });
+        await closeShare();
+        const database = new SQL(e2eDatabase().url);
+        try {
+            const id = await nodeId(owner, name);
+            // Its history whole (nothing replaced or deleted) and no link made.
+            const versions = await database`
+                select status from file_versions where node_id = ${id}`;
+            expect(versions.map((version: { status: string }) => version.status)).toEqual([
+                'ready',
+            ]);
+            const links = await database`
+                select count(*)::int as n from drive_links where node_id = ${id}`;
+            expect(links[0].n).toBe(0);
+        } finally {
+            await database.close();
+        }
+        await expect(row(owner, copy)).toHaveCount(0);
+    });
+}
 
 test('no stored object holds the camera canary', async () => {
     const { S3Client } = await import('bun');

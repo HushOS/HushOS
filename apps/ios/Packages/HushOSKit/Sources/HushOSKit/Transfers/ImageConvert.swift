@@ -53,6 +53,7 @@ public enum ImageConvert {
         case "too-large-source": "“\(name)” is larger than 64 MB, too large to convert here."
         case "too-large": "“\(name)” would be larger than 256 MB converted. Choose a smaller size or another format."
         case "animated": "“\(name)” moves, and only its first frame would be kept, so it wasn’t cleaned or shared."
+        case "motion": "“\(name)” is a motion photo, and its video would be lost, so it wasn’t cleaned or shared."
         default: "“\(name)” is damaged, or isn’t an image HushOS can convert."
         }
     }

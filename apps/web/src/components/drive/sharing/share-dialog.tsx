@@ -1,5 +1,5 @@
 import type { LinkView, ShareRole, ShareView } from '@hushos/drive/api';
-import type { DriveNode } from '@hushos/drive/client';
+import { GrantUnrecordedError, type DriveNode } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Command as CommandPrimitive } from 'cmdk';
 import {
@@ -229,7 +229,7 @@ function ShareForm({
     useEffect(() => {
         const running = operations.current;
         return () => {
-            for (const operation of running) operation.abort();
+            for (const operation of running) operation.abort(new ToolCancelled());
         };
     }, []);
     function begin() {
@@ -380,6 +380,27 @@ function ShareForm({
     }
     /* A clean stopped by the sheet closing says nothing; any other failure is the sheet's error. */
     const quiet = (cause: unknown) => cause instanceof ToolCancelled;
+    /*
+     * A grant the server made counts as made, also when noting it in the settings failed after: what
+     * it went to (a cleaned copy) is kept, and the failure is said once the share is.
+     */
+    async function granted(grant: Promise<unknown>) {
+        try {
+            await grant;
+            return null;
+        } catch (cause) {
+            if (cause instanceof GrantUnrecordedError) return cause;
+            throw cause;
+        }
+    }
+    function unrecordedSaid(note: GrantUnrecordedError | null) {
+        if (!note) return;
+        toast.add({
+            type: 'error',
+            title: 'Couldn’t note it in your settings',
+            description: note.message,
+        });
+    }
 
     async function share(pin: Pin, as: ShareRole, choice: CleanChoice) {
         const operation = begin();
@@ -390,10 +411,13 @@ function ShareForm({
             const keys = await granteeKeys(userId, pin);
             operation.check();
             // A fresh node, also when this runs again after Review.
+            let note: GrantUnrecordedError | null = null;
             const target = await onTarget(choice, operation, async (item, versionId) => {
                 const current = await currentNode(queryClient, item);
                 operation.check();
-                await driveClient.share(current, keys, as, versionId);
+                note = await granted(
+                    driveClient.share(current, keys, as, { versionId, signal: operation.signal }),
+                );
             });
             await refresh();
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
@@ -408,6 +432,7 @@ function ShareForm({
                         ? `${firstName(pin.name)} can open, add and change what’s inside.`
                         : `${firstName(pin.name)} can open and download it.`,
             });
+            unrecordedSaid(note);
             setChosen(null);
             setRole('viewer');
             if (target.id !== node.id) onCopy(target, made);
@@ -441,10 +466,13 @@ function ShareForm({
             const pin = added.pin;
             const keys = await granteeKeys(userId, pin);
             operation.check();
+            let note: GrantUnrecordedError | null = null;
             const target = await onTarget(choice, operation, async (item, versionId) => {
                 const current = await currentNode(queryClient, item);
                 operation.check();
-                await driveClient.share(current, keys, as, versionId);
+                note = await granted(
+                    driveClient.share(current, keys, as, { versionId, signal: operation.signal }),
+                );
             });
             await refresh();
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
@@ -454,6 +482,7 @@ function ShareForm({
                 afterContactAdded(queryClient, pin);
             cue('success');
             toast.add({ type: 'success', title: `Shared with ${firstName(pin.name)}` });
+            unrecordedSaid(note);
             setRole('viewer');
             if (target.id !== node.id) onCopy(target, made);
         } catch (cause) {
@@ -538,17 +567,28 @@ function ShareForm({
         setError('');
         try {
             let address: Made = {};
+            let note: GrantUnrecordedError | null = null;
             const target = await onTarget(choice, operation, async (item, versionId) => {
                 const current = await currentNode(queryClient, item);
                 operation.check();
-                const { link, token, secret } = await driveClient.createLink(current, {
-                    password: null,
-                    expiresAt: null,
-                    ...(versionId ? { expectedVersionId: versionId } : {}),
-                });
-                address = { [link.id]: `${window.location.origin}/s/${token}#${secret}` };
+                let made: Awaited<ReturnType<typeof driveClient.createLink>>;
+                try {
+                    made = await driveClient.createLink(
+                        current,
+                        { password: null, expiresAt: null },
+                        { versionId, signal: operation.signal },
+                    );
+                } catch (cause) {
+                    if (!(cause instanceof GrantUnrecordedError)) throw cause;
+                    note = cause;
+                    made = cause.granted as typeof made;
+                }
+                address = {
+                    [made.link.id]: `${window.location.origin}/s/${made.token}#${made.secret}`,
+                };
             });
             cue('success');
+            unrecordedSaid(note);
             if (target.id !== node.id) {
                 await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
                 onCopy(target, address);

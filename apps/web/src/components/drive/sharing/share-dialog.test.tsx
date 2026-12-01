@@ -52,7 +52,8 @@ const currentNode = vi.fn(async (_client: unknown, node: DriveNode) =>
 const links = vi.fn(async (): Promise<unknown[]> => []);
 const revokeLink = vi.fn(async () => {});
 const rotateAfterRevoke = vi.fn();
-const createLink = vi.fn(async (node: DriveNode, _options?: { expectedVersionId?: string }) => ({
+type Bound = { versionId?: string; signal?: AbortSignal };
+const createLink = vi.fn(async (node: DriveNode, _input?: unknown, _bound?: Bound) => ({
     link: { ...LINK_BASE, id: `link-of-${node.id}`, nodeId: node.id },
     token: 't',
     secret: 's',
@@ -162,8 +163,7 @@ vi.mock('@/lib/drive/drive', () => ({
         nodeLinks: () => links(),
         revokeLink: (...args: unknown[]) => revokeLink(...(args as [])),
         share: (...args: unknown[]) => share(...(args as [])),
-        createLink: (...args: unknown[]) =>
-            createLink(...(args as [DriveNode, { expectedVersionId?: string }])),
+        createLink: (...args: unknown[]) => createLink(...(args as [DriveNode, unknown, Bound])),
         upgradeShares: async () => ({ resealed: 0, refused: 0 }),
     },
     folderQueryOptions: (id: string) =>
@@ -300,7 +300,7 @@ describe('the share sheet', () => {
             fresh,
             { userId: SAM, encryptionPublicKey: 'x2', kemPublicKey: 'k2' },
             'editor',
-            undefined,
+            { versionId: undefined, signal: expect.any(AbortSignal) },
         );
         expect(granteeKeys).toHaveBeenCalledTimes(2);
         expect(await screen.findByText('Who can open this?')).toBeVisible();
@@ -337,7 +337,10 @@ describe('the share sheet', () => {
         fireEvent.change(field, { target: { value: 'new@example.com' } });
         fireEvent.click(await screen.findByRole('option', { name: 'Share with new@example.com' }));
         await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
-        expect(share).toHaveBeenCalledWith(fresh, expect.anything(), 'editor', undefined);
+        expect(share).toHaveBeenCalledWith(fresh, expect.anything(), 'editor', {
+            versionId: undefined,
+            signal: expect.any(AbortSignal),
+        });
     });
 });
 
@@ -403,7 +406,7 @@ describe('Remove location and camera details', () => {
         );
         expect(share.mock.calls[0]![0]).toBe(copy);
         // Held to the cleaned version: the server refuses it once another version is current.
-        expect(share.mock.calls[0]![3]).toBe('v-copy');
+        expect(share.mock.calls[0]![3]).toMatchObject({ versionId: 'v-copy' });
         expect(share).not.toHaveBeenCalledWith(photo, expect.anything(), expect.anything());
         await vi.waitFor(() => expect(cleaned.keep).toHaveBeenCalledTimes(1));
         expect(cleaned.drop).not.toHaveBeenCalled();
@@ -418,7 +421,7 @@ describe('Remove location and camera details', () => {
         fireEvent.click(await screen.findByRole('button', { name: /New link/ }));
         await vi.waitFor(() => expect(createLink).toHaveBeenCalledTimes(1));
         expect(createLink.mock.calls[0]![0]).toBe(copy);
-        expect(createLink.mock.calls[0]![1]).toMatchObject({ expectedVersionId: 'v-copy' });
+        expect(createLink.mock.calls[0]![2]).toMatchObject({ versionId: 'v-copy' });
         await vi.waitFor(() => expect(cleaned.keep).toHaveBeenCalledTimes(1));
     });
 
@@ -497,7 +500,7 @@ describe('Remove location and camera details', () => {
             id: photo.id,
             currentVersion: { id: 'v-clean' },
         });
-        expect(share.mock.calls[0]![3]).toBe('v-clean');
+        expect(share.mock.calls[0]![3]).toMatchObject({ versionId: 'v-clean' });
         // On top of the version the sheet opened, never one a refresh brought in.
         expect(cleanForSharing.mock.calls[0]![1].startedFrom).toBe('v-original');
     });
@@ -594,6 +597,83 @@ describe('Remove location and camera details', () => {
         expect(await screen.findByRole('alert')).toHaveTextContent(
             'No network. Some of what was made may still be there.',
         );
+    });
+
+    test('closing the sheet once the copy is made stops the share before it is sent', async () => {
+        // As the client does: the stop is asked last thing before the request goes out.
+        let bound: Bound | undefined;
+        let sending!: () => void;
+        share.mockImplementationOnce(async (...args: unknown[]) => {
+            bound = args[3] as Bound;
+            await new Promise<void>((resolve) => {
+                sending = resolve;
+            });
+            bound.signal!.throwIfAborted();
+            return {};
+        });
+        const view = open(photo);
+        fireEvent.click(
+            await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
+        );
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+        expect(bound?.signal?.aborted).toBe(false);
+        view.unmount();
+        expect(bound!.signal!.aborted).toBe(true);
+        sending();
+        // Nothing was granted, so the copy goes, and nothing is said to a closed sheet.
+        await vi.waitFor(() => expect(cleaned.drop).toHaveBeenCalledTimes(1));
+        expect(cleaned.keep).not.toHaveBeenCalled();
+    });
+
+    test('a share made whose note in the settings failed keeps the copy, and says so', async () => {
+        const { GrantUnrecordedError } = await import('@hushos/drive/client');
+        const { toast } = await import('@/components/ui/toast');
+        const said = vi.spyOn(toast, 'add');
+        share.mockRejectedValueOnce(
+            new GrantUnrecordedError({}, new Error('Settings are locked.')),
+        );
+        open(photo);
+        fireEvent.click(
+            await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
+        );
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        await vi.waitFor(() => expect(cleaned.keep).toHaveBeenCalledTimes(1));
+        expect(cleaned.drop).not.toHaveBeenCalled();
+        await vi.waitFor(() =>
+            expect(said).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    type: 'error',
+                    title: 'Couldn’t note it in your settings',
+                }),
+            ),
+        );
+        said.mockRestore();
+    });
+
+    test('a link made whose note in the settings failed keeps the copy and its address', async () => {
+        const { GrantUnrecordedError } = await import('@hushos/drive/client');
+        createLink.mockRejectedValueOnce(
+            new GrantUnrecordedError(
+                {
+                    link: { ...LINK_BASE, id: 'link-of-copy', nodeId: copy.id },
+                    token: 't',
+                    secret: 's',
+                },
+                new Error('Settings are locked.'),
+            ),
+        );
+        open(photo);
+        fireEvent.click(
+            await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
+        );
+        fireEvent.click(await screen.findByRole('button', { name: /New link/ }));
+        await vi.waitFor(() => expect(cleaned.keep).toHaveBeenCalledTimes(1));
+        expect(cleaned.drop).not.toHaveBeenCalled();
+        // The sheet becomes the copy's, its link listed as made.
+        expect(await screen.findByText('IMG_0001 (cleaned).jpg')).toBeVisible();
     });
 
     test('a HEIC is shared as a cleaned JPEG copy; replacing isn’t offered', async () => {

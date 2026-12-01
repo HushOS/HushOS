@@ -198,6 +198,13 @@ export const driveApi: DriveApi = {
                 .nodes({ id: nodeId })
                 .shares.post({ workspaceId, ...input }),
         ),
+    shareVersion: (workspaceId, nodeId, versionId, input) =>
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .versions({ versionId })
+                .shares.post({ workspaceId, ...input }),
+        ),
     nodeShares: (workspaceId, nodeId) =>
         unwrapDrive(api().nodes({ id: nodeId }).shares.get({ query: { workspaceId } })),
     revokeShare: (workspaceId, shareId) =>
@@ -214,6 +221,13 @@ export const driveApi: DriveApi = {
         unwrapDrive(
             api()
                 .nodes({ id: nodeId })
+                .links.post({ workspaceId, ...input }),
+        ),
+    createVersionLink: (workspaceId, nodeId, versionId, input) =>
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .versions({ versionId })
                 .links.post({ workspaceId, ...input }),
         ),
     nodeLinks: (workspaceId, nodeId) =>

@@ -88,6 +88,8 @@ object ImageClean {
     fun cleaned(bytes: ByteArray, format: ImageFormat, maxPixels: Long, maxOutput: Long, check: () -> Unit = {}): ImageConvert.Converted {
         // All of it or nothing: a moving image would come out as its first frame.
         if (isAnimated(bytes)) throw ImageConvert.Refused("animated")
+        // Nor a photo with a video beside it: the picture would come out, the video wouldn't.
+        if (isMotionPhoto(bytes)) throw ImageConvert.Refused("motion")
         return ImageConvert.convert(bytes, format, longest = null, strip = true, maxPixels = maxPixels, maxOutput = maxOutput, check = check)
     }
 
@@ -158,14 +160,97 @@ object ImageClean {
             return frames > 1
         }
         if (bytes.size >= 12 && ascii(4, 4) == "ftyp") {
+            // Each brand compared where it lies, never collected, and only so many read: a file claiming more is refused.
+            val sequence = listOf("msf1", "hevs", "avis")
+            if (ascii(8, 4) in sequence) return true
             val end = minOf(u32be(0), bytes.size.toLong()).toInt()
-            val brands = mutableSetOf(ascii(8, 4))
             var at = 16
-            while (at + 4 <= end) { brands += ascii(at, 4); at += 4 }
-            return listOf("msf1", "hevs", "avis").any { it in brands }
+            var read = 0
+            while (at + 4 <= end) {
+                if (++read > MAX_BRANDS) return true
+                if (ascii(at, 4) in sequence) return true
+                at += 4
+            }
+            return false
         }
         return false
     }
+
+    /* At most this many compatible brands are read; a longer list is taken for a sequence. */
+    private const val MAX_BRANDS = 64
+
+    /*
+     * Whether a photo carries a video beside its picture: a motion photo as a Pixel or a Samsung phone writes one, a JPEG with
+     * a short MP4 after it (named in its XMP, GCamera:MotionPhoto or the older MicroVideo set to 1, or marked by Samsung's
+     * MotionPhoto_Data trailer), or a HEIF one with its video in a top-level mpvd box. Cleaning keeps only the picture, and a
+     * replacement would delete the only version with the video, so such a file is refused. The web's isMotionPhoto
+     * (animated.ts), held to the same fixtures (make_motion.py). Bounded by the bytes.
+     */
+    fun isMotionPhoto(bytes: ByteArray): Boolean {
+        fun ascii(at: Int, length: Int) = if (at < 0 || at + length > bytes.size) "" else String(bytes, at, length, Charsets.ISO_8859_1)
+        fun u8(at: Int) = bytes[at].toInt() and 0xFF
+        fun u32be(at: Int) = if (at < 0 || at + 4 > bytes.size) 0L
+            else (u8(at).toLong() shl 24) or (u8(at + 1).toLong() shl 16) or (u8(at + 2).toLong() shl 8) or u8(at + 3).toLong()
+        fun find(text: String, from: Int): Int {
+            val needle = text.toByteArray(Charsets.ISO_8859_1)
+            var at = maxOf(from, 0)
+            while (at + needle.size <= bytes.size) {
+                if (bytes[at] == needle[0]) {
+                    var match = true
+                    for (i in 1 until needle.size) if (bytes[at + i] != needle[i]) { match = false; break }
+                    if (match) return at
+                }
+                at++
+            }
+            return -1
+        }
+        if (bytes.size >= 4 && u8(0) == 0xFF && u8(1) == 0xD8) {
+            var at = 2
+            var scan = bytes.size
+            while (at + 4 <= bytes.size) {
+                if (u8(at) != 0xFF) break
+                val marker = u8(at + 1)
+                if (marker == 0xFF) { at += 1; continue }
+                if (marker == 0x01 || marker in 0xD0..0xD8) { at += 2; continue }
+                if (marker == 0xDA || marker == 0xD9) { scan = at; break }
+                val length = (u8(at + 2) shl 8) or u8(at + 3)
+                val start = at + 4
+                val end = minOf(at + 2 + length, bytes.size)
+                if (marker == 0xE1 && end - start > XMP_SIGNATURE.length && ascii(start, XMP_SIGNATURE.length) == XMP_SIGNATURE &&
+                    MOTION_XMP.containsMatchIn(String(bytes, start, end - start, Charsets.ISO_8859_1))) return true
+                if (length < 2) break
+                at += 2 + length
+            }
+            if (find("MotionPhoto_Data", scan) >= 0) return true
+            var ftyp = find("ftyp", maxOf(scan, 4))
+            while (ftyp >= 0 && ftyp + 8 <= bytes.size) {
+                val size = u32be(ftyp - 4)
+                if (size in 16..4096 && ascii(ftyp + 4, 4) in VIDEO_BRANDS) return true
+                ftyp = find("ftyp", ftyp + 1)
+            }
+            return false
+        }
+        if (bytes.size >= 12 && ascii(4, 4) == "ftyp") {
+            var at = 0L
+            repeat(MAX_BRANDS) {
+                if (at + 8 > bytes.size) return false
+                val i = at.toInt()
+                var size = u32be(i)
+                if (ascii(i + 4, 4) == "mpvd") return true
+                if (size == 1L) {
+                    if (i + 16 > bytes.size || u32be(i + 8) != 0L) return false
+                    size = u32be(i + 12)
+                }
+                if (size < 8) return false
+                at += size
+            }
+        }
+        return false
+    }
+
+    private const val XMP_SIGNATURE = "http://ns.adobe.com/xap/1.0/\u0000"
+    private val MOTION_XMP = Regex("""(?:MotionPhoto|MicroVideo)(?:="1"|>1<)""")
+    private val VIDEO_BRANDS = setOf("mp41", "mp42", "isom", "iso2", "iso4", "iso5", "iso6", "avc1", "qt  ")
 
     /* The save run as cleaning uses it: one result, a new file or a new version, then kept or deleted. */
     interface Run {
@@ -175,6 +260,8 @@ object ImageClean {
                     thumbnail: ByteArray?): VersionSaved
         fun end()
         fun cancel(): SaveRunStopped?
+        /* Asked right before the completion is sent (SaveRun.holdTo): once false, nothing lands. */
+        fun holdTo(stillOn: () -> Boolean)
     }
 
     /* The vault's side: the file in its folder as listed now, its bytes cleaned, the save path, its versions. */
@@ -226,6 +313,9 @@ object ImageClean {
         val run = drive.start(listOf(if (mode == Mode.COPY) folder else file), listOf(PlannedResult.FromSources((file.size ?: 0L).toULong(), true)))
         var ended = false
         try {
+            // A blocking upload doesn't hear the coroutine's cancel: its completion asks this first, so a sheet closed while
+            // it uploads sends none (a replacement never becomes current after it, a copy never lands).
+            run.holdTo(stillOn)
             val (converted, release) = drive.clean(file, plan.format)
             try {
                 if (!stillOn()) throw kotlinx.coroutines.CancellationException("Stopped.")
@@ -319,6 +409,7 @@ class VaultCleanDrive(
                                  thumbnail: ByteArray?) = run.version(bytes, file, folder, startedFrom, sources, mime, thumbnail)
             override fun end() { TextSave.end(run) }
             override fun cancel(): SaveRunStopped? = run.cancel()
+            override fun holdTo(stillOn: () -> Boolean) = run.holdTo(stillOn)
         }
     }
     override fun versions(item: Opened): List<VersionListView> = vault.versions(item.id)

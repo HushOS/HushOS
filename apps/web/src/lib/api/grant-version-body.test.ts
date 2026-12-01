@@ -6,28 +6,36 @@ import { loadApi, type ApiRoute } from '@/test/api-app';
 /*
  * A photo shared or linked without its location and camera details names the cleaned version the
  * grant is for (docs/editing-design.md, "As built: cleaned share copies"), and the server refuses
- * the grant once another version is current. Elysia drops a field its schema doesn't name, and a
- * dropped version is not an error anywhere: the grant would go to whatever version is current, a
- * save made with the location still in it included. So each route's own body schema must carry
- * it through to the handler as sent.
+ * the grant unless that version is the file's current and only readable one. The version rides in
+ * the path of a route of its own: a server from before has no such route and answers 404, so an
+ * updated phone talking to it grants nothing. A field in the old routes' bodies would have been
+ * dropped by that server's schema without an error, and the grant made to whatever was current,
+ * a save with the location still in it included.
  */
 
 const UUID = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
 
-async function bodyOf(method: string, path: string) {
-    const app = await loadApi();
-    const route = (app.routes as unknown as (ApiRoute & { hooks: { body?: unknown } })[]).find(
-        (r) => r.method === method && r.path === path,
+type Route = ApiRoute & { hooks: { body?: unknown; params?: unknown } };
+
+async function routes() {
+    return (await loadApi()).routes as unknown as Route[];
+}
+
+/* Sends a request to a stand-in carrying only the route's own params and body schemas. */
+function checker(route: Route, path: string) {
+    let received: { params: unknown; body: unknown } | undefined;
+    const app = new Elysia().post(
+        path,
+        { params: route.hooks.params as AnySchema, body: route.hooks.body as AnySchema },
+        ({ params, body }) => {
+            received = { params, body };
+            return 'ok';
+        },
     );
-    let received: unknown;
-    const check = new Elysia().post('/', { body: route!.hooks.body as AnySchema }, ({ body }) => {
-        received = body;
-        return 'ok';
-    });
-    const send = async (sent: unknown) => {
+    return async (url: string, sent: unknown) => {
         received = undefined;
-        const reply = await check.handle(
-            new Request('http://localhost/', {
+        const reply = await app.handle(
+            new Request(`http://localhost${url}`, {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify(sent),
@@ -35,41 +43,40 @@ async function bodyOf(method: string, path: string) {
         );
         return { status: reply.status, received };
     };
-    return send;
 }
 
-test('a share keeps the version it is for, and refuses one that isn’t an id', async () => {
-    const send = await bodyOf('POST', '/api/drive/nodes/:id/shares');
-    const body = {
-        workspaceId: UUID(1),
-        granteeUserId: UUID(2),
-        role: 'viewer',
-        keyEpoch: 3,
-        shareEnvelope: 'A'.repeat(1675),
-        expectedVersionId: UUID(4),
-    };
-    const sent = await send(body);
-    expect(sent.status).toBe(200);
-    expect(sent.received).toEqual(body);
-    expect((await send({ ...body, expectedVersionId: 'not-an-id' })).status).not.toBe(200);
-}, 60_000);
+const shareBody = {
+    workspaceId: UUID(1),
+    granteeUserId: UUID(2),
+    role: 'viewer',
+    keyEpoch: 3,
+    shareEnvelope: 'A'.repeat(1675),
+};
+const linkBody = {
+    workspaceId: UUID(1),
+    linkId: UUID(2),
+    token: 'A'.repeat(43),
+    keyEpoch: 3,
+    linkEnvelope: 'A'.repeat(96),
+    linkSalt: 'A'.repeat(22),
+    secretEnvelope: 'A'.repeat(139),
+    hasPassword: false,
+    expiresAt: null,
+};
 
-test('a link keeps the version it is for, and refuses one that isn’t an id', async () => {
-    const send = await bodyOf('POST', '/api/drive/nodes/:id/links');
-    const body = {
-        workspaceId: UUID(1),
-        linkId: UUID(2),
-        token: 'A'.repeat(43),
-        keyEpoch: 3,
-        linkEnvelope: 'A'.repeat(96),
-        linkSalt: 'A'.repeat(22),
-        secretEnvelope: 'A'.repeat(139),
-        hasPassword: false,
-        expiresAt: null,
-        expectedVersionId: UUID(4),
-    };
-    const sent = await send(body);
-    expect(sent.status).toBe(200);
-    expect(sent.received).toEqual(body);
-    expect((await send({ ...body, expectedVersionId: 'not-an-id' })).status).not.toBe(200);
-}, 60_000);
+for (const [kind, body] of [
+    ['shares', shareBody],
+    ['links', linkBody],
+] as const) {
+    test(`a ${kind.slice(0, -1)} for one version has a route of its own, the version in its path`, async () => {
+        const all = await routes();
+        const path = `/api/drive/nodes/:id/versions/:versionId/${kind}`;
+        const route = all.find((r) => r.method === 'POST' && r.path === path);
+        expect(route, `POST ${path}`).toBeDefined();
+        const send = checker(route!, '/n/:id/v/:versionId');
+        const sent = await send(`/n/${UUID(5)}/v/${UUID(4)}`, body);
+        expect(sent.status).toBe(200);
+        expect(sent.received).toEqual({ params: { id: UUID(5), versionId: UUID(4) }, body });
+        expect((await send(`/n/${UUID(5)}/v/not-an-id`, body)).status).not.toBe(200);
+    }, 60_000);
+}

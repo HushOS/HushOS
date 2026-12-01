@@ -85,6 +85,65 @@ import {
     workspaceResponse,
 } from '@/lib/api/drive-responses.server';
 
+/*
+ * The person is told by mail and on their devices, within the same limits (asked now, while the
+ * request's log is open), so sharing and unsharing in a loop cannot spend their devices' push
+ * budget. A mail or push problem is the operator's, not the sharer's.
+ */
+async function noticeShare(
+    user: { id: string },
+    body: { granteeUserId: string; role: 'viewer' | 'editor' },
+    result: { share: { id: string } },
+    log: { set: (fields: { share: { notify: 'limited' } }) => void },
+) {
+    if (await auth.shareNoticeAllowed(user.id, body.granteeUserId)) {
+        auth.afterReply(
+            auth.notifyShare(user.id, body.granteeUserId, body.role),
+            (error: unknown) =>
+                // After the response: the request's log is closed, so the server's.
+                // The class and code only: a mail error's message often names the recipient.
+                serverLog.error({
+                    message: 'Share notification failed.',
+                    share: { failure: describeFailure(error) },
+                }),
+        );
+        // The device names the sender from its own pins and the item from the
+        // share's keys. Off with the grantee's Shared toggle.
+        auth.afterReply(
+            auth.notify(body.granteeUserId, 'shared', {
+                granterUserId: user.id,
+                shareId: result.share.id,
+                role: body.role,
+            }),
+            (error: unknown) =>
+                serverLog.error({
+                    message: 'Share push failed.',
+                    share: { failure: describeFailure(error) },
+                }),
+        );
+    } else log.set({ share: { notify: 'limited' } });
+}
+
+const shareBody = {
+    workspaceId: uuidSchema,
+    granteeUserId: uuidSchema,
+    role: t.Union([t.Literal('viewer'), t.Literal('editor')]),
+    keyEpoch: epochSchema,
+    shareEnvelope: shareEnvelopeSchema,
+};
+const linkBody = {
+    workspaceId: uuidSchema,
+    linkId: uuidSchema,
+    linkIdSeed: idSeedSchema,
+    token: linkTokenSchema,
+    keyEpoch: epochSchema,
+    linkEnvelope: keyEnvelopeSchema,
+    linkSalt: linkSaltSchema,
+    secretEnvelope: linkSecretSchema,
+    hasPassword: t.Boolean(),
+    expiresAt: t.Union([t.String({ format: 'date-time' }), t.Null()]),
+};
+
 /* Drive: workspaces, nodes, uploads, versions, shares, links, reports and spaces (/api/drive). */
 export const driveApi = new Elysia()
     .use(guards)
@@ -578,15 +637,7 @@ export const driveApi = new Elysia()
                 '/drive/nodes/:id/shares',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({
-                        workspaceId: uuidSchema,
-                        granteeUserId: uuidSchema,
-                        role: t.Union([t.Literal('viewer'), t.Literal('editor')]),
-                        keyEpoch: epochSchema,
-                        shareEnvelope: shareEnvelopeSchema,
-                        // A cleaned photo's share: refused unless this is still its current version.
-                        expectedVersionId: t.Optional(uuidSchema),
-                    }),
+                    body: t.Object(shareBody),
                     response: { 200: shareResponse },
                 },
                 async ({ user, params, body, log }) => {
@@ -596,36 +647,30 @@ export const driveApi = new Elysia()
                         params.id,
                         body,
                     );
-                    // The person is told by mail and on their devices, within the same limits
-                    // (asked now, while the request's log is open), so sharing and unsharing in a
-                    // loop cannot spend their devices' push budget. A mail or push problem is the
-                    // operator's, not the sharer's.
-                    if (await auth.shareNoticeAllowed(user.id, body.granteeUserId)) {
-                        auth.afterReply(
-                            auth.notifyShare(user.id, body.granteeUserId, body.role),
-                            (error: unknown) =>
-                                // After the response: the request's log is closed, so the server's.
-                                // The class and code only: a mail error's message often names the recipient.
-                                serverLog.error({
-                                    message: 'Share notification failed.',
-                                    share: { failure: describeFailure(error) },
-                                }),
-                        );
-                        // The device names the sender from its own pins and the item from the
-                        // share's keys. Off with the grantee's Shared toggle.
-                        auth.afterReply(
-                            auth.notify(body.granteeUserId, 'shared', {
-                                granterUserId: user.id,
-                                shareId: result.share.id,
-                                role: body.role,
-                            }),
-                            (error: unknown) =>
-                                serverLog.error({
-                                    message: 'Share push failed.',
-                                    share: { failure: describeFailure(error) },
-                                }),
-                        );
-                    } else log.set({ share: { notify: 'limited' } });
+                    await noticeShare(user, body, result, log);
+                    return result;
+                },
+            )
+            /*
+             * A share for one version of a file (a photo shared without its location and camera
+             * details, docs/editing-design.md "As built: cleaned share copies"): made only while
+             * that version is the file's current one and its only readable one. A path of its own,
+             * the version in it, so a server from before answers 404 and grants nothing, where it
+             * would have dropped a body field it didn't know and shared whatever was current.
+             */
+            .post(
+                '/drive/nodes/:id/versions/:versionId/shares',
+                {
+                    params: t.Object({ id: uuidSchema, versionId: uuidSchema }),
+                    body: t.Object(shareBody),
+                    response: { 200: shareResponse },
+                },
+                async ({ user, params, body, log }) => {
+                    const result = await drive.shareNode(user.id, body.workspaceId, params.id, {
+                        ...body,
+                        expectedVersionId: params.versionId,
+                    });
+                    await noticeShare(user, body, result, log);
                     return result;
                 },
             )
@@ -675,24 +720,25 @@ export const driveApi = new Elysia()
                 '/drive/nodes/:id/links',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({
-                        workspaceId: uuidSchema,
-                        linkId: uuidSchema,
-                        linkIdSeed: idSeedSchema,
-                        token: linkTokenSchema,
-                        keyEpoch: epochSchema,
-                        linkEnvelope: keyEnvelopeSchema,
-                        linkSalt: linkSaltSchema,
-                        secretEnvelope: linkSecretSchema,
-                        hasPassword: t.Boolean(),
-                        expiresAt: t.Union([t.String({ format: 'date-time' }), t.Null()]),
-                        // A cleaned photo's link: refused unless this is still its current version.
-                        expectedVersionId: t.Optional(uuidSchema),
-                    }),
+                    body: t.Object(linkBody),
                     response: { 200: linkResponse },
                 },
                 async ({ user, params, body }) =>
                     drive.createLink(user.id, body.workspaceId, params.id, body),
+            )
+            // A link for one version of a file, as the share above: 404 on a server from before.
+            .post(
+                '/drive/nodes/:id/versions/:versionId/links',
+                {
+                    params: t.Object({ id: uuidSchema, versionId: uuidSchema }),
+                    body: t.Object(linkBody),
+                    response: { 200: linkResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.createLink(user.id, body.workspaceId, params.id, {
+                        ...body,
+                        expectedVersionId: params.versionId,
+                    }),
             )
             .get(
                 '/drive/nodes/:id/links',

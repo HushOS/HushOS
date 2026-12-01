@@ -42,6 +42,8 @@ export const VERSION_UNKNOWN = (name: string) =>
 /* A moving image: only its first frame would come out. */
 export const ANIMATED = (name: string) =>
     `“${name}” moves, and only its first frame would be kept, so it wasn’t cleaned or shared.`;
+export const MOTION = (name: string) =>
+    `“${name}” is a motion photo, and its video would be lost, so it wasn’t cleaned or shared.`;
 
 export type Cleaned = {
     /* What the dialog shares or links now: the new copy, or the original once replaced. */
@@ -147,7 +149,11 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
             sources: [driveSource(source)],
             maxOutputs: 2,
             maxTotalBytes: RESULT_MAX_BYTES + THUMBNAIL_MAX_BYTES,
-            refusals: { ...convertRefusals([source.name]), 'animated:0': ANIMATED(source.name) },
+            refusals: {
+                ...convertRefusals([source.name]),
+                'animated:0': ANIMATED(source.name),
+                'motion:0': MOTION(source.name),
+            },
             onOutput: (output) => {
                 let expected;
                 try {

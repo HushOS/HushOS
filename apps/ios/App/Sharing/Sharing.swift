@@ -554,8 +554,14 @@ struct ShareItemSheet: View {
             do {
                 // Checked before anything is cleaned or replaced: a changed account stops it before anything changes.
                 let checked = try await store.vault.checkGrantee(pin)
+                var unrecorded: String?
                 let target = try await onTarget(source, choice) { target, version in
-                    _ = try await store.vault.share(target, to: checked, role: role, expectedVersionId: version)
+                    do {
+                        _ = try await store.vault.share(target, to: checked, role: role, expectedVersionId: version)
+                    } catch let made as GrantUnrecorded<SharedWith> {
+                        // Shared: what it went to is kept, and the failure is said after.
+                        unrecorded = made.errorDescription
+                    }
                 }
                 // The check moved trust (a legacy pin made first-seen, a succession followed): judged again.
                 if checked.trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
@@ -563,6 +569,7 @@ struct ShareItemSheet: View {
                 becomeCopy(target)
                 chosen = nil
                 self.role = "viewer"
+                if let unrecorded { self.error = unrecorded }
                 // This sheet's own share: the person was just checked by it, so nobody is looked up again.
                 await load(people: false)
             } catch let changed as AccountChangedError {
@@ -605,8 +612,13 @@ struct ShareItemSheet: View {
                 }
                 try Task.checkCancellation()
                 let checked = try await store.vault.checkGrantee(pin)
+                var unrecorded: String?
                 let target = try await onTarget(source, choice) { target, version in
-                    _ = try await store.vault.share(target, to: checked, role: role, expectedVersionId: version)
+                    do {
+                        _ = try await store.vault.share(target, to: checked, role: role, expectedVersionId: version)
+                    } catch let made as GrantUnrecorded<SharedWith> {
+                        unrecorded = made.errorDescription
+                    }
                 }
                 // The check moved trust (a legacy pin made first-seen, a succession followed): judged again.
                 if checked.trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
@@ -614,6 +626,7 @@ struct ShareItemSheet: View {
                 becomeCopy(target)
                 query = ""
                 self.role = "viewer"
+                if let unrecorded { self.error = unrecorded }
                 // This sheet's own share: the person was just checked by it, so nobody is looked up again.
                 await load(people: false)
             } catch let changed as AccountChangedError {
@@ -640,9 +653,14 @@ struct ShareItemSheet: View {
             do {
                 var made: (link: LinkView, url: URL)?
                 var fresh: Opened?
+                var unrecorded: String?
                 let target = try await onTarget(source, choice) { target, version in
                     do {
                         made = try await store.vault.createLink(for: target, password: nil, expiresAt: nil, expectedVersionId: version)
+                    } catch let link as GrantUnrecorded<MadeLink> {
+                        // Made: kept, with its address, and the failure said after.
+                        made = (link.granted.link, link.granted.url)
+                        unrecorded = link.errorDescription
                     } catch let failure as DriveAPIError {
                         // Rotated elsewhere since this device listed it: read it again and seal at the current epoch. A link
                         // held to a cleaned version is refused again if that version moved on, never made for another.
@@ -654,12 +672,18 @@ struct ShareItemSheet: View {
                         guard conflict, let reloaded = try await store.reload(target) else { throw failure }
                         try Task.checkCancellation()
                         fresh = reloaded
-                        made = try await store.vault.createLink(for: reloaded, password: nil, expiresAt: nil, expectedVersionId: version)
+                        do {
+                            made = try await store.vault.createLink(for: reloaded, password: nil, expiresAt: nil, expectedVersionId: version)
+                        } catch let link as GrantUnrecorded<MadeLink> {
+                            made = (link.granted.link, link.granted.url)
+                            unrecorded = link.errorDescription
+                        }
                     }
                 }
                 becomeCopy(fresh ?? target)
                 if let fresh, fresh.id == item.id { item = fresh }
                 if let made { urls[made.link.id] = made.url }
+                if let unrecorded { self.error = unrecorded }
                 await load()
             } catch {
                 if let words = ErrorWords.say(error, otherwise: "Try again.") { self.error = "Couldn’t make a link. " + words }

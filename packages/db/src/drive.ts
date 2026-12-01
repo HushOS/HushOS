@@ -4246,8 +4246,11 @@ async function sealedOnNode(tx: Tx, nodeId: string, changeSeq: number) {
 /*
  * A grant made for one version of a file (a photo shared without its location and camera details,
  * docs/editing-design.md "As built: cleaned share copies") goes ahead only while that version is
- * still the file's current one. Asked under the workspace's lock (nextChangeSeq), which every
- * published version takes too, so no save can land between this check and the grant.
+ * the file's current one and its only readable one: a grantee can open every ready version in the
+ * history, so a save landing after the clean and then undone by restoring the cleaned version
+ * would still hand over the photo with its location in it. Asked under the workspace's lock
+ * (nextChangeSeq), which every published version and every restore takes too, so nothing can land
+ * between this check and the grant.
  */
 async function versionMoved(tx: Tx, nodeId: string, expected: string | null | undefined) {
     if (!expected) return null;
@@ -4255,8 +4258,22 @@ async function versionMoved(tx: Tx, nodeId: string, expected: string | null | un
         .select({ currentVersionId: driveNodes.currentVersionId })
         .from(driveNodes)
         .where(eq(driveNodes.id, nodeId));
-    if (row?.currentVersionId === expected) return null;
-    return { status: 'version-moved' as const, currentVersionId: row?.currentVersionId ?? null };
+    const current = row?.currentVersionId ?? null;
+    if (current !== expected)
+        return { status: 'version-moved' as const, currentVersionId: current };
+    const [other] = await tx
+        .select({ id: fileVersions.id })
+        .from(fileVersions)
+        .where(
+            and(
+                eq(fileVersions.nodeId, nodeId),
+                eq(fileVersions.status, 'ready'),
+                ne(fileVersions.id, expected),
+            ),
+        )
+        .limit(1);
+    if (!other) return null;
+    return { status: 'version-moved' as const, currentVersionId: current };
 }
 
 /*

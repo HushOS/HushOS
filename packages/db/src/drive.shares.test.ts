@@ -53,23 +53,29 @@ async function folder(parentId: string, parentKeyEpoch: number) {
     if (created.status !== 'created') throw new Error(created.status);
     return created.nodes[0]!;
 }
-async function file(parentId: string, parentKeyEpoch: number) {
+async function file(
+    parentId: string,
+    parentKeyEpoch: number,
+    over?: { nodeId: string; keyEpoch: number; expectedVersionId: string | null },
+) {
     const plaintext = 1n * MiB;
     const objectId = randomUUID();
     const begun = await signed.beginUpload({
         workspaceId: owner.workspaceId,
         userId: owner.userId,
-        node: {
-            existing: false,
-            id: randomUUID(),
-            parentId,
-            envelopes: {
-                keyEpoch: await epoch(),
-                parentKeyEpoch,
-                keyEnvelope: keyEnvelope(),
-                metadataEnvelope: metadataEnvelope(),
-            },
-        },
+        node: over
+            ? { existing: true, ...over, id: over.nodeId }
+            : {
+                  existing: false,
+                  id: randomUUID(),
+                  parentId,
+                  envelopes: {
+                      keyEpoch: await epoch(),
+                      parentKeyEpoch,
+                      keyEnvelope: keyEnvelope(),
+                      metadataEnvelope: metadataEnvelope(),
+                  },
+              },
         version: { id: randomUUID(), contentKeyEnvelope: keyEnvelope() },
         object: {
             id: objectId,
@@ -304,6 +310,29 @@ describe('a share for one version (a cleaned photo)', () => {
         expect(await drive.listSharesForGrantee(guest.userId)).toEqual([]);
         const granted = await share(node, guest.userId, 'viewer', { expectedVersionId: current });
         expect(granted.status).toBe('ok');
+    });
+
+    test('is refused while another readable version is in the history, even once the cleaned one is current again', async () => {
+        // The cleaned version is saved, another device saves over it (the location back in it),
+        // then the cleaned one is restored: current again, the other kept in the history, which
+        // a grantee can open.
+        const { node } = await file(rootId, rootEpoch);
+        const cleaned = node.currentVersionId!;
+        const { node: over } = await file(rootId, rootEpoch, {
+            nodeId: node.id,
+            keyEpoch: node.keyEpoch,
+            expectedVersionId: cleaned,
+        });
+        expect(over.currentVersionId).not.toBe(cleaned);
+        const restored = await drive.restoreVersion(owner.workspaceId, cleaned);
+        if (restored.status !== 'ok') throw new Error(restored.status);
+        expect(restored.node.currentVersionId).toBe(cleaned);
+        const refused = await share(node, guest.userId, 'viewer', { expectedVersionId: cleaned });
+        expect(refused).toEqual({ status: 'version-moved', currentVersionId: cleaned });
+        expect(await drive.listNodeShares(owner.workspaceId, node.id)).toEqual([]);
+        expect(await drive.listSharesForGrantee(guest.userId)).toEqual([]);
+        // An ordinary share, naming no version, is not held to this.
+        expect((await share(node, guest.userId)).status).toBe('ok');
     });
 });
 

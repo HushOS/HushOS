@@ -52,23 +52,29 @@ async function folder(parentId: string, parentKeyEpoch: number) {
     if (created.status !== 'created') throw new Error(created.status);
     return created.nodes[0]!;
 }
-async function file(parentId: string, parentKeyEpoch: number) {
+async function file(
+    parentId: string,
+    parentKeyEpoch: number,
+    over?: { nodeId: string; keyEpoch: number; expectedVersionId: string | null },
+) {
     const plaintext = 1n * MiB;
     const objectId = randomUUID();
     const begun = await signed.beginUpload({
         workspaceId: owner.workspaceId,
         userId: owner.userId,
-        node: {
-            existing: false,
-            id: randomUUID(),
-            parentId,
-            envelopes: {
-                keyEpoch: await epoch(),
-                parentKeyEpoch,
-                keyEnvelope: keyEnvelope(),
-                metadataEnvelope: metadataEnvelope(),
-            },
-        },
+        node: over
+            ? { existing: true, ...over, id: over.nodeId }
+            : {
+                  existing: false,
+                  id: randomUUID(),
+                  parentId,
+                  envelopes: {
+                      keyEpoch: await epoch(),
+                      parentKeyEpoch,
+                      keyEnvelope: keyEnvelope(),
+                      metadataEnvelope: metadataEnvelope(),
+                  },
+              },
         version: { id: randomUUID(), contentKeyEnvelope: keyEnvelope() },
         object: {
             id: objectId,
@@ -227,6 +233,23 @@ describe('a link for one version (a cleaned photo)', () => {
         const made = await link(node, 'token-kept', { expectedVersionId: current });
         expect(made.status).toBe('ok');
         expect(await drive.resolveLink(hash('token-kept'))).not.toBeNull();
+    });
+
+    test('is refused while another readable version is in the history, even once that one is current again', async () => {
+        const node = await file(rootId, rootEpoch);
+        const cleaned = node.currentVersionId!;
+        await file(rootId, rootEpoch, {
+            nodeId: node.id,
+            keyEpoch: node.keyEpoch,
+            expectedVersionId: cleaned,
+        });
+        const restored = await drive.restoreVersion(owner.workspaceId, cleaned);
+        if (restored.status !== 'ok') throw new Error(restored.status);
+        expect(restored.node.currentVersionId).toBe(cleaned);
+        const refused = await link(node, 'token-restored', { expectedVersionId: cleaned });
+        expect(refused).toEqual({ status: 'version-moved', currentVersionId: cleaned });
+        expect(await drive.resolveLink(hash('token-restored'))).toBeNull();
+        expect(await drive.listNodeLinks(owner.workspaceId, node.id)).toEqual([]);
     });
 });
 

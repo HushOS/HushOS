@@ -68,6 +68,7 @@ object ImageConvert {
         "too-large" -> "“$name” would be larger than 256 MB converted. Choose a smaller size or another format."
         "too-large-here" -> "“$name” would be too large converted to hold on this phone. Choose a smaller size or another format."
         "animated" -> "“$name” moves, and only its first frame would be kept, so it wasn’t cleaned or shared."
+        "motion" -> "“$name” is a motion photo, and its video would be lost, so it wasn’t cleaned or shared."
         else -> "“$name” is damaged, or isn’t an image HushOS can convert."
     }
 

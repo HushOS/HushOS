@@ -2,7 +2,7 @@ import Vips from 'wasm-vips';
 import { imageSize } from '@/lib/images-pdf/dimensions';
 import { RESULT_MAX_BYTES } from '@/lib/tools/protocol';
 import { serveTool, ToolError, type RangeSource, type ToolContext } from '@/lib/tools/worker';
-import { isAnimated } from './animated';
+import { isAnimated, isMotionPhoto } from './animated';
 import { BrowserCannotDecode, decodeInBrowser } from './browser-decode';
 import {
     ImageRefused,
@@ -103,6 +103,8 @@ async function convert(input: ConvertInput, context: ToolContext): Promise<Conve
         source.close?.();
         // Only one frame would come out: a moving image is refused when the caller needs all of it.
         if (input.stillOnly && isAnimated(bytes)) throw refuse('animated');
+        // Nor is a photo with a video beside it: the picture would come out, the video wouldn't.
+        if (input.stillOnly && isMotionPhoto(bytes)) throw refuse('motion');
         const kind = sniffImage(bytes);
         let image;
         try {

@@ -57,6 +57,13 @@ class ImageCleanTest {
         var released = 0
         var clean: suspend () -> Unit = {}
         var onDiscard: () -> Unit = {}
+        /* While the bytes go up, before the completion is sent; then, as SaveRun does, the hold is asked. */
+        var uploading: () -> Unit = {}
+        var hold: () -> Boolean = { true }
+        private fun complete() {
+            uploading()
+            if (!hold()) throw IllegalStateException("This was closed before the save finished.")
+        }
         override fun target(item: Opened) = folder to file
         override suspend fun clean(item: Opened, format: ImageFormat): Pair<ImageConvert.Converted, () -> Unit> {
             read = true
@@ -67,17 +74,20 @@ class ImageCleanTest {
         override fun sources(item: Opened): SaveSources = SaveSources.OwnWriting
         override fun start(targets: List<Opened>, results: List<PlannedResult>) = object : ImageClean.Run {
             override fun file(bytes: ByteArray, name: String, mime: String, sources: SaveSources, thumbnail: ByteArray?, folder: Opened): Pair<Opened, String?> {
+                complete()
                 files += Triple(name, folder.id, bytes)
                 return opened("copy-1", name) to (if (mints) "ver-1" else null)
             }
             override fun version(bytes: ByteArray, file: Opened, folder: Opened, startedFrom: String?, sources: SaveSources, mime: String,
                                  thumbnail: ByteArray?): VersionSaved {
+                complete()
                 made += file.id to startedFrom
                 if (stale) return VersionSaved.Stale("v-theirs")
                 return VersionSaved.Saved(file, if (mints) "ver-1" else null)
             }
             override fun end() { ended++ }
             override fun cancel(): SaveRunStopped? { cancelled++; return cancelOutcome }
+            override fun holdTo(stillOn: () -> Boolean) { hold = stillOn }
         }
         override fun versions(item: Opened) = versions.mapIndexed { index, id ->
             VersionListView(id, "o-$id", "", "ready", 3u, "n", null, index == 0, "2026-12-01", if (index == 0) null else "2026-12-01")
@@ -262,6 +272,53 @@ class ImageCleanTest {
             runBlocking { withContext(job) { clean(drive, ImageClean.Mode.REPLACE) } }
         }
         assertEquals(1, drive.discarded.size)
+    }
+
+    @Test
+    fun aHeifFileClaimingMoreBrandsThanAnyImageHasIsRefusedNotWalked() {
+        fun ftyp(vararg brands: String): ByteArray {
+            val body = (listOf(brands[0], "\u0000\u0000\u0000\u0000") + brands.drop(1)).joinToString("").toByteArray(Charsets.ISO_8859_1)
+            return java.nio.ByteBuffer.allocate(8 + body.size).putInt(8 + body.size).put("ftyp".toByteArray()).put(body).array()
+        }
+        assertFalse(ImageClean.isAnimated(ftyp("heic", *Array(64) { "mif1" })))
+        assertTrue(ImageClean.isAnimated(ftyp("heic", *Array(65) { "mif1" })))
+    }
+
+    /* Motion photos (e2e/fixtures/images/convert/make_motion.py): a JPEG with its video after the picture. */
+    @Test
+    fun aMotionPhotoIsToldFromAStillByItsBytes() {
+        for (name in listOf("motion-google.jpg", "motion-microvideo.jpg", "motion-samsung.jpg")) assertTrue(name, ImageClean.isMotionPhoto(fixture(name)))
+        for (name in listOf("motion-off.jpg", "quadrants.jpg", "quadrants.heic", "still.webp", "wide.png")) assertFalse(name, ImageClean.isMotionPhoto(fixture(name)))
+        fun box(type: String, body: ByteArray) = java.nio.ByteBuffer.allocate(8 + body.size).putInt(8 + body.size).put(type.toByteArray()).put(body).array()
+        val still = box("ftyp", "heic\u0000\u0000\u0000\u0000mif1heic".toByteArray(Charsets.ISO_8859_1))
+        assertFalse(ImageClean.isMotionPhoto(still))
+        assertTrue(ImageClean.isMotionPhoto(still + box("mpvd", ByteArray(4))))
+        // The cleaning itself refuses one before anything is decoded.
+        assertEquals("motion", assertThrows(ImageConvert.Refused::class.java) {
+            ImageClean.cleaned(fixture("motion-google.jpg"), ImageFormat.JPEG, 100_000_000L, 1L shl 28)
+        }.code)
+    }
+
+    @Test
+    fun aSheetClosedWhileTheReplacementUploadsSendsNoCompletion() {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-original"))
+        val job = Job()
+        drive.uploading = { job.cancel() }
+        assertThrows(Throwable::class.java) { runBlocking { withContext(job) { clean(drive, ImageClean.Mode.REPLACE) } } }
+        // No new version became current after the sheet closed, and nothing was deleted.
+        assertTrue(drive.made.isEmpty())
+        assertTrue(drive.discarded.isEmpty())
+        assertEquals(listOf("v-original"), drive.versions)
+    }
+
+    @Test
+    fun aSheetClosedWhileTheCopyUploadsSendsNoCompletion() {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"))
+        val job = Job()
+        drive.uploading = { job.cancel() }
+        assertThrows(Throwable::class.java) { runBlocking { withContext(job) { clean(drive, ImageClean.Mode.COPY) } } }
+        assertTrue(drive.files.isEmpty())
+        assertEquals(1, drive.cancelled)
     }
 
     @Test

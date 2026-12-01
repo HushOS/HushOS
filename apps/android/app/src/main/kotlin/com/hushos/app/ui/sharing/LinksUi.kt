@@ -122,6 +122,7 @@ import com.hushos.app.data.drive.LinkVault
 import com.hushos.app.data.drive.LinkView
 import com.hushos.app.data.trust.Lookup
 import com.hushos.app.data.drive.OldLink
+import com.hushos.app.data.vault.GrantUnrecorded
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.trust.OwnedShare
 import com.hushos.app.data.trust.PeopleFilter
@@ -325,15 +326,20 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         pending = "share"; error = null
         val source = model.item(target.id) ?: target
         scope.launch {
+            var unrecorded: String? = null
             runCatching {
                 // Checked before anything is cleaned or replaced: a changed account stops it before anything changes.
                 val checked = model.checkGrantee(pin).getOrThrow()
-                onTarget(source, choice) { current, version -> model.share(current, checked, asRole, version).getOrThrow() }
+                onTarget(source, choice) { current, version ->
+                    // Made, if only its note in the settings failed: what it went to is kept, the failure said after.
+                    model.share(current, checked, asRole, version).onFailure { if (it is GrantUnrecorded) unrecorded = it.message else throw it }
+                }
             }
                 .onSuccess { shared ->
                     model.notify("“${shared.name}” shared with ${pin.displayName}")
                     chosen = null; role = "viewer"
                     becomeCopy(shared)
+                    unrecorded?.let { error = it }
                     // This sheet's own share: the person was just checked by it, so nobody is looked up again.
                     load(people = false); model.refreshAccess()
                 }
@@ -352,17 +358,23 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         val source = model.item(target.id) ?: target
         scope.launch {
             var url: String? = null
+            var unrecorded: String? = null
             runCatching {
                 onTarget(source, choice) { current, version ->
                     url = model.createLink(current, version).getOrElse { failure ->
-                        throw if (failure is kotlinx.coroutines.CancellationException) failure
-                        else ImageConvertRefused("Couldn’t make a link. ${Problems.say(failure, "Check your connection and try again.")}")
+                        @Suppress("UNCHECKED_CAST")
+                        when (failure) {
+                            // Made, if only its note in the settings failed: kept, with its address, the failure said after.
+                            is GrantUnrecorded -> { unrecorded = failure.message; failure.granted as Pair<LinkView, String> }
+                            is kotlinx.coroutines.CancellationException -> throw failure
+                            else -> throw ImageConvertRefused("Couldn’t make a link. ${Problems.say(failure, "Check your connection and try again.")}")
+                        }
                     }.second
                 }
             }.onSuccess { linked ->
                 // A new link is copied at once, as before: it is what it was made for.
                 url?.let { copyToClipboard(context, "HushOS link", it) }
-                model.notify("Link copied. Anyone with it can view “${linked.name}”.")
+                model.notify(unrecorded ?: "Link copied. Anyone with it can view “${linked.name}”.")
                 becomeCopy(linked)
                 links = model.links(model.item(target.id) ?: target) ?: emptyList()
                 model.refreshAccess()
@@ -387,14 +399,18 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                 is Added.Already -> added.pin
                 is Added.Changed -> { interrupted = Interrupted.New(email, asRole, choice); step = ContactStep.Changed(added.change); pending = null; return@launch }
             }
+            var unrecorded: String? = null
             runCatching {
                 val checked = model.checkGrantee(pin).getOrThrow()
-                onTarget(source, choice) { current, version -> model.share(current, checked, asRole, version).getOrThrow() }
+                onTarget(source, choice) { current, version ->
+                    model.share(current, checked, asRole, version).onFailure { if (it is GrantUnrecorded) unrecorded = it.message else throw it }
+                }
             }
                 .onSuccess { shared ->
                     model.notify("Shared with ${pin.firstName}")
                     query = ""; role = "viewer"
                     becomeCopy(shared)
+                    unrecorded?.let { error = it }
                     load(people = false); model.refreshAccess()
                 }
                 .onFailure { failure ->

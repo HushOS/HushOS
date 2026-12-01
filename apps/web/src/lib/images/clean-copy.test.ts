@@ -138,7 +138,7 @@ vi.mock('@/lib/tools/run', async () => {
     };
 });
 
-const { cleanForSharing, CLEAN_STALE, PURGE_INCOMPLETE, VERSION_UNKNOWN, ANIMATED } =
+const { cleanForSharing, CLEAN_STALE, PURGE_INCOMPLETE, VERSION_UNKNOWN, ANIMATED, MOTION } =
     await import('./clean-copy');
 const { ToolCancelled } = await import('@/lib/tools/run');
 
@@ -335,6 +335,12 @@ describe('a cleaned copy', () => {
         await cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'copy')).catch(() => {});
         expect(workers[0]!.input).toMatchObject({ stillOnly: true });
         expect(workers[0]!.refusals['animated:0']).toBe(ANIMATED('IMG.jpg'));
+    });
+
+    test('a motion photo is refused in words, never kept as its picture alone', async () => {
+        await cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')).catch(() => {});
+        expect(workers[0]!.input).toMatchObject({ stillOnly: true });
+        expect(workers[0]!.refusals['motion:0']).toBe(MOTION('IMG.jpg'));
     });
 
     test('a HEIC is never replaced: its JPEG would be a version in another format', async () => {

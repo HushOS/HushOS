@@ -294,6 +294,16 @@ class CheckedGrantee internal constructor(
     val trustChanged: Boolean,
 )
 
+/*
+ * A share or link the server made whose note in the owner's sharing ledger then failed: it opens now, but a later rotation
+ * won't seal it again, so it closes then. Carries what was made, which a caller treats as granted (a cleaned copy shared
+ * this way is never deleted again).
+ */
+class GrantUnrecorded(val granted: Any, cause: Throwable) : Exception(
+    "It was shared, but HushOS couldn’t note it in your settings, so it could stop opening the next time its keys change. Share it again to keep it.",
+    cause,
+)
+
 class Vault(internal val context: Context, val api: DriveApi) {
     private var accountKey: ByteArray? = null
     private var workspace: WorkspaceView? = null
@@ -567,7 +577,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun links(item: Opened): List<LinkView> = api.links(item.id, item.node.workspaceId)
 
     /* Mints a link for an item this account holds the key of; returns it with the URL to hand out. Recorded in the ledger once the server took it. */
-    /* With `expectedVersionId` (a cleaned photo's), the server makes it only while that is still the file's current version. */
+    /*
+     * With `expectedVersionId` (a cleaned photo's), the server makes it only while that is the file's current and only
+     * readable version; a server from before refuses it outright. A link made whose note in the ledger then failed throws
+     * GrantUnrecorded with the link and its URL: it was made.
+     */
     fun createLink(item: Opened, password: String?, expiresAt: Instant?, expectedVersionId: String? = null): Pair<LinkView, String> {
         refuseFamilyWrite(item.node.workspaceId)
         val nodeKey = nodes.key(item) ?: throw ApiError(500, "Node not opened")
@@ -578,10 +592,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("linkEnvelope", created.linkEnvelope).put("linkSalt", created.linkSalt)
             .put("secretEnvelope", created.secretEnvelope).put("hasPassword", created.hasPassword)
             .put("expiresAt", expiresAt?.toString() ?: JSONObject.NULL)
-        if (expectedVersionId != null) body.put("expectedVersionId", expectedVersionId)
-        val link = api.createLink(item.id, body)
-        updateSettings { it.addLink(ctx.linkId, item.id) }
-        return link to linkUrl(api.session.origin, created.token, created.secret)
+        val url = linkUrl(api.session.origin, created.token, created.secret)
+        val link = api.createLink(item.id, body, expectedVersionId)
+        val made = link to url
+        try {
+            updateSettings { it.addLink(ctx.linkId, item.id) }
+        } catch (error: Exception) {
+            throw GrantUnrecorded(made, error)
+        }
+        return made
     }
 
     /* The URL of an existing link, from the owner's sealed copy of its secret; null for one made before it was kept. A link of an older derivation is refused. */
@@ -808,7 +827,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * Shares `item` with someone already checked. With `expectedVersionId` (a cleaned photo's), the server grants it only
-     * while that is still the file's current version, under the same lock every save takes.
+     * while that is the file's current and only readable version, under the same lock every save takes; a server from
+     * before refuses it outright. A share made whose note in the ledger then failed throws GrantUnrecorded with it.
      */
     fun share(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String? = null): ShareResult {
         refuseFamilyWrite(item.node.workspaceId)
@@ -819,11 +839,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val envelope = shareSeal(ctx, nodeKey, keys, grantee.publicKey, grantee.kem)
         val body = JSONObject().put("workspaceId", item.node.workspaceId).put("granteeUserId", contact.userId).put("role", role)
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("shareEnvelope", base64urlEncode(envelope))
-        if (expectedVersionId != null) body.put("expectedVersionId", expectedVersionId)
-        val share = api.createShare(item.id, body)
-        ShareSeals.of(context).record(mapOf(share.id to ShareSeals.Seal(keys.keyVersion, contact.keyVersion)))
-        updateSettings { it.addShare(item.id, contact.userId) }
-        return ShareResult(share, grantee.trustChanged)
+        val share = api.createShare(item.id, body, expectedVersionId)
+        val made = ShareResult(share, grantee.trustChanged)
+        try {
+            ShareSeals.of(context).record(mapOf(share.id to ShareSeals.Seal(keys.keyVersion, contact.keyVersion)))
+            updateSettings { it.addShare(item.id, contact.userId) }
+        } catch (error: Exception) {
+            throw GrantUnrecorded(made, error)
+        }
+        return made
     }
 
     /* Out of the ledger first (saved before the revoke and the rotation after it), so no rotation seals to them again. */

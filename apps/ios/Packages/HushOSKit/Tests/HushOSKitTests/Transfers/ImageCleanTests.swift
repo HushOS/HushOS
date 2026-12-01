@@ -203,6 +203,31 @@ import Testing
         #expect(!ImageClean.isAnimated(try ImageConvertTests.fixture("quadrants.heic")))
     }
 
+    /* Motion photos (e2e/fixtures/images/convert/make_motion.py): a JPEG with its video after the picture. */
+    @Test(arguments: ["motion-google.jpg", "motion-microvideo.jpg", "motion-samsung.jpg"])
+    func aMotionPhotoIsRefusedNeverKeptAsItsPictureAlone(_ name: String) async throws {
+        let bytes = try ImageConvertTests.fixture(name)
+        #expect(ImageClean.isMotionPhoto(bytes))
+        let drive = await FakeDrive.make(file: Self.photo("PXL_0001.jpg"), bytes: bytes, versions: ["v-original", "v-older"])
+        await #expect(throws: ImageConvertRefused(ImageClean.motionWords("PXL_0001.jpg"))) { _ = try await Self.clean(drive, .replace) }
+        #expect(await drive.writer.uploads.isEmpty)
+        #expect(drive.discarded.isEmpty)
+    }
+
+    @Test func aStillIsNotTakenForAMotionPhoto() throws {
+        for name in ["motion-off.jpg", "quadrants.jpg", "quadrants.heic", "still.webp", "wide.png"] {
+            #expect(!ImageClean.isMotionPhoto(try ImageConvertTests.fixture(name)), "\(name)")
+        }
+        // A HEIF motion photo keeps its video in a top-level mpvd box.
+        func box(_ type: String, _ body: [UInt8]) -> [UInt8] {
+            let size = UInt32(8 + body.count)
+            return [UInt8(size >> 24), UInt8((size >> 16) & 0xFF), UInt8((size >> 8) & 0xFF), UInt8(size & 0xFF)] + Array(type.utf8) + body
+        }
+        let still = box("ftyp", Array("heic\0\0\0\0mif1heic".utf8))
+        #expect(!ImageClean.isMotionPhoto(Data(still)))
+        #expect(ImageClean.isMotionPhoto(Data(still + box("mpvd", [0, 0, 0, 0]))))
+    }
+
     @Test func aHeicBecomesACleanedJpegCopyAndIsNeverReplaced() async throws {
         let heic = try ImageConvertTests.fixture("quadrants.heic")
         let drive = await FakeDrive.make(file: Self.photo("quadrants.heic"), bytes: heic)
@@ -273,6 +298,23 @@ import Testing
         let work = Task { try await Self.clean(drive, .replace) }
         await #expect(throws: CancellationError.self) { _ = try await work.value }
         #expect(drive.discarded.count == 1)
+    }
+
+    /*
+     * Closed while the bytes go up, past the save path's last check of the task: the completion is never sent, so no
+     * replacement becomes current (and no copy lands) after the sheet has gone. The reservation goes instead.
+     */
+    @Test(arguments: [ImageClean.Mode.replace, .copy])
+    func aSheetClosedWhileItUploadsSendsNoCompletion(_ mode: ImageClean.Mode) async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants)
+        await drive.writer.set(uploading: { withUnsafeCurrentTask { $0?.cancel() } })
+        let work = Task { try await Self.clean(drive, mode) }
+        await #expect(throws: (any Error).self) { _ = try await work.value }
+        let finished = await drive.writer.finished
+        let aborted = await drive.writer.aborted
+        #expect(finished.isEmpty)
+        #expect(aborted.contains("up-1"))
+        #expect(drive.discarded.isEmpty)
     }
 
     @Test func someoneElsesVersionSinceReplacesNothingAndDeletesNothing() async throws {
