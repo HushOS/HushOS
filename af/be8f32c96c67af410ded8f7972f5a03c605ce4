@@ -1,0 +1,65 @@
+apps/android/AGENTS.md
+  s_c60e24772e04af::t_484c0f1699a3c3 413
+apps/android/app/src/androidTest/kotlin/com/hushos/app/ImageCropDeviceTest.kt
+  s_c60e24772e04af::t_031ffde4735312 1-143
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageCropping.kt
+  s_c60e24772e04af::t_d53b6b8097e618 26-27
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageCrop.kt
+  s_566b8e0c4467a4::t_08b0c0dfbb2e67 11,25-28,31-32,34,53,62,65-66,68,90,101,107-109,147,174-180,183,185-188,196,200-229,254
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_c60e24772e04af::t_6b1570dcd435d0 142,769-770,915
+apps/android/app/src/test/kotlin/com/hushos/app/ui/viewers/ImageEditSaveTest.kt
+  s_c60e24772e04af::t_b655ce93bdefc8 374-387
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_e73c32e3c9e454 279
+apps/ios/App/Viewers/ImageCropView.swift
+  s_c60e24772e04af::t_80acc2ad7346c3 38,47-49,94
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_c60e24772e04af::t_8b0d38a0caf2e0 582,645-646
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageEditingTests.swift
+  s_c60e24772e04af::t_13bc09cb4a958b 877-885
+apps/web/src/components/drive/tags/tag-colour.test.tsx
+  s_c60e24772e04af::t_343c8e8a73ca28 1-38
+apps/web/src/components/drive/tags/tag-colour.tsx
+  s_c60e24772e04af::t_49ee67c3cabc01 204-205
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_c60e24772e04af::t_95aace932af6bf 59,80,874-875,964-974,977-984,995
+apps/web/src/lib/images/deciding.test.ts
+  s_c60e24772e04af::t_961aacb653c617 1,3,40-77
+apps/web/src/lib/images/deciding.ts
+  s_c60e24772e04af::t_67081ef57f6112 1-2,8-18,26-29,32-40
+apps/web/src/lib/images/edit-screen.test.ts
+  s_c60e24772e04af::t_e8c806d3b84420 22-23,56-69
+apps/web/src/lib/images/edit-screen.ts
+  s_c60e24772e04af::t_75b4fc42ef0751 166-168
+docs/editing-design.md
+  s_c60e24772e04af::t_8f9b006e62022e 329,331,361,366
+e2e/editing-image-marks.spec.ts
+  s_c60e24772e04af::t_2288873498b7a3 626-658
+e2e/editing-images.spec.ts
+  s_c60e24772e04af::t_532c1845bb9f4e 63,692-708
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "afbe8f32c96c67af410ded8f7972f5a03c605ce4",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
