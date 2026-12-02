@@ -660,9 +660,9 @@ fn document_context(ctx: &DocumentContext) -> CoreResult<Vec<u8>> {
     Ok(context(&[
         json!("hushos/drive/workspace-doc"),
         json!(ENVELOPE_SUITE),
-        json!(ctx.workspace_id),
+        json!(context_id(&ctx.workspace_id, "workspace id")?),
         json!(ctx.kind),
-        json!(ctx.version),
+        json!(context_epoch(ctx.version, "document version")?),
     ]))
 }
 
@@ -2104,6 +2104,36 @@ mod tests {
             ),
             Err(CoreError::Input(_))
         ));
+    }
+
+    /* As the web's documentContext: a document version from 1 and a workspace id that is a UUID, sealed or opened. */
+    #[test]
+    fn a_document_context_takes_versions_from_one_and_uuid_workspaces() {
+        let key = random(32);
+        let ctx = |workspace_id: &str, version: u64| DocumentContext {
+            workspace_id: workspace_id.into(),
+            kind: "tags".into(),
+            version,
+        };
+        let workspace = "11111111-1111-4111-8111-111111111111";
+        // Sealed for exactly the context asked for, so only the context's own checks can refuse it.
+        let forged = |ctx: &DocumentContext| {
+            let aad = context(&[
+                json!("hushos/drive/workspace-doc"),
+                json!(ENVELOPE_SUITE),
+                json!(ctx.workspace_id),
+                json!(ctx.kind),
+                json!(ctx.version),
+            ]);
+            seal(&key, b"{}", &aad).unwrap()
+        };
+        let good = ctx(workspace, 1);
+        assert_eq!(document_open(good.clone(), key.clone(), forged(&good)).unwrap(), "{}");
+        for bad in [ctx(workspace, 0), ctx(workspace, MAX_SAFE_INTEGER + 1), ctx("not-a-workspace", 1)] {
+            assert!(matches!(document_seal(bad.clone(), key.clone(), "{}".into()), Err(CoreError::Input(_))));
+            let envelope = forged(&bad);
+            assert!(matches!(document_open(bad, key.clone(), envelope), Err(CoreError::Input(_))));
+        }
     }
 
     #[test]

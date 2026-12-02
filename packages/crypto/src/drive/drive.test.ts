@@ -905,6 +905,9 @@ describe('workspace documents', () => {
         await expect(sealDocument({}, key, { ...ctx, version: 0 })).rejects.toThrow(
             'Invalid document version',
         );
+        await expect(
+            openDocument(await sealDocument({}, key, ctx), key, { ...ctx, version: 0 }),
+        ).rejects.toThrow('Invalid document version');
         await expect(sealDocument(undefined, key, ctx)).rejects.toThrow('too large');
         await expect(
             sealDocument({ pad: 'x'.repeat(DOCUMENT_MAX_BYTES) }, key, ctx),
