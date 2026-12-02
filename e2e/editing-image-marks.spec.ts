@@ -623,3 +623,36 @@ test('there is one menu: the mark’s own while one is selected, the editor’s 
     await page.setViewportSize(size);
     await closeEditor(page);
 });
+
+test('a save the server takes no session for asks nothing: tried again under one, and gone to sign-in without', async () => {
+    const asked = page.getByRole('alertdialog');
+    const mine = '**/api/drive/shares/mine';
+    await edit('undo.png');
+    await tool('Redact');
+    await drag(page, [0.1, 0.1], [0.4, 0.4]);
+    // One lookup refused, for a session this tab no longer has: it has another by now, so it stays.
+    await page.route(mine, (route) =>
+        route.fulfill({ status: 401, json: { message: 'Sign in again.' } }),
+    );
+    await save(page).click();
+    await expect(dialog(page)).toContainText('Sign in again.');
+    await expect(asked).toHaveCount(0);
+    await page.unroute(mine);
+    await save(page).click();
+    await expect(asked).toContainText('Save the redacted image');
+    await asked.getByRole('button', { name: 'Cancel' }).click();
+    await expect(asked).toHaveCount(0);
+
+    // Every question asked from here on, however briefly it is up.
+    await page.evaluate(() => {
+        const seen = ((window as unknown as { asked: string[] }).asked = [] as string[]);
+        new MutationObserver(() => {
+            const text = document.querySelector('[role=alertdialog]')?.textContent;
+            if (text) seen.push(text);
+        }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.context().clearCookies();
+    await save(page).click();
+    await expect(page).toHaveURL(/\/login/, { timeout: 15_000 });
+    expect(await page.evaluate(() => (window as unknown as { asked: string[] }).asked)).toEqual([]);
+});

@@ -56,6 +56,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { deviceSession } from '@/lib/account/device-session';
 import { unlockedNow } from '@/lib/auth/auth-view';
+import { sessionKeys } from '@/lib/auth/session';
 import {
     clientFor,
     driveError,
@@ -76,7 +77,7 @@ import {
     type EditTarget,
     type StartRun,
 } from '@/lib/editor/text-save';
-import { Deciding } from '@/lib/images/deciding';
+import { Deciding, orUnknown } from '@/lib/images/deciding';
 import { IMAGE_EDIT_MAX_BYTES } from '@/lib/images/editable';
 import {
     changeList,
@@ -870,6 +871,8 @@ export function ImageEditor({
                     return;
                 }
                 landed = true;
+                // Written over by a still: from here on its details can go.
+                setMotion(false);
                 target.current = savedTarget(
                     target.current,
                     listed,
@@ -958,19 +961,27 @@ export function ImageEditor({
             const most = plan([UNREAD], null);
             if (most.mark === 'none' && retry?.attempt.mode !== 'replace') return go(most);
             const taken = token();
-            const told = await deciding.current.ask(() =>
-                Promise.all([
-                    audienceNow(driveClient, file).catch(() => null),
-                    // A HEIC's JPEG leaves nothing behind it but the HEIC, which its name speaks of.
-                    heic && startedFrom
-                        ? [{ id: startedFrom }]
-                        : clientFor(file.workspaceId)
-                              .versionsNow(file)
-                              .catch(() => null),
-                ]),
-            );
+            const told = await deciding.current
+                .ask(() =>
+                    Promise.all([
+                        orUnknown(audienceNow(driveClient, file)),
+                        // A HEIC's JPEG leaves nothing behind it but the HEIC, which its name speaks of.
+                        heic && startedFrom
+                            ? [{ id: startedFrom }]
+                            : orUnknown(clientFor(file.workspaceId).versionsNow(file)),
+                    ]),
+                )
+                .catch((refusal: unknown) => ({ refusal }));
             if (told === undefined) return;
             if (!live(taken)) return endSaving(false);
+            if (told && 'refusal' in told) {
+                // The session that asked is over: nothing is decided, and the page asks whether one still is
+                // (routes/_authenticated/app), which ends this one or finds another tab's.
+                endSaving(false);
+                setFailure(saveFailure(told.refusal));
+                void queryClient.refetchQueries({ queryKey: sessionKeys.user });
+                return;
+            }
             const [who, listed] = told ?? [null, null];
             const decided = plan(behind(known.current, listed, onTopOf ?? startedFrom), who);
             const next = nextStep(decided, retry?.attempt ?? null);
@@ -981,7 +992,7 @@ export function ImageEditor({
             if (next.do === 'confirm') setConfirming(asked);
             else setQuestion(asked);
         },
-        [opened, source, save, token, live, beginSaving, endSaving],
+        [opened, source, save, token, live, beginSaving, endSaving, queryClient],
     );
 
     const requestSave = useCallback(() => {

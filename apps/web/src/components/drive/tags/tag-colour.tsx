@@ -201,6 +201,8 @@ export function CustomColour({
         if (lower !== sent && lower !== hex.toLowerCase()) {
             setHsv(hexToHsv(value));
             setTyped(value);
+            // The one chosen here is gone: given again, it is as new as any other.
+            setSent(null);
         }
     }
     const commit = (next: Hsv, keyed = false) => {

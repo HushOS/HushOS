@@ -139,6 +139,7 @@ object ImageEditorWords {
     const val CROP = "Crop"
     const val CUSTOM = "Custom"
     const val SWAP = "Swap width and height"
+    const val RATIO = "Ratio"
     const val ROTATE_LEFT = "Rotate left"
     const val ROTATE_RIGHT = "Rotate right"
     const val FLIP_HORIZONTAL = "Flip horizontally"
@@ -760,12 +761,13 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                             startedFrom = saved.versionId
                             saveSession = SaveSession()
                             this@ImageEdit.writing = if (writing == ImageEditing.Kind.HEIC) ImageEditing.Kind.JPEG else writing
-                            this@ImageEdit.motion = false
                         } else if (done.made == null && destination?.holds(saved.item) == true) {
                             target = saved.item
                             startedFrom = saved.versionId
                             saveSession = using.saved(saved.versionId, System.currentTimeMillis())
                         }
+                        // What is written from here on is a still: a version over the photo has no video either.
+                        if (done.made == null || located == true) this@ImageEdit.motion = false
                         if (TextEditing.speaksFor(saved.item, saved.versionId, destination)) marked = saved.item
                         record = record.after(edit, saved.versionId, newFile = done.made != null, counts = located != false)
                         status = ImageSave.status(done.saved, done.name)
@@ -910,7 +912,7 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
                     is ImageEdit.Phase.Failed -> EmptyState(phase.words, modifier = Modifier.padding(top = 96.dp)) {
                         if (phase.retry) Button(onClick = { edit.load() }) { Text(EditorWords.TRY_AGAIN) }
                     }
-                    ImageEdit.Phase.Editing -> edit.crop?.let { CropStage(edit, it, Modifier.weight(1f).fillMaxWidth()) } ?: ImageStage(edit, Modifier.weight(1f).fillMaxWidth())
+                    ImageEdit.Phase.Editing -> edit.crop?.let { CropStage(it, edit.shown, edit.target.name, Modifier.weight(1f).fillMaxWidth()) } ?: ImageStage(edit, Modifier.weight(1f).fillMaxWidth())
                 }
             }
         }

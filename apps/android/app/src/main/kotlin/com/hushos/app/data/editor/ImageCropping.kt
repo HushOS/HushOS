@@ -23,6 +23,8 @@ import com.hushos.core.imageCropTyped
  * full-resolution pixels.
  */
 class ImageCropping(width: Int, height: Int) {
+    /* The picture's, width by height. */
+    val size = width to height
     private val width = width.toUInt()
     private val height = height.toUInt()
     var now by mutableStateOf(imageCropStarted(this.width, this.height)); private set

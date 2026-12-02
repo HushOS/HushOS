@@ -874,6 +874,15 @@ extension ImageSaveState {
         #expect(!session.motion)
     }
 
+    /* A motion photo saved over, or replaced, is a still: its details can go from then on. */
+    @Test(arguments: [ImageSaveState.Landed.version, .replaced(nil)])
+    func aMotionPhotoSavedOverIsAStill(how: ImageSaveState.Landed) {
+        var session = ImageSaveState.on(motion: true)
+        #expect(session.motion)
+        session.landed(ImageEdit([Self.box]), as: "still", how)
+        #expect(!session.motion)
+    }
+
     /* Who could already have the original: the file's and its folders' people by first name, the link last. */
     @Test func whoCouldHaveTheOriginalNamesPeopleThenTheLink() {
         #expect(ImageEditing.who(people: ["Sam", "Alex", "Sam"], links: true) == "Sam, Alex and anyone with the link")

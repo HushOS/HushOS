@@ -163,7 +163,9 @@ export function screenPainter(bitmap: ImageBitmap, source: Size) {
             if (!played) return;
             const { maps, whole: map, end } = played;
             // Never more detail on screen than the copy has, or than the save will.
-            const density = Math.min(1, bitmap.width / source.width / mapScale(map));
+            // The smaller ratio of the two: a narrow picture's copy is a pixel wide whatever its length became.
+            const copied = Math.min(bitmap.width / source.width, bitmap.height / source.height);
+            const density = Math.min(1, copied / mapScale(map));
             const width = Math.max(1, Math.round(end.width * density));
             const height = Math.max(1, Math.round(end.height * density));
             // The canvas's own scale, whole pixels as it is: the photo's and every mark's.

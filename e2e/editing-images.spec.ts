@@ -60,6 +60,7 @@ const FILES = [
     join(EDIT, 'details/camera.jpg'),
     join(EDIT, 'details/camera.webp'),
     join(CONVERT, 'motion-google.jpg'),
+    join(CONVERT, 'motion-samsung.jpg'),
 ];
 /* A text in every picture camera.jpg hides of itself, and in every place a leftover could come from. */
 const MARKERS = Object.values(
@@ -686,6 +687,23 @@ test('a motion photo keeps its details, its redacted copy can lose them, and a v
     expect(sha256(await download(page, 'motion-google.jpg'))).toBe(
         sha256(readFileSync(join(CONVERT, 'motion-google.jpg'))),
     );
+});
+
+test('a motion photo saved over is a still from then on: its details can go', async () => {
+    await openEditor(page, 'motion-samsung.jpg');
+    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+    await dialog(page).getByRole('button', { name: 'More', exact: true }).click();
+    await expect(remove(page)).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await dialog(page).getByRole('button', { name: 'Flip horizontally' }).click();
+    await save(page).click();
+    await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
+    await removeDetails(page, false, true);
+    await save(page).click();
+    await expect(save(page)).toBeDisabled();
+    await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
+    await closeEditor(page);
+    expect(read(vips, await download(page, 'motion-samsung.jpg')).has('exif-data')).toBe(false);
 });
 
 test('HEIC opens for editing where the browser decodes it, and is refused in words elsewhere', async ({

@@ -35,7 +35,7 @@ struct ImageCropStage: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             .contentShape(Rectangle())
-            .onTapGesture { Self.putKeyboardAway() }
+            .onTapGesture { putKeyboardAway() }
             .coordinateSpace(.named(Self.space))
         }
         .onChange(of: held) { _, held in if !held { crop.release() } }
@@ -44,7 +44,9 @@ struct ImageCropStage: View {
         .onChange(of: phase) { _, phase in if phase != .active { crop.shift(false) } }
     }
 
-    static func putKeyboardAway() {
+    /* A number's keyboard. While the box is free the keys are ShiftKeys': a Shift held through one drag counts in the next. */
+    private func putKeyboardAway() {
+        guard crop.now.pick == .custom else { return }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
@@ -89,7 +91,7 @@ struct ImageCropStage: View {
             .onEnded { _ in
                 crop.release()
                 // Not before: the picture moves down as the keyboard goes, and would from under the finger.
-                Self.putKeyboardAway()
+                putKeyboardAway()
             }
     }
 }

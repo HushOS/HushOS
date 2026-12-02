@@ -579,7 +579,7 @@ public struct ImageSaveState: Equatable, Sendable {
     private var known: [String: ImageShown]
     /* The file written is the HEIC opened: a save makes a new JPEG beside it. */
     public private(set) var writingHeic: Bool
-    /* The file written has a video beside its picture, which a save without its details would lose: a new file never has. */
+    /* The file written has a video beside its picture, which a save without its details would lose: nothing saved here has. */
     public private(set) var motion: Bool
 
     /* The source's upright size at full resolution, which the operations start from. */
@@ -642,12 +642,13 @@ public struct ImageSaveState: Equatable, Sendable {
     /* A save of `edit` landed as `versionId` (nil when it can't be told: never known then), and the editor writes its result from here. */
     public mutating func landed(_ edit: ImageEdit, as versionId: String?, _ how: Landed) {
         saved = edit
+        // What was written is a still, a version over the photo as much as a new file.
+        motion = false
         switch how {
         case .version: break
         case .newFile:
             known = [:]
             writingHeic = false
-            motion = false
         case .replaced(let purge): owesPurgeNotice = purge == .notAll || purge == .unsupported
         }
         if let versionId { known[versionId] = ImageShown(operations: edit.operations, location: hasLocation && !edit.removeDetails) }

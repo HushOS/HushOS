@@ -1,5 +1,6 @@
+import { DriveApiError } from '@hushos/drive/api';
 import { expect, test } from 'vitest';
-import { Deciding } from './deciding';
+import { Deciding, orUnknown } from './deciding';
 
 /*
  * A save that asks the server first must not go ahead once the person did something else: closed the
@@ -35,4 +36,42 @@ test('no answer is null, not a save', async () => {
     const deciding = new Deciding();
     expect(await deciding.ask(() => Promise.reject(new Error('offline')))).toBeNull();
     expect(deciding.pending).toBe(false);
+});
+
+const refused = () => new DriveApiError('Sign in again.', 'forbidden', 401);
+
+test('a refused session is thrown on: it is not an answer that can’t be had', async () => {
+    const deciding = new Deciding();
+    // Either of the two lookups, whatever the other says.
+    for (const lookups of [
+        () => [orUnknown(Promise.reject(refused())), orUnknown(Promise.resolve('only you'))],
+        () => [
+            orUnknown(Promise.reject(new Error('offline'))),
+            orUnknown(Promise.reject(refused())),
+        ],
+    ]) {
+        await expect(deciding.ask(() => Promise.all(lookups()))).rejects.toThrow('Sign in again.');
+        expect(deciding.pending).toBe(false);
+    }
+    // Any other refusal of one lookup leaves the other's answer.
+    const gone = new DriveApiError('Not found.', 'not-found', 404);
+    expect(
+        await deciding.ask(() =>
+            Promise.all([orUnknown(Promise.reject(gone)), orUnknown(Promise.resolve('listed'))]),
+        ),
+    ).toEqual([null, 'listed']);
+});
+
+test('a refusal that comes after a close does nothing, and the next question’s stands', async () => {
+    const deciding = new Deciding();
+    const late = answers<string>();
+    const saving = deciding.ask(() => late.promise);
+    deciding.letGo();
+    const next = answers<string>();
+    const again = deciding.ask(() => next.promise);
+    late.reject(refused());
+    expect(await saving).toBeUndefined();
+    expect(deciding.pending).toBe(true);
+    next.resolve('shared');
+    expect(await again).toBe('shared');
 });
