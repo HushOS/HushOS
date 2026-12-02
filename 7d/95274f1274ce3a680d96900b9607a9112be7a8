@@ -1,0 +1,19 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageCrop.kt
+  s_c60e24772e04af::t_b1e6d1d6c00180 182
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7d95274f1274ce3a680d96900b9607a9112be7a8",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
