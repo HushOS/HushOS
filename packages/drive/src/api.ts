@@ -622,7 +622,10 @@ export interface DriveApi {
     copy(workspaceId: string, sourceNodeId: string, input: CopyInput): Promise<{ node: NodeView }>;
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;
-    /* `whileCurrent`: only while that version is the file's current one (409 `stale` otherwise). */
+    /*
+     * `whileCurrent`: only while that version is the file's current one (409 `stale` otherwise), on
+     * its own route (`/versions/:id/beneath/:currentId`), which a server from before answers 404.
+     */
     discardVersion(
         workspaceId: string,
         versionId: string,

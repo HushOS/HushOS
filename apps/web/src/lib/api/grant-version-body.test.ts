@@ -80,3 +80,26 @@ for (const [kind, body] of [
         expect((await send(`/n/${UUID(5)}/v/not-an-id`, body)).status).not.toBe(200);
     }, 60_000);
 }
+
+/*
+ * Replace and delete's purge (the image editor's and a cleaned share's) deletes an earlier version
+ * only while the version it saved is current, on a route of its own with that version in its path:
+ * a server from before answers 404 and deletes nothing, where it would have dropped a body field
+ * it didn't know and deleted under whatever version is current now.
+ */
+test('a delete held to the current version has a route of its own, that version in its path', async () => {
+    const all = await routes();
+    const path = '/api/drive/versions/:id/beneath/:currentId';
+    const route = all.find((r) => r.method === 'DELETE' && r.path === path);
+    expect(route, `DELETE ${path}`).toBeDefined();
+    const send = checker(route!, '/v/:id/beneath/:currentId');
+    const sent = await send(`/v/${UUID(5)}/beneath/${UUID(4)}`, { workspaceId: UUID(1) });
+    expect(sent.status).toBe(200);
+    expect(sent.received).toEqual({
+        params: { id: UUID(5), currentId: UUID(4) },
+        body: { workspaceId: UUID(1) },
+    });
+    expect(
+        (await send(`/v/${UUID(5)}/beneath/not-an-id`, { workspaceId: UUID(1) })).status,
+    ).not.toBe(200);
+}, 60_000);

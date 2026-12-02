@@ -60,6 +60,22 @@ struct VersionGrantTests {
         #expect(server.granted.isEmpty)
     }
 
+    /* Replace and delete's purge: a delete held to the saved version, on its own route; a server from before has none. */
+    @Test func aHeldDeleteOnAServerFromBeforeDeletesNothingAndIsToldApart() async throws {
+        let server = GrantServer(versioned: false)
+        let (vault, _, _) = try await setUp(server)
+        await #expect(throws: HeldDeleteUnsupported.self) {
+            try await vault.api.discardVersion("v-old", workspaceId: workspace, whileCurrent: "v-saved")
+        }
+        #expect(server.paths == ["/api/drive/versions/v-old/beneath/v-saved"])
+        // The route's own "no such version" is not a server from before.
+        let current = GrantServer(versioned: true)
+        let (newer, _, _) = try await setUp(current)
+        await #expect(throws: DriveAPIError.self) {
+            try await newer.api.discardVersion("v-gone", workspaceId: workspace, whileCurrent: "v-saved")
+        }
+    }
+
     @Test func aShareMadeWhoseNoteFailedIsHandedBackAsMade() async throws {
         let server = GrantServer(versioned: true)
         let (vault, photo, sam) = try await setUp(server)
@@ -109,6 +125,10 @@ final class GrantServer: @unchecked Sendable {
         let path = request.url?.path ?? ""
         paths.append(path)
         let isVersion = path.contains("/versions/")
+        // A server after held deletes answers its own "no such version" for one it doesn't have.
+        if request.httpMethod == "DELETE", versioned, path.contains("/beneath/") {
+            return (404, ["code": "not-found", "message": "This version no longer exists."])
+        }
         guard request.httpMethod == "POST", versioned || !isVersion else { return (404, ["message": "NOT_FOUND"]) }
         if path.hasSuffix("/shares") {
             granted.append("share")

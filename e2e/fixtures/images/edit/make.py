@@ -359,8 +359,23 @@ def animations():
     for name, fmt in [("one.webp", "WEBP"), ("one.png", "PNG"), ("one.gif", "GIF")]:
         frames[0].save(os.path.join(folder, name), format=fmt)
         rows.append({"file": f"animated/{name}", "animated": False})
+    # An APNG with more ancillary chunks before its animation chunk than a bounded walk reads: a walk
+    # that stops at its bound must answer animated (refused), never take it for a still.
+    many = os.path.join(folder, "many-chunks.png")
+    with open(os.path.join(folder, "two.png"), "rb") as file:
+        apng = file.read()
+    with open(many, "wb") as file:
+        file.write(many_chunks(apng, 5000))
+    rows.append({"file": "animated/many-chunks.png", "animated": True})
     rows += [{"file": "photo.jpg", "animated": False}, {"file": "photo.heic", "animated": False}, {"file": "photo.webp", "animated": False}]
     return rows
+
+
+def many_chunks(png, count):
+    """`png` with `count` empty private ancillary chunks (pfIl) right after its IHDR."""
+    ihdr_end = 8 + 12 + struct.unpack(">I", png[8:12])[0]
+    filler = b"".join(struct.pack(">I", 0) + b"pfIl" + struct.pack(">I", zlib.crc32(b"pfIl")) for _ in range(count))
+    return png[:ihdr_end] + filler + png[ihdr_end:]
 
 
 def main():

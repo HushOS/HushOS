@@ -48,6 +48,10 @@ class ImageCleanTest {
         val discarded = ArrayList<String>()
         /* The version each deletion was held to. */
         val namedCurrent = ArrayList<String>()
+        /* A server from before held deletes: their route answers 404. */
+        var fromBefore = false
+        /* Deletes that land, their answer lost on the way back. */
+        val loseAnswer = HashSet<String>()
         val files = ArrayList<Triple<String, String, ByteArray>>()
         val made = ArrayList<Pair<String, String?>>()
         var stale = false
@@ -97,12 +101,14 @@ class ImageCleanTest {
         override fun discard(version: VersionListView, item: Opened, whileCurrent: String) {
             discarded += version.id
             namedCurrent += whileCurrent
+            if (fromBefore) throw com.hushos.app.data.drive.HeldDeleteUnsupported()
             onDiscard()
             // As the server does: refused stale once `whileCurrent` isn't current (under the file's lock), the current
             // version is never deleted, a stuck one refuses.
             if (versions.firstOrNull() != whileCurrent) throw com.hushos.app.data.editor.VersionMovedOn()
             if (version.id in stuck || versions.firstOrNull() == version.id) throw IllegalStateException("refused")
             versions.remove(version.id)
+            if (version.id in loseAnswer) throw java.io.IOException("No answer.")
         }
     }
 
@@ -280,6 +286,25 @@ class ImageCleanTest {
         assertTrue(drive.namedCurrent.all { it == "ver-1" })
         assertEquals(listOf("v-a", "v-b"), drive.discarded)
         assertEquals(listOf("v-theirs", "ver-1", "v-b", "v-c"), drive.versions)
+    }
+
+    @Test
+    fun aServerFromBeforeHeldDeletesDeletesNothingSharesNothingAndSaysWhy() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-a", "v-b"))
+        drive.fromBefore = true
+        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
+        assertEquals(ImageClean.purgeUnsupportedWords("quadrants.jpg"), refused.message)
+        assertEquals(listOf("v-a"), drive.discarded)
+        assertEquals(listOf("ver-1", "v-a", "v-b"), drive.versions)
+    }
+
+    @Test
+    fun aDeleteThatLandedButLostItsAnswerCountsOnceTheHistoryShowsItGone() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-a", "v-b"))
+        drive.loseAnswer += "v-a"
+        val cleaned = clean(drive, ImageClean.Mode.REPLACE)
+        assertEquals("ver-1", cleaned.versionId)
+        assertEquals(listOf("ver-1"), drive.versions)
     }
 
     @Test

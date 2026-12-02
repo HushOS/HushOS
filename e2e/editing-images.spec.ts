@@ -351,11 +351,11 @@ test('a Replace and delete whose purge doesn’t finish keeps the editor open un
     await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
     await dialog(page).getByRole('button', { name: 'Redact' }).click();
     await drag(page, [0.1, 0.1], [0.5, 0.5]);
-    // Every delete of an earlier version held, then refused.
+    // Every delete of an earlier version (held to the saved one, on its own route) held, then refused.
     let release: () => void = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     let asked = 0;
-    await page.route(/\/api\/drive\/versions\/[0-9a-f-]+$/, async (route) => {
+    await page.route(/\/api\/drive\/versions\/[0-9a-f-]+\/beneath\/[0-9a-f-]+$/, async (route) => {
         if (route.request().method() !== 'DELETE') return route.continue();
         asked++;
         await held;

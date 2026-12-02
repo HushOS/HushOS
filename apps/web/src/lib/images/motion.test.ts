@@ -71,3 +71,9 @@ test('a HEIF motion photo carries its video in an mpvd box', () => {
     expect(isMotionPhoto(joined)).toBe(true);
     expect(isMotionPhoto(still)).toBe(false);
 });
+
+test('a HEIF brand list longer than the part read is refused, never taken for a still', () => {
+    // A sequence brand past the first 256 bytes of the box would go unseen: the check answers yes.
+    expect(isAnimated(ftyp('heic', ...Array<string>(60).fill('mif1')))).toBe(false);
+    expect(isAnimated(ftyp('heic', ...Array<string>(70).fill('mif1'), 'msf1'))).toBe(true);
+});

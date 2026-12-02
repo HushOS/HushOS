@@ -633,6 +633,23 @@ export const driveApi = new Elysia()
                 async ({ user, params, body }) =>
                     drive.discardVersion(user.id, body.workspaceId, params.id, body.whileCurrent),
             )
+            /*
+             * The same delete, only while `currentId` is the file's current version (Replace and
+             * delete's purge, the image editor's and a cleaned share's): 409 `stale` otherwise,
+             * asked under the file's lock. A route of its own, the version in its path, so a
+             * server from before answers 404 and deletes nothing, where it would have dropped a
+             * body field it didn't know and deleted under whatever version is current.
+             */
+            .delete(
+                '/drive/versions/:id/beneath/:currentId',
+                {
+                    params: t.Object({ id: uuidSchema, currentId: uuidSchema }),
+                    body: t.Object({ workspaceId: uuidSchema }),
+                    response: { 200: discardedResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.discardVersion(user.id, body.workspaceId, params.id, params.currentId),
+            )
             .post(
                 '/drive/nodes/:id/shares',
                 {

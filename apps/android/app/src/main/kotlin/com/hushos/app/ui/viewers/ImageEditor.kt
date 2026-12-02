@@ -335,6 +335,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     var closeAfter by mutableStateOf<Boolean?>(null); private set
     /* A Replace and delete saved but left earlier versions: shown until the person acknowledges it. */
     var purgeLeft by mutableStateOf(false)
+    /* What the purge alert says: an earlier version left, or a server too old to delete under a version. */
+    var purgeWords by mutableStateOf(ImageEditing.PURGE_LEFT)
 
     private var work: Job? = null
     private var reading: RunControl? = null
@@ -745,7 +747,11 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                         record = record.after(list, counts = located != false)
                         status = ImageSave.status(done.saved, done.name)
                         // Saved, but earlier versions left: said in an alert the person dismisses, and asked before a close.
-                        if (done.saved.purged != null && done.saved.purged != com.hushos.app.data.editor.Purged.ALL) purgeLeft = true
+                        if (done.saved.purged != null && done.saved.purged != com.hushos.app.data.editor.Purged.ALL) {
+                            purgeWords = if (done.saved.purged == com.hushos.app.data.editor.Purged.UNSUPPORTED) ImageEditing.PURGE_UNSUPPORTED
+                                else ImageEditing.PURGE_LEFT
+                            purgeLeft = true
+                        }
                         saved(saved.item.node.parentId)
                     }
                 }
@@ -916,7 +922,7 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, sharing: (Opened) -> I
         // Saved, but earlier versions are still in the file's history: the person says they've seen it before anything else.
         if (edit.purgeLeft) AlertDialog(
             onDismissRequest = {},
-            text = { Text(ImageEditing.PURGE_LEFT) },
+            text = { Text(edit.purgeWords) },
             confirmButton = {
                 TextButton(onClick = {
                     edit.purgeLeft = false

@@ -66,28 +66,37 @@ export type Purged =
      */
     | { status: 'partial'; deleted: number; left: number; moved?: boolean }
     /* The current version isn't the one this save made: nothing was deleted. */
-    | { status: 'not-current' };
+    | { status: 'not-current' }
+    /*
+     * The server is from before deletes held to a version (it has no such route, 404): nothing was
+     * deleted, and nothing is tried on the plain route, which it would serve under any version.
+     */
+    | { status: 'unsupported' };
 
 /*
  * Deletes every version of `file` but `saved`, the version the save just made, only while `saved`
  * is the current one: a version someone else saved since stays, and so does everything under it.
  * The listing's look is only the first check: each delete names `saved` and the server refuses it,
- * in the delete's own transaction, once another version is current, and the purge stops there.
- * Each earlier version is deleted on its own; one that fails for any other reason leaves the rest
- * to go on.
+ * in the delete's own transaction, once another version is current, and the purge stops there. A
+ * server from before such deletes (404 on their route) stops it too, nothing deleted. Each earlier
+ * version is deleted on its own; one that fails for any other reason leaves the rest to go on, and
+ * then the history is read again: a delete that landed with its answer lost counts as done, so
+ * only `saved` left, and current, is a purge. `stop`, once aborted, ends it before the next request.
  */
 export async function purgeEarlierVersions(
     client: VersionsClient,
     file: DriveNode,
     saved: string,
+    stop?: AbortSignal,
 ): Promise<Purged> {
     const listed = await client.versions(file);
     const current = listed.find((version) => version.current);
     if (!current || current.id !== saved) return { status: 'not-current' };
+    const earlier = listed.filter((version) => !version.current && version.id !== saved);
     let deleted = 0;
     let left = 0;
-    for (const version of listed) {
-        if (version.current || version.id === saved) continue;
+    for (const version of earlier) {
+        if (stop?.aborted) return { status: 'partial', deleted, left: earlier.length - deleted };
         try {
             await client.discardVersion(file, version.id, saved);
             deleted++;
@@ -97,10 +106,27 @@ export async function purgeEarlierVersions(
                 return deleted
                     ? { status: 'partial', deleted, left: 0, moved: true }
                     : { status: 'not-current' };
+            if (isTooOld(error)) return { status: 'unsupported' };
             left++;
         }
     }
-    return left ? { status: 'partial', deleted, left } : { status: 'purged', deleted };
+    if (!left) return { status: 'purged', deleted };
+    if (stop?.aborted) return { status: 'partial', deleted, left };
+    // A failure may be a delete that landed and lost its answer: what the history holds now decides.
+    const now = await client.versions(file).catch(() => null);
+    if (now?.length === 1 && now[0]!.id === saved && now[0]!.current)
+        return { status: 'purged', deleted: earlier.length };
+    return { status: 'partial', deleted, left };
+}
+
+/* A server without the held delete's route: a 404 that isn't the route's own "no such version". */
+function isTooOld(error: unknown) {
+    return (
+        typeof error === 'object' &&
+        error !== null &&
+        (error as { status?: unknown }).status === 404 &&
+        (error as { code?: unknown }).code !== 'not-found'
+    );
 }
 
 /* The server's refusal of a delete whose `whileCurrent` is no longer current. */

@@ -35,6 +35,9 @@ open class ApiError(val status: Int, message: String, val code: String? = null, 
  */
 class KeyChangeConflict(conflict: ApiError) : ApiError(conflict.status, conflict.message ?: "", conflict.code, conflict.data)
 class NotFound(message: String) : Exception(message)
+
+/* A delete held to a version (`DELETE /versions/:id/beneath/:currentId`) that the server has no route for: nothing deleted. */
+class HeldDeleteUnsupported : Exception("This server needs updating before it can delete earlier versions safely.")
 class Unreachable : Exception("Could not reach HushOS. Check your connection.")
 
 /*
@@ -247,6 +250,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
             val body = runCatching { JSONObject(text) }.getOrNull()
             val message = body?.optString("message")
             val code = body?.optString("code")?.ifEmpty { null }
+            // A delete held to a version, refused 404 by something other than its own "no such version": a server from before
+            // the route, which deleted nothing.
+            if (status == 404 && connection.url.path.contains("/beneath/") && code != "not-found") throw HeldDeleteUnsupported()
             if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message)
             if (code == "bad-signature") onBadSignature()
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data"))
@@ -388,8 +394,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
      */
     fun discardVersion(versionId: String, workspaceId: String, whileCurrent: String? = null) {
         val body = JSONObject().put("workspaceId", workspaceId)
-        whileCurrent?.let { body.put("whileCurrent", it) }
-        write(workspaceId, "/versions/$versionId", body, "DELETE")
+        // Held to a version on a route of its own, which a server from before answers 404 (HeldDeleteUnsupported): never
+        // the plain route, which that server would serve under whatever version is current.
+        write(workspaceId, if (whileCurrent != null) "/versions/$versionId/beneath/$whileCurrent" else "/versions/$versionId", body, "DELETE")
     }
 
     fun revokeLink(linkId: String, workspaceId: String) {

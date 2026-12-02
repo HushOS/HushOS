@@ -365,6 +365,8 @@ object ImageEditing {
     const val REPLACE_CONFIRM = "Replace and delete"
     const val PURGED = "Saved. Earlier versions deleted."
     const val PURGE_LEFT = "Saved. An earlier version couldn’t be deleted: delete it from Versions."
+    const val PURGE_UNSUPPORTED =
+        "Saved. This server can’t yet delete earlier versions only while yours is the newest, so nothing was deleted: delete them from Versions. Whoever runs it needs to update HushOS."
 
     fun title(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) LOCATION_TITLE else REDACTED_TITLE
     fun text(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) LOCATION_TEXT else REDACTED_TEXT
@@ -442,6 +444,8 @@ enum class Purged {
     SOME_LEFT,
     /* The current version isn't the one this save published (someone saved since, or it couldn't be told): nothing deleted. */
     NOT_CURRENT,
+    /* The server is from before deletes held to a version (404 on their route): nothing deleted. */
+    UNSUPPORTED,
 }
 
 /* A save of an edited image: what it published, and for Replace and delete, how the deletion went. */
@@ -517,7 +521,10 @@ object ImageSave {
 
     /*
      * Every version but the current one deleted for good, only when the current one is `savedVersionId` (the version just
-     * saved): a version someone else saved since, or one that can't be told, deletes nothing.
+     * saved): a version someone else saved since, or one that can't be told, deletes nothing. Each delete is held to it, and
+     * the purge stops at the server's first `stale`, or at a server from before held deletes (UNSUPPORTED, nothing
+     * deleted). One that fails for any other reason leaves the rest to go on; then the history is read again, and a delete
+     * that landed with its answer lost counts as done: only `savedVersionId` left, and current, is ALL.
      */
     fun purgeEarlier(savedVersionId: String?, versions: ImageVersions, stillOn: () -> Boolean = { true }): Purged {
         if (savedVersionId == null) return Purged.NOT_CURRENT
@@ -536,11 +543,21 @@ object ImageSave {
             } catch (_: VersionMovedOn) {
                 // Someone saved since the listing: their version and everything under it stay. Stop at once.
                 return Purged.SOME_LEFT
+            } catch (_: com.hushos.app.data.drive.HeldDeleteUnsupported) {
+                // A server from before held deletes: nothing is tried on a route it would serve under any version.
+                return Purged.UNSUPPORTED
             } catch (_: Exception) {
                 left = true
             }
         }
-        return if (left) Purged.SOME_LEFT else Purged.ALL
+        if (!left) return Purged.ALL
+        if (!stillOn()) return Purged.SOME_LEFT
+        val now = try {
+            versions.list()
+        } catch (_: Exception) {
+            return Purged.SOME_LEFT
+        }
+        return if (now.size == 1 && now[0].id == savedVersionId && now[0].current) Purged.ALL else Purged.SOME_LEFT
     }
 
     /* What a finished save says. */
@@ -548,6 +565,7 @@ object ImageSave {
         copyName != null -> "Saved as “$copyName”"
         saved.saved !is TextSaved.Saved -> null
         saved.purged == Purged.ALL -> ImageEditing.PURGED
+        saved.purged == Purged.UNSUPPORTED -> ImageEditing.PURGE_UNSUPPORTED
         saved.purged != null -> ImageEditing.PURGE_LEFT
         else -> "Saved"
     }

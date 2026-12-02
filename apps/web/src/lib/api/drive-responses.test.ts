@@ -1374,6 +1374,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/nodes/:id/copy': nodeResponse,
     'POST /api/drive/versions/:id/restore': nodeResponse,
     'DELETE /api/drive/versions/:id': discardedResponse,
+    'DELETE /api/drive/versions/:id/beneath/:currentId': discardedResponse,
     'POST /api/drive/nodes/:id/shares': shareResponse,
     'POST /api/drive/nodes/:id/versions/:versionId/shares': shareResponse,
     'PUT /api/drive/shares/:id/envelope': resealedResponse,

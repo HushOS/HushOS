@@ -176,8 +176,18 @@ function bench() {
         };
     };
     const deleted: string[] = [];
-    const versions: VersionsClient & { refuse: Set<string>; onDelete?: () => void } = {
+    const versions: VersionsClient & {
+        refuse: Set<string>;
+        onDelete?: () => void;
+        /* A server from before held deletes: their route answers 404 (not its own "no such version"). */
+        fromBefore?: boolean;
+        /* Deletes that land but whose answer is lost on the way back. */
+        loseAnswer: Set<string>;
+        asked: string[];
+    } = {
         refuse: new Set(),
+        loseAnswer: new Set(),
+        asked: [],
         async versions(node) {
             const list = files.get(node.id)!.versions;
             return list
@@ -185,6 +195,12 @@ function bench() {
                 .reverse();
         },
         async discardVersion(node, versionId, whileCurrent) {
+            versions.asked.push(versionId);
+            if (versions.fromBefore && whileCurrent !== undefined)
+                throw Object.assign(new Error('Please try again.'), {
+                    status: 404,
+                    code: 'unavailable',
+                });
             if (versions.refuse.has(versionId)) throw new Error('refused');
             const stored = files.get(node.id)!;
             // As the server decides it, in the delete's own transaction.
@@ -195,6 +211,7 @@ function bench() {
                 throw new Error('the current version is never deleted');
             stored.versions = stored.versions.filter((version) => version.id !== versionId);
             deleted.push(versionId);
+            if (versions.loseAnswer.has(versionId)) throw new Error('No answer.');
         },
     };
     return { files, plans, signed, folder, add, asNode, start, current, versions, deleted };
@@ -352,6 +369,43 @@ describe('Replace and delete the original', () => {
                 (v) => v !== b.deleted[0],
             ),
         );
+    });
+});
+
+describe('Replace and delete against what the server does', () => {
+    function threeVersions() {
+        const b = bench();
+        const id = b.add('photo.jpg', [1]);
+        const file = b.asNode(id);
+        for (const [version, byte] of [
+            ['v-a', 2],
+            ['v-saved', 3],
+        ] as const)
+            b.files
+                .get(id)!
+                .versions.push({ id: version, bytes: [byte], thumbnail: null, mime: 'image/jpeg' });
+        return { b, id, file };
+    }
+
+    test('a server from before held deletes deletes nothing, and nothing more is asked', async () => {
+        const { b, id, file } = threeVersions();
+        b.versions.fromBefore = true;
+        expect(await purgeEarlierVersions(b.versions, file, 'v-saved')).toEqual({
+            status: 'unsupported',
+        });
+        expect(b.versions.asked).toHaveLength(1);
+        expect(b.deleted).toEqual([]);
+        expect(b.files.get(id)!.versions).toHaveLength(3);
+    });
+
+    test('a delete that landed but lost its answer counts, once the history shows it gone', async () => {
+        const { b, id, file } = threeVersions();
+        b.versions.loseAnswer.add('v-a');
+        expect(await purgeEarlierVersions(b.versions, file, 'v-saved')).toEqual({
+            status: 'purged',
+            deleted: 2,
+        });
+        expect(b.files.get(id)!.versions.map((version) => version.id)).toEqual(['v-saved']);
     });
 });
 

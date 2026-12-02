@@ -37,6 +37,8 @@ export const CLEAN_STALE = (name: string) =>
 /* The cleaned version landed but an earlier one is still there: sharing it would hand that one over. */
 export const PURGE_INCOMPLETE = (name: string) =>
     `“${name}” was saved without location and camera details, but its earlier versions couldn’t all be deleted, so nothing was shared. Delete them from Versions, then try again.`;
+export const PURGE_UNSUPPORTED = (name: string) =>
+    `“${name}” was saved without location and camera details, but this server can’t yet delete its earlier versions safely, so nothing was deleted or shared. Whoever runs it needs to update HushOS.`;
 /* The save landed but which version it made can't be told: nothing is deleted or shared on a guess. */
 export const VERSION_UNKNOWN = (name: string) =>
     `“${name}” was saved without location and camera details, but HushOS couldn’t tell which version that is, so nothing was deleted or shared. Check Versions, then try again.`;
@@ -278,15 +280,15 @@ async function purgeEarlier(
     const purged = await purgeEarlierVersions(
         {
             versions: (file) => client.versions(file),
-            discardVersion: async (file, versionId, whileCurrent) => {
-                if (signal.aborted) throw new ToolCancelled();
-                await client.discardVersion(file, versionId, whileCurrent);
-            },
+            discardVersion: (file, versionId, whileCurrent) =>
+                client.discardVersion(file, versionId, whileCurrent),
         },
         node,
         kept,
+        signal,
     );
     if (signal.aborted) throw new ToolCancelled();
+    if (purged.status === 'unsupported') throw new Error(PURGE_UNSUPPORTED(node.name));
     if (purged.status !== 'purged') throw new Error(PURGE_INCOMPLETE(node.name));
     const left = await client.versions(node);
     if (left.length !== 1 || left[0]!.id !== kept || !left[0]!.current)

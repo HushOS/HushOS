@@ -188,9 +188,12 @@ export const driveApi: DriveApi = {
         unwrapDrive(api().versions({ id: versionId }).restore.post({ workspaceId })),
     discardVersion: (workspaceId, versionId, whileCurrent) =>
         unwrapDrive(
-            api()
-                .versions({ id: versionId })
-                .delete({ workspaceId, ...(whileCurrent && { whileCurrent }) }),
+            whileCurrent
+                ? api()
+                      .versions({ id: versionId })
+                      .beneath({ currentId: whileCurrent })
+                      .delete({ workspaceId })
+                : api().versions({ id: versionId }).delete({ workspaceId }),
         ),
     share: (workspaceId, nodeId, input) =>
         unwrapDrive(

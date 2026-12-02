@@ -81,6 +81,9 @@ object ImageClean {
     fun purgeWords(name: String) =
         "“$name” was saved without location and camera details, but its earlier versions couldn’t all be deleted, so nothing was shared. Delete them from Versions, then try again."
 
+    fun purgeUnsupportedWords(name: String) =
+        "“$name” was saved without location and camera details, but this server can’t yet delete its earlier versions safely, so nothing was deleted or shared. Whoever runs it needs to update HushOS."
+
     /*
      * The cleaning itself: Convert's conversion in the image's own format, at its own size, no EXIF put back (only the
      * colour profile stays) and the orientation drawn into the pixels.
@@ -372,6 +375,7 @@ object ImageClean {
         }
         val purged = com.hushos.app.data.editor.ImageSave.purgeEarlier(kept, history, stillOn)
         if (!stillOn()) throw kotlinx.coroutines.CancellationException("Stopped.")
+        if (purged == com.hushos.app.data.editor.Purged.UNSUPPORTED) throw ImageConvertRefused(purgeUnsupportedWords(name))
         if (purged != com.hushos.app.data.editor.Purged.ALL) throw ImageConvertRefused(purgeWords(name))
         val left = drive.versions(landed)
         if (left.size != 1 || left[0].id != kept || !left[0].current) throw ImageConvertRefused(purgeWords(name))

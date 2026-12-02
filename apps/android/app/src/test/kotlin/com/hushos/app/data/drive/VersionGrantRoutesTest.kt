@@ -53,4 +53,12 @@ class VersionGrantRoutesTest {
         assertThrows(NotFound::class.java) { api.createLink("node-1", body, versionId = "v-clean") }
         assertEquals(listOf("/api/drive/nodes/node-1/versions/v-clean/shares", "/api/drive/nodes/node-1/versions/v-clean/links"), asked.toList())
     }
+
+    /* Replace and delete's purge: each delete held to the saved version on its own route, which a server from before lacks. */
+    @Test
+    fun aHeldDeleteOnAServerFromBeforeDeletesNothingAndIsToldApart() {
+        val api = serverFromBefore()
+        assertThrows(HeldDeleteUnsupported::class.java) { api.discardVersion("v-old", "3e0c6aac-0d8c-4577-b886-e9862ef4df13", whileCurrent = "v-saved") }
+        assertEquals(listOf("/api/drive/versions/v-old/beneath/v-saved"), asked.toList())
+    }
 }

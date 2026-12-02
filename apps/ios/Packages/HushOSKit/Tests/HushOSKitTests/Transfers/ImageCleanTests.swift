@@ -26,6 +26,10 @@ import Testing
         var discarded: [String] = []
         /* The version each deletion was held to. */
         var namedCurrent: [String] = []
+        /* A server from before held deletes: their route answers 404. */
+        var fromBefore = false
+        /* Deletes that land, their answer lost on the way back. */
+        var loseAnswer: Set<String> = []
         /* What the cleaning made, as it went to the save path; whether the file's bytes were read at all. */
         var made: Data?
         var read = false
@@ -74,12 +78,14 @@ import Testing
         func discard(_ version: VersionListView, of item: Opened, whileCurrent: String) async throws {
             discarded.append(version.id)
             namedCurrent.append(whileCurrent)
+            if fromBefore { throw HeldDeleteUnsupported() }
             onDiscard?()
             // As the server does: refused stale once `whileCurrent` isn't current (under the file's lock), the current
             // version is never deleted, a stuck one refuses.
             if versions.first != whileCurrent { throw DriveAPIError.stale("Someone else saved a newer version.") }
             if stuck.contains(version.id) || versions.first == version.id { throw DriveAPIError.server(500, "refused") }
             versions.removeAll { $0 == version.id }
+            if loseAnswer.contains(version.id) { throw DriveAPIError.transport("No answer.") }
         }
     }
 
@@ -314,6 +320,24 @@ import Testing
         #expect(drive.namedCurrent.allSatisfy { $0 == "ver-1" })
         #expect(drive.discarded == ["v-a", "v-b"])
         #expect(drive.versions == ["v-theirs", "ver-1", "v-b", "v-c"])
+    }
+
+    @Test func aServerFromBeforeHeldDeletesDeletesNothingSharesNothingAndSaysWhy() async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["ver-1", "v-a", "v-b"])
+        drive.fromBefore = true
+        await #expect(throws: ImageConvertRefused(ImageClean.purgeUnsupportedWords("quadrants.jpg"))) {
+            _ = try await Self.clean(drive, .replace)
+        }
+        #expect(drive.discarded == ["v-a"])
+        #expect(drive.versions == ["ver-1", "v-a", "v-b"])
+    }
+
+    @Test func aDeleteThatLandedButLostItsAnswerCountsOnceTheHistoryShowsItGone() async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["ver-1", "v-a", "v-b"])
+        drive.loseAnswer = ["v-a"]
+        let cleaned = try await Self.clean(drive, .replace)
+        #expect(cleaned.versionId == "ver-1")
+        #expect(drive.versions == ["ver-1"])
     }
 
     @Test func aSheetClosedWhileItDeletesStopsBeforeTheNext() async throws {

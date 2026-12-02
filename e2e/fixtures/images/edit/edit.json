@@ -6343,6 +6343,10 @@
             "animated": false
         },
         {
+            "file": "animated/many-chunks.png",
+            "animated": true
+        },
+        {
             "file": "photo.jpg",
             "animated": false
         },

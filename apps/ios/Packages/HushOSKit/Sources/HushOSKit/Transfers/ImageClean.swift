@@ -83,10 +83,12 @@ public enum ImageClean {
         return try ImageConvert.convert(bytes, format: format, longest: nil, strip: true, maxPixels: ImageConvert.limits.maxPixels, check: check)
     }
 
-    /* Whether ImageIO finds more than one picture in the bytes: an animated GIF, PNG or WebP, a HEIF sequence. */
+    /*
+     * Whether the bytes hold more than one picture: the image editor's own check (ImageIO's frame count, a WebP's
+     * animation flag or frames, a PNG's acTL; a walk past its bound answers yes), so cleaning and editing refuse alike.
+     */
     static func isAnimated(_ bytes: Data) -> Bool {
-        guard let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return false }
-        return CGImageSourceGetCount(source) > 1
+        ImageEditing.isAnimated(bytes, source: CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary))
     }
 
     /*
@@ -201,6 +203,10 @@ public enum ImageClean {
 
     public static func purgeWords(_ name: String) -> String {
         "“\(name)” was saved without location and camera details, but its earlier versions couldn’t all be deleted, so nothing was shared. Delete them from Versions, then try again."
+    }
+
+    public static func purgeUnsupportedWords(_ name: String) -> String {
+        "“\(name)” was saved without location and camera details, but this server can’t yet delete its earlier versions safely, so nothing was deleted or shared. Whoever runs it needs to update HushOS."
     }
 
     public static func unknownVersionWords(_ name: String) -> String {
@@ -346,6 +352,7 @@ public enum ImageClean {
                                         discard: { version, current in try await drive.discard(version, of: landed, whileCurrent: current) })
         let purged = await ImageSave.purge(keeping: kept, history: history, stillOn: { !Task.isCancelled })
         try Task.checkCancellation()
+        if purged == .unsupported { throw ImageConvertRefused(purgeUnsupportedWords(name)) }
         guard purged == .deleted else { throw ImageConvertRefused(purgeWords(name)) }
         let left = try await drive.versions(of: landed)
         guard left.count == 1, left[0].id == kept, left[0].current else { throw ImageConvertRefused(purgeWords(name)) }

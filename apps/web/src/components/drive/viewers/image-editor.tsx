@@ -196,6 +196,8 @@ export const imageEditorWords = {
     purged: 'Saved. Earlier versions deleted.',
     purgeLeft: 'Saved. An earlier version couldn’t be deleted: delete it from Versions.',
     purgeLeftTitle: 'The original is still in this file’s history',
+    purgeUnsupported:
+        'Saved. This server can’t yet delete earlier versions only while yours is the newest, so nothing was deleted: delete them from Versions. Whoever runs it needs to update HushOS.',
     ok: 'OK',
     staleTitle: 'This file changed',
     staleText:
@@ -366,7 +368,8 @@ export function ImageEditor({
         ops: EditOp[];
     } | null>(null);
     /* A Replace and delete whose save landed and whose purge didn't finish: said until acknowledged. */
-    const [purgeNote, setPurgeNote] = useState(false);
+    /* What the person is told when the original stays in the history; null while nothing is. */
+    const [purgeNote, setPurgeNote] = useState<string | null>(null);
     /* Replace and delete the original, to confirm: why, and (after a stale save) whose version it goes on top of. */
     const [confirming, setConfirming] = useState<{
         reason: Exclude<SaveQuestion, null>;
@@ -743,8 +746,12 @@ export function ImageEditor({
                     // Saved, but the original may still be in Versions: the editor stays, and says so,
                     // until the person acknowledges it; a close waiting on this save doesn't go on.
                     purgeComplete = false;
-                    setStatus(imageEditorWords.purgeLeft);
-                    setPurgeNote(true);
+                    const words =
+                        purged?.status === 'unsupported'
+                            ? imageEditorWords.purgeUnsupported
+                            : imageEditorWords.purgeLeft;
+                    setStatus(words);
+                    setPurgeNote(words);
                 }
             } catch (error) {
                 if (!live(taken)) return;
@@ -801,7 +808,7 @@ export function ImageEditor({
         confirmTheirs ||
         resizing !== null ||
         texting !== null ||
-        purgeNote;
+        purgeNote !== null;
     const keys = phase.kind === 'editing' && !dialogOpen;
     useHotkey('Mod+S', () => requestSave(), { enabled: keys });
     useHotkey('Enter', () => applyCropNow.current(), { enabled: keys && tool === 'crop' });
@@ -1363,16 +1370,17 @@ export function ImageEditor({
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
-            <AlertDialog open={purgeNote} onOpenChange={(open) => !open && setPurgeNote(false)}>
+            <AlertDialog
+                open={purgeNote !== null}
+                onOpenChange={(open) => !open && setPurgeNote(null)}
+            >
                 <AlertDialogContent>
                     <AlertDialogHeader>
                         <AlertDialogTitle>{imageEditorWords.purgeLeftTitle}</AlertDialogTitle>
-                        <AlertDialogDescription>
-                            {imageEditorWords.purgeLeft}
-                        </AlertDialogDescription>
+                        <AlertDialogDescription>{purgeNote}</AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
-                        <Button onClick={() => setPurgeNote(false)}>{imageEditorWords.ok}</Button>
+                        <Button onClick={() => setPurgeNote(null)}>{imageEditorWords.ok}</Button>
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>

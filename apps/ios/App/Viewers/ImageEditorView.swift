@@ -69,6 +69,7 @@ struct ImageEditorScreen: View {
     private var undone: [ImageEditOp] { list.undone }
     /* "Saved. An earlier version couldn’t be deleted…" is up, and whether a close waits on its OK. */
     @State private var purgeNotice = false
+    @State private var purgeNoticeWords = ImageEditing.savedNotPurged
     @State private var closeAfterNotice = false
     /* The operations as last opened or saved: anything else is a change. */
     /* The session's saves: the list as last saved, whether one has landed, and whether a HEIC is still written to (ImageSaveState). */
@@ -239,7 +240,7 @@ struct ImageEditorScreen: View {
             Text(EditorWords.leaveText(shown.name))
         }
         // Replace and delete saved, but an earlier version is still in the history: said until acknowledged.
-        .alert(ImageEditing.savedNotPurged, isPresented: $purgeNotice) {
+        .alert(purgeNoticeWords, isPresented: $purgeNotice) {
             Button(ImageWords.ok) {
                 saveState.acknowledged()
                 revision += 1
@@ -988,7 +989,9 @@ struct ImageEditorScreen: View {
             case .stale(let current): showStale(current, .replace(reason))
             case .saved(let landed, let versionId):
                 landedVersion(landed, versionId: versionId, session: using, operations: operations)
-                status = purge == .deleted ? ImageEditing.savedPurged : ImageEditing.savedNotPurged
+                status = purge == .deleted ? ImageEditing.savedPurged
+                    : purge == .unsupported ? ImageEditing.savedServerTooOld : ImageEditing.savedNotPurged
+                purgeNoticeWords = purge == .unsupported ? ImageEditing.savedServerTooOld : ImageEditing.savedNotPurged
                 // The upload is saved whatever the purge did; an earlier version left is said in an alert the person
                 // acknowledges, and the editor doesn't close before that.
                 saveState.purged(purge)

@@ -41,6 +41,8 @@ const server = vi.hoisted(() => ({
     stuck: new Set<string>(),
     discarded: [] as string[],
     whileCurrent: [] as (string | undefined)[],
+    // A server from before held deletes: their route answers 404 (not its own "no such version").
+    fromBefore: false,
     onDiscard: null as (() => void) | null,
 }));
 vi.mock('@/lib/drive/drive', () => ({
@@ -59,6 +61,11 @@ vi.mock('@/lib/drive/drive', () => ({
         discardVersion: async (_node: unknown, id: string, whileCurrent?: string) => {
             server.discarded.push(id);
             server.whileCurrent.push(whileCurrent);
+            if (server.fromBefore)
+                throw Object.assign(new Error('Please try again.'), {
+                    status: 404,
+                    code: 'unavailable',
+                });
             server.onDiscard?.();
             // As the server does: refused stale once `whileCurrent` isn't current (checked under the
             // file's lock), the current version is never deleted, a stuck one refuses.
@@ -143,8 +150,15 @@ vi.mock('@/lib/tools/run', async () => {
     };
 });
 
-const { cleanForSharing, CLEAN_STALE, PURGE_INCOMPLETE, VERSION_UNKNOWN, ANIMATED, MOTION } =
-    await import('./clean-copy');
+const {
+    cleanForSharing,
+    CLEAN_STALE,
+    PURGE_INCOMPLETE,
+    PURGE_UNSUPPORTED,
+    VERSION_UNKNOWN,
+    ANIMATED,
+    MOTION,
+} = await import('./clean-copy');
 const { ToolCancelled } = await import('@/lib/tools/run');
 
 const photo = (name: string, mime: string | null = null, version = 'v-original') =>
@@ -197,6 +211,7 @@ beforeEach(() => {
     server.discarded = [];
     server.onDiscard = null;
     server.whileCurrent = [];
+    server.fromBefore = false;
 });
 
 describe('which images offer it, and the copy’s name', () => {
@@ -453,6 +468,16 @@ describe('replace and delete the original', () => {
         expect(server.discarded).toHaveLength(2);
         expect(server.versions.map((version) => version.id)).toContain(server.discarded[1]);
         expect(server.versions).toHaveLength(4);
+    });
+
+    test('a server from before held deletes: nothing deleted or shared, and it says why', async () => {
+        server.versions = versions('v-a', 'v-b');
+        server.fromBefore = true;
+        await expect(
+            cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
+        ).rejects.toThrow(PURGE_UNSUPPORTED('IMG.jpg'));
+        expect(server.discarded).toHaveLength(1);
+        expect(server.versions).toHaveLength(3);
     });
 
     test('a sheet closed while it deletes stops before the next deletion, and nothing is shared', async () => {

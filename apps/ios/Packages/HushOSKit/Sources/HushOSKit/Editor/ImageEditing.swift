@@ -112,7 +112,7 @@ public enum ImageEditing {
         func byte(_ at: Int) -> Int { Int(bytes[start + at]) }
         var types: [String] = []
         var at = 12
-        while at + 8 <= bytes.count, types.count < 4_096 {
+        while at + 8 <= bytes.count, types.count < chunkBound {
             let length = byte(at + 4) | byte(at + 5) << 8 | byte(at + 6) << 16 | byte(at + 7) << 24
             // A chunk whose declared payload runs past the end isn't one: the walk stops before it.
             guard at + 8 + length <= bytes.count else { break }
@@ -124,7 +124,9 @@ public enum ImageEditing {
 
     /*
      * An image with more than one frame (an animated WebP or PNG, an image sequence): a save keeps one frame, so it
-     * isn't edited. Known by ImageIO's frame count, a WebP's VP8X animation flag or ANMF frames, a PNG's acTL chunk.
+     * isn't edited (nor cleaned for sharing). Known by ImageIO's frame count, a WebP's VP8X animation flag or ANMF
+     * frames, a PNG's acTL chunk. A chunk walk that reaches its bound before it could tell answers yes: refused, never
+     * taken for a still.
      */
     static func isAnimated(_ bytes: Data, source: CGImageSource?) -> Bool {
         if let source, CGImageSourceGetCount(source) > 1 { return true }
@@ -133,13 +135,20 @@ public enum ImageEditing {
             let start = bytes.startIndex
             if bytes.count >= 21, String(decoding: bytes[(start + 12)..<(start + 16)], as: UTF8.self) == "VP8X",
                bytes[start + 20] & 0x02 != 0 { return true }
-            return webpChunks(bytes).contains { $0 == "ANIM" || $0 == "ANMF" }
+            let chunks = webpChunks(bytes)
+            return chunks.count >= chunkBound || chunks.contains { $0 == "ANIM" || $0 == "ANMF" }
         case .png:
-            return pngChunks(bytes).contains("acTL")
+            let chunks = pngChunks(bytes)
+            if chunks.contains("acTL") { return true }
+            // The walk stopped at its bound, short of the image data: it can't tell, so it says yes.
+            return chunks.count >= chunkBound && chunks.last != "IDAT" && chunks.last != "IEND"
         default:
             return false
         }
     }
+
+    /* How many chunks a walk reads. */
+    static let chunkBound = 4_096
 
     /* A PNG's chunk types before its image data (where acTL must come), by declared length, bounded. */
     static func pngChunks(_ bytes: Data) -> [String] {
@@ -147,7 +156,7 @@ public enum ImageEditing {
         func byte(_ at: Int) -> Int { Int(bytes[start + at]) }
         var types: [String] = []
         var at = 8
-        while at + 12 <= bytes.count, types.count < 4_096 {
+        while at + 12 <= bytes.count, types.count < chunkBound {
             let type = String(decoding: bytes[(start + at + 4)..<(start + at + 8)], as: UTF8.self)
             types.append(type)
             if type == "IDAT" || type == "IEND" { break }
@@ -518,6 +527,8 @@ extension ImageEditing {
 
     public static let savedPurged = "Saved. Earlier versions deleted."
     public static let savedNotPurged = "Saved. An earlier version couldn’t be deleted: delete it from Versions."
+    public static let savedServerTooOld =
+        "Saved. This server can’t yet delete earlier versions only while yours is the newest, so nothing was deleted: delete them from Versions. Whoever runs it needs to update HushOS."
 }
 
 /*
@@ -567,7 +578,7 @@ public struct ImageSaveState: Equatable, Sendable {
      */
     public private(set) var owesPurgeNotice = false
 
-    public mutating func purged(_ purge: ImagePurge?) { owesPurgeNotice = purge == .notAll }
+    public mutating func purged(_ purge: ImagePurge?) { owesPurgeNotice = purge == .notAll || purge == .unsupported }
     public mutating func acknowledged() { owesPurgeNotice = false }
 
     /* What a close does now: tell about an unfinished purge first, ask about unsaved changes, or close. */
@@ -634,6 +645,8 @@ public struct ImageEditList: Equatable, Sendable {
 public enum ImagePurge: Sendable, Equatable {
     case deleted
     case notAll
+    /* The server is from before deletes held to a version (404 on their route): nothing was deleted. */
+    case unsupported
 }
 
 public enum ImageSave {
@@ -734,22 +747,28 @@ public enum ImageSave {
     /*
      * Every earlier version deleted, as the Versions screen deletes one, each only while `versionId` (the version the
      * save just made) is current: nothing when the listing names another current, and no more once the server answers
-     * that another is (`stale`). A version that won't go is `notAll`.
+     * that another is (`stale`), or that it has no such delete (a server from before them: `unsupported`, nothing
+     * deleted). A version that won't go for any other reason leaves the rest to go on; then the history is read again,
+     * and a delete that landed with its answer lost counts as done: only `versionId` left, and current, is `deleted`.
      */
     public static func purge(keeping versionId: String, history: History, stillOn: @Sendable () async -> Bool = { true }) async -> ImagePurge {
         guard let listed = try? await history.versions(), listed.first(where: \.current)?.id == versionId else { return .notAll }
-        var purge = ImagePurge.deleted
+        var failed = false
         for earlier in listed where !earlier.current && earlier.status == "ready" {
             guard await stillOn() else { return .notAll }
             do {
                 try await history.discard(earlier, versionId)
             } catch DriveAPIError.stale {
                 return .notAll
+            } catch is HeldDeleteUnsupported {
+                return .unsupported
             } catch {
-                purge = .notAll
+                failed = true
             }
         }
-        return purge
+        guard failed else { return .deleted }
+        guard await stillOn(), let now = try? await history.versions() else { return .notAll }
+        return now.count == 1 && now[0].id == versionId && now[0].current ? .deleted : .notAll
     }
 
     /*
