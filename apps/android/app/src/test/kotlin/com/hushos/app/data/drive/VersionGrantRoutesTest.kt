@@ -22,14 +22,15 @@ class VersionGrantRoutesTest {
     @After
     fun stop() { http?.stop(0) }
 
-    private fun serverFromBefore(): DriveApi {
+    /* `unknown`: what it answers a route it doesn't have (a bare 404, or the 501 `unsupported` of servers since). */
+    private fun serverFromBefore(unknown: Pair<Int, String> = 404 to "NOT_FOUND"): DriveApi {
         val made = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         made.createContext("/") { exchange ->
             val path = exchange.requestURI.path
             asked += path
             val plain = Regex("^/api/drive/nodes/[^/]+/(shares|links)$").matches(path)
             val (code, text) = when {
-                !plain -> 404 to "NOT_FOUND"
+                !plain -> unknown
                 path.endsWith("/shares") -> 200 to JSONObject().put("share", JSONObject()).toString()
                 else -> 200 to JSONObject().put("link", JSONObject()).toString()
             }
@@ -57,8 +58,14 @@ class VersionGrantRoutesTest {
     /* Replace and delete's purge: each delete held to the saved version on its own route, which a server from before lacks. */
     @Test
     fun aHeldDeleteOnAServerFromBeforeDeletesNothingAndIsToldApart() {
-        val api = serverFromBefore()
-        assertThrows(HeldDeleteUnsupported::class.java) { api.discardVersion("v-old", "3e0c6aac-0d8c-4577-b886-e9862ef4df13", whileCurrent = "v-saved") }
-        assertEquals(listOf("/api/drive/versions/v-old/beneath/v-saved"), asked.toList())
+        for (unknown in listOf(404 to "NOT_FOUND", 501 to JSONObject().put("code", "unsupported").put("message", "This server does not offer that yet.").toString())) {
+            asked.clear()
+            http?.stop(0)
+            val api = serverFromBefore(unknown)
+            assertThrows("${unknown.first}", HeldDeleteUnsupported::class.java) {
+                api.discardVersion("v-old", "3e0c6aac-0d8c-4577-b886-e9862ef4df13", whileCurrent = "v-saved")
+            }
+            assertEquals(listOf("/api/drive/versions/v-old/beneath/v-saved"), asked.toList())
+        }
     }
 }

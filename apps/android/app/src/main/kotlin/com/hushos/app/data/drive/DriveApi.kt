@@ -250,9 +250,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
             val body = runCatching { JSONObject(text) }.getOrNull()
             val message = body?.optString("message")
             val code = body?.optString("code")?.ifEmpty { null }
-            // A delete held to a version, refused 404 by something other than its own "no such version": a server from before
-            // the route, which deleted nothing.
-            if (status == 404 && connection.url.path.contains("/beneath/") && code != "not-found") throw HeldDeleteUnsupported()
+            // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported` for a
+            // Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
+            if (connection.url.path.contains("/beneath/") && (status == 501 || (status == 404 && code != "not-found"))) throw HeldDeleteUnsupported()
             if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message)
             if (code == "bad-signature") onBadSignature()
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data"))

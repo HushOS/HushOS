@@ -73,18 +73,36 @@ function gif(bytes: Uint8Array) {
 /* The part of a HEIF file's ftyp box whose brands are read; a longer brand list answers yes. */
 const BRANDS_READ = 256;
 
+/*
+ * A box's size and header length at `at`, as heif.ts reads them: 1 means a 64-bit size follows the
+ * type, 0 runs to the end of the file. Null when the size can't be established (cut short, or past
+ * what a number here holds): the caller then can't tell, and answers yes.
+ */
+function boxAt(bytes: Uint8Array, at: number) {
+    const size = be32(bytes, at);
+    if (size === 1) {
+        if (at + 16 > bytes.length) return null;
+        const wide = be32(bytes, at + 8) * 2 ** 32 + be32(bytes, at + 12);
+        return Number.isSafeInteger(wide) ? { size: wide, header: 16 } : null;
+    }
+    if (size === 0) return { size: bytes.length - at, header: 8 };
+    return { size, header: 8 };
+}
+
 function heif(bytes: Uint8Array) {
-    const box = be32(bytes, 0);
-    if (box > BRANDS_READ) return true;
-    const brands = ascii(bytes, 8, Math.max(0, Math.min(box, bytes.length) - 8));
+    const ftyp = boxAt(bytes, 0);
+    if (!ftyp || ftyp.size > BRANDS_READ) return true;
+    const end = Math.min(ftyp.size, bytes.length);
+    const brands = ascii(bytes, ftyp.header, Math.max(0, end - ftyp.header));
     if (/msf1|hevs|avis/.test(brands)) return true;
     let at = 0;
     for (let seen = 0; at + 8 <= bytes.length; seen++) {
         if (seen === 1024) return true;
-        const size = be32(bytes, at);
+        const box = boxAt(bytes, at);
+        if (!box) return true;
         if (ascii(bytes, at + 4, 4) === 'moov') return true;
-        if (size < 8) return false;
-        at += size;
+        if (box.size < box.header) return false;
+        at += box.size;
     }
     return false;
 }

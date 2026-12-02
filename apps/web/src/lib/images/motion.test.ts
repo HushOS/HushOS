@@ -77,3 +77,23 @@ test('a HEIF brand list longer than the part read is refused, never taken for a 
     expect(isAnimated(ftyp('heic', ...Array<string>(60).fill('mif1')))).toBe(false);
     expect(isAnimated(ftyp('heic', ...Array<string>(70).fill('mif1'), 'msf1'))).toBe(true);
 });
+
+test('a HEIF ftyp box with a 64-bit size is read as one, and refused when its size can’t be told', () => {
+    // size 1, then the real size in 64 bits after the type: the brands start 16 bytes in.
+    const wide = (high: number, low: number, ...brands: string[]) => {
+        const body = ascii(['heic', '\0\0\0\0', ...brands].join(''));
+        const made = new Uint8Array(16 + body.length);
+        const view = new DataView(made.buffer);
+        view.setUint32(0, 1);
+        made.set(ascii('ftyp'), 4);
+        view.setUint32(8, high);
+        view.setUint32(12, low);
+        made.set(body, 16);
+        return made;
+    };
+    expect(isAnimated(wide(0, 16 + 4 * 4, 'mif1', 'msf1'))).toBe(true);
+    expect(isAnimated(wide(0, 16 + 4 * 3, 'mif1'))).toBe(false);
+    // Too large to hold, or cut short before its size: can't be told, refused.
+    expect(isAnimated(wide(0x00400000, 0, 'mif1'))).toBe(true);
+    expect(isAnimated(wide(0, 16 + 4 * 3, 'mif1').subarray(0, 12))).toBe(true);
+});

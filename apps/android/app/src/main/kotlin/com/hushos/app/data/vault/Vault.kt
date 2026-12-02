@@ -812,7 +812,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * halves of this account's identity), and the share goes in the ledger once the server took it. A changed account
      * throws AccountChanged: nothing is shared.
      */
-    fun share(item: Opened, pin: ContactPin, role: String): ShareResult = share(item, checkGrantee(pin), role)
+    fun share(item: Opened, pin: ContactPin, role: String): ShareResult {
+        // Refused in a family folder before anyone is looked up: nothing about the share leaves the phone.
+        refuseFamilyWrite(item.node.workspaceId)
+        return share(item, checkGrantee(pin), role)
+    }
 
     /* The contact's served keys checked against the pin and the guard; a changed account throws AccountChanged. */
     fun checkGrantee(pin: ContactPin): CheckedGrantee {

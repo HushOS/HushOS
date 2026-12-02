@@ -119,14 +119,15 @@ export async function purgeEarlierVersions(
     return { status: 'partial', deleted, left };
 }
 
-/* A server without the held delete's route: a 404 that isn't the route's own "no such version". */
+/*
+ * A server without the held delete's route: its 501 for a Drive route it doesn't define (`unsupported`,
+ * every server since such routes answered so), or an older one's 404 that isn't the route's own "no
+ * such version".
+ */
 function isTooOld(error: unknown) {
-    return (
-        typeof error === 'object' &&
-        error !== null &&
-        (error as { status?: unknown }).status === 404 &&
-        (error as { code?: unknown }).code !== 'not-found'
-    );
+    if (typeof error !== 'object' || error === null) return false;
+    const { status, code } = error as { status?: unknown; code?: unknown };
+    return status === 501 || (status === 404 && code !== 'not-found');
 }
 
 /* The server's refusal of a delete whose `whileCurrent` is no longer current. */

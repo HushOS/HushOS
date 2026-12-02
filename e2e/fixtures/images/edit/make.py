@@ -28,6 +28,7 @@ import json
 import os
 import subprocess
 import sys
+import zlib
 
 from PIL import Image, ImageDraw, PngImagePlugin
 

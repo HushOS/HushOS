@@ -1302,8 +1302,10 @@ extension OnFakeDrive {
             let photo = try #require(await vault.item(family.photo.id))
             #expect(await ImageSave.purge(keeping: current.id, history: .vault(vault, file: photo)) == .deleted)
             #expect(try await vault.versions(of: family.photo.id).map(\.id) == [current.id])
-            let sent = server.sent("/api/drive/versions/\(older.id)", method: "DELETE")
-            #expect(sent.first?["whileCurrent"] as? String == current.id && sent.first?["workspaceId"] as? String == family.workspaceId)
+            // Held to the current version on its own route, never the plain one.
+            let sent = server.sent("/api/drive/versions/\(older.id)/beneath/\(current.id)", method: "DELETE")
+            #expect(sent.count == 1 && sent.first?["workspaceId"] as? String == family.workspaceId)
+            #expect(server.sent("/api/drive/versions/\(older.id)", method: "DELETE").isEmpty)
 
             // The folder becomes read only here: the purge sends nothing.
             server.earlier[family.photo.id] = [oldest]

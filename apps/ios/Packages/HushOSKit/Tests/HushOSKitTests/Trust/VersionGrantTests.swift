@@ -61,8 +61,11 @@ struct VersionGrantTests {
     }
 
     /* Replace and delete's purge: a delete held to the saved version, on its own route; a server from before has none. */
-    @Test func aHeldDeleteOnAServerFromBeforeDeletesNothingAndIsToldApart() async throws {
-        let server = GrantServer(versioned: false)
+    @Test(arguments: [501, 404])
+    func aHeldDeleteOnAServerFromBeforeDeletesNothingAndIsToldApart(_ status: Int) async throws {
+        // A server from before answers a Drive route it doesn't define 501 `unsupported`; an older one, a bare 404.
+        let server = GrantServer(versioned: false, unknown: status == 501 ? (501, ["code": "unsupported", "message": "This server does not offer that yet."])
+                                                                          : (404, ["message": "NOT_FOUND"]))
         let (vault, _, _) = try await setUp(server)
         await #expect(throws: HeldDeleteUnsupported.self) {
             try await vault.api.discardVersion("v-old", workspaceId: workspace, whileCurrent: "v-saved")
@@ -112,12 +115,17 @@ final class GrantServer: @unchecked Sendable {
     }
 
     let versioned: Bool
+    /* What it answers a route it doesn't have. */
+    let unknown: (Int, [String: Any])
     private let lock = NSLock()
     private(set) var paths: [String] = []
     private(set) var granted: [String] = []
     private(set) var linkIds: [String] = []
 
-    init(versioned: Bool) { self.versioned = versioned }
+    init(versioned: Bool, unknown: (Int, [String: Any]) = (404, ["message": "NOT_FOUND"])) {
+        self.versioned = versioned
+        self.unknown = unknown
+    }
 
     func answer(_ request: URLRequest, body: [String: Any]) -> (Int, Any) {
         lock.lock()
@@ -129,7 +137,7 @@ final class GrantServer: @unchecked Sendable {
         if request.httpMethod == "DELETE", versioned, path.contains("/beneath/") {
             return (404, ["code": "not-found", "message": "This version no longer exists."])
         }
-        guard request.httpMethod == "POST", versioned || !isVersion else { return (404, ["message": "NOT_FOUND"]) }
+        guard request.httpMethod == "POST", versioned || !isVersion else { return unknown }
         if path.hasSuffix("/shares") {
             granted.append("share")
             return (200, ["share": [
@@ -145,7 +153,7 @@ final class GrantServer: @unchecked Sendable {
                 "createdAt": "2026-12-02T00:00:00.000Z", "secretEnvelope": body["secretEnvelope"] ?? NSNull(), "kdfVersion": 1,
             ]])
         }
-        return (404, ["message": "NOT_FOUND"])
+        return unknown
     }
 }
 

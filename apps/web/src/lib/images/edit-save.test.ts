@@ -179,8 +179,11 @@ function bench() {
     const versions: VersionsClient & {
         refuse: Set<string>;
         onDelete?: () => void;
-        /* A server from before held deletes: their route answers 404 (not its own "no such version"). */
-        fromBefore?: boolean;
+        /*
+         * A server from before held deletes: its 501 `unsupported` for a Drive route it doesn't define, or
+         * an older one's bare 404 (not the route's own "no such version").
+         */
+        fromBefore?: { status: 404 | 501; code: string };
         /* Deletes that land but whose answer is lost on the way back. */
         loseAnswer: Set<string>;
         asked: string[];
@@ -197,10 +200,7 @@ function bench() {
         async discardVersion(node, versionId, whileCurrent) {
             versions.asked.push(versionId);
             if (versions.fromBefore && whileCurrent !== undefined)
-                throw Object.assign(new Error('Please try again.'), {
-                    status: 404,
-                    code: 'unavailable',
-                });
+                throw Object.assign(new Error('Please try again.'), versions.fromBefore);
             if (versions.refuse.has(versionId)) throw new Error('refused');
             const stored = files.get(node.id)!;
             // As the server decides it, in the delete's own transaction.
@@ -387,16 +387,22 @@ describe('Replace and delete against what the server does', () => {
         return { b, id, file };
     }
 
-    test('a server from before held deletes deletes nothing, and nothing more is asked', async () => {
-        const { b, id, file } = threeVersions();
-        b.versions.fromBefore = true;
-        expect(await purgeEarlierVersions(b.versions, file, 'v-saved')).toEqual({
-            status: 'unsupported',
-        });
-        expect(b.versions.asked).toHaveLength(1);
-        expect(b.deleted).toEqual([]);
-        expect(b.files.get(id)!.versions).toHaveLength(3);
-    });
+    test.each([
+        { status: 501, code: 'unsupported' },
+        { status: 404, code: 'unavailable' },
+    ] as const)(
+        'a server from before held deletes ($status) deletes nothing, and nothing more is asked',
+        async (answer) => {
+            const { b, id, file } = threeVersions();
+            b.versions.fromBefore = answer;
+            expect(await purgeEarlierVersions(b.versions, file, 'v-saved')).toEqual({
+                status: 'unsupported',
+            });
+            expect(b.versions.asked).toHaveLength(1);
+            expect(b.deleted).toEqual([]);
+            expect(b.files.get(id)!.versions).toHaveLength(3);
+        },
+    );
 
     test('a delete that landed but lost its answer counts, once the history shows it gone', async () => {
         const { b, id, file } = threeVersions();

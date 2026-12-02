@@ -167,9 +167,10 @@ public final class DriveAPI: Sendable {
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
-            // A delete held to a version, refused 404 by something other than its own "no such version": a server from
-            // before the route, which deleted nothing.
-            if status == 404, request.url?.path.contains("/beneath/") == true, body?["code"] as? String != "not-found" {
+            // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported`
+            // for a Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
+            if request.url?.path.contains("/beneath/") == true,
+               status == 501 || (status == 404 && body?["code"] as? String != "not-found") {
                 throw HeldDeleteUnsupported()
             }
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }

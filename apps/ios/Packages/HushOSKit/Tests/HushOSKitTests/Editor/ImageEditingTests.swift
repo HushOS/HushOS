@@ -783,6 +783,16 @@ final class VersionDeleteProtocol: URLProtocol {
         // refused with the words; every still one that it takes opens.
         // More chunks before acTL than the walk reads: without ImageIO's count, the walk's bound must still say yes.
         #expect(ImageEditing.isAnimated(try EditFixture.data("animated/many-chunks.png"), source: nil))
+        // A still WebP of exactly as many chunks as the walk reads, ending at the file's end, is a still; one more
+        // chunk and the walk can't tell, so it says yes.
+        func webp(chunks: Int) -> Data {
+            var body = Data("WEBP".utf8)
+            for _ in 0 ..< chunks { body += Data("JUNK".utf8) + Data([0, 0, 0, 0]) }
+            var size = UInt32(body.count).littleEndian
+            return Data("RIFF".utf8) + Data(bytes: &size, count: 4) + body
+        }
+        #expect(!ImageEditing.isAnimated(webp(chunks: ImageEditing.chunkBound), source: nil))
+        #expect(ImageEditing.isAnimated(webp(chunks: ImageEditing.chunkBound + 1), source: nil))
         let rows = EditFixture.table["animated"] as! [[String: Any]]
         #expect(rows.count >= 6)
         for row in rows {

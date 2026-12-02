@@ -99,27 +99,29 @@ public enum ImageEditing {
     }
 
     /* A WebP whose image is VP8L (lossless): saved lossless again. A lossy one (VP8) is saved lossy at 92. */
-    static func isLosslessWebp(_ bytes: Data) -> Bool { webpChunks(bytes).first { $0 == "VP8L" || $0 == "VP8 " } == "VP8L" }
+    static func isLosslessWebp(_ bytes: Data) -> Bool { webpChunks(bytes).types.first { $0 == "VP8L" || $0 == "VP8 " } == "VP8L" }
 
     /*
      * A WebP's chunk types in order, walked through the whole file by each header's declared length (an ICC
      * profile or metadata may come before the image), never reading a payload, and stopping at a length that runs
      * past the end or after 4,096 chunks.
      */
-    static func webpChunks(_ bytes: Data) -> [String] {
-        guard bytes.count >= 12 else { return [] }
+    /* A WebP's chunk types, by declared length, bounded; `more` when the bound stopped it with another header left. */
+    static func webpChunks(_ bytes: Data) -> (types: [String], more: Bool) {
+        guard bytes.count >= 12 else { return ([], false) }
         let start = bytes.startIndex
         func byte(_ at: Int) -> Int { Int(bytes[start + at]) }
         var types: [String] = []
         var at = 12
-        while at + 8 <= bytes.count, types.count < chunkBound {
+        while at + 8 <= bytes.count {
+            if types.count == chunkBound { return (types, true) }
             let length = byte(at + 4) | byte(at + 5) << 8 | byte(at + 6) << 16 | byte(at + 7) << 24
             // A chunk whose declared payload runs past the end isn't one: the walk stops before it.
             guard at + 8 + length <= bytes.count else { break }
             types.append(String(decoding: bytes[(start + at)..<(start + at + 4)], as: UTF8.self))
             at += 8 + length + (length & 1)
         }
-        return types
+        return (types, false)
     }
 
     /*
@@ -135,13 +137,12 @@ public enum ImageEditing {
             let start = bytes.startIndex
             if bytes.count >= 21, String(decoding: bytes[(start + 12)..<(start + 16)], as: UTF8.self) == "VP8X",
                bytes[start + 20] & 0x02 != 0 { return true }
-            let chunks = webpChunks(bytes)
-            return chunks.count >= chunkBound || chunks.contains { $0 == "ANIM" || $0 == "ANMF" }
+            let walk = webpChunks(bytes)
+            // Stopped at its bound with another chunk still to read: it can't tell, so it says yes.
+            return walk.more || walk.types.contains { $0 == "ANIM" || $0 == "ANMF" }
         case .png:
-            let chunks = pngChunks(bytes)
-            if chunks.contains("acTL") { return true }
-            // The walk stopped at its bound, short of the image data: it can't tell, so it says yes.
-            return chunks.count >= chunkBound && chunks.last != "IDAT" && chunks.last != "IEND"
+            let walk = pngChunks(bytes)
+            return walk.more || walk.types.contains("acTL")
         default:
             return false
         }
@@ -151,19 +152,21 @@ public enum ImageEditing {
     static let chunkBound = 4_096
 
     /* A PNG's chunk types before its image data (where acTL must come), by declared length, bounded. */
-    static func pngChunks(_ bytes: Data) -> [String] {
+    static func pngChunks(_ bytes: Data) -> (types: [String], more: Bool) {
         let start = bytes.startIndex
         func byte(_ at: Int) -> Int { Int(bytes[start + at]) }
         var types: [String] = []
         var at = 8
-        while at + 12 <= bytes.count, types.count < chunkBound {
+        while at + 12 <= bytes.count {
+            // Stopped at its bound with another header left, short of the image data.
+            if types.count == chunkBound { return (types, true) }
             let type = String(decoding: bytes[(start + at + 4)..<(start + at + 8)], as: UTF8.self)
             types.append(type)
             if type == "IDAT" || type == "IEND" { break }
             let length = byte(at) << 24 | byte(at + 1) << 16 | byte(at + 2) << 8 | byte(at + 3)
             at += 12 + length
         }
-        return types
+        return (types, false)
     }
 
     /* Whether the photo carries a location, as the core finds it (EXIF GPS, XMP, IPTC, PNG and WebP metadata): never ImageIO's own reading. */

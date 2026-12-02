@@ -316,7 +316,9 @@ extension Vault {
      */
     @discardableResult
     public func share(_ item: Opened, with pin: ContactPin, role: String) async throws -> SharedWith {
-        try await share(item, to: try await checkGrantee(pin), role: role)
+        // Refused in a family folder before anyone is looked up: nothing about the share leaves the phone.
+        try refuseFamilyWrite(item.node.workspaceId)
+        return try await share(item, to: try await checkGrantee(pin), role: role)
     }
 
     /* The contact's served keys checked against the pin and the guard; a changed account throws `AccountChangedError`. */
