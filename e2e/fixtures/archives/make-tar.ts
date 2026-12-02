@@ -722,6 +722,72 @@ function badSizeTarGz() {
     return out;
 }
 
+/* basic.tar as multi.tar.gz cuts it, its middle member's deflate data replaced: its CRC and size still right. */
+function middleMember(deflated: (bytes: Uint8Array) => Uint8Array) {
+    const all = basicTar();
+    const middle = all.subarray(700, 3_000);
+    const trailer = new Uint8Array(8);
+    new DataView(trailer.buffer).setUint32(0, crc32(middle), true);
+    new DataView(trailer.buffer).setUint32(4, middle.length, true);
+    return concat([
+        gzip(all.subarray(0, 700)),
+        Uint8Array.from([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3]),
+        deflated(middle),
+        trailer,
+        gzip(all.subarray(3_000)),
+    ]);
+}
+
+/* A stored block whose length isn't what its complement says. zlib refuses it; fflate read the length alone. */
+const memberStoredTarGz = () =>
+    middleMember((bytes) =>
+        concat([
+            Uint8Array.from([1, bytes.length & 0xff, bytes.length >> 8, 0, 0]),
+            new Uint8Array(bytes),
+        ]),
+    );
+
+/*
+ * A block of literals alone, in codes of its own, whose distance codes don't add up (two of two
+ * bits, of four). Nothing uses them, so a reader that doesn't count them brings out the right
+ * bytes, as fflate did; zlib refuses the block ("invalid distances set").
+ */
+const memberTablesTarGz = () =>
+    middleMember((bytes) => {
+        const out: number[] = [];
+        let used = 0;
+        const bit = (value: number) => {
+            if (used % 8 === 0) out.push(0);
+            out[out.length - 1]! |= value << (used++ % 8);
+        };
+        // A number goes lowest bit first, a code highest bit first.
+        const number = (value: number, width: number) => {
+            for (let i = 0; i < width; i++) bit((value >> i) & 1);
+        };
+        const code = (value: number, width: number) => {
+            for (let i = width - 1; i >= 0; i--) bit((value >> i) & 1);
+        };
+        // The last block, with codes of its own: 257 literals and lengths, 2 distances, 16 code lengths.
+        number(1, 1);
+        number(2, 2);
+        number(257 - 257, 5);
+        number(2 - 1, 5);
+        number(16 - 4, 4);
+        // The lengths of the codes the next lengths are written in, in deflate's order: 8 in one bit, 2 and 9 in two.
+        const order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2];
+        for (const length of order)
+            number(length === 8 ? 1 : length === 2 || length === 9 ? 2 : 0, 3);
+        // Bytes 0 to 254 in eight bits, 255 and the end in nine: whole. Two distances in two bits: not.
+        for (let i = 0; i < 255; i++) code(0b0, 1);
+        for (let i = 0; i < 2; i++) code(0b11, 2);
+        for (let i = 0; i < 2; i++) code(0b10, 2);
+        for (const byte of bytes)
+            if (byte < 255) code(byte, 8);
+            else code(0b111111110, 9);
+        code(0b111111111, 9);
+        return Uint8Array.from(out);
+    });
+
 const trailingTarGz = () => concat([gzip(smallTar()), utf8('junk after the gzip stream')]);
 const zeroPaddedTarGz = () => concat([gzip(smallTar()), new Uint8Array(512)]);
 /*
@@ -1038,6 +1104,18 @@ export const TAR_FIXTURES: TarFixture[] = [
     },
     { name: 'bad-crc.tar.gz', large: false, build: badCrcTarGz, expect: refused('damaged') },
     { name: 'bad-size.tar.gz', large: false, build: badSizeTarGz, expect: refused('damaged') },
+    {
+        name: 'member-stored.tar.gz',
+        large: false,
+        build: memberStoredTarGz,
+        expect: refused('damaged'),
+    },
+    {
+        name: 'member-tables.tar.gz',
+        large: false,
+        build: memberTablesTarGz,
+        expect: refused('damaged'),
+    },
     { name: 'trailing.tar.gz', large: false, build: trailingTarGz, expect: refused('damaged') },
     {
         name: 'zero-padded.tar.gz',

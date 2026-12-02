@@ -166,6 +166,9 @@ describe('the tar fixtures, through Python', () => {
     it('the damaged gzips are damaged, and the records past 1 MiB are what they say', () => {
         expect(python('bad-crc.tar.gz').gzip).toMatch(/CRC/i);
         expect(python('bad-size.tar.gz').gzip).toMatch(/length/i);
+        // Refused for the deflate data itself: the bytes, the CRC and the size are right (make-tar.ts).
+        expect(python('member-stored.tar.gz').gzip).toMatch(/invalid stored block lengths/);
+        expect(python('member-tables.tar.gz').gzip).toMatch(/invalid distances set/);
         expect(python('trailing.tar.gz').gzip).toBeTruthy();
         expect(python('truncated.tar.gz').gzip).toMatch(/EOF|ended/i);
         // Python's gzip passes zeros after the last member over; HushOS refuses them, as anything after it.

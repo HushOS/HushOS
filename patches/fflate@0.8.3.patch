@@ -1,0 +1,530 @@
+diff --git a/esm/browser.js b/esm/browser.js
+index 82af0fdb655f00655d2da3354c4533744edcde6e..3bc64533820eb72e79adf033aac8b8c148e15722 100644
+--- a/esm/browser.js
++++ b/esm/browser.js
+@@ -241,6 +241,22 @@ var inflt = function (dat, st, buf, dict) {
+     var final = st.f || 0, pos = st.p || 0, bt = st.b || 0, lm = st.l, dm = st.d, lbt = st.m, dbt = st.n;
+     // total bits
+     var tbts = sl * 8;
++    // HushOS: a code set as zlib takes it: never over-subscribed, and incomplete only as one 1-bit code (or none)
++    var whole = function (cd, all) {
++        var n = new u16(16), left = 1, top = 0;
++        for (var j = 0; j < cd.length; ++j) {
++            ++n[cd[j]];
++            if (cd[j] > top)
++                top = cd[j];
++        }
++        for (var j = 1; j < 16; ++j) {
++            left = left * 2 - n[j];
++            if (left < 0)
++                err(2, 'over-subscribed code lengths');
++        }
++        if (top && left && (all || top > 1))
++            err(2, 'incomplete code lengths');
++    };
+     do {
+         if (!lm) {
+             // BFINAL - this is only 1 when last chunk is next
+@@ -251,6 +267,9 @@ var inflt = function (dat, st, buf, dict) {
+             if (!type) {
+                 // go to end of byte boundary
+                 var s = shft(pos) + 4, l = dat[s - 4] | (dat[s - 3] << 8), t = s + l;
++                // HushOS: the length's complement, as soon as all of it is here
++                if (s <= sl && (l ^ (dat[s - 2] | (dat[s - 1] << 8))) != 65535)
++                    err(1, 'invalid stored block length');
+                 if (t > sl) {
+                     if (noSt)
+                         err(0);
+@@ -272,6 +291,10 @@ var inflt = function (dat, st, buf, dict) {
+                 var hLit = bits(dat, pos, 31) + 257, hcLen = bits(dat, pos + 10, 15) + 4;
+                 var tl = hLit + bits(dat, pos + 5, 31) + 1;
+                 pos += 14;
++                // HushOS: bits past the end of what is here read as 0, so a check waits until what it judges is here
++                if (pos <= tbts && (hLit > 286 || tl - hLit > 30))
++                    err(2, 'too many length or distance codes');
++                var bad = 0;
+                 // length+distance tree
+                 var ldt = new u8(tl);
+                 // code length tree
+@@ -281,6 +304,8 @@ var inflt = function (dat, st, buf, dict) {
+                     clt[clim[i]] = bits(dat, pos + i * 3, 7);
+                 }
+                 pos += hcLen * 3;
++                if (pos <= tbts)
++                    whole(clt, 1);
+                 // code lengths bits
+                 var clb = max(clt), clbmsk = (1 << clb) - 1;
+                 // code lengths map
+@@ -298,18 +323,29 @@ var inflt = function (dat, st, buf, dict) {
+                     else {
+                         //  copy   count
+                         var c = 0, n = 0;
++                        if (s == 16 && !i)
++                            bad = 1;
+                         if (s == 16)
+                             n = 3 + bits(dat, pos, 3), pos += 2, c = ldt[i - 1];
+                         else if (s == 17)
+                             n = 3 + bits(dat, pos, 7), pos += 3;
+                         else if (s == 18)
+                             n = 11 + bits(dat, pos, 127), pos += 7;
++                        if (i + n > tl)
++                            bad = 1;
+                         while (n--)
+                             ldt[i++] = c;
+                     }
+                 }
+                 //    length tree                 distance tree
+                 var lt = ldt.subarray(0, hLit), dt = ldt.subarray(hLit);
++                // HushOS: repeats within the lengths, an end-of-block code, and both code sets whole
++                if (pos <= tbts) {
++                    if (bad || !lt[256])
++                        err(2, 'invalid code lengths');
++                    whole(lt);
++                    whole(dt);
++                }
+                 // max length bits
+                 lbt = max(lt);
+                 // max dist bits
+@@ -340,7 +376,8 @@ var inflt = function (dat, st, buf, dict) {
+                     err(0);
+                 break;
+             }
+-            if (!c)
++            // HushOS: or one of the fixed codes' two reserved symbols
++            if (!c || sym > 285)
+                 err(2);
+             if (sym < 256)
+                 buf[bt++] = sym;
+@@ -359,7 +396,7 @@ var inflt = function (dat, st, buf, dict) {
+                 }
+                 // dist
+                 var d = dm[bits16(dat, pos) & dms], dsym = d >> 4;
+-                if (!d)
++                if (!d || dsym > 29)
+                     err(3);
+                 pos += d & 15;
+                 var dt = fd[dsym];
+diff --git a/esm/index.mjs b/esm/index.mjs
+index 4c057eef8a9932d1eb80325c2f08f2975afe23bd..a0d419f20ae6a8a23eb91c7cab5e96c5e30a17f5 100644
+--- a/esm/index.mjs
++++ b/esm/index.mjs
+@@ -259,6 +259,22 @@ var inflt = function (dat, st, buf, dict) {
+     var final = st.f || 0, pos = st.p || 0, bt = st.b || 0, lm = st.l, dm = st.d, lbt = st.m, dbt = st.n;
+     // total bits
+     var tbts = sl * 8;
++    // HushOS: a code set as zlib takes it: never over-subscribed, and incomplete only as one 1-bit code (or none)
++    var whole = function (cd, all) {
++        var n = new u16(16), left = 1, top = 0;
++        for (var j = 0; j < cd.length; ++j) {
++            ++n[cd[j]];
++            if (cd[j] > top)
++                top = cd[j];
++        }
++        for (var j = 1; j < 16; ++j) {
++            left = left * 2 - n[j];
++            if (left < 0)
++                err(2, 'over-subscribed code lengths');
++        }
++        if (top && left && (all || top > 1))
++            err(2, 'incomplete code lengths');
++    };
+     do {
+         if (!lm) {
+             // BFINAL - this is only 1 when last chunk is next
+@@ -269,6 +285,9 @@ var inflt = function (dat, st, buf, dict) {
+             if (!type) {
+                 // go to end of byte boundary
+                 var s = shft(pos) + 4, l = dat[s - 4] | (dat[s - 3] << 8), t = s + l;
++                // HushOS: the length's complement, as soon as all of it is here
++                if (s <= sl && (l ^ (dat[s - 2] | (dat[s - 1] << 8))) != 65535)
++                    err(1, 'invalid stored block length');
+                 if (t > sl) {
+                     if (noSt)
+                         err(0);
+@@ -290,6 +309,10 @@ var inflt = function (dat, st, buf, dict) {
+                 var hLit = bits(dat, pos, 31) + 257, hcLen = bits(dat, pos + 10, 15) + 4;
+                 var tl = hLit + bits(dat, pos + 5, 31) + 1;
+                 pos += 14;
++                // HushOS: bits past the end of what is here read as 0, so a check waits until what it judges is here
++                if (pos <= tbts && (hLit > 286 || tl - hLit > 30))
++                    err(2, 'too many length or distance codes');
++                var bad = 0;
+                 // length+distance tree
+                 var ldt = new u8(tl);
+                 // code length tree
+@@ -299,6 +322,8 @@ var inflt = function (dat, st, buf, dict) {
+                     clt[clim[i]] = bits(dat, pos + i * 3, 7);
+                 }
+                 pos += hcLen * 3;
++                if (pos <= tbts)
++                    whole(clt, 1);
+                 // code lengths bits
+                 var clb = max(clt), clbmsk = (1 << clb) - 1;
+                 // code lengths map
+@@ -316,18 +341,29 @@ var inflt = function (dat, st, buf, dict) {
+                     else {
+                         //  copy   count
+                         var c = 0, n = 0;
++                        if (s == 16 && !i)
++                            bad = 1;
+                         if (s == 16)
+                             n = 3 + bits(dat, pos, 3), pos += 2, c = ldt[i - 1];
+                         else if (s == 17)
+                             n = 3 + bits(dat, pos, 7), pos += 3;
+                         else if (s == 18)
+                             n = 11 + bits(dat, pos, 127), pos += 7;
++                        if (i + n > tl)
++                            bad = 1;
+                         while (n--)
+                             ldt[i++] = c;
+                     }
+                 }
+                 //    length tree                 distance tree
+                 var lt = ldt.subarray(0, hLit), dt = ldt.subarray(hLit);
++                // HushOS: repeats within the lengths, an end-of-block code, and both code sets whole
++                if (pos <= tbts) {
++                    if (bad || !lt[256])
++                        err(2, 'invalid code lengths');
++                    whole(lt);
++                    whole(dt);
++                }
+                 // max length bits
+                 lbt = max(lt);
+                 // max dist bits
+@@ -358,7 +394,8 @@ var inflt = function (dat, st, buf, dict) {
+                     err(0);
+                 break;
+             }
+-            if (!c)
++            // HushOS: or one of the fixed codes' two reserved symbols
++            if (!c || sym > 285)
+                 err(2);
+             if (sym < 256)
+                 buf[bt++] = sym;
+@@ -377,7 +414,7 @@ var inflt = function (dat, st, buf, dict) {
+                 }
+                 // dist
+                 var d = dm[bits16(dat, pos) & dms], dsym = d >> 4;
+-                if (!d)
++                if (!d || dsym > 29)
+                     err(3);
+                 pos += d & 15;
+                 var dt = fd[dsym];
+diff --git a/lib/browser.cjs b/lib/browser.cjs
+index d3427caca233f968e8b3dc9c1a2d96e81abe42d3..f0a85e515d19b703fe2dddfe59aed4335243974e 100644
+--- a/lib/browser.cjs
++++ b/lib/browser.cjs
+@@ -267,6 +267,22 @@ var inflt = function (dat, st, buf, dict) {
+     var final = st.f || 0, pos = st.p || 0, bt = st.b || 0, lm = st.l, dm = st.d, lbt = st.m, dbt = st.n;
+     // total bits
+     var tbts = sl * 8;
++    // HushOS: a code set as zlib takes it: never over-subscribed, and incomplete only as one 1-bit code (or none)
++    var whole = function (cd, all) {
++        var n = new u16(16), left = 1, top = 0;
++        for (var j = 0; j < cd.length; ++j) {
++            ++n[cd[j]];
++            if (cd[j] > top)
++                top = cd[j];
++        }
++        for (var j = 1; j < 16; ++j) {
++            left = left * 2 - n[j];
++            if (left < 0)
++                err(2, 'over-subscribed code lengths');
++        }
++        if (top && left && (all || top > 1))
++            err(2, 'incomplete code lengths');
++    };
+     do {
+         if (!lm) {
+             // BFINAL - this is only 1 when last chunk is next
+@@ -277,6 +293,9 @@ var inflt = function (dat, st, buf, dict) {
+             if (!type) {
+                 // go to end of byte boundary
+                 var s = shft(pos) + 4, l = dat[s - 4] | (dat[s - 3] << 8), t = s + l;
++                // HushOS: the length's complement, as soon as all of it is here
++                if (s <= sl && (l ^ (dat[s - 2] | (dat[s - 1] << 8))) != 65535)
++                    err(1, 'invalid stored block length');
+                 if (t > sl) {
+                     if (noSt)
+                         err(0);
+@@ -298,6 +317,10 @@ var inflt = function (dat, st, buf, dict) {
+                 var hLit = bits(dat, pos, 31) + 257, hcLen = bits(dat, pos + 10, 15) + 4;
+                 var tl = hLit + bits(dat, pos + 5, 31) + 1;
+                 pos += 14;
++                // HushOS: bits past the end of what is here read as 0, so a check waits until what it judges is here
++                if (pos <= tbts && (hLit > 286 || tl - hLit > 30))
++                    err(2, 'too many length or distance codes');
++                var bad = 0;
+                 // length+distance tree
+                 var ldt = new u8(tl);
+                 // code length tree
+@@ -307,6 +330,8 @@ var inflt = function (dat, st, buf, dict) {
+                     clt[clim[i]] = bits(dat, pos + i * 3, 7);
+                 }
+                 pos += hcLen * 3;
++                if (pos <= tbts)
++                    whole(clt, 1);
+                 // code lengths bits
+                 var clb = max(clt), clbmsk = (1 << clb) - 1;
+                 // code lengths map
+@@ -324,18 +349,29 @@ var inflt = function (dat, st, buf, dict) {
+                     else {
+                         //  copy   count
+                         var c = 0, n = 0;
++                        if (s == 16 && !i)
++                            bad = 1;
+                         if (s == 16)
+                             n = 3 + bits(dat, pos, 3), pos += 2, c = ldt[i - 1];
+                         else if (s == 17)
+                             n = 3 + bits(dat, pos, 7), pos += 3;
+                         else if (s == 18)
+                             n = 11 + bits(dat, pos, 127), pos += 7;
++                        if (i + n > tl)
++                            bad = 1;
+                         while (n--)
+                             ldt[i++] = c;
+                     }
+                 }
+                 //    length tree                 distance tree
+                 var lt = ldt.subarray(0, hLit), dt = ldt.subarray(hLit);
++                // HushOS: repeats within the lengths, an end-of-block code, and both code sets whole
++                if (pos <= tbts) {
++                    if (bad || !lt[256])
++                        err(2, 'invalid code lengths');
++                    whole(lt);
++                    whole(dt);
++                }
+                 // max length bits
+                 lbt = max(lt);
+                 // max dist bits
+@@ -366,7 +402,8 @@ var inflt = function (dat, st, buf, dict) {
+                     err(0);
+                 break;
+             }
+-            if (!c)
++            // HushOS: or one of the fixed codes' two reserved symbols
++            if (!c || sym > 285)
+                 err(2);
+             if (sym < 256)
+                 buf[bt++] = sym;
+@@ -385,7 +422,7 @@ var inflt = function (dat, st, buf, dict) {
+                 }
+                 // dist
+                 var d = dm[bits16(dat, pos) & dms], dsym = d >> 4;
+-                if (!d)
++                if (!d || dsym > 29)
+                     err(3);
+                 pos += d & 15;
+                 var dt = fd[dsym];
+diff --git a/lib/index.cjs b/lib/index.cjs
+index ea4da56d93b2462ca17e4220840416d561b4a645..b511f40a6af59cc65d659fd106c0f9e9d4187281 100644
+--- a/lib/index.cjs
++++ b/lib/index.cjs
+@@ -247,6 +247,22 @@ var inflt = function (dat, st, buf, dict) {
+     var final = st.f || 0, pos = st.p || 0, bt = st.b || 0, lm = st.l, dm = st.d, lbt = st.m, dbt = st.n;
+     // total bits
+     var tbts = sl * 8;
++    // HushOS: a code set as zlib takes it: never over-subscribed, and incomplete only as one 1-bit code (or none)
++    var whole = function (cd, all) {
++        var n = new u16(16), left = 1, top = 0;
++        for (var j = 0; j < cd.length; ++j) {
++            ++n[cd[j]];
++            if (cd[j] > top)
++                top = cd[j];
++        }
++        for (var j = 1; j < 16; ++j) {
++            left = left * 2 - n[j];
++            if (left < 0)
++                err(2, 'over-subscribed code lengths');
++        }
++        if (top && left && (all || top > 1))
++            err(2, 'incomplete code lengths');
++    };
+     do {
+         if (!lm) {
+             // BFINAL - this is only 1 when last chunk is next
+@@ -257,6 +273,9 @@ var inflt = function (dat, st, buf, dict) {
+             if (!type) {
+                 // go to end of byte boundary
+                 var s = shft(pos) + 4, l = dat[s - 4] | (dat[s - 3] << 8), t = s + l;
++                // HushOS: the length's complement, as soon as all of it is here
++                if (s <= sl && (l ^ (dat[s - 2] | (dat[s - 1] << 8))) != 65535)
++                    err(1, 'invalid stored block length');
+                 if (t > sl) {
+                     if (noSt)
+                         err(0);
+@@ -278,6 +297,10 @@ var inflt = function (dat, st, buf, dict) {
+                 var hLit = bits(dat, pos, 31) + 257, hcLen = bits(dat, pos + 10, 15) + 4;
+                 var tl = hLit + bits(dat, pos + 5, 31) + 1;
+                 pos += 14;
++                // HushOS: bits past the end of what is here read as 0, so a check waits until what it judges is here
++                if (pos <= tbts && (hLit > 286 || tl - hLit > 30))
++                    err(2, 'too many length or distance codes');
++                var bad = 0;
+                 // length+distance tree
+                 var ldt = new u8(tl);
+                 // code length tree
+@@ -287,6 +310,8 @@ var inflt = function (dat, st, buf, dict) {
+                     clt[clim[i]] = bits(dat, pos + i * 3, 7);
+                 }
+                 pos += hcLen * 3;
++                if (pos <= tbts)
++                    whole(clt, 1);
+                 // code lengths bits
+                 var clb = max(clt), clbmsk = (1 << clb) - 1;
+                 // code lengths map
+@@ -304,18 +329,29 @@ var inflt = function (dat, st, buf, dict) {
+                     else {
+                         //  copy   count
+                         var c = 0, n = 0;
++                        if (s == 16 && !i)
++                            bad = 1;
+                         if (s == 16)
+                             n = 3 + bits(dat, pos, 3), pos += 2, c = ldt[i - 1];
+                         else if (s == 17)
+                             n = 3 + bits(dat, pos, 7), pos += 3;
+                         else if (s == 18)
+                             n = 11 + bits(dat, pos, 127), pos += 7;
++                        if (i + n > tl)
++                            bad = 1;
+                         while (n--)
+                             ldt[i++] = c;
+                     }
+                 }
+                 //    length tree                 distance tree
+                 var lt = ldt.subarray(0, hLit), dt = ldt.subarray(hLit);
++                // HushOS: repeats within the lengths, an end-of-block code, and both code sets whole
++                if (pos <= tbts) {
++                    if (bad || !lt[256])
++                        err(2, 'invalid code lengths');
++                    whole(lt);
++                    whole(dt);
++                }
+                 // max length bits
+                 lbt = max(lt);
+                 // max dist bits
+@@ -346,7 +382,8 @@ var inflt = function (dat, st, buf, dict) {
+                     err(0);
+                 break;
+             }
+-            if (!c)
++            // HushOS: or one of the fixed codes' two reserved symbols
++            if (!c || sym > 285)
+                 err(2);
+             if (sym < 256)
+                 buf[bt++] = sym;
+@@ -365,7 +402,7 @@ var inflt = function (dat, st, buf, dict) {
+                 }
+                 // dist
+                 var d = dm[bits16(dat, pos) & dms], dsym = d >> 4;
+-                if (!d)
++                if (!d || dsym > 29)
+                     err(3);
+                 pos += d & 15;
+                 var dt = fd[dsym];
+diff --git a/lib/node.cjs b/lib/node.cjs
+index 2af184ee06114ac0939176ed868915d2d48a903a..89957bd95c689a32e5aba5c3157881ac7247e49d 100644
+--- a/lib/node.cjs
++++ b/lib/node.cjs
+@@ -283,6 +283,22 @@ var inflt = function (dat, st, buf, dict) {
+     var final = st.f || 0, pos = st.p || 0, bt = st.b || 0, lm = st.l, dm = st.d, lbt = st.m, dbt = st.n;
+     // total bits
+     var tbts = sl * 8;
++    // HushOS: a code set as zlib takes it: never over-subscribed, and incomplete only as one 1-bit code (or none)
++    var whole = function (cd, all) {
++        var n = new u16(16), left = 1, top = 0;
++        for (var j = 0; j < cd.length; ++j) {
++            ++n[cd[j]];
++            if (cd[j] > top)
++                top = cd[j];
++        }
++        for (var j = 1; j < 16; ++j) {
++            left = left * 2 - n[j];
++            if (left < 0)
++                err(2, 'over-subscribed code lengths');
++        }
++        if (top && left && (all || top > 1))
++            err(2, 'incomplete code lengths');
++    };
+     do {
+         if (!lm) {
+             // BFINAL - this is only 1 when last chunk is next
+@@ -293,6 +309,9 @@ var inflt = function (dat, st, buf, dict) {
+             if (!type) {
+                 // go to end of byte boundary
+                 var s = shft(pos) + 4, l = dat[s - 4] | (dat[s - 3] << 8), t = s + l;
++                // HushOS: the length's complement, as soon as all of it is here
++                if (s <= sl && (l ^ (dat[s - 2] | (dat[s - 1] << 8))) != 65535)
++                    err(1, 'invalid stored block length');
+                 if (t > sl) {
+                     if (noSt)
+                         err(0);
+@@ -314,6 +333,10 @@ var inflt = function (dat, st, buf, dict) {
+                 var hLit = bits(dat, pos, 31) + 257, hcLen = bits(dat, pos + 10, 15) + 4;
+                 var tl = hLit + bits(dat, pos + 5, 31) + 1;
+                 pos += 14;
++                // HushOS: bits past the end of what is here read as 0, so a check waits until what it judges is here
++                if (pos <= tbts && (hLit > 286 || tl - hLit > 30))
++                    err(2, 'too many length or distance codes');
++                var bad = 0;
+                 // length+distance tree
+                 var ldt = new u8(tl);
+                 // code length tree
+@@ -323,6 +346,8 @@ var inflt = function (dat, st, buf, dict) {
+                     clt[clim[i]] = bits(dat, pos + i * 3, 7);
+                 }
+                 pos += hcLen * 3;
++                if (pos <= tbts)
++                    whole(clt, 1);
+                 // code lengths bits
+                 var clb = max(clt), clbmsk = (1 << clb) - 1;
+                 // code lengths map
+@@ -340,18 +365,29 @@ var inflt = function (dat, st, buf, dict) {
+                     else {
+                         //  copy   count
+                         var c = 0, n = 0;
++                        if (s == 16 && !i)
++                            bad = 1;
+                         if (s == 16)
+                             n = 3 + bits(dat, pos, 3), pos += 2, c = ldt[i - 1];
+                         else if (s == 17)
+                             n = 3 + bits(dat, pos, 7), pos += 3;
+                         else if (s == 18)
+                             n = 11 + bits(dat, pos, 127), pos += 7;
++                        if (i + n > tl)
++                            bad = 1;
+                         while (n--)
+                             ldt[i++] = c;
+                     }
+                 }
+                 //    length tree                 distance tree
+                 var lt = ldt.subarray(0, hLit), dt = ldt.subarray(hLit);
++                // HushOS: repeats within the lengths, an end-of-block code, and both code sets whole
++                if (pos <= tbts) {
++                    if (bad || !lt[256])
++                        err(2, 'invalid code lengths');
++                    whole(lt);
++                    whole(dt);
++                }
+                 // max length bits
+                 lbt = max(lt);
+                 // max dist bits
+@@ -382,7 +418,8 @@ var inflt = function (dat, st, buf, dict) {
+                     err(0);
+                 break;
+             }
+-            if (!c)
++            // HushOS: or one of the fixed codes' two reserved symbols
++            if (!c || sym > 285)
+                 err(2);
+             if (sym < 256)
+                 buf[bt++] = sym;
+@@ -401,7 +438,7 @@ var inflt = function (dat, st, buf, dict) {
+                 }
+                 // dist
+                 var d = dm[bits16(dat, pos) & dms], dsym = d >> 4;
+-                if (!d)
++                if (!d || dsym > 29)
+                     err(3);
+                 pos += d & 15;
+                 var dt = fd[dsym];
