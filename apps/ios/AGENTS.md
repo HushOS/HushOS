@@ -314,6 +314,14 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - Heeding it there started the refill over for ever.
 - Pulls and the build's read of the mirror take turns (`withFeedTurn`). Pulls interleave on the actor at every request, and a page applied after another pull's clear moved the cursor past rows the refill never brought back.
 - A pull that cleared the mirror or started from nothing names no deletion. So the sync files the catalogue again from the mirror and lets go of rows it no longer holds up to its cursor (`letGo`).
+- A folder deleted for good hides what was inside until the server purges it, minutes later, and tombstones each item. The feed names only the folder until then.
+    - Why: an item whose folder was gone counted as live, so the files came back to Recent and search, one trashed by itself stayed in the Trash, and a launch meanwhile found rows without a parent and pulled the whole feed again.
+    - Live means no folder above is trashed or confirmed gone (`removedRows`, which a trash or purge here marks before the next sync). A folder only dropped to be read again is climbed past through `catalogueParents`, which the own drive's rows alone fill: `parents` holds shares' too, and their server picks those ids.
+    - Info (`standing`) and the lists share that walk (`nearest`).
+    - The mirror remembers those folders (`Mirror.purged`) while a row here is still in one, so their contents are not taken for a missed page. The catalogue keeps its own copy (`cataloguePurged`, with every tombstone filed since). The Trash leaves out what is inside one of these, and only these: a folder only trashed here can come back, and so can an item trashed by itself in it.
+    - Never drop the contents with the folder. One may have been moved out first, its row on a later page, and what is inside it never comes again. Rows that can't be placed stay in the mirror and leave memory (`holdBack`), so an older row doesn't answer for one. When a folder those rows are or wait for arrives, the catalogue is filed again from the mirror.
+- A page the disk refused is asked for again (`Mirror.apply` answers false). It takes the write lock from the start, since the Files extension writes the same database.
+- A sync's pull that breaks off after pages landed leaves the catalogue behind the mirror (`catalogueBehind`). The next sync files it again from the mirror, since no pull brings those pages again.
 - Any build over a filed catalogue owes what differs to the next sync (`catalogueOwed`), whoever ran it and whether a build failed first.
 - The Files extension never pulls the mirror. It reads the server's feed from its own anchor (`changes(since:)`), where `resync` on any page is right: it answers `syncAnchorExpired`, and the anchor after re-enumerating is the head.
 - Tests: `CatalogueFeedTests`.

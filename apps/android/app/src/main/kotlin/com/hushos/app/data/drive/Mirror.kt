@@ -35,6 +35,8 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
     /* Sealed documents the app needs before it can ask the server: the workspace view, the tags registry. */
     override fun onOpen(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json TEXT NOT NULL)")
+        // Folders deleted for good whose contents may still be here (`purged`).
+        db.execSQL("CREATE TABLE IF NOT EXISTS purged (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS resets (workspace_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, refilling INTEGER NOT NULL)")
     }
 
@@ -100,7 +102,11 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
                             put("id", node.id); put("workspace_id", node.workspaceId); put("json", node.rawJson)
                         }, SQLiteDatabase.CONFLICT_REPLACE)
                     }
-                    "tombstone" -> change.nodeId?.let { db.delete("nodes", "id = ?", arrayOf(it)) }
+                    "tombstone" -> change.nodeId?.let {
+                        // A folder, or one never held here: what was inside keeps its rows until its own tombstones.
+                        if (!holdsFile(it)) db.execSQL("INSERT OR IGNORE INTO purged (id, workspace_id) VALUES (?, ?)", arrayOf(it, workspaceId))
+                        db.delete("nodes", "id = ?", arrayOf(it))
+                    }
                 }
             }
             val current = cursor(workspaceId)
@@ -114,6 +120,35 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
     /* Whether this account's own drive (what the mirror keeps) holds a node with this id. */
     fun holds(nodeId: String): Boolean =
         readableDatabase.rawQuery("SELECT 1 FROM nodes WHERE id = ? COLLATE NOCASE LIMIT 1", arrayOf(nodeId)).use { it.moveToFirst() }
+
+    private fun holdsFile(nodeId: String): Boolean = readableDatabase.rawQuery("SELECT json FROM nodes WHERE id = ?", arrayOf(nodeId)).use {
+        it.moveToFirst() && runCatching { JSONObject(it.getString(0)).getString("kind") != "folder" }.getOrDefault(false)
+    }
+
+    /*
+     * The folders the feed deleted for good. The server purges what was inside minutes later and tombstones it then, so
+     * rows below one of these are not a page this device missed. They are kept until then, never dropped with the
+     * folder: one may have been moved out first, which a later page says, and what is inside it would not come again.
+     */
+    fun purged(workspaceId: String): Set<String> = readableDatabase.rawQuery("SELECT id FROM purged WHERE workspace_id = ?", arrayOf(workspaceId)).use { cursor ->
+        val out = HashSet<String>()
+        while (cursor.moveToNext()) out.add(cursor.getString(0))
+        out
+    }
+
+    /* Forgets the purged folders no row here is in any more: `rows`, all of the workspace's, read under `feedLock`. */
+    fun prunePurged(workspaceId: String, rows: List<NodeView>) {
+        val empty = purged(workspaceId) - rows.mapNotNullTo(HashSet()) { it.parentId }
+        if (empty.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (id in empty) db.delete("purged", "id = ?", arrayOf(id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     fun rows(workspaceId: String): List<NodeView> = readableDatabase.rawQuery("SELECT json FROM nodes WHERE workspace_id = ?", arrayOf(workspaceId)).use { cursor ->
         val out = ArrayList<NodeView>()
@@ -131,6 +166,7 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
             db.beginTransaction()
             try {
                 db.delete("nodes", null, null); db.delete("cursors", null, null); db.delete("thumbnails", null, null); db.delete("documents", null, null)
+                db.delete("purged", null, null)
                 db.execSQL("UPDATE resets SET generation = generation + 1, refilling = 1")
                 db.setTransactionSuccessful()
             } finally {
@@ -143,6 +179,7 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
         db.beginTransaction()
         try {
             db.delete("nodes", "workspace_id = ?", arrayOf(workspaceId)); db.delete("cursors", "workspace_id = ?", arrayOf(workspaceId))
+            db.delete("purged", "workspace_id = ?", arrayOf(workspaceId))
             reset(db, workspaceId)
             db.setTransactionSuccessful()
         } finally {

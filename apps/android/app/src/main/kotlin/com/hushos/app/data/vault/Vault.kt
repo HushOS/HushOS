@@ -324,6 +324,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* One sync or build at a time; the maps below are read from many threads while one of them writes. */
     internal val syncLock = Any()
     internal val catalogueChildren = ConcurrentHashMap<String, MutableSet<String>>()
+    /*
+     * Rows the mirror keeps that the catalogue couldn't place (what was inside a folder deleted for good, until its own
+     * tombstones; what waits for a folder on a later page), with the folders they wait for.
+     */
+    @Volatile internal var catalogueHeldBack: Set<String> = emptySet()
+    /*
+     * What this vault's catalogue knows was deleted for good: the mirror's `purged` as it was built, and every tombstone
+     * filed since. Not the mirror's as it is now, which another vault may have moved on.
+     */
+    internal val cataloguePurged: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /* Where each row of the own drive was last seen, from its own rows alone (`parents` holds shares' too, whose ids their server picks). */
+    internal val catalogueParents = ConcurrentHashMap<String, String>()
     /* Each family folder's index for search and Recent, by lowercase workspace (AreaIndex.kt); one build or pull at a time. */
     internal val areaIndexes = ConcurrentHashMap<String, com.hushos.app.data.drive.AreaIndex>()
     internal val areaIndexLock = Any()
@@ -1520,7 +1532,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         nodes.row(workspaceId, id)?.takeIf { !isFamilyWorkspace(workspaceId) || nodes.viaLedger(workspaceId, id) }
 
     /* The row while it is live: neither it nor a folder above it in the trash (NodeCache.live); in `workspaceId` when given. */
-    fun liveItem(id: String, workspaceId: String? = null): Opened? = nodes.live(id, workspaceId)
+    fun liveItem(id: String, workspaceId: String? = null): Opened? =
+        nodes.live(id, workspaceId) { ws, folder -> if (ws == ownWorkspaceId) catalogueParents[folder] else null }
 
     /* Whether this device holds a row for `id` at all, live or trashed; in `workspaceId` when given. */
     fun holds(id: String, workspaceId: String? = null): Boolean = (if (workspaceId != null) nodes.row(workspaceId, id) else nodes.find(id)) != null
@@ -1610,7 +1623,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 nodes.put(result, key)
             }
         }
-        node.parentId?.let { parents[node.id] = it }
+        node.parentId?.let {
+            parents[node.id] = it
+            if (node.workspaceId == workspace?.workspaceId) catalogueParents[node.id] = it
+        }
         return result
     }
 
@@ -1667,8 +1683,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * listing asked for right after the write, as Files asks once told, has it before the feed brings it.
      */
     private fun fileWritten(node: NodeView, previous: String?) {
-        if (catalogueState != CatalogueState.READY || node.workspaceId != workspace?.workspaceId) return
+        if (node.workspaceId != workspace?.workspaceId) return
         val parent = node.parentId ?: return
+        catalogueParents[node.id] = parent
+        if (catalogueState != CatalogueState.READY) return
         if (previous != null && previous != parent) catalogueChildren[previous]?.remove(node.id)
         catalogueChildren.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(node.id)
     }
@@ -2247,6 +2265,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun purge(id: String) {
         val ws = workspaceId
         api.purge(id, ws)
+        cataloguePurged.add(id)
         remove(ws, id)
     }
 

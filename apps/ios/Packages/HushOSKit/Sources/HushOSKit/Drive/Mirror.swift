@@ -21,9 +21,13 @@ final class Mirror {
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
         guard sqlite3_open_v2(url.path, &db, flags, nil) == SQLITE_OK else { return nil }
         exec("PRAGMA journal_mode = WAL")
+        // The Files extension writes here too (thumbnails, documents): a write waits its turn rather than failing at once.
+        sqlite3_busy_timeout(db, 1000)
         exec("CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json BLOB NOT NULL)")
         exec("CREATE INDEX IF NOT EXISTS nodes_workspace ON nodes (workspace_id)")
         exec("CREATE TABLE IF NOT EXISTS cursors (workspace_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL)")
+        // Folders deleted for good whose contents may still be here (`purged`).
+        exec("CREATE TABLE IF NOT EXISTS purged (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL)")
         exec("CREATE TABLE IF NOT EXISTS thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
         // Sealed documents the app needs before it can ask the server: the workspace view, the tags registry.
         exec("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json BLOB NOT NULL)")
@@ -52,12 +56,13 @@ final class Mirror {
         return out
     }
 
-    private func run(_ sql: String, bind: [Any] = []) {
+    @discardableResult
+    private func run(_ sql: String, bind: [Any] = []) -> Bool {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return }
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return false }
+        defer { sqlite3_finalize(statement) }
         bindAll(statement, bind)
-        sqlite3_step(statement)
-        sqlite3_finalize(statement)
+        return sqlite3_step(statement) == SQLITE_DONE
     }
 
     private func bindAll(_ statement: OpaquePointer, _ values: [Any]) {
@@ -88,19 +93,55 @@ final class Mirror {
         query("SELECT cursor FROM cursors WHERE workspace_id = ?", bind: [workspaceId]) { Int(sqlite3_column_int64($0, 0)) }.first ?? 0
     }
 
-    /* Applies a page and advances the cursor to `nextCursor`, atomically. */
-    func apply(_ workspaceId: String, changes: [NodeChange], nextCursor: Int) {
-        exec("BEGIN")
+    /*
+     * Applies a page and advances the cursor to `nextCursor`, atomically. False when the disk refused it
+     * (another process held the database, no space): nothing of it is kept, and the page must be asked
+     * for again, since a later one would move the cursor past it.
+     */
+    func apply(_ workspaceId: String, changes: [NodeChange], nextCursor: Int) -> Bool {
+        // The write lock from the start: a transaction that reads first can't become a writer once another process has written.
+        guard exec("BEGIN IMMEDIATE") else { return false }
+        // Nothing more is written once a write failed: a full disk ends the transaction there and then, and the next write,
+        // the cursor's above all, would be kept on its own.
+        var kept = true
         let encoder = JSONEncoder()
-        for change in changes {
+        for change in changes where kept {
             if change.kind == "node", let node = change.node, let json = try? encoder.encode(node) {
-                run("INSERT OR REPLACE INTO nodes (id, workspace_id, json) VALUES (?, ?, ?)", bind: [node.id, node.workspaceId, json])
+                kept = run("INSERT OR REPLACE INTO nodes (id, workspace_id, json) VALUES (?, ?, ?)", bind: [node.id, node.workspaceId, json])
             } else if change.kind == "tombstone", let id = change.nodeId {
-                run("DELETE FROM nodes WHERE id = ?", bind: [id])
+                // A folder, or one never held here: what was inside keeps its rows until its own tombstones.
+                if !holdsFile(id) { kept = run("INSERT OR IGNORE INTO purged (id, workspace_id) VALUES (?, ?)", bind: [id, workspaceId]) }
+                kept = kept && run("DELETE FROM nodes WHERE id = ?", bind: [id])
             }
         }
         let current = cursor(workspaceId)
-        run("INSERT OR REPLACE INTO cursors (workspace_id, cursor) VALUES (?, ?)", bind: [workspaceId, max(current, nextCursor)])
+        kept = kept && run("INSERT OR REPLACE INTO cursors (workspace_id, cursor) VALUES (?, ?)", bind: [workspaceId, max(current, nextCursor)])
+        if kept, exec("COMMIT") { return true }
+        exec("ROLLBACK")
+        return false
+    }
+
+    private func holdsFile(_ id: String) -> Bool {
+        query("SELECT json FROM nodes WHERE id = ?", bind: [id]) { blob($0, 0) }.first
+            .flatMap { try? JSONDecoder().decode(NodeView.self, from: $0) }.map { !$0.isFolder } ?? false
+    }
+
+    /*
+     * The folders the feed deleted for good. The server purges what was inside minutes later and
+     * tombstones it then, so rows below one of these are not a page this device missed. They are kept
+     * until then, never dropped with the folder: one may have been moved out first, which a later page
+     * says, and what is inside it would not come again.
+     */
+    func purged(_ workspaceId: String) -> Set<String> {
+        Set(query("SELECT id FROM purged WHERE workspace_id = ?", bind: [workspaceId]) { text($0, 0) })
+    }
+
+    /* Forgets the purged folders no row here is in any more: `rows`, all of the workspace's. */
+    func prunePurged(_ workspaceId: String, rows: [NodeView]) {
+        let parents = Set(rows.compactMap(\.parentId))
+        let empty = purged(workspaceId).subtracting(parents)
+        guard !empty.isEmpty, exec("BEGIN IMMEDIATE") else { return }
+        for id in empty { run("DELETE FROM purged WHERE id = ?", bind: [id]) }
         exec("COMMIT")
     }
 
@@ -116,9 +157,11 @@ final class Mirror {
         if let workspaceId {
             run("DELETE FROM nodes WHERE workspace_id = ?", bind: [workspaceId])
             run("DELETE FROM cursors WHERE workspace_id = ?", bind: [workspaceId])
+            run("DELETE FROM purged WHERE workspace_id = ?", bind: [workspaceId])
         } else {
             exec("DELETE FROM nodes")
             exec("DELETE FROM cursors")
+            exec("DELETE FROM purged")
             exec("DELETE FROM thumbnails")
             exec("DELETE FROM documents")
         }

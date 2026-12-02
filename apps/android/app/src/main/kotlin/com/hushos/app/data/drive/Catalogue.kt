@@ -98,6 +98,7 @@ private fun Vault.file(rows: List<NodeView>, workspaceId: String) {
     for (row in rows) {
         if (row.workspaceId != workspaceId) continue
         forget(workspaceId, row.id)
+        row.parentId?.let { catalogueParents[row.id] = it }
         runCatching { open(row) }.onSuccess {
             row.parentId?.let { parent ->
                 rememberParent(row.id, parent)
@@ -112,7 +113,10 @@ private fun Vault.file(rows: List<NodeView>, workspaceId: String) {
  * is free. Returns whether the feed was pulled: false when the tree opened from
  * the phone alone because the server was out of reach, or nothing was built.
  */
-fun Vault.buildCatalogue(): Boolean = synchronized(syncLock) {
+fun Vault.buildCatalogue(): Boolean = buildCatalogue(atHead = false)
+
+/* `atHead`: the caller's pull just reached the head, so the build files from the mirror as it stands rather than asking again. */
+private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLock) {
     if (catalogueState == CatalogueState.READY) return false
     val workspaceId = loadWorkspace().workspaceId
     catalogueState = CatalogueState.BUILDING
@@ -120,21 +124,30 @@ fun Vault.buildCatalogue(): Boolean = synchronized(syncLock) {
         // One workspace per device: another account's tree is not kept beside this one.
         for (other in mirror.workspaces()) if (other != workspaceId) mirror.clear(other)
         // No network: the tree already on this phone opens as it was; the next sync catches up.
-        val pulled = try { pullFeed(workspaceId, null); true } catch (error: Unreachable) { if (mirror.cursor(workspaceId) == 0) throw error; false }
+        val pulled = atHead || try { pullFeed(workspaceId, null); true } catch (error: Unreachable) { if (mirror.cursor(workspaceId) == 0) throw error; false }
         // Where the mirror stands read with its rows, so the cursor this catalogue keeps is the one those rows are at.
-        var (held, at) = synchronized(mirror.feedLock) { mirror.rows(workspaceId) to mirror.state(workspaceId) }
-        var (ordered, orphans) = parentsFirst(held)
-        if (orphans.isNotEmpty() && pulled) {
+        fun read() = synchronized(mirror.feedLock) {
+            val rows = mirror.rows(workspaceId)
+            cataloguePurged.addAll(mirror.purged(workspaceId))
+            if (pulled) mirror.prunePurged(workspaceId, rows)
+            rows to mirror.state(workspaceId)
+        }
+        var (held, at) = read()
+        val (first, orphans) = parentsFirst(held)
+        var ordered = first
+        if (pulled && missedPage(orphans)) {
             // A row without its parent is a page this device missed: start over once.
             synchronized(mirror.feedLock) { mirror.clear(workspaceId) }
             pullFeed(workspaceId, null)
-            synchronized(mirror.feedLock) { held = mirror.rows(workspaceId); at = mirror.state(workspaceId) }
+            read().let { held = it.first; at = it.second }
             ordered = parentsFirst(held).first
         }
         catalogueCursor = at.cursor
         catalogueGeneration = at.generation
         catalogueChildren.clear()
         file(ordered, workspaceId)
+        catalogueHeldBack = emptySet()
+        holdBack(held, ordered, atHead = pulled && !at.refilling, workspaceId)
         // Built from a whole mirror at the head of the feed: a row this vault still holds that the mirror doesn't, last
         // changed at or before the mirror's cursor, was deleted for good (a refill after a resync carries no tombstones).
         // It goes, marked gone, as its tombstone would have had it; a row newer than the cursor (a write that landed
@@ -174,7 +187,7 @@ fun Vault.sync(): Set<String>? = synchronized(syncLock) {
     for (change in changes) {
         when (change.kind) {
             "node" -> {
-                val node = change.node ?: continue
+                val node = change.node?.takeIf { it.workspaceId == workspaceId } ?: continue
                 nodes.row(workspaceId, node.id)?.node?.parentId?.let { old -> if (old != node.parentId) { catalogueChildren[old]?.remove(node.id); touched.add(old) } }
                 rows.add(node)
                 touched.add(node.id)
@@ -184,6 +197,7 @@ fun Vault.sync(): Set<String>? = synchronized(syncLock) {
                 val id = change.nodeId ?: continue
                 (nodes.row(workspaceId, id)?.node?.parentId ?: parents[id])?.let { catalogueChildren[it]?.remove(id); touched.add(it) }
                 remove(workspaceId, id)
+                cataloguePurged.add(id)
                 touched.add(id)
             }
         }
@@ -202,15 +216,47 @@ fun Vault.sync(): Set<String>? = synchronized(syncLock) {
     val batch = (rows + below).map { it.id }.toSet()
     val (ordered, orphans) = parentsFirst(rows + below) { id -> id !in batch && nodes.row(workspaceId, id) != null }
     file(ordered, workspaceId)
-    if (orphans.isNotEmpty()) {
+    // A folder that rows held back are or wait for (moved out of one deleted for good, or on a later page than what is
+    // inside it): those didn't change and come with no pull, so the catalogue is filed again from the mirror, below.
+    val cameBack = ordered.any { it.isFolder && it.id in catalogueHeldBack }
+    val missed = missedPage(orphans)
+    holdBack(rows + below, ordered, atHead = true, workspaceId)
+    if (missed) {
         // A row under a folder this device never saw: the next build fills the gap.
         android.util.Log.w("HushOSSync", "sync: ${orphans.size} rows without an open parent")
         catalogueState = CatalogueState.IDLE
     }
     foldersChanged(FilesRoots.foldersOf(touched, parentOf = { id -> nodes.row(workspaceId, id)?.node?.parentId ?: parents[id] },
         isFile = { id -> nodes.row(workspaceId, id)?.isFolder == false }))
+    // Without asking again: a request failing here would lose what this sync has to tell. A missed page is the next sync's.
+    // Unless another vault has cleared the mirror since this pull: then its refill is carried on first.
+    if (cameBack && !missed) {
+        val whole = mirror.state(workspaceId).let { it.generation == catalogueGeneration && !it.refilling }
+        rebuildCatalogue(workspaceId, atHead = whole)?.let(touched::addAll)
+    }
     return touched
 }
+
+/*
+ * Rows the mirror keeps and the catalogue can't place: an older row of one, opened where it was before, is not answered
+ * either. One in a folder deleted for good, with the feed read to its head (`atHead`), is marked as its tombstone will
+ * (Info closes); filed again, the mark goes.
+ */
+private fun Vault.holdBack(rows: List<NodeView>, ordered: List<NodeView>, atHead: Boolean, workspaceId: String) {
+    val placed = ordered.mapTo(HashSet()) { it.id }
+    val left = rows.filter { it.id !in placed }.associateBy { it.id }
+    if (left.isEmpty()) return
+    catalogueHeldBack = catalogueHeldBack + left.keys + left.values.mapNotNull { it.parentId }
+    for (row in left.values) {
+        var missing = row.parentId
+        var steps = 0
+        while (missing != null && steps++ < 256) missing = (left[missing] ?: break).parentId
+        if (atHead && missing != null && missing in cataloguePurged) remove(workspaceId, row.id) else forget(workspaceId, row.id)
+    }
+}
+
+/* Whether any of these rows without a parent here is a page this device missed, not what was inside a folder deleted for good. */
+private fun Vault.missedPage(orphans: List<NodeView>): Boolean = orphans.any { row -> row.parentId?.let { it !in cataloguePurged } == true }
 
 /*
  * The catalogue built again from the mirror, the refill carried on first, inside a sync: returns what differs from the
@@ -219,7 +265,7 @@ fun Vault.sync(): Set<String>? = synchronized(syncLock) {
  * rebuild succeeds: one that throws leaves the catalogue FAILED, and the sync that builds it next must still compare
  * with it, or the folders that changed meanwhile are never told (that sync's cursor is current by then).
  */
-private fun Vault.rebuildCatalogue(workspaceId: String): Set<String>? {
+private fun Vault.rebuildCatalogue(workspaceId: String, atHead: Boolean = false): Set<String>? {
     fun filed(): Map<String, Pair<String, Int?>> {
         val out = HashMap<String, Pair<String, Int?>>()
         for ((parent, children) in catalogueChildren) for (child in children) nodes.row(workspaceId, child)?.let { out[child] = parent to it.node.changeSeq }
@@ -227,7 +273,7 @@ private fun Vault.rebuildCatalogue(workspaceId: String): Set<String>? {
     }
     val before = owedFiled ?: filed().also { owedFiled = it }
     catalogueState = CatalogueState.IDLE
-    val pulled = buildCatalogue()
+    val pulled = buildCatalogue(atHead)
     owedFiled = null
     val after = filed()
     val touched = HashSet<String>()
@@ -249,6 +295,8 @@ fun Vault.catalogueChildren(folderId: String): List<Opened>? {
     val ws = workspaceId
     // Only this workspace's own folder: an id-only lookup could have found a share's node by the same id.
     nodes.row(ws, folderId) ?: return null
+    // Nor one inside a folder confirmed gone, which keeps its rows until its own tombstones: the server says so.
+    if (isGone(folderId, ws)) return null
     // Only what still lives here: an id filed under a folder it has since left is not listed in it.
     return catalogueChildren[folderId].orEmpty().mapNotNull { nodes.row(ws, it) }
         .filter { it.node.trashedAt == null && it.node.parentId.equals(folderId, ignoreCase = true) }
@@ -258,15 +306,27 @@ fun Vault.catalogueChildren(folderId: String): List<Opened>? {
 /*
  * Everything live in this workspace, for Recent and search: not trashed, and no trashed folder
  * above it. Trashing a folder marks only the folder, so what is inside it is ruled out by its
- * ancestors (the web catalogue's rule). Answers are remembered for the one call.
+ * ancestors (the web catalogue's rule). So is what was inside a folder confirmed gone (`removed`: deleted for good, or
+ * trashed here and not back from the feed yet), which keeps its rows until its own tombstones. A folder only dropped to be
+ * read again is climbed past, by where it was last seen. Answers are remembered for the one call.
  */
 fun Vault.catalogueAll(): List<Opened> {
     if (catalogueState != CatalogueState.READY) return emptyList()
     val ws = workspaceId
     val live = HashMap<String, Boolean>()
     fun isLive(item: Opened): Boolean = live[item.id] ?: run {
-        val parent = item.node.parentId?.let { nodes.row(ws, it) }
-        (item.node.trashedAt == null && (parent == null || isLive(parent))).also { live[item.id] = it }
+        var value = item.node.trashedAt == null
+        // Where a folder was last seen may be older than where the ones held are, and lead back here: no verdict, never a loop.
+        live[item.id] = value
+        var above = item.node.parentId
+        var steps = 0
+        while (value && above != null && steps++ < 256) {
+            val held = nodes.row(ws, above)
+            if (held != null) { value = isLive(held); break }
+            if (removed(ws, above)) value = false
+            above = catalogueParents[above]
+        }
+        value.also { live[item.id] = it }
     }
     return nodes.rowsIn(ws).filter { isLive(it) }
 }
@@ -283,11 +343,37 @@ fun Vault.catalogueRecents(limit: Int, keep: (Opened) -> Boolean = { true }, fam
     return Recents(found, limit, keep) { nodes.row(ws, it)?.node?.parentId ?: (if (families) areaParent(it) else null) }
 }
 
-/* Trashed rows, newest first, as the server lists them; the id breaks ties so the order holds between loads. */
+/* Whether this folder, or one above it, is confirmed gone (`removed`). */
+private fun Vault.isGone(folder: String, workspaceId: String): Boolean {
+    var above: String? = folder
+    var steps = 0
+    while (above != null && steps++ < 256) {
+        if (removed(workspaceId, above)) return true
+        above = nodes.row(workspaceId, above)?.node?.parentId ?: catalogueParents[above]
+    }
+    return false
+}
+
+/* Whether this folder, or one above it, is among those deleted for good. */
+private fun Vault.isPurged(folder: String?, workspaceId: String): Boolean {
+    var above = folder
+    var steps = 0
+    while (cataloguePurged.isNotEmpty() && above != null && steps++ < 256) {
+        if (above in cataloguePurged) return true
+        above = nodes.row(workspaceId, above)?.node?.parentId ?: catalogueParents[above]
+    }
+    return false
+}
+
+/*
+ * Trashed rows, newest first, as the server lists them; the id breaks ties so the order holds between loads. One trashed
+ * by itself in a folder since deleted for good (`cataloguePurged`, not one only trashed here) can't come back, and isn't
+ * listed.
+ */
 fun Vault.catalogueTrash(): List<TrashItem>? {
     if (catalogueState != CatalogueState.READY) return null
     val ws = workspaceId
-    return nodes.rowsIn(ws).filter { it.node.trashedAt != null }
+    return nodes.rowsIn(ws).filter { it.node.trashedAt != null && !isPurged(it.node.parentId, ws) }
         .sortedWith(compareByDescending<Opened> { it.node.trashedAt }.thenBy { it.id })
         .map { item -> TrashItem(item, item.node.parentId?.let { nodes.row(ws, it)?.node?.trashedAt } != null, folderName(item.node.parentId)) }
 }

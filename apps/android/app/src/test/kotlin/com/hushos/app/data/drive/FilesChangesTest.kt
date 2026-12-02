@@ -4,11 +4,13 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.vault.TrashItem
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.deviceRemember
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -200,6 +202,249 @@ class FilesChangesTest {
         assertFalse("g left the Trash", provider.catalogueTrash()!!.any { it.item.id == g })
         assertTrue("A is told", children(a) in told)
         assertTrue("B is told", children(b) in told)
+    }
+
+    /*
+     * A trashed folder deleted for good on another device: the server purges what was inside minutes later, and the feed
+     * names only the folder until then. What was inside is in no list meanwhile, the Trash included, for every vault over
+     * the mirror, and a launch doesn't take it for a missed page. Fails if an item whose folder is gone counts as live:
+     * the files came back to Recent and search.
+     */
+    @Test
+    fun whatWasInsideAFolderDeletedForGoodIsInNoList() {
+        val app = vault()
+        val provider = vault()
+        app.buildCatalogue()
+        provider.buildCatalogue()
+        // g goes to the Trash by itself, then its folder B does, and A with f in it.
+        for (id in listOf(g, b, a)) server.trash(id)
+        app.sync()
+        provider.sync()
+        assertEquals(listOf(server.root), app.catalogueAll().map { it.id })
+        assertEquals(setOf(a, b, g), app.catalogueTrash()!!.map { it.item.id }.toSet())
+
+        server.bury(a)
+        server.bury(b)
+        for (vault in listOf(app, provider)) {
+            vault.sync()
+            assertEquals(CatalogueState.READY, vault.catalogueState)
+            assertEquals(listOf(server.root), vault.catalogueAll().map { it.id })
+            assertEquals(emptyList<TrashItem>(), vault.catalogueTrash())
+            assertNull("Info on what was inside closes", vault.liveItem(f, server.workspace))
+        }
+
+        // The next launch, before the server purged what was inside: the mirror is whole, so it isn't started over.
+        val generation = mirror().state(server.workspace).generation
+        val cold = vault()
+        cold.buildCatalogue()
+        assertEquals(generation, mirror().state(server.workspace).generation)
+        assertEquals(listOf(server.root), cold.catalogueAll().map { it.id })
+        assertEquals(emptyList<TrashItem>(), cold.catalogueTrash())
+
+        // Then the server does, and nothing of it stays on this phone.
+        server.bury(f)
+        server.bury(g)
+        cold.sync()
+        assertEquals(listOf(server.root), mirror().rows(server.workspace).map { it.id })
+        // Nor the folders' ids, once nothing here is in them.
+        vault().buildCatalogue()
+        assertEquals(emptySet<String>(), mirror().purged(server.workspace))
+    }
+
+    /*
+     * A file this device lists is moved into a folder on another device, and that folder is deleted for good, both before
+     * this one asks: it leaves with the folder. Fails if its older row, still under the folder it was moved from, answers.
+     */
+    @Test
+    fun aFileMovedIntoAFolderDeletedForGoodLeaves() {
+        val app = vault()
+        val other = vault()
+        app.buildCatalogue()
+        other.buildCatalogue()
+        other.move(f, b)
+        server.bury(b)
+        app.sync()
+        assertEquals(setOf(server.root, a), app.catalogueAll().map { it.id }.toSet())
+        assertNull(app.liveItem(f, server.workspace))
+        assertTrue("Info on it closes", app.removed(server.workspace, f))
+    }
+
+    /*
+     * A pull breaks off between a file and its folder, which changed later and comes on the next page, and a vault opens
+     * then with no network. Fails if the sync that brings the folder leaves out the file, which no pull brings again.
+     */
+    @Test
+    fun aFileWhoseFolderComesOnALaterPageIsListedOnceItDoes() {
+        val app = vault()
+        app.buildCatalogue()
+        val added = server.folder(server.root, "Added")
+        val inside = server.file(added, "inside.txt", ByteArray(8))
+        server.touch(added)
+        server.changesPage = 1
+        breakOffAfter(1) { app.sync() }
+        server.dropReply = { _, path -> path.endsWith("/changes") }
+        val cold = vault()
+        assertFalse("opened from the phone alone", cold.buildCatalogue())
+        server.dropReply = null
+
+        assertTrue(added in cold.sync()!!)
+        assertEquals(listOf(inside), cold.catalogueChildren(added)!!.map { it.id })
+        assertTrue(cold.catalogueAll().any { it.id == inside })
+    }
+
+    /* The provider moves the mirror on past a purge the app hasn't heard of yet: the app's Trash still leaves out what was inside. */
+    @Test
+    fun theTrashKeepsToWhatThisVaultHasFiled() {
+        server.trash(f)
+        server.trash(a)
+        val app = vault()
+        app.buildCatalogue()
+        server.bury(a)
+        app.sync()
+        assertEquals(emptyList<TrashItem>(), app.catalogueTrash())
+
+        server.bury(f)
+        vault().buildCatalogue()
+        assertEquals("the mirror has let go of the folder", emptySet<String>(), mirror().purged(server.workspace))
+        assertEquals(emptyList<TrashItem>(), app.catalogueTrash())
+    }
+
+    /* A file in the Trash by itself can be restored after its folder is trashed here too, so it stays listed before the next sync. */
+    @Test
+    fun aTrashedFileStaysInTheTrashWhenItsFolderIsTrashedHere() {
+        server.trash(f)
+        val app = vault()
+        app.buildCatalogue()
+        app.trash(a)
+        assertEquals(listOf(f), app.catalogueTrash()!!.map { it.item.id })
+    }
+
+    private fun mirror() = Mirror.shared(context)
+
+    /* Feed pages one change long, and the connection lost after `pages` of them. */
+    private fun breakOffAfter(pages: Int, sync: () -> Unit) {
+        server.changePagesLeft = pages
+        assertTrue("the pull breaks off", runCatching(sync).isFailure)
+        server.changePagesLeft = null
+    }
+
+    /*
+     * A folder this device never saw, made and deleted for good since it last asked: what was inside arrives as a live
+     * row, the folder only as its tombstone, on a later page or after a pull that broke off. None of it is listed, and
+     * nothing is pulled from the start for it.
+     */
+    @Test
+    fun whatWasInsideAFolderNeverSeenIsInNoList() {
+        val app = vault()
+        app.buildCatalogue()
+        val before = app.catalogueAll().map { it.id }.toSet()
+        val unseen = server.folder(server.root, "Unseen")
+        server.file(unseen, "inside.txt", ByteArray(8))
+        server.bury(unseen)
+        server.changesPage = 1
+        val generation = mirror().state(server.workspace).generation
+
+        breakOffAfter(1) { app.sync() }
+        val cold = vault()
+        cold.buildCatalogue()
+        app.sync()
+        for (vault in listOf(app, cold)) {
+            assertEquals(CatalogueState.READY, vault.catalogueState)
+            assertEquals(before, vault.catalogueAll().map { it.id }.toSet())
+        }
+        assertEquals(generation, mirror().state(server.workspace).generation)
+    }
+
+    /*
+     * B, with g in it, is moved out of A on another device, A is deleted for good, and B changes again: the feed has B
+     * after A's tombstone, on another page, and g not at all, since it never changed. Both are listed, by the vault that
+     * synced, by one opened between the two pages, and by the next launch. Fails if A's tombstone takes what this device
+     * last saw inside it.
+     */
+    @Test
+    fun aFolderMovedOutOfOneDeletedForGoodKeepsWhatIsInside() {
+        val beside = server.file(server.root, "beside.txt", ByteArray(8))
+        val other = vault()
+        other.buildCatalogue()
+        other.move(b, a)
+        val app = vault()
+        app.buildCatalogue()
+
+        other.move(b, server.root)
+        server.bury(a)
+        server.touch(b)
+        server.changesPage = 1
+        // The tombstone's page lands, B's never comes; another vault opens on what the mirror has then, with no network.
+        breakOffAfter(1) { app.sync() }
+        server.dropReply = { _, path -> path.endsWith("/changes") }
+        val between = vault()
+        assertFalse("opened from the phone alone", between.buildCatalogue())
+        assertEquals(setOf(server.root, beside), between.catalogueAll().map { it.id }.toSet())
+        server.dropReply = null
+
+        // The sync that finds B files it again from the mirror, asking nothing more: what else it brought must still be told.
+        server.touch(beside)
+        server.changePagesLeft = 2
+        assertTrue(between.sync()!!.containsAll(listOf(b, beside)))
+        server.changePagesLeft = null
+        for (vault in listOf(app, between, vault())) {
+            if (vault.catalogueState == CatalogueState.IDLE) vault.buildCatalogue() else vault.sync()
+            assertEquals(setOf(server.root, b, g, beside), vault.catalogueAll().map { it.id }.toSet())
+            assertEquals(listOf(g), vault.catalogueChildren(b)!!.map { it.id })
+        }
+    }
+
+    /* A folder dropped to be read again (a listing that failed) still hides what is inside it once the one above is deleted for good. */
+    @Test
+    fun aFolderBeingReadAgainDoesNotShowWhatIsInsideOneDeletedForGood() {
+        val app = vault()
+        app.buildCatalogue()
+        app.move(b, a)
+        app.sync()
+        app.forget(server.workspace, b)
+        assertTrue(app.catalogueAll().any { it.id == g })
+
+        server.bury(a)
+        app.sync()
+        assertEquals(listOf(server.root), app.catalogueAll().map { it.id })
+        assertNull("Info on it closes", app.liveItem(g, server.workspace))
+    }
+
+    /* Files keeps the document of a folder it listed: one inside a folder deleted for good answers nothing from here. */
+    @Test
+    fun aFolderInsideOneDeletedForGoodListsNothing() {
+        val app = vault()
+        app.buildCatalogue()
+        app.move(b, a)
+        app.sync()
+        assertEquals(listOf(g), app.catalogueChildren(b)!!.map { it.id })
+        server.bury(a)
+        app.sync()
+        assertNull(app.catalogueChildren(b))
+    }
+
+    /* Where a folder being read again was last seen can be old, and lead round to the same one: the walk ends. */
+    @Test
+    fun aStalePlaceThatLeadsRoundEnds() {
+        val app = vault()
+        app.buildCatalogue()
+        app.move(a, b)
+        app.catalogueParents[b] = a
+        app.forget(server.workspace, b)
+        assertTrue(app.catalogueAll().any { it.id == f })
+    }
+
+    /* From this phone, what is inside leaves the lists as the folder does, before any sync: trashed, then deleted for good. */
+    @Test
+    fun trashingAndDeletingAFolderHereHidesWhatIsInsideBeforeTheNextSync() {
+        val app = vault()
+        app.buildCatalogue()
+        app.trash(a)
+        assertFalse(app.catalogueAll().any { it.id == f })
+
+        app.sync()
+        app.purge(a)
+        assertFalse(app.catalogueAll().any { it.id == f })
     }
 
     /*

@@ -48,16 +48,25 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     /*
      * `find`, while the row is still somewhere a person can see it: not in the trash, and no folder above it
      * (as far as this device holds them, in the row's own workspace) in the trash either. Trashing a folder
-     * marks only the folder, so a file inside stays an untrashed row the whole time it is gone.
+     * marks only the folder, so a file inside stays an untrashed row the whole time it is gone. Nor is one whose
+     * folder the server said is gone (`gone`): what was inside keeps its rows until its own tombstones. `seenIn`: where
+     * a folder this device doesn't hold now (dropped to be read again) was last seen, so it is climbed past.
      */
-    fun live(nodeId: String, workspaceId: String? = null): Opened? {
+    fun live(nodeId: String, workspaceId: String? = null, seenIn: (workspaceId: String, nodeId: String) -> String? = { _, _ -> null }): Opened? {
         // In a given workspace only, when the caller knows which node it means (Info, after it showed one).
         val row = (if (workspaceId != null) row(workspaceId, nodeId) else find(nodeId)) ?: return null
         var cursor: Opened? = row
         var steps = 0
         while (cursor != null && steps++ < 256) {
             if (cursor.node.trashedAt != null) return null
-            cursor = cursor.node.parentId?.let { row(row.node.workspaceId, it) }
+            var above = cursor.node.parentId
+            cursor = null
+            while (above != null && steps++ < 256) {
+                cursor = row(row.node.workspaceId, above)
+                if (cursor != null) break
+                if (gone(row.node.workspaceId, above)) return null
+                above = seenIn(row.node.workspaceId, above)
+            }
         }
         return row
     }
