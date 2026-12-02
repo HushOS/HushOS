@@ -380,16 +380,18 @@ def walks():
     row("XMP that defines its own words", jpeg(packet(b'<!DOCTYPE x [<!ENTITY n "GPSLatitude">]>' + XMP_PLAIN)), unread)
     whose = b"0123456789ABCDEF0123456789ABCDEF"
 
-    def extended(body, *cuts, all=None, order=None):
+    def extended(body, *cuts, all=None, order=None, others=whose):
         parts = [body[start:end] for start, end in zip((0, *cuts), (*cuts, len(body)))]
         ats = (0, *cuts)
-        head = lambda at: b"http://ns.adobe.com/xmp/extension/\0" + whose + struct.pack(">II", all or len(body), at)
+        head = lambda at: b"http://ns.adobe.com/xmp/extension/\0" + (others if at else whose) + struct.pack(">II", all or len(body), at)
         return [segment(0xE1, head(ats[i]) + parts[i]) for i in order or range(len(parts))]
 
     middle = XMP_GPS.index(b"GPSLat") + 3
     row("XMP in two segments", jpeg(packet(XMP_PLAIN), *extended(XMP_PLAIN, 90)))
     row("XMP in two segments, a place across them", jpeg(*extended(XMP_GPS, middle)), unread)
     row("XMP whose end isn't there", jpeg(*extended(XMP_PLAIN, 90, all=len(XMP_PLAIN) + 1)), unread)
+    row("XMP whose second segment is another packet's", jpeg(*extended(XMP_PLAIN, 90, others=whose[::-1])), unread)
+    row("a segment of XMP that says nothing of itself", jpeg(segment(0xE1, b"http://ns.adobe.com/xmp/extension/\0" + whose)), unread)
     row("XMP whose segments don't follow", jpeg(*extended(XMP_PLAIN, 90, order=(1, 0))), unread)
 
     # IPTC and what else Photoshop writes.
@@ -449,6 +451,7 @@ def walks():
     row("a HEIF with words among its properties", heif(properties=box(b"udes", b"\0\0\0\0en\0Nice\0")), unread)
     row("a HEIF that lists more than it names", heif(listed=3), unread)
     row("a HEIF that breaks off", heif([(b"Exif", b"", [(0, packed(nowhere))])])[:-1], unread)
+    row("a HEIF that says nothing of where its items are", heif().replace(b"iloc", b"free"), {"width": 30, "height": 40, "place": "unread"})
     row("something after a HEIF's boxes", heif() + b"more", unread)
     row("free space after them", heif() + box(b"free", bytes(9)), shown)
     return rows
