@@ -1,0 +1,65 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageCropping.kt
+  s_c60e24772e04af::t_7fef1ac8190c64 1-59
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageCrop.kt
+  s_c60e24772e04af::t_05bbdd7445427d 1-186
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_c60e24772e04af::t_dc1187862df30e 18,77,128-130,300-302,417,482,499-501,822,908,921
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageCroppingTest.kt
+  s_c60e24772e04af::t_4e9f3f4f05ccf6 1-80
+apps/ios/App/Viewers/ImageCropView.swift
+  s_c60e24772e04af::t_f00440de3430b4 1-204
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_c60e24772e04af::t_95d3fb37339598 77-79,297-299,348,420,424-425,932
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageCropping.swift
+  s_c60e24772e04af::t_c490b2b5ac6097 1-57
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageCroppingTests.swift
+  s_c60e24772e04af::t_8470752cc026af 1-75
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageEditingTests.swift
+  s_c60e24772e04af::t_c599d0598c85af 241-242
+apps/web/src/components/drive/viewers/image-crop.tsx
+  s_c60e24772e04af::t_f0a7746fe62b5a 1-190
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_c60e24772e04af::t_a187ff2a6e3fd1 25,82-92,129,359,912-920,935,1042,1048-1067,1069,1075,1078,1080,1089,1257-1273,1317,1364-1374
+apps/web/src/components/drive/viewers/image-stage.tsx
+  s_c60e24772e04af::t_13611a480a9680 33,85,106,121-123,139-140,159-162,244,252,265-267,293,510-511,562,565-572,593,607
+apps/web/src/lib/images/edit-crop.test.ts
+  s_c60e24772e04af::t_604854e74e6d8b 1-101
+apps/web/src/lib/images/edit-crop.ts
+  s_c60e24772e04af::t_681662a63a2d9e 1-276
+crates/hushos-core/src/lib.rs
+  s_c60e24772e04af::t_67e9fcc3482430 74-77
+crates/hushos-core/src/tools.rs
+  s_c60e24772e04af::t_90a6e1cc0c7efc 7
+crates/hushos-core/src/tools/image_crop.rs
+  s_c60e24772e04af::t_19ce836e5ff242 1-351
+crates/hushos-core/src/tools/image_crop/tests.rs
+  s_c60e24772e04af::t_92953627ac19d7 1-177
+crates/hushos-core/src/tools/image_edit.rs
+  s_c60e24772e04af::t_5e79f7072de6c6 148
+e2e/editing-image-crop.spec.ts
+  s_c60e24772e04af::t_a634fb0dc4c15f 1-199
+e2e/fixtures/images/edit/crop.json
+  s_c60e24772e04af::t_47893297d328a6 1-195
+e2e/fixtures/images/edit/crop.py
+  s_c60e24772e04af::t_6d7d576c9675bd 1-238
+e2e/fixtures/images/edit/make.py
+  s_c60e24772e04af::t_e3ca884cf24910 43,46,727
+packages/config/oxfmt.ts
+  s_c60e24772e04af::t_322a742936e49a 23-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2be12d2b175f82ab4a0154fef1a39118c512d25d",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}

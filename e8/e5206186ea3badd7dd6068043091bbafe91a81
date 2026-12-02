@@ -1,0 +1,25 @@
+apps/web/src/components/drive/viewers/image-crop.tsx
+  s_c60e24772e04af::t_a2d3bd444f9ee1 1,61-62,99,104-108,126,147
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_c60e24772e04af::t_0c2441d98415cc 25,912
+docs/editing-design.md
+  s_c60e24772e04af::t_2b7728ac65691c 299
+e2e/editing-image-crop.spec.ts
+  s_c60e24772e04af::t_527b7a40c2d7e7 229-234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e8e5206186ea3badd7dd6068043091bbafe91a81",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
