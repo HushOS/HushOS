@@ -1,0 +1,30 @@
+packages/crypto/fuzz/run.ts
+  s_2b688f0af5af8a::t_10c7878c492f46 22,35-36,56-63,290
+  s_2b688f0af5af8a::t_9de372ca51e4c4 140-143
+.github/workflows/fuzz.yml
+  s_2b688f0af5af8a::t_bd899fd3e95722 73,75-80,84,117-118,276,283,285-293,295,297-298,307,311,316
+  s_2b688f0af5af8a::t_9ea7daf72a2add 277-282,284,294,296,299-306,308-310,312-315
+CONTRIBUTING.md
+  s_2b688f0af5af8a::t_9ea7daf72a2add 752
+  s_2b688f0af5af8a::t_bd899fd3e95722 731,750-751
+apps/web/src/lib/images/differential.ts
+  s_2b688f0af5af8a::t_9de372ca51e4c4 176-184
+apps/web/src/lib/archives/differential.ts
+  s_2b688f0af5af8a::t_9de372ca51e4c4 295-299
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "10ad17b05058d08f6b62abde8b238fdce7f7a855",
+  "prompts": {},
+  "sessions": {
+    "s_2b688f0af5af8a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "08b8e49b-77b1-4d90-a13a-0e1e72417f6f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
