@@ -129,6 +129,37 @@ import Testing
         #expect(marking.typedText == full)
         marking.typed(String(full.dropLast(3)))
         #expect(marking.typedText.count == 497)
+        // Nearly full: what there is room for of a paste at the front, and all that was there.
+        let nearly = String(repeating: "ab", count: 249) + "z"
+        marking.typed(nearly)
+        #expect(marking.typed("0123456789" + nearly) == "0" + nearly)
+        #expect(marking.typedText == "0" + nearly)
+    }
+
+    /*
+     * A frame of a drag asks the core where the picture lies once for the whole drag, whatever else is drawn on it: each call
+     * hands a list over, and one with long strokes in it is a lot to copy at every frame. And what it says is what the whole
+     * list does.
+     */
+    @Test func aDragAsksForTheWayToThePictureOnce() throws {
+        let stroke = ImageEditOp.highlight(points: (0..<5_000).map { EditPoint(x: Int32($0 % 300), y: Int32($0 % 200)) }, colour: 0, stroke: 4, angle: 0)
+        let list = [stroke, .crop(left: 10, top: 20, width: 300, height: 240), box, .rotate(turns: 1), stroke, .resize(width: 120, height: 150)]
+        let marking = marking(list)
+        for (index, operation) in list.enumerated() where ImageMarks.isMark(operation) {
+            #expect(marking.map(of: index) == imageMarkMap(width: marking.width, height: marking.height, operations: list, index: UInt32(index)))
+        }
+        #expect(marking.size == (120, 150))
+        marking.select(2)
+        let on = try #require(marking.shape(of: 2, unit: 1, handles: false)).outline
+        let from = CGPoint(x: (on[0].x + on[1].x) / 2, y: (on[0].y + on[1].y) / 2)
+        let asked = marking.geometryAsked
+        marking.pressed(at: from, unit: 1)
+        for step in 1...30 {
+            marking.dragged(to: CGPoint(x: from.x + Double(step), y: from.y + Double(step)), unit: 1)
+            _ = marking.map(of: 2)
+            _ = marking.size
+        }
+        #expect(marking.live != nil && marking.geometryAsked == asked)
     }
 
     /* A slider or a colour dragged is one step; picked at again, another. And the next mark of the tool looks the same. */

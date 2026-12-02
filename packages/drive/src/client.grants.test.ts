@@ -1,6 +1,12 @@
 import { describe, expect, test, vi } from 'vitest';
 import { DriveApiError, type DriveApi } from './api';
-import { createDriveClient, GrantUnrecordedError, type DriveNode, type Rpc } from './client';
+import {
+    createDriveClient,
+    GrantUnrecordedError,
+    grantRefused,
+    type DriveNode,
+    type Rpc,
+} from './client';
 
 /*
  * A share or link of a photo without its location and camera details (docs/editing-design.md, "As
@@ -10,6 +16,8 @@ import { createDriveClient, GrantUnrecordedError, type DriveNode, type Rpc } fro
  * A stop asked before the request is sent grants nothing; one asked after can't take it back, so
  * the client resolves with what the server did. And a grant the server made counts as made even
  * when noting it in the owner's ledger fails after: the caller is told, with what was made.
+ * Once the request is out only its answer says whether anything was granted, and a copy that wasn't
+ * shared goes only while it is as its maker left it.
  */
 
 const WS = 'ws';
@@ -41,6 +49,14 @@ function setup(ledgerFails = false) {
             calls.push(`createVersionLink:${versionId}`);
             return { link: LINK };
         }),
+        removeUnsharedCopy: vi.fn(
+            async (_ws: string, _node: string, versionId: string, _created: unknown) => {
+                calls.push(`removeUnsharedCopy:${versionId}`);
+                return { removed: 'deleted' as const };
+            },
+        ),
+        trash: vi.fn(),
+        purge: vi.fn(),
         workspace: async () => {
             throw new Error('not in this test');
         },
@@ -178,7 +194,7 @@ describe('a stop', () => {
         await vi.waitFor(() => expect(h.api.shareVersion).toHaveBeenCalled());
         stop.abort(new Error('Closed.'));
         answer();
-        await expect(sharing).resolves.toBe(SHARE);
+        await expect(sharing).resolves.toEqual({ share: SHARE, listed: true });
         expect(h.ledger.addShare).toHaveBeenCalledWith('photo', 'sam');
     });
 });
@@ -190,7 +206,7 @@ describe('a grant the ledger couldn’t note', () => {
             .share(photo, sam, 'viewer', { versionId: 'v-clean' })
             .catch((cause: unknown) => cause);
         expect(failed).toBeInstanceOf(GrantUnrecordedError);
-        expect((failed as GrantUnrecordedError).granted).toBe(SHARE);
+        expect((failed as GrantUnrecordedError).granted).toEqual({ share: SHARE, listed: true });
     });
 
     test('is said as made, with the link and what opens it', async () => {
@@ -201,8 +217,86 @@ describe('a grant the ledger couldn’t note', () => {
         expect(failed).toBeInstanceOf(GrantUnrecordedError);
         expect((failed as GrantUnrecordedError).granted).toEqual({
             link: LINK,
+            listed: true,
             token: 'tok',
             secret: 'sec',
         });
+    });
+});
+
+describe('the moment a grant goes out', () => {
+    test('is told before its answer, and not for one that was stopped first', async () => {
+        const h = setup();
+        const sent = vi.fn(() => void h.calls.push('sent'));
+        await h.client.share(photo, sam, 'viewer', { versionId: 'v-clean', onSend: sent });
+        await h.client.createLink(
+            photo,
+            { password: null, expiresAt: null },
+            { versionId: 'v-clean', onSend: sent },
+        );
+        expect(h.calls).toEqual([
+            'sent',
+            'shareVersion:v-clean',
+            'sent',
+            'createVersionLink:v-clean',
+        ]);
+        sent.mockClear();
+        const stopped = { versionId: 'v-clean', signal: AbortSignal.abort(), onSend: sent };
+        await expect(h.client.share(photo, sam, 'viewer', stopped)).rejects.toThrow();
+        await expect(
+            h.client.createLink(photo, { password: null, expiresAt: null }, stopped),
+        ).rejects.toThrow();
+        expect(sent).not.toHaveBeenCalled();
+    });
+
+    test('only an answer that refuses it says it wasn’t made', () => {
+        for (const status of [400, 403, 404, 409, 422, 429])
+            expect(
+                grantRefused(new DriveApiError('No.', 'unavailable', status)),
+                String(status),
+            ).toBe(true);
+        // Made, or not: nobody knows, so a copy it may have shared is kept.
+        for (const status of [0, 408, 500, 502, 503, 504])
+            expect(
+                grantRefused(new DriveApiError('No.', 'unavailable', status)),
+                String(status),
+            ).toBe(false);
+        expect(grantRefused(new TypeError('Failed to fetch'))).toBe(false);
+        expect(grantRefused(new DOMException('Closed.', 'AbortError'))).toBe(false);
+    });
+});
+
+describe('a copy that wasn’t shared', () => {
+    const copy = { id: 'copy', workspaceId: WS } as DriveNode;
+    const fate = async (error?: unknown) => {
+        const h = setup();
+        if (error) h.api.removeUnsharedCopy.mockRejectedValueOnce(error);
+        const result = await h.client.removeUnsharedCopy(copy, 'v-clean', 'folder');
+        // Held to where and as it was made: a file just made is at metadata version 1.
+        expect(h.api.removeUnsharedCopy).toHaveBeenCalledWith(WS, 'copy', 'v-clean', {
+            parentId: 'folder',
+            metadataVersion: 1,
+        });
+        // Whatever the answer, never the plain routes: they take what someone else saved on it too.
+        expect(h.api.trash).not.toHaveBeenCalled();
+        expect(h.api.purge).not.toHaveBeenCalled();
+        return result;
+    };
+
+    test('goes, or is found gone', async () => {
+        expect(await fate()).toBe('gone');
+        expect(await fate(notFound())).toBe('gone');
+    });
+
+    test('stays when someone saved over it or shared it', async () => {
+        expect(await fate(new DriveApiError('Changed.', 'stale', 409))).toBe('changed');
+    });
+
+    test('is said to be left when nothing says it went', async () => {
+        // A server from before: no such route, answered by the router and not by Drive.
+        expect(await fate(new DriveApiError('Please try again.', 'unavailable', 404))).toBe('left');
+        expect(await fate(new DriveApiError('No.', 'unsupported', 501))).toBe('left');
+        expect(await fate(new DriveApiError('Keys changed.', 'key-changed', 409))).toBe('left');
+        expect(await fate(new TypeError('Failed to fetch'))).toBe('left');
     });
 });

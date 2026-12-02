@@ -16,7 +16,7 @@ struct ImageTextField: UIViewRepresentable {
     let colour: UInt32
     /* From the text's own upright pixels, its first em box's corner at the origin, to the screen. */
     let transform: CGAffineTransform
-    let onText: (String) -> Void
+    let onText: (String) -> String
     let onDone: () -> Void
 
     /* Letters smaller than this are laid out larger and brought down: the caret stays a caret. */
@@ -56,11 +56,16 @@ struct ImageTextField: UIViewRepresentable {
         let field = holder.field
         // Never under an input method's composition: the text it is making is already here.
         if field.text != text, field.markedTextRange == nil {
-            let at = field.selectedRange
-            field.text = text
-            field.selectedRange = NSRange(location: min(at.location, (text as NSString).length), length: 0)
+            Self.put(text, in: field)
         }
         lay(field)
+    }
+
+    /* Another text in the field, as where not all that was typed is taken: the caret as far from the end as it was. */
+    private static func put(_ text: String, in field: UITextView) {
+        let fromEnd = (field.text as NSString).length - NSMaxRange(field.selectedRange)
+        field.text = text
+        field.selectedRange = NSRange(location: max(0, (text as NSString).length - fromEnd), length: 0)
     }
 
     /* The field's letters as large as the picture draws them, spaced to its width, and the field laid over them. */
@@ -102,7 +107,11 @@ struct ImageTextField: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ImageTextField
         init(_ parent: ImageTextField) { self.parent = parent }
-        func textViewDidChange(_ field: UITextView) { parent.onText(field.text) }
+        func textViewDidChange(_ field: UITextView) {
+            let held = parent.onText(field.text)
+            // None of it taken changes nothing that would draw the field again.
+            if field.markedTextRange == nil, field.text != held { ImageTextField.put(held, in: field) }
+        }
         @objc func done() { parent.onDone() }
     }
 

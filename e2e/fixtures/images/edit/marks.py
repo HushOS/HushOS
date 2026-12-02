@@ -380,6 +380,19 @@ def texts():
         {"typed": "x" * 501, "out": "x" * 500},
         {"typed": "\U0001F600" * 501, "out": "\U0001F600" * 500},
         {"typed": "\n".join("abc" * 20) + "\nend", "out": "\n".join(("abc" * 20)[:50]) + " " + " ".join(("abc" * 20)[50:]) + " end"},
+        # Into a text that is there: as much of what is put in as there is room for, and all of what was round it.
+        {"before": "Hello", "typed": "Hello there", "out": "Hello there"},
+        {"before": "Hello there", "typed": "Hello", "out": "Hello"},
+        {"before": "x" * 499, "typed": "0123456789" + "x" * 499, "out": "0" + "x" * 499},
+        {"before": "x" * 250 + "y" * 249, "typed": "x" * 250 + "\U0001F600" * 3 + "y" * 249, "out": "x" * 250 + "\U0001F600" + "y" * 249},
+        {"before": "x" * 500, "typed": "x" * 200 + "one" + "x" * 300, "out": "x" * 500},
+        {"before": "a" + "x" * 498 + "z", "typed": "new and long" + "z", "out": "new and longz"},
+        {"before": "a" + "x" * 498 + "z", "typed": "a" + "b" * 600 + "z", "out": "a" + "b" * 498 + "z"},
+        {"before": "a\nb", "typed": "a\r\n\u0007c\nb", "out": "a\nc\nb"},
+        # Fifty lines are there: a break put in is a space, and none of theirs is.
+        {"before": "\n".join("a" * 50), "typed": "one\ntwo\n" + "\n".join("a" * 50), "out": "one two " + "\n".join("a" * 50)},
+        # Two characters that begin alike in a client's own storage are two characters.
+        {"before": "\U0001F600", "typed": "\U0001F601", "out": "\U0001F601"},
     ]
 
 
@@ -413,11 +426,11 @@ def hides():
         ("another colour over the same place", [r], [redact(10, 10, 20, 20, 0x7C5CBF)], False),
         ("a mark under nothing hidden changed", [far, r], [box(62, 40, 20, 10), r], False),
         ("a later crop undone", [r, crop(0, 0, 50, 50)], [r], False),
-        ("marks under it in another order", [hi, far, text(14, 14, "Ho"), r], [text(14, 14, "Ho"), far, hi, r], False),
+        ("marks under it in another order", [hi, far, text(14, 14, "Ho"), r], [text(14, 14, "Ho"), far, hi, r], True),
         ("the same, and one ends in sight over the other", [words, far, text(14, 14, "World"), r], [text(14, 14, "World"), far, words, r], True),
-        ("another colour over a text's half", [words, r], [words, redact(10, 10, 20, 20, 0x7C5CBF)], False),
+        ("another colour over a text's half", [words, r], [words, redact(10, 10, 20, 20, 0x7C5CBF)], True),
         ("a mark under it brought over it", [words, r], [r, words], False),
-        ("a mark under it, past a turn", [words, turn(1), far, r], [turn(1), far, text(52, 12, angle=900), r], False),
+        ("a text put on the other side of a turn, none of it under the redaction", [words, turn(1), far, r], [turn(1), far, text(52, 12, angle=900), r], False),
         # Something more is hidden.
         ("a mark over it sent under it", [r, words], [words, r], True),
         ("a mark drawn beside it that reaches it", [r], [box(31, 14, 20, 4), r], True),
@@ -451,7 +464,7 @@ def hides():
         ("a twin over it, and something else changed", [words, r, words], [words, r, words, far], True),
         ("another twin under it, where one was: it may have come from anywhere", [words, r], [words, words, r], True),
         ("the same two twins under it", [words, words, r], [words, words, r, far], False),
-        ("one of two twins under it taken away", [words, words, r], [words, r], False),
+        ("one of two twins under it taken away", [words, words, r], [words, r], True),
         # A label that was plain to read is put on its hidden twin: the version saved before still shows it.
         ("moved onto its hidden twin", [words, r, text(60, 50)], [words, r, words], True),
         ("moved under, onto its hidden twin", [words, text(60, 50), r], [words, words, r], True),
@@ -460,7 +473,8 @@ def hides():
         ("hidden words, others taken away: what they say isn't compared", [words, r, text(60, 50, "World")], [words, r], True),
         ("the same words twice, partly in sight, both as they were", [words, text(14, 14), r], [words, text(14, 14), r, far], False),
         ("two copies of the same words, each under a redaction of its own", [text(12, 12, "Hi"), text(52, 12, "Hi"), r, redact(50, 10, 20, 20)], [text(12, 12, "Hi"), text(52, 12, "Hi"), r, redact(50, 10, 20, 20), far], False),
-        # While a text is hidden, every other text stays as the saved version shows it, or it asks: by place and looks, never by words.
+        # While a text is hidden, nothing the saved version was made of is taken away, changed or put in another order, and nothing
+        # added touches a text it shows, or it asks: what a label is read by is also what is under it, whatever colours those are.
         ("hidden words, the same ones plain, spelt another way, taken away", [text(12, 12, "caf\u00e9"), r, text(60, 50, "cafe\u0301")], [text(12, 12, "caf\u00e9"), r], True),
         ("and with a mark of no width before them", [hi, r, text(60, 50, "\ufeffHi")], [hi, r], True),
         ("and both as they were", [hi, r, plain], [hi, r, plain, box(2, 40, 9, 9)], False),
@@ -471,14 +485,25 @@ def hides():
         ("a plain text moved by a pixel", [hi, plain, r], [hi, text(61, 50, "Hi"), r], True),
         ("recoloured", [hi, plain, r], [hi, text(60, 50, "Hi", colour=BLUE), r], True),
         ("with a tail typed", [hi, plain, r], [hi, text(60, 50, "Hip"), r], True),
-        ("as it was, on the other side of a turn", [hi, r, plain, turn(1)], [hi, r, turn(1), text(14, 60, "Hi", angle=900)], False),
+        ("as it was, on the other side of a turn", [hi, r, plain, turn(1)], [hi, r, turn(1), text(14, 60, "Hi", angle=900)], True),
         ("a plain text taken away, the hidden one too", [hi, plain, r], [r], False),
         ("a plain text taken away, the other over the redaction", [r, hi, plain], [r, hi], False),
         ("another text added", [hi, r], [hi, r, plain], False),
+        ("a box drawn on the redaction, over the text it hides", [hi, r, plain], [hi, r, plain, box(14, 14, 6, 6)], False),
         ("a box drawn over a plain text", [hi, r, plain], [hi, r, plain, box(62, 52, 4, 4)], True),
         ("a highlight drawn over one", [hi, r, plain], [hi, r, plain, line([[60, 55], [72, 55]])], True),
         ("a box that was under it brought over it", [hi, r, box(62, 52, 4, 4), plain], [hi, r, plain, box(62, 52, 4, 4)], True),
         ("and nothing hidden", [r, box(62, 52, 4, 4), plain], [r, plain, box(62, 52, 4, 4)], False),
+        # Black words on a black photo, read by the white box under them alone: taken away, they are still in the list, and can't be read.
+        ("what a plain text is read on taken away", [hi, r, box(58, 44, 18, 18, 0xFFFFFF, 30), plain], [hi, r, plain], True),
+        ("moved", [hi, r, box(58, 44, 18, 18, 0xFFFFFF, 30), plain], [hi, r, box(20, 44, 18, 18, 0xFFFFFF, 30), plain], True),
+        ("recoloured", [hi, r, box(58, 44, 18, 18, 0xFFFFFF, 30), plain], [hi, r, box(58, 44, 18, 18, 0, 30), plain], True),
+        ("a mark far from any text taken away", [hi, r, box(2, 44, 9, 9), plain], [hi, r, plain], True),
+        ("and one changed", [hi, r, box(2, 44, 9, 9), plain], [hi, r, box(3, 44, 9, 9), plain], True),
+        ("and two put in another order", [hi, r, box(2, 44, 9, 9), arrow(5, 5, 8, 8), plain], [hi, r, arrow(5, 5, 8, 8), box(2, 44, 9, 9), plain], True),
+        ("a mark drawn under the others, far from any text", [hi, r, plain], [box(2, 44, 9, 9), hi, r, plain], False),
+        ("a turn before the last of them: what is after it is elsewhere", [hi, r, turn(2), plain], [hi, r, turn(2), turn(2), plain], True),
+        ("a saved turn undone", [hi, r, plain, turn(1)], [hi, r, plain], True),
         ("another colour under it", [hi, r, redact(50, 40, 40, 24), plain], [hi, r, redact(50, 40, 40, 24, 0x7C5CBF), plain], True),
         ("cropped away", [hi, r, plain], [hi, r, plain, crop(0, 0, 50, 64)], True),
         ("cropped through", [hi, r, plain], [hi, r, plain, crop(0, 0, 66, 64)], True),
@@ -486,9 +511,9 @@ def hides():
         ("a smaller picture", [hi, r, plain], [hi, r, plain, resize(48, 32)], True),
         ("a turned and flipped one", [hi, r, plain], [hi, r, plain, turn(1), flip("horizontal")], False),
         ("a plain text the saved version was cropped short of, something else changed", [hi, plain, r, crop(0, 0, 50, 40)], [hi, plain, r, crop(0, 0, 50, 40), box(40, 30, 5, 5)], False),
-        ("and taken away", [hi, plain, r, crop(0, 0, 50, 40)], [hi, r, crop(0, 0, 50, 40)], False),
+        ("and taken away", [hi, plain, r, crop(0, 0, 50, 40)], [hi, r, crop(0, 0, 50, 40)], True),
         ("and one whose letters can't be told, taken away", [hi, plain, r, crop(0, 0, 50, 40)], [hi, r, crop(0, 0, 50, 40)], True, {1: None}),
-        ("a plain text under another redaction taken away", [hi, plain, r, redact(50, 40, 40, 24)], [hi, r, redact(50, 40, 40, 24)], False),
+        ("a plain text under another redaction taken away", [hi, plain, r, redact(50, 40, 40, 24)], [hi, r, redact(50, 40, 40, 24)], True),
         ("and the half of it in sight", [hi, plain, r, redact(50, 40, 16, 24)], [hi, r, redact(50, 40, 16, 24)], True),
         ("two boxes alike, one under it and one elsewhere put there too", [box(12, 12, 6, 6), box(60, 40, 6, 6), r], [box(12, 12, 6, 6), box(12, 12, 6, 6), r], True),
         ("a twin under it, seen before a turn of the whole", [words, r, turn(1), text(52, 12, angle=900)], [words, words, r, turn(1)], True),

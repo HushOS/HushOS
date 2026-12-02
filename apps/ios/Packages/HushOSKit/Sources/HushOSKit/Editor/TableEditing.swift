@@ -12,6 +12,8 @@ import HushOSCore
 public enum TableEditing {
     /* What the editor says of a table past 100,000 rows or 8 MiB, in the web's words. */
     public static let tooLarge = "This table is too large to show as a table. Edit it as text."
+    /* What the editor says of a row's or a column's move that would take the table past that, in the web's words. */
+    public static let moveTooLarge = "This can’t be moved there. The table would be too large."
     /* What a formula-looking cell says, in the web's words. */
     public static let formula = "Other spreadsheet apps may run this as a formula."
     /*
@@ -68,6 +70,27 @@ public enum TableEditing {
             left = (left - 1) / 26
         }
         return name
+    }
+
+    /*
+     * Where a row or a column dragged in the grid would go (the web's lib/editor/table-place.ts). A boundary is the line before
+     * a row or column: 0 before the first, `count` after the last. All are `size` long, the first one starting at 0.
+     */
+    public static func boundary(at along: CGFloat, size: CGFloat, count: Int) -> Int {
+        min(count, max(0, Int((along / size).rounded())))
+    }
+
+    /* The place a row or column dropped at a boundary takes, or nil when that is where it is. */
+    public static func dropPlace(from: Int, boundary: Int) -> Int? {
+        let to = boundary > from ? boundary - 1 : boundary
+        return to == from ? nil : to
+    }
+
+    /* How far the grid scrolls in a sixtieth of a second while a drag is at `along`, between its edges `start` and `end`. */
+    public static func edgeScroll(at along: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
+        let edge: CGFloat = 56, fastest: CGFloat = 12
+        func into(_ distance: CGFloat) -> CGFloat { min(1, max(0, (edge - distance) / edge)) }
+        return (into(end - along) - into(along - start)) * fastest
     }
 
     /* A change in UTF-16 units, as NSString and the text view count them, made to `text`. */

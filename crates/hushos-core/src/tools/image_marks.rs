@@ -1179,10 +1179,11 @@ impl TextInk {
 /// undone or redone crop changed, one now over a mark that was beside it, above it or different. A new
 /// colour over the same place hides nothing more, and a redaction under another is asked about for itself.
 ///
-/// And while a redaction covers any of a text, it asks unless every text the saved version shows is still
-/// shown as it was (`shows_less`): the one taken away, changed or covered may say what is hidden here, and
-/// the history would show it. By place and looks alone, never by what the words say: two that read the same
-/// needn't be the same letters.
+/// And while a redaction covers any of a text, it asks unless everything the saved version was made of is
+/// still there, unchanged and in the same order, and nothing added touches a text it shows (`changes_texts`):
+/// another label may say what is hidden here, and the history would show it. By place and looks alone,
+/// never by what the words say: two that read the same needn't be the same letters. What is under a label
+/// counts as much as the label: its own colour on what is left can't be read.
 ///
 /// `saved_inks`, `now_inks`: where the letters of each list's texts are, by index; a text without one
 /// touches, and is covered by nothing.
@@ -1281,7 +1282,7 @@ fn hides_more(
     hides_text && {
         let letters =
             |index: usize| letters_on_source(&saved[index], &there.at[index].0, ink(saved_inks, index));
-        shows_less((saved, &there, &looked), (now, &here, &marks), letters, work)
+        changes_texts((saved, &there), (now, &here, &marks), letters, work)
     }
 }
 
@@ -1294,32 +1295,42 @@ struct Laid {
     reach: Option<Reach>,
 }
 
-/// Whether any text the saved version shows is no longer shown as it was. It shows one whose letters its
-/// last crop left any of, unless one redaction lies over all of those. It is as it was where a mark looks
-/// exactly so, no crop took more of it, the picture is no smaller, and nothing new touches it, over or
-/// under it, nor was anything brought over it. (A redaction put over it has asked already.)
-fn shows_less(
-    (saved, there, looked): (&[ImageEditOp], &Way, &HashMap<Look, Vec<usize>>),
+/// Whether `now` is more than the saved list with something added that leaves every text it shows alone: an
+/// operation of it gone, changed or in another order, a crop, turn, flip or resize put in before one of
+/// them (whatever follows is then elsewhere), or an addition that touches such a text, over or under it,
+/// crops any of it away or makes the picture smaller. The saved version shows a text whose letters its last
+/// crop left any of, unless one redaction lies over all of those.
+fn changes_texts(
+    (saved, there): (&[ImageEditOp], &Way),
     (now, here, marks): (&[ImageEditOp], &Way, &[Laid]),
     letters: impl Fn(usize) -> Option<Reach>,
     work: &mut usize,
 ) -> bool {
+    let mut kept = saved.iter().peekable();
+    let mut last = 0;
+    let mut added = Vec::new();
+    for (index, op) in now.iter().enumerate() {
+        if kept.next_if(|was| *was == op).is_some() {
+            last = index;
+        } else {
+            added.push(index);
+        }
+    }
+    if kept.peek().is_some() || added.iter().any(|&index| index < last && is_geometry(&now[index])) {
+        return true;
+    }
     let (seen_then, seen_now) = (there.seen(), here.seen());
     let smaller = {
         let (was, is) = (there.pixel(), here.pixel());
         is.0 > was.0 * (1.0 + 1e-9) || is.1 > was.1 * (1.0 + 1e-9)
     };
-    // The last place now of the marks that looked as the one last at `was` did.
-    let still: HashMap<usize, usize> =
-        marks.iter().filter_map(|mark| Some((mark.was?, mark.index))).collect();
-    let known: Vec<(usize, Rect)> = saved
+    let drawn: Vec<&Laid> = marks.iter().filter(|mark| added.binary_search(&mark.index).is_ok()).collect();
+    let covers: Vec<(usize, Rect)> = saved
         .iter()
         .enumerate()
         .filter_map(|(over, op)| Some((over, area_on_source(op, &there.at[over].0, 0.0)?.area)))
         .collect();
-    // Of texts that look the same the last lies over the others, and is the one seen.
-    let texts = looked.values().filter_map(|places| places.last().copied());
-    texts.filter(|&index| matches!(saved[index], ImageEditOp::Text { .. })).any(|index| {
+    saved.iter().enumerate().filter(|(_, op)| matches!(op, ImageEditOp::Text { .. })).any(|(index, _)| {
         let letters = letters(index);
         let seen = letters.as_ref().map_or(seen_then, |letters| shared(letters.area, seen_then));
         if seen.0 >= seen.2 || seen.1 >= seen.3 {
@@ -1327,24 +1338,15 @@ fn shows_less(
         }
         let changed = smaller
             || !holds(seen_now, seen)
-            || still.get(&index).is_none_or(|&at| {
-                marks.iter().any(|mark| {
-                    *work += 1;
-                    let new = mark.was.is_none();
-                    let touches = if solid(&now[mark.index]).is_some() {
-                        new && mark.index < at
-                    } else {
-                        new || (mark.index > at && mark.was.is_some_and(|was| was < index))
-                    };
-                    touches
-                        && match (&mark.reach, &letters) {
-                            (Some(mark), Some(letters)) => mark.meets(letters),
-                            _ => true,
-                        }
-                })
+            || drawn.iter().any(|mark| {
+                *work += 1;
+                match (&mark.reach, &letters) {
+                    (Some(mark), Some(letters)) => mark.meets(letters),
+                    _ => true,
+                }
             });
         changed
-            && !known.iter().any(|&(over, area)| {
+            && !covers.iter().any(|&(over, area)| {
                 *work += 1;
                 over > index && holds(area, seen)
             })

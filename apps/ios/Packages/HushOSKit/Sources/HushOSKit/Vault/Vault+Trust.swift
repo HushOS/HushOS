@@ -35,6 +35,7 @@ public struct AccountChange: Sendable, Hashable, Identifiable {
 /* What a share, a re-seal or an open met: said as the one calm notice, "Maya’s account changed". */
 public struct AccountChangedError: Error, LocalizedError, Equatable, WordedError {
     public let change: AccountChange
+    public init(change: AccountChange) { self.change = change }
     public var errorDescription: String? { "\(change.firstName)’s account changed." }
 }
 

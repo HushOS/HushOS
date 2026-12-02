@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import com.hushos.app.data.editor.ImageMarking
 import com.hushos.app.data.editor.ImageRender
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.ColourPicker
 import com.hushos.core.ImageEditOp
 import com.hushos.core.MarkOrder
 import com.hushos.core.imageEditPresets
@@ -150,13 +151,13 @@ internal fun Swatch(colour: UInt, size: Dp, modifier: Modifier = Modifier) {
     Box(modifier.size(size).background(Color(ImageRender.argb(colour)), CircleShape).border(1.dp, Alpine.colors.field, CircleShape))
 }
 
-/* The offered colours, and any other typed as a hex, as a folder's colour is chosen. */
+/* The offered colours, and any other: chosen by eye, or typed as its code. */
 @Composable
 private fun Colours(marking: ImageMarking) {
     val alpine = Alpine.colors
     val presets = remember { imageEditPresets() }
     val own = marking.colour
-    var hex by remember { mutableStateOf(if (presets.any { it.colour == own }) "" else "#%06x".format(own.toInt())) }
+    var hex by remember { mutableStateOf(if (presets.any { it.colour == own }) "" else code(own)) }
     val typed = Regex("^#?([0-9a-fA-F]{6})$").find(hex)?.groupValues?.get(1)?.toUInt(16)
     Column(Modifier.width(280.dp).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -174,6 +175,9 @@ private fun Colours(marking: ImageMarking) {
                 }
             }
         }
+        // A finger's whole way over it is one step, and so is the next.
+        ColourPicker(own, { colour -> hex = code(colour); marking.recolour(colour) }, Modifier.padding(top = AlpineSpace.S2).fillMaxWidth(),
+            start = marking::beginRun, end = marking::beginRun)
         OutlinedTextField(
             value = hex,
             onValueChange = { next ->
@@ -183,10 +187,12 @@ private fun Colours(marking: ImageMarking) {
             singleLine = true, label = { Text(ImageEditorWords.CUSTOM_COLOUR) }, placeholder = { Text("#7c5cbf") },
             isError = hex.isNotEmpty() && typed == null,
             leadingIcon = typed?.let { { Swatch(it, 18.dp) } },
-            modifier = Modifier.padding(top = AlpineSpace.S2).fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
+
+private fun code(colour: UInt) = "#%06x".format(colour.toInt())
 
 /* Whether black is read better than white on it. */
 private fun light(colour: UInt): Boolean {

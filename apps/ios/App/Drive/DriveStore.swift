@@ -401,6 +401,10 @@ final class DriveStore {
     var familyWalks: [String: FamilyWalkShown] = [:]
     /* The folders a walk runs in now, and when each run may be tried again after one stopped. */
     @ObservationIgnored var walking: Set<String> = []
+    /* Each family folder's grants (GET /workspaces/:id/grants), by workspace: what its list says of who can open an item. */
+    var familyGrants: [String: WorkspaceGrants] = [:]
+    /* What each family check asks for, one pass per family at a time (startRekeys). */
+    @ObservationIgnored let familyPasses = FamilyPasses()
     @ObservationIgnored var walkEnded: [String: (attempts: Int, until: Date)] = [:]
     /* Moved as every showing of a family's check finishes (its folders listed again), whatever it found: what a family page reads its labels again on. */
     var familyRefreshed: [String: Int] = [:]
@@ -1002,6 +1006,11 @@ final class DriveStore {
      * "Anyone with the link" (the one warm signal, which wins), "Sam can edit", "Sam, Priya and Erik".
      */
     func accessLine(for item: Opened) -> (text: String, link: String?)? {
+        // A family folder's item: its own grants, from the family's grants (any member reads them), said as My files says them.
+        if isFamily(item) {
+            guard capabilities(of: item).whoCanOpen, let grants = familyGrants[item.node.workspaceId.lowercased()] else { return nil }
+            return grants.line(for: item.id)
+        }
         guard isOwn(item), let entry = sharing[item.id], !entry.people.isEmpty || entry.links > 0 else { return nil }
         if entry.links > 0 { return ("", "Anyone with the link") }
         if entry.people.count == 1, let one = entry.people.first {
@@ -1775,12 +1784,15 @@ final class DriveStore {
     /* Revokes a share and, as the web does, rotates the subtree so the old key opens nothing new. */
     func revokeAndRotate(_ share: ShareView, for item: Opened) async throws {
         try await vault.revokeShare(share, for: item)
+        // A family folder's keys change only by the family's key change: ending a share there replaces no key (design 4).
+        if isFamily(item) { return }
         try await rotateAfterRevoke(item)
     }
 
     /* Turns a link off and rotates the same way: whoever kept the link's key opens nothing changed after. */
     func turnOffLink(_ link: LinkView, for item: Opened) async throws {
         try await vault.revokeLink(link, for: item)
+        if isFamily(item) { return }
         try await rotateAfterRevoke(item)
     }
 

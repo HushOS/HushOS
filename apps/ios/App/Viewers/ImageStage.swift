@@ -21,6 +21,7 @@ struct ImageStage: View {
     @State private var turning = false
     /* A finger is down: false again however the gesture ended, one the system took away included. */
     @GestureState private var held = false
+    @GestureState private var rotating = false
 
     private static let space = "image-stage"
 
@@ -46,6 +47,12 @@ struct ImageStage: View {
             .clipped()
         }
         .onChange(of: held) { _, held in if !held, !turning { marking.cancelled() } }
+        // A turn the system took away (a call, a notification pulled down) never ends: the mark is where it was, and fingers count again.
+        .onChange(of: rotating) { _, rotating in
+            guard !rotating, turning else { return }
+            turning = false
+            marking.cancelled()
+        }
         // Taken away in the middle of a gesture (a rebuild, Crop opened): nothing of it is left for the next finger.
         .onDisappear {
             turning = false
@@ -85,12 +92,12 @@ struct ImageStage: View {
         case .layered(let apart):
             if let layers {
                 image(layers.layers.below, frame)
-                mark(shown[apart], at: apart, in: shown, frame)
+                mark(shown[apart], at: apart, frame)
                 if let above = layers.layers.above { image(above, frame) }
             }
         case .finished(let new):
             if let preview { image(preview, frame) }
-            ForEach(new, id: \.self) { index in mark(shown[index], at: index, in: shown, frame) }
+            ForEach(new, id: \.self) { index in mark(shown[index], at: index, frame) }
         }
     }
 
@@ -103,8 +110,8 @@ struct ImageStage: View {
             .allowsHitTesting(false)
     }
 
-    @ViewBuilder private func mark(_ operation: ImageEditOp, at index: Int, in list: [ImageEditOp], _ frame: CGRect) -> some View {
-        if let map = map(of: index, in: list) {
+    @ViewBuilder private func mark(_ operation: ImageEditOp, at index: Int, _ frame: CGRect) -> some View {
+        if let map = marking.map(of: index).map(ImageMarks.transform) {
             let place = map.concatenating(screen(frame))
             Canvas { context, _ in
                 context.clip(to: Path(frame))
@@ -115,15 +122,6 @@ struct ImageStage: View {
             }
             .allowsHitTesting(false)
         }
-    }
-
-    /* How the image a mark is drawn on lies on the finished picture; a text not typed yet stands for one. */
-    private func map(of index: Int, in list: [ImageEditOp]) -> CGAffineTransform? {
-        var list = list
-        if case .text(let x, let y, "", let colour, let size, let angle, let mirrored) = list[index] {
-            list[index] = .text(x: x, y: y, text: ".", colour: colour, size: size, angle: angle, mirrored: mirrored)
-        }
-        return imageMarkMap(width: marking.width, height: marking.height, operations: list, index: UInt32(index)).map(ImageMarks.transform)
     }
 
     // MARK: The selected mark
@@ -186,6 +184,7 @@ struct ImageStage: View {
     /* Two fingers turn the selected mark, as its handle does. */
     private func turn(unit: Double) -> some Gesture {
         RotateGesture(minimumAngleDelta: .degrees(4))
+            .updating($rotating) { _, rotating, _ in rotating = true }
             .onChanged { value in
                 turning = true
                 marking.rotated(by: value.rotation.degrees, unit: unit)
@@ -258,7 +257,7 @@ struct ImageStage: View {
 
     @ViewBuilder private func typing(_ frame: CGRect) -> some View {
         if let typing = marking.typing, case .text(let x, let y, let text, let colour, let size, _, _) = typing.operation,
-           let map = map(of: typing.index, in: marking.shown) {
+           let map = marking.map(of: typing.index).map(ImageMarks.transform) {
             let upright = ImageMarks.transform(imageMarkUpright(operation: typing.operation))
             ImageTextField(text: text, size: Double(size), colour: colour,
                            transform: CGAffineTransform(translationX: CGFloat(x), y: CGFloat(y)).concatenating(upright).concatenating(map)
@@ -270,7 +269,7 @@ struct ImageStage: View {
     /* How far the picture goes up so the end of what is typed stays over the keyboard. */
     private func lift(_ frame: CGRect, in geometry: GeometryProxy) -> CGFloat {
         guard let keyboard, let typing = marking.typing, case .text(let x, let y, let text, _, let size, _, _) = typing.operation,
-              let map = map(of: typing.index, in: marking.shown) else { return 0 }
+              let map = marking.map(of: typing.index).map(ImageMarks.transform) else { return 0 }
         let lines = Double(text.split(separator: "\n", omittingEmptySubsequences: false).count)
         let end = CGPoint(x: Double(x), y: Double(y) + Double(size) * (1 + (lines - 1) * ImageEditing.lineHeight))
             .applying(ImageMarks.transform(imageMarkUpright(operation: typing.operation))).applying(map).applying(screen(frame))

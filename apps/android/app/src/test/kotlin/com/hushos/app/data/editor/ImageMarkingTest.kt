@@ -158,6 +158,11 @@ class ImageMarkingTest {
         assertEquals(full, marking.typing?.operation?.text)
         marking.typed(full.dropLast(3))
         assertEquals(497, marking.typing?.operation?.text?.length)
+        // Nearly full: what there is room for of a paste at the front, and all that was there.
+        val nearly = "ab".repeat(249) + "z"
+        marking.typed(nearly)
+        marking.typed("0123456789$nearly")
+        assertEquals("0$nearly", marking.typing?.operation?.text)
     }
 
     /* A slider or a colour dragged is one step; picked at again, another. And the next mark of the tool looks the same. */
@@ -180,6 +185,31 @@ class ImageMarkingTest {
         marking.drag(at(50, 250), at(250, 250))
         assertEquals(2, marking.list.operations.size)
         assertEquals(0x7C5CBFu to 40u, marking.colour to marking.markSize)
+    }
+
+    /*
+     * A frame of a drag asks the core where the picture lies once for the whole drag, whatever else is drawn on it: each call hands
+     * a list over, and one with long strokes in it is a lot to copy at every frame. And what it says is what the whole list does.
+     */
+    @Test fun aDragAsksForTheWayToThePictureOnce() {
+        val stroke = ImageEditOp.Highlight(List(5_000) { com.hushos.core.EditPoint(it % 300, it % 200) }, 0u, 4u, 0u)
+        val list = listOf(stroke, ImageEditOp.Crop(10u, 20u, 300u, 240u), box, ImageEditOp.Rotate(1u), stroke, ImageEditOp.Resize(120u, 150u))
+        val marking = marking(*list.toTypedArray())
+        for ((index, op) in list.withIndex()) if (op.isMark)
+            assertEquals(com.hushos.core.imageMarkMap(marking.width.toUInt(), marking.height.toUInt(), list, index.toUInt()), marking.map(index))
+        assertEquals(120 to 150, marking.size)
+        marking.select(2)
+        val on = marking.shape(2, 1.0, handles = false)!!.outline
+        val from = ImageMarking.Spot((on[0].x + on[1].x) / 2, (on[0].y + on[1].y) / 2)
+        val asked = marking.geometryAsked
+        marking.pressed(from, 1.0)
+        for (step in 1..30) {
+            marking.dragged(ImageMarking.Spot(from.x + step, from.y + step), 1.0)
+            marking.map(2)
+            marking.size
+        }
+        assertTrue(marking.live != null)
+        assertEquals(asked, marking.geometryAsked)
     }
 
     /* Nothing a finger, a menu or TalkBack does changes the list while a question about it is open. */

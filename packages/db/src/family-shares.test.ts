@@ -1,0 +1,1221 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { and, eq, isNull } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { rosterDigest, rosterStatement } from '@hushos/crypto/groups';
+import type { RosterPolicy } from '@hushos/crypto/policies';
+import { granteeKeysDigest, shareRecordStatement } from '@hushos/crypto/family-shares';
+import { signHybrid } from '@hushos/crypto/signatures';
+import { person, type Person } from '../../crypto/src/groups/group-testkit';
+import {
+    closeDatabase,
+    createTestAccount,
+    createTestIdentity,
+    lockObserver,
+    resetDatabase,
+} from '../test/helpers';
+import * as signed from '../test/signed';
+import { db } from './client';
+import * as drive from './drive';
+import { listFamilyShares, listRekeysDue } from './family-shares';
+import * as groups from './groups';
+import { scopedId } from './ids';
+import * as rotations from './rotations';
+import {
+    driveLinks,
+    driveNodes,
+    driveShares,
+    groupHolds,
+    users,
+    workspaceKeys,
+    workspaces,
+    type GroupRole,
+} from './schema';
+
+/*
+ * Sharing from family folders on the server (docs/family-sharing-design.md):
+ * the family's sharing policy, read from its latest stored member list,
+ * decides who may share there; the record each share carries is checked
+ * before it is stored; and a member list that narrows the policy ends what it
+ * no longer allows in its own transaction. Rosters here are real format 3
+ * statements (the repository parses them), unsigned: signatures are the
+ * crypto core's to check, before anything reaches the repository.
+ */
+
+beforeEach(resetDatabase);
+afterAll(closeDatabase);
+
+const ORGANIZER: GroupRole[] = ['billing', 'guardian', 'members'];
+const seed = () => randomBytes(16).toString('base64url');
+const signatures = () => ({
+    ed25519Signature: randomBytes(64),
+    mlDsaSignature: randomBytes(3309),
+    signerSignature: randomBytes(3373),
+});
+const selfGrant = () => ({
+    keyVersion: 1,
+    workspaceKeyVersion: 1,
+    wrappingSalt: randomBytes(32),
+    wrappingNonce: randomBytes(24),
+    encryptedKey: randomBytes(48),
+});
+
+let keysOf: (n: number, userId: string) => Promise<Person>;
+beforeAll(() => {
+    keysOf = (n, userId) => person(n, 1, { userId });
+});
+
+type Family = Awaited<ReturnType<typeof familyOf>>;
+
+/*
+ * A family made by a manager (person 1), with a plain member (person 2)
+ * admitted at roster 2 under `sharing`, a folder with a root in it, and an
+ * outsider to share with. `next` writes the next roster with these policies.
+ */
+async function familyOf(sharing: string) {
+    const [creator, member, outsider] = [
+        await createTestAccount(),
+        await createTestAccount(),
+        await createTestAccount(),
+    ];
+    for (const account of [creator, member, outsider]) await createTestIdentity(account.userId);
+    const manager = await keysOf(1, creator.userId);
+    const plain = await keysOf(2, member.userId);
+    const idSeed = seed();
+    const groupId = scopedId('group', creator.userId, idSeed)!;
+    const areaSeed = seed();
+    const areaId = scopedId('workspace', groupId, areaSeed)!;
+    const statements: Buffer[] = [];
+    const statementAt = async (
+        version: number,
+        entries: ReturnType<Person['entry']>[],
+        policies: RosterPolicy[],
+    ) => {
+        const previous = statements.at(-1);
+        const bytes = Buffer.from(
+            rosterStatement({
+                groupId,
+                kind: 'family',
+                rosterVersion: version,
+                previousRosterDigest: previous ? await rosterDigest(previous) : '',
+                groupKeyVersion: 1,
+                signerUserId: creator.userId,
+                members: entries.sort((a, b) => (a.userId < b.userId ? -1 : 1)),
+                areas: [],
+                format: 3,
+                policies,
+            }),
+        );
+        statements.push(bytes);
+        return bytes;
+    };
+    const first = await statementAt(1, [manager.entry(ORGANIZER)], []);
+    const parsed = (statement: Buffer, version: number, changes: groups.EntryChange[]) =>
+        ({
+            statement,
+            ...signatures(),
+            version,
+            previousDigest: version === 1 ? null : groups.statementDigest(statements.at(-2)!),
+            groupKeyVersion: 1,
+            signerUserId: creator.userId,
+            signerMlDsaPublicKey: randomBytes(1952),
+            changes,
+            dropsHolder: false,
+        }) as groups.ParsedRoster;
+    const created = await groups.createGroup({
+        id: groupId,
+        idSeed,
+        kind: 'family',
+        name: 'Family',
+        creatorUserId: creator.userId,
+        firstEd25519PublicKey: randomBytes(32),
+        firstMlDsaPublicKey: randomBytes(1952),
+        roster: parsed(first, 1, [{ userId: creator.userId, status: 'active', roles: ORGANIZER }]),
+        keySeal: {
+            groupKeyVersion: 1,
+            holderUserId: creator.userId,
+            holderKeyVersion: 1,
+            sealerUserId: creator.userId,
+            rosterVersion: 1,
+            rosterDigest: groups.statementDigest(first),
+            envelope: randomBytes(4597),
+        },
+        area: {
+            workspaceId: areaId,
+            idSeed: areaSeed,
+            quotaBytes: 1n << 30n,
+            selfGrant: selfGrant(),
+        },
+        grants: [
+            {
+                workspaceId: areaId,
+                workspaceKeyVersion: 1,
+                granteeUserId: creator.userId,
+                granteeKeyVersion: 1,
+                granterUserId: creator.userId,
+                rosterVersion: 1,
+                rosterDigest: groups.statementDigest(first),
+                envelope: randomBytes(4565),
+            },
+        ],
+        cache: { through: 1 },
+    });
+    if (created.status !== 'created') throw new Error(created.status);
+    let head = created.head;
+    // The member: invited, accepted, admitted at roster 2 with the policy asked for.
+    const token = randomBytes(32);
+    await groups.createInvitation({
+        groupId,
+        email: member.email,
+        normalizedEmail: member.email,
+        tokenHash: token,
+        roles: [],
+        invitedBy: creator.userId,
+        expiresAt: new Date(Date.now() + 86_400_000),
+    });
+    await groups.acceptInvitation({ tokenHash: token, userId: member.userId });
+    const entries = () => [manager.entry(ORGANIZER), plain.entry([], 2)];
+    const admitted = await statementAt(2, entries(), [{ name: 'sharing', value: sharing }]);
+    const nextHead = (statement: Buffer, version: number): groups.Head => ({
+        ...head,
+        rosterVersion: version,
+        rosterDigest: groups.statementDigest(statement),
+    });
+    const ok = (result: groups.ChainResult) => {
+        if (result.status !== 'ok') throw new Error(JSON.stringify(result));
+        head = result;
+        return result;
+    };
+    ok(
+        await groups.appendChain({
+            groupId,
+            uploaderUserId: creator.userId,
+            expectedRevision: head.revision,
+            route: { kind: 'admit', userId: member.userId, seatLimitDefault: 6 },
+            roster: parsed(admitted, 2, [{ userId: member.userId, status: 'active', roles: [] }]),
+            grants: [
+                {
+                    workspaceId: areaId,
+                    workspaceKeyVersion: 1,
+                    granteeUserId: member.userId,
+                    granteeKeyVersion: 1,
+                    granterUserId: creator.userId,
+                    rosterVersion: 2,
+                    rosterDigest: nextHead(admitted, 2).rosterDigest,
+                    envelope: randomBytes(4565),
+                },
+            ],
+            seals: [],
+            cache: { through: 2 },
+        }),
+    );
+    // The member holds the folder's key, as their grant gives it on a device.
+    await db
+        .insert(workspaceKeys)
+        .values({ ...selfGrant(), workspaceId: areaId, userId: member.userId });
+    const range = await drive.allocateKeyEpochs(areaId, 1);
+    const root = await signed.createRoot({
+        workspaceId: areaId,
+        userId: creator.userId,
+        id: randomUUID(),
+        envelopes: {
+            keyEpoch: range!.from,
+            parentKeyEpoch: 1,
+            keyEnvelope: randomBytes(72),
+            metadataEnvelope: randomBytes(100),
+        },
+    });
+    if (root.status !== 'created') throw new Error(root.status);
+    /* The next roster: these policies, the same members; `expectedRevision` to force a stale one. */
+    const next = async (policies: RosterPolicy[], options: { expectedRevision?: number } = {}) => {
+        const version = head.rosterVersion + 1;
+        const statement = await statementAt(version, entries(), policies);
+        const result = await groups.appendChain({
+            groupId,
+            uploaderUserId: creator.userId,
+            expectedRevision: options.expectedRevision ?? head.revision,
+            route: { kind: 'roster' },
+            roster: parsed(statement, version, []),
+            cache: {},
+        });
+        if (result.status === 'ok') head = result;
+        else statements.pop();
+        return result;
+    };
+    const outsiderKeys = await keysOf(3, outsider.userId);
+    /* A record `who` signs for a share or link of the root, naming roster `version`. */
+    const record = async (
+        who: Person,
+        version: number,
+        over: { grantee?: string; role?: 'viewer' | 'editor'; nodeId?: string } = {},
+    ) => {
+        const grantee = over.grantee ?? outsider.userId;
+        const statement = shareRecordStatement({
+            groupId,
+            workspaceId: areaId,
+            nodeId: over.nodeId ?? root.root.id,
+            grantee,
+            granteeKeyDigest: grantee.startsWith('link:')
+                ? ''
+                : await granteeKeysDigest({
+                      encryptionPublicKey: Buffer.from(
+                          outsiderKeys.served.encryptionPublicKey,
+                          'base64url',
+                      ),
+                      kemPublicKey: outsiderKeys.kemPublicKey,
+                  }),
+            role: over.role ?? 'viewer',
+            granterUserId: who.userId,
+            granterKeyVersion: 1,
+            rosterVersion: version,
+        });
+        return {
+            statement: Buffer.from(statement),
+            signature: Buffer.from(await signHybrid(statement, who.signer)),
+            mlDsaKey: Buffer.from(who.mlDsaPublicKey),
+        };
+    };
+    const share = (
+        who: Person,
+        rec: Awaited<ReturnType<typeof record>> | null,
+        over: {
+            grantee?: string;
+            role?: 'viewer' | 'editor';
+            node?: Node;
+            expectedVersionId?: string;
+        } = {},
+    ) =>
+        drive.createShare({
+            workspaceId: areaId,
+            nodeId: (over.node ?? root.root).id,
+            granterUserId: who.userId,
+            granteeUserId: over.grantee ?? outsider.userId,
+            role: over.role ?? 'viewer',
+            keyEpoch: (over.node ?? root.root).keyEpoch,
+            shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
+            record: rec,
+            expectedVersionId: over.expectedVersionId ?? null,
+        });
+    /* A file in the family's folder, uploaded by the manager. */
+    const file = async () => {
+        const range = await drive.allocateKeyEpochs(areaId, 1);
+        const size = 1n << 20n;
+        const objectId = randomUUID();
+        const begun = await signed.beginUpload({
+            workspaceId: areaId,
+            userId: creator.userId,
+            node: {
+                existing: false,
+                id: randomUUID(),
+                parentId: root.root.id,
+                envelopes: {
+                    keyEpoch: range!.from,
+                    parentKeyEpoch: root.root.keyEpoch,
+                    keyEnvelope: randomBytes(72),
+                    metadataEnvelope: randomBytes(100),
+                },
+            },
+            version: { id: randomUUID(), contentKeyEnvelope: randomBytes(72) },
+            object: {
+                id: objectId,
+                objectKey: `ws/${areaId}/${objectId}`,
+                contentSuite: 2,
+                chunkSize: 1 << 23,
+                chunkCount: 1,
+                contentNonce: randomBytes(16),
+                ciphertextSize: size + 16n,
+            },
+            multipartId: `mp-${objectId}`,
+            expiresAt: new Date(Date.now() + 3600_000),
+        });
+        if (begun.status !== 'ok') throw new Error(begun.status);
+        const started = await drive.startCompleting(areaId, begun.uploadId);
+        if (started.status !== 'ok') throw new Error(started.status);
+        const done = await drive.finishCompleting(areaId, begun.uploadId, size + 16n);
+        if (done.status !== 'published') throw new Error(done.status);
+        return done.node;
+    };
+    /* A folder in the family's folder, under its root, made by the manager. */
+    const folder = async () => {
+        const range = await drive.allocateKeyEpochs(areaId, 1);
+        const created = await signed.createFolders({
+            workspaceId: areaId,
+            userId: creator.userId,
+            folders: [
+                {
+                    id: randomUUID(),
+                    parentId: root.root.id,
+                    envelopes: {
+                        keyEpoch: range!.from,
+                        parentKeyEpoch: root.root.keyEpoch,
+                        keyEnvelope: randomBytes(72),
+                        metadataEnvelope: randomBytes(100),
+                    },
+                },
+            ],
+        });
+        if (created.status !== 'created') throw new Error(created.status);
+        return created.nodes[0]!;
+    };
+    /* The latest stored member list's statement as it would read with these policies, unstored. */
+    const restated = async (policies: RosterPolicy[]) =>
+        Buffer.from(
+            rosterStatement({
+                groupId,
+                kind: 'family',
+                rosterVersion: head.rosterVersion,
+                previousRosterDigest: await rosterDigest(statements.at(-2)!),
+                groupKeyVersion: 1,
+                signerUserId: creator.userId,
+                members: entries().sort((a, b) => (a.userId < b.userId ? -1 : 1)),
+                areas: [],
+                format: 3,
+                policies,
+            }),
+        );
+    const link = (
+        who: Person,
+        id: string,
+        rec: Awaited<ReturnType<typeof record>> | null,
+        over: { node?: Node; expectedVersionId?: string } = {},
+    ) =>
+        drive.createLink({
+            id,
+            workspaceId: areaId,
+            nodeId: (over.node ?? root.root).id,
+            granterUserId: who.userId,
+            tokenHash: randomBytes(32),
+            keyEpoch: (over.node ?? root.root).keyEpoch,
+            expectedVersionId: over.expectedVersionId ?? null,
+            linkEnvelope: randomBytes(72),
+            linkSalt: randomBytes(16),
+            secretEnvelope: randomBytes(104),
+            hasPassword: false,
+            expiresAt: null,
+            record: rec,
+        });
+    return {
+        groupId,
+        areaId,
+        root: root.root,
+        creator,
+        member,
+        outsider,
+        manager,
+        plain,
+        next,
+        record,
+        share,
+        link,
+        file,
+        folder,
+        restated,
+        head: () => head,
+    };
+}
+type Node = { id: string; keyEpoch: number };
+
+const live = async (f: Family) => ({
+    shares: (
+        await db
+            .select({ id: driveShares.id })
+            .from(driveShares)
+            .where(and(eq(driveShares.workspaceId, f.areaId), isNull(driveShares.revokedAt)))
+    ).map((row) => row.id),
+    links: (
+        await db
+            .select({ id: driveLinks.id })
+            .from(driveLinks)
+            .where(and(eq(driveLinks.workspaceId, f.areaId), isNull(driveLinks.revokedAt)))
+    ).map((row) => row.id),
+});
+
+describe('who may share from a family folder', () => {
+    test('nobody while the family’s setting is off', async () => {
+        const f = await familyOf('off');
+        expect(await f.share(f.manager, await f.record(f.manager, 2))).toEqual({
+            status: 'family-sharing',
+        });
+        expect(await f.link(f.manager, randomUUID(), null)).toEqual({ status: 'family-sharing' });
+        expect(await live(f)).toEqual({ shares: [], links: [] });
+    });
+
+    test('only managers under “Managers”', async () => {
+        const f = await familyOf('managers');
+        expect(await f.share(f.plain, await f.record(f.plain, 2))).toEqual({
+            status: 'family-sharing',
+        });
+        expect((await f.share(f.manager, await f.record(f.manager, 2))).status).toBe('ok');
+    });
+
+    test('anyone under “Everyone”, but only with a record that is theirs, for this item and grantee', async () => {
+        const f = await familyOf('everyone');
+        // No record, a record by someone else, for another item, or with the wrong role.
+        expect(await f.share(f.plain, null)).toEqual({ status: 'invalid' });
+        expect(await f.share(f.plain, await f.record(f.manager, 2))).toEqual({ status: 'invalid' });
+        expect(
+            await f.share(f.plain, await f.record(f.plain, 2, { nodeId: randomUUID() })),
+        ).toEqual({ status: 'invalid' });
+        expect(await f.share(f.plain, await f.record(f.plain, 2, { role: 'editor' }))).toEqual({
+            status: 'invalid',
+        });
+        // Signed under another member's keys, or naming roster 1, where sharing was off.
+        const theirs = await f.record(f.plain, 2);
+        expect(
+            await f.share(f.plain, {
+                ...theirs,
+                signature: Buffer.from(
+                    await signHybrid(new Uint8Array(theirs.statement), f.manager.signer),
+                ),
+            }),
+        ).toEqual({ status: 'invalid' });
+        expect(await f.share(f.plain, await f.record(f.plain, 1))).toEqual({ status: 'invalid' });
+        const made = await f.share(f.plain, theirs);
+        if (made.status !== 'ok') throw new Error(made.status);
+        expect(made.share).toMatchObject({
+            sharedBy: f.member.userId,
+            record: theirs.statement,
+        });
+        const linkId = randomUUID();
+        expect(
+            await f.link(
+                f.plain,
+                linkId,
+                await f.record(f.plain, 2, { grantee: `link:${randomUUID()}` }),
+            ),
+        ).toEqual({ status: 'invalid' });
+        expect(
+            (
+                await f.link(
+                    f.plain,
+                    linkId,
+                    await f.record(f.plain, 2, { grantee: `link:${linkId}` }),
+                )
+            ).status,
+        ).toBe('ok');
+        // A record in a personal workspace is refused: nothing there would ever read it.
+        expect(
+            (
+                await drive.createShare({
+                    workspaceId: f.member.workspaceId,
+                    nodeId: randomUUID(),
+                    granterUserId: f.member.userId,
+                    granteeUserId: f.outsider.userId,
+                    role: 'viewer',
+                    keyEpoch: 1,
+                    shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
+                    record: theirs,
+                })
+            ).status,
+        ).toBe('invalid');
+    });
+});
+
+/*
+ * A photo shared without its location and camera details goes to a route of its own, bound to the
+ * cleaned version. Every rule a family's shares have must hold there too, or that route would be a
+ * way round the family's setting.
+ */
+describe('a share or link for one version of a family folder’s file', () => {
+    test('is refused while the family’s setting is off, and for who it leaves out', async () => {
+        for (const [sharing, who] of [
+            ['off', 'manager'],
+            ['managers', 'plain'],
+        ] as const) {
+            const f = await familyOf(sharing);
+            const photo = await f.file();
+            const bound = { node: photo, expectedVersionId: photo.currentVersionId! };
+            const id = randomUUID();
+            expect(
+                await f.share(f[who], await f.record(f[who], 2, { nodeId: photo.id }), bound),
+            ).toEqual({ status: 'family-sharing' });
+            expect(
+                await f.link(
+                    f[who],
+                    id,
+                    await f.record(f[who], 2, { nodeId: photo.id, grantee: `link:${id}` }),
+                    bound,
+                ),
+            ).toEqual({ status: 'family-sharing' });
+            expect(await live(f)).toEqual({ shares: [], links: [] });
+        }
+    });
+
+    test('needs its maker’s own record, refuses a member, a paused maker and the 1,001st, and is made once all of it holds', async () => {
+        const f = await familyOf('everyone');
+        const photo = await f.file();
+        const bound = { node: photo, expectedVersionId: photo.currentVersionId! };
+        const rec = (over: Parameters<typeof f.record>[2] = {}) =>
+            f.record(f.plain, 2, { nodeId: photo.id, ...over });
+        const id = randomUUID();
+        // No record, and one for another item.
+        expect(await f.share(f.plain, null, bound)).toEqual({ status: 'invalid' });
+        expect(await f.share(f.plain, await f.record(f.plain, 2), bound)).toEqual({
+            status: 'invalid',
+        });
+        expect(await f.link(f.plain, id, null, bound)).toEqual({ status: 'invalid' });
+        expect(await f.link(f.plain, id, await rec(), bound)).toEqual({ status: 'invalid' });
+        expect(
+            await f.share(f.plain, await rec({ grantee: f.creator.userId }), {
+                ...bound,
+                grantee: f.creator.userId,
+            }),
+        ).toEqual({ status: 'member' });
+        // A manager paused the maker.
+        await db.insert(groupHolds).values({
+            groupId: f.groupId,
+            userId: f.member.userId,
+            heldBy: f.creator.userId,
+            expiresAt: new Date(Date.now() + 60_000),
+        });
+        await expect(f.share(f.plain, await rec(), bound)).rejects.toThrow(drive.AccessEndedError);
+        await expect(
+            f.link(f.plain, id, await rec({ grantee: `link:${id}` }), bound),
+        ).rejects.toThrow(drive.AccessEndedError);
+        await db.delete(groupHolds).where(eq(groupHolds.groupId, f.groupId));
+        // As many links as the item can carry.
+        const filler = await db
+            .insert(driveLinks)
+            .values(
+                Array.from({ length: drive.MAX_LINKS_PER_NODE }, () => ({
+                    id: randomUUID(),
+                    workspaceId: f.areaId,
+                    nodeId: photo.id,
+                    granterUserId: f.creator.userId,
+                    tokenHash: randomBytes(32),
+                    keyEpoch: photo.keyEpoch,
+                    linkEnvelope: randomBytes(72),
+                    linkSalt: randomBytes(16),
+                    secretEnvelope: randomBytes(104),
+                    hasPassword: false,
+                })),
+            )
+            .returning({ id: driveLinks.id });
+        const linked = async () => f.link(f.plain, id, await rec({ grantee: `link:${id}` }), bound);
+        expect(await linked()).toEqual({ status: 'too-many-links' });
+        await db.delete(driveLinks).where(eq(driveLinks.id, filler[0]!.id));
+        expect((await linked()).status).toBe('ok');
+        // Another version is current now: family rules met, and still nothing for this one.
+        expect(
+            await f.share(f.plain, await rec(), { ...bound, expectedVersionId: randomUUID() }),
+        ).toEqual({ status: 'version-moved', currentVersionId: photo.currentVersionId });
+        const made = await f.share(f.plain, await rec(), bound);
+        if (made.status !== 'ok') throw new Error(made.status);
+        expect(made.share).toMatchObject({ sharedBy: f.member.userId });
+        expect(made.share.record).not.toBeNull();
+    });
+});
+
+describe('a cleaned copy in a family folder that wasn’t shared after all', () => {
+    test('a paused member removes nothing, and a share another member made of it keeps it', async () => {
+        const f = await familyOf('everyone');
+        const photo = await f.file();
+        const remove = (writer: string) =>
+            drive.removeUnsharedCopy({
+                workspaceId: f.areaId,
+                nodeId: photo.id,
+                versionId: photo.currentVersionId!,
+                parentId: photo.parentId!,
+                metadataVersion: 1,
+                writer,
+            });
+        await db.insert(groupHolds).values({
+            groupId: f.groupId,
+            userId: f.member.userId,
+            heldBy: f.creator.userId,
+            expiresAt: new Date(Date.now() + 60_000),
+        });
+        await expect(remove(f.member.userId)).rejects.toThrow(drive.AccessEndedError);
+        await db.delete(groupHolds).where(eq(groupHolds.groupId, f.groupId));
+        const made = await f.share(f.manager, await f.record(f.manager, 2, { nodeId: photo.id }), {
+            node: photo,
+        });
+        if (made.status !== 'ok') throw new Error(made.status);
+        expect(await remove(f.member.userId)).toEqual({ status: 'changed' });
+        await drive.revokeShare(f.areaId, made.share.id, f.creator.userId);
+        expect(await remove(f.member.userId)).toEqual({ status: 'deleted' });
+    });
+});
+
+describe('a member list that narrows the setting', () => {
+    async function shared() {
+        const f = await familyOf('everyone');
+        const byMember = await f.share(f.plain, await f.record(f.plain, 2));
+        const linkId = randomUUID();
+        const byManager = await f.link(
+            f.manager,
+            linkId,
+            await f.record(f.manager, 2, { grantee: `link:${linkId}` }),
+        );
+        if (byMember.status !== 'ok' || byManager.status !== 'ok') throw new Error('not shared');
+        return { f, share: byMember.share.id, link: byManager.link.id };
+    }
+
+    test('to Managers ends only the members’ shares and links, in the roster’s transaction', async () => {
+        const { f, share, link } = await shared();
+        expect(await live(f)).toEqual({ shares: [share], links: [link] });
+        expect((await f.next([{ name: 'sharing', value: 'managers' }])).status).toBe('ok');
+        expect(await live(f)).toEqual({ shares: [], links: [link] });
+        // And the member may share no more.
+        expect(await f.share(f.plain, await f.record(f.plain, 3))).toEqual({
+            status: 'family-sharing',
+        });
+    });
+
+    test('off ends every share and link, and a roster that is refused ends nothing', async () => {
+        const { f, share, link } = await shared();
+        // A stale call: the roster is not stored, and so nothing it would end is ended.
+        const stale = await f.next([{ name: 'sharing', value: 'off' }], {
+            expectedRevision: f.head().revision - 1,
+        });
+        expect(stale.status).not.toBe('ok');
+        expect(await live(f)).toEqual({ shares: [share], links: [link] });
+        expect((await f.next([{ name: 'sharing', value: 'off' }])).status).toBe('ok');
+        expect(await live(f)).toEqual({ shares: [], links: [] });
+    });
+
+    test('a roster that keeps the setting ends nothing', async () => {
+        const { f, share, link } = await shared();
+        expect((await f.next([{ name: 'sharing', value: 'everyone' }])).status).toBe('ok');
+        expect(await live(f)).toEqual({ shares: [share], links: [link] });
+    });
+});
+
+describe('ending and seeing a family’s shares', () => {
+    test('its maker or a manager ends one; another member cannot', async () => {
+        const f = await familyOf('everyone');
+        const linkId = randomUUID();
+        const byManager = await f.link(
+            f.manager,
+            linkId,
+            await f.record(f.manager, 2, { grantee: `link:${linkId}` }),
+        );
+        const byMember = await f.share(f.plain, await f.record(f.plain, 2));
+        if (byManager.status !== 'ok' || byMember.status !== 'ok') throw new Error('not shared');
+        expect(await drive.revokeLink(f.areaId, byManager.link.id, f.member.userId)).toBe(
+            'forbidden',
+        );
+        expect(
+            await drive.updateLink({
+                userId: f.member.userId,
+                workspaceId: f.areaId,
+                linkId: byManager.link.id,
+                keyEpoch: f.root.keyEpoch,
+                expiresAt: new Date(Date.now() + 86_400_000),
+            }),
+        ).toEqual({ status: 'forbidden' });
+        expect(
+            await drive.revokeShare(f.areaId, byMember.share.id, f.creator.userId),
+        ).toMatchObject({
+            id: byMember.share.id,
+        });
+        expect(await drive.revokeLink(f.areaId, byManager.link.id, f.creator.userId)).toMatchObject(
+            {
+                id: byManager.link.id,
+            },
+        );
+        expect(await live(f)).toEqual({ shares: [], links: [] });
+        // Already ended is said to who may end it, never to another member.
+        expect(await drive.revokeLink(f.areaId, byManager.link.id, f.creator.userId)).toBe('ended');
+        expect(await drive.revokeLink(f.areaId, byManager.link.id, f.member.userId)).toBe(
+            'forbidden',
+        );
+    });
+
+    test('managers list every share made from the family’s folders; members get nothing', async () => {
+        const f = await familyOf('everyone');
+        const made = await f.share(f.plain, await f.record(f.plain, 2));
+        if (made.status !== 'ok') throw new Error(made.status);
+        expect(await listFamilyShares(f.groupId, f.member.userId)).toBeNull();
+        const listed = await listFamilyShares(f.groupId, f.creator.userId);
+        expect(listed?.shares).toEqual([
+            expect.objectContaining({
+                id: made.share.id,
+                nodeId: f.root.id,
+                sharedBy: expect.objectContaining({ id: f.member.userId }),
+                grantee: expect.objectContaining({ id: f.outsider.userId }),
+            }),
+        ]);
+        expect(listed?.links).toEqual([]);
+    });
+});
+
+describe('a share outlives the person who made it', () => {
+    test('leaving the family ends what they shared before records, never what carries one', async () => {
+        const f = await familyOf('everyone');
+        const recorded = await f.share(f.plain, await f.record(f.plain, 2));
+        if (recorded.status !== 'ok') throw new Error(recorded.status);
+        const legacyId = randomUUID();
+        await db.insert(driveLinks).values({
+            id: legacyId,
+            workspaceId: f.areaId,
+            nodeId: f.root.id,
+            granterUserId: f.member.userId,
+            tokenHash: randomBytes(32),
+            keyEpoch: f.root.keyEpoch,
+            linkEnvelope: randomBytes(72),
+            linkSalt: randomBytes(16),
+        });
+        expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
+        expect(await live(f)).toEqual({ shares: [recorded.share.id], links: [] });
+    });
+});
+
+describe('new keys after a family share ends', () => {
+    test('ending one makes its item due, and only then may a plain member start its key change', async () => {
+        const f = await familyOf('everyone');
+        const made = await f.share(f.plain, await f.record(f.plain, 2));
+        if (made.status !== 'ok') throw new Error(made.status);
+        // Nothing is due, so a plain member starts no key change in the family's folder.
+        expect(await listRekeysDue(f.areaId)).toEqual([]);
+        expect(await drive.mayStartRotation(f.member.userId, f.areaId, f.root.id)).toBe(false);
+        await drive.revokeShare(f.areaId, made.share.id, f.member.userId);
+        expect(await listRekeysDue(f.areaId)).toEqual([{ nodeId: f.root.id }]);
+        expect(await drive.mayStartRotation(f.member.userId, f.areaId, f.root.id)).toBe(true);
+        // Only that item: the folder's other items stay a manager's to re-key.
+        expect(await drive.mayStartRotation(f.member.userId, f.areaId, randomUUID())).toBe(false);
+        expect(await drive.mayStartRotation(f.member.userId, f.areaId)).toBe(false);
+    });
+
+    test('a setting that ends shares makes every item they opened due, in the same transaction', async () => {
+        const f = await familyOf('everyone');
+        const linkId = randomUUID();
+        const made = await f.link(
+            f.plain,
+            linkId,
+            await f.record(f.plain, 2, { grantee: `link:${linkId}` }),
+        );
+        if (made.status !== 'ok') throw new Error(made.status);
+        expect((await f.next([{ name: 'sharing', value: 'managers' }])).status).toBe('ok');
+        expect(await listRekeysDue(f.areaId)).toEqual([{ nodeId: f.root.id }]);
+    });
+
+    test('a share made before records, stopped, is not due: the folder is due for its key change instead', async () => {
+        const f = await familyOf('everyone');
+        const [legacy] = await db
+            .insert(driveShares)
+            .values({
+                workspaceId: f.areaId,
+                nodeId: f.root.id,
+                granterUserId: f.member.userId,
+                granteeUserId: f.outsider.userId,
+                role: 'viewer',
+                keyEpoch: f.root.keyEpoch,
+                shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
+            })
+            .returning();
+        await drive.revokeShare(f.areaId, legacy!.id, f.member.userId);
+        expect(await listRekeysDue(f.areaId)).toEqual([]);
+    });
+});
+
+describe('a share racing a member list that turns sharing off', () => {
+    /*
+     * The other session holds the group's row as a roster write does (groups.ts lockGroup) and
+     * stores the setting "Off" under it. A share or link started meanwhile must wait for that
+     * roster and then be refused: one that read the old setting and committed after the roster's
+     * own scan would outlive it, ended by nothing.
+     */
+    for (const kind of ['share', 'link'] as const)
+        test(`a ${kind} waits for the roster and is refused`, async () => {
+            const f = await familyOf('everyone');
+            const off = await f.restated([{ name: 'sharing', value: 'off' }]);
+            const linkId = randomUUID();
+            const rec = await f.record(
+                f.plain,
+                2,
+                kind === 'link' ? { grantee: `link:${linkId}` } : {},
+            );
+            const other = lockObserver();
+            try {
+                await other.query('begin');
+                await other.query('select 1 from groups where id = $1 for update', [f.groupId]);
+                await other.query(
+                    'update group_rosters set statement = $1 where group_id = $2 and version = $3',
+                    [off, f.groupId, f.head().rosterVersion],
+                );
+                const made =
+                    kind === 'share' ? f.share(f.plain, rec) : f.link(f.plain, linkId, rec);
+                await expect.poll(() => other.waitingOn('groups'), { timeout: 10_000 }).toBe(true);
+                await other.query('commit');
+                expect(await made).toEqual({ status: 'family-sharing' });
+            } finally {
+                await other.end();
+            }
+            expect(await live(f)).toEqual({ shares: [], links: [] });
+        });
+});
+
+describe('a share someone else in the family made', () => {
+    test('only its maker changes it; a manager or another member is refused, and it stays theirs', async () => {
+        const f = await familyOf('everyone');
+        const made = await f.share(f.plain, await f.record(f.plain, 2));
+        if (made.status !== 'ok') throw new Error(made.status);
+        // A manager sharing the same item with the same person again, as an editor.
+        expect(
+            await f.share(f.manager, await f.record(f.manager, 2, { role: 'editor' }), {
+                role: 'editor',
+            }),
+        ).toEqual({ status: 'shared-by-other' });
+        const [kept] = await db.select().from(driveShares).where(eq(driveShares.id, made.share.id));
+        expect(kept).toMatchObject({ sharedBy: f.member.userId, role: 'viewer', revokedAt: null });
+        // Its maker may: the same share, a new role, still theirs to end.
+        const changed = await f.share(f.plain, await f.record(f.plain, 2, { role: 'editor' }), {
+            role: 'editor',
+        });
+        if (changed.status !== 'ok') throw new Error(changed.status);
+        expect(changed).toMatchObject({ replaced: true });
+        expect(changed.share).toMatchObject({
+            id: made.share.id,
+            sharedBy: f.member.userId,
+            role: 'editor',
+        });
+        expect(await live(f)).toEqual({ shares: [made.share.id], links: [] });
+    });
+});
+
+describe('a share to someone in the family', () => {
+    test('is refused: they open the folder as a member', async () => {
+        const f = await familyOf('everyone');
+        expect(
+            await f.share(f.manager, await f.record(f.manager, 2, { grantee: f.member.userId }), {
+                grantee: f.member.userId,
+            }),
+        ).toEqual({ status: 'member' });
+        expect(await live(f)).toEqual({ shares: [], links: [] });
+    });
+
+    test('one made before they joined ends at a key change they walk, which goes through', async () => {
+        const f = await familyOf('everyone');
+        const inner = await f.folder();
+        // As it stands for a share made to them while they were outside the family.
+        const [old] = await db
+            .insert(driveShares)
+            .values({
+                workspaceId: f.areaId,
+                nodeId: inner.id,
+                granterUserId: f.creator.userId,
+                sharedBy: f.creator.userId,
+                granteeUserId: f.member.userId,
+                role: 'viewer',
+                keyEpoch: inner.keyEpoch,
+                shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
+                record: randomBytes(200),
+                recordSignature: randomBytes(3373),
+                recordMlDsaKey: randomBytes(1952),
+            })
+            .returning();
+        const started = await rotations.startRotation({
+            workspaceId: f.areaId,
+            nodeId: inner.id,
+            startedBy: null,
+        });
+        if (started.status !== 'ok') throw new Error(started.status);
+        const [now] = await db.select().from(driveNodes).where(eq(driveNodes.id, inner.id));
+        // Their device seals it again with the rest, as the walk hands it every listed share.
+        expect(
+            await signed.rotateNodes({
+                workspaceId: f.areaId,
+                rootId: inner.id,
+                targetEpoch: started.rotation.targetEpoch,
+                userId: f.member.userId,
+                nodes: [
+                    {
+                        id: inner.id,
+                        changeSeq: now!.changeSeq!,
+                        parentKeyEpoch: f.root.keyEpoch,
+                        keyEnvelope: randomBytes(72),
+                        rotated: {
+                            metadataEnvelope: randomBytes(100),
+                            versions: [],
+                            shares: [
+                                {
+                                    id: old!.id,
+                                    shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
+                                },
+                            ],
+                            links: [],
+                            unsealableLinks: [],
+                        },
+                    },
+                ],
+            }),
+        ).toEqual([{ id: inner.id, status: 'ok' }]);
+        const [after] = await db.select().from(driveShares).where(eq(driveShares.id, old!.id));
+        expect(after?.revokedAt).not.toBeNull();
+        expect(after?.granterUserId).toBe(f.creator.userId);
+    });
+});
+
+describe('how much of a family’s top folders may be shared', () => {
+    test('all of them together take as many as one item may: the call that gives them new keys seals every one again', async () => {
+        const f = await familyOf('everyone');
+        // The family's second folder.
+        const [area] = await db.select().from(workspaces).where(eq(workspaces.id, f.areaId));
+        const otherId = randomUUID();
+        await db.insert(workspaces).values({ ...area!, id: otherId, idSeed: seed() });
+        await db
+            .insert(workspaceKeys)
+            .values({ ...selfGrant(), workspaceId: otherId, userId: f.creator.userId });
+        const range = await drive.allocateKeyEpochs(otherId, 1);
+        const top = await signed.createRoot({
+            workspaceId: otherId,
+            userId: f.creator.userId,
+            id: randomUUID(),
+            envelopes: {
+                keyEpoch: range!.from,
+                parentKeyEpoch: 1,
+                keyEnvelope: randomBytes(72),
+                metadataEnvelope: randomBytes(100),
+            },
+        });
+        if (top.status !== 'created') throw new Error(top.status);
+        const people = await db
+            .insert(users)
+            .values(
+                Array.from({ length: drive.MAX_SHARES_PER_NODE }, (_, index) => ({
+                    name: `Person ${index}`,
+                    email: `top-${index}@example.com`,
+                    normalizedEmail: `top-${index}@example.com`,
+                    emailVerifiedAt: new Date(),
+                })),
+            )
+            .returning({ id: users.id });
+        // Filled on the family's other folder: this one has nothing shared yet.
+        const rows = await db
+            .insert(driveShares)
+            .values(
+                people.map((who) => ({
+                    workspaceId: otherId,
+                    nodeId: top.root.id,
+                    granterUserId: f.creator.userId,
+                    granteeUserId: who.id,
+                    role: 'viewer' as const,
+                    keyEpoch: top.root.keyEpoch,
+                    shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
+                })),
+            )
+            .returning({ id: driveShares.id });
+        expect(await f.share(f.plain, await f.record(f.plain, 2))).toEqual({
+            status: 'too-many-shares',
+        });
+        // A folder further down is re-keyed in requests of its own, and has its own limit.
+        const inner = await f.folder();
+        expect(
+            (
+                await f.share(f.plain, await f.record(f.plain, 2, { nodeId: inner.id }), {
+                    node: inner,
+                })
+            ).status,
+        ).toBe('ok');
+        await db
+            .update(driveShares)
+            .set({ revokedAt: new Date() })
+            .where(eq(driveShares.id, rows[0]!.id));
+        expect((await f.share(f.plain, await f.record(f.plain, 2))).status).toBe('ok');
+    });
+});
+
+describe('a key change walked by someone other than the share’s granter', () => {
+    /* A share of a new folder (a member's, or the manager's own), then the manager's walk of it, handing `prev` beside it. */
+    async function walked(prev: Buffer | undefined, by: 'member' | 'walker' = 'member') {
+        const f = await familyOf('everyone');
+        const inner = await f.folder();
+        const maker = by === 'member' ? f.plain : f.manager;
+        const made = await f.share(maker, await f.record(maker, 2, { nodeId: inner.id }), {
+            node: inner,
+        });
+        if (made.status !== 'ok') throw new Error(made.status);
+        const started = await rotations.startRotation({
+            workspaceId: f.areaId,
+            nodeId: inner.id,
+            startedBy: null,
+        });
+        if (started.status !== 'ok') throw new Error(started.status);
+        const [now] = await db.select().from(driveNodes).where(eq(driveNodes.id, inner.id));
+        expect(
+            await signed.rotateNodes({
+                workspaceId: f.areaId,
+                rootId: inner.id,
+                targetEpoch: started.rotation.targetEpoch,
+                userId: f.creator.userId,
+                nodes: [
+                    {
+                        id: inner.id,
+                        changeSeq: now!.changeSeq!,
+                        parentKeyEpoch: f.root.keyEpoch,
+                        keyEnvelope: randomBytes(72),
+                        rotated: {
+                            metadataEnvelope: randomBytes(100),
+                            versions: [],
+                            shares: [
+                                {
+                                    id: made.share.id,
+                                    shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
+                                    ...(prev ? { prevShareEnvelope: prev } : {}),
+                                },
+                            ],
+                            links: [],
+                            unsealableLinks: [],
+                        },
+                    },
+                ],
+            }),
+        ).toEqual([{ id: inner.id, status: 'ok' }]);
+        const [row] = await db.select().from(driveShares).where(eq(driveShares.id, made.share.id));
+        return { f, inner, made: made.share, row: row!, targetEpoch: started.rotation.targetEpoch };
+    }
+
+    test('keeps the walker’s re-seal of the old key at the old epoch for the grantee, until the key change finishes', async () => {
+        const prev = randomBytes(drive.SHARE_ENVELOPE_BYTES);
+        const { f, inner, row, targetEpoch } = await walked(prev);
+        // The walker is the granter now; what is still under the old key stays open to the
+        // grantee through the walker's own envelope, never the maker's, which no longer opens.
+        expect(row.granterUserId).toBe(f.creator.userId);
+        expect(row.prevShareEnvelope).toEqual(prev);
+        expect(row.prevKeyEpoch).toBe(inner.keyEpoch);
+        expect(row.keyEpoch).toBe(targetEpoch);
+        expect(
+            await rotations.finishRotation({
+                workspaceId: f.areaId,
+                rootId: inner.id,
+                targetEpoch,
+            }),
+        ).toBe(true);
+        const [cleared] = await db.select().from(driveShares).where(eq(driveShares.id, row.id));
+        expect(cleared?.prevShareEnvelope).toBeNull();
+        expect(cleared?.prevKeyEpoch).toBeNull();
+    });
+
+    test('a walker who is the granter keeps the envelope they shared by, whatever they hand beside it', async () => {
+        const { inner, made, row } = await walked(
+            randomBytes(drive.SHARE_ENVELOPE_BYTES),
+            'walker',
+        );
+        expect(row.prevShareEnvelope).toEqual(made.shareEnvelope);
+        expect(row.prevKeyEpoch).toBe(inner.keyEpoch);
+    });
+
+    test('without one, keeps none: the maker’s envelope would not open under the walker', async () => {
+        const { row } = await walked(undefined);
+        expect(row.prevShareEnvelope).toBeNull();
+        expect(row.prevKeyEpoch).toBeNull();
+    });
+});
+
+describe('a key change of a due item that the server refuses', () => {
+    test('leaves the item due; one it takes clears it', async () => {
+        const f = await familyOf('everyone');
+        const inner = await f.folder();
+        const made = await f.share(f.plain, await f.record(f.plain, 2, { nodeId: inner.id }), {
+            node: inner,
+        });
+        if (made.status !== 'ok') throw new Error(made.status);
+        await drive.revokeShare(f.areaId, made.share.id, f.member.userId);
+        expect(await listRekeysDue(f.areaId)).toEqual([{ nodeId: inner.id }]);
+        const started = await rotations.startRotation({
+            workspaceId: f.areaId,
+            nodeId: inner.id,
+            startedBy: null,
+        });
+        if (started.status !== 'ok') throw new Error(started.status);
+        const batch = async (versions: { id: string; contentKeyEnvelope: Buffer }[]) => {
+            const [now] = await db.select().from(driveNodes).where(eq(driveNodes.id, inner.id));
+            return signed.rotateNodes({
+                workspaceId: f.areaId,
+                rootId: inner.id,
+                targetEpoch: started.rotation.targetEpoch,
+                userId: f.member.userId,
+                nodes: [
+                    {
+                        id: inner.id,
+                        changeSeq: now!.changeSeq!,
+                        parentKeyEpoch: f.root.keyEpoch,
+                        keyEnvelope: randomBytes(72),
+                        rotated: {
+                            metadataEnvelope: randomBytes(100),
+                            versions,
+                            shares: [],
+                            links: [],
+                            unsealableLinks: [],
+                        },
+                    },
+                ],
+            });
+        };
+        // A version the folder does not have: refused as stale, and its transaction commits.
+        expect(await batch([{ id: randomUUID(), contentKeyEnvelope: randomBytes(72) }])).toEqual([
+            { id: inner.id, status: 'stale' },
+        ]);
+        expect(await listRekeysDue(f.areaId)).toEqual([{ nodeId: inner.id }]);
+        expect(await batch([])).toEqual([{ id: inner.id, status: 'ok' }]);
+        expect(await listRekeysDue(f.areaId)).toEqual([]);
+    });
+});
+
+describe('what a maker who left sees of their family shares', () => {
+    test('nothing: the shares and links stay the family’s, out of their Shared by me', async () => {
+        const f = await familyOf('everyone');
+        const made = await f.share(f.plain, await f.record(f.plain, 2));
+        const linkId = randomUUID();
+        const linked = await f.link(
+            f.plain,
+            linkId,
+            await f.record(f.plain, 2, { grantee: `link:${linkId}` }),
+        );
+        if (made.status !== 'ok' || linked.status !== 'ok') throw new Error('not shared');
+        expect((await drive.listSharesByGranter(f.member.userId)).map((row) => row.id)).toEqual([
+            made.share.id,
+        ]);
+        expect((await drive.listLinksByGranter(f.member.userId)).map((row) => row.id)).toEqual([
+            linkId,
+        ]);
+        expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
+        // Still live for the family (decision 3), but no longer theirs to see.
+        expect(await live(f)).toEqual({ shares: [made.share.id], links: [linkId] });
+        expect(await drive.listSharesByGranter(f.member.userId)).toEqual([]);
+        expect(await drive.listLinksByGranter(f.member.userId)).toEqual([]);
+    });
+});
+
+describe('a link’s maker whom a manager paused', () => {
+    test('changes neither its expiry nor its password, and may still end it', async () => {
+        const f = await familyOf('everyone');
+        const linkId = randomUUID();
+        const made = await f.link(
+            f.plain,
+            linkId,
+            await f.record(f.plain, 2, { grantee: `link:${linkId}` }),
+        );
+        if (made.status !== 'ok') throw new Error(made.status);
+        await db.insert(groupHolds).values({
+            groupId: f.groupId,
+            userId: f.member.userId,
+            expiresAt: new Date(Date.now() + 86_400_000),
+        });
+        const update = (over: Partial<Parameters<typeof drive.updateLink>[0]>) =>
+            drive.updateLink({
+                userId: f.member.userId,
+                workspaceId: f.areaId,
+                linkId,
+                keyEpoch: f.root.keyEpoch,
+                ...over,
+            });
+        await expect(update({ expiresAt: new Date(Date.now() + 3_600_000) })).rejects.toThrow(
+            drive.AccessEndedError,
+        );
+        await expect(
+            update({
+                seal: {
+                    linkEnvelope: randomBytes(72),
+                    linkSalt: randomBytes(16),
+                    hasPassword: true,
+                },
+            }),
+        ).rejects.toThrow(drive.AccessEndedError);
+        const [kept] = await db.select().from(driveLinks).where(eq(driveLinks.id, linkId));
+        expect(kept).toMatchObject({ expiresAt: null, hasPassword: false, revokedAt: null });
+        expect(await drive.revokeLink(f.areaId, linkId, f.member.userId)).toMatchObject({
+            id: linkId,
+        });
+    });
+});

@@ -174,6 +174,7 @@ pub fn roster(value: &Value) -> Option<Roster> {
         members,
         areas,
         format,
+        policies: vec![],
     })
 }
 

@@ -942,14 +942,16 @@ function toSrgb(scope: Scope, image: Image): Image {
 const isGrey = (colour: number) => colour === (colour & 255) * 0x010101;
 
 /*
- * The image, able to hold `colour` exactly: a grey one is made sRGB for anything but a grey, a CMYK one
- * for anything but black (all its inks) or white (none).
+ * The image, able to hold `colour` exactly: a CMYK one is made sRGB for anything but black (all its inks) or
+ * white (none), and so is a grey one whose profile says what its numbers are; any other grey one for
+ * anything but a grey.
  */
 function holding(scope: Scope, image: Image, colour: number): Image {
+    const ends = colour === 0 || colour === 0xffffff;
     const exact =
-        image.interpretation === 'cmyk'
-            ? colour === 0 || colour === 0xffffff
-            : image.bands >= 3 || isGrey(colour);
+        ends ||
+        (image.interpretation !== 'cmyk' &&
+            (image.bands >= 3 || (isGrey(colour) && !image.getTypeof('icc-profile-data'))));
     return exact ? image : toSrgb(scope, image);
 }
 

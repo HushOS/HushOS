@@ -84,8 +84,6 @@ import com.hushos.app.ui.SensitiveCopies
 import com.hushos.core.EditSpot
 import com.hushos.core.ImageEditOp
 import com.hushos.core.MarkHandle
-import com.hushos.core.MarkMap
-import com.hushos.core.imageMarkMap
 import com.hushos.core.imageMarkName
 import com.hushos.core.imageMarkUpright
 import com.hushos.tokens.AlpineSpace
@@ -118,13 +116,6 @@ internal data class Fit(val left: Float, val top: Float, val width: Float, val h
             return Fit((room.width - w) / 2, (room.height - h) / 2, w, h, per)
         }
     }
-}
-
-/* How the image a mark is drawn on lies on the finished picture; a text not typed yet stands for one. */
-private fun mapOf(marking: ImageMarking, list: List<ImageEditOp>, index: Int): MarkMap? {
-    val op = list.getOrNull(index) ?: return null
-    val whole = if (op is ImageEditOp.Text && op.text.isEmpty()) list.mapIndexed { at, each -> if (at == index) op.copy(text = ".") else each } else list
-    return imageMarkMap(marking.width.toUInt(), marking.height.toUInt(), whole, index.toUInt())
 }
 
 @Composable
@@ -219,7 +210,7 @@ private fun DrawScope.picture(edit: ImageEdit, marking: ImageMarking, fit: Fit) 
     val target = IntOffset(fit.left.roundToInt(), fit.top.roundToInt())
     val area = IntSize(fit.width.roundToInt().coerceAtLeast(1), fit.height.roundToInt().coerceAtLeast(1))
     fun mark(index: Int) {
-        val map = mapOf(marking, shown, index) ?: return
+        val map = marking.map(index) ?: return
         clipRect(fit.left, fit.top, fit.left + fit.width, fit.top + fit.height) {
             drawIntoCanvas { canvas ->
                 val native = canvas.nativeCanvas
@@ -323,7 +314,7 @@ private const val MOST_LAID_OUT = 8_000.0
 @Composable
 private fun TextOnPicture(marking: ImageMarking, typing: ImageMarking.Typing, fit: Fit) {
     val op = typing.operation
-    val map = mapOf(marking, marking.shown, typing.index) ?: return
+    val map = marking.map(typing.index) ?: return
     val own = imageMarkUpright(op)
     // From the text's own upright pixels to the finished picture's.
     val a = map.a * own.a + map.c * own.b
@@ -349,7 +340,9 @@ private fun TextOnPicture(marking: ImageMarking, typing: ImageMarking.Typing, fi
     val focus = remember { FocusRequester() }
     // The field's selection is its own; its text is the marking's, as it is kept.
     var value by remember(typing.index) { mutableStateOf(TextFieldValue(op.text, TextRange(op.text.length))) }
-    val field = if (value.text == op.text) value else value.copy(text = op.text, selection = TextRange(min(value.selection.end, op.text.length)))
+    // Where not all that was put in is taken, the caret stays as far from the end as it was.
+    val field = if (value.text == op.text) value
+        else value.copy(text = op.text, selection = TextRange((op.text.length - (value.text.length - value.selection.end)).coerceIn(0, op.text.length)))
     LaunchedEffect(typing.index) { focus.requestFocus() }
     // No suggestions and no keyboard learning, as the text editor's fields: what is written on a photo stays out of it.
     EditorInput {
@@ -392,7 +385,7 @@ private fun liftOf(marking: ImageMarking, fit: Fit, density: Float, stageTop: Fl
     val typing = marking.typing ?: return 0f
     if (keyboard == null) return 0f
     val op = typing.operation
-    val map = mapOf(marking, marking.shown, typing.index) ?: return 0f
+    val map = marking.map(typing.index) ?: return 0f
     val own = imageMarkUpright(op)
     val (x, y) = op.x.toDouble() to op.y + op.size.toDouble() * (1 + op.text.count { it == '\n' } * ImageEditing.LINE_HEIGHT)
     val (ix, iy) = own.a * x + own.c * y + own.e to own.b * x + own.d * y + own.f

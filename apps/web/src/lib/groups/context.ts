@@ -3,6 +3,7 @@ import type {
     CryptoRequests,
     CryptoResults,
     GroupPin,
+    GroupView,
     GroupWriter,
 } from '@hushos/crypto';
 import type { IdentityEnvelope } from '@hushos/crypto/identity';
@@ -156,6 +157,16 @@ export type RotationSource = {
         groupId: string,
         rotation: { workspaceId: string; rotationId: string; nodeId: string; targetEpoch: number },
     ): Promise<void>;
+    /*
+     * Reads each folder's signed list of shares under the member list as it is, so this device has
+     * seen what it holds. Someone's shares outlive them only if it did before the member list that
+     * marks them as left (docs/family-sharing-design.md 3, "The removal window"): asked while a
+     * removal holds them, when they can list nothing more. Nothing counts as seen while someone has
+     * left and the member list (`view`) doesn't say so yet (`left`): they still hold the folders'
+     * keys, and a record they added since would get the next key. A folder whose list can't be read
+     * now is left out; a removal never waits on it.
+     */
+    seeShares?(groupId: string, view: GroupView): Promise<'seen' | 'left'>;
     /*
      * A sync opened the family's folders (their keys in the worker, their roots
      * listed): what `finish` walks them with follows the latest of them.

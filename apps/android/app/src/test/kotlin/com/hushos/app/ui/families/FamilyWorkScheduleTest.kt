@@ -62,6 +62,50 @@ class FamilyWorkScheduleTest {
     @After
     fun close() = server.close()
 
+    /*
+     * A member's phone (Maya manages nothing here) sees the folder's list of shares at each family check, on screen and in
+     * the background: it may be the one that walks the key change after someone is removed. Nothing is kept while the member
+     * list still has someone the server no longer lists as active (it tells a member no more than that). Fails if only
+     * managers' phones read the list, if either check leaves the mark where it was (what that person shared would then end
+     * with them), or if a member's phone keeps a list read while someone has left unmarked.
+     */
+    @Test
+    fun aMembersPhoneSeesWhatIsSharedAtEveryCheck() {
+        val app = RuntimeEnvironment.getApplication()
+        val host = Host(Vault(app, DriveApi(Shared.session(app)!!)))
+        val model = FamiliesModel(host)
+        runBlocking { model.refreshFamilies() }
+        assertTrue(model.states[family.groupId] is FamilyState.Accepted)
+        val kind = com.hushos.app.data.families.FAMILY_SHARES_KIND
+        // Another member's write of the list, which moves nothing this phone keeps.
+        fun listed(count: Int) {
+            val rosters = family.chain.map { com.hushos.core.base64urlEncode(it.statement) }
+            val ledger = host.vault.areaLedger
+            val current = family.documents[kind]?.let { (version, envelope) -> ledger.openDocument(family.workspaceId, kind, version.toULong(), com.hushos.core.base64urlDecode(envelope)) }
+            val entries = (1..count).map { com.hushos.core.FamilyListEntry("$it".repeat(42) + "A", family.fileId, "0a0a0a0a-0000-4000-8000-00000000000$it") }
+            val signed = ledger.familySharesSign(family.workspaceId, current, rosters, entries, host.vault.identityKeys(), null)
+            family.documents[kind] = count to com.hushos.core.base64urlEncode(ledger.sealDocument(family.workspaceId, kind, count.toULong(), signed.document).envelope)
+        }
+        fun seen() = host.vault.familyShares.read(family.member.id, family.workspaceId).mark?.seen?.maxOfOrNull { it.listVersion }
+        listed(1)
+        runBlocking { model.refreshFamilies(force = true) }
+        assertEquals("on screen", 1uL, seen())
+        listed(2)
+        com.hushos.app.data.FamilyWalkWork.run(app, host.vault, stop = {})
+        assertEquals("in the background", 2uL, seen())
+        listed(3)
+        val served = server.extraRoutes
+        // Sam has left: gone from the server's list, still on the signed one.
+        server.extraRoutes = { method, segments, query, body ->
+            served?.invoke(method, segments, query, body)?.also { (_, answer) ->
+                if (method == "GET" && segments == listOf("groups", family.groupId)) answer.getJSONArray("members").getJSONObject(0).put("state", "left")
+            }
+        }
+        runBlocking { model.refreshFamilies(force = true) }
+        com.hushos.app.data.FamilyWalkWork.run(app, host.vault, stop = {})
+        assertEquals("nothing while someone has left unmarked", 2uL, seen())
+    }
+
     /* Fails if an unlisted family whose removal got no answer cancels the background check. */
     @Test
     fun theBackgroundCheckStaysWhileARemovalIsUnconfirmed() {

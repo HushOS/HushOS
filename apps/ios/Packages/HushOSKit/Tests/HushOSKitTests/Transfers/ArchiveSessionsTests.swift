@@ -274,8 +274,9 @@ import Testing
         let writing = DispatchSemaphore(value: 0)
         let forgot = DispatchSemaphore(value: 0)
         let atForget = Counter()
-        // The family is let go of (a removal, a fork) from another thread once the first piece is written.
-        DispatchQueue.global().async {
+        // The family is let go of (a removal, a fork) from another thread once the first piece is written. A thread of its own:
+        // beside the other suites the global queue gave it none for over two seconds, when the download had already ended.
+        Thread.detachNewThread {
             writing.wait()
             TemporaryCopies.forgetFamily([workspace])
             for _ in 0 ..< pieces.value { _ = atForget.next() }

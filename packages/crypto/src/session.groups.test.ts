@@ -13,6 +13,8 @@ import {
 } from './groups/groups';
 import {
     createIdentity,
+    openIdentityEncryptionKey,
+    openIdentityKemKey,
     publicIdentity,
     verifySuccessionConsent,
     type IdentityEnvelope,
@@ -22,8 +24,16 @@ import { CONTENT_SUITE, openNodeKey, wrapNodeKey, wrapPreviousRootKey } from './
 import { decode, encode } from './primitives/keys';
 import { keyCommitment, type GroupPin } from './trust/pins';
 import { FAMILY_SHARING, KEY_CHANGE_PENDING, NOT_CARRIED, SHARED_IN_FAMILY } from './protocol';
+import {
+    UNREADABLE_LIST,
+    granteeKeysDigest,
+    parseFamilyShares,
+    parseShareRecord,
+    shareRecordDigest,
+} from './groups/family-shares';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from './session';
 import { openAreaSelfGrant } from './drive/workspace';
+import { openShareKey } from './drive/shares';
 import { createAreaLedger } from './groups/area-ledger';
 import { chains, PERSONAL } from './groups/area-ledger-testkit';
 import {
@@ -1581,6 +1591,73 @@ describe('workspace documents in a rotation', () => {
     });
 });
 
+describe('the folder’s list of shares in a rotation', () => {
+    test('one that does not open never stalls a removal: the root carries none of its shares or links, and the manager writes the list again, empty', async () => {
+        const f = await family();
+        const { alice, bob, groupId, ws, area, server, marks, sync } = f;
+        const junk = encode(crypto.getRandomValues(new Uint8Array(120)));
+        const link = '7a7a7a7a-0000-4000-8000-000000000001';
+        const staged = await alice.call('groupStage', {
+            groupId,
+            expectedRevision: 2,
+            op: {
+                kind: 'rotate',
+                rotation: {
+                    workspaceId: ws,
+                    targetEpoch: 5,
+                    root: f.rootInput({
+                        links: [
+                            { id: link, hasPassword: false, secretEnvelope: null, record: null },
+                        ],
+                    }),
+                    documents: [{ kind: 'family-shares', version: 4, envelope: junk }],
+                    familyShares: { rosters: [], mark: null },
+                },
+            },
+            kems: { [BOB]: bob.served.kemPublicKey },
+            writers: [],
+        });
+        if (staged.outboxId === null) throw new Error('nothing staged');
+        expect(staged.replaced).toEqual([{ workspaceId: ws, kind: 'family-shares' }]);
+        expect(staged.carries).toMatchObject([
+            { workspaceId: ws, carried: 0, ended: [{ id: link, reason: 'list-unreadable' }] },
+        ]);
+        expect(staged.body.rotation!.root.rotated?.links).toEqual([]);
+        // Once the roster lands, the list opens under the new key at its next version: empty, by
+        // Alice, past the served document's version, naming the bytes it replaced.
+        await alice.call('groupDrop', { outboxId: staged.outboxId });
+        server.store(staged.body);
+        await sync(alice, marks.alice);
+        await alice.call('groupOpenArea', {
+            groupId,
+            workspaceId: ws,
+            idSeed: area.idSeed,
+            servedVersion: 2,
+            grant: null,
+            selfGrant: staged.body.rotation!.selfGrant,
+        });
+        const [carried] = staged.body.rotation!.documents;
+        const { document } = await alice.call('driveOpenDocument', {
+            workspaceId: ws,
+            kind: 'family-shares',
+            version: 5,
+            envelope: carried!.envelope,
+        });
+        const list = parseFamilyShares(decode((document as { statement: string }).statement));
+        expect(list).toMatchObject({
+            listVersion: 5,
+            previousDigest: await digest(decode(junk)),
+            writerUserId: ALICE,
+            entries: [],
+        });
+        // The mark the call returned is the one Alice's check of it keeps, and Bob reads it too.
+        const mark = staged.carries[0]!.mark!;
+        await expect(
+            alice.call('familySharesCheck', { workspaceId: ws, document, rosters: [], mark }),
+        ).resolves.toMatchObject({ mark, list: { listVersion: 5, entries: [] } });
+    });
+});
+
 describe('the write version (F9)', () => {
     test('two acceptances sent at once, as a background sync and the foreground send them: the later chain is what the session holds, in either order', async () => {
         const f = await family();
@@ -2376,6 +2453,78 @@ describe('the write version (F9)', () => {
         ).resolves.toEqual({ committed: 1 });
     });
 
+    test('a family walk over a list that does not open ends every share and link, hands back an empty list to put back, and its mark moves with what it read', async () => {
+        const f = await family();
+        const r = await rotated(f);
+        const { alice, groupId, ws, area } = f;
+        await alice.call('groupOpenArea', {
+            groupId,
+            workspaceId: ws,
+            idSeed: area.idSeed,
+            servedVersion: 2,
+            grant: null,
+            selfGrant: r.rotation.selfGrant,
+        });
+        await alice.call('driveOpenNodes', { workspaceId: ws, nodes: [r.rotatedRoot()] });
+        const child = {
+            id: CHILD,
+            kind: 'folder' as const,
+            parentId: area.root.id,
+            parentKeyEpoch: 5,
+            keyEpoch: 1,
+            wrappedParentKeyEpoch: 1,
+            keyEnvelope: r.child.nodes[0]!.keyEnvelope,
+            metadataVersion: 1,
+            metadataEnvelope: r.child.nodes[0]!.metadataEnvelope,
+            metadataSigner: ALICE as string | null,
+            metadataSignature: r.child.nodes[0]!.metadataSignature as string | null,
+            versions: [],
+            shares: [] as CryptoRequests['driveRotateNodes']['nodes'][number]['shares'],
+            links: [{ id: OTHER_WS, hasPassword: false, secretEnvelope: null, record: null }],
+        };
+        const junk = encode(crypto.getRandomValues(new Uint8Array(120)));
+        const walk = (familyShares: CryptoRequests['driveRotateNodes']['familyShares']) =>
+            alice.call('driveRotateNodes', {
+                workspaceId: ws,
+                targetEpoch: 5,
+                granterUserId: ALICE,
+                signers: {},
+                group: { groupId, staged: null, writers: [] },
+                nodes: [child],
+                familyShares,
+            });
+        const unread = await walk({
+            document: UNREADABLE_LIST,
+            served: { version: 3, envelope: junk },
+            rosters: [],
+            mark: null,
+        });
+        // The node walks, its link left to end: never a refusal the walk would hit forever.
+        const node = unread.nodes[0]!;
+        if (node.error !== undefined) throw new Error(node.error);
+        expect(node.links).toEqual([]);
+        expect(unread.familyShares).toMatchObject({
+            carried: 0,
+            ended: [{ id: OTHER_WS, reason: 'list-unreadable' }],
+        });
+        expect(unread.familyShares!.mark).toBeUndefined();
+        const replacement = unread.familyShares!.replacement!;
+        expect(replacement.version).toBe(3);
+        const list = parseFamilyShares(decode(replacement.document.statement));
+        expect(list).toMatchObject({ listVersion: 4, writerUserId: ALICE, entries: [] });
+        expect(list.previousDigest).toBe(await digest(decode(junk)));
+        await alice.call('driveRotateDrop', { workspaceId: ws, nodeIds: [CHILD] });
+        // A walk that reads the list moves this device's mark to it, though it judged by the old one.
+        const read = await walk({
+            document: replacement.document,
+            served: { version: 4, envelope: junk },
+            rosters: [],
+            mark: null,
+        });
+        expect(read.familyShares!.mark).toEqual(replacement.mark);
+        expect(read.familyShares!.replacement).toBeUndefined();
+    });
+
     test('design 2.10 (F14): a key a walk made before the folder’s next roster landed takes no write', async () => {
         const f = await family();
         const r = await rotated(f);
@@ -2669,7 +2818,7 @@ describe('the write version (F9)', () => {
         );
     });
 
-    test('design 3.4: a family folder seals no share or link, in a folder that takes every other write', async () => {
+    test('family sharing: off by default, so a folder that takes every other write seals no share or link', async () => {
         const f = await family();
         const r = await rotated(f);
         const { alice, bob, groupId, ws, area } = f;
@@ -2710,16 +2859,6 @@ describe('the write version (F9)', () => {
                 password: null,
             }),
         ).rejects.toThrow(FAMILY_SHARING);
-        await expect(
-            bob.call('driveResealLink', {
-                workspaceId: ws,
-                nodeId: ROOTED,
-                keyEpoch: 9,
-                linkId: LINK,
-                secretEnvelope: encode(new Uint8Array(136)),
-                password: 'new',
-            }),
-        ).rejects.toThrow(FAMILY_SHARING);
         // The top folder too, whose key only the roster moves.
         await expect(
             bob.call('driveSealLink', {
@@ -2730,6 +2869,251 @@ describe('the write version (F9)', () => {
                 password: null,
             }),
         ).rejects.toThrow(FAMILY_SHARING);
+    });
+
+    test('family sharing: a manager re-keying a member’s share seals the item’s current key to its recipient too, under the manager’s keys', async () => {
+        const f = await family();
+        const { alice, bob, groupId, ws, area } = f;
+        const policy = await alice.call('groupStage', {
+            groupId,
+            expectedRevision: 2,
+            op: { kind: 'policies', policies: { sharing: 'everyone' } },
+            kems: { [BOB]: f.bob.served.kemPublicKey },
+        });
+        if (policy.outboxId === null) throw new Error('nothing staged');
+        await alice.call('groupDrop', { outboxId: policy.outboxId });
+        f.server.store(policy.body);
+        await f.sync(alice, f.marks.alice);
+        await f.sync(bob, f.marks.bob);
+        // Bob shares the folder's top level with Carol, outside the family, and lists it.
+        const carol = await account(CAROL);
+        await bob.call('driveOpenNodes', { workspaceId: ws, nodes: [f.rootListing] });
+        const sealed = await bob.call('driveSealShare', {
+            workspaceId: ws,
+            nodeId: area.root.id,
+            keyEpoch: 1,
+            granterUserId: BOB,
+            granteeUserId: CAROL,
+            granteePublicKey: carol.served.encryptionPublicKey,
+            granteeKemPublicKey: carol.served.kemPublicKey,
+            role: 'viewer',
+        });
+        const digest = await shareRecordDigest(decode(sealed.record!.statement));
+        const { document } = await bob.call('familySharesSign', {
+            workspaceId: ws,
+            current: null,
+            rosters: [],
+            entries: [{ digest, nodeId: area.root.id, grantee: CAROL }],
+            mark: null,
+        });
+        const { envelope } = await bob.call('driveSealDocument', {
+            workspaceId: ws,
+            kind: 'family-shares',
+            version: 1,
+            document,
+        });
+        // Alice, not the sharer, replaces the folder's keys: the share is carried, sealed by her.
+        const share = {
+            id: OTHER_WS,
+            granteeUserId: CAROL,
+            granteePublicKey: carol.served.encryptionPublicKey,
+            granteeKemPublicKey: carol.served.kemPublicKey,
+            record: sealed.record!,
+        };
+        const staged = await alice.call('groupStage', {
+            groupId,
+            expectedRevision: 3,
+            op: {
+                kind: 'rotate',
+                rotation: {
+                    workspaceId: ws,
+                    targetEpoch: 5,
+                    root: f.rootInput({ shares: [share] }),
+                    documents: [{ kind: 'family-shares', version: 1, envelope }],
+                    familyShares: { rosters: [policy.body.roster.statement], mark: null },
+                },
+            },
+            kems: { [BOB]: f.bob.served.kemPublicKey },
+            writers: [],
+        });
+        if (staged.outboxId === null) throw new Error('nothing staged');
+        expect(staged.carries).toMatchObject([{ carried: 1, ended: [] }]);
+        const [rotated] = staged.body.rotation!.root.rotated!.shares;
+        expect(rotated!.id).toBe(OTHER_WS);
+        // The previous envelope opens for Carol, under Alice's keys, at the root's old epoch, to
+        // the root's old key: what she needs for what is still under it while the walk runs.
+        const areaKey = await openAreaSelfGrant(alice.root, ALICE, groupId, area.selfGrant);
+        const oldKey = await openNodeKey(decode(area.root.keyEnvelope, 72), areaKey, {
+            workspaceId: ws,
+            nodeId: area.root.id,
+            parentId: ws,
+            parentKeyEpoch: 1,
+            keyEpoch: 1,
+        });
+        const secrets = {
+            privateKey: await openIdentityEncryptionKey(carol.root, CAROL, carol.identity),
+            kemSecretKey: (await openIdentityKemKey(carol.root, CAROL, carol.identity))!.secretKey,
+        };
+        const byAlice = {
+            signingPublicKey: decode(alice.served.signingPublicKey, 32),
+            mlDsaPublicKey: decode(alice.served.mlDsaPublicKey),
+        };
+        const ctx = {
+            workspaceId: ws,
+            nodeId: area.root.id,
+            granteeUserId: CAROL,
+            granterUserId: ALICE,
+        };
+        const previous = await openShareKey(decode(rotated!.prevShareEnvelope!), byAlice, secrets, {
+            ...ctx,
+            keyEpoch: 1,
+        });
+        expect(encode(previous)).toBe(encode(oldKey));
+        // Signed by Alice, not by Bob: under Bob's keys it does not open.
+        await expect(
+            openShareKey(
+                decode(rotated!.prevShareEnvelope!),
+                {
+                    signingPublicKey: decode(bob.served.signingPublicKey, 32),
+                    mlDsaPublicKey: decode(bob.served.mlDsaPublicKey),
+                },
+                secrets,
+                { ...ctx, granterUserId: BOB, keyEpoch: 1 },
+            ),
+        ).rejects.toThrow();
+    });
+
+    test('family sharing: a manager turns it on in the member list, and a member’s share then carries a record they signed', async () => {
+        const f = await family();
+        const { alice, bob, groupId, ws, area } = f;
+        // Bob, a plain member, cannot change the setting: only a manager stages a roster.
+        await expect(
+            bob.call('groupStage', {
+                groupId,
+                expectedRevision: 2,
+                op: { kind: 'policies', policies: { sharing: 'everyone' } },
+                kems: {},
+            }),
+        ).rejects.toThrow();
+        // A value the registry does not allow is refused before anything is signed.
+        await expect(
+            alice.call('groupStage', {
+                groupId,
+                expectedRevision: 2,
+                op: { kind: 'policies', policies: { sharing: 'anyone' } },
+                kems: { [BOB]: f.bob.served.kemPublicKey },
+            }),
+        ).rejects.toThrow('Invalid group policy.');
+        const staged = await alice.call('groupStage', {
+            groupId,
+            expectedRevision: 2,
+            op: { kind: 'policies', policies: { sharing: 'everyone' } },
+            kems: { [BOB]: f.bob.served.kemPublicKey },
+        });
+        if (staged.outboxId === null) throw new Error('nothing staged');
+        const roster = parseRoster(decode(staged.body.roster.statement));
+        expect(roster.format).toBe(3);
+        expect(roster.policies).toEqual([{ name: 'sharing', value: 'everyone' }]);
+        expect(staged.body.rotations ?? []).toEqual([]);
+        await alice.call('groupDrop', { outboxId: staged.outboxId });
+        f.server.store(staged.body);
+        expect((await f.sync(alice, f.marks.alice)).view.policies).toEqual({ sharing: 'everyone' });
+        expect((await f.sync(bob, f.marks.bob)).view.policies).toEqual({ sharing: 'everyone' });
+        // Unchanged again: refused, nothing signed.
+        await expect(
+            alice.call('groupStage', {
+                groupId,
+                expectedRevision: 3,
+                op: { kind: 'policies', policies: { sharing: 'everyone' } },
+                kems: { [BOB]: f.bob.served.kemPublicKey },
+            }),
+        ).rejects.toThrow('doesn’t change');
+        // Bob shares the top folder with Alice's keys: the record names him, the roster he
+        // shared under, and the keys the share is sealed to.
+        await bob.call('driveOpenNodes', { workspaceId: ws, nodes: [f.rootListing] });
+        const sealed = await bob.call('driveSealShare', {
+            workspaceId: ws,
+            nodeId: area.root.id,
+            keyEpoch: 1,
+            granterUserId: BOB,
+            granteeUserId: ALICE,
+            granteePublicKey: alice.served.encryptionPublicKey,
+            granteeKemPublicKey: alice.served.kemPublicKey,
+            role: 'editor',
+        });
+        const record = parseShareRecord(decode(sealed.record!.statement));
+        expect(record).toMatchObject({
+            groupId,
+            workspaceId: ws,
+            nodeId: area.root.id,
+            grantee: ALICE,
+            role: 'editor',
+            granterUserId: BOB,
+            rosterVersion: 3,
+        });
+        expect(record.granteeKeyDigest).toBe(
+            await granteeKeysDigest({
+                encryptionPublicKey: decode(alice.served.encryptionPublicKey, 32),
+                kemPublicKey: decode(alice.served.kemPublicKey),
+            }),
+        );
+        // Bob lists it; Alice's device checks the list and moves its mark.
+        const digest = await shareRecordDigest(decode(sealed.record!.statement));
+        const entry = { digest, nodeId: area.root.id, grantee: ALICE };
+        const { document, mark: bobsMark } = await bob.call('familySharesSign', {
+            workspaceId: ws,
+            current: null,
+            rosters: [],
+            entries: [entry],
+            mark: null,
+        });
+        const checked = await alice.call('familySharesCheck', {
+            workspaceId: ws,
+            document,
+            rosters: [],
+            mark: null,
+        });
+        expect(checked.list?.entries).toEqual([entry]);
+        expect(checked.mark.seen).toEqual([[3, 1, checked.list!.digest, [digest]]]);
+        // Bob's own signing hands back the mark of what he wrote, as Alice's check reads it.
+        expect(bobsMark).toEqual(checked.mark);
+        // He ends the share: the version he signs is his mark, so the list from before the edit,
+        // which still names the share, is refused if the server replays it to him.
+        const ended = await bob.call('familySharesSign', {
+            workspaceId: ws,
+            current: document,
+            rosters: [],
+            entries: [],
+            mark: bobsMark,
+        });
+        expect(ended.mark.seen[0]?.slice(1, 2)).toEqual([2]);
+        await expect(
+            bob.call('familySharesCheck', {
+                workspaceId: ws,
+                document,
+                rosters: [],
+                mark: ended.mark,
+            }),
+        ).rejects.toThrow('older list');
+        // Nor does he sign over a list older than his mark.
+        await expect(
+            bob.call('familySharesSign', {
+                workspaceId: ws,
+                current: document,
+                rosters: [],
+                entries: [entry],
+                mark: ended.mark,
+            }),
+        ).rejects.toThrow('older list');
+        // An older list than the one Alice saw is refused.
+        await expect(
+            alice.call('familySharesCheck', {
+                workspaceId: ws,
+                document: null,
+                rosters: [],
+                mark: checked.mark,
+            }),
+        ).rejects.toThrow('older list');
     });
 
     test('design 2.10 (F11): deleting a folder stages its tombstone alone, and the folder is written and opened no more', async () => {

@@ -221,6 +221,8 @@ fn run(doc: &TableDocument, op: &str, args: &[Value]) -> Option<TableChange> {
         "removeRow" => doc.remove_row(at(0)),
         "insertColumn" => doc.insert_column(at(0)),
         "removeColumn" => doc.remove_column(at(0)),
+        "moveRow" => doc.move_row(at(0), at(1)),
+        "moveColumn" => doc.move_column(at(0), at(1)),
         other => panic!("{other}"),
     }
 }
@@ -249,6 +251,159 @@ fn every_edit_changes_the_text_as_the_fixture_says() {
             }
         }
         assert_eq!(doc.text(), case["after"].as_str().unwrap(), "{name}");
+    }
+}
+
+/// Every text of the fixture's characters up to its length, every row and every column
+/// moved to every place: the table read from the text after is the table before with
+/// that one row or column moved, and the same texts come out of the web's twin (the
+/// digest, which its test works out the same way).
+#[test]
+fn every_move_reads_back_as_the_table_moved_and_is_the_webs() {
+    let cases = cases();
+    let moves = &cases["moves"];
+    let characters: Vec<&str> =
+        moves["characters"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
+    let length = moves["length"].as_u64().unwrap() as usize;
+    let mut texts = vec![String::new()];
+    let mut at = 0;
+    while texts[at].len() < length {
+        for character in &characters {
+            texts.push(texts[at].clone() + character);
+        }
+        at += 1;
+    }
+    let values = |doc: &TableDocument| -> Vec<Vec<String>> {
+        (0..doc.rows()).map(|row| doc.row(row).into_iter().map(|cell| cell.value).collect()).collect()
+    };
+    fn shifted<T: Clone>(list: &[T], from: u32, to: u32) -> Vec<T> {
+        let mut next = list.to_vec();
+        let moved = next.remove(from as usize);
+        next.insert(to as usize, moved);
+        next
+    }
+    let (mut hash, mut made) = (0x811c_9dc5_u32, 0_u64);
+    let mut add = |text: String| {
+        for byte in text.bytes() {
+            hash = (hash ^ byte as u32).wrapping_mul(0x0100_0193);
+        }
+        hash = hash.wrapping_mul(0x0100_0193);
+    };
+    for text in &texts {
+        let open = || TableDocument::new(text.clone(), dialect(&Value::Null));
+        let doc = open();
+        let (rows, columns) = (doc.rows(), doc.columns());
+        let before = values(&doc);
+        let padded = |row: &[String]| {
+            let mut row = row.to_vec();
+            row.resize(columns as usize, String::new());
+            row
+        };
+        for (from, to) in (0..rows).flat_map(|from| (0..rows).map(move |to| (from, to))) {
+            let moved = open();
+            made += moved.move_row(from, to).is_some() as u64;
+            assert_eq!(values(&moved), shifted(&before, from, to), "{text:?}: row {from} to {to}");
+            add(moved.text());
+        }
+        for (from, to) in (0..columns).flat_map(|from| (0..columns).map(move |to| (from, to))) {
+            let moved = open();
+            made += moved.move_column(from, to).is_some() as u64;
+            let after = values(&moved);
+            assert_eq!(after.len(), before.len(), "{text:?}: column {from} to {to}");
+            for (row, was) in after.iter().zip(&before) {
+                let wanted = shifted(&padded(was), from, to);
+                assert_eq!(padded(row), wanted, "{text:?}: column {from} to {to}");
+            }
+            add(moved.text());
+        }
+    }
+    assert_eq!(made, moves["changes"].as_u64().unwrap());
+    assert_eq!(format!("{hash:08x}"), moves["digest"].as_str().unwrap());
+}
+
+/* A move as the fixture gives it: its name, the text, the session's format, the table's dialect, from and to. */
+type Move = (String, String, TextFormat, TableDialect, u32, u32);
+
+fn move_of(case: &Value) -> Move {
+    let file = &case["file"];
+    let ending = |name: &str| match file[name].as_str().unwrap() {
+        "crlf" => LineEnding::Crlf,
+        _ => LineEnding::Lf,
+    };
+    let format = TextFormat {
+        encoding: match file["encoding"].as_str().unwrap() {
+            "utf-8" => TextEncoding::Utf8,
+            "utf-8-bom" => TextEncoding::Utf8Bom,
+            "utf-16le" => TextEncoding::Utf16Le,
+            "utf-16be" => TextEncoding::Utf16Be,
+            other => panic!("{other}"),
+        },
+        line_ending: ending("lineEnding"),
+        mixed: false,
+    };
+    let dialect = TableDialect {
+        record_break: ending("recordBreak"),
+        cell_break: ending("cellBreak"),
+        breaks_kept: file["breaksKept"].as_bool().unwrap(),
+        ..dialect(case)
+    };
+    let place = |at: usize| case["args"][at].as_u64().unwrap() as u32;
+    (case["name"].as_str().unwrap().into(), text_of(&case["text"]), format, dialect, place(0), place(1))
+}
+
+/// A column move whose values land past short rows can write out far more than the file
+/// has. It is refused by arithmetic: a move that doesn't fit holds nothing of the text
+/// or the cells it would have made.
+#[test]
+fn a_column_move_past_the_limit_is_refused_before_anything_is_made() {
+    let cases = cases();
+    let list = cases["columnMoves"].as_array().expect("columnMoves");
+    assert!(list.iter().any(|case| case["fits"] == false) && list.iter().any(|case| case["fits"] == true));
+    for case in list {
+        let (name, text, format, dialect, from, to) = move_of(case);
+        let doc = TableDocument::new(text.clone(), dialect.clone());
+        let fits = case["fits"].as_bool().unwrap();
+        let (verdict, peak) = counting::peak_during(|| doc.column_move_fits(from, to, format));
+        assert_eq!(verdict, fits, "{name}");
+        assert!(peak < 1024, "{name}: {peak} bytes held to say whether it fits");
+        // Past the text's own limit the move is refused by itself too, asked for without the check.
+        if !case["textFits"].as_bool().unwrap() {
+            let (change, peak) = counting::peak_during(|| doc.move_column(from, to));
+            assert!(change.is_none(), "{name}");
+            assert!(peak < 1024, "{name}: {peak} bytes held for a move that isn't made");
+        }
+        if fits {
+            assert!(doc.move_column(from, to).is_some(), "{name}");
+            assert_eq!(doc.text().len() as u64, case["bytes"].as_u64().unwrap(), "{name}");
+            // Worked out, and as the encoder writes it.
+            let saved = table_encode(format, dialect, doc.text()).len() as u64;
+            assert_eq!(saved, case["saved"].as_u64().unwrap(), "{name}");
+        } else {
+            assert!(doc.text() == text, "{name}");
+        }
+    }
+}
+
+/// A row move adds next to nothing to the text, but a save after it can write a file the
+/// editor wouldn't open again: each verdict is held to what the encoder writes.
+#[test]
+fn a_row_move_fits_as_the_file_it_saves_does() {
+    let cases = cases();
+    let list = cases["rowMoves"].as_array().expect("rowMoves");
+    assert!(list.iter().any(|case| case["fits"] == false) && list.iter().any(|case| case["fits"] == true));
+    for case in list {
+        let (name, text, format, dialect, from, to) = move_of(case);
+        let doc = TableDocument::new(text, dialect.clone());
+        let fits = case["fits"].as_bool().unwrap();
+        assert_eq!(doc.row_move_fits(from, to, format), fits, "{name}");
+        assert!(doc.move_row(from, to).is_some(), "{name}");
+        let saved = table_encode(format, dialect, doc.text()).len() as u64;
+        if fits {
+            assert_eq!(doc.text().len() as u64, case["bytes"].as_u64().unwrap(), "{name}");
+            assert_eq!(saved, case["saved"].as_u64().unwrap(), "{name}");
+        } else {
+            assert!(saved > TABLE_MAX_BYTES, "{name}: {saved}");
+        }
     }
 }
 

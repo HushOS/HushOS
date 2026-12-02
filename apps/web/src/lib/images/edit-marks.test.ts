@@ -69,7 +69,7 @@ type Table = {
     copies: (Row & { by: number; textWidth: number; out: EditOp })[];
     turns: (Row & { by: number; textWidth: number; out: EditOp | null })[];
     orders: (Row & { order: MarkOrder; out: { ops: EditOp[]; index: number } | null })[];
-    texts: { typed: string; out: string }[];
+    texts: { before?: string; typed: string; out: string }[];
     hides: {
         name: string;
         width: number;
@@ -182,7 +182,7 @@ describe('the shared table (the core holds the same: image_marks.rs)', () => {
     });
 
     it('holds what is typed or pasted as lines of text', () => {
-        for (const row of marks.texts) expect(heldText(row.typed)).toBe(row.out);
+        for (const row of marks.texts) expect(heldText(row.before ?? '', row.typed)).toBe(row.out);
     });
 
     describe('asks about a save that hides more than the last one did, and no other', () => {

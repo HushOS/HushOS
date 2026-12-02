@@ -104,7 +104,11 @@ class FakeDrive : AutoCloseable {
     var onSettingsPut: (() -> Unit)? = null
     /* Shares the account made (createShare), and the shares a rotation's work lists per node. */
     val sharesMade = ArrayList<JSONObject>()
+    /* The shares live now, by node: what GET .../shares lists (each with the record it was made with), DELETE ends. */
+    val liveShares = java.util.Collections.synchronizedList(ArrayList<Pair<String, JSONObject>>())
     val rotationShares = HashMap<String, MutableList<JSONObject>>()
+    /* The links rotation work serves beside a node, likewise. */
+    val rotationLinks = HashMap<String, MutableList<JSONObject>>()
     /* Settings reads fail (a 500) once a rotation's work has been listed: a check mid-batch that can't run. */
     var failSettingsOnceWorkListed = false
     /* Each request with the `HushOS-Client` it named, in order. */
@@ -299,9 +303,9 @@ class FakeDrive : AutoCloseable {
         seedNode(node(parentId).workspaceId, parentId, "folder", NodeMetadata(name, null, null, null, attributes))
     }
 
-    fun file(parentId: String, name: String, bytes: ByteArray, attributes: Map<String, String> = emptyMap()): String = synchronized(lock) {
+    fun file(parentId: String, name: String, bytes: ByteArray, attributes: Map<String, String> = emptyMap(), mime: String = "text/plain"): String = synchronized(lock) {
         val ws = node(parentId).workspaceId
-        val id = seedNode(ws, parentId, "file", NodeMetadata(name, "text/plain", bytes.size.toULong(), "2026-09-30T12:00:00Z", attributes))
+        val id = seedNode(ws, parentId, "file", NodeMetadata(name, mime, bytes.size.toULong(), "2026-09-30T12:00:00Z", attributes))
         newVersion(id, bytes)
         id
     }
@@ -454,7 +458,8 @@ class FakeDrive : AutoCloseable {
 
     // Shares, links and settings.
 
-    private data class Share(val id: String, val node: String, val envelope: String, val keyEpoch: Long, val granter: Person? = null)
+    private data class Share(val id: String, val node: String, val envelope: String, val keyEpoch: Long, val granter: Person? = null,
+        val before: Pair<String, Long>? = null)
     private val shares = ArrayList<Share>()
     /* Grace shares `nodeId` (in her drive) with the account, sealed to its identity in suite 4. */
     fun shareWithMe(nodeId: String, servedAs: Person? = null) = synchronized(lock) {
@@ -464,6 +469,19 @@ class FakeDrive : AutoCloseable {
             base64urlDecode(me.keys.encryptionPublicKey), kem)
         // `servedAs`: the granter's identity this one row is listed with (a server serving other keys mid-list).
         shares.add(Share(UUID.randomUUID().toString(), nodeId, base64urlEncode(envelope), node.keyEpoch, servedAs))
+    }
+
+    /*
+     * Grace's share of `nodeId` as her walk leaves it once it re-keyed the node: sealed again at its new key, and, while the
+     * walk runs (`from`: the epoch it had), its key from before sealed beside it, or `bad` in its place. Null: the walk is over.
+     */
+    fun shareRekeyed(nodeId: String, from: Long?, bad: ByteArray? = null) = synchronized(lock) {
+        val ws = node(nodeId).workspaceId
+        fun sealed(epoch: Long, key: ByteArray) = base64urlEncode(shareSeal(ShareContext(ws, nodeId, epoch.toULong(), userId, grace.id), key, grace.keys,
+            base64urlDecode(me.keys.encryptionPublicKey), base64urlDecode(me.keys.kemPublicKey!!)))
+        val at = shares.indexOfFirst { it.node == nodeId }
+        shares[at] = shares[at].copy(envelope = sealed(node(nodeId).keyEpoch, keyOf(nodeId)), keyEpoch = node(nodeId).keyEpoch,
+            before = from?.let { (bad?.let(::base64urlEncode) ?: sealed(it, keyAt(nodeId, it))) to it })
     }
 
     /* Another account the server can name: an identity of its own under Grace's id, as a server swapping her keys would serve. */
@@ -597,6 +615,9 @@ class FakeDrive : AutoCloseable {
     /* Whether the run from `nodeId` is still running (route 25 names it). */
     fun running(nodeId: String): Boolean = synchronized(lock) { rotations[nodeId]?.finished == false }
 
+    /* The target of the run from `nodeId`, started by a client (POST .../rotation), or null. */
+    fun rotationTarget(nodeId: String): Long? = synchronized(lock) { rotations[nodeId]?.target }
+
     /* The nodes a run re-keyed so far. */
     fun appliedIn(nodeId: String): Set<String> = synchronized(lock) { rotations[nodeId]?.applied?.toSet().orEmpty() }
 
@@ -726,12 +747,32 @@ class FakeDrive : AutoCloseable {
                 ok(JSONObject().put("contact", grace.served.toJson().put("userId", grace.id).put("name", "Grace Hopper").put("email", "grace@example.org")))
             }
             get && at("auth", "contacts", "*", "succession") -> ok(JSONObject().put("links", JSONArray()))
-            post && at("drive", "nodes", "*", "shares") -> {
-                val share = JSONObject().put("id", UUID.randomUUID().toString()).put("role", body.getString("role")).put("keyEpoch", body.getLong("keyEpoch"))
+            // The plain route, or a cleaned photo's, held to the version in its path: refused once another is current.
+            post && (at("drive", "nodes", "*", "shares") || at("drive", "nodes", "*", "versions", "*", "shares")) -> {
+                if (segments.size == 6 && node(segments[2]).version?.id != segments[4])
+                    return 409 to JSONObject().put("code", "stale").put("message", "This file changed.").put("data", JSONObject().put("versionMoved", true))
+                // One live share per person and item, as the server keeps them: a new role replaces it under the same id.
+                val before = liveShares.firstOrNull { it.first == segments[2] && it.second.getJSONObject("grantee").getString("id").equals(body.getString("granteeUserId"), ignoreCase = true) }
+                val share = JSONObject().put("id", before?.second?.getString("id") ?: UUID.randomUUID().toString()).put("role", body.getString("role")).put("keyEpoch", body.getLong("keyEpoch"))
                     .put("createdAt", "2026-10-30T00:00:00Z").put("suite", 4)
                     .put("grantee", JSONObject().put("id", body.getString("granteeUserId")).put("name", "Grace Hopper").put("email", "grace@example.org"))
                 sharesMade.add(share)
+                before?.let { liveShares.remove(it) }
+                liveShares.add(segments[2] to JSONObject(share.toString()).put("record", body.optJSONObject("record") ?: JSONObject.NULL))
                 ok(JSONObject().put("share", share))
+            }
+            get && at("drive", "nodes", "*", "shares") -> ok(JSONObject().put("shares", JSONArray(liveShares.filter { it.first == segments[2] }.map { it.second })))
+            // A cleaned copy nobody was given (docs/editing-design.md): only while that version is its one version, it is where and as it was made, and nobody has it.
+            method == "DELETE" && at("drive", "nodes", "*", "while-only", "*") -> {
+                val node = nodes[segments[2]] ?: return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
+                if (!body.has("parentId") || !body.has("metadataVersion")) 400 to JSONObject().put("code", "invalid").put("message", "Name the folder and the metadata version it was made with.")
+                else if (node.version?.id != segments[4] || liveShares.any { it.first == node.id } || node.parentId != body.getString("parentId") || node.metadataVersion != body.getLong("metadataVersion")) 409 to JSONObject().put("code", "stale").put("message", "This file changed.")
+                else { purgeAs(node.id); ok(JSONObject().put("removed", "deleted")) }
+            }
+            method == "DELETE" && at("drive", "shares", "*") -> {
+                // Ended already by someone who may end it: said so; an id never made is not found.
+                if (liveShares.removeIf { it.second.getString("id") == segments[2] }) ok(JSONObject())
+                else 404 to JSONObject().put("code", if (sharesMade.any { it.getString("id") == segments[2] }) "ended" else "not-found").put("message", "Not found")
             }
             get && at("drive", "workspaces", "*", "trash") -> ok(JSONObject().put("items", JSONArray(nodes.values.filter { it.trashedAt != null }.map { node ->
                 JSONObject().put("node", node.json()).put("ancestors", JSONArray(above(node).reversed().map { it.json() }))
@@ -955,7 +996,7 @@ class FakeDrive : AutoCloseable {
                     node.json().put("versions", JSONArray(listOfNotNull(node.version).map { v ->
                         JSONObject().put("id", v.id).put("objectId", v.objectId).put("contentSuite", v.suite.toInt()).put("contentKeyEnvelope", v.contentKeyEnvelope)
                             .put("plaintextSize", JSONObject.NULL).put("signer", JSONObject().put("id", v.signer)).put("signature", v.signature)
-                    })).put("shares", JSONArray(rotationShares[node.id].orEmpty())).put("links", JSONArray())
+                    })).put("shares", JSONArray(rotationShares[node.id].orEmpty())).put("links", JSONArray(rotationLinks[node.id].orEmpty()))
                 }
                 ok(JSONObject().put("rotation", JSONObject().put("targetEpoch", rotation.target)).put("nodes", JSONArray(work))
                     .put("nextCursor", if (batch.size < todo.size) "more" else JSONObject.NULL).put("done", todo.isEmpty()))
@@ -1027,6 +1068,7 @@ class FakeDrive : AutoCloseable {
             get && at("drive", "shares") -> ok(JSONObject().put("shares", JSONArray(shares.map { share ->
                 JSONObject().put("id", share.id).put("workspaceId", node(share.node).workspaceId).put("role", "editor").put("createdAt", "2026-10-01T00:00:00Z")
                     .put("keyEpoch", share.keyEpoch).put("shareEnvelope", share.envelope)
+                    .put("prevShareEnvelope", share.before?.first ?: JSONObject.NULL).put("prevKeyEpoch", share.before?.second ?: JSONObject.NULL)
                     .put("granter", (share.granter ?: grace).served.toJson().put("id", grace.id).put("name", "Grace").put("email", "grace@example.org"))
                     .put("node", node(share.node).json())
             })))

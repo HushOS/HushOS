@@ -24,6 +24,9 @@ use crate::groups::groups::{
     group_key_digest_of, parse_roster, parse_succession, roster_bytes, verify_group, GroupKeySuccession,
     GroupKind, GroupPublicKey, GroupRole, MemberStatus, Roster, RosterMember, SignedGroupStatement,
 };
+use crate::groups::policies::{
+    check_policy_change, may_share_policy, next_policies, policies_of, GroupPolicies,
+};
 use crate::groups::succession_path::{succession_path, SuccessionPath, VerifiedLinks};
 use crate::primitives::bytes::{decode, encode};
 use crate::primitives::canonical::{ascending, bytes_of, digest_of, integer, uuid};
@@ -327,6 +330,19 @@ impl AcceptedRosters {
     /// on marks alone. Not kept in the cache.
     pub fn checked(&self) -> Option<FamilyChecked> {
         self.checked.clone()
+    }
+    /// The group's policies as its latest member list sets them
+    /// (docs/family-sharing-design.md 1): the sharing setting (off on a format 1
+    /// or 2 roster), and whether the list carries a policy this core does not
+    /// know, which it then refuses to change.
+    pub fn policies(&self) -> GroupPolicies {
+        policies_of(&self.roster)
+    }
+    /// Whether `user_id` may share from the family's folders now, with people
+    /// outside the family and by link: active on the latest member list and
+    /// allowed by its sharing setting. What Share in a family folder is offered by.
+    pub fn may_share(&self, user_id: String) -> bool {
+        may_share_policy(&self.roster, self.roster.entry(&user_id.to_lowercase()), true)
     }
 }
 
@@ -1329,6 +1345,8 @@ impl<'a> State<'a> {
         if !roster.members.iter().any(|entry| entry.active_with(Some(GroupRole::Members))) {
             return Err(input(NO_HOLDER).into());
         }
+        // A policy (format 3) is changed only by a signer holding the role the registry names.
+        check_policy_change(previous.map(|at| &at.roster), roster)?;
         if let Some(copies) = copies {
             let key = &self.keys[version_index(roster.group_key_version)];
             let mut group_signed = false;
@@ -2356,6 +2374,7 @@ pub fn roster_first(
         members: vec![RosterMember { roles, since_version: 1, ..creator }],
         areas,
         format,
+        policies: vec![],
     };
     let statement = roster_bytes(&roster)?;
     // The very rules acceptance applies to version 1, signatures aside. Unsigned, the group key
@@ -2376,7 +2395,13 @@ pub fn roster_first(
 /// here (the previous one when nothing in the entry changed, this version
 /// when anything did). Refused unless every device holding the chain would
 /// accept it: a holder never signs a roster the group cannot take.
-#[cfg_attr(feature = "uniffi", uniffi::export)]
+///
+/// `policies` changes the group's policies by name (docs/family-sharing-design.md
+/// 1): the roster moves to format 3 if it is not there yet. Every other policy
+/// the chain lists is carried unchanged, a name this core does not know
+/// included; with one of those listed, no change is made at all
+/// ([`crate::UNKNOWN_POLICY`]).
+#[cfg_attr(feature = "uniffi", uniffi::export(default(policies = None)))]
 pub fn roster_next(
     chain: Arc<AcceptedRosters>,
     members: Vec<RosterMember>,
@@ -2384,12 +2409,19 @@ pub fn roster_next(
     area_keys: Option<Vec<crate::groups::groups::AreaKey>>,
     retire_areas: Option<Vec<String>>,
     format: Option<u8>,
+    policies: Option<HashMap<String, String>>,
 ) -> CoreResult<Roster> {
-    // The chain's latest format unless a higher one is asked for (design 2.10); never a lower one.
-    let format = format.unwrap_or(chain.roster.format);
-    if format < chain.roster.format {
+    // The chain's latest format unless a higher one is asked for (design 2.10); never a lower
+    // one; and format 3 the first time a policy is set.
+    let changing = policies.as_ref().is_some_and(|policies| !policies.is_empty());
+    let latest = chain.roster.format;
+    let format = format.unwrap_or(if changing { latest.max(3) } else { latest });
+    if format < latest || (changing && format < 3) {
         return Err(input(DOWNGRADE));
     }
+    // Formats 1 and 2 carry no policies; format 3 carries the chain's, changed as asked.
+    let policies =
+        if format == 3 { next_policies(&chain.roster.policies, policies.as_ref())? } else { vec![] };
     let version = chain.roster.roster_version + 1;
     let mut members: Vec<RosterMember> = members
         .into_iter()
@@ -2422,6 +2454,7 @@ pub fn roster_next(
         members,
         areas,
         format,
+        policies,
     };
     let statement = roster_bytes(&roster)?;
     // The very rules acceptance applies, from the chain's cache, signatures aside.
@@ -3925,6 +3958,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         h.rosters.push(roster_sign(roster, h.seeds[0].clone(), organizer.keys.clone()).unwrap());
@@ -3972,7 +4006,7 @@ mod tests {
         let mut rosters = f.h.rosters.clone();
         for step in &steps {
             let roster =
-                roster_next(chain.clone(), step(&chain), f.organizer.user_id.clone(), None, None, None)
+                roster_next(chain.clone(), step(&chain), f.organizer.user_id.clone(), None, None, None, None)
                     .unwrap();
             let signed = roster_sign(
                 roster.clone(),
@@ -3993,6 +4027,7 @@ mod tests {
             f.organizer.user_id.clone(),
             None,
             None,
+            None,
             None
         )
         .unwrap_err()
@@ -4008,6 +4043,7 @@ mod tests {
             chain.clone(),
             chain.roster.members.clone(),
             f.organizer.user_id.clone(),
+            None,
             None,
             None,
             None,
@@ -4028,6 +4064,7 @@ mod tests {
             f.organizer.user_id.clone(),
             None,
             None,
+            None,
             None
         )
         .unwrap_err()
@@ -4037,6 +4074,7 @@ mod tests {
             chain.clone(),
             chain.roster.members.clone(),
             f.adult.user_id.clone(),
+            None,
             None,
             None,
             None
@@ -5000,6 +5038,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!((roster.roster_version, roster.group_key_version), (5, 2));
@@ -5186,6 +5225,7 @@ mod tests {
                 f.holder.entry(&[GroupRole::Members], 3, MemberStatus::Left),
             ],
             f.organizer.user_id.clone(),
+            None,
             None,
             None,
             None,

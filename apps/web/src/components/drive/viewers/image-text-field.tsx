@@ -41,6 +41,16 @@ export function ImageTextField({
         input.setSelectionRange(input.value.length, input.value.length);
     }, []);
 
+    /* Where the caret was from the end of what was typed: where it stays when not all of that is taken. */
+    const typed = useRef<{ text: string; fromEnd: number } | null>(null);
+    useLayoutEffect(() => {
+        const was = typed.current;
+        typed.current = null;
+        if (!was || was.text === op.text) return;
+        const at = Math.max(0, op.text.length - was.fromEnd);
+        field.current!.setSelectionRange(at, at);
+    });
+
     const onScreen = op.size * mapScale(all) * fit;
     const laidOut = Math.max(LAID_OUT, onScreen);
     // The text's own pixels in one of the field's.
@@ -82,7 +92,13 @@ export function ImageTextField({
             autoCorrect="off"
             autoCapitalize="sentences"
             spellCheck={false}
-            onChange={(event) => onText(event.target.value)}
+            onChange={({ target }) => {
+                typed.current = {
+                    text: target.value,
+                    fromEnd: target.value.length - target.selectionEnd,
+                };
+                onText(target.value);
+            }}
             onCompositionStart={() => onComposing(true)}
             onCompositionEnd={(event) => {
                 onComposing(false);

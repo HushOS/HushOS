@@ -34,6 +34,14 @@ import Testing
         var made: Data?
         var read = false
         var cancelBeforeSave = false
+        /* Each act's family check, and what it throws; the copies asked to be removed ("<copy>/<version>"), and what became of them. */
+        var mayShareAsked = 0
+        var refusesSharing: (any Error)?
+        /* The ask it is refused from (1: the first). */
+        var refusesFrom = 1
+        var removalsAsked: [String] = []
+        var removal: CopyRemoval = .gone
+        let rows = journal()
         var onDiscard: (() -> Void)?
 
         init(file: Opened, bytes: Data, versions: [String] = ["v-original"]) {
@@ -50,6 +58,15 @@ import Testing
         }
 
         func target(_ item: Opened) async throws -> (folder: Opened, file: Opened?) { (folder, file) }
+        func requireMayShare(_ item: Opened) async throws {
+            mayShareAsked += 1
+            if let refusesSharing, mayShareAsked >= refusesFrom { throw refusesSharing }
+        }
+        func removeCopy(_ copy: Opened, whileOnly versionId: String, savedInto folder: String) async -> CopyRemoval {
+            removalsAsked.append("\(copy.id)/\(versionId)")
+            #expect(folder == self.folder.id)
+            return removal
+        }
         func clean(_ item: Opened, lease: ImagesPdf.Lease,
                    transform: @escaping @Sendable (Data, () throws -> Void) throws -> ImageConvert.Converted) async throws -> ImageConvert.Converted {
             read = true
@@ -66,7 +83,7 @@ import Testing
         }
         func sources(of item: Opened) async throws -> SaveSources { .ownWriting }
         func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun {
-            try await SaveRun.start(writer: writer, targets: targets, results: results, journal: journal())
+            try await SaveRun.start(writer: writer, targets: targets, results: results, journal: rows)
         }
         func versions(of item: Opened) async throws -> [VersionListView] {
             versions.enumerated().map { index, id in
@@ -170,8 +187,9 @@ import Testing
         #expect(cleaned.item.id != drive.file.id)
         // The version the grant is held to: the one this save minted.
         #expect(cleaned.versionId == "ver-1")
-        await cleaned.keep()
+        #expect(try await cleaned.granting { _, _ in } == nil)
         #expect(await drive.writer.live.contains(cleaned.item.id))
+        #expect(drive.removalsAsked.isEmpty)
     }
 
     /* "Colour profile and nothing else": what a file holds after its profile (make_details.py) isn't in the copy that is shared. */
@@ -191,16 +209,166 @@ import Testing
         #expect(await drive.writer.live.isEmpty)
     }
 
-    @Test func aCopyThatIsNotSharedAfterAllIsDeletedAndSaysHow() async throws {
+    struct Refused: WordedError { var errorDescription: String? { "They can’t be shared with." } }
+
+    /* What a grant came to, and what must become of the copy it was for. */
+    enum Outcome: CaseIterable, Sendable { case refusedGone, refusedChanged, refusedLeft, unknown, unlisted, unrecorded, stopped, stoppedLeft }
+
+    /*
+     * The grant's outcome decides what becomes of the copy. Made (though the family's list or the settings note failed), or
+     * maybe made (no definite answer): it stays. Refused or stopped first: it is asked to go, held to the version made, and
+     * one someone changed, or that couldn't go, is said. Its run ended as it landed, so nothing deletes it by its id: a save
+     * someone else made to it since would go with it. Fails if a copy that was or may have been shared is removed, one that
+     * wasn't is left unsaid, or the run still owns it.
+     */
+    @Test(arguments: Outcome.allCases)
+    func theGrantsOutcomeDecidesWhatBecomesOfTheCopy(_ outcome: Outcome) async throws {
         let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants)
+        // Moved by someone before the save was answered: what is removed is named by the folder it was saved into (removeCopy).
+        await drive.writer.set(landsIn: "elsewhere")
         let cleaned = try await Self.clean(drive, .copy)
-        let stopped = await cleaned.drop()
-        #expect(stopped != nil)
-        let live = await drive.writer.live
-        let purged = await drive.writer.purged
-        let trashed = await drive.writer.trashed
-        #expect(!live.contains(cleaned.item.id))
-        #expect(purged.contains(cleaned.item.id) || trashed.contains(cleaned.item.id))
+        #expect(drive.rows.list().isEmpty, "its run still owns the copy")
+        let name = "quadrants (cleaned).jpg"
+        drive.removal = [.refusedChanged: .changed, .refusedLeft: .left, .stoppedLeft: .left][outcome] ?? .gone
+        let work = Task { () async throws -> FamilySharesUnlisted? in
+            if outcome == .stopped || outcome == .stoppedLeft { withUnsafeCurrentTask { $0?.cancel() } }
+            return try await cleaned.granting { _, _ in
+                switch outcome {
+                case .refusedGone, .refusedChanged, .refusedLeft: throw Refused()
+                case .unknown: throw GrantUnknown(reason: DriveAPIError.transport("lost"))
+                case .unlisted: throw FamilySharesUnlisted()
+                case .unrecorded: throw GrantUnrecorded(granted: 1, reason: "")
+                case .stopped, .stoppedLeft: Issue.record("granted after a stop")
+                }
+            }
+        }
+        var said: String?
+        var unlisted: FamilySharesUnlisted?
+        do { unlisted = try await work.value } catch { said = ErrorWords.say(error) }
+        #expect((unlisted != nil) == (outcome == .unlisted))
+        switch outcome {
+        case .refusedGone: #expect(said == "They can’t be shared with.")
+        case .refusedChanged: #expect(said == "They can’t be shared with. “\(name)” was changed or shared by someone else meanwhile, so it was kept.")
+        case .refusedLeft: #expect(said == "They can’t be shared with. “\(name)” is still in the folder. Delete it if you don’t need it.")
+        case .unknown: #expect(said == "HushOS couldn’t tell whether “\(name)” was shared, so it was kept. Check who can open it.")
+        case .unrecorded: #expect(said != nil)
+        case .unlisted, .stopped: #expect(said == nil)
+        case .stoppedLeft: #expect(said == "“\(name)” is still in the folder. Delete it if you don’t need it.")
+        }
+        let goes = [.refusedGone, .refusedChanged, .refusedLeft, .stopped, .stoppedLeft].contains(outcome)
+        #expect(drive.removalsAsked == (goes ? ["\(cleaned.item.id)/\(cleaned.versionId)"] : []))
+        #expect(await drive.writer.purged.isEmpty)
+        #expect(await drive.writer.trashed.isEmpty)
+    }
+
+    /*
+     * The copy landed but its run's record couldn't be let go of (a full disk): it is never shared, or the next launch's
+     * recovery could delete what someone was given, and it goes by its version as a refused one does, never by its id. Fails
+     * if it is shared all the same, or left there unsaid.
+     */
+    @Test(arguments: [CopyRemoval.gone, .changed, .left])
+    func aCopyWhoseRecordCantBeLetGoOfIsNeverShared(_ removal: CopyRemoval) async throws {
+        struct Full: Error {}
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants)
+        drive.removal = removal
+        // Retiring writes the row away, or marks it done.
+        drive.rows.fault = { rows in if rows.isEmpty || rows.contains(where: { $0.done == true }) { throw Full() } }
+        var granted = false
+        do {
+            _ = try await ImageClean.act(drive, item: drive.file, mode: .copy, before: {}) { _, _, _ in granted = true }
+            Issue.record("shared")
+        } catch {
+            let name = try #require(await drive.writer.uploads.first?.name)
+            let left = [CopyRemoval.changed: " “\(name)” was changed or shared by someone else meanwhile, so it was kept.",
+                        .left: " “\(name)” is still in the folder. Delete it if you don’t need it."][removal] ?? ""
+            #expect(ErrorWords.say(error) == toolFailedMessage() + left)
+        }
+        #expect(!granted)
+        #expect(drive.removalsAsked.count == 1)
+        #expect(await drive.writer.purged.isEmpty)
+        #expect(await drive.writer.trashed.isEmpty)
+    }
+
+    /* A replaced original is no copy: a grant refused, or not answered, removes nothing and is said in its own words. */
+    @Test func aReplacedOriginalIsNeverRemovedOverItsGrant() async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["ver-1", "v-original"])
+        let cleaned = try await Self.clean(drive, .replace)
+        await #expect(throws: Refused.self) { _ = try await cleaned.granting { _, _ in throw Refused() } }
+        await #expect(throws: DriveAPIError.self) { _ = try await cleaned.granting { _, _ in throw GrantUnknown(reason: DriveAPIError.transport("lost")) } }
+        #expect(drive.removalsAsked.isEmpty)
+    }
+
+    /*
+     * The option on for `photo.jpg` of a generic type, and the file renamed `photo` under the open sheet: its name was the
+     * only sign of what it is. Share and New link both stop before anyone is looked up or anything is read, say that it
+     * can't be cleaned now, and hand back the file as it is; so does one whose bytes went missing. Fails if the original
+     * goes out instead, or a copy of something that can't be cleaned is tried.
+     */
+    @Test(arguments: [ImageClean.Mode.copy, .replace], ["share", "link"])
+    func aPhotoThatStopsBeingOneUnderTheOpenSheetStopsTheAct(_ mode: ImageClean.Mode, _ kind: String) async throws {
+        let generic = "application/octet-stream"
+        let open = Self.photo("photo.jpg", mime: generic)
+        #expect(ImageClean.choice(open, on: true, mode: mode, mayReplace: true) == (mode == .copy ? .copy : .replace))
+        for now in [Self.photo("photo", mime: generic), Self.photo("photo.jpg", mime: generic, missing: true)] {
+            let drive = await FakeDrive.make(file: now, bytes: Self.quadrants, versions: ["v-original"])
+            var (lookedUp, granted) = (false, false)
+            do {
+                _ = try await ImageClean.act(drive, item: open, mode: mode, before: { lookedUp = kind == "share" }) { _, _, _ in granted = true }
+                Issue.record("not stopped")
+            } catch {
+                #expect(ErrorWords.say(error) == "Location and camera details can’t be removed from “\(now.name)” now, so nothing was shared. Turn the option off to share it as it is.")
+                #expect((error as? ImageClean.Changed)?.now.name == now.name)
+            }
+            #expect(!lookedUp && !granted && !drive.read)
+            #expect(await drive.writer.uploads.isEmpty)
+            #expect(drive.discarded.isEmpty)
+            // The sheet goes on with the file as it is, the option still on: never the plain route.
+            #expect(ImageClean.choice(now, on: true, mode: mode, mayReplace: true) == .copy)
+        }
+    }
+
+    /*
+     * Whether this account may still share is asked first of all, in both modes: refused, nobody is looked up and nothing is
+     * made, replaced or deleted. Fails if it is asked only where the share is made, the original already gone.
+     */
+    @Test(arguments: [ImageClean.Mode.copy, .replace])
+    func anActThatMayNoLongerShareMakesAndDeletesNothing(_ mode: ImageClean.Mode) async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["ver-1", "v-original"])
+        drive.refusesSharing = Refused()
+        var reached = false
+        await #expect(throws: Refused.self) {
+            _ = try await ImageClean.act(drive, item: drive.file, mode: mode, before: { reached = true }) { _, _, _ in reached = true }
+        }
+        #expect(!reached && !drive.read)
+        #expect(await drive.writer.uploads.isEmpty)
+        #expect(drive.discarded.isEmpty)
+    }
+
+    /*
+     * A manager turns Sharing off while the cleaned version uploads: it is asked again before the earlier versions go, so the
+     * cleaned one stays, the original with it, and nothing is shared. Fails if what was allowed at the start is enough: the
+     * original would be gone for good, for a share the server then refuses.
+     */
+    @Test func nothingIsDeletedOnceSharingIsTurnedOffWhileItUploads() async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["ver-1", "v-original"])
+        (drive.refusesSharing, drive.refusesFrom) = (Refused(), 2)
+        var granted = false
+        await #expect(throws: Refused.self) { _ = try await ImageClean.act(drive, item: drive.file, mode: .replace, before: {}) { _, _, _ in granted = true } }
+        #expect(await drive.writer.uploads.count == 1)
+        #expect(drive.discarded.isEmpty && drive.versions == ["ver-1", "v-original"])
+        #expect(!granted && drive.removalsAsked.isEmpty)
+    }
+
+    /* Someone looked up whose account changed, or a stop by then, stops it there too: nothing is made. */
+    @Test func nothingIsMadeOnceTheLookUpFailsOrTheSheetIsClosed() async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants)
+        await #expect(throws: Refused.self) { _ = try await ImageClean.act(drive, item: drive.file, mode: .copy, before: { throw Refused() }) { _, _, _ in } }
+        let work = Task {
+            _ = try await ImageClean.act(drive, item: drive.file, mode: .copy, before: { withUnsafeCurrentTask { $0?.cancel() } }) { _, _, _ in }
+        }
+        await #expect(throws: CancellationError.self) { try await work.value }
+        #expect(!drive.read)
+        #expect(await drive.writer.uploads.isEmpty)
     }
 
     @Test func stoppedBeforeItIsSavedLeavesNothing() async throws {
@@ -263,7 +431,7 @@ import Testing
         let out = ImageConvertTests.Read(drive.made!)
         #expect(out.type == "public.jpeg")
         #expect(out.latitude == nil)
-        await cleaned.keep()
+        #expect(cleaned.item.id != drive.file.id)
     }
 
     @Test func whatIsReadIsTheVersionTheSheetOpenedNeverOneSeenSince() async throws {
@@ -381,6 +549,22 @@ import Testing
         await drive.writer.answer { _ in throw SaveStale(currentVersionId: "v-theirs") }
         await #expect(throws: ImageConvertRefused(ImageClean.staleWords("quadrants.jpg"))) { _ = try await Self.clean(drive, .replace) }
         #expect(drive.discarded.isEmpty)
+    }
+
+    /*
+     * On for a photo whose folder has since stopped taking copies (a family folder's key change, read-only): what is shared
+     * stays a cleaned copy, which the save path then refuses. Fails if the choice falls back to off: the original, with
+     * its location, would be what is shared.
+     */
+    @Test func aChoiceMadeNeverFallsBackToTheOriginal() {
+        let (jpeg, heic) = (Self.photo("a.jpg"), Self.photo("a.heic"))
+        #expect(ImageClean.choice(jpeg, on: true, mode: .copy, mayReplace: false) == .copy)
+        #expect(ImageClean.choice(jpeg, on: true, mode: .replace, mayReplace: false) == .copy)
+        #expect(ImageClean.choice(jpeg, on: true, mode: .replace, mayReplace: true) == .replace)
+        #expect(ImageClean.choice(heic, on: true, mode: .replace, mayReplace: true) == .copy)
+        #expect(ImageClean.choice(jpeg, on: false, mode: .replace, mayReplace: true) == .off)
+        // Not a photo any more: asked for all the same, for the act to refuse (aPhotoThatStopsBeingOneUnderTheOpenSheetStopsTheAct).
+        #expect(ImageClean.choice(Self.photo("a.txt"), on: true, mode: .replace, mayReplace: true) == .copy)
     }
 
     @Test func theQuestionNamesWhoCouldAlreadyHaveIt() {

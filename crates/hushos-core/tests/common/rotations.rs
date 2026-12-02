@@ -315,6 +315,8 @@ fn make_node(o: NodeSpec) -> RotatingNode {
         versions: o.versions,
         share_ids: vec![],
         link_ids: vec![],
+        shares: vec![],
+        links: vec![],
     }
 }
 
@@ -772,6 +774,8 @@ pub fn node_of(value: &Value) -> RotatingNode {
             .collect(),
         share_ids: value["shares"].as_array().unwrap().iter().map(|s| text(&s["id"]).unwrap()).collect(),
         link_ids: value["links"].as_array().unwrap().iter().map(|l| text(&l["id"]).unwrap()).collect(),
+        shares: vec![],
+        links: vec![],
     }
 }
 

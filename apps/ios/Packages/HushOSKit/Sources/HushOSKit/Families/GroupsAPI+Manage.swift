@@ -225,7 +225,7 @@ extension GroupsAPI {
 
     /*
      * A roster call as the core signed it: its body sent as it is, never serialized again, so a
-     * resend is the same bytes. Only the admit (17), member (18), new family folder (21) and folder deletion routes; anything else is refused here.
+     * resend is the same bytes. Only the admit (17), member (18), rosters (7: settings), new family folder (21) and folder deletion routes; anything else is refused here.
      */
     func sendCall(_ groupId: String, route: ChainRoute, body: String) async throws -> CallAnswer {
         let path: String
@@ -239,6 +239,13 @@ extension GroupsAPI {
             (path, method) = (try groupPath(groupId) + "/members/\(userId.lowercased())", "PATCH")
         case .areas:
             (path, method) = (try groupPath(groupId) + "/areas", "POST")
+        case .rotation(let workspaceId):
+            // Route 24: a family folder's keys replaced with the member list (Replace keys).
+            guard FamilyRecords.valid(workspaceId.lowercased()) else { return CallAnswer(status: 400, code: "unsupported") }
+            (path, method) = (try groupPath(groupId) + "/areas/\(workspaceId.lowercased())/rotations", "POST")
+        case .rosters:
+            // Route 7: a roster that changes no entry, such as the family's settings (docs/family-sharing-design.md 1).
+            (path, method) = (try groupPath(groupId) + "/rosters", "POST")
         case .delete(let workspaceId):
             guard FamilyRecords.valid(workspaceId.lowercased()) else { return CallAnswer(status: 400, code: "unsupported") }
             (path, method) = (try groupPath(groupId) + "/areas/\(workspaceId.lowercased())/delete", "POST")
