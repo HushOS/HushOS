@@ -71,6 +71,10 @@ pub use tools::image_convert::{
     IMAGE_CONVERT_CARD_PIXELS, IMAGE_CONVERT_LONGEST_MAX, IMAGE_CONVERT_LONGEST_MIN, IMAGE_CONVERT_MAX_BYTES,
     IMAGE_CONVERT_MAX_IMAGES, IMAGE_CONVERT_MAX_PIXELS,
 };
+pub use tools::image_crop::{
+    image_crop_dragged, image_crop_grabbed, image_crop_picked, image_crop_released, image_crop_shifted,
+    image_crop_started, image_crop_swapped, image_crop_typed, CropBox, CropGrab, CropPick, CropShape, ImageCrop,
+};
 pub use tools::image_details::image_edit_exif;
 pub use tools::image_edit::{
     image_edit_presets, image_edit_size, image_edit_text, image_edited_name,

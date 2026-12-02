@@ -2,10 +2,7 @@ package com.hushos.app.ui.viewers
 
 import android.content.Context
 import android.graphics.Bitmap
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,13 +15,13 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -51,7 +48,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,23 +66,16 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -94,6 +83,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.editor.EditSession
+import com.hushos.app.data.editor.ImageCropping
 import com.hushos.app.data.editor.ImageEditing
 import com.hushos.app.data.editor.ImageMarking
 import com.hushos.app.data.editor.ImageRender
@@ -141,14 +131,14 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /* The image editor's words beyond the contract's (ImageEditing) and the text editor's (EditorWords). */
 object ImageEditorWords {
     const val CROP = "Crop"
+    const val CUSTOM = "Custom"
+    const val SWAP = "Swap width and height"
     const val ROTATE_LEFT = "Rotate left"
     const val ROTATE_RIGHT = "Rotate right"
     const val FLIP_HORIZONTAL = "Flip horizontally"
@@ -310,10 +300,9 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     /* The size the operations leave the image at, at full resolution. */
     val size: IntSize get() = marking?.size?.let { IntSize(it.first, it.second) } ?: IntSize(0, 0)
 
-    var cropping by mutableStateOf(false); private set
-    /* The crop box at full resolution (left, top, right, bottom), and its ratio (null: free). */
-    var cropBox by mutableStateOf<List<Float>?>(null)
-    var cropRatio by mutableStateOf<Pair<Int, Int>?>(null); private set
+    /* The crop being chosen; null otherwise. */
+    var crop by mutableStateOf<ImageCropping?>(null); private set
+    val cropping: Boolean get() = crop != null
     /* The Resize dialog's width and height as typed, in session memory as the rest. */
     var resizeDraft by mutableStateOf<Pair<String, String>?>(null)
     val resizing: Boolean get() = resizeDraft != null
@@ -432,8 +421,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             marking = ImageMarking(fullWidth, fullHeight, ImageRender::textWidth)
             record = ImageEditing.SaveRecord(fullWidth, fullHeight, startedFrom, loaded.located, ImageRender::ink)
             purgeLeft = false
-            cropping = false
-            cropBox = null
+            crop = null
             layers = null
             stale = null
             failure = null
@@ -505,9 +493,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 
     fun crop(on: Boolean) {
         marking?.choose(null)
-        cropping = on
-        cropRatio = null
-        cropBox = if (on) listOf(0f, 0f, size.width.toFloat(), size.height.toFloat()) else null
+        crop = if (on) ImageCropping(size.width, size.height) else null
     }
 
     /* One more operation, refused (dropped) when the core would refuse the list with it. */
@@ -523,31 +509,10 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         if (!saving) marking?.redo()
     }
 
-    /* A crop ratio across by down in the image's current orientation: a portrait image's 4:3 box is 3 wide by 4 tall. */
-    fun ratio(ratio: Pair<Int, Int>?) {
-        cropRatio = ratio
-        if (ratio == null) return
-        val (w, h) = size.width.toFloat() to size.height.toFloat()
-        val (a, b) = if (h > w) ratio.second to ratio.first else ratio
-        val across = min(w, h * a / b)
-        val down = across * b / a
-        cropBox = listOf((w - across) / 2, (h - down) / 2, (w + across) / 2, (h + down) / 2)
-    }
-
     fun applyCrop() {
-        val box = cropBox ?: return
-        val left = box[0].roundToInt().coerceIn(0, size.width - 1)
-        val top = box[1].roundToInt().coerceIn(0, size.height - 1)
-        val right = box[2].roundToInt().coerceIn(left + 1, size.width)
-        // A ratio holds in whole pixels: the height from the width, so 4:3 is 4:3 and not a pixel off.
-        val bottom = cropRatio?.let { ratio ->
-            val (a, b) = if (size.height > size.width) ratio.second to ratio.first else ratio
-            (top + ((right - left).toDouble() * b / a).roundToInt()).coerceIn(top + 1, size.height)
-        } ?: box[3].roundToInt().coerceIn(top + 1, size.height)
-        cropping = false
-        cropBox = null
-        if (left == 0 && top == 0 && right == size.width && bottom == size.height) return
-        add(ImageEditOp.Crop(left.toUInt(), top.toUInt(), (right - left).toUInt(), (bottom - top).toUInt()))
+        val operation = crop?.operation
+        crop = null
+        operation?.let(::add)
     }
 
     fun resize(width: Int, height: Int) {
@@ -945,7 +910,7 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
                     is ImageEdit.Phase.Failed -> EmptyState(phase.words, modifier = Modifier.padding(top = 96.dp)) {
                         if (phase.retry) Button(onClick = { edit.load() }) { Text(EditorWords.TRY_AGAIN) }
                     }
-                    ImageEdit.Phase.Editing -> if (edit.cropping) Picture(edit, Modifier.weight(1f).fillMaxWidth()) else ImageStage(edit, Modifier.weight(1f).fillMaxWidth())
+                    ImageEdit.Phase.Editing -> edit.crop?.let { CropStage(edit, it, Modifier.weight(1f).fillMaxWidth()) } ?: ImageStage(edit, Modifier.weight(1f).fillMaxWidth())
                 }
             }
         }
@@ -1065,94 +1030,6 @@ private fun More(edit: ImageEdit, tools: Boolean) {
     }
 }
 
-/* The image as edited, fitted, under the crop box and its corners. */
-@Composable
-private fun Picture(edit: ImageEdit, modifier: Modifier) {
-    val alpine = Alpine.colors
-    val image = edit.shown
-    BoxWithConstraints(modifier.padding(AlpineSpace.S4), contentAlignment = Alignment.Center) {
-        if (image == null) {
-            CircularProgressIndicator(color = alpine.primary)
-            return@BoxWithConstraints
-        }
-        val density = LocalDensity.current
-        val fit = Fit.of(edit.size.width to edit.size.height, with(density) { Size(maxWidth.toPx(), maxHeight.toPx()) })
-        // Which part of the crop box a drag holds: 0 to 3 a corner (clockwise from the top left), 4 the whole box.
-        var holding by remember { mutableStateOf<Int?>(null) }
-        val handle = with(density) { 28.dp.toPx() }
-        fun corners(box: List<Float>) = listOf(box[0] to box[1], box[2] to box[1], box[2] to box[3], box[0] to box[3]).map { (x, y) -> fit.toScreen(x.toDouble(), y.toDouble()) }
-        val gestures = Modifier.pointerInput(fit) {
-            detectDragGestures(
-                onDragStart = { at ->
-                    val corners = corners(edit.cropBox ?: return@detectDragGestures)
-                    holding = corners.indexOfFirst { (it - at).getDistance() < handle }.takeIf { it >= 0 }
-                        ?: if (at.x in corners[0].x..corners[2].x && at.y in corners[0].y..corners[2].y) 4 else null
-                },
-                onDragEnd = { holding = null },
-                onDragCancel = { holding = null },
-                onDrag = { change, amount ->
-                    change.consume()
-                    val box = edit.cropBox ?: return@detectDragGestures
-                    val held = holding ?: return@detectDragGestures
-                    val at = fit.toFull(change.position)
-                    edit.cropBox = cropDragged(box, held, Offset(amount.x / fit.perFull, amount.y / fit.perFull), Offset(at.x.toFloat(), at.y.toFloat()),
-                        edit.size, edit.cropRatio)
-                },
-            )
-        }
-        Canvas(Modifier.fillMaxSize().then(gestures).semantics { contentDescription = edit.target.name }) {
-            drawImage(image, dstOffset = IntOffset(fit.left.roundToInt(), fit.top.roundToInt()),
-                dstSize = IntSize(fit.width.roundToInt().coerceAtLeast(1), fit.height.roundToInt().coerceAtLeast(1)))
-            edit.cropBox?.let { box ->
-                val (tl, tr, br, bl) = corners(box)
-                val shade = Color.Black.copy(alpha = 0.5f)
-                drawRect(shade, Offset(fit.left, fit.top), Size(fit.width, tl.y - fit.top))
-                drawRect(shade, Offset(fit.left, br.y), Size(fit.width, fit.top + fit.height - br.y))
-                drawRect(shade, Offset(fit.left, tl.y), Size(tl.x - fit.left, br.y - tl.y))
-                drawRect(shade, Offset(br.x, tl.y), Size(fit.left + fit.width - br.x, br.y - tl.y))
-                drawRect(Color.White, tl, Size(br.x - tl.x, br.y - tl.y), style = Stroke(2.dp.toPx()))
-                for (corner in listOf(tl, tr, br, bl)) drawCircle(Color.White, 8.dp.toPx(), corner)
-            }
-        }
-    }
-}
-
-/*
- * The crop box after a drag: a corner moves (the opposite one stays; with a ratio the box keeps it) or the whole box moves,
- * held inside the image and at least one pixel.
- */
-private fun cropDragged(box: List<Float>, held: Int, by: Offset, at: Offset, size: IntSize, ratio: Pair<Int, Int>?): List<Float> {
-    val (w, h) = size.width.toFloat() to size.height.toFloat()
-    if (held == 4) {
-        val dx = by.x.coerceIn(-box[0], w - box[2])
-        val dy = by.y.coerceIn(-box[1], h - box[3])
-        return listOf(box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy)
-    }
-    // The opposite corner stays where it is.
-    val fixedX = if (held == 0 || held == 3) box[2] else box[0]
-    val fixedY = if (held == 0 || held == 1) box[3] else box[1]
-    var x = at.x.coerceIn(0f, w)
-    var y = at.y.coerceIn(0f, h)
-    if (ratio != null) {
-        val (a, b) = if (h > w) ratio.second to ratio.first else ratio
-        val across = abs(x - fixedX)
-        val down = abs(y - fixedY)
-        // The larger of the two leads; the box never leaves the image.
-        var width = max(across, down * a / b)
-        val roomX = if (x < fixedX) fixedX else w - fixedX
-        val roomY = if (y < fixedY) fixedY else h - fixedY
-        width = min(width, min(roomX, roomY * a / b))
-        val height = width * b / a
-        x = if (x < fixedX) fixedX - width else fixedX + width
-        y = if (y < fixedY) fixedY - height else fixedY + height
-    }
-    val left = min(x, fixedX)
-    val right = max(x, fixedX).coerceAtLeast(left + 1)
-    val top = min(y, fixedY)
-    val bottom = max(y, fixedY).coerceAtLeast(top + 1)
-    return listOf(left, top, right, bottom)
-}
-
 /*
  * The one row under the image: the tools, or in their place what the selected mark or the chosen tool looks like, or the crop's
  * ratios. The same height whatever is said or picked, so the image never moves under a finger; on a phone on its side there is
@@ -1161,7 +1038,7 @@ private fun cropDragged(box: List<Float>, held: Int, by: Offset, at: Offset, siz
 @Composable
 private fun Tools(edit: ImageEdit, wide: Boolean) {
     val alpine = Alpine.colors
-    Box(Modifier.fillMaxWidth().background(alpine.surface).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
+    Box(Modifier.fillMaxWidth().background(alpine.surface).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).let { if (edit.cropping) it.union(WindowInsets.ime) else it }.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
         val low = androidx.compose.ui.platform.LocalWindowInfo.current.containerDpSize.height < 480.dp
         Column {
             val said = edit.failure ?: edit.status
@@ -1169,16 +1046,7 @@ private fun Tools(edit: ImageEdit, wide: Boolean) {
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
                 val marking = edit.marking
                 when {
-                    edit.cropping -> {
-                        // The ratios scroll; Cancel and Apply stay in reach.
-                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                            for ((label, ratio) in listOf(ImageEditorWords.FREE to null, ImageEditorWords.SQUARE to (1 to 1), "4:3" to (4 to 3), "3:2" to (3 to 2), "16:9" to (16 to 9))) {
-                                FilterChip(selected = edit.cropRatio == ratio, onClick = { edit.ratio(ratio) }, label = { Text(label) })
-                            }
-                        }
-                        TextButton(onClick = { edit.crop(false) }) { Text(EditorWords.CANCEL) }
-                        TextButton(onClick = edit::applyCrop) { Text(ImageEditorWords.APPLY) }
-                    }
+                    edit.crop != null -> edit.crop?.let { CropBar(it, cancel = { edit.crop(false) }, apply = edit::applyCrop) }
                     marking?.settings != null -> MarkBar(marking, edit.unit, enabled = !edit.busy)
                     else -> AllTools(edit, wide)
                 }

@@ -33,7 +33,6 @@ struct ImageEditorScreen: View {
         var id: String { currentVersionId ?? "gone" }
     }
 
-    private static let space = "image-editor-canvas"
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) private var width
@@ -77,10 +76,9 @@ struct ImageEditorScreen: View {
     @State private var layering: Task<LayersBox, Never>?
 
     @State private var stage = CGSize.zero
-    @State private var cropping = false
-    @State private var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
-    @State private var ratio = ImageEditing.CropRatio.free
-    @State private var cropStart: CGRect?
+    /* The crop being chosen; none otherwise. */
+    @State private var crop: ImageCropping?
+    private var cropping: Bool { crop != nil }
 
     @State private var resizing = false
     @State private var resizeWidth = ""
@@ -311,7 +309,9 @@ struct ImageEditorScreen: View {
                 .accessibilityLabel(busy ? EditorWords.saving : EditorWords.save)
             }
             ToolbarItemGroup(placement: .bottomBar) {
-                if cropping { cropBar } else if marking.settings != nil {
+                if let crop {
+                    ImageCropBar(crop: crop, cancel: { self.crop = nil }, apply: applyCrop)
+                } else if marking.settings != nil {
                     ImageMarkBar(marking: marking, unit: pointUnit).disabled(frozen)
                     // One menu at a time: a selected mark's own (ImageMarkBar), else the editor's.
                     if marking.mark == nil { more.disabled(frozen) }
@@ -348,21 +348,6 @@ struct ImageEditorScreen: View {
 
     private var more: some View { ImageMore(removeDetails: removeDetails, heic: heic, motion: saveState.motion) }
 
-    private var cropBar: some View {
-        HStack {
-            Menu {
-                Picker(ImageWords.ratio, selection: $ratio) {
-                    ForEach(ImageEditing.CropRatio.allCases) { each in Text(each.rawValue).tag(each) }
-                }
-            } label: { HeaderWord(text: ratio.rawValue) }
-                .accessibilityLabel(ImageWords.ratio)
-            Spacer()
-            Button(EditorWords.cancel) { cropping = false }
-            Button(ImageWords.apply) { applyCrop() }.fontWeight(.semibold)
-        }
-        .onChange(of: ratio) { _, picked in fitCrop(picked) }
-    }
-
     @ViewBuilder private var content: some View {
         switch phase {
         case .loading:
@@ -380,7 +365,7 @@ struct ImageEditorScreen: View {
                     note(line, failed: !closing && failure != nil)
                 }
                 Group {
-                    if cropping { canvas } else {
+                    if let crop { ImageCropStage(crop: crop, preview: preview, name: shown.name) } else {
                         ImageStage(marking: marking, preview: preview, previewed: previewed, layers: layers, name: shown.name, disabled: saving || frozen)
                             .onGeometryChange(for: CGSize.self) { $0.size } action: { stage = $0 }
                     }
@@ -404,61 +389,6 @@ struct ImageEditorScreen: View {
     private var pointUnit: Double {
         let frame = ImageStage.fitted(marking.size, in: stage)
         return frame.width > 0 ? Double(marking.size.width) / Double(frame.width) : 1
-    }
-
-    /* The image fitted to the room, under the crop box. */
-    private var canvas: some View {
-        GeometryReader { geometry in
-            let frame = ImageStage.fitted(marking.size, in: geometry.size)
-            ZStack(alignment: .topLeading) {
-                if let preview {
-                    Image(decorative: preview, scale: 1)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: frame.width, height: frame.height)
-                        .offset(x: frame.minX, y: frame.minY)
-                        .accessibilityLabel(shown.name)
-                }
-                cropOverlay(frame)
-            }
-            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
-            .coordinateSpace(.named(Self.space))
-            .clipped()
-        }
-    }
-
-    /* The crop box over the image, with a handle at each corner and the box moved by a drag inside it. */
-    private func cropOverlay(_ frame: CGRect) -> some View {
-        let box = CGRect(x: frame.minX + crop.minX * frame.width, y: frame.minY + crop.minY * frame.height,
-                         width: crop.width * frame.width, height: crop.height * frame.height)
-        return ZStack(alignment: .topLeading) {
-            Path { path in
-                path.addRect(frame)
-                path.addRect(box)
-            }
-            .fill(Color.black.opacity(0.5), style: FillStyle(eoFill: true))
-            .allowsHitTesting(false)
-            Rectangle()
-                .strokeBorder(Color.white, lineWidth: 2)
-                .frame(width: box.width, height: box.height)
-                .contentShape(Rectangle())
-                .offset(x: box.minX, y: box.minY)
-                .gesture(DragGesture(coordinateSpace: .named(Self.space)).onChanged { value in moveCrop(by: value.translation, frame: frame) }
-                    .onEnded { _ in cropStart = nil })
-                .accessibilityLabel(ImageWords.cropBox)
-            ForEach(0..<4, id: \.self) { corner in
-                let x = corner % 2 == 0 ? box.minX : box.maxX, y = corner < 2 ? box.minY : box.maxY
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 22, height: 22)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .offset(x: x - 22, y: y - 22)
-                    .gesture(DragGesture(coordinateSpace: .named(Self.space)).onChanged { value in dragCorner(corner, by: value.translation, frame: frame) }
-                        .onEnded { _ in cropStart = nil })
-                    .accessibilityHidden(true)
-            }
-        }
     }
 
     private var resizeSheet: some View {
@@ -517,65 +447,12 @@ struct ImageEditorScreen: View {
 
     private func startCrop() {
         marking.choose(nil)
-        crop = CGRect(x: 0, y: 0, width: 1, height: 1)
-        ratio = .free
-        cropping = true
-    }
-
-    /* A ratio picked: the largest box of it, centred. */
-    private func fitCrop(_ picked: ImageEditing.CropRatio) {
-        guard let size, let value = ImageEditing.ratio(picked, width: size.width, height: size.height) else { return }
-        let box = ImageEditing.fitted(ratio: value, width: size.width, height: size.height)
-        crop = CGRect(x: CGFloat(box.left) / CGFloat(size.width), y: CGFloat(box.top) / CGFloat(size.height),
-                      width: CGFloat(box.width) / CGFloat(size.width), height: CGFloat(box.height) / CGFloat(size.height))
-    }
-
-    private func moveCrop(by translation: CGSize, frame: CGRect) {
-        guard frame.width > 0, frame.height > 0 else { return }
-        let start = cropStart ?? crop
-        cropStart = start
-        let x = min(max(0, start.minX + translation.width / frame.width), 1 - start.width)
-        let y = min(max(0, start.minY + translation.height / frame.height), 1 - start.height)
-        crop = CGRect(x: x, y: y, width: start.width, height: start.height)
-    }
-
-    /* A corner dragged, the opposite one fixed; a ratio keeps the box's proportions in the image's own pixels. */
-    private func dragCorner(_ corner: Int, by translation: CGSize, frame: CGRect) {
-        guard let size, frame.width > 0, frame.height > 0 else { return }
-        let start = cropStart ?? crop
-        cropStart = start
-        let w = CGFloat(size.width), h = CGFloat(size.height)
-        // In pixels: the fixed corner, and the dragged one where the finger is.
-        let fixed = CGPoint(x: (corner % 2 == 0 ? start.maxX : start.minX) * w, y: (corner < 2 ? start.maxY : start.minY) * h)
-        var moving = CGPoint(x: ((corner % 2 == 0 ? start.minX : start.maxX) + translation.width / frame.width) * w,
-                             y: ((corner < 2 ? start.minY : start.maxY) + translation.height / frame.height) * h)
-        moving.x = min(max(0, moving.x), w)
-        moving.y = min(max(0, moving.y), h)
-        var bw = max(16, abs(moving.x - fixed.x)), bh = max(16, abs(moving.y - fixed.y))
-        if let value = ImageEditing.ratio(ratio, width: size.width, height: size.height) {
-            if bw / bh > value { bw = bh * value } else { bh = bw / value }
-            // Room on the dragged side only.
-            let roomX = corner % 2 == 0 ? fixed.x : w - fixed.x, roomY = corner < 2 ? fixed.y : h - fixed.y
-            let fit = min(1, roomX / bw, roomY / bh)
-            bw *= fit
-            bh *= fit
-        }
-        bw = min(bw, corner % 2 == 0 ? fixed.x : w - fixed.x)
-        bh = min(bh, corner < 2 ? fixed.y : h - fixed.y)
-        let x = corner % 2 == 0 ? fixed.x - bw : fixed.x, y = corner < 2 ? fixed.y - bh : fixed.y
-        crop = CGRect(x: x / w, y: y / h, width: bw / w, height: bh / h)
+        crop = ImageCropping(width: marking.size.width, height: marking.size.height)
     }
 
     private func applyCrop() {
-        defer { cropping = false }
-        guard let size else { return }
-        let w = Double(size.width), h = Double(size.height)
-        let left = max(0, min(Int(size.width) - 1, Int((crop.minX * w).rounded())))
-        let top = max(0, min(Int(size.height) - 1, Int((crop.minY * h).rounded())))
-        let width = max(1, min(Int(size.width) - left, Int((crop.width * w).rounded())))
-        let height = max(1, min(Int(size.height) - top, Int((crop.height * h).rounded())))
-        guard (left, top, width, height) != (0, 0, Int(size.width), Int(size.height)) else { return }
-        add(.crop(left: UInt32(left), top: UInt32(top), width: UInt32(width), height: UInt32(height)))
+        if let operation = crop?.operation { add(operation) }
+        crop = nil
     }
 
     private func startResize() {
@@ -1115,6 +992,7 @@ enum ImageWords {
     static let crop = "Crop"
     static let cropBox = "Crop box"
     static let ratio = "Ratio"
+    static let swapRatio = "Swap width and height"
     static let apply = "Apply"
     static let rotateAndFlip = "Rotate and flip"
     static let rotateLeft = "Rotate left"

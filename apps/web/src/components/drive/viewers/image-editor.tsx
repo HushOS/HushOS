@@ -15,7 +15,6 @@ import {
     type ReactNode,
 } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import { cn } from 'cn';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
 import { ImageEditorMore } from '@/components/drive/viewers/image-editor-more';
 import {
@@ -25,6 +24,7 @@ import {
     markWords,
     SizeButton,
 } from '@/components/drive/viewers/image-mark-options';
+import { CropBar, useShift } from '@/components/drive/viewers/image-crop';
 import { ImageStage, type StageTool as Tool } from '@/components/drive/viewers/image-stage';
 import {
     ImageTools,
@@ -54,7 +54,6 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { deviceSession } from '@/lib/account/device-session';
 import { unlockedNow } from '@/lib/auth/auth-view';
 import {
@@ -90,6 +89,17 @@ import {
     type EditHistory,
 } from '@/lib/images/edit-history';
 import {
+    dragCrop,
+    grabCrop,
+    pickCrop,
+    releaseCrop,
+    shiftCrop,
+    startCrop,
+    swapCrop,
+    typeCrop,
+    type Crop,
+} from '@/lib/images/edit-crop';
+import {
     copyMark,
     isMark,
     joined,
@@ -112,7 +122,6 @@ import {
     editSize,
     heldText,
     type EditOp,
-    type Rect,
     type Size,
 } from '@/lib/images/edit-ops';
 import { IMAGE_EDIT_WORDS, openImage, renderImage, type Running } from '@/lib/images/edit-run';
@@ -134,15 +143,7 @@ import {
     type SaveQuestion,
     type WhoCanOpen,
 } from '@/lib/images/edit-save';
-import {
-    CROP_RATIOS,
-    cropOffset,
-    fitRatio,
-    orientedRatio,
-    snapCrop,
-    textInk,
-    textWidth,
-} from '@/lib/images/edit-screen';
+import { cropOffset, snapCrop, textInk, textWidth } from '@/lib/images/edit-screen';
 import type { ConvertFormat } from '@/lib/images/limits';
 import type { EditOpenSummary } from '@/lib/images/protocol';
 import { audienceNow } from '@/lib/images/who-can-open';
@@ -184,7 +185,6 @@ export const imageEditorWords = {
     failed: 'This file couldn’t be opened for editing.',
     movedAway: 'This file was moved or deleted, so it can’t be opened here.',
     tryAgain: 'Try again',
-    apply: 'Apply',
     cancel: 'Cancel',
     width: 'Width',
     height: 'Height',
@@ -384,8 +384,7 @@ export function ImageEditor({
     }, [tool]);
     const applyCropNow = useRef(() => {});
     const [looks, setLooks] = useState(LOOKS);
-    const [cropBox, setCropBox] = useState<Rect | null>(null);
-    const [cropRatio, setCropRatio] = useState<number | null>(null);
+    const [crop, setCrop] = useState<Crop | null>(null);
     const [resizing, setResizing] = useState<{ width: string; height: string } | null>(null);
     /* The editor's own part of the page, where the arrow keys, Delete and the rest act on the selected mark. */
     const root = useRef<HTMLDivElement>(null);
@@ -1024,7 +1023,7 @@ export function ImageEditor({
             }
             if (toolNow.current === 'none') return false;
             setTool('none');
-            setCropBox(null);
+            setCrop(null);
             return true;
         });
     }, [onEscape, finishTyping, select]);
@@ -1131,34 +1130,45 @@ export function ImageEditor({
         setLoadFrom(listed);
     }, [queryClient, token, live, onTarget, startOver]);
 
-    // Crop: the box starts as the whole image (or the ratio's largest), kept to a JPEG's grid where that keeps it lossless.
+    // Crop: kept to a JPEG's grid where that keeps it lossless.
     const grid = useMemo(() => {
         if (!opened?.summary.grid) return null;
         const offset = cropOffset(ops);
         return offset ? { grid: opened.summary.grid, offset } : null;
     }, [opened, ops]);
-    /* A free crop of a JPEG kept to its block grid, inward, as it is dragged; a fixed ratio is kept as drawn. */
-    const snapped = useCallback(
-        (box: Rect) =>
-            grid && size && cropRatio === null
-                ? (snapCrop(box, grid.offset, grid.grid, size) ?? box)
-                : box,
-        [grid, size, cropRatio],
+    /*
+     * The next crop, a free one's box kept to a JPEG's block grid, inward, as it is dragged; one that keeps a
+     * shape (a ratio, or Shift) is kept as drawn.
+     */
+    const changeCrop = useCallback(
+        (change: (crop: Crop, size: Size) => Crop) =>
+            setCrop((crop) => {
+                if (!crop || !size) return crop;
+                const next = change(crop, size);
+                if (!grid || next.shape || next.held || next.box === crop.box) return next;
+                return {
+                    ...next,
+                    box: snapCrop(next.box, grid.offset, grid.grid, size) ?? next.box,
+                };
+            }),
+        [grid, size],
     );
+    const onShift = useCallback(
+        (down: boolean) => changeCrop((now, whole) => shiftCrop(whole, now, down)),
+        [changeCrop],
+    );
+    useShift(keys && tool === 'crop', onShift);
     const chooseTool = (next: Tool) => {
         if (!size) return;
         settle();
         select(null);
         setTool(next);
-        if (next === 'crop') {
-            setCropRatio(null);
-            setCropBox(fitRatio(size, null));
-        } else setCropBox(null);
+        setCrop(next === 'crop' ? startCrop(size) : null);
     };
     const applyCrop = () => {
-        if (!size || !cropBox) return;
+        if (!size || !crop) return;
         // The box as shown: kept to the grid while it was dragged, never moved again here.
-        const box = cropBox;
+        const { box } = crop;
         if (
             box.left !== 0 ||
             box.top !== 0 ||
@@ -1167,7 +1177,7 @@ export function ImageEditor({
         )
             record({ op: 'crop', ...box });
         setTool('none');
-        setCropBox(null);
+        setCrop(null);
     };
 
     useEffect(() => {
@@ -1370,49 +1380,23 @@ export function ImageEditor({
                     aria-label="Image tools"
                     className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-rule px-2 py-1.5 pointer-coarse:gap-0 sm:px-3"
                 >
-                    {tool === 'crop' ? (
-                        <>
-                            <fieldset
-                                className={cn(
-                                    'm-0 inline-flex shrink-0 rounded-md border-0 p-0.5',
-                                    segmentTrack,
-                                )}
-                            >
-                                <legend className="sr-only">Ratio</legend>
-                                {CROP_RATIOS.map(({ label, ratio }) => (
-                                    <button
-                                        key={label}
-                                        type="button"
-                                        aria-pressed={cropRatio === ratio}
-                                        onClick={() => {
-                                            setCropRatio(ratio);
-                                            setCropBox(fitRatio(size, orientedRatio(ratio, size)));
-                                        }}
-                                        className={cn(
-                                            'h-8 cursor-pointer rounded-sm px-2.5 text-[13px] font-semibold outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring sm:px-3',
-                                            cropRatio === ratio
-                                                ? segmentOn
-                                                : 'text-muted-foreground hover:text-foreground',
-                                        )}
-                                    >
-                                        {label}
-                                    </button>
-                                ))}
-                            </fieldset>
-                            <span className="flex-1" />
-                            <Button
-                                variant="outline"
-                                onClick={() => {
-                                    setTool('none');
-                                    setCropBox(null);
-                                }}
-                            >
-                                {imageEditorWords.cancel}
-                            </Button>
-                            <Button variant="outline" onClick={applyCrop}>
-                                {imageEditorWords.apply}
-                            </Button>
-                        </>
+                    {tool === 'crop' && crop ? (
+                        <CropBar
+                            crop={crop}
+                            // Free starts over from the whole image.
+                            onPick={(pick) =>
+                                setCrop(
+                                    pick === 'free' ? startCrop(size) : pickCrop(size, crop, pick),
+                                )
+                            }
+                            onType={(across, down) => setCrop(typeCrop(size, crop, across, down))}
+                            onSwap={() => setCrop(swapCrop(size, crop))}
+                            onCancel={() => {
+                                setTool('none');
+                                setCrop(null);
+                            }}
+                            onApply={applyCrop}
+                        />
                     ) : (
                         <ImageTools
                             tool={tool}
@@ -1444,8 +1428,7 @@ export function ImageEditor({
                             label: toolWords.text,
                         }
                     }
-                    cropBox={cropBox}
-                    cropRatio={orientedRatio(cropRatio, size)}
+                    crop={crop?.box ?? null}
                     disabled={saving}
                     menu={
                         placed && (
@@ -1492,7 +1475,17 @@ export function ImageEditor({
                     onComposing={(now) => {
                         composing.current = now;
                     }}
-                    onCropBox={(box) => setCropBox(snapped(box))}
+                    onCropGrab={(handle, at, shift) =>
+                        changeCrop((now, whole) =>
+                            grabCrop(shiftCrop(whole, now, shift), handle, at),
+                        )
+                    }
+                    onCropDrag={(at, shift) =>
+                        changeCrop((now, whole) =>
+                            dragCrop(whole, shiftCrop(whole, now, shift), at),
+                        )
+                    }
+                    onCropEnd={() => changeCrop((now) => releaseCrop(now))}
                 />
             </div>
         );

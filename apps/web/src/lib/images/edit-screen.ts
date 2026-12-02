@@ -215,40 +215,6 @@ export function screenPainter(bitmap: ImageBitmap, source: Size) {
 }
 export type ScreenPainter = ReturnType<typeof screenPainter>;
 
-/* Crop ratios, width over height, in the image's own orientation (a portrait image's 4:3 is 3 wide, 4 tall). */
-export const CROP_RATIOS = [
-    { label: 'Free', ratio: null },
-    { label: 'Square', ratio: 1 },
-    { label: '4:3', ratio: 4 / 3 },
-    { label: '3:2', ratio: 3 / 2 },
-    { label: '16:9', ratio: 16 / 9 },
-] as const;
-
-/* A ratio as the image's orientation takes it. */
-export function orientedRatio(ratio: number | null, size: Size) {
-    if (ratio === null) return null;
-    return size.height > size.width ? 1 / ratio : ratio;
-}
-
-/* The largest box of `ratio` centred in the image. */
-export function fitRatio(size: Size, ratio: number | null): Rect {
-    if (ratio === null) return { left: 0, top: 0, width: size.width, height: size.height };
-    let width = size.width;
-    let height = Math.round(width / ratio);
-    if (height > size.height) {
-        height = size.height;
-        width = Math.round(height * ratio);
-    }
-    width = Math.max(1, Math.min(size.width, width));
-    height = Math.max(1, Math.min(size.height, height));
-    return {
-        left: Math.floor((size.width - width) / 2),
-        top: Math.floor((size.height - height) / 2),
-        width,
-        height,
-    };
-}
-
 /*
  * A crop box kept to a JPEG's block grid, so the save keeps its pixels as they are (jpeg-crop.ts):
  * each cut edge moved inward to the next block line (never outward: nothing the person cropped away
