@@ -1112,8 +1112,6 @@ struct FamilyPage: View {
             Text(offer.line).font(Theme.Text.callout).foregroundStyle(offer.enabled ? Alpine.inkMuted : Alpine.ink)
             Button(role: .destructive) { store.askLeave(groupId) } label: { Text("Leave family") }
                 .disabled(!offer.enabled)
-        } header: {
-            Text("Leaving").font(Theme.Text.label).foregroundStyle(Alpine.inkMuted)
         }
         // Who is in the family, read for this section even when the family's check didn't accept it (a fork, a failed
         // check after a cold start), so a refusal the list shows is said up front.

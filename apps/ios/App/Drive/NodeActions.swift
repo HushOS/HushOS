@@ -392,7 +392,7 @@ private struct PromptSheet: View {
                     .padding(.horizontal, Alpine.Space.s3)
                     .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Alpine.Radius.control, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: Alpine.Radius.control, style: .continuous)
-                        .strokeBorder(problem != nil ? Alpine.danger : Alpine.field.opacity(0.5), lineWidth: problem != nil ? 2 : 1))
+                        .strokeBorder(problem != nil ? Alpine.danger : Alpine.field, lineWidth: problem != nil ? 2 : 1))
                 if let problem {
                     Label(problem, systemImage: "exclamationmark.circle").font(Theme.Text.footnote).foregroundStyle(Alpine.danger)
                         .padding(.horizontal, Alpine.Space.s1)

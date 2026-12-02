@@ -1073,7 +1073,7 @@ See `docs/optional-verification.md` 3.4, 7.2.
 
 Counterparts: Android's #252, the web's `family-leave.ts`.
 
-- Leave family (route 20, `GroupsAPI.leave`) sits under Leaving on the family page.
+- Leave family (route 20, `GroupsAPI.leave`) sits last on the family page.
 - It is held back with `FamilyLeave.blocker`'s reason (the web's `leaveBlocker`).
 - The dialog's state is the store's (`LeaveDialog`): a second press while one is in flight sends nothing.
 - `ends-lapsed` names the plans (`FamilyLapsedPlan`), and the next press confirms them by id.
