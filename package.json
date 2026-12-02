@@ -89,6 +89,7 @@
         ]
     },
     "patchedDependencies": {
-        "@tanstack/router-ssr-query-core@1.169.3": "patches/@tanstack%2Frouter-ssr-query-core@1.169.3.patch"
+        "@tanstack/router-ssr-query-core@1.169.3": "patches/@tanstack%2Frouter-ssr-query-core@1.169.3.patch",
+        "fflate@0.8.3": "patches/fflate@0.8.3.patch"
     }
 }

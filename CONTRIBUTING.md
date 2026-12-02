@@ -803,6 +803,12 @@ To move to a new release:
 3. Update both specifiers.
 4. Run `bun install`.
 
+### Patched packages
+
+`patches/` holds changes to installed packages. `patchedDependencies` in the root `package.json` names the exact version each one is for, and `bun install` applies it. When you upgrade one of these packages, make the patch again for the new version (`bun patch <package>`, edit, `bun patch --commit`): a patch for another version isn't applied, and `bun install` only warns ("no longer applies").
+
+- `fflate`: its inflater refuses the deflate data zlib refuses (`docs/file-tools-design.md`, "fflate is patched"). The `member-stored.tar.gz` and `member-tables.tar.gz` tests fail without it.
+
 ## Releasing
 
 ### One version

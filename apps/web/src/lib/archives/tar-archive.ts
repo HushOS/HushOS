@@ -22,10 +22,12 @@ import { crc32, hiddenCount, listEntries, ZipError, type Folders, type Listed } 
  *   Chromium's stream stops at the end of the first member and fails on what follows ("Junk found
  *   after end of compressed data"), and pigz and others write several members: so if the
  *   browser's pass fails, or ends without the tar's end-of-archive block, the archive is listed
- *   again from the start with fflate's streaming Gunzip, which goes on through every member. fflate
- *   checks neither a member's CRC nor its size, so those are checked here, and its leniency at the
- *   end (a few bytes after the last member are dropped quietly) by holding the last member to the
- *   file's last eight bytes. Whichever lists the archive reads its entries after.
+ *   again from the start with fflate's streaming Gunzip, which goes on through every member. Its
+ *   inflater is patched (patches/fflate@0.8.3.patch) to refuse the deflate data zlib refuses, as
+ *   the browsers' and the core's do. It checks neither a member's CRC nor its size, so those are
+ *   checked here, and its leniency at the end (a few bytes after the last member are dropped
+ *   quietly) by holding the last member to the file's last eight bytes. Whichever lists the archive
+ *   reads its entries after.
  * - **Bombs.** A tar.gz has no declared sizes to hold it, so the stream keeps a running ratio:
  *   200:1 as a whole once 1 MiB has come out (`gzip-ratio`), 32 GiB at most while listing, and no
  *   more than 1 MiB of compressed input that brings out nothing.
@@ -250,9 +252,8 @@ async function* fflateGunzip(source: Source, counter: GzipCounter): AsyncGenerat
  * from padding that happens to match it (an empty member's trailer is all zeros). The member's
  * header is read again; its deflate data then goes through the browser's raw inflater where there
  * is one, else is checked by framing with fflate alone (the fallback may run with no browser
- * decoder at all): its deflate data up to the trailer must decode to its end, to `isize` bytes (fflate's
- * Gunzip can call a stream cut short finished: a non-final stored block of nothing, then zeros),
- * and without the last byte before the trailer must NOT. A stream that ends exactly there needs that
+ * decoder at all): its deflate data up to the trailer must decode to its end, to `isize` bytes, and
+ * without the last byte before the trailer must NOT. A stream that ends exactly there needs that
  * byte (it holds the final block's last bits); one that ends sooner, with anything after it,
  * decodes whole without it. The main pass already held the stream to the bomb rules.
  */
@@ -283,13 +284,10 @@ async function lastMemberEndsAtTrailer(source: Source, start: number, isize: num
     for (const flag of [8, 16]) if (flags & flag) while ((await byte()) !== 0);
     if (flags & 2) for (let k = 0; k < 2; k++) await byte();
     if (at >= end) throw new GzipDamage();
-    // The browser's raw inflater where there is one: as strict as the core's (a stored block's
-    // length check, a code set that doesn't add up), and it refuses anything after the stream.
+    // The browser's raw inflater where there is one: it refuses anything after the stream.
     const native = rawInflater();
     if (native) return nativeEndsAt(native, source, at, end, isize);
-    // Else by framing with fflate. Its inflater is laxer than the core's (it checks neither a stored
-    // block's length against its complement nor every code set), so a member damaged only there
-    // opens here and not in the core: no browser HushOS supports lacks the raw inflater.
+    // Else by framing with fflate.
     // The deflate data to the trailer, pushed as final: it must end, having brought out `isize`.
     let produced = 0;
     const whole = new Inflate((chunk) => (produced += chunk.length));

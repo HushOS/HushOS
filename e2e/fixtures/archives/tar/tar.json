@@ -1284,6 +1284,24 @@
                 "outcome": "damaged"
             }
         },
+        "member-stored.tar.gz": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
+        "member-tables.tar.gz": {
+            "list": {
+                "refused": "damaged"
+            },
+            "hidden": 0,
+            "extract": {
+                "outcome": "damaged"
+            }
+        },
         "trailing.tar.gz": {
             "list": {
                 "refused": "damaged"
