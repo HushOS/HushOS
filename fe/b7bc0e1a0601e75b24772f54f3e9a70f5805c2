@@ -1,0 +1,21 @@
+e2e/fixtures/images/info/make_info.py
+  s_c60e24772e04af::t_27dbc2113137af 383,386,393-394,454
+e2e/fixtures/images/info/info.json
+  s_c60e24772e04af::t_9115791279c126 1165-1182,1535-1543
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "feb7bc0e1a0601e75b24772f54f3e9a70f5805c2",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
