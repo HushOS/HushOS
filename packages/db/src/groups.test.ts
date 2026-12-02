@@ -2140,6 +2140,7 @@ describe('departures', () => {
             expect(
                 await drive.updateLink({
                     workspaceId: group.areaId,
+                    userId: creator.userId,
                     linkId: legacyLink.id,
                     keyEpoch: root.keyEpoch,
                     ...change,
@@ -2162,8 +2163,10 @@ describe('departures', () => {
         expect(await changeSeqOf()).toBe(before);
         // Stopping them is how such a folder is cleared, and marks it due for rotation.
         expect((await areaRow(group.areaId)).rotationDueAt).toBeNull();
-        expect(await drive.revokeShare(group.areaId, legacyShare.id)).not.toBeNull();
-        expect(await drive.revokeLink(group.areaId, legacyLink.id)).not.toBeNull();
+        expect(
+            await drive.revokeShare(group.areaId, legacyShare.id, creator.userId),
+        ).not.toBeNull();
+        expect(await drive.revokeLink(group.areaId, legacyLink.id, creator.userId)).not.toBeNull();
         expect(await liveShare(legacyShare.id)).toBe(false);
         expect(await liveLink(legacyLink.id)).toBe(false);
         expect((await areaRow(group.areaId)).rotationDueAt).not.toBeNull();
@@ -2628,12 +2631,12 @@ describe('departures', () => {
         await clear();
         // A member without `members`, who may not rotate: the area is due, and holders see it.
         const memberShare = await shareOf(group, root, stayer.userId, outsider.userId);
-        expect(await drive.revokeShare(group.areaId, memberShare)).not.toBeNull();
+        expect(await drive.revokeShare(group.areaId, memberShare, stayer.userId)).not.toBeNull();
         expect(await dueAt(group.areaId)).not.toBeNull();
         expect(await groups.listRotationsDue(group.groupId)).toEqual([group.areaId]);
         // Stopping what is stopped already marks nothing.
         await clear();
-        expect(await drive.revokeShare(group.areaId, memberShare)).toBeNull();
+        expect(await drive.revokeShare(group.areaId, memberShare, stayer.userId)).toBe('ended');
         expect(await dueAt(group.areaId)).toBeNull();
         // A holder too: if their device stops before it rotates, the mark is all that is left.
         const holderShare = await shareOf(group, root, holder.userId, outsider.userId);
@@ -2646,16 +2649,16 @@ describe('departures', () => {
                 minutes: 15,
             }),
         ).toMatchObject({ status: 'placed' });
-        expect(await drive.revokeShare(group.areaId, holderShare)).not.toBeNull();
+        expect(await drive.revokeShare(group.areaId, holderShare, holder.userId)).not.toBeNull();
         expect(await dueAt(group.areaId)).not.toBeNull();
         // Links the same way, and an earlier mark keeps its time.
         await clear();
         const first = await linkOf(group, root, stayer.userId);
-        expect(await drive.revokeLink(group.areaId, first)).not.toBeNull();
+        expect(await drive.revokeLink(group.areaId, first, stayer.userId)).not.toBeNull();
         const since = await dueAt(group.areaId);
         expect(since).not.toBeNull();
         const second = await linkOf(group, root, creator.userId);
-        expect(await drive.revokeLink(group.areaId, second)).not.toBeNull();
+        expect(await drive.revokeLink(group.areaId, second, creator.userId)).not.toBeNull();
         expect(await dueAt(group.areaId)).toEqual(since);
         // In a personal workspace its owner rotates; nothing is ever marked due.
         const range = await drive.allocateKeyEpochs(stayer.workspaceId, 1);
@@ -2681,7 +2684,9 @@ describe('departures', () => {
             shareEnvelope: randomBytes(4565),
         });
         if (personal.status !== 'ok') throw new Error(personal.status);
-        expect(await drive.revokeShare(stayer.workspaceId, personal.share.id)).not.toBeNull();
+        expect(
+            await drive.revokeShare(stayer.workspaceId, personal.share.id, stayer.userId),
+        ).not.toBeNull();
         expect(await dueAt(stayer.workspaceId)).toBeNull();
     });
 

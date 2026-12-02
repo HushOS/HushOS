@@ -61,8 +61,17 @@ fn key_row(workspace_id: &str, version: u64, key: &[u8], root: &[u8]) -> RosterA
 type Entries = fn(&[Person]) -> Vec<RosterMember>;
 
 fn family_with(p3_roles: &[GroupRole], extra: &[Entries]) -> Family {
+    family_in(History { format: 2, ..History::new() }, p3_roles, extra)
+}
+
+/* The same family on format 3, where everyone may share (docs/family-sharing-design.md 1). */
+fn sharing_family() -> Family {
+    let everyone = crate::groups::policies::RosterPolicy { name: "sharing".into(), value: "everyone".into() };
+    family_in(History { format: 3, policies: vec![everyone], ..History::new() }, &[GroupRole::Members], &[])
+}
+
+fn family_in(mut h: History, p3_roles: &[GroupRole], extra: &[Entries]) -> Family {
     let p: Vec<Person> = (1..=5).map(Person::new).collect();
-    let mut h = History { format: 2, ..History::new() };
     let owner = p[0].entry(&[GroupRole::Billing, GroupRole::Members], 1, MemberStatus::Active);
     h.roster_with(
         &p[0],
@@ -584,7 +593,8 @@ fn admitted(f: &Family, call: CoreResult<RosterCall>) -> (Vec<GroupRole>, bool) 
 }
 
 #[test]
-fn an_invitation_a_manager_signed_to_manage_lets_them_in_as_a_manager_with_the_familys_key_in_the_same_call() {
+fn an_invitation_a_manager_signed_to_manage_lets_them_in_as_a_manager_with_the_familys_key_in_the_same_call()
+{
     let f = family();
     let ledger = f.ledger(true, true);
     let asked = f.invitation(1, 5, vec![GroupRole::Members]);
@@ -592,7 +602,10 @@ fn an_invitation_a_manager_signed_to_manage_lets_them_in_as_a_manager_with_the_f
     assert_eq!(admitted(&f, f.admit_with(&ledger, 5, vec![], Some(asked))), (vec![GroupRole::Members], true));
     // Another manager's invitation counts the same (person 3 holds `members`).
     let by_three = f.invitation(3, 5, vec![GroupRole::Members]);
-    assert_eq!(admitted(&f, f.admit_with(&ledger, 5, vec![], Some(by_three))), (vec![GroupRole::Members], true));
+    assert_eq!(
+        admitted(&f, f.admit_with(&ledger, 5, vec![], Some(by_three))),
+        (vec![GroupRole::Members], true)
+    );
     // An invitation that asked for no role: a plain member, no seal.
     let plain = f.invitation(1, 5, vec![]);
     assert_eq!(admitted(&f, f.admit_with(&ledger, 5, vec![], Some(plain))), (vec![], false));
@@ -649,13 +662,27 @@ fn an_invitation_that_does_not_hold_on_the_committed_chain_lets_them_in_as_a_pla
     let asked = f.invitation(1, 5, vec![GroupRole::Members]);
     // The roles changed after signing (the server adding `members` to a plain invitation).
     let plain_one = f.invitation(1, 5, vec![]);
-    let raised = String::from_utf8(decode("s", &plain_one.statement, None).unwrap())
-        .unwrap()
-        .replacen("[]", r#"["members"]"#, 1);
+    let raised = String::from_utf8(decode("s", &plain_one.statement, None).unwrap()).unwrap().replacen(
+        "[]",
+        r#"["members"]"#,
+        1,
+    );
     plain(AdmitInvitation { statement: encode(raised.as_bytes()), ..plain_one });
     // Another family's, another invitation's, another address's statement.
-    plain(f.invitation_of(1, "5@example.com", INVITATION, "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b", vec![GroupRole::Members]));
-    plain(f.invitation_of(1, "5@example.com", "2c2c2c2c-2c2c-4c2c-8c2c-2c2c2c2c2c2c", GROUP, vec![GroupRole::Members]));
+    plain(f.invitation_of(
+        1,
+        "5@example.com",
+        INVITATION,
+        "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b",
+        vec![GroupRole::Members],
+    ));
+    plain(f.invitation_of(
+        1,
+        "5@example.com",
+        "2c2c2c2c-2c2c-4c2c-8c2c-2c2c2c2c2c2c",
+        GROUP,
+        vec![GroupRole::Members],
+    ));
     plain(AdmitInvitation { email: "4@example.com".into(), ..asked.clone() });
     // Signed by someone the family lists without `members` (person 2), or not at all (person 4).
     plain(f.invitation(2, 5, vec![GroupRole::Members]));
@@ -1672,6 +1699,8 @@ fn root_at(
         versions: vec![],
         share_ids: vec![],
         link_ids: vec![],
+        shares: vec![],
+        links: vec![],
     }
 }
 
@@ -1697,6 +1726,7 @@ fn rotations() -> Vec<AreaRotation> {
             root: root_at(AREA, AREA_ROOT, 1, &AREA_KEY, &AREA_ROOT_KEY),
             change_seq: 4,
             documents: vec![document(AREA, "tags", 3, &AREA_KEY, TAGS)],
+            family_shares: None,
         },
         AreaRotation {
             workspace_id: third(),
@@ -1704,6 +1734,7 @@ fn rotations() -> Vec<AreaRotation> {
             root: root_at(&third(), THIRD_ROOT, 2, &third_key(2), &THIRD_ROOT_KEY),
             change_seq: 5,
             documents: vec![ServedDocument { kind: "tags".into(), version: 1, envelope: vec![7; 80] }],
+            family_shares: None,
         },
     ]
 }
@@ -2384,4 +2415,170 @@ fn a_full_call_never_leaves_out_its_senders_own_grant() {
     assert_eq!(to.len(), 256);
     assert_eq!(to[0], me.user_id, "this account's own grant first");
     assert!(!to.contains(&f.p[255].user_id), "the last of the others is left for route 22");
+}
+
+/* ------------------------------------------------------------------------ */
+/* Sharing from family folders (docs/family-sharing-design.md)              */
+/* ------------------------------------------------------------------------ */
+
+#[test]
+fn a_manager_sets_the_sharing_policy_on_a_format_3_roster_and_nobody_else_can() {
+    use crate::groups::policies::{SharingPolicy, UNKNOWN_POLICY};
+    let f = family();
+    let ledger = f.ledger(true, false);
+    let asked = |name: &str, value: &str| HashMap::from([(name.to_string(), value.to_string())]);
+    let set = |ledger: &AreaLedger, by: usize, policies| {
+        ledger.policies_body(f.me_of(by), f.p[by - 1].envelope.clone(), GROUP.into(), 7, policies)
+    };
+    let call = staged(set(&ledger, 1, asked("sharing", "managers"))).unwrap();
+    assert_eq!(call.route, ChainRoute::Rosters);
+    let after = after_body(&f, &body_of(&call));
+    assert_eq!((after.roster.format, after.policies().sharing), (3, SharingPolicy::Managers));
+    assert!(after.may_share(f.p[0].user_id.clone()) && !after.may_share(f.p[1].user_id.clone()));
+    // Every member's entry is as it was: only the setting changed.
+    assert_eq!(after.roster.members, f.chain().roster.members);
+    // Off is what a list that sets nothing reads as already.
+    assert_eq!(message(set(&ledger, 1, asked("sharing", "off"))), SETTINGS_UNCHANGED);
+    assert_eq!(message(set(&ledger, 1, asked("downloads", "never"))), UNKNOWN_POLICY);
+    assert!(set(&ledger, 1, asked("sharing", "all")).is_err());
+    // A member who does not manage the family signs nothing.
+    let theirs = f.ledger_of(2, f.contacts(), false, false);
+    assert_eq!(message(set(&theirs, 2, asked("sharing", "everyone"))), NOT_MANAGER);
+}
+
+#[test]
+fn a_removal_carries_the_root_s_listed_shares_and_ends_the_rest() {
+    use crate::drive::shares::{share_open, ShareContext};
+    use crate::groups::family_shares::{
+        sign_share_record, write_family_shares, CarryReason, EndedShare, ShareGrantee, ShareRole,
+        FAMILY_SHARES_DOCUMENT,
+    };
+    use crate::groups::rotation_records::RotatingShare;
+    use crate::primitives::signatures::HybridPublicKey;
+    let f = sharing_family();
+    let ledger = f.ledger(true, true);
+    let chain = f.chain();
+    // Person 3 shares the folder's top level with person 4 (outside the family), and so does person 2,
+    // whom the call removes; the server adds a share by person 1 that no list holds.
+    let outsider = &f.p[3];
+    let to_outsider = ShareGrantee::User {
+        user_id: outsider.user_id.clone(),
+        encryption_public_key: decode("k", &outsider.keys.encryption_public_key, None).unwrap(),
+        kem_public_key: outsider.kem(),
+    };
+    let record = |who: usize| {
+        sign_share_record(
+            &chain,
+            AREA,
+            AREA_ROOT,
+            &to_outsider,
+            ShareRole::Viewer,
+            &f.p[who - 1].user_id,
+            &f.p[who - 1].keys,
+        )
+        .unwrap()
+    };
+    let (stays, leaves, planted) = (record(3), record(2), record(1));
+    let entries = [&stays, &leaves].map(|r| crate::groups::family_shares::family_list_entry(r).unwrap());
+    let (list, _) = write_family_shares(&chain, AREA, None, &entries, &f.p[2].user_id, &f.p[2].keys).unwrap();
+    let share = |id: &str, record: &crate::groups::family_shares::SignedShareRecord| RotatingShare {
+        id: id.into(),
+        grantee_user_id: outsider.user_id.clone(),
+        grantee_public_key: decode("k", &outsider.keys.encryption_public_key, None).unwrap(),
+        grantee_kem_public_key: Some(outsider.kem()),
+        record: Some(record.clone()),
+    };
+    let mut all = rotations();
+    all[0].root.shares = vec![share("stays", &stays), share("leaves", &leaves), share("planted", &planted)];
+    all[0].documents.push(document(AREA, FAMILY_SHARES_DOCUMENT, 1, &AREA_KEY, &list));
+    // Without the means to judge them, the root's shares stop the removal.
+    assert_eq!(message(f.remove(&ledger, 2, all.clone())), crate::groups::area_ledger::SHARED_IN_FAMILY);
+    // The list names roster 2, which the server serves beside it; the staged head alone would not do.
+    let served: Vec<String> =
+        f.h.rosters.iter().map(|r| crate::primitives::bytes::encode(&r.statement)).collect();
+    // Without roster 2 the list does not verify: read as unreadable, it carries none of them and
+    // is written again, empty (the call never stalls on it).
+    all[0].family_shares = Some(FamilySharesRotation { rosters: vec![], mark: None });
+    let unread = staged(f.remove(&ledger, 2, all.clone())).unwrap();
+    assert_eq!(
+        unread.carries[0].ended.iter().map(|end| end.reason).collect::<Vec<_>>(),
+        [CarryReason::ListUnreadable; 3]
+    );
+    assert!(unread.replaced.iter().any(|doc| doc.kind == FAMILY_SHARES_DOCUMENT));
+    // Nor does a list that does not open under the folder's key at all, rosters or none.
+    let mut junk = all.clone();
+    let at = junk[0].documents.iter().position(|doc| doc.kind == FAMILY_SHARES_DOCUMENT).unwrap();
+    junk[0].documents[at].envelope = vec![7; 96];
+    junk[0].family_shares = None;
+    let unopened = staged(f.remove(&ledger, 2, junk)).unwrap();
+    assert_eq!(
+        unopened.carries[0].ended.iter().map(|end| end.reason).collect::<Vec<_>>(),
+        [CarryReason::ListUnreadable; 3]
+    );
+    assert!(unopened.carries[0].mark.is_some(), "the mark of the list it wrote in its place");
+    all[0].family_shares = Some(FamilySharesRotation { rosters: served, mark: None });
+    let call = staged(f.remove(&ledger, 2, all)).unwrap();
+    let mark = call.carries[0].mark.clone();
+    assert!(mark.is_some(), "the mark after the list it read");
+    assert_eq!(
+        call.carries,
+        vec![FamilyCarryReport {
+            workspace_id: AREA.into(),
+            carried: 2,
+            ended: vec![EndedShare { id: "planted".into(), reason: CarryReason::NotListed }],
+            // This device never saw the list before the removal: the removed sharer's share is said.
+            from_removed: 1,
+            mark,
+        }]
+    );
+    let body = body_of(&call);
+    let after = after_body(&f, &body);
+    let grants = open_grants(&f, &after, &body["grants"]);
+    let area_key = grants.iter().find(|(_, ws, _, _)| ws == AREA).unwrap().3.clone();
+    let wire =
+        body["rotations"].as_array().unwrap().iter().find(|w| w["workspaceId"] == json!(AREA)).unwrap();
+    let (root, previous_root, ..) = opened_rotation(wire, &area_key);
+    let shares = wire["root"]["rotated"]["shares"].as_array().unwrap();
+    let ids: Vec<&str> = shares.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["stays", "leaves"]);
+    // Each opens for the outsider to the root's new key, sealed by the manager who ran the removal.
+    let walker = &f.p[0].keys;
+    for sealed in shares {
+        let opened = share_open(
+            decode("k", sealed["shareEnvelope"].as_str().unwrap(), None).unwrap(),
+            HybridPublicKey {
+                signing_public_key: decode("k", &walker.signing_public_key, None).unwrap(),
+                ml_dsa_public_key: f.p[0].ml_dsa(),
+            },
+            outsider.keys.clone(),
+            ShareContext {
+                workspace_id: AREA.into(),
+                node_id: AREA_ROOT.into(),
+                key_epoch: wire["targetEpoch"].as_u64().unwrap(),
+                grantee_user_id: outsider.user_id.clone(),
+                granter_user_id: f.p[0].user_id.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(opened, root);
+        // Neither share is the manager's: each also carries the root's old key, sealed by them at
+        // the old epoch, for what is still under it while the walk runs.
+        let opened_old = share_open(
+            decode("k", sealed["prevShareEnvelope"].as_str().unwrap(), None).unwrap(),
+            HybridPublicKey {
+                signing_public_key: decode("k", &walker.signing_public_key, None).unwrap(),
+                ml_dsa_public_key: f.p[0].ml_dsa(),
+            },
+            outsider.keys.clone(),
+            ShareContext {
+                workspace_id: AREA.into(),
+                node_id: AREA_ROOT.into(),
+                key_epoch: 1,
+                grantee_user_id: outsider.user_id.clone(),
+                granter_user_id: f.p[0].user_id.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(opened_old, previous_root);
+    }
 }

@@ -140,6 +140,14 @@ export const sections: RoadmapSection[] = [
                 body: 'Family folders in the iPhone app, with joining, inviting and letting people in, as in the Android app.',
             },
             {
+                id: 'family-sharing',
+                status: 'shipped',
+                month: 'December 2026',
+                area: 'Families',
+                title: 'Sharing from family folders',
+                body: 'A family’s managers choose whether anyone in it may share family files with people outside the family, and who: nobody, managers, or everyone. Shares stay when the person who made them leaves, managers can see and end any of them, and turning sharing off ends them all. On the web and in the iPhone and Android apps.',
+            },
+            {
                 id: 'families',
                 status: 'shipped',
                 // The month families are switched on at hushos.com, set when this is merged.

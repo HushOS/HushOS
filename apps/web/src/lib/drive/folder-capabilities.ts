@@ -12,9 +12,11 @@ export type FolderPlace =
     /*
      * In a family folder. `writable`: this person may write there and this device could check
      * the family's keys. `waiting`: a key change has not reached the folder yet, so nothing new
-     * is wrapped under its key until it has (uploads wait in the queue meanwhile).
+     * is wrapped under its key until it has (uploads wait in the queue meanwhile). `mayShare`:
+     * the family's sharing setting lets this person share from its folders
+     * (docs/family-sharing-design.md 1).
      */
-    | { kind: 'family'; writable: boolean; waiting: boolean }
+    | { kind: 'family'; writable: boolean; waiting: boolean; mayShare: boolean }
     /* Shared with this person by someone else; `editor`: the share nearest it is an editor's. */
     | { kind: 'shared'; editor: boolean };
 
@@ -34,8 +36,13 @@ export type FolderCapabilities = {
     tools: boolean;
     /* Change the tags an item carries, and the tag list they come from. */
     tags: boolean;
-    /* Share with people, links, and the Who can open column. */
+    /* Share with people, and links. */
     share: boolean;
+    /*
+     * Who can open, as the list's column: in My files from this person's own sharing, in a
+     * family folder from the folder's shares and links, which every member sees (as in Info).
+     */
+    whoCanOpen: boolean;
     /* A re-encrypted copy of someone else's item into My files. */
     saveCopy: boolean;
     report: boolean;
@@ -60,6 +67,7 @@ export function folderCapabilities(place: FolderPlace): FolderCapabilities {
                 tools: true,
                 tags: true,
                 share: true,
+                whoCanOpen: true,
                 saveCopy: false,
                 report: false,
                 restore: true,
@@ -77,8 +85,11 @@ export function folderCapabilities(place: FolderPlace): FolderCapabilities {
                 // it with the member list, not by the walk, so like a colour it waits for nothing.
                 // A read-only folder shows its tags without offering to change them.
                 tags: place.writable,
-                // Family sharing comes later (docs/folder-capabilities.md).
-                share: false,
+                // Sharing as the family's managers set it, and only where a share's record can be
+                // signed and listed now (docs/family-sharing-design.md).
+                share: place.mayShare && place.writable && !place.waiting,
+                // Every member sees who outside the family can open the family's items.
+                whoCanOpen: true,
                 saveCopy: false,
                 report: false,
                 // Putting back or deleting is a write like any other: only where this device may.
@@ -98,6 +109,7 @@ export function folderCapabilities(place: FolderPlace): FolderCapabilities {
                 tools: false,
                 tags: false,
                 share: false,
+                whoCanOpen: false,
                 saveCopy: true,
                 report: true,
                 restore: false,
@@ -121,7 +133,7 @@ export function selectionCapabilities(places: FolderPlace[]): FolderCapabilities
  */
 export function placeOf<T extends { workspaceId: string }>(
     view: {
-        family: { writable: boolean; waiting: boolean } | null;
+        family: { writable: boolean; waiting: boolean; mayShare: boolean } | null;
         workspaceId: string;
         /* For an item shared with this person: whether the share nearest it is an editor's. */
         editor: (item: T) => boolean;
@@ -143,14 +155,17 @@ export function placeOf<T extends { workspaceId: string }>(
 export function listedPlaceOf<T extends { workspaceId: string }>(
     view: {
         workspaceId: string;
-        /* The family folder an item is in, with what this device may do there; null for none. */
-        family: (item: T) => { writable: boolean; waiting: boolean } | null;
+        /*
+         * The family folder an item is in, with what this device may do there; null for none.
+         * `mayShare` unknown here reads as not: Share is offered from the item's folder screen.
+         */
+        family: (item: T) => { writable: boolean; waiting: boolean; mayShare?: boolean } | null;
         editor: (item: T) => boolean;
     },
     item: T,
 ): FolderPlace {
     const family = view.family(item);
-    if (family) return { kind: 'family', ...family };
+    if (family) return { kind: 'family', ...family, mayShare: family.mayShare ?? false };
     return item.workspaceId === view.workspaceId
         ? { kind: 'mine' }
         : { kind: 'shared', editor: view.editor(item) };

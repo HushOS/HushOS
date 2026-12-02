@@ -1,0 +1,285 @@
+import type { FamilySharesMark } from '@hushos/crypto';
+import { MAX_FAMILY_SHARES } from '@hushos/crypto/family-shares';
+import type { FamilyCarried, FamilyPair, FamilySharing } from '@hushos/drive/client';
+import { onSignedOutElsewhere } from '@/lib/account/device-data';
+import { deviceSession } from '@/lib/account/device-session';
+import { groupsApi } from '@/lib/groups/api';
+
+/*
+ * Sharing from family folders on the web (docs/family-sharing-design.md): what
+ * a family folder's Drive client and a roster call's rotations need beyond
+ * the family's member list the worker holds.
+ *
+ * - The member list statements as served: a share's record and a version of
+ *   the folder's list each name the one they were made under, which the
+ *   worker keeps only if its digest is on the family's verified chain.
+ * - This device's mark of each folder's list: the newest version it has seen
+ *   at each member list version. A key change refuses a list older than it
+ *   (a replay) and, for someone removed, carries only what this device saw
+ *   listed before their removal. It is kept in this browser's storage per
+ *   account and goes with everything else at sign-out (device-data.ts); a
+ *   browser without it walks as a device that never saw the list, and says
+ *   so (`fromRemoved`).
+ */
+
+/* Every member list statement of the family, version 1 first (route 5, paged). */
+export async function familyRosters(groupId: string) {
+    const statements: string[] = [];
+    let after = 0;
+    for (;;) {
+        const page = await groupsApi.rosters(groupId, after);
+        for (const roster of page.rosters) statements.push(roster.statement);
+        if (page.next === null || page.rosters.length === 0) return statements;
+        after = page.rosters.at(-1)!.version;
+    }
+}
+
+/*
+ * The mark only ever moves forward: two tabs that each read the list write their own marks, and
+ * a tab that read an older version must not put its mark over the newer one (the next key
+ * change would then take a replayed list). So a write merges into what is stored, row by member
+ * list version, keeping the newer list version of each (mergeMarks), under a lock per account
+ * and folder where the browser has Web Locks: from what is stored then, never from what this tab read
+ * before it had the lock. Until its writes land, this tab reads them on top of what is stored.
+ */
+type Write = { mark: FamilySharesMark; seen: boolean };
+type Held = { writes: Write[]; generation: number };
+const unwritten = new Map<string, Held>();
+
+/*
+ * The session a write belongs to: nothing of an account is written once it signed out (the clean-up
+ * has been through the storage by then), however long the write waited for its lock or its answer.
+ */
+export type SharesSession = { generation: number };
+const sessionNow = (): SharesSession => ({ generation: deviceSession.generation() });
+const stillOn = (session: SharesSession) =>
+    deviceSession.open() && deviceSession.generation() === session.generation;
+// Another tab signed out, and may have cleared this storage before this tab heard of it.
+onSignedOutElsewhere(() => {
+    unwritten.clear();
+    try {
+        for (const key of Object.keys(localStorage))
+            if (/^hushos\.family-shares-(mark|pending):/.test(key)) localStorage.removeItem(key);
+    } catch {
+        // No storage to clear.
+    }
+});
+
+function storedMark(userId: string, workspaceId: string): FamilySharesMark | null {
+    try {
+        const stored = localStorage.getItem(`hushos.family-shares-mark:${userId}:${workspaceId}`);
+        return stored ? (JSON.parse(stored) as FamilySharesMark) : null;
+    } catch {
+        return null;
+    }
+}
+export function readMark(userId: string, workspaceId: string): FamilySharesMark | null {
+    const held = unwritten.get(`${userId}:${workspaceId}`);
+    const stored = storedMark(userId, workspaceId);
+    return held && stillOn(held) ? withWrites(stored, held) : stored;
+}
+/* Only the row a list was seen at counts as seen: the others are as this tab read them, maybe since moved on. */
+function withWrites(stored: FamilySharesMark | null, { writes }: Held) {
+    return writes.reduce((mark, write) => {
+        const moved = mergeMarks(mark, movedMark(mark, write.mark));
+        return write.seen ? mergeMarks(moved, { seen: write.mark.seen.slice(-1) }) : moved;
+    }, stored);
+}
+const newestList = ({ mark }: Write) => Math.max(0, ...mark.seen.map((row) => row[1]));
+export function writeMark(
+    userId: string,
+    workspaceId: string,
+    mark: FamilySharesMark,
+    /* Whether what the list holds counts as seen (FamilySharing.writeMark), or only its version does. */
+    seen = false,
+    session: SharesSession = sessionNow(),
+) {
+    if (!stillOn(session)) return;
+    const key = `${userId}:${workspaceId}`;
+    const held = unwritten.get(key);
+    const write = { mark, seen };
+    const before = held && stillOn(held) ? held.writes : [];
+    const mine: Held = {
+        // A list seen whole takes the place of everything before it but a later version (storage that
+        // keeps refusing would otherwise leave every check's mark here).
+        writes: seen
+            ? [write, ...before.filter((other) => newestList(other) > newestList(write))]
+            : [...before, write],
+        generation: session.generation,
+    };
+    unwritten.set(key, mine);
+    const store = () => {
+        // Asked under the lock: the account may have signed out while this waited for it.
+        if (!stillOn(session)) {
+            if (unwritten.get(key) === mine) unwritten.delete(key);
+            return;
+        }
+        try {
+            localStorage.setItem(
+                `hushos.family-shares-mark:${userId}:${workspaceId}`,
+                JSON.stringify(withWrites(storedMark(userId, workspaceId), mine)),
+            );
+        } catch {
+            // Storage refused (full, private browsing): kept in this tab, which goes on judging by
+            // it, and written with the next mark that is.
+            return;
+        }
+        if (unwritten.get(key) === mine) unwritten.delete(key);
+    };
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+    if (!locks) return store();
+    void locks.request(`family-shares-mark:${key}`, store).catch(() => {});
+}
+
+/* How many member list versions a mark keeps, as the worker keeps them (family-shares.ts). */
+const MARK_ENTRIES = 64;
+
+/*
+ * A mark moved by an edit or a walk, whose list may have been read while someone who left was still
+ * on the member list, who holds the folder's keys until they are marked left: its rows move the
+ * newest version this device refuses to go behind, and of what each holds only what was seen before
+ * (and is still listed) counts as seen. With nothing seen before, the first list it read does: what is
+ * listed after it still ends.
+ */
+function movedMark(from: FamilySharesMark | null, to: FamilySharesMark): FamilySharesMark {
+    const held = from?.seen ?? [];
+    return {
+        seen: to.seen.map((row): typeof row => {
+            const same = held.find((at) => at[0] === row[0] && at[1] === row[1]);
+            if (same) return same;
+            const seen = held.filter((at) => at[0] <= row[0] && at[3]).at(-1)?.[3];
+            if (!seen) return row;
+            const listed = row[3] && new Set(row[3]);
+            return [row[0], row[1], row[2], listed ? seen.filter((at) => listed.has(at)) : seen];
+        }),
+    };
+}
+
+/*
+ * Two marks as one: each member list version's row from whichever saw the newer list version
+ * there (the second's, the later, on a tie, unless only the first holds that row's record set), the
+ * newest 64 rows, and, newest first, the record sets that fit in what the worker takes.
+ */
+export function mergeMarks(
+    a: FamilySharesMark | null | undefined,
+    b: FamilySharesMark | null | undefined,
+): FamilySharesMark | null {
+    if (!a && !b) return null;
+    const rows = new Map<number, FamilySharesMark['seen'][number]>();
+    for (const row of a?.seen ?? []) rows.set(row[0], row);
+    for (const row of b?.seen ?? []) {
+        const held = rows.get(row[0]);
+        if (!held || row[1] > held[1] || (row[1] === held[1] && row[2] === held[2] && row[3]))
+            rows.set(row[0], row);
+    }
+    const seen = [...rows.values()]
+        .sort((x, y) => x[0] - y[0])
+        .slice(-MARK_ENTRIES)
+        .map((row) => [...row] as FamilySharesMark['seen'][number]);
+    let total = 0;
+    for (let index = seen.length - 1; index >= 0; index--) {
+        const records = seen[index]![3];
+        if (!records) continue;
+        if (total + records.length > MAX_FAMILY_SHARES) seen[index]![3] = null;
+        else total += records.length;
+    }
+    return { seen };
+}
+
+/*
+ * Shares and links this account ended in a family folder that its list still holds, by item and
+ * recipient, because the write that takes them off failed: kept here, per account and folder,
+ * until a later write or the family's next check takes them off (packages/drive client `unlist`).
+ */
+export function readPending(userId: string, workspaceId: string): FamilyPair[] {
+    try {
+        const stored = localStorage.getItem(
+            `hushos.family-shares-pending:${userId}:${workspaceId}`,
+        );
+        const parsed: unknown = stored ? JSON.parse(stored) : [];
+        return Array.isArray(parsed)
+            ? parsed.flatMap((at: unknown) =>
+                  typeof at === 'object' &&
+                  at !== null &&
+                  typeof (at as FamilyPair).nodeId === 'string' &&
+                  typeof (at as FamilyPair).grantee === 'string'
+                      ? [{ nodeId: (at as FamilyPair).nodeId, grantee: (at as FamilyPair).grantee }]
+                      : [],
+              )
+            : [];
+    } catch {
+        return [];
+    }
+}
+export function writePending(
+    userId: string,
+    workspaceId: string,
+    pairs: FamilyPair[],
+    session: SharesSession = sessionNow(),
+) {
+    if (!stillOn(session)) return;
+    try {
+        if (pairs.length === 0)
+            localStorage.removeItem(`hushos.family-shares-pending:${userId}:${workspaceId}`);
+        else
+            localStorage.setItem(
+                `hushos.family-shares-pending:${userId}:${workspaceId}`,
+                JSON.stringify(pairs),
+            );
+    } catch {
+        // Storage refused: the removal is tried at once only, and the ending says it didn't finish.
+    }
+}
+
+/* Listeners for what a key change carried, for the family page to show its manager. */
+const carriedListeners = new Set<(groupId: string, report: FamilyCarried) => void>();
+export function onFamilyCarried(listener: (groupId: string, report: FamilyCarried) => void) {
+    carriedListeners.add(listener);
+    return () => {
+        carriedListeners.delete(listener);
+    };
+}
+
+/* A family folder's Drive client's sharing options. */
+export function familySharing(
+    userId: string,
+    groupId: string,
+    refresh?: () => Promise<void>,
+): FamilySharing {
+    // The session this folder's client was made in: an answer that comes after it ended writes nothing.
+    const session = sessionNow();
+    return {
+        rosters: () => familyRosters(groupId),
+        ...(refresh ? { refresh } : {}),
+        readMark: (workspaceId) => readMark(userId, workspaceId),
+        writeMark: (workspaceId, mark, seen) => writeMark(userId, workspaceId, mark, seen, session),
+        readPending: (workspaceId) => readPending(userId, workspaceId),
+        writePending: (workspaceId, pairs) => writePending(userId, workspaceId, pairs, session),
+        onCarried: (report) => {
+            for (const listener of carriedListeners) listener(groupId, report);
+        },
+    };
+}
+
+/* The report's line when the folder's list of shares did not read or check (`list-unreadable`, `list-mismatch`). */
+export const LIST_UNCHECKED_WORDS =
+    'This folder’s list of shares couldn’t be checked, so its shares ended.';
+
+/*
+ * What a key change carried, in words for the manager who ran it (design 3,
+ * "What the walker reports"); null when there was nothing to carry.
+ */
+export function carriedWords(report: FamilyCarried) {
+    if (report.carried === 0 && report.ended === 0) return null;
+    const lines = [report.carried === 1 ? '1 share kept.' : `${report.carried} shares kept.`];
+    if (report.fromRemoved > 0)
+        lines.push(
+            report.fromRemoved === 1
+                ? '1 was made by someone no longer in the family. Check it in Shared outside the family.'
+                : `${report.fromRemoved} were made by people no longer in the family. Check them in Shared outside the family.`,
+        );
+    if (report.ended > 0)
+        lines.push(report.ended === 1 ? '1 share ended.' : `${report.ended} shares ended.`);
+    if (report.listUnchecked) lines.push(LIST_UNCHECKED_WORDS);
+    return lines.join(' ');
+}

@@ -221,7 +221,7 @@ describe('change feeds', () => {
         expect(
             (await drive.listShareChanges({ shareId, granteeUserId: owner.userId })).status,
         ).toBe('not-found');
-        await drive.revokeShare(owner.workspaceId, shareId);
+        await drive.revokeShare(owner.workspaceId, shareId, owner.userId);
         expect(
             (await drive.listShareChanges({ shareId, granteeUserId: guest.userId })).status,
         ).toBe('revoked');

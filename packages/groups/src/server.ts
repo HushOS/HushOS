@@ -40,7 +40,7 @@ import {
     queuePlanEnding,
     type SeatResult,
 } from '@hushos/billing/server';
-import { authRepository, groupsRepository, madeFor } from '@hushos/db';
+import { authRepository, familySharesRepository, groupsRepository, madeFor } from '@hushos/db';
 import {
     nodeEnvelopesInput,
     nodeView,
@@ -260,6 +260,62 @@ async function membershipOf(groupId: string, userId: string, need: Need) {
         throw forbidden('You have not been admitted to this group yet.');
     if (need === 'members' && !found.membership.roles.includes('members')) throw forbidden();
     return found;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Sharing from family folders                                                */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * Every live share and link made from the family's folders, for its managers
+ * (docs/family-sharing-design.md 5): the item by id (the device opens its
+ * name), who made it, to whom or by link, and when. Members see an item's own
+ * shares from Drive; only managers see the whole list.
+ */
+export async function familyShares(userId: string, groupId: string) {
+    await membershipOf(groupId, userId, 'members');
+    const found = await familySharesRepository.listFamilyShares(groupId, userId);
+    if (!found) throw forbidden();
+    return {
+        shares: found.shares.map((share) => ({
+            id: share.id,
+            workspaceId: share.workspaceId,
+            nodeId: share.nodeId,
+            role: share.role,
+            createdAt: share.createdAt.toISOString(),
+            sharedBy: share.sharedBy,
+            grantee: share.grantee,
+            recordDigest: share.record ? sha(share.record) : null,
+            // The record itself: the device ends it by its statement's digest, never this one.
+            record:
+                share.record && share.recordSignature && share.recordMlDsaKey
+                    ? {
+                          statement: b64(share.record),
+                          signature: b64(share.recordSignature),
+                          granterMlDsaPublicKey: b64(share.recordMlDsaKey),
+                      }
+                    : null,
+        })),
+        links: found.links.map((link) => ({
+            id: link.id,
+            workspaceId: link.workspaceId,
+            nodeId: link.nodeId,
+            createdAt: link.createdAt.toISOString(),
+            expiresAt: link.expiresAt?.toISOString() ?? null,
+            hasPassword: link.hasPassword,
+            sharedBy: link.sharedBy,
+            recordDigest: link.record ? sha(link.record) : null,
+            // The record itself: the device ends it by its statement's digest, never this one.
+            record:
+                link.record && link.recordSignature && link.recordMlDsaKey
+                    ? {
+                          statement: b64(link.record),
+                          signature: b64(link.recordSignature),
+                          granterMlDsaPublicKey: b64(link.recordMlDsaKey),
+                      }
+                    : null,
+        })),
+    };
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2733,6 +2789,9 @@ export async function spaces(userId: string) {
                       id: area.rotation.id,
                       nodeId: area.rotation.nodeId,
                       targetEpoch: area.rotation.targetEpoch,
+                      // Who started it (null: a roster's own): their device, or a manager's,
+                      // walks an item's key change that stopped (lib/groups/walks.ts).
+                      startedBy: area.rotation.startedBy,
                   }
                 : null,
             grant: area.grant

@@ -14,6 +14,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -97,6 +98,75 @@ class VaultAttributesTest {
         val mount = vault.mountShares().single()
         assertNull(mount.error)
         return s
+    }
+
+    /* Grace's walk of her shared folder S { t.txt, U { v.txt, w.txt } }: S and t.txt re-keyed, U not yet; the share re-sealed. */
+    private fun graceWalksHalfway(bad: ByteArray? = null): Triple<String, String, Long> {
+        val s = graceShares()
+        val u = server.child(s, "U").id
+        server.file(u, "w.txt", bytes(40), attrs("w"))
+        val old = server.node(s).keyEpoch
+        server.startRun(s, 900L)
+        server.rekeyedElsewhere(s, s)
+        server.rekeyedElsewhere(s, server.child(s, "t.txt").id)
+        // The fake's walk re-seals names only: the file's content key under its new key too, as a real one leaves it.
+        server.newVersion(server.child(s, "t.txt").id, bytes(150))
+        server.shareRekeyed(s, old, bad)
+        return Triple(s, u, old)
+    }
+
+    /* A phone that never held the share before: it has only what the server serves now. */
+    private fun freshVault() = Vault(context, DriveApi(Shared.session(context)!!)).also { assertNull(it.mountShares().single().error) }
+
+    /*
+     * While Grace's key change runs in a folder she shared, what it has re-keyed and what it hasn't both open, at the top and
+     * in a folder below whose own key changed meanwhile; the old keys go once the server stops serving them. Fails if the
+     * share's (or a folder's) key from before is not read: the folder then doesn't list at all until the change is over.
+     */
+    @Test
+    fun whatAKeyChangeHasNotReachedInAShareStillOpens() {
+        val (s, u, old) = graceWalksHalfway()
+        val ws = server.node(s).workspaceId
+        val phone = freshVault()
+        assertEquals(setOf("t.txt", "U"), phone.listChildren(s, ws).map { it.name }.toSet())
+        assertEquals(setOf("v.txt", "w.txt"), phone.listChildren(u, ws).map { it.name }.toSet())
+        // The walk goes on: U re-keyed, and only one of the files in it.
+        val oldU = server.node(u).keyEpoch
+        server.rekeyedElsewhere(s, u)
+        server.rekeyedElsewhere(s, server.child(u, "v.txt").id)
+        val later = freshVault()
+        later.listChildren(s, ws)
+        assertEquals(setOf("v.txt", "w.txt"), later.listChildren(u, ws).map { it.name }.toSet())
+        val kept = File(context.cacheDir, "old-key-" + UUID.randomUUID() + "/w.txt").also { it.parentFile!!.mkdirs() }
+        later.download(server.child(u, "w.txt").id, kept, workspaceId = ws)
+        assertArrayEquals(bytes(40), kept.readBytes())
+        assertNotNull(later.nodes.previousKey(ws, s, old.toULong()))
+        assertNotNull(later.nodes.previousKey(ws, u, oldU.toULong()))
+        // Over: the server serves no old key any more, and none is kept.
+        server.rekeyedElsewhere(s, server.child(u, "w.txt").id)
+        for (id in listOf(s, u, server.child(s, "t.txt").id, server.child(u, "v.txt").id, server.child(u, "w.txt").id)) server.node(id).previous = null
+        server.shareRekeyed(s, null)
+        assertNull(later.mountShares().single().error)
+        later.listChildren(s, ws)
+        assertNull(later.nodes.previousKey(ws, s, old.toULong()))
+        assertNull(later.nodes.previousKey(ws, u, oldU.toULong()))
+        assertEquals(setOf("v.txt", "w.txt"), later.listChildren(u, ws).map { it.name }.toSet())
+    }
+
+    /*
+     * A key from before that doesn't open (damaged, or sealed by someone else) costs only what is still under it: the share
+     * mounts and what the key change has re-keyed lists and opens. Fails if the share, or its whole folder, fails with it.
+     */
+    @Test
+    fun aBadKeyFromBeforeLeavesTheShareAndWhatWasReKeyedOpen() {
+        val (s, _, old) = graceWalksHalfway(bad = ByteArray(5000) { 3 })
+        val ws = server.node(s).workspaceId
+        val phone = freshVault()
+        assertNull(phone.nodes.previousKey(ws, s, old.toULong()))
+        assertEquals(listOf("t.txt"), phone.listChildren(s, ws).map { it.name })
+        val kept = File(context.cacheDir, "new-key-" + UUID.randomUUID() + "/t.txt").also { it.parentFile!!.mkdirs() }
+        phone.download(server.child(s, "t.txt").id, kept, workspaceId = ws)
+        assertArrayEquals(bytes(150), kept.readBytes())
     }
 
     @Test

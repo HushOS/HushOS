@@ -81,21 +81,21 @@ export const KEY_CHANGE_PENDING =
 export const NOT_CARRIED =
     'This item was added under a key the key change replaces, so it is not carried over.';
 /*
- * What the worker (and the Rust core) answers a walk of a family-folder node
- * that has shares or links (design 3.4): sharing is hidden there until share
- * records signed at family level exist, so any share is one the server listed,
- * and re-sealing it would hand the fresh node key to whoever it names.
+ * What the worker (and the Rust core) answers a walk handed a family-folder
+ * node with a share or link it was not told to carry
+ * (docs/family-sharing-design.md 3): only shares whose record verifies and
+ * whose digest is on the folder's list are re-sealed, since re-sealing one the
+ * server alone lists would hand the fresh node key to whoever it names.
  */
 export const SHARED_IN_FAMILY =
-    'This item has shares or links, which a family folder never has, so it was not re-keyed.';
+    'This item has a share or link this device couldn’t check, so it was not re-keyed.';
 
 /*
- * What the worker answers a share or link sealed in a family folder, and what
- * the server answers one made or changed there (code `family-sharing`):
- * sharing is not offered there until share records signed at family level
- * exist (design 3.4).
+ * What the server answers a share or link made or changed in a family folder
+ * that the family's sharing setting does not allow this person (code
+ * `family-sharing`, docs/family-sharing-design.md 1).
  */
-export const FAMILY_SHARING = 'Sharing isn’t available in family folders.';
+export const FAMILY_SHARING = 'Your family’s managers haven’t turned on sharing for you.';
 
 /*
  * What the crypto worker answers an acceptance that lost a race with a later

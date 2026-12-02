@@ -32,6 +32,29 @@ export function ownReasonToWalk(state: Pick<AreaState, 'opened' | 'rootListed' |
     );
 }
 
+/*
+ * Whether this device walks a Drive key change of an item in a family folder
+ * (one that ended a family share or link, docs/family-sharing-design.md 4)
+ * that stopped part way: the device of whoever started it, or any manager's.
+ * Left alone it would hold every later key change of the folder, the items
+ * still due included. Its walk is safe for anyone to finish: in a family
+ * folder it carries the shares and links on the family's list of shares, not
+ * one person's ledger, and is checked against the member list like any walk.
+ */
+export function itemRunToWalk(
+    state: Pick<AreaState, 'opened' | 'view'>,
+    who: { userId: string; manager: boolean },
+) {
+    const { rotation, root } = state.view;
+    return Boolean(
+        rotation &&
+        root &&
+        state.opened &&
+        rotation.nodeId !== root.id &&
+        (who.manager || rotation.startedBy === who.userId),
+    );
+}
+
 /* Whether route 25 still lists the run as the folder's running one. */
 export function stillRunning(
     spaces: SpaceList,
@@ -397,12 +420,22 @@ export function familyWalks(deps: {
     const nextOf = (failure: WalkFailure, wait: number | null) =>
         wait ?? (failure === 'offline' ? ('online' as const) : null);
 
-    function pending(userId: string, groupId: string, states: readonly AreaState[]) {
+    // Whether this account manages each family, as its last sync said: a retry's sync walks by it.
+    const managing = new Map<string, boolean>();
+    function pending(
+        userId: string,
+        groupId: string,
+        states: readonly AreaState[],
+        options: { manager?: boolean } = {},
+    ) {
+        if (options.manager !== undefined) managing.set(groupId, options.manager);
+        const manager = managing.get(groupId) ?? false;
         for (const state of states) {
             const rotation = state.view.rotation;
-            // Only a roster rotation this device saw for itself: never a run on the server's
-            // word alone, since a walk closes every share and link its own ledger lacks.
-            if (!rotation || !ownReasonToWalk(state)) continue;
+            // A roster rotation this device saw for itself, or an item's key change it started or
+            // manages: never another run on the server's word alone.
+            if (!rotation || !(ownReasonToWalk(state) || itemRunToWalk(state, { userId, manager })))
+                continue;
             const workspaceId = state.workspaceId;
             const key = `${workspaceId}:${rotation.id}`;
             const target = {
@@ -472,6 +505,7 @@ export function familyWalks(deps: {
         clear() {
             retries.clear();
             refreshes.clear();
+            managing.clear();
             // A walk still running for the account that left is doomed: the first sync after an
             // unlock starts its own rather than joining it and being counted with its failure.
             walking.clear();

@@ -98,6 +98,8 @@ class FamilyManageModelTest {
 
     @After
     fun close() {
+        // The model reads the family again after it says what landed: its work ends before the server does.
+        runBlocking { kotlinx.coroutines.withTimeout(20_000) { host.familyScope.coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.join() } } }
         pageThread.close()
         server.close()
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)

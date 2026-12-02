@@ -23,6 +23,17 @@ import type { RecordJudge } from './session-groups';
 import type { DriveVersionEnvelope } from '../session';
 import { sealShareKey } from '../drive/shares';
 import {
+    carryShares,
+    linkGrantee,
+    type CarryItem,
+    type CarryReport,
+    type FamilyListRead,
+    type FamilySharesMark,
+    type SignedShareRecord,
+} from './family-shares';
+import type { AcceptedRosters } from './group-trust';
+import type { Roster } from './groups';
+import {
     carryOrigin,
     metadataRekeyedStatement,
     metadataStatementAs,
@@ -82,14 +93,68 @@ export type RotateNodeInput = {
         granteeUserId: string;
         granteePublicKey: string;
         granteeKemPublicKey: string | null;
+        /* In a family folder: the record its granter signed, as served beside it (family-shares.ts). */
+        record?: SignedShareRecord | null;
     }[];
     links: {
         id: string;
         hasPassword: boolean;
         secretEnvelope: string | null;
         kdfVersion?: number;
+        record?: SignedShareRecord | null;
     }[];
 };
+
+/*
+ * Which of a family-folder node's shares and links a key change carries
+ * (carryShares): a share judged against the grantee keys the walk would seal
+ * to, which its record must name; a link by its id.
+ */
+export async function carryNode(input: {
+    chain: AcceptedRosters;
+    rosters: ReadonlyMap<number, Roster>;
+    workspaceId: string;
+    list: FamilyListRead;
+    mark: FamilySharesMark | null;
+    node: Pick<RotateNodeInput, 'id' | 'shares' | 'links'>;
+}): Promise<CarryReport> {
+    const items: CarryItem[] = [];
+    for (const share of input.node.shares) {
+        let granteeKeys: CarryItem['granteeKeys'] = null;
+        try {
+            if (share.granteeKemPublicKey)
+                granteeKeys = {
+                    encryptionPublicKey: decode(share.granteePublicKey, 32),
+                    kemPublicKey: decode(share.granteeKemPublicKey, KEM_PUBLIC_KEY_BYTES),
+                };
+        } catch {
+            granteeKeys = null;
+        }
+        items.push({
+            id: share.id,
+            nodeId: input.node.id,
+            grantee: share.granteeUserId,
+            granteeKeys,
+            record: share.record ?? null,
+        });
+    }
+    for (const link of input.node.links)
+        items.push({
+            id: link.id,
+            nodeId: input.node.id,
+            grantee: linkGrantee(link.id),
+            granteeKeys: null,
+            record: link.record ?? null,
+        });
+    return carryShares({
+        chain: input.chain,
+        rosters: input.rosters,
+        workspaceId: input.workspaceId,
+        list: input.list,
+        mark: input.mark,
+        items,
+    });
+}
 /*
  * A re-keyed record's origin as the server serves it (RekeyView in
  * @hushos/drive/api, the signer by id): the envelope its writer signed, that
@@ -125,7 +190,7 @@ export type RotatedNode =
           metadataDropOrigin?: true;
           /* Each re-sealed version and how this account signed it. */
           versions: ({ id: string; contentKeyEnvelope: string } & RotatedRecord)[];
-          shares: { id: string; shareEnvelope: string }[];
+          shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
           links: (
               | { id: string; linkEnvelope: string; secretEnvelope: string }
               | { id: string; unsealable: true }
@@ -411,7 +476,7 @@ export type RekeyedNode = {
     metadataRekey?: RekeyOut | null;
     metadataDropOrigin?: true;
     versions: ({ id: string; contentKeyEnvelope: string } & RotatedRecord)[];
-    shares: { id: string; shareEnvelope: string }[];
+    shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
     links: Extract<RotatedNode, { links: unknown }>['links'];
 };
 
@@ -435,14 +500,24 @@ export async function rekeyNode(input: {
     parentKey: Uint8Array;
     ownerKind: 'group' | 'personal';
     signer: RotationSigner;
+    /*
+     * In a family folder, the shares and links a key change carries
+     * (family-shares.ts, carryShares): each one's record verified and its
+     * digest on the folder's list. Any other share or link there is one only
+     * the server vouches for, and re-sealing it would hand the fresh key to
+     * whoever it names: the node is refused (SHARED_IN_FAMILY), as the core
+     * refuses it. Callers leave out what carryShares ended.
+     */
+    carried?: ReadonlySet<string>;
 }): Promise<RekeyedNode> {
     const { workspaceId, targetEpoch, granterUserId, node, judge, old, fresh, parentKey } = input;
     const nodeId = node.id;
     const by = input.signer;
     by();
-    // Sharing is hidden in family folders (design 3.4): any share or link there is one the server
-    // listed, and re-sealing it would hand the fresh key to whoever it names. The core refuses alike.
-    if (input.ownerKind === 'group' && (node.shares.length > 0 || node.links.length > 0))
+    if (
+        input.ownerKind === 'group' &&
+        [...node.shares, ...node.links].some((grant) => !input.carried?.has(grant.id))
+    )
         throw new CryptoError(SHARED_IN_FAMILY);
     const keyEnvelope = await wrapNodeKey(fresh, parentKey, {
         workspaceId,
@@ -522,31 +597,37 @@ export async function rekeyNode(input: {
             ...(resealedVersion.dropOrigin ? { dropOrigin: true as const } : {}),
         });
     }
-    const shares = [];
+    const shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[] = [];
     for (const share of node.shares) {
         if (!granterUserId || by().userId !== granterUserId)
             throw new CryptoError('Open your identity first.');
+        const grantee = {
+            encryptionPublicKey: decode(share.granteePublicKey, 32),
+            kemPublicKey: share.granteeKemPublicKey
+                ? decode(share.granteeKemPublicKey, KEM_PUBLIC_KEY_BYTES)
+                : null,
+        };
+        const sealAt = async (key: Uint8Array, keyEpoch: number) =>
+            encode(
+                await sealShareKey(key, grantee, by().hybridKeys(), {
+                    workspaceId,
+                    nodeId,
+                    keyEpoch,
+                    granteeUserId: share.granteeUserId,
+                    granterUserId,
+                }),
+            );
         shares.push({
             id: share.id,
-            shareEnvelope: encode(
-                await sealShareKey(
-                    fresh,
-                    {
-                        encryptionPublicKey: decode(share.granteePublicKey, 32),
-                        kemPublicKey: share.granteeKemPublicKey
-                            ? decode(share.granteeKemPublicKey, KEM_PUBLIC_KEY_BYTES)
-                            : null,
-                    },
-                    by().hybridKeys(),
-                    {
-                        workspaceId,
-                        nodeId,
-                        keyEpoch: targetEpoch,
-                        granteeUserId: share.granteeUserId,
-                        granterUserId,
-                    },
-                ),
-            ),
+            shareEnvelope: await sealAt(fresh, targetEpoch),
+            // In a family folder the walker becomes every share's granter, so the grantee can no
+            // longer open the previous envelope another member sealed under the granter the share
+            // now names. The node's current key sealed again by the walker, at its current epoch,
+            // keeps what is still under it (children not walked yet) open to them until the key
+            // change finishes. The server keeps it only where the walker is not the granter.
+            ...(input.ownerKind === 'group'
+                ? { prevShareEnvelope: await sealAt(old, node.keyEpoch) }
+                : {}),
         });
     }
     const links: Extract<RotatedNode, { links: unknown }>['links'] = [];

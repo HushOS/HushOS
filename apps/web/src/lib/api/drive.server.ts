@@ -31,6 +31,7 @@ import {
     requireClient,
     rotatedNodeSchema,
     shareEnvelopeSchema,
+    shareRecordSchema,
     signatureSchema,
     trashCursorSchema,
     uploadNodeSchema,
@@ -43,11 +44,14 @@ import {
     capabilitiesResponse,
     changesResponse,
     completedUploadResponse,
+    copyRemovedResponse,
     discardedResponse,
     documentResponse,
     downloadUrlResponse,
     drainResponse,
     epochsResponse,
+    rekeysDueResponse,
+    workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
     linkDownloadUrlResponse,
@@ -130,6 +134,8 @@ const shareBody = {
     role: t.Union([t.Literal('viewer'), t.Literal('editor')]),
     keyEpoch: epochSchema,
     shareEnvelope: shareEnvelopeSchema,
+    /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
+    record: t.Optional(t.Nullable(shareRecordSchema)),
 };
 const linkBody = {
     workspaceId: uuidSchema,
@@ -142,6 +148,7 @@ const linkBody = {
     secretEnvelope: linkSecretSchema,
     hasPassword: t.Boolean(),
     expiresAt: t.Union([t.String({ format: 'date-time' }), t.Null()]),
+    record: t.Optional(t.Nullable(shareRecordSchema)),
 };
 
 /* Drive: workspaces, nodes, uploads, versions, shares, links, reports and spaces (/api/drive). */
@@ -296,6 +303,19 @@ export const driveApi = new Elysia()
                 },
                 async ({ user, params, body }) =>
                     drive.allocateEpochs(user.id, params.id, body.count),
+            )
+            .get(
+                '/drive/workspaces/:id/rekeys',
+                { params: t.Object({ id: uuidSchema }), response: { 200: rekeysDueResponse } },
+                async ({ user, params }) => drive.rekeysDue(user.id, params.id),
+            )
+            .get(
+                '/drive/workspaces/:id/grants',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    response: { 200: workspaceGrantsResponse },
+                },
+                async ({ user, params }) => drive.workspaceGrants(user.id, params.id),
             )
             .post(
                 '/drive/workspaces/:id/root',
@@ -649,6 +669,33 @@ export const driveApi = new Elysia()
                 },
                 async ({ user, params, body }) =>
                     drive.discardVersion(user.id, body.workspaceId, params.id, params.currentId),
+            )
+            /*
+             * A cleaned copy that wasn't shared after all, removed only while the version its maker
+             * saved is the only one, it is where and as it was made (the body: its folder, and its
+             * metadata's version) and nobody has it. A route of its own so that a server from
+             * before answers that it has none, and the copy stays: the plain trash and purge routes
+             * would take whatever someone saved over it.
+             */
+            .delete(
+                '/drive/nodes/:id/while-only/:versionId',
+                {
+                    params: t.Object({ id: uuidSchema, versionId: uuidSchema }),
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        parentId: uuidSchema,
+                        metadataVersion: t.Integer({ minimum: 1 }),
+                    }),
+                    response: { 200: copyRemovedResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.removeUnsharedCopy(
+                        user.id,
+                        body.workspaceId,
+                        params.id,
+                        params.versionId,
+                        { parentId: body.parentId, metadataVersion: body.metadataVersion },
+                    ),
             )
             .post(
                 '/drive/nodes/:id/shares',

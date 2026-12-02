@@ -10,6 +10,7 @@ import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.WriteIntent
 import com.hushos.app.data.vault.deferChildren
+import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.familyTarget
 import com.hushos.app.data.vault.requireFamilyEpoch
 import com.hushos.app.data.vault.rotationParts
@@ -52,6 +53,46 @@ fun ownReasonToWalk(area: FamilyArea): Boolean {
 /* The run this phone walks in `area`, or null when it has no reason of its own to. */
 fun FamilyArea.walkTarget(): WalkTarget? =
     rotation?.takeIf { ownReasonToWalk(this) }?.let { WalkTarget(workspaceId, it.id, it.nodeId, it.targetEpoch) }
+
+/*
+ * What a walk did with the shares and links it met (docs/family-sharing-design.md 3, "What the walker reports"): carried
+ * under the new keys (their record verified and on the folder's list), ended (anything else), and how many carried records
+ * are by people no longer in the family that this device couldn't check against a list it saw before.
+ */
+data class CarryTally(val carried: Int = 0, val ended: Int = 0, val fromRemoved: Int = 0, val listUnreadable: Boolean = false) {
+    operator fun plus(other: CarryTally) = CarryTally(carried + other.carried, ended + other.ended, fromRemoved + other.fromRemoved,
+        listUnreadable || other.listUnreadable)
+
+    companion object {
+        /*
+         * One node's: what the core carried, less the links it couldn't seal again (`unsealableLinks`: their secret no longer
+         * opens), which end with the node's old key and are counted ended, never kept. `unsealedFromRemoved`: how many of
+         * those the core counted in `fromRemoved` (unsealedFromRemoved), which names survivors only.
+         */
+        fun of(node: com.hushos.core.CarriedNode, unsealedFromRemoved: Int = 0): CarryTally {
+            val unsealable = node.node.unsealableLinks.toSet()
+            val carried = node.carried.count { it !in unsealable }
+            return CarryTally(carried, node.ended.size + (node.carried.size - carried), node.fromRemoved.toInt() - unsealedFromRemoved,
+                listUnreadable = node.ended.any { it.reason == com.hushos.core.CarryReason.LIST_UNREADABLE || it.reason == com.hushos.core.CarryReason.LIST_MISMATCH })
+        }
+
+        /* A batch's, counting only the nodes the server applied: one it refused keeps its old key, and its grants with it. */
+        fun applied(tallies: Map<String, CarryTally>, kept: Set<String>): CarryTally =
+            tallies.filterKeys { it in kept }.values.fold(CarryTally()) { sum, each -> sum + each }
+    }
+    val any: Boolean get() = carried > 0 || ended > 0
+
+    /* The report's words: "{N} shares kept.", the removed people's, "{K} shares ended." */
+    fun lines(): List<String> = buildList {
+        add("$carried ${if (carried == 1) "share" else "shares"} kept.")
+        if (fromRemoved > 0) add("$fromRemoved ${if (fromRemoved == 1) "was" else "were"} made by people no longer in the family. Check them in Shared outside the family.")
+        if (ended > 0) add("$ended ${if (ended == 1) "share" else "shares"} ended.")
+        if (listUnreadable) add(LIST_UNREADABLE_WORDS)
+    }
+}
+
+/* The report's line when the folder's list of shares didn't read or check (CarryReason LIST_UNREADABLE, LIST_MISMATCH). */
+const val LIST_UNREADABLE_WORDS = "This folder’s list of shares couldn’t be checked, so its shares ended."
 
 /* A walk that stopped short of its end, in the web's words for why. */
 class WalkStopped(message: String) : Exception(message)
@@ -110,12 +151,13 @@ fun stillRunning(spaces: Map<String, List<SpaceArea>>, groupId: String, run: Wal
  * device finished it while this one waited, or a 404 from its work) is ended elsewhere, never failed; a 404 while it still
  * runs is the walk failing.
  */
-fun FamilySync.walk(groupId: String, target: WalkTarget, progress: (Int) -> Unit = {}, checkStop: () -> Unit = {}): WalkEnd = try {
+fun FamilySync.walk(groupId: String, target: WalkTarget, progress: (Int) -> Unit = {}, checkStop: () -> Unit = {},
+    carried: (CarryTally) -> Unit = {}): WalkEnd = try {
     FamilyWalkLocks.hold(target.workspaceId) {
         checkStop()
         if (!stillRunning(api.spaces(), groupId, target)) return@hold WalkEnd.ENDED_ELSEWHERE
         try {
-            vault.walkFamilyFolder(target, progress, checkStop)
+            vault.walkFamilyFolder(target, progress, checkStop, carried)
             WalkEnd.WALKED
         } catch (error: NotFound) {
             if (!stillRunning(api.spaces(), groupId, target)) WalkEnd.ENDED_ELSEWHERE else throw error
@@ -142,16 +184,44 @@ fun FamilySync.walk(groupId: String, target: WalkTarget, progress: (Int) -> Unit
  * batches and between pages of a parent's lookup, never with a batch's keys pending, so a stop leaves no folder locked and
  * every fresh key committed (what the server took) or dropped.
  */
-internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit = {}, checkStop: () -> Unit = {}): Int = writing {
+internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit = {}, checkStop: () -> Unit = {},
+    carried: (CarryTally) -> Unit = {}): Int = writing {
     val ws = target.workspaceId
     val rootId = target.nodeId
     val epoch = target.targetEpoch
     // Decided once, at entry, as every family write is: the ledger's own folder, writable now.
     if (!familyTarget(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
     val began = WriteIntent.epoch(ws) ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-    val seed = identityKeys().signingSeed
+    val keys = identityKeys()
+    val seed = keys.signingSeed
+    // What the folder's shares and links are carried by (its list, the rosters, this device's mark), read once, when the
+    // first node with any comes: a list that doesn't verify stops the walk in the core's words, carrying nothing.
+    val groupId = familyOf(ws)
+    var walkCarry: WalkCarry? = null
+    // This device's mark as the walk begins: what every batch is judged by (familyCarryFor).
+    val startMark = familyShares.read(api.session.userId, ws).mark
+    // An unreadable list's replacement, written once per walk after the server took a node the carry judged.
+    var replaced = false
+    fun carryFor(): com.hushos.core.FamilyCarry = walkCarry?.carry ?: try {
+        familyCarryFor(ws, groupId ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS), startMark).also { walkCarry = it }.carry
+    } catch (refused: CoreException) {
+        // Not one node's refusal: the folder's list itself didn't check, so nothing of it may be carried. Said, not skipped.
+        throw WalkStopped(FamilyWords.keyChangeWords(refused.message.orEmpty()))
+    }
+    var tally = CarryTally()
     // The top folder's own listing through the ledger: what its children are wrapped under, at the target.
-    listChildren(rootId, ws)
+    // The run's top, listed through the ledger when it is a folder (what its children are wrapped under, at the target); a
+    // file (an item's own re-key) has nothing to list, and its children route refuses. Its kind as held here, else as the
+    // rotation work serves it; a top applied already (a resumed walk) and not held is listed when it lists.
+    when (item(ws, rootId)?.isFolder ?: api.rotationWork(ws, rootId, null).nodes.firstOrNull { it.node.id.equals(rootId, ignoreCase = true) }?.node?.isFolder) {
+        true -> listChildren(rootId, ws)
+        false -> {}
+        null -> try {
+            listChildren(rootId, ws)
+        } catch (error: Exception) {
+            if (error is NotAuthenticated || error is Unreachable) throw error
+        }
+    }
     var done = 0
     var cursor: String? = null
     var idle = 0
@@ -161,6 +231,9 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
     while (true) {
         checkStop()
         requireFamilyEpoch(ws, began)
+        // Each batch judges by the folder's list as it is once its page of work is fetched (the first's too), read when its
+        // first node with a share or link comes: one listed while the walk runs is carried, never ended as not listed.
+        walkCarry = null
         val work = api.rotationWork(ws, rootId, cursor)
         if (work.done) break
         // Another run than the one this walk was given (a newer key change): left to the sync that names it.
@@ -179,17 +252,16 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
             if (parentId in inBatch || areaLedger.nodeKey(ws, parentId)?.epoch == epoch) continue
             openWalkParent(ws, parentId, checkStop)
         }
-        // A family folder takes no shares or links (design 3.4): a node with any is refused by the core alike, and left.
-        val unshared = work.nodes.filter { it.shares.isEmpty() && it.links.isEmpty() }
-        if (unshared.size < work.nodes.size) shared = true
         // Only nodes whose parent's key at the target is the server's already: never one beside its parent in the same
         // batch. The server applies each node on its own, so another device walking the same run can win the parent
         // (ours `stale`) while ours wins the child (`ok`), which would leave the child sealed under a key nobody kept.
         // The children wait for a later batch, once the parent's key is confirmed (committed here, or listed as the
         // other device's).
-        val sending = deferChildren(unshared)
+        val sending = deferChildren(work.nodes)
         val made = ArrayList<String>()
         val kept = HashSet<String>()
+        // What each node made here carried and ended: counted once the server applied it.
+        val tallies = HashMap<String, CarryTally>()
         var sent = false
         // From the first fresh key made to the last one committed or dropped, no write of this process derives a key in
         // the folder (FamilyKeyLocks): the ledger hands its pending keys to children it wraps, and a write's child under a
@@ -199,7 +271,13 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
             val batch = JSONArray()
             for (entry in sending) {
                 val rotated = try {
-                    areaLedger.rotateNode(ws, rotating(entry, rootId, epoch, ws), epoch, seed)
+                    if (entry.shares.isEmpty() && entry.links.isEmpty()) areaLedger.rotateNode(ws, rotating(entry, rootId, epoch, ws), epoch, seed)
+                    else {
+                        // Its shares and links whole, with their records: only the verified, listed ones are sealed again.
+                        val carrying = areaLedger.rotateNodeCarrying(ws, rotating(entry, rootId, epoch, ws, whole = true), epoch, keys, carryFor())
+                        tallies[entry.node.id] = CarryTally.of(carrying, unsealedFromRemoved(carrying, entry.links, groupId?.let(::acceptedChainOf)?.roster(), startMark))
+                        carrying.node
+                    }
                 } catch (refused: CoreException) {
                     val words = refused.message.orEmpty()
                     if (words.startsWith("This item was added under a key the key change replaces")) notCarried = true
@@ -232,11 +310,20 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         }
         }
         done += kept.size
+        tally += CarryTally.applied(tallies, kept)
+        // The server took a node the carry judged: this device has now read the folder's list it judged by, so its mark
+        // moves on as a check's would (a device that only walks never checks), kept only after that confirmation.
+        val judged = walkCarry?.takeIf { tallies.keys.any { it in kept } }
+        if (judged != null && judged.carry.unreadable()) {
+            // Its grants all ended with these nodes: a fresh empty list in its place, once (a failure is the next walk's).
+            if (!replaced) replaced = runCatching { replaceUnreadableList(ws, judged) }.onFailure { if (it is NotAuthenticated) throw it }.getOrDefault(false)
+        } else judged?.mark?.let { familyShares.keepMark(api.session.userId, ws, it) }
+        if (tally.any) carried(tally)
         progress(done)
         idle = if (kept.isNotEmpty()) 0 else idle + 1
         if (idle > 3) throw WalkStopped(
             when {
-                shared -> "An item in this family folder has shares or links, which family folders don’t support, so its keys weren’t changed. The key change can finish once they’re stopped."
+                shared -> "An item in this family folder has shares or links the key change can’t judge, so its keys weren’t changed. The key change can finish once they’re ended."
                 notCarried -> "One item in this folder can’t take the new keys. A manager can move it to Trash and delete it forever, then the key change finishes."
                 else -> "The rotation could not finish. Try again."
             },
@@ -298,7 +385,11 @@ internal fun Vault.openWalkParent(ws: String, parentId: String, checkStop: () ->
 }
 
 /* A node of the work as the ledger's walk takes it: its parent's key at the target, or the top folder's own. */
-internal fun rotating(entry: RotationWorkNode, rootId: String, target: ULong, ws: String): RotatingNode {
+/*
+ * `whole`: its shares and links as served with their records (a walk that carries them), not by id alone (which the core
+ * refuses in a family folder whenever there is any).
+ */
+internal fun rotating(entry: RotationWorkNode, rootId: String, target: ULong, ws: String, whole: Boolean = false): RotatingNode {
     val node = entry.node
     val raw = runCatching { JSONObject(node.rawJson) }.getOrNull()
     fun bytes(value: String) = runCatching { base64urlDecode(value) }.getOrDefault(ByteArray(0))
@@ -312,8 +403,43 @@ internal fun rotating(entry: RotationWorkNode, rootId: String, target: ULong, ws
                 FamilySync.rekey(version.optJSONObject("rekey")))
         },
         entry.shares.map { it.optString("id") }, entry.links.map { it.optString("id") },
+        if (whole) entry.shares.mapNotNull(::rotatingShare) else emptyList(),
+        if (whole) entry.links.map(::rotatingLink) else emptyList(),
     )
 }
+
+/*
+ * Of the links a node's carry couldn't seal again, those the core counted in `fromRemoved`, by its rule (carry_shares): the
+ * maker is no longer active on the member list, and the newest list `mark` holds from before they left has no records.
+ */
+internal fun unsealedFromRemoved(node: com.hushos.core.CarriedNode, links: List<JSONObject>, head: com.hushos.core.Roster?, mark: com.hushos.core.FamilySharesMark?): Int {
+    if (node.fromRemoved == 0u || head == null) return 0
+    val unsealed = node.node.unsealableLinks.toSet() intersect node.carried.toSet()
+    return links.count { link ->
+        if (link.optString("id") !in unsealed) return@count false
+        // Carried, so its record verified: what it says of its maker is theirs.
+        val maker = shareRecordOf(link.optJSONObject("record"))?.let { runCatching { com.hushos.core.shareRecordParse(it.statement).granterUserId }.getOrNull() }
+        val entry = head.members.firstOrNull { it.userId == maker } ?: return@count false
+        entry.status != com.hushos.core.MemberStatus.ACTIVE && mark?.seen.orEmpty().filter { it.rosterVersion < entry.sinceVersion }.maxByOrNull { it.rosterVersion }?.records == null
+    }
+}
+
+/* A served share as a walk judges it: its grantee's keys as served (its record binds them; anything else is ended). */
+private fun rotatingShare(share: JSONObject): com.hushos.core.RotatingShare? {
+    val grantee = share.optJSONObject("grantee")
+    val x25519 = grantee?.optString("encryptionPublicKey")?.ifEmpty { null }?.let { runCatching { base64urlDecode(it) }.getOrNull() } ?: ByteArray(0)
+    val kem = grantee?.takeIf { it.has("kemPublicKey") && !it.isNull("kemPublicKey") }?.optString("kemPublicKey")?.let { runCatching { base64urlDecode(it) }.getOrNull() }
+    val id = share.optString("id").ifEmpty { return null }
+    return com.hushos.core.RotatingShare(id, share.optString("granteeUserId"), x25519, kem,
+        shareRecordOf(share.optJSONObject("record")))
+}
+
+/* A served link as a walk judges it: the owner's sealed copy of its secret and its maker's record. */
+private fun rotatingLink(link: JSONObject): com.hushos.core.RotatingLink =
+    com.hushos.core.RotatingLink(link.optString("id"), link.optBoolean("hasPassword"),
+        link.takeIf { !it.isNull("secretEnvelope") }?.optString("secretEnvelope")?.ifEmpty { null }?.let { runCatching { base64urlDecode(it) }.getOrNull() },
+        link.takeIf { it.has("kdfVersion") && !it.isNull("kdfVersion") }?.optInt("kdfVersion")?.toUInt(),
+        shareRecordOf(link.optJSONObject("record")))
 
 /* One node of the batch as the server's rotation takes it (rotatedNodeSchema): its key, and its records re-keyed or none. */
 private fun wire(node: NodeView, rotated: RotatedNode, rootId: String, target: ULong): JSONObject {
@@ -330,6 +456,16 @@ private fun wire(node: NodeView, rotated: RotatedNode, rootId: String, target: U
             .put("signature", version.record.signature?.let(::base64urlEncode) ?: JSONObject.NULL).put("rekey", rekey(version.record) ?: JSONObject.NULL)
             .apply { if (version.record.dropOrigin) put("dropOrigin", true) }
     }))
-    // A family folder has none of these to seal again: an item with any was left out above.
-    return out.put("rotated", records.put("shares", JSONArray()).put("links", JSONArray()).put("unsealableLinks", JSONArray()))
+    // The shares and links carried, sealed again under the fresh key; a link whose secret no longer opens, to end. What
+    // the core left out ends when the node moves to its new key.
+    return out.put("rotated", records
+        // With the walker's re-seal of the old key, which the server keeps where the walker isn't the share's granter.
+        .put("shares", JSONArray(rotated.shares.map { share ->
+            JSONObject().put("id", share.id).put("shareEnvelope", base64urlEncode(share.shareEnvelope))
+                .apply { share.prevShareEnvelope?.let { put("prevShareEnvelope", base64urlEncode(it)) } }
+        }))
+        .put("links", JSONArray(rotated.links.map {
+            JSONObject().put("id", it.id).put("linkEnvelope", base64urlEncode(it.linkEnvelope)).put("secretEnvelope", base64urlEncode(it.secretEnvelope))
+        }))
+        .put("unsealableLinks", JSONArray(rotated.unsealableLinks)))
 }

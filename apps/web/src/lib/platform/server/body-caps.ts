@@ -21,10 +21,11 @@ export const TRASH_BATCH_BODY_BYTES = 12 * KiB;
 /*
  * A rotation request: clients send a work page in parts of at most 4 MiB (ROTATION_REQUEST_BYTES
  * in @hushos/drive/protocol), each node whole, so the cap must take the heaviest single node the
- * route's schema allows, about 6.8 MiB (a thousand hybrid shares). rotation-body.test.ts holds the
- * two together. Read only for a signed-in account, rate limited (`signedIn` below).
+ * route's schema allows, about 12.6 MiB: a thousand hybrid shares, each in a family folder with
+ * the walker's previous envelope beside it. rotation-body.test.ts holds the two together. Read
+ * only for a signed-in account, rate limited (`signedIn` below).
  */
-export const ROTATION_BODY_BYTES = 8 * MiB;
+export const ROTATION_BODY_BYTES = 16 * MiB;
 
 type Cap = { method: string; path: RegExp; bytes: number; signedInFirst?: boolean };
 

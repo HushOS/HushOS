@@ -104,17 +104,26 @@ public struct GroupDetail: Codable, Sendable, Equatable {
         public let used: Int
         public let limit: Int
     }
-    /* Route 3's due work, of which the phones read the grants owed: any member holding a folder's key fills them. */
+    /*
+     * Route 3's due work, of which the phone reads the grants owed (any member holding a folder's key fills them) and who
+     * has left without the member list saying so yet (marked left on the web or Android).
+     */
     public struct Due: Codable, Sendable, Equatable {
         public struct Owed: Codable, Sendable, Equatable {
             public let workspaceId: String
             public let userId: String
         }
         public let grants: [Owed]?
+        public let markLeft: [String]?
+    }
+    /* The member list's version as the server has it now. */
+    public struct Head: Codable, Sendable, Equatable {
+        public let version: Int
     }
     public let members: [Member]
     public let seats: Seats?
     public let due: Due?
+    public let head: Head?
 }
 
 /* A signed roster or succession as route 5 serves it, base64url throughout. */
@@ -345,6 +354,17 @@ public final class GroupsAPI: Sendable {
     /* 3 */
     public func group(_ groupId: String) async throws -> GroupDetail {
         try await get("/groups/\(try id(groupId))", as: GroupDetail.self)
+    }
+
+    /* GET /groups/:id/shares: every share and link made from the family's folders (docs/family-sharing-design.md 5, managers only). */
+    public func familyShares(_ groupId: String) async throws -> FamilySharesListing {
+        try await get("/groups/\(try id(groupId))/shares", as: FamilySharesListing.self)
+    }
+
+    /* 29: a family folder's top folder as a holder's roster rotation re-keys it (as Drive's rotation work serves a node). */
+    func areaRoot(_ groupId: String, workspaceId: String) async throws -> RotationWorkNode {
+        guard FamilyRecords.valid(workspaceId.lowercased()) else { throw GroupsAPIError(status: 400, code: "invalid", message: "Invalid folder.") }
+        return try await get("/groups/\(try id(groupId))/areas/\(workspaceId.lowercased())/root", as: RotationWorkNode.self)
     }
 
     /* 5: the rosters after `after` (none: from version 1). */

@@ -1,0 +1,343 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "bd41146e-a73a-4370-b5e3-b841af4ee7ad",
+    "prevIds": ["c0d2dcfe-7e75-4334-b675-2323a6b53b06"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_links", "shared_by"],
+            "writes": [
+                "s|col|public.drive_links.shared_by",
+                "n|col|public.drive_links.shared_by",
+                "e|col|public.drive_links.shared_by"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_links", "record"],
+            "writes": [
+                "s|col|public.drive_links.record",
+                "n|col|public.drive_links.record",
+                "e|col|public.drive_links.record"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_links", "record_signature"],
+            "writes": [
+                "s|col|public.drive_links.record_signature",
+                "n|col|public.drive_links.record_signature",
+                "e|col|public.drive_links.record_signature"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_links", "record_ml_dsa_key"],
+            "writes": [
+                "s|col|public.drive_links.record_ml_dsa_key",
+                "n|col|public.drive_links.record_ml_dsa_key",
+                "e|col|public.drive_links.record_ml_dsa_key"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_shares", "shared_by"],
+            "writes": [
+                "s|col|public.drive_shares.shared_by",
+                "n|col|public.drive_shares.shared_by",
+                "e|col|public.drive_shares.shared_by"
+            ],
+            "reads": ["n|tbl|public.drive_shares", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_shares", "record"],
+            "writes": [
+                "s|col|public.drive_shares.record",
+                "n|col|public.drive_shares.record",
+                "e|col|public.drive_shares.record"
+            ],
+            "reads": ["n|tbl|public.drive_shares", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_shares", "record_signature"],
+            "writes": [
+                "s|col|public.drive_shares.record_signature",
+                "n|col|public.drive_shares.record_signature",
+                "e|col|public.drive_shares.record_signature"
+            ],
+            "reads": ["n|tbl|public.drive_shares", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_shares", "record_ml_dsa_key"],
+            "writes": [
+                "s|col|public.drive_shares.record_ml_dsa_key",
+                "n|col|public.drive_shares.record_ml_dsa_key",
+                "e|col|public.drive_shares.record_ml_dsa_key"
+            ],
+            "reads": ["n|tbl|public.drive_shares", "n|sch|public"]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_links"],
+            "writes": [
+                "s|fk|public.drive_links.drive_links_shared_by_users_id_fkey",
+                "n|fk|public.drive_links.drive_links_shared_by_users_id_fkey",
+                "e|fk|public.drive_links.drive_links_shared_by_users_id_fkey",
+                "n|con|public.drive_links.drive_links_shared_by_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|tbl|public.users",
+                "n|sch|public",
+                "n|col|public.drive_links.shared_by",
+                "n|col|public.users.id",
+                "e|uniqueness|public.users.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_shares"],
+            "writes": [
+                "s|fk|public.drive_shares.drive_shares_shared_by_users_id_fkey",
+                "n|fk|public.drive_shares.drive_shares_shared_by_users_id_fkey",
+                "e|fk|public.drive_shares.drive_shares_shared_by_users_id_fkey",
+                "n|con|public.drive_shares.drive_shares_shared_by_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_shares",
+                "n|sch|public",
+                "n|tbl|public.users",
+                "n|sch|public",
+                "n|col|public.drive_shares.shared_by",
+                "n|col|public.users.id",
+                "e|uniqueness|public.users.id"
+            ]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_links"],
+            "writes": [
+                "s|ck|public.drive_links.drive_links_record_valid",
+                "n|ck|public.drive_links.drive_links_record_valid",
+                "e|ck|public.drive_links.drive_links_record_valid",
+                "n|con|public.drive_links.drive_links_record_valid"
+            ],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|col|public.drive_links.record",
+                "n|col|public.drive_links.record_signature",
+                "n|col|public.drive_links.record_ml_dsa_key"
+            ]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_shares"],
+            "writes": [
+                "s|ck|public.drive_shares.drive_shares_record_valid",
+                "n|ck|public.drive_shares.drive_shares_record_valid",
+                "e|ck|public.drive_shares.drive_shares_record_valid",
+                "n|con|public.drive_shares.drive_shares_record_valid"
+            ],
+            "reads": [
+                "n|tbl|public.drive_shares",
+                "n|sch|public",
+                "n|col|public.drive_shares.record",
+                "n|col|public.drive_shares.record_signature",
+                "n|col|public.drive_shares.record_ml_dsa_key"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "shared_by",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "record",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "record_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "record_ml_dsa_key",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_shares",
+                "name": "shared_by",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_shares",
+                "name": "record",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_shares",
+                "name": "record_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_shares",
+                "name": "record_ml_dsa_key",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "drive_links_shared_by_users_id_fkey",
+                "nameExplicit": false,
+                "columns": ["shared_by"],
+                "schemaTo": "public",
+                "tableTo": "users",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "SET NULL",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_shares",
+                "name": "drive_shares_shared_by_users_id_fkey",
+                "nameExplicit": false,
+                "columns": ["shared_by"],
+                "schemaTo": "public",
+                "tableTo": "users",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "SET NULL",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "drive_links_record_valid",
+                "value": "(\"record\" is null) = (\"record_signature\" is null) and (\"record\" is null) = (\"record_ml_dsa_key\" is null) and (\"record\" is null or (octet_length(\"record\") <= 1024 and octet_length(\"record_signature\") = 3373 and octet_length(\"record_ml_dsa_key\") = 1952))",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_shares",
+                "name": "drive_shares_record_valid",
+                "value": "(\"record\" is null) = (\"record_signature\" is null) and (\"record\" is null) = (\"record_ml_dsa_key\" is null) and (\"record\" is null or (octet_length(\"record\") <= 1024 and octet_length(\"record_signature\") = 3373 and octet_length(\"record_ml_dsa_key\") = 1952))",
+                "entityType": "checks"
+            }
+        }
+    ]
+}

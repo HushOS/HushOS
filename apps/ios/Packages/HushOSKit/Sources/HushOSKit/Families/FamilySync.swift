@@ -52,6 +52,15 @@ public struct FamilyArea: Sendable, Equatable, Identifiable {
     }
 
     /* The walk this device has its own reason to run here, or nil. */
+    /*
+     * A key change of one item in the folder (its share or link ended), running: not its top folder's. Resumed by a
+     * manager's device or the member who started it (FamilySync.rekeyDueItems), from the server's node and target.
+     */
+    public var itemWalkTarget: WalkTarget? {
+        guard let rotation, let root, opened, rotation.nodeId.lowercased() != root.id.lowercased() else { return nil }
+        return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch)
+    }
+
     public var walkTarget: WalkTarget? {
         guard ownReasonToWalk, let rotation else { return nil }
         return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch)
@@ -122,6 +131,12 @@ public struct FamilyView: Sendable, Equatable {
     /* The member list still names this account's previous keys: a note, not a warning. */
     public let ownEntryBehind: Bool
     public let foreign: [ForeignNotice]
+    /* The family's sharing setting as its member list signs it (docs/family-sharing-design.md 1): Off unless a manager set it. */
+    public var sharing: SharingPolicy = .off
+    /* The member list carries a setting this build doesn't know: shown, never changed here ("Update HushOS…"). */
+    public var unknownPolicies = false
+    /* Whether the setting lets this account share from the family's folders (`AcceptedRosters.mayShare`). */
+    public var mayShare = false
 }
 
 /* The hard warning's technical details: what was shown differently, at which version, and where each side came from. */
@@ -1350,6 +1365,20 @@ public actor FamilySync: FamilyJudge {
      * Verified stays ordinary, saved from a link stays saved, anything else (a former member, keys
      * that don't match, someone nobody checked) is re-sealed; unchecked refuses.
      */
+    public func mayShare(in workspaceId: String) async -> Bool {
+        guard let groupId = groupsOf[workspaceId.lowercased()], let chain = acceptedChain(groupId) else { return false }
+        return chain.mayShare(userId: userId.lowercased())
+    }
+
+    public func mayShareNow(in workspaceId: String) async throws -> Bool {
+        guard let groupId = groupsOf[workspaceId.lowercased()], let summary = summaries[groupId] else { return false }
+        switch await sync(summary) {
+        case .accepted(let view): return view.mayShare
+        case .failed(let words): throw FamilyFailure(message: words)
+        default: return false
+        }
+    }
+
     public func prior(of record: ServedRecord, in workspaceId: String) async throws -> Integrity {
         guard let groupId = groupsOf[workspaceId.lowercased()], let served = identities[groupId] else {
             throw FamilyFailure(message: Provenance.couldNotCheck)
@@ -1480,7 +1509,8 @@ public actor FamilySync: FamilyJudge {
                 FamilyMember(userId: $0.userId, roles: $0.roles.map(Self.role), commitment: Self.commitment(of: $0))
             },
             areas: areas, recordReset: reset, ownEntryWrong: !chain.ownEntryWrongAt().isEmpty, ownEntryBehind: !chain.ownEntryBehindAt().isEmpty,
-            foreign: owners.map { ForeignNotice(owner: $0.key, count: $0.value) }.sorted { ($0.owner ?? "") < ($1.owner ?? "") }
+            foreign: owners.map { ForeignNotice(owner: $0.key, count: $0.value) }.sorted { ($0.owner ?? "") < ($1.owner ?? "") },
+            sharing: chain.policies().sharing, unknownPolicies: chain.policies().unknownPolicies, mayShare: chain.mayShare(userId: userId.lowercased())
         )
     }
 

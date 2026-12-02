@@ -241,6 +241,8 @@ pub struct History {
     pub format: u8,
     /* The group the history is of: GROUP unless a case writes another family's. */
     pub group_id: String,
+    /* The policies a format 3 roster lists (docs/family-sharing-design.md 1); a case may change them. */
+    pub policies: Vec<RosterPolicy>,
 }
 
 fn same_entry(a: &RosterMember, b: &RosterMember) -> bool {
@@ -269,6 +271,7 @@ impl History {
             retired: Default::default(),
             format: 1,
             group_id: GROUP.into(),
+            policies: vec![],
         }
     }
 
@@ -317,7 +320,7 @@ impl History {
         });
         let format = self.format;
         let row_at = |workspace_id: &str, version: u64| {
-            if format == 2 {
+            if format >= 2 {
                 key_row_at(workspace_id, version)
             } else {
                 area_row(workspace_id, version)
@@ -369,6 +372,7 @@ impl History {
             members,
             areas,
             format,
+            policies: if format == 3 { self.policies.clone() } else { vec![] },
         };
         self.rosters.push(roster_sign(roster.clone(), group_seed(key_version), signer.keys.clone()).unwrap());
         self.statements.push(roster);
@@ -4437,6 +4441,12 @@ pub fn roster_of(value: &Value) -> Roster {
             })
             .unwrap_or_default(),
         format: value["format"].as_u64().map_or(1, |format| format as u8),
+        policies: value["policies"]
+            .as_array()
+            .map(|list| {
+                list.iter().map(|p| RosterPolicy { name: s(p, "name"), value: s(p, "value") }).collect()
+            })
+            .unwrap_or_default(),
     }
 }
 

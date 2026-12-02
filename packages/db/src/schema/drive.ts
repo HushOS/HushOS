@@ -494,6 +494,17 @@ export const driveShares = pgTable(
         shareEnvelope: bytea('share_envelope').notNull(),
         prevShareEnvelope: bytea('prev_share_envelope'),
         prevKeyEpoch: integer('prev_key_epoch'),
+        /*
+         * In a family folder (docs/family-sharing-design.md 2): the record the person who
+         * shared it signed, its hybrid signature, and the ML-DSA key it verifies under, kept
+         * beside the grant so every key change can check it; and who that person is. A key
+         * change re-seals the envelope under the walker's keys, so `granter_user_id` says who
+         * sealed it and `shared_by` who made the share, for as long as the share lives.
+         */
+        sharedBy: uuid('shared_by').references(() => users.id, { onDelete: 'set null' }),
+        record: bytea(),
+        recordSignature: bytea('record_signature'),
+        recordMlDsaKey: bytea('record_ml_dsa_key'),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
         revokedAt: timestamp('revoked_at', { withTimezone: true }),
@@ -508,6 +519,10 @@ export const driveShares = pgTable(
         index('drive_shares_node_idx').on(table.workspaceId, table.nodeId),
         check('drive_shares_role_valid', sql`${table.role} in ('viewer', 'editor')`),
         check('drive_shares_not_self', sql`${table.granterUserId} <> ${table.granteeUserId}`),
+        check(
+            'drive_shares_record_valid',
+            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and octet_length(${table.recordSignature}) = 3373 and octet_length(${table.recordMlDsaKey}) = 1952))`,
+        ),
         check(
             'drive_shares_envelopes_valid',
             sql`${table.keyEpoch} >= 1 and octet_length(${table.shareEnvelope}) in (72, 1160, 1256, 4565) and (${table.prevShareEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevShareEnvelope} is null or octet_length(${table.prevShareEnvelope}) in (72, 1160, 1256, 4565))`,
@@ -548,14 +563,44 @@ export const driveLinks = pgTable(
         lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         revokedAt: timestamp('revoked_at', { withTimezone: true }),
+        /* In a family folder: the link's record, as a share's (drive_shares). */
+        sharedBy: uuid('shared_by').references(() => users.id, { onDelete: 'set null' }),
+        record: bytea(),
+        recordSignature: bytea('record_signature'),
+        recordMlDsaKey: bytea('record_ml_dsa_key'),
     },
     (table) => [
         index('drive_links_node_idx').on(table.workspaceId, table.nodeId),
+        check(
+            'drive_links_record_valid',
+            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and octet_length(${table.recordSignature}) = 3373 and octet_length(${table.recordMlDsaKey}) = 1952))`,
+        ),
         check(
             'drive_links_valid',
             sql`${table.keyEpoch} >= 1 and octet_length(${table.tokenHash}) = 32 and octet_length(${table.linkEnvelope}) = 72 and octet_length(${table.linkSalt}) = 16 and (${table.secretEnvelope} is null or octet_length(${table.secretEnvelope}) in (104, 136)) and ${table.useCount} >= 0`,
         ),
     ],
+);
+
+/*
+ * A family folder's item whose share or link ended and that still needs new
+ * keys (docs/family-sharing-design.md 4, as built): ending a share there
+ * replaces the item's keys, as Stop sharing does in My files. The device that
+ * ended it starts the key change; any manager's device takes one up that was
+ * left unfinished. A key change that re-keys the item clears its row.
+ */
+export const familyRekeysDue = pgTable(
+    'family_rekeys_due',
+    {
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        nodeId: uuid('node_id')
+            .notNull()
+            .references(() => driveNodes.id, { onDelete: 'cascade' }),
+        dueSince: timestamp('due_since', { withTimezone: true }).notNull().defaultNow(),
+    },
+    (table) => [primaryKey({ columns: [table.workspaceId, table.nodeId] })],
 );
 
 /*

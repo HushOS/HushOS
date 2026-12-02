@@ -86,6 +86,9 @@ export const groupOfSpace = spaces.groupOf;
 export const refuseWrite = spaces.refuseWrite;
 /* Why nothing in a family folder may be changed now; undefined for a workspace never registered here. */
 export const refuseChange = spaces.refuseChange;
+/* Whether this person may share `node`, by its family's member list asked for now (always, outside a family). */
+export const mayShareNow = (node: Pick<DriveNode, 'workspaceId'>) =>
+    spaces.mayShareNow(node.workspaceId);
 /*
  * The client to change something in `workspaceId` through, once its write state now allows it: a
  * family folder this device may no longer write (or whose family is no longer accepted here)
@@ -169,6 +172,19 @@ export const sharedQueryOptions = queryOptions({
     retry: 1,
 });
 
+/*
+ * An item this person shares out as its family folder's client opens it, once that folder is open here;
+ * as it is while the folder isn't, or when it can't be opened.
+ */
+export async function openOutgoing(node: DriveNode): Promise<DriveNode> {
+    if (groupOfSpace(node.workspaceId) === null) return node;
+    try {
+        return await clientFor(node.workspaceId).openShared(node);
+    } catch {
+        return node;
+    }
+}
+
 /* What this account shares out: by account and by link. */
 /*
  * Everything this person shares. Every share, link and revocation made here
@@ -177,7 +193,19 @@ export const sharedQueryOptions = queryOptions({
  */
 export const mySharingQueryOptions = queryOptions({
     queryKey: driveKeys.mine,
-    queryFn: () => driveClient.mySharing(),
+    queryFn: async () => {
+        const mine = await driveClient.mySharing();
+        // This account's own client holds no family folder's keys: what is shared from one is opened
+        // through that folder's client, or it has neither a name nor a kind here.
+        const named = new Map<string, DriveNode>();
+        for (const { node } of [...mine.shares, ...mine.links])
+            if (node.openError && !named.has(node.id)) named.set(node.id, await openOutgoing(node));
+        const as = <T extends { node: DriveNode }>(entry: T) => ({
+            ...entry,
+            node: named.get(entry.node.id) ?? entry.node,
+        });
+        return { shares: mine.shares.map(as), links: mine.links.map(as) };
+    },
     staleTime: 5 * 60_000,
 });
 

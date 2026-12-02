@@ -28,6 +28,7 @@ import {
     type RosterMember,
     type SignedGroupStatement,
 } from './groups';
+import type { RosterPolicy } from './policies';
 import {
     acceptRosters,
     firstRoster,
@@ -98,7 +99,7 @@ export function areaKeyAt(workspaceId: string, version: number) {
 }
 
 export async function standardAreas(format: RosterFormat = 1): Promise<RosterArea[]> {
-    return format === 2
+    return format >= 2
         ? [await keyRowAt(AREA, 1)]
         : [
               {
@@ -397,6 +398,8 @@ export async function history(
     return {
         /* The format the next roster is signed in (design 2.10); a case may switch it. */
         format: options.format ?? (1 as RosterFormat),
+        /* The policies a format 3 roster lists (docs/family-sharing-design.md 1); a case may change them. */
+        policies: [] as RosterPolicy[],
         groupId,
         rosters,
         successions,
@@ -444,7 +447,7 @@ export async function history(
                                             keyOf(workspaceId, next),
                                         ),
                                     };
-                                    if (format === 2)
+                                    if (format >= 2)
                                         row.rootCommitment = await areaRootCommitment(
                                             rootOf(workspaceId, next),
                                         );
@@ -479,7 +482,8 @@ export async function history(
                     }),
                 ),
                 areas: rows,
-                ...(format === 2 ? { format } : {}),
+                ...(format !== 1 ? { format } : {}),
+                ...(format === 3 ? { policies: this.policies.map((p) => ({ ...p })) } : {}),
             };
             const signed = await signRoster(roster, keys[keyVersion - 1]!, signer.signer);
             rosters.push(signed);

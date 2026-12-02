@@ -150,6 +150,12 @@ extension FamilySync {
                         }
                         guard current() else { return .signedOut }
                     }
+                    // A manager's device: items whose share or link ended get new keys (docs/family-sharing-design.md 4).
+                    try checkStop()
+                    if try await rekeyDueItems(view).values.contains(where: { $0.contains(.left) }) { again = true }
+                    // Removals from a folder's list still owed from an earlier end (FamilySharesPending).
+                    if (try? await vault.retryPendingRemovals(view)) == true { again = true }
+                    guard current() else { return .signedOut }
                 default:
                     break
                 }

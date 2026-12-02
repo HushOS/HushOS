@@ -19,6 +19,9 @@ struct FileViewer: View {
     var versionNote: String? = nil
     var onRestore: (() -> Void)? = nil
     @State private var current: Opened
+    /* Who can open a family item, as Info loads it (nil until loaded, and for anything else). */
+    @State private var familyWho: FamilyWhoCanOpen.Answer?
+    @State private var familyTries = 0
     @State private var url: URL?
     @State private var failed = false
     @State private var attempt = 0
@@ -101,6 +104,8 @@ struct FileViewer: View {
             ToolbarItem(placement: .bottomBar) {
                 HStack(spacing: Alpine.Space.s2) {
                     access.font(Theme.Text.footnote).lineLimit(1)
+                        .task(id: "who-\(current.id)-\(familyTries)-\(store.sessionKey.hashValue)") { familyWho = nil; familyWho = await store.familyWhoCanOpen(current) }
+                    if familyWho == .incomplete { Button("Try again") { familyTries += 1 }.font(Theme.Text.footnote).foregroundStyle(Alpine.primary) }
                     Spacer(minLength: 0)
                     Text([current.size.map { formatBytes(Int64($0)) }, changedLabel(current.modified)].compactMap { $0 }.joined(separator: " · "))
                         .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
@@ -459,7 +464,14 @@ struct FileViewer: View {
 
     /* Who can open it, on the foot's one line in ink; an open link adds the small link icon, as rows do. */
     private var access: Text {
-        if let family = store.family(of: current) { return Text("Everyone in \(family.name) can open it.").foregroundStyle(Alpine.inkMuted) }
+        // A family item: everyone it reaches, as Info says it; never the family alone while that may not be all.
+        if store.isFamily(current) {
+            switch familyWho {
+            case .lines(let lines)?: return Text(lines.joined(separator: ", ")).foregroundStyle(Alpine.inkMuted)
+            case .incomplete?: return Text(FamilyWhoCanOpen.incomplete).foregroundStyle(Alpine.inkMuted)
+            case nil: return Text("")
+            }
+        }
         guard store.isOwn(current) else {
             let mount = store.mounts.first { $0.share.workspaceId == current.node.workspaceId }
             return Text(mount.map { "From \($0.share.granter.name.isEmpty ? $0.share.granter.email : $0.share.granter.name)" } ?? "Shared with you").foregroundStyle(Alpine.inkMuted)

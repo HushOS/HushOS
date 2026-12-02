@@ -3,7 +3,7 @@ import { THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
 import { endRun, type SaveRun } from '@hushos/drive/save-runs';
 import type { QueryClient } from '@tanstack/react-query';
 import { clientFor, folderQueryOptions, nodeSize } from '@/lib/drive/drive';
-import { startSaveRun, type RunStopped } from '@/lib/drive/runs/save-runs';
+import { startSaveRun } from '@/lib/drive/runs/save-runs';
 import { purgeEarlierVersions } from './edit-save';
 import { RESULT_MAX_BYTES, TOOL_FAILED } from '@/lib/tools/protocol';
 import { startToolRun, ToolCancelled, type ToolRun } from '@/lib/tools/run';
@@ -11,7 +11,15 @@ import { driveSource } from '@/lib/tools/sources';
 import { convertRefusals, imagesWorker } from './convert';
 import { ConvertLedger } from './ledger';
 import { CONVERT_MAX_BYTES, CONVERT_MAX_PIXELS } from './limits';
-import { cleanPlan, sourceForCopy, type CleanMode } from './clean-plan';
+import {
+    CLEAN_GONE,
+    cleanedName,
+    cleanPlan,
+    COPY_CHANGED,
+    COPY_LEFT,
+    sourceForCopy,
+    type CleanMode,
+} from './clean-plan';
 import { VIPS_MODULE, type ConvertInput, type ConvertSummary } from './protocol';
 import { vipsModule } from './vips-module';
 
@@ -56,15 +64,14 @@ export type Cleaned = {
      * refuses the grant once another version is current (a save made with the details still in it).
      */
     versionId: string;
-    /* The share or link was made: the copy is kept and the run's record goes. */
-    keep(): Promise<void>;
     /*
-     * The share or link wasn't made (refused, failed, cancelled): the copy is deleted for good.
-     * Resolves with how its clean-up ended (null when there was no copy to delete), so a copy that
-     * may still be there is said. A replaced original stays as it now is (a version that landed is
-     * never rolled back, file-tools-design.md section 3).
+     * The share or link wasn't made (refused, failed, or stopped before it was asked for): the copy
+     * goes, only while it is still nothing but what this save made (`changed` and it stays: someone
+     * saved over it or shared it; `left`: it couldn't be deleted). Nothing else deletes it: its run
+     * is over, so no cancel, sign-out or recovery does. A replaced original stays as it now is (a
+     * version that landed is never rolled back, file-tools-design.md section 3).
      */
-    drop(): Promise<RunStopped | null>;
+    remove(): Promise<'gone' | 'changed' | 'left'>;
 };
 
 export type CleanJob = {
@@ -77,6 +84,11 @@ export type CleanJob = {
     startedFrom: string;
     /* Asked before anything is made, and again between steps: closing the dialog stops it. */
     signal: AbortSignal;
+    /*
+     * Throws when this person may not share this any more (a family's setting or their role
+     * changed): asked again before a replacement's earlier versions are deleted for good.
+     */
+    allowed: () => Promise<void>;
 };
 
 /*
@@ -87,8 +99,7 @@ export type CleanJob = {
  */
 export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): Promise<Cleaned> {
     const { node, mode, signal, startedFrom } = job;
-    const plan = cleanPlan(node);
-    if (!plan || (mode === 'replace' && !plan.replaceable)) throw new Error(TOOL_FAILED);
+    if (!cleanPlan(node)) throw new Error(CLEAN_GONE(node.name));
     if ((nodeSize(node) ?? 0) > CONVERT_MAX_BYTES)
         throw new Error(`“${node.name}” is larger than 64 MB, too large to clean here.`);
     const stopped = () => {
@@ -109,7 +120,12 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
     if (mode === 'replace' && listed.currentVersion?.id !== startedFrom)
         throw new Error(CLEAN_STALE(node.name));
     if (node.currentVersion?.id !== startedFrom) throw new Error(CLEAN_STALE(node.name));
-    const source = node;
+    // As its folder lists it now, not as the sheet had it: a rename since may have taken away all that
+    // said it is a photo, with its version still the same.
+    const plan = cleanPlan(listed);
+    if (!plan) throw new Error(CLEAN_GONE(listed.name));
+    if (mode === 'replace' && !plan.replaceable) throw new Error(TOOL_FAILED);
+    const source = { ...node, name: listed.name, metadata: listed.metadata };
     stopped();
     let save: SaveRun | null = null;
     let tool: ToolRun<ConvertSummary> | null = null;
@@ -216,43 +232,59 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
         if (!ledger.complete || summary.images?.length !== 1 || !saving)
             throw new Error(TOOL_FAILED);
         const made = await (saving as Promise<{ nodeId: string; versionId: string | null }>);
-        stopped();
         if (mode === 'copy') {
-            // Its version as minted, or the grant can't be held to it: the copy goes.
+            // Its version as minted, or neither the grant nor the clean-up can be held to it: the run
+            // takes it back at once.
             if (!made.versionId) throw new Error(TOOL_FAILED);
-            // The copy as this device opens it, from the folder as the server lists it now.
-            const after = await queryClient.fetchQuery({
-                ...folderQueryOptions(folder.id, folder.workspaceId),
-                staleTime: 0,
-            });
-            const copy = after.children.find((child) => child.id === made.nodeId);
-            if (!copy) throw new Error(TOOL_FAILED);
-            stopped();
-            return {
-                node: copy,
-                versionId: made.versionId,
-                keep: async () => {
-                    signal.removeEventListener('abort', onAbort);
-                    await endRun(run);
-                },
-                drop: async () => {
-                    signal.removeEventListener('abort', onAbort);
-                    return run.cancel().catch(() => null);
-                },
-            };
+            const { versionId } = made;
+            // In sight of everyone in the folder from here on: the run is over, and only the guarded
+            // delete ever removes the copy (never by its id, whatever was saved over it since).
+            signal.removeEventListener('abort', onAbort);
+            const retired = await endRun(run);
+            save = null;
+            const client = clientFor(folder.workspaceId);
+            const remove = () =>
+                client.removeUnsharedCopy(
+                    { id: made.nodeId, workspaceId: folder.workspaceId },
+                    versionId,
+                    folder.id,
+                );
+            try {
+                // Its record still here, the next open would take it for an interrupted save and delete
+                // it by its id, whoever it was shared with by then: not shared.
+                if (!retired) throw new Error(TOOL_FAILED);
+                stopped();
+                // The copy as this device opens it, from the folder as the server lists it now.
+                const after = await queryClient.fetchQuery({
+                    ...folderQueryOptions(folder.id, folder.workspaceId),
+                    staleTime: 0,
+                });
+                const copy = after.children.find((child) => child.id === made.nodeId);
+                if (!copy) throw new Error(TOOL_FAILED);
+                stopped();
+                return { node: copy, versionId, remove };
+            } catch (error) {
+                const removed = await remove();
+                if (signal.aborted) throw new ToolCancelled();
+                if (removed === 'gone') throw error;
+                // Not shared, and still there: said, with why.
+                const still = cleanedName(source.name, plan.format);
+                throw new Error(
+                    `${error instanceof Error ? error.message : TOOL_FAILED} ${(removed === 'changed' ? COPY_CHANGED : COPY_LEFT)(still)}`,
+                );
+            }
         }
+        stopped();
         // The new version is kept whatever happens next: its run's record goes now.
         signal.removeEventListener('abort', onAbort);
         await endRun(run);
         save = null;
         if (!made.versionId) throw new Error(VERSION_UNKNOWN(source.name));
+        // Nothing is deleted for good for a share that won't be made.
+        await job.allowed();
+        stopped();
         const replaced = await purgeEarlier(queryClient, source, made.versionId, signal);
-        return {
-            node: replaced,
-            versionId: made.versionId,
-            keep: async () => {},
-            drop: async () => null,
-        };
+        return { node: replaced, versionId: made.versionId, remove: async () => 'gone' };
     } catch (error) {
         signal.removeEventListener('abort', onAbort);
         tool?.cancel();

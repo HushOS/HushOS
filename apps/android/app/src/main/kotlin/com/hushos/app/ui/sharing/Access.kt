@@ -8,6 +8,7 @@ import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
+import com.hushos.app.ui.drive.capabilitiesOf
 import com.hushos.app.ui.drive.receivedVia
 import java.time.Instant
 
@@ -24,7 +25,10 @@ sealed interface WhoCanOpen {
     data object OnlyYou : WhoCanOpen
     data object SameAsFolder : WhoCanOpen
     data object AnyoneWithLink : WhoCanOpen
-    data class People(val people: List<Pair<String, Boolean>>) : WhoCanOpen
+    /* `roles`: whether what each can do is known (a family folder's grants name people only). */
+    data class People(val people: List<Pair<String, Boolean>>, val roles: Boolean = true) : WhoCanOpen
+    /* A family folder's item nothing is shared from: the family's. */
+    data class Family(val name: String) : WhoCanOpen
 }
 
 /*
@@ -34,6 +38,11 @@ sealed interface WhoCanOpen {
  * says nothing about it rather than guess "Only you".
  */
 fun whoCanOpen(model: DriveViewModel, state: DriveState, item: Opened): WhoCanOpen? {
+    if (!capabilitiesOf(model, state, item).whoCanOpen) return null
+    // A family folder's: from the folder's own grants, as every member sees them; nothing until they are known.
+    model.families.familyNameOf(item.node.workspaceId)?.let { family ->
+        return familyRowWho(state.familyGrants[item.node.workspaceId.lowercase()] ?: return null, family, item.id) { parentIn(model, item, it) }
+    }
     val access = state.access ?: return null
     val own = state.rootId?.let { model.item(it) }?.node?.workspaceId ?: return null
     if (item.node.workspaceId != own) return null
@@ -41,6 +50,45 @@ fun whoCanOpen(model: DriveViewModel, state: DriveState, item: Opened): WhoCanOp
         return if (mine.links > 0) WhoCanOpen.AnyoneWithLink else WhoCanOpen.People(mine.people)
     }
     return if (sharedAbove(model, access, item) != null) WhoCanOpen.SameAsFolder else WhoCanOpen.OnlyYou
+}
+
+private fun parentIn(model: DriveViewModel, item: Opened, id: String): String? = model.itemIn(item.node.workspaceId, id)?.node?.parentId
+
+/* A family folder's grants by item: its people's first names, and the links that still open. */
+fun grantIndex(grants: com.hushos.app.data.drive.WorkspaceGrants, now: java.time.Instant): Map<String, Access> {
+    val people = grants.shares.distinctBy { it.nodeId to it.granteeId }.groupBy { it.nodeId }
+    val links = grants.links.filter { (_, end) -> end?.let { runCatching { java.time.Instant.parse(it).isAfter(now) }.getOrDefault(true) } ?: true }
+        .groupingBy { it.first }.eachCount()
+    return (people.keys + links.keys).associateWith { id ->
+        Access(people[id].orEmpty().map { com.hushos.app.data.trust.firstNameOf(it.name) to false }, links[id] ?: 0)
+    }
+}
+
+/* The nearest grants on `itemId`'s path in a family folder: on the item itself, or on a folder above it. */
+private fun familyNearest(index: Map<String, Access>, itemId: String, parentOf: (String) -> String?): Pair<String, Access>? {
+    var at: String? = itemId
+    val seen = HashSet<String>()
+    while (at != null && seen.add(at)) {
+        index[at]?.takeIf { it.shared }?.let { return at!! to it }
+        at = parentOf(at)
+    }
+    return null
+}
+
+/* A family folder row's who, in My files' terms: its own people or link, the same as a folder above, else the family. */
+fun familyRowWho(index: Map<String, Access>, family: String, itemId: String, parentOf: (String) -> String?): WhoCanOpen {
+    val (at, access) = familyNearest(index, itemId, parentOf) ?: return WhoCanOpen.Family(family)
+    return when {
+        at != itemId -> WhoCanOpen.SameAsFolder
+        access.links > 0 -> WhoCanOpen.AnyoneWithLink
+        else -> WhoCanOpen.People(access.people, roles = false)
+    }
+}
+
+/* The same in full for an item's sheet: "Everyone in The Lees, Ana and anyone with the link". */
+fun familySentence(index: Map<String, Access>, family: String, itemId: String, parentOf: (String) -> String?): String {
+    val who = familyNearest(index, itemId, parentOf)?.second
+    return names(listOf("Everyone in $family") + who?.people.orEmpty().map { it.first } + if ((who?.links ?: 0) > 0) listOf("anyone with the link") else emptyList())
 }
 
 /* The nearest folder above `item` (or `item` itself, when `self`) that this account shared, with its access. */
@@ -56,35 +104,13 @@ fun sharedAbove(model: DriveViewModel, access: Map<String, Access>, item: Opened
     return null
 }
 
-/*
- * Everyone who reaches `item` through any folder above it that this account shared, every ancestor walked (not only the
- * nearest): people by account id (a first name is no identity) with their names, and how many links. `complete` is false
- * when the walk met a folder this phone doesn't know, so the answer may be short.
- */
-data class AboveAccess(val people: Map<String, String>, val links: Int, val complete: Boolean)
-
-fun everyoneAbove(model: DriveViewModel, access: Map<String, Access>, item: Opened): AboveAccess {
-    val people = linkedMapOf<String, String>()
-    var links = 0
-    var cursor = item.node.parentId
-    var steps = 0
-    while (cursor != null && steps++ < 256) {
-        val folder = model.item(cursor) ?: return AboveAccess(people, links, complete = false)
-        access[folder.id]?.takeIf { it.shared }?.let { shared ->
-            for ((name, _) in shared.people) people.putIfAbsent(shared.ids[name] ?: "${folder.id}:$name", name)
-            links += shared.links
-        }
-        cursor = folder.node.parentId
-    }
-    return AboveAccess(people, links, complete = cursor == null)
-}
-
 /* "Only you", "Sam can edit", "Sam, Priya and Erik", "Anyone with the link", "Same as folder". */
 fun WhoCanOpen.label(): String = when (this) {
     WhoCanOpen.OnlyYou -> "Only you"
     WhoCanOpen.SameAsFolder -> "Same as folder"
     WhoCanOpen.AnyoneWithLink -> "Anyone with the link"
-    is WhoCanOpen.People -> if (people.size == 1) "${people[0].first} can ${if (people[0].second) "edit" else "view"}" else names(people.map { it.first })
+    is WhoCanOpen.Family -> "Everyone in $name"
+    is WhoCanOpen.People -> if (people.size == 1 && roles) "${people[0].first} can ${if (people[0].second) "edit" else "view"}" else names(people.map { it.first })
 }
 
 /* "Sam", "Sam and Priya", "Sam, Priya and Erik". */
@@ -107,6 +133,9 @@ fun bannerText(access: Access): String {
  */
 fun whoCanOpenSentence(model: DriveViewModel, state: DriveState, item: Opened): String? {
     receivedVia(model, state, item)?.let { mount -> return "Shared by " + mount.share.granterName.ifEmpty { mount.share.granterEmail } }
+    model.families.familyNameOf(item.node.workspaceId)?.let { family ->
+        return familySentence(state.familyGrants[item.node.workspaceId.lowercase()] ?: return null, family, item.id) { parentIn(model, item, it) }
+    }
     val access = state.access ?: return null
     val own = state.rootId?.let { model.item(it) }?.node?.workspaceId ?: return null
     if (item.node.workspaceId != own) return "Shared with you"
@@ -145,3 +174,138 @@ fun Vault.sharingNow(file: Opened): ImageEditing.Sharing {
         access[id]?.let { shared -> shared.people.map { it.first } to (shared.links > 0) }
     }
 }
+
+/* One place on a family item's path (a folder above it, or the item) and what it is shared with outside the family. */
+data class PathGrants(val id: String, val name: String, val shares: List<com.hushos.app.data.trust.OwnedShare>, val links: List<com.hushos.app.data.drive.LinkView>)
+
+/*
+ * Who can open an item in a family folder, as Info lists it (the web's FamilyAccess): the family, then each person it is
+ * shared with once, by the nearest grant, saying which folder it comes through when it isn't the item's own ("Ana Ruiz,
+ * through “Taxes”"), then "Anyone with the link" while a link that hasn't ended reaches it. `path`: the top first, the
+ * item last.
+ */
+fun familyWhoCanOpen(family: String, path: List<PathGrants>, itemId: String, now: java.time.Instant): List<String> {
+    val people = LinkedHashMap<String, String>()
+    var linked = false
+    for (at in path.reversed()) {
+        val through = if (at.id == itemId) "" else ", through “${at.name}”"
+        for (share in at.shares) people.putIfAbsent(share.granteeId.lowercase(), share.granteeName.ifEmpty { share.granteeEmail } + through)
+        if (at.links.any { link -> link.expiresAt?.let { runCatching { java.time.Instant.parse(it).isAfter(now) }.getOrDefault(true) } ?: true }) linked = true
+    }
+    return listOf("Everyone in $family") + people.values + if (linked) listOf("Anyone with the link") else emptyList()
+}
+
+/* A family item's path for Info: the grants on each place, the top first and the item last, and whether every place was found. */
+data class FamilyPath(val grants: List<PathGrants>, val complete: Boolean)
+
+/* How many folders up from an item Info goes: the top is depth 0, so the deepest item has this many above it. */
+const val FAMILY_PATH_DEPTH = 64
+
+/*
+ * A place's shares and links, each read on its own: one lookup failing keeps what the other found, and the place is then
+ * not whole. A session that ended ends the read.
+ */
+private class PlaceGrants(val shares: List<com.hushos.app.data.trust.OwnedShare>?, val links: List<com.hushos.app.data.drive.LinkView>?) {
+    val whole: Boolean get() = shares != null && links != null
+    fun at(id: String, name: String) = PathGrants(id, name, shares.orEmpty(), links.orEmpty())
+
+    companion object {
+        fun read(shares: () -> List<com.hushos.app.data.trust.OwnedShare>, links: () -> List<com.hushos.app.data.drive.LinkView>) = PlaceGrants(attempt(shares), attempt(links))
+    }
+}
+
+private fun <T> attempt(read: () -> T): T? = try { read() } catch (error: Exception) {
+    if (error is com.hushos.app.data.drive.NotAuthenticated) throw error
+    null
+}
+
+/*
+ * The path from a family item up to its family folder's top (no parent), each place's shares and links read: up to
+ * FAMILY_PATH_DEPTH steps up, each missing folder above looked up in its workspace (`parentOf`), never one met twice. A
+ * lookup that failed, a folder above that can't be found, a loop, or a path deeper than that is incomplete, never a shorter
+ * list taken for all; the walk goes on through every folder it can reach.
+ */
+fun familyPath(item: Opened, sharesOf: (Opened) -> List<com.hushos.app.data.trust.OwnedShare>, linksOf: (Opened) -> List<com.hushos.app.data.drive.LinkView>,
+    parentOf: (workspaceId: String, parentId: String) -> Opened?): FamilyPath {
+    val path = ArrayList<PathGrants>()
+    val seen = HashSet<String>()
+    var whole = true
+    var at: Opened = item
+    while (true) {
+        if (!seen.add(at.id.lowercase()) || path.size > FAMILY_PATH_DEPTH) return FamilyPath(path.reversed(), complete = false)
+        val place = at
+        val read = PlaceGrants.read({ sharesOf(place) }, { linksOf(place) })
+        whole = whole && read.whole
+        path.add(read.at(at.id, at.name))
+        val parent = at.node.parentId ?: return FamilyPath(path.reversed(), complete = whole)
+        at = attempt { parentOf(place.node.workspaceId, parent) } ?: return FamilyPath(path.reversed(), complete = false)
+    }
+}
+
+/*
+ * Who has a file through its place as the server has it now, for Replace and delete's question: the item, its folder and
+ * every folder above it as listed this moment (`listing`: the folder's pages), never as this phone last saw them, with each
+ * one's shares and links read now. The item no longer in its folder, a folder missing from the way up, or a lookup that
+ * failed leaves it incomplete; with no listing at all the folders this phone knows are asked (`known`), and it is incomplete.
+ */
+fun pathNow(item: Opened, listing: (folderId: String, after: String?) -> com.hushos.app.data.drive.Listing, known: (parentId: String) -> com.hushos.app.data.drive.NodeView?,
+    sharesOf: (nodeId: String) -> List<com.hushos.app.data.trust.OwnedShare>, linksOf: (nodeId: String) -> List<com.hushos.app.data.drive.LinkView>): FamilyPath {
+    var whole = true
+    val above = HashMap<String, com.hushos.app.data.drive.NodeView>()
+    item.node.parentId?.let { folderId ->
+        var here = false
+        var after: String? = null
+        val listed = attempt {
+            do {
+                val page = listing(folderId, after)
+                if (page.folder.id != folderId) throw com.hushos.app.data.drive.ApiError(502, "HushOS answered with a different folder.")
+                (page.ancestors + page.folder).forEach { above[it.id] = it }
+                here = page.children.any { it.id == item.id }
+                after = page.nextCursor
+            } while (!here && after != null)
+        } != null
+        if (!listed || !here) whole = false
+    }
+    val places = arrayListOf(item.id)
+    var next = item.node.parentId
+    while (next != null) {
+        if (next in places || places.size > FAMILY_PATH_DEPTH) { whole = false; break }
+        places.add(next)
+        val folder = above[next] ?: known(next)?.also { whole = false }
+        if (folder == null) { whole = false; break }
+        next = folder.parentId
+    }
+    val grants = places.map { id ->
+        PlaceGrants.read({ sharesOf(id) }, { linksOf(id) }).also { if (!it.whole) whole = false }.at(id, "")
+    }
+    return FamilyPath(grants.reversed(), complete = whole)
+}
+
+const val COULDNT_CHECK_WHO = "HushOS couldn’t check who else could already have it."
+
+/*
+ * Who could already have opened or kept a photo, for Replace and delete: in a family folder the family first, then everyone
+ * outside it the item or a folder above it is shared with, whichever member made it; in My files whoever it is shared with
+ * the same way; and anyone with a link (one that has ended included: it could have been used before). Not all of it read:
+ * said first, with whom is known. Empty when nobody else has it.
+ */
+fun alreadyOpenedBy(family: String?, path: FamilyPath?): String {
+    val people = LinkedHashMap<String, String>()
+    val places = path?.grants.orEmpty().reversed()
+    for (at in places) for (share in at.shares) people.putIfAbsent(share.granteeId.lowercase(), share.granteeName.ifEmpty { share.granteeEmail })
+    val known = com.hushos.app.data.transfers.ImageClean.alreadyOpened(listOfNotNull(family?.let { "Everyone in $it" }) + people.values, linked = places.any { it.links.isNotEmpty() })
+    return if (path?.complete == true) known else listOf(COULDNT_CHECK_WHO, known).filter { it.isNotEmpty() }.joinToString(" ")
+}
+
+/* What Info says of who can open a family item. */
+sealed interface FamilyWho {
+    data object Loading : FamilyWho
+    data class Lines(val lines: List<String>) : FamilyWho
+    /* A share or link that couldn't be read, or a folder above that couldn't be found: never the family alone. */
+    data object Incomplete : FamilyWho
+}
+
+const val WHO_INCOMPLETE = "Couldn’t load everyone who can open this."
+
+fun familyWho(family: String, path: FamilyPath?, itemId: String, now: java.time.Instant): FamilyWho =
+    if (path == null || !path.complete) FamilyWho.Incomplete else FamilyWho.Lines(familyWhoCanOpen(family, path.grants, itemId, now))

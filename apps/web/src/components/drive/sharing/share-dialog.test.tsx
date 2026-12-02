@@ -1,3 +1,4 @@
+import { DriveApiError } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider, queryOptions } from '@tanstack/react-query';
 import { fireEvent, render, screen, within } from '@testing-library/react';
@@ -42,28 +43,35 @@ const item = {
 } as unknown as DriveNode;
 const fresh = { ...item, keyEpoch: 3 } as DriveNode;
 
-const share = vi.fn(async (..._args: unknown[]) => ({}));
+const share = vi.fn(async (..._args: unknown[]) => ({ listed: true }));
 const granteeKeys = vi.fn();
 const continueWith = vi.fn(async () => sam);
 const addContact = vi.fn();
 const currentNode = vi.fn(async (_client: unknown, node: DriveNode) =>
     node.id === item.id ? fresh : node,
 );
-const links = vi.fn(async (): Promise<unknown[]> => []);
-const revokeLink = vi.fn(async () => {});
+const links = vi.fn(async (_node?: DriveNode): Promise<unknown[]> => []);
+const nodeShares = vi.fn(async (_node: DriveNode): Promise<unknown[]> => []);
+/* A family folder's item, and what this device may do there. */
+const FAMILY_WS = 'w-family';
+const familyAccess = vi.fn((): { writable: boolean; waiting: boolean } | null => ({
+    writable: true,
+    waiting: false,
+}));
+const revokeLink = vi.fn(async () => ({ listed: true }));
 const rotateAfterRevoke = vi.fn();
-type Bound = { versionId?: string; signal?: AbortSignal };
+type Bound = { versionId?: string; signal?: AbortSignal; onSend?: () => void };
 const createLink = vi.fn(async (node: DriveNode, _input?: unknown, _bound?: Bound) => ({
     link: { ...LINK_BASE, id: `link-of-${node.id}`, nodeId: node.id },
     token: 't',
     secret: 's',
+    listed: true,
 }));
 const mine = vi.fn(async (): Promise<unknown> => ({ shares: [], links: [] }));
 /* The cleaned image, made: what the sheet shares in the original's place, kept or deleted. */
-const cleaned = {
-    keep: vi.fn(async () => {}),
-    drop: vi.fn(async (): Promise<unknown> => null),
-};
+const cleaned = { remove: vi.fn(async (): Promise<'gone' | 'changed' | 'left'> => 'gone') };
+/* Whether the family lets this person share, asked afresh. */
+const mayShareNow = vi.fn(async (_node: unknown) => true);
 const cleanForSharing = vi.fn(
     async (
         _client: unknown,
@@ -157,40 +165,49 @@ vi.mock('@/lib/trust/contacts', () => {
         useAccountChanges: () => 0,
     };
 });
-vi.mock('@/lib/drive/drive', () => ({
-    driveClient: {
-        nodeShares: async () => [],
-        nodeLinks: () => links(),
+vi.mock('@/lib/drive/drive', () => {
+    const driveClient = {
+        nodeShares: (at: DriveNode) => nodeShares(at),
+        nodeLinks: (at: DriveNode) => links(at),
         revokeLink: (...args: unknown[]) => revokeLink(...(args as [])),
         share: (...args: unknown[]) => share(...(args as [])),
         createLink: (...args: unknown[]) => createLink(...(args as [DriveNode, unknown, Bound])),
         upgradeShares: async () => ({ resealed: 0, refused: 0 }),
-    },
-    folderQueryOptions: (id: string) =>
-        queryOptions({
-            queryKey: ['drive', 'folder', id],
-            queryFn: async () => ({
-                folder: { id, name: 'Holiday', kind: 'folder' },
-                ancestors: [{ id: 'root', name: 'My files', kind: 'folder' }],
-                children: [],
+    };
+    return {
+        driveClient,
+        // My files' own client: the sheet asks for the item's folder's (a family folder has its own).
+        clientFor: () => driveClient,
+        groupOfSpace: (workspaceId: string) => (workspaceId === FAMILY_WS ? 'family-1' : null),
+        familyAccessOf: () => familyAccess(),
+        mayShareNow: (node: unknown) => mayShareNow(node),
+        familySpaceOf: () => ({ family: 'Okafor family', folder: 'Photos' }),
+        folderQueryOptions: (id: string) =>
+            queryOptions({
+                queryKey: ['drive', 'folder', id],
+                queryFn: async () => ({
+                    folder: { id, name: 'Holiday', kind: 'folder' },
+                    ancestors: [{ id: 'root', name: 'My files', kind: 'folder' }],
+                    children: [],
+                }),
             }),
+        mySharingQueryOptions: queryOptions({
+            queryKey: ['drive', 'mine'],
+            queryFn: async () => mine(),
         }),
-    mySharingQueryOptions: queryOptions({
-        queryKey: ['drive', 'mine'],
-        queryFn: async () => mine(),
-    }),
-    displayName: (node: DriveNode) => node.name,
-    driveError: (error: Error) => error.message,
-    driveKeys: {
-        all: ['drive'],
-        shared: ['drive', 'shared'],
-        mine: ['drive', 'mine'],
-        folder: (id: string) => ['drive', 'folder', id],
-        versions: (id: string) => ['drive', 'versions', id],
-    },
-    formatDay: () => '3 Nov',
-    formatWhen: () => 'today',
-}));
+        displayName: (node: DriveNode) => node.name,
+        driveError: (error: Error) => error.message,
+        driveKeys: {
+            all: ['drive'],
+            shared: ['drive', 'shared'],
+            mine: ['drive', 'mine'],
+            folder: (id: string) => ['drive', 'folder', id],
+            versions: (id: string) => ['drive', 'versions', id],
+        },
+        formatDay: () => '3 Nov',
+        formatWhen: () => 'today',
+    };
+});
 vi.mock('@/lib/drive/rotation', () => ({
     currentNode: (...args: unknown[]) => currentNode(...(args as [unknown, DriveNode])),
     rotateAfterRevoke: (...args: unknown[]) => rotateAfterRevoke(...(args as [])),
@@ -203,7 +220,7 @@ vi.mock('@/lib/auth/session', () => ({
 }));
 vi.mock('@/lib/trust/integrity', () => ({ afterTrustChanged: vi.fn() }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: vi.fn() }));
-const { ShareDialog } = await import('./share-dialog');
+const { alreadyOpened, ShareDialog } = await import('./share-dialog');
 
 function open(node: DriveNode = item, onOpenChange = vi.fn()) {
     return render(
@@ -269,7 +286,7 @@ describe('the share sheet', () => {
         expect(await screen.findByText('Turn off this link?')).toBeVisible();
         expect(dialogs()).toHaveLength(1);
         await user.click(screen.getByRole('button', { name: 'Turn off link' }));
-        await vi.waitFor(() => expect(revokeLink).toHaveBeenCalledWith(item, LINK.id));
+        await vi.waitFor(() => expect(revokeLink).toHaveBeenCalledWith(item, LINK));
         await vi.waitFor(() => expect(rotateAfterRevoke).toHaveBeenCalledTimes(1));
         expect(await screen.findByText('Who can open this?')).toBeVisible();
         expect(dialogs()).toHaveLength(1);
@@ -356,8 +373,8 @@ describe('Remove location and camera details', () => {
         links.mockReset().mockResolvedValue([]);
         mine.mockReset().mockResolvedValue({ shares: [], links: [] });
         cleanForSharing.mockClear();
-        cleaned.keep.mockClear();
-        cleaned.drop.mockReset().mockResolvedValue(null);
+        cleaned.remove.mockReset().mockResolvedValue('gone');
+        mayShareNow.mockReset().mockResolvedValue(true);
     });
     async function pickSam() {
         const field = await screen.findByRole('combobox', { name: 'Add people' });
@@ -408,8 +425,8 @@ describe('Remove location and camera details', () => {
         // Held to the cleaned version: the server refuses it once another version is current.
         expect(share.mock.calls[0]![3]).toMatchObject({ versionId: 'v-copy' });
         expect(share).not.toHaveBeenCalledWith(photo, expect.anything(), expect.anything());
-        await vi.waitFor(() => expect(cleaned.keep).toHaveBeenCalledTimes(1));
-        expect(cleaned.drop).not.toHaveBeenCalled();
+        expect(await screen.findByText('IMG_0001 (cleaned).jpg')).toBeVisible();
+        expect(cleaned.remove).not.toHaveBeenCalled();
         expect(await screen.findByText('IMG_0001 (cleaned).jpg')).toBeVisible();
     });
 
@@ -422,7 +439,8 @@ describe('Remove location and camera details', () => {
         await vi.waitFor(() => expect(createLink).toHaveBeenCalledTimes(1));
         expect(createLink.mock.calls[0]![0]).toBe(copy);
         expect(createLink.mock.calls[0]![2]).toMatchObject({ versionId: 'v-copy' });
-        await vi.waitFor(() => expect(cleaned.keep).toHaveBeenCalledTimes(1));
+        expect(await screen.findByText('IMG_0001 (cleaned).jpg')).toBeVisible();
+        expect(cleaned.remove).not.toHaveBeenCalled();
     });
 
     test('a share that fails once the copy is made deletes the copy', async () => {
@@ -434,8 +452,7 @@ describe('Remove location and camera details', () => {
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         expect(await screen.findByRole('alert')).toHaveTextContent('No network.');
-        expect(cleaned.drop).toHaveBeenCalledTimes(1);
-        expect(cleaned.keep).not.toHaveBeenCalled();
+        expect(cleaned.remove).toHaveBeenCalledTimes(1);
     });
 
     test('closing the sheet while it cleans stops it, and nothing is shared', async () => {
@@ -492,7 +509,10 @@ describe('Remove location and camera details', () => {
         expect(share).not.toHaveBeenCalled();
 
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
-        fireEvent.click(await screen.findByRole('button', { name: 'Replace and delete' }));
+        // Asked afresh each time: not to be confirmed until it answered.
+        const replace = await screen.findByRole('button', { name: 'Replace and delete' });
+        await vi.waitFor(() => expect(replace).toBeEnabled());
+        fireEvent.click(replace);
         await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
         expect(cleanForSharing.mock.calls[0]![1]).toMatchObject({ node: photo, mode: 'replace' });
         // The same file, now its cleaned version.
@@ -544,6 +564,38 @@ describe('Remove location and camera details', () => {
         ).toBeVisible();
     });
 
+    test('the question in My files counts only answers from when it was asked too', async () => {
+        // Read a moment ago: shared with nobody. From this person's phone, the folder has been since.
+        const client = new QueryClient({
+            defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+        });
+        client.setQueryData(['drive', 'mine'], { shares: [], links: [] });
+        let answer!: (value: unknown) => void;
+        mine.mockReset().mockReturnValue(new Promise((resolve) => (answer = resolve)));
+        render(
+            <QueryClientProvider client={client}>
+                <ShareDialog node={photo} open onOpenChange={vi.fn()} />
+            </QueryClientProvider>,
+        );
+        fireEvent.click(
+            await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
+        );
+        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        const question = await screen.findByText(/deleted for good/);
+        await vi.waitFor(() => expect(mine).toHaveBeenCalled());
+        expect(question).toHaveTextContent('Checking who could already have it.');
+        expect(screen.getByRole('button', { name: 'Replace and delete' })).toBeDisabled();
+        answer({
+            shares: [{ node: { id: 'holiday' }, grantee: { id: 'p2', name: 'Priya Nair' } }],
+            links: [],
+        });
+        await vi.waitFor(() =>
+            expect(question).toHaveTextContent('Priya Nair could already have opened or kept it.'),
+        );
+    });
+
     test('closing the sheet while a contact is looked up: nothing is cleaned or shared after', async () => {
         let found: (value: unknown) => void = () => {};
         granteeKeys.mockReturnValueOnce(new Promise((resolve) => (found = resolve)));
@@ -584,10 +636,7 @@ describe('Remove location and camera details', () => {
 
     test('a failed share whose copy may still be there says so', async () => {
         share.mockRejectedValueOnce(new Error('No network.'));
-        cleaned.drop.mockResolvedValueOnce({
-            cleanup: 'left',
-            message: 'Some of what was made may still be there.',
-        });
+        cleaned.remove.mockResolvedValueOnce('left');
         open(photo);
         fireEvent.click(
             await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
@@ -595,7 +644,7 @@ describe('Remove location and camera details', () => {
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         expect(await screen.findByRole('alert')).toHaveTextContent(
-            'No network. Some of what was made may still be there.',
+            'No network. “IMG_0001 (cleaned).jpg” is still in the folder. Delete it if you don’t need it.',
         );
     });
 
@@ -609,7 +658,7 @@ describe('Remove location and camera details', () => {
                 sending = resolve;
             });
             bound.signal!.throwIfAborted();
-            return {};
+            return { listed: true };
         });
         const view = open(photo);
         fireEvent.click(
@@ -623,8 +672,7 @@ describe('Remove location and camera details', () => {
         expect(bound!.signal!.aborted).toBe(true);
         sending();
         // Nothing was granted, so the copy goes, and nothing is said to a closed sheet.
-        await vi.waitFor(() => expect(cleaned.drop).toHaveBeenCalledTimes(1));
-        expect(cleaned.keep).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(cleaned.remove).toHaveBeenCalledTimes(1));
     });
 
     test('closing the sheet after Share for the photo itself lets the share go ahead, as it always has', async () => {
@@ -638,7 +686,7 @@ describe('Remove location and camera details', () => {
                 sending = resolve;
             });
             bound.signal?.throwIfAborted();
-            return {};
+            return { listed: true };
         });
         const view = open(photo);
         await pickSam();
@@ -647,7 +695,7 @@ describe('Remove location and camera details', () => {
         view.unmount();
         expect(bound!.signal?.aborted ?? false).toBe(false);
         sending();
-        await expect(share.mock.results[0]!.value).resolves.toEqual({});
+        await expect(share.mock.results[0]!.value).resolves.toEqual({ listed: true });
         expect(cleanForSharing).not.toHaveBeenCalled();
     });
 
@@ -664,8 +712,8 @@ describe('Remove location and camera details', () => {
         );
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
-        await vi.waitFor(() => expect(cleaned.keep).toHaveBeenCalledTimes(1));
-        expect(cleaned.drop).not.toHaveBeenCalled();
+        expect(await screen.findByText('IMG_0001 (cleaned).jpg')).toBeVisible();
+        expect(cleaned.remove).not.toHaveBeenCalled();
         await vi.waitFor(() =>
             expect(said).toHaveBeenCalledWith(
                 expect.objectContaining({
@@ -694,8 +742,8 @@ describe('Remove location and camera details', () => {
             await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
         );
         fireEvent.click(await screen.findByRole('button', { name: /New link/ }));
-        await vi.waitFor(() => expect(cleaned.keep).toHaveBeenCalledTimes(1));
-        expect(cleaned.drop).not.toHaveBeenCalled();
+        expect(await screen.findByText('IMG_0001 (cleaned).jpg')).toBeVisible();
+        expect(cleaned.remove).not.toHaveBeenCalled();
         // The sheet becomes the copy's, its link listed as made.
         expect(await screen.findByText('IMG_0001 (cleaned).jpg')).toBeVisible();
     });
@@ -707,5 +755,301 @@ describe('Remove location and camera details', () => {
         );
         expect(screen.queryByRole('radio')).toBeNull();
         expect(screen.getByText(/“IMG_0002 \(cleaned\)\.jpg”, beside the original/)).toBeVisible();
+    });
+});
+
+/*
+ * The same option for a family folder's photo (docs/editing-design.md, "As built: cleaned share
+ * copies"): the photo is the family's, so the question before a replacement names the family and
+ * whoever any member shared it with, which this person's own sharing knows nothing of.
+ */
+describe('Remove location and camera details in a family folder', () => {
+    const familyPhoto = { ...photo, workspaceId: FAMILY_WS } as DriveNode;
+    const priya = { id: 's-priya', role: 'viewer', grantee: { id: 'p2', name: 'Priya Nair' } };
+    const checkbox = () =>
+        screen.findByRole('checkbox', { name: 'Remove location and camera details' });
+    beforeEach(() => {
+        share.mockReset().mockResolvedValue({ listed: true });
+        createLink.mockClear();
+        granteeKeys
+            .mockReset()
+            .mockResolvedValue({ userId: SAM, encryptionPublicKey: 'x', kemPublicKey: 'k' });
+        links.mockReset().mockResolvedValue([]);
+        nodeShares.mockReset().mockResolvedValue([]);
+        // This person has shared nothing: what others in the family shared is not here.
+        mine.mockReset().mockResolvedValue({ shares: [], links: [] });
+        familyAccess.mockReset().mockReturnValue({ writable: true, waiting: false });
+        cleanForSharing.mockClear();
+        cleaned.remove.mockReset().mockResolvedValue('gone');
+        mayShareNow.mockReset().mockResolvedValue(true);
+    });
+    async function pressShare() {
+        const field = await screen.findByRole('combobox', { name: 'Add people' });
+        fireEvent.pointerDown(field);
+        fireEvent.click(await screen.findByRole('option', { name: /Sam Okafor/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    }
+    async function askToReplace() {
+        open(familyPhoto);
+        fireEvent.click(await checkbox());
+        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        await pressShare();
+        return screen.findByText(/deleted for good/);
+    }
+
+    test('replacing names the family first, then who another member shared it or a folder above it with', async () => {
+        // Shared by someone else in the family, on the folder the photo is in; a link at the top.
+        nodeShares.mockImplementation(async (at) => (at.id === 'holiday' ? [priya] : []));
+        links.mockImplementation(async (at) =>
+            at?.id === 'root' ? [{ ...LINK_BASE, nodeId: 'root' }] : [],
+        );
+        const question = await askToReplace();
+        await vi.waitFor(() =>
+            expect(question).toHaveTextContent(
+                'Everyone in Okafor family, Priya Nair and anyone with a link could already have opened or kept it.',
+            ),
+        );
+        expect(question).not.toHaveTextContent('couldn’t check');
+    });
+
+    test('what couldn’t be read is said, and the family is still named', async () => {
+        nodeShares.mockImplementation(async (at) => {
+            if (at.id === 'holiday') throw new Error('No network.');
+            return [];
+        });
+        const question = await askToReplace();
+        await vi.waitFor(() =>
+            expect(question).toHaveTextContent(
+                'HushOS couldn’t check who else could already have it. Everyone in Okafor family could already have opened or kept it.',
+            ),
+        );
+    });
+
+    test('the default makes a copy without asking who has the original, and shares that', async () => {
+        open(familyPhoto);
+        fireEvent.click(await checkbox());
+        await pressShare();
+        expect(await screen.findByText('IMG_0001 (cleaned).jpg')).toBeVisible();
+        expect(cleaned.remove).not.toHaveBeenCalled();
+        expect(cleanForSharing.mock.calls[0]![1]).toMatchObject({ mode: 'copy' });
+        expect(share.mock.calls[0]![0]).toBe(copy);
+        expect(share.mock.calls[0]![3]).toMatchObject({ versionId: 'v-copy' });
+        expect(screen.queryByText(/could already have opened or kept it/)).toBeNull();
+    });
+
+    test('a copy that was shared but not listed is kept: it opens now, and sharing it again fixes it', async () => {
+        share.mockResolvedValue({ listed: false });
+        open(familyPhoto);
+        fireEvent.click(await checkbox());
+        await pressShare();
+        expect(await screen.findByText('IMG_0001 (cleaned).jpg')).toBeVisible();
+        expect(cleaned.remove).not.toHaveBeenCalled();
+    });
+
+    test('withdrawn while it is on, Share still never sends the photo as it is', async () => {
+        const view = open(familyPhoto);
+        fireEvent.click(await checkbox());
+        // A key change reaches the folder while the sheet is open.
+        familyAccess.mockReturnValue({ writable: true, waiting: true });
+        await pressShare();
+        await vi.waitFor(() => expect(cleanForSharing).toHaveBeenCalledTimes(1));
+        expect(await screen.findByText('IMG_0001 (cleaned).jpg')).toBeVisible();
+        expect(cleaned.remove).not.toHaveBeenCalled();
+        for (const [target] of share.mock.calls) expect(target).not.toMatchObject({ id: photo.id });
+        view.unmount();
+    });
+
+    test('is not offered where nothing may be saved beside the photo', async () => {
+        for (const access of [
+            { writable: false, waiting: false },
+            { writable: true, waiting: true },
+        ]) {
+            familyAccess.mockReturnValue(access);
+            const view = open(familyPhoto);
+            expect(await screen.findByText('Who can open this?')).toBeVisible();
+            expect(
+                screen.queryByRole('checkbox', { name: 'Remove location and camera details' }),
+            ).toBeNull();
+            view.unmount();
+        }
+    });
+});
+
+/*
+ * What becomes of the cleaned copy, and of the photo, whatever happens to the sheet or the server: a
+ * share that was made never loses its file, one that wasn't leaves nothing that is still only the
+ * maker's, and the photo itself is never sent for a copy that was asked for.
+ */
+describe('a cleaned copy whose share didn’t go as asked', () => {
+    const familyPhoto = { ...photo, workspaceId: FAMILY_WS } as DriveNode;
+    const option = { name: 'Remove location and camera details' };
+    beforeEach(() => {
+        share.mockReset().mockResolvedValue({ listed: true });
+        createLink.mockClear();
+        granteeKeys
+            .mockReset()
+            .mockResolvedValue({ userId: SAM, encryptionPublicKey: 'x', kemPublicKey: 'k' });
+        links.mockReset().mockResolvedValue([]);
+        nodeShares.mockReset().mockResolvedValue([]);
+        mine.mockReset().mockResolvedValue({ shares: [], links: [] });
+        familyAccess.mockReset().mockReturnValue({ writable: true, waiting: false });
+        cleanForSharing.mockClear();
+        cleaned.remove.mockReset().mockResolvedValue('gone');
+        mayShareNow.mockReset().mockResolvedValue(true);
+    });
+    async function pickSam() {
+        const field = await screen.findByRole('combobox', { name: 'Add people' });
+        fireEvent.pointerDown(field);
+        fireEvent.click(await screen.findByRole('option', { name: /Sam Okafor/ }));
+    }
+    async function shareCleaned(node: DriveNode = photo) {
+        const view = open(node);
+        fireEvent.click(await screen.findByRole('checkbox', option));
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        return view;
+    }
+    /* The request goes out, then answers as told. */
+    const answer = (outcome: () => Promise<{ listed: boolean }>) =>
+        share.mockImplementationOnce(async (...args: unknown[]) => {
+            (args[3] as Bound).onSend?.();
+            return outcome();
+        });
+
+    test('closing the sheet once the share went out keeps the copy: its answer decides', async () => {
+        let made!: () => void;
+        answer(() => new Promise((resolve) => (made = () => resolve({ listed: true }))));
+        const view = await shareCleaned(familyPhoto);
+        await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+        view.unmount();
+        made();
+        await vi.waitFor(() => expect(share.mock.results[0]!.type).toBe('return'));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(cleaned.remove).not.toHaveBeenCalled();
+    });
+
+    test('an answer that never says whether it was shared keeps the copy, and says so', async () => {
+        answer(() => Promise.reject(new TypeError('Failed to fetch')));
+        await shareCleaned();
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            'HushOS couldn’t tell whether “IMG_0001 (cleaned).jpg” was shared, so it was kept. Check who can open it.',
+        );
+        expect(cleaned.remove).not.toHaveBeenCalled();
+    });
+
+    test('a share the server refused takes the copy back, unless someone changed it since', async () => {
+        const refused = () => Promise.reject(new DriveApiError('Changed since.', 'stale', 409));
+        answer(refused);
+        const view = await shareCleaned();
+        expect(await screen.findByRole('alert')).toHaveTextContent(/^Changed since\.$/);
+        expect(cleaned.remove).toHaveBeenCalledTimes(1);
+        view.unmount();
+        cleaned.remove.mockResolvedValueOnce('changed');
+        answer(refused);
+        await shareCleaned();
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            'Changed since. “IMG_0001 (cleaned).jpg” was changed or shared by someone else meanwhile, so it was kept.',
+        );
+    });
+
+    test('a photo renamed under the sheet until nothing says it is one is never shared as it is', async () => {
+        // Its type is "some bytes": only its name said JPEG.
+        const generic = {
+            ...photo,
+            metadata: { mime: 'application/octet-stream' },
+        } as unknown as DriveNode;
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const sheet = (node: DriveNode) => (
+            <QueryClientProvider client={client}>
+                <ShareDialog node={node} open onOpenChange={vi.fn()} />
+            </QueryClientProvider>
+        );
+        const view = render(sheet(generic));
+        fireEvent.click(await screen.findByRole('checkbox', option));
+        // Someone else in the folder renames it while the sheet is open.
+        view.rerender(sheet({ ...generic, name: 'IMG_0001' } as DriveNode));
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            'Location and camera details can’t be removed from “IMG_0001” now, so nothing was shared. Turn the option off to share it as it is.',
+        );
+        fireEvent.click(screen.getByRole('button', { name: /New link/ }));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(share).not.toHaveBeenCalled();
+        expect(createLink).not.toHaveBeenCalled();
+        expect(cleanForSharing).not.toHaveBeenCalled();
+        // Only switching it off shares the photo as it is.
+        fireEvent.click(screen.getByRole('checkbox', option));
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+    });
+
+    test('nothing is made or deleted once the family no longer lets this person share', async () => {
+        mayShareNow.mockResolvedValue(false);
+        const view = await shareCleaned(familyPhoto);
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            'Your family’s managers haven’t turned on sharing for you.',
+        );
+        view.unmount();
+        // The same at the question before a replacement.
+        open(familyPhoto);
+        fireEvent.click(await screen.findByRole('checkbox', option));
+        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        const replace = await screen.findByRole('button', { name: 'Replace and delete' });
+        await vi.waitFor(() => expect(replace).toBeEnabled());
+        fireEvent.click(replace);
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            'Your family’s managers haven’t turned on sharing for you.',
+        );
+        expect(cleanForSharing).not.toHaveBeenCalled();
+        expect(share).not.toHaveBeenCalled();
+    });
+
+    test('the question before a replacement counts only answers from when it was asked', async () => {
+        // Read a moment ago, by Info say: nobody. Another member has shared the folder since.
+        const client = new QueryClient({
+            defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
+        });
+        client.setQueryData(['drive', 'shares', 'holiday'], []);
+        client.setQueryData(['drive', 'links', 'holiday'], []);
+        let shared!: (value: unknown[]) => void;
+        nodeShares.mockImplementation((at) =>
+            at.id === 'holiday'
+                ? new Promise((resolve) => (shared = resolve))
+                : Promise.resolve([]),
+        );
+        render(
+            <QueryClientProvider client={client}>
+                <ShareDialog node={familyPhoto} open onOpenChange={vi.fn()} />
+            </QueryClientProvider>,
+        );
+        fireEvent.click(await screen.findByRole('checkbox', option));
+        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        const question = await screen.findByText(/deleted for good/);
+        await vi.waitFor(() => expect(shared).toBeDefined());
+        expect(question).toHaveTextContent('Checking who could already have it.');
+        expect(screen.getByRole('button', { name: 'Replace and delete' })).toBeDisabled();
+        shared([{ id: 's', role: 'viewer', grantee: { id: 'p2', name: 'Priya Nair' } }]);
+        await vi.waitFor(() =>
+            expect(question).toHaveTextContent(
+                'Everyone in Okafor family and Priya Nair could already have opened or kept it.',
+            ),
+        );
+    });
+});
+
+describe('who could already have it, in words', () => {
+    test('a family counts as one name and is never among the others', () => {
+        const family = 'Everyone in Okafor family';
+        expect(alreadyOpened([], false, family)).toBe(
+            'Everyone in Okafor family could already have opened or kept it.',
+        );
+        expect(alreadyOpened(['Ana', 'Lee', 'Sam'], true, family)).toBe(
+            'Everyone in Okafor family, Ana, 2 others and anyone with a link could already have opened or kept it.',
+        );
     });
 });

@@ -38,6 +38,8 @@ export type FamilyArea = {
     rotation: { targetEpoch: number } | null;
     /* Members as the server names them, by user id: a name always goes with its email. */
     members: Record<string, { name: string; email: string | null }>;
+    /* Whether the family's sharing setting lets this person share from its folders (design 1). */
+    mayShare: boolean;
     /* Checks the family again: what a "keys changed" folder needs before it is written. */
     recheck: () => void;
 };
