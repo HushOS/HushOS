@@ -292,7 +292,11 @@ const read = (dir: string) =>
 const seeds = readdirSync(fixtures)
     .filter((name) => (tar ? /\.(tar|tar\.gz|tgz)$/.test(name) : name.endsWith('.zip')))
     .map((name) => new Uint8Array(readFileSync(join(fixtures, name))));
-const replayed = read(corpus);
+// run.ts copies the fixtures into the corpus as seeds: each is compared once, as a fixture.
+const known = new Set(seeds.map((bytes) => createHash('sha1').update(bytes).digest('hex')));
+const replayed = read(corpus).filter(
+    (bytes) => !known.has(createHash('sha1').update(bytes).digest('hex')),
+);
 
 /* A verdict as a person reads it: each entry's outcome by its words. */
 const judged = (verdict: unknown) =>

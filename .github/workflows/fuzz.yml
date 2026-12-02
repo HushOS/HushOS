@@ -70,16 +70,18 @@ jobs:
                       esac
                   done < "$RUNNER_TEMP/files"
                   echo "fuzz=$fuzz" >> "$GITHUB_OUTPUT"
-                  echo "fuzz smoke and differential: $fuzz"
+                  echo "fuzz replay and differential: $fuzz"
 
-    # On a pull request: every target for 30 s per engine, one job per engine (about ten
-    # minutes each, side by side).
-    smoke:
-        name: Fuzz smoke (${{ matrix.engine }})
+    # On a pull request: every target built and its seeds run once, one job per engine, without
+    # fuzzing. That catches a harness that no longer builds and a seed that crashes or diverges.
+    # Thirty seconds of fuzzing per target here (twelve minutes a job) never found anything in
+    # 275 runs; what fuzzing finds, it finds in the nightly's ten minutes a target.
+    replay:
+        name: Fuzz replay (${{ matrix.engine }})
         needs: changes
         if: needs.changes.outputs.fuzz == 'true'
         runs-on: ubuntu-latest
-        timeout-minutes: 30
+        timeout-minutes: 20
         strategy:
             fail-fast: false
             matrix:
@@ -112,8 +114,8 @@ jobs:
               if: matrix.engine == 'js'
               with:
                   node-version: 24
-            - name: Fuzz every target for 30 s
-              run: bun run fuzz ${{ matrix.engine }} all --time 30
+            - name: Run every target's seeds once
+              run: bun run fuzz ${{ matrix.engine }} all --replay
             - name: Keep crash inputs
               if: failure()
               uses: actions/upload-artifact@v7
@@ -271,3 +273,44 @@ jobs:
             - name: Fail on a finding
               if: steps.rust.outcome == 'failure' || steps.js.outcome == 'failure' || steps.differential.outcome == 'failure'
               run: exit 1
+
+    # Nothing waits for the nightly, so a failing night is reported, and privately (SECURITY.md):
+    # a draft security advisory only maintainers see, one for every failing night after it
+    # until it is closed. The run says only that it failed: a setup failure leaves no findings,
+    # and a finding's inputs are in its fuzz-findings artifact. The default token cannot write
+    # advisories, so FUZZ_REPORT_TOKEN is a fine-grained token with "Repository security
+    # advisories: write" on this repository; without it this job fails and says so.
+    report:
+        name: Report a failing night
+        needs: nightly
+        if: >-
+            always() && needs.nightly.result == 'failure' &&
+            (github.event_name == 'schedule' || github.ref == 'refs/heads/main')
+        runs-on: ubuntu-latest
+        concurrency:
+            group: ${{ github.workflow }}-report
+            queue: max
+        steps:
+            - name: Open or update the draft advisory
+              env:
+                  GH_TOKEN: ${{ secrets.FUZZ_REPORT_TOKEN }}
+                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+              run: |
+                  if [ -z "$GH_TOKEN" ]; then
+                      echo "::error title=Not reported::The FUZZ_REPORT_TOKEN secret is not set, so this failing night has no advisory. $RUN_URL"
+                      exit 1
+                  fi
+                  summary="Nightly fuzzing failed on main"
+                  line="- $(date -u +%F): $GITHUB_SHA, $RUN_URL"
+                  number=$(gh api "repos/$GITHUB_REPOSITORY/security-advisories?state=draft&per_page=100" \
+                      --jq "[.[] | select(.summary == \"$summary\")][0].ghsa_id // empty")
+                  if [ -n "$number" ]; then
+                      description=$(gh api "repos/$GITHUB_REPOSITORY/security-advisories/$number" --jq .description)
+                      jq -n --arg d "$description"$'\n'"$line" '{description: $d}' |
+                          gh api --method PATCH "repos/$GITHUB_REPOSITORY/security-advisories/$number" --input - > /dev/null
+                  else
+                      description="Untriaged: a nightly fuzz run failed. A failing target's crash or diverging inputs are in its fuzz-findings artifact; a run that failed before fuzzing has none. CONTRIBUTING.md (Fuzzing, Triage a finding) says how to reproduce them. Close this advisory once triaged, and open a public issue only if the cause is not a vulnerability."$'\n\n'"Failing nights:"$'\n'"$line"
+                      jq -n --arg s "$summary" --arg d "$description" \
+                          '{summary: $s, description: $d, vulnerabilities: [{package: {ecosystem: "other", name: "hushos"}}]}' |
+                          gh api --method POST "repos/$GITHUB_REPOSITORY/security-advisories" --input - --jq .html_url
+                  fi

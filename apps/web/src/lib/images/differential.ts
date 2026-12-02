@@ -173,11 +173,15 @@ const seeds = location
           // The last extent past the file's end.
           heifWith([{ id: 2, describes: 1, text: 'SHORT' }], 64),
       ];
-const replayed = existsSync(corpus)
-    ? readdirSync(corpus)
-          .filter((name) => !name.startsWith('.'))
-          .map((name) => new Uint8Array(readFileSync(join(corpus, name))))
-    : [];
+// run.ts copies the fixtures into the corpus as seeds: each is compared once, as a seed.
+const known = new Set(seeds.map((bytes) => createHash('sha1').update(bytes).digest('hex')));
+const replayed = (
+    existsSync(corpus)
+        ? readdirSync(corpus)
+              .filter((name) => !name.startsWith('.'))
+              .map((name) => new Uint8Array(readFileSync(join(corpus, name))))
+        : []
+).filter((bytes) => !known.has(createHash('sha1').update(bytes).digest('hex')));
 
 let compared = 0;
 let found = 0;

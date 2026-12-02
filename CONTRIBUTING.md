@@ -728,6 +728,7 @@ bun run fuzz:rust accept --time 120   # one target, one engine
 bun run fuzz:js roster
 bun run fuzz:diff
 bun run fuzz all roster --merge       # minimise a corpus (-merge=1), as CI does before caching it
+bun run fuzz all all --replay         # build every target and run its seeds once, as pull requests do
 ```
 
 - Runs are sequential, one fuzzer process at a time (`-jobs=1 -workers=1`, `CARGO_BUILD_JOBS=8`, `-rss_limit_mb=2048`).
@@ -746,9 +747,9 @@ A crash lands in `crates/hushos-core/fuzz/artifacts/<target>/` or `packages/cryp
 
 ### In CI
 
-- `.github/workflows/fuzz.yml` runs on pull requests that touch either twin: every target for 30 s per engine, plus the differential.
-- Every night it runs each target for 10 minutes per engine, on a corpus cached from the night before (minimised before it is saved).
-- Crash and diverging inputs are uploaded as artifacts.
+- `.github/workflows/fuzz.yml` runs on pull requests that touch either twin: every target built and its seeds run once per engine (`--replay`), plus the differential. Pull requests do not fuzz: 30 s a target never found anything there.
+- Every night it fuzzes each target for 10 minutes per engine, on a corpus cached from the night before (minimised before it is saved).
+- Crash and diverging inputs are uploaded as artifacts. A failing night opens a draft security advisory, "Nightly fuzzing failed on main", seen only by maintainers (or adds the night to the open draft). Triage it there; a public issue only once the cause is known not to be a vulnerability.
 - The `Rust core tests` job in `ci.yml` runs `cargo test -p hushos-core` when `crates/`, the Cargo files or `packages/crypto` change.
 
 ## Component playground
