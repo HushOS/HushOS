@@ -148,7 +148,7 @@ struct ImageEditorScreen: View {
     var body: some View {
         NavigationStack {
             content
-                .safeAreaInset(edge: .top, spacing: 0) { verdictBelow }
+                .safeAreaInset(edge: .top, spacing: 0) { verdict }
                 .navigationTitle((marked ?? shown).name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbar }
@@ -261,31 +261,25 @@ struct ImageEditorScreen: View {
 
     // MARK: Screen
 
-    /*
-     * The name and, under it, the verdict on the version read (the viewer's marks, as the text editor shows them): the
-     * row it was read from, moved on only by a save whose row lists the version it published. An Unverified or
-     * unchecked image stays marked while it is edited and signed again.
-     */
     private var header: some View {
-        let row = marked ?? shown
-        return VStack(spacing: 1) {
-            // Its end too: "IMG_0001.heic" and "IMG_0002.heic" start alike.
-            Text(row.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1).truncationMode(.middle)
-                // Only where it is crowded: there a larger name would show less of itself.
-                .dynamicTypeSize(...(crowded ? DynamicTypeSize.large : .accessibility5))
-                .accessibilityShowsLargeContentViewer { Text(row.name) }
-            if !crowded { verdict(row) }
-        }
-        // Beside larger buttons on a phone: a header asking for more than the room left is dropped, not shortened.
-        .frame(width: crowded ? 72 : nil)
-        .padding(.horizontal, crowded ? 0 : Alpine.Space.s2)
+        let name = (marked ?? shown).name
+        // Its end too: "IMG_0001.heic" and "IMG_0002.heic" start alike.
+        return Text(name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1).truncationMode(.middle)
+            // Only where it is crowded: there a larger name would show less of itself.
+            .dynamicTypeSize(...(crowded ? DynamicTypeSize.large : .accessibility5))
+            .accessibilityShowsLargeContentViewer { Text(name) }
+            // Beside larger buttons on a phone: a header asking for more than the room left is dropped, not shortened.
+            .frame(width: crowded ? 72 : nil)
+            .padding(.horizontal, crowded ? 0 : Alpine.Space.s2)
     }
 
-    /* The verdict on the version read, where the header has no room for it: a line of its own under the bar, at the reader's size. */
-    @ViewBuilder private var verdictBelow: some View {
-        if crowded {
-            verdict(marked ?? shown).frame(maxWidth: .infinity).padding(.horizontal, Alpine.Space.s4).background(Alpine.ground)
-        }
+    /*
+     * The verdict on the version read (the viewer's marks), on a line of its own under the bar: between the bar's buttons it
+     * was cut, and "Added… erified" reads as verified. It is of the row it was read from, moved on only by a save whose row
+     * lists the version it published: an Unverified or unchecked image stays marked while it is edited and signed again.
+     */
+    private var verdict: some View {
+        verdict(marked ?? shown).frame(maxWidth: .infinity).padding(.horizontal, Alpine.Space.s4).background(Alpine.ground)
     }
 
     @ViewBuilder private func verdict(_ row: Opened) -> some View {
@@ -295,7 +289,9 @@ struct ImageEditorScreen: View {
             Text(saved.line).font(.caption).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         } else if let seen = store.seenBy(of: row) {
-            Text("Added by \(seen.shown) · Not verified").font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(crowded ? nil : 1).truncationMode(.middle)
+            // "Not verified" whole on one line, however long the name before it.
+            Text("Added by \(seen.shown) · Not\u{a0}verified").font(.caption).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
