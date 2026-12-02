@@ -44,13 +44,14 @@ extension OnFakeDrive {
             }
         }
 
-        private func who(_ vault: Vault, _ file: Opened) -> @MainActor () async -> ImageEditing.Audience {
-            { (try? await vault.sharingNow(of: file, firstName: { $0.name })) ?? .unknown }
+        /* What the server says now: who can open the file as it lists it, and `versions`. */
+        private func now(_ vault: Vault, _ file: Opened, versions: [String] = ["opened"]) -> ImageDecisions.Ask {
+            { .init(audience: (try? await vault.sharingNow(of: file, firstName: { $0.name })) ?? .unknown, versions: versions) }
         }
 
         private func editor() -> ImageDecisions {
             let editor = ImageDecisions()
-            editor.state = ImageSaveState(heic: false, hasLocation: true)
+            editor.state = .on()
             editor.list.remove(true)
             return editor
         }
@@ -73,7 +74,7 @@ extension OnFakeDrive {
             #expect(try await vault.sharingNow(of: file, firstName: { $0.name }) == .init(shared: true, who: "Anyone with the link"))
             let editor = editor()
             var steps: [ImageDecisions.Step] = []
-            editor.save(who: who(vault, file)) { steps.append($0) }
+            editor.save(over: "opened", ask: now(vault, file)) { steps.append($0) }
             try await until { !steps.isEmpty }
             #expect(steps == [.ask(.init(reason: .location, who: "Anyone with the link", onTopOf: nil))])
         }
@@ -86,7 +87,7 @@ extension OnFakeDrive {
             link([], on: server, late: late)
             let editor = editor()
             var steps: [ImageDecisions.Step] = []
-            editor.save(who: who(vault, file)) { steps.append($0) }
+            editor.save(over: "opened", ask: now(vault, file)) { steps.append($0) }
             try await until { late.waiting }
             // The save is about this edit: nothing changes it meanwhile.
             editor.list.remove(false)
@@ -98,7 +99,7 @@ extension OnFakeDrive {
             link([], on: server)
             editor.list.add(.rotate(turns: 1))
             #expect(editor.list.operations.count == 1)
-            editor.save(who: who(vault, file)) { steps.append($0) }
+            editor.save(over: "opened", ask: now(vault, file)) { steps.append($0) }
             try await until { !steps.isEmpty }
             try await Task.sleep(for: .milliseconds(300))
             #expect(steps == [.version(onTopOf: nil)])
@@ -111,12 +112,12 @@ extension OnFakeDrive {
             link([], on: server)
             let editor = editor()
             var steps: [ImageDecisions.Step] = []
-            editor.save(who: who(vault, file)) { steps.append($0) }
+            editor.save(over: "opened", ask: now(vault, file)) { steps.append($0) }
             try await until { !steps.isEmpty }
             // That save came back stale; the list is still held for the choices.
             let late = Late()
             link([server.g], on: server, late: late)
-            editor.saveOnTop(of: "theirs", after: .version, who: who(vault, file)) { steps.append($0) }
+            editor.saveOnTop(of: "theirs", after: .version, ask: now(vault, file, versions: ["theirs", "opened"])) { steps.append($0) }
             try await until { late.waiting }
             editor.list.remove(false)
             #expect(editor.asking && editor.list.removeDetails)
@@ -125,28 +126,32 @@ extension OnFakeDrive {
             #expect(steps == [.version(onTopOf: nil), .ask(.init(reason: .location, who: "Anyone with the link", onTopOf: "theirs"))])
             #expect(editor.list.asking == Self.removing)
             // Replace and delete was confirmed before the stale answer: its confirmation again, whoever can open it.
-            editor.saveOnTop(of: "theirs", after: .replace(.redaction), who: { .init(shared: false, who: nil) }) { steps.append($0) }
+            editor.saveOnTop(of: "theirs", after: .replace(.redaction), ask: { .init(audience: .init(shared: false, who: nil), versions: nil) }) { steps.append($0) }
             try await until { steps.count == 3 }
             #expect(steps.last == .confirm(.init(reason: .redaction, who: nil, onTopOf: "theirs")))
         }
 
         /*
-         * The location settled (a new file without it), then someone else saves that file and shares it: their version is
-         * behind Save on top, so it asks, though this session has nothing left to ask about.
+         * The location settled (a new file without it), then someone else saves that file: their version is in its history,
+         * so the next save asks, on top of it, or over this session's own once they restored that.
          */
-        @Test func saveOnTopAsksAboutTheirVersionWhateverWasSettledBefore() async throws {
+        @Test func theirVersionIsAskedAboutWhateverWasSettledBefore() async throws {
             let server = try FakeDrive()
             let (vault, file) = try await ready(server)
             link([server.g], on: server)
             let editor = editor()
-            editor.state.landed(editor.list.edit, .newFile)
+            editor.state.landed(editor.list.edit, as: "mine", .newFile)
             editor.list.add(.rotate(turns: 1))
             var steps: [ImageDecisions.Step] = []
-            editor.save(who: who(vault, file)) { steps.append($0) }
-            #expect(steps == [.version(onTopOf: nil)])
-            editor.saveOnTop(of: "theirs", after: .version, who: who(vault, file)) { steps.append($0) }
+            editor.save(over: "mine", ask: now(vault, file, versions: ["mine"])) { steps.append($0) }
+            try await until { !steps.isEmpty }
+            editor.saveOnTop(of: "theirs", after: .version, ask: now(vault, file, versions: ["theirs", "mine"])) { steps.append($0) }
             try await until { steps.count == 2 }
-            #expect(steps.last == .ask(.init(reason: .location, who: "Anyone with the link", onTopOf: "theirs")))
+            editor.list.answered()
+            editor.save(over: "mine", ask: now(vault, file, versions: ["theirs", "mine"])) { steps.append($0) }
+            try await until { steps.count == 3 }
+            let who = "Anyone with the link"
+            #expect(steps == [.version(onTopOf: nil), .ask(.init(reason: .location, who: who, onTopOf: "theirs")), .ask(.init(reason: .location, who: who, onTopOf: nil))])
         }
 
         /* No answer is possibly shared: asked, never a plain version. */
@@ -156,7 +161,7 @@ extension OnFakeDrive {
             server.intercept = { @Sendable _, parts, _ in parts.suffix(2) == ["shares", "mine"] ? (500, ["message": "down"]) : nil }
             let editor = editor()
             var steps: [ImageDecisions.Step] = []
-            editor.save(who: who(vault, file)) { steps.append($0) }
+            editor.save(over: "opened", ask: now(vault, file)) { steps.append($0) }
             try await until { !steps.isEmpty }
             #expect(steps == [.ask(.init(reason: .location, who: ImageEditing.peopleWhoCanOpen, onTopOf: nil))])
         }

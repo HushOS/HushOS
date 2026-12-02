@@ -265,7 +265,7 @@ async function edit(input: EditInput, context: ToolContext): Promise<EditSummary
                     exif,
                     ops: input.ops,
                     removeDetails: input.removeDetails,
-                    motion,
+                    motion: motion && !input.still,
                     format,
                     maxPixels: input.maxPixels,
                     thumbnail: input.thumbnail,

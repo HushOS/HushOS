@@ -12,8 +12,8 @@ import {
 
 /*
  * The image editor's overflow, beside Save: Remove location and camera details, its check the one
- * place that shows it is on, and above it a line where there is something to say (`note`): what Save
- * makes of a HEIC, which the message after the save says again by name, or why a motion photo's
+ * place that shows it is on, and above it a line for each thing there is to say (`notes`): what Save
+ * makes of a HEIC, which the message after the save says again by name, and why a motion photo's
  * details stay (`removable`).
  */
 
@@ -24,14 +24,14 @@ export function ImageEditorMore({
     onRemoveDetails,
     disabled,
     removable,
-    note,
+    notes,
 }: {
     removeDetails: boolean;
     onRemoveDetails: (remove: boolean) => void;
     /* A save is asked about or on its way: the menu closes, and its check stays as that save has it. */
     disabled: boolean;
     removable: boolean;
-    note: string | null;
+    notes: readonly string[];
 }) {
     const [open, setOpen] = useState(false);
     if (open && disabled) setOpen(false);
@@ -52,7 +52,9 @@ export function ImageEditorMore({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-auto max-w-[calc(100vw-2rem)]">
                 <DropdownMenuGroup>
-                    {note && <DropdownMenuLabel>{note}</DropdownMenuLabel>}
+                    {notes.map((note) => (
+                        <DropdownMenuLabel key={note}>{note}</DropdownMenuLabel>
+                    ))}
                     <DropdownMenuCheckboxItem
                         checked={removeDetails}
                         onCheckedChange={onRemoveDetails}

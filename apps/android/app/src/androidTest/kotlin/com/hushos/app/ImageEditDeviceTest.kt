@@ -205,6 +205,32 @@ class ImageEditDeviceTest {
         assertEquals(96 to 64, read(made.bytes).let { it.width to it.height })
     }
 
+    /* Everything a file holds, a PNG's deflated profile as it was. */
+    private fun open(bytes: ByteArray): ByteArray {
+        val png = if (ImageEditing.kind(bytes) == ImageEditing.Kind.PNG) bytes.indexOf("iCCP") else -1
+        if (png < 0) return bytes
+        val length = java.nio.ByteBuffer.wrap(bytes, png - 4, 4).int
+        // A name, its end and the compression's kind before the zlib stream.
+        val from = (png + 4 until png + 4 + length).first { bytes[it] == 0.toByte() } + 2
+        return bytes + java.util.zip.InflaterInputStream(bytes.copyOfRange(from, png + 4 + length).inputStream()).readBytes()
+    }
+
+    private fun ByteArray.indexOf(text: String) = String(this, Charsets.ISO_8859_1).indexOf(text)
+
+    /*
+     * A profile says how long it is, and what a file holds after it is no part of it (make_details.py: a marker after the
+     * profile's end, or after a profile that says it is longer). Fails if an encoder carried the source's profile over whole.
+     */
+    @Test
+    fun nothingAfterAProfileIsWritten() {
+        for (kind in listOf("jpg", "png", "webp")) for (end in listOf("after", "longer")) {
+            val source = source("details/profile-$end.$kind")
+            assertTrue("$kind $end", open(source).has("HushMarker:51.507361"))
+            for (removeDetails in listOf(true, false)) for (operations in listOf(emptyList(), listOf(ImageEditOp.Rotate(2u))))
+                assertFalse("$kind $end", open(render(source, operations, removeDetails).bytes).has("HushMarker:51.507361"))
+        }
+    }
+
     private val details = JSONObject(String(asset("edit/details/details.json")))
 
     /*

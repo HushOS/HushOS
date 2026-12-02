@@ -10,7 +10,9 @@ import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.ui.sharing.sharingNow
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -43,10 +45,26 @@ class ImageEditSaveTest {
     private lateinit var everyone: String
     private lateinit var photo: Opened
 
-    /* The next answer about what is shared, held by the server until the test lets it go. */
-    private fun held() = CountDownLatch(1).also { answer ->
-        server.beforeAnswer = { _, path -> if (path == "drive/shares/mine") answer.await(20, TimeUnit.SECONDS) }
+    /* The next answer about what is shared, held by the server until the test lets it go, once the request is there. */
+    private inner class Held {
+        private val reached = CountDownLatch(1)
+        private val answer = CountDownLatch(1)
+
+        init {
+            server.beforeAnswer = { _, path ->
+                if (path == "drive/shares/mine") {
+                    reached.countDown()
+                    answer.await(20, TimeUnit.SECONDS)
+                }
+            }
+        }
+
+        fun waitUntilAsked() = assertTrue("the server was never asked", reached.await(20, TimeUnit.SECONDS))
+        fun letGo() = answer.countDown()
     }
+
+    /* Everything the editor started has ended, the request held above with it: what was going to happen has. */
+    private fun ended() = eventually("the editor's work never ended") { scope.coroutineContext.job.children.none() }
 
     private val asked get() = synchronized(server.requests) { server.requests.count { it.endsWith("/shares/mine") } }
 
@@ -79,11 +97,13 @@ class ImageEditSaveTest {
     /* The vault the app is on, and how often the editor said its session was refused. */
     private var current: Vault? = null
     private var refused = 0
+    private lateinit var scope: CoroutineScope
 
     /* An editor open on the photo, its location and camera details to be removed. */
     private fun editing(file: Opened = photo): ImageEdit {
         current = vault
-        val edit = ImageEdit(file, RuntimeEnvironment.getApplication(), UnconfinedScopes.create(), vault, current = { current },
+        scope = UnconfinedScopes.create()
+        val edit = ImageEdit(file, RuntimeEnvironment.getApplication(), scope, vault, current = { current },
             sharing = { asking, about -> withContext(Dispatchers.IO) { asking.sharingNow(about) } }, saved = {}, refused = { refused += 1 })
         edit.load()
         eventually("the editor never opened the photo: ${edit.phase}") { edit.phase != ImageEdit.Phase.Loading }
@@ -113,16 +133,17 @@ class ImageEditSaveTest {
     fun aCloseWhileWhoCanOpenItIsAskedLeavesNothingThatSaves() {
         val edit = editing()
         val before = version()
-        val answer = held()
+        val answer = Held()
         edit.save()
+        answer.waitUntilAsked()
         assertTrue(edit.busy)
         // Held as it is: the save is about this edit.
         edit.remove(false)
         assertTrue(edit.removeDetails)
         assertEquals(CloseStep.ASK, edit.requestClose())
         assertFalse(edit.busy)
-        answer.countDown()
-        Thread.sleep(500)
+        answer.letGo()
+        ended()
         assertFalse(edit.saving)
         assertNull(edit.question)
         assertEquals(before, version())
@@ -137,11 +158,12 @@ class ImageEditSaveTest {
     fun anEditorEndedWhileWhoCanOpenItIsAskedSavesNothing() {
         val edit = editing()
         val before = version()
-        val answer = held()
+        val answer = Held()
         edit.save()
+        answer.waitUntilAsked()
         edit.end()
-        answer.countDown()
-        Thread.sleep(500)
+        answer.letGo()
+        ended()
         assertFalse(edit.busy)
         assertNull(edit.question)
         assertEquals(before, version())
@@ -157,11 +179,11 @@ class ImageEditSaveTest {
         eventually("the save was never stale") { edit.stale != null }
         eventually("the first save never settled") { !edit.busy }
         server.linked.add(photo.id)
-        val answer = held()
+        val answer = Held()
         edit.saveOnTop(edit.stale!!.currentVersionId!!)
         assertTrue(edit.busy)
         edit.remove(false)
-        answer.countDown()
+        answer.letGo()
         eventually("Save on top never asked") { edit.question != null }
         assertEquals(theirs, version())
         assertTrue(edit.question!!.edit.removeDetails)
@@ -170,10 +192,11 @@ class ImageEditSaveTest {
 
     /*
      * The photo's location settled (a new file without it), then another device saves that file with a place in it and shares
-     * it: their version is behind Save on top, so it asks, though this session has nothing left to ask about.
+     * it: their version is in its history, so the next save asks, and asks again once they restored this session's own (the
+     * server then names the same current version as before).
      */
     @Test
-    fun saveOnTopAsksAboutTheirVersionWhateverWasSettledBefore() {
+    fun theirVersionIsAskedAboutWhateverWasSettledBefore() {
         server.linked.add(photo.id)
         val edit = editing()
         edit.save()
@@ -186,10 +209,15 @@ class ImageEditSaveTest {
         server.linked.add(copy)
         edit.add(com.hushos.core.ImageEditOp.Rotate(1u))
         edit.save()
-        eventually("the save was never stale: ${edit.failure}") { edit.stale != null && !edit.busy }
-        edit.saveOnTop(edit.stale!!.currentVersionId!!)
-        eventually("Save on top never asked") { edit.question != null }
+        eventually("the save over their version never asked: ${edit.status}") { edit.question != null }
         assertEquals(theirs, server.node(copy).version!!.id)
+        edit.answer(ImageEditing.Answer.CANCEL)
+        server.restoreBefore(copy)
+        val mine = server.node(copy).version!!.id
+        edit.save()
+        eventually("the save over the restored version never asked: ${edit.status}") { edit.question != null }
+        assertNull(edit.question!!.onTopOf)
+        assertEquals(mine, server.node(copy).version!!.id)
     }
 
     /* No answer is said as an incomplete one is: the confirmation never reads like a file only this person can open. */
@@ -217,18 +245,22 @@ class ImageEditSaveTest {
         assertNull(edit.question)
 
         val late = editing()
-        val answer = held()
+        val answer = Held()
         late.save()
+        answer.waitUntilAsked()
         // Another account is signed in by the time the first one's request is refused.
         current = Vault(RuntimeEnvironment.getApplication(), vault.api)
-        answer.countDown()
-        Thread.sleep(500)
+        answer.letGo()
+        ended()
         assertEquals(1, refused)
         assertNull(late.question)
         assertEquals(before, version())
     }
 
-    /* A photo with a video beside it: its details can't be turned off, so no save of theirs alone loses the video. */
+    /*
+     * A photo with a video beside it: its details can't be turned off, so no save of theirs alone loses the video. A file
+     * saved from it (a redaction's) has none, and its own can.
+     */
     @Test
     fun aMotionPhotoKeepsItsDetails() {
         server.file(trip, "motion.jpg", File("../../../e2e/fixtures/images/convert/motion-google.jpg").readBytes())
@@ -237,5 +269,15 @@ class ImageEditSaveTest {
         assertTrue(edit.motion)
         assertFalse(edit.removeDetails)
         assertFalse(edit.edited)
+        edit.add(com.hushos.core.ImageEditOp.Redact(4u, 4u, 8u, 8u, com.hushos.core.EditColour.BLACK))
+        edit.save()
+        eventually("the redaction never asked") { edit.question != null }
+        edit.answer(ImageEditing.Answer.NEW_FILE)
+        eventually("the new file was never saved: ${edit.failure}") { edit.target.id != motion.id && !edit.busy }
+        edit.remove(true)
+        assertTrue(edit.removeDetails)
+        val before = server.node(edit.target.id).version!!.id
+        edit.save()
+        eventually("its details were never removed: ${edit.failure}") { server.node(edit.target.id).version!!.id != before && !edit.busy }
     }
 }

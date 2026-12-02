@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { behindOpened, savePlan } from './edit-save';
+import { savePlan } from './edit-save';
 import { audienceNow, type WhoCanOpen } from './who-can-open';
 
 /*
@@ -14,7 +14,7 @@ const ask = (whoCanOpen: WhoCanOpen | null) =>
     savePlan({
         heic: false,
         edit: { ops: [], removeDetails: true },
-        behind: behindOpened(true),
+        behind: { ops: [], location: true },
         whoCanOpen,
     }).ask;
 

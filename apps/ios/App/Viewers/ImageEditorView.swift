@@ -371,7 +371,7 @@ struct ImageEditorScreen: View {
             }
             .accessibilityLabel(ImageWords.colour)
             .disabled(tool == nil)
-            ImageMore(removeDetails: removeDetails, heic: heic, motion: source?.motion == true).disabled(saving)
+            ImageMore(removeDetails: removeDetails, heic: heic, motion: saveState.motion).disabled(saving)
         }
     }
 
@@ -612,7 +612,7 @@ struct ImageEditorScreen: View {
     /* Remove location and camera details: a change to save of its own, never one Undo takes back. */
     private var removeDetails: Binding<Bool> {
         Binding(get: { list.removeDetails }, set: { on in
-            guard source?.motion != true, list.remove(on) else { return }
+            guard !saveState.motion, list.remove(on) else { return }
             status = nil
             revision += 1
         })
@@ -833,7 +833,8 @@ struct ImageEditorScreen: View {
             source = opened
             preview = opened.preview
             list = ImageEditList()
-            saveState = ImageSaveState(heic: opened.kind == .heic, hasLocation: opened.hasLocation)
+            saveState = ImageSaveState(heic: opened.kind == .heic, motion: opened.motion, hasLocation: opened.hasLocation,
+                                       versionId: file.node.currentVersion?.id)
             target = file
             read = file
             marked = file
@@ -861,15 +862,21 @@ struct ImageEditorScreen: View {
         return (try? await vault.sharingNow(of: file, firstName: DriveStore.firstName)) ?? .unknown
     }
 
+    private func now(_ file: Opened, _ vault: Vault) async -> ImageDecisions.Now {
+        async let audience = whoCanOpen(file, vault)
+        let versions = try? await vault.api.versions(of: file.id, workspaceId: file.node.workspaceId)
+        return await ImageDecisions.Now(audience: audience, versions: versions?.map(\.id))
+    }
+
     private func save() {
         guard phase == .editing, !saving, let target, let token = session.take(store.vault) else { return }
-        decisions.save(who: { await whoCanOpen(target, token.owner) }, go: { step in if stillOn(token) { go(step) } })
+        decisions.save(over: startedFrom, ask: { await now(target, token.owner) }, go: { step in if stillOn(token) { go(step) } })
     }
 
     /* Save on top of `theirs`, after `attempt` met it: asked about again, with the edit the stale choices held. */
     private func saveOnTop(of theirs: String, after attempt: ImageDecisions.Attempt) {
         guard let target, let token = session.take(store.vault) else { return settled() }
-        decisions.saveOnTop(of: theirs, after: attempt, who: { await whoCanOpen(target, token.owner) }, go: { step in if stillOn(token) { go(step) } })
+        decisions.saveOnTop(of: theirs, after: attempt, ask: { await now(target, token.owner) }, go: { step in if stillOn(token) { go(step) } })
     }
 
     private func go(_ step: ImageDecisions.Step) {
@@ -936,7 +943,7 @@ struct ImageEditorScreen: View {
         defer { settled() }
         let vault = token.owner
         do {
-            let rendered = try await ImageSave.rendered(bytes, edit, name: file.name)
+            let rendered = try await ImageSave.rendered(bytes, edit, name: file.name, motion: saveState.motion)
             defer { rendered.release() }
             guard stillOn(token) else { return }
             let (folder, listed) = try await vault.editTarget(file, at: destination)
@@ -950,7 +957,7 @@ struct ImageEditorScreen: View {
             switch saved {
             case .stale(let current): showStale(current, .version)
             case .saved(let landed, let versionId):
-                landedVersion(landed, versionId: versionId, session: using, edit: edit, .version(onTopOf: onTopOf))
+                landedVersion(landed, versionId: versionId, session: using, edit: edit, .version)
                 status = EditorWords.saved
                 if let parent = landed.node.parentId { await store.refresh(folder: parent) }
             }
@@ -966,7 +973,7 @@ struct ImageEditorScreen: View {
         defer { settled() }
         let vault = token.owner
         do {
-            let rendered = try await ImageSave.rendered(bytes, edit, name: file.name)
+            let rendered = try await ImageSave.rendered(bytes, edit, name: file.name, motion: saveState.motion)
             defer { rendered.release() }
             guard stillOn(token) else { return }
             let (folder, _) = try await vault.editTarget(file, at: destination)
@@ -984,7 +991,7 @@ struct ImageEditorScreen: View {
                 target = made.file
                 startedFrom = versionId
                 saveSession = SaveSession()
-                saveState.landed(edit, .newFile)
+                saveState.landed(edit, as: versionId, .newFile)
                 revision += 1
             }
             await store.refresh(folder: folder.id)
@@ -1004,11 +1011,11 @@ struct ImageEditorScreen: View {
             guard let listed else { return showStale(nil, .replace(question.reason)) }
             let from = question.onTopOf ?? startedFrom
             let (using, send) = saveSession.save(from: from, at: Date())
-            let name = file.name
+            let (name, motion) = (file.name, saveState.motion)
             // Through the vault, as the Versions screen deletes (its family guard before every request), each deletion
             // only while this save's version is current.
             let (saved, purge) = try await ImageSave.replace(
-                { try await ImageSave.rendered(bytes, edit, name: name) },
+                { try await ImageSave.rendered(bytes, edit, name: name, motion: motion) },
                 of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault), session: send,
                 confirm: { @MainActor in await confirm(question) }, history: .vault(vault, file: listed),
                 stillOn: { @MainActor in stillOn(token) })
@@ -1016,7 +1023,7 @@ struct ImageEditorScreen: View {
             switch saved {
             case .stale(let current): showStale(current, .replace(question.reason))
             case .saved(let landed, let versionId):
-                landedVersion(landed, versionId: versionId, session: using, edit: edit, .replaced(purge, onTopOf: question.onTopOf))
+                landedVersion(landed, versionId: versionId, session: using, edit: edit, .replaced(purge))
                 status = purge == .deleted ? ImageEditing.savedPurged
                     : purge == .unsupported ? ImageEditing.savedServerTooOld : ImageEditing.savedNotPurged
                 purgeNoticeWords = purge == .unsupported ? ImageEditing.savedServerTooOld : ImageEditing.savedNotPurged
@@ -1039,7 +1046,7 @@ struct ImageEditorScreen: View {
             saveSession = using.saved(versionId, at: Date())
             onSaved(landed)
         }
-        saveState.landed(edit, how)
+        saveState.landed(edit, as: versionId, how)
         revision += 1
     }
 
@@ -1193,7 +1200,7 @@ private struct ImageMore: View {
             Section {
                 Toggle(ImageEditing.removeDetails, systemImage: "location.slash", isOn: $removeDetails).disabled(motion)
             } header: {
-                if motion { Text(ImageEditing.motion) } else if heic { Text(ImageEditing.heicLine) }
+                if heic, motion { Text(ImageEditing.heicLine + "\n" + ImageEditing.motion) } else if motion { Text(ImageEditing.motion) } else if heic { Text(ImageEditing.heicLine) }
             }
         } label: { HeaderIcon(symbol: "ellipsis") }
             .accessibilityLabel(ImageWords.more)

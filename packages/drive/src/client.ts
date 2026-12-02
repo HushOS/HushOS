@@ -2212,6 +2212,11 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         return { above: page ? [...page.ancestors, page.folder].reverse() : [], mine };
     }
 
+    /* A file's versions as the server lists them now, newest first, none opened: whether it is the same list as before. */
+    async function versionsNow(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
+        return (await api.versions(node.workspaceId, node.id)).versions;
+    }
+
     /* What this person shares out, nodes named, for managing in one place. */
     async function mySharing() {
         const mine = await sharedByMe();
@@ -2533,6 +2538,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         openShare,
         mySharing,
         sharingNow,
+        versionsNow,
         createLink,
         linkUrl,
         updateLink,

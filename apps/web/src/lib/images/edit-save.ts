@@ -23,40 +23,63 @@ export type SavePlan = { ask: SaveQuestion; mark: 'none' | 'redacted' | 'no-loca
 /* What a save renders: the operations, and whether the photo's details go. */
 export type Edit = { ops: readonly EditOp[]; removeDetails: boolean };
 
-/*
- * What the versions a save would leave behind it may still show, with nobody asked about it
- * (docs/editing-design.md, "As built: the photo's details", the table): `ops`, the operations every one
- * of them has, so a redaction past these is only in the new version; `location`, whether one of them
- * may name a place.
- */
-export type Behind = { ops: readonly EditOp[]; location: boolean };
+/* What a version shows of what an edit can take away: the operations it has, and whether it may name a place. */
+export type Shown = { ops: readonly EditOp[]; location: boolean };
 
-/* The file as opened: one version, with nothing done to it. */
-export const behindOpened = (location: boolean): Behind => ({ ops: [], location });
+/* A version this session never read: it may show anything an edit takes away. */
+export const UNREAD: Shown = { ops: [], location: true };
 
 /*
- * Save on top: behind it is someone else's version, which this session never read. It may hold anything
- * the edit removes, whatever was settled before it came.
+ * The versions of the file being written that this session knows (docs/editing-design.md, "As built: the
+ * photo's details", the table): the one it was opened at, or a copy's first, and each it saved since.
  */
-export const BEHIND_THEIRS: Behind = { ops: [], location: true };
+export type Known = { from: string | null; versions: ReadonlyMap<string, Shown> };
 
-/*
- * What is behind the next save, once one of `edit` landed over `behind`. `cleaned`: it left no other
- * version (a new file, or every earlier version deleted). `location`: the photo as opened has one, so a
- * version saved with its details does too.
- */
-export function behindAfter(save: {
-    behind: Behind;
-    edit: Edit;
-    cleaned: boolean;
-    location: boolean;
-}): Behind {
-    const own = save.location && !save.edit.removeDetails;
-    if (save.cleaned) return { ops: save.edit.ops, location: own };
+export const knownOpened = (versionId: string | null, shown: Shown): Known => ({
+    from: versionId,
+    versions: new Map(versionId ? [[versionId, shown]] : []),
+});
+
+/* `edit` saved as `versionId` of the same file, of a photo that had a location or not. */
+export function knownSaved(
+    known: Known,
+    versionId: string | null,
+    edit: Edit,
+    location: boolean,
+): Known {
+    if (!versionId) return known;
     return {
-        ops: save.edit.ops.slice(0, shared(save.edit.ops, save.behind.ops)),
-        location: save.behind.location || own,
+        from: known.from,
+        versions: new Map([...known.versions, [versionId, shownBy(edit, location)]]),
     };
+}
+
+export const shownBy = (edit: Edit, location: boolean): Shown => ({
+    ops: edit.ops,
+    location: location && !edit.removeDetails,
+});
+
+/*
+ * What a save over the version `over` would leave in the history: what every version there shows
+ * together, from the file's list as the server has it now, newest first. Those older than the one
+ * opened were there before and aren't this edit's. Any other this session doesn't know is someone
+ * else's, whatever version is current: one saved and then set aside by a restore too. No list, or one
+ * without the version the save goes over, says nothing.
+ */
+export function behind(
+    known: Known,
+    listed: readonly { id: string }[] | null,
+    over: string | null,
+): Shown {
+    if (!listed?.some((version) => version.id === over)) return UNREAD;
+    const opened = listed.findIndex((version) => version.id === known.from);
+    const left = opened < 0 ? listed : listed.slice(0, opened + 1);
+    return left
+        .map((version) => known.versions.get(version.id) ?? UNREAD)
+        .reduce((all, one) => ({
+            ops: all.ops.slice(0, shared(all.ops, one.ops)),
+            location: all.location || one.location,
+        }));
 }
 
 /* How many operations two lists start with alike. */
@@ -80,7 +103,7 @@ export function savePlan({
 }: {
     heic: boolean;
     edit: Edit;
-    behind: Behind;
+    behind: Shown;
     /* Of the file this save writes, now. Null where it can't be told: taken as shared. */
     whoCanOpen: WhoCanOpen | null;
 }): SavePlan {
@@ -202,18 +225,15 @@ export type StaleAttempt =
     | { mode: 'replace'; mark: 'redacted' | 'no-location' };
 
 /*
- * Save on top after `attempt` was refused stale: `plan` is what the same edit gets now, over their
- * version (BEHIND_THEIRS) and with who can open the file asked again, since it may have been shared
- * while the choices were up. A plain version
- * asks what that plan asks, else just goes. Replace and delete the original asks its confirmation
- * again, since what it deletes is now their version's history too, never a plain version that leaves
- * the original in it.
+ * What a save does with its plan. Save on top of a Replace and delete (`attempt`, refused as stale) asks
+ * its confirmation again whatever the plan says now, since what it deletes is also their version's
+ * history, and never becomes a plain version that leaves the original in it.
  */
-export function saveOnTop(
-    attempt: StaleAttempt,
+export function nextStep(
     plan: SavePlan,
+    attempt: StaleAttempt | null,
 ): { do: 'save' } | { do: 'ask' | 'confirm'; reason: Exclude<SaveQuestion, null> } {
-    if (attempt.mode === 'replace')
+    if (attempt?.mode === 'replace')
         return { do: 'confirm', reason: attempt.mark === 'no-location' ? 'location' : 'redacted' };
     return plan.ask ? { do: 'ask', reason: plan.ask } : { do: 'save' };
 }

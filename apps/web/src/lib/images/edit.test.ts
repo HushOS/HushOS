@@ -651,6 +651,40 @@ describe('the lossless crop of a JPEG', () => {
         }
     });
 
+    /*
+     * A profile says how long it is, and what a file holds after it is no part of it: every reader
+     * passes it by, so a writer that copies the bytes whole carries it into the saved file.
+     */
+    it('writes the profile alone, never what follows it or what only claims to be one', () => {
+        // make_details.py: a marker after the profile's end, or after a profile that says it is longer.
+        const profile = Buffer.from(fixture('details/profile.icc')).toString('latin1');
+        const turn = { op: 'rotate', turns: 1 } as const;
+        for (const [file, ops] of [
+            ['jpg', []],
+            ['jpg', [turn]],
+            ['png', [turn]],
+            ['webp', [turn]],
+        ] as [string, EditOp[]][])
+            for (const end of ['after', 'longer']) {
+                const name = `${end}.${file}, ${ops.length ? 'encoded' : 'as it is'}`;
+                const source = fixture(`details/profile-${end}.${file}`);
+                for (const removeDetails of ops.length ? [true, false] : [true]) {
+                    const { made, lossless } = edit(
+                        source,
+                        ops,
+                        formatOf(`.${file}`),
+                        removeDetails,
+                    );
+                    // One that isn't a profile leaves the copying path, like any file it doesn't take.
+                    expect(lossless, name).toBe(!ops.length && end === 'after');
+                    const saved = decode(made).profile();
+                    expect(saved && Buffer.from(saved).toString('latin1'), name).toBe(
+                        end === 'after' ? profile : null,
+                    );
+                }
+            }
+    });
+
     it('never removes the details of a motion photo, whose video the save would lose', () => {
         const motion = new Uint8Array(readFileSync(join(ROOT, 'convert/motion-google.jpg')));
         for (const ops of [[], [{ op: 'flip', direction: 'horizontal' }]] as EditOp[][])

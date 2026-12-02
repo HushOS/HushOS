@@ -23,6 +23,7 @@
  * Anything it doesn't take (progressive, arithmetic, 12-bit, several scans, a damaged stream) is
  * null, and the edit goes through libvips. Runs in the image worker; pure, so tested in Node.
  */
+import { declaredProfile } from './icc';
 
 export type JpegGrid = {
     /* The block grid a lossless crop keeps to: the MCU's size in pixels. */
@@ -203,7 +204,7 @@ function parse(bytes: Uint8Array): Parsed {
 
 const ascii = (bytes: Uint8Array, at: number, length: number) =>
     String.fromCharCode(...bytes.subarray(at, at + length));
-/* The profile its APP2 segments hold, each numbered and all counted; not taken when they don't add up. */
+/* The profile its APP2 segments hold, as its header declares it; not taken when they don't add up to one. */
 function wholeProfile(parts: Uint8Array[]) {
     if (!parts.length) return null;
     const ordered = parts.slice().sort((a, b) => a[12]! - b[12]!);
@@ -215,7 +216,9 @@ function wholeProfile(parts: Uint8Array[]) {
         whole.set(part.subarray(14), at);
         at += part.length - 14;
     }
-    return whole;
+    const profile = declaredProfile(whole);
+    if (!profile) throw new NotTaken();
+    return profile;
 }
 
 const isIcc = (body: Uint8Array) => body.length > 14 && ascii(body, 0, 12) === 'ICC_PROFILE\0';

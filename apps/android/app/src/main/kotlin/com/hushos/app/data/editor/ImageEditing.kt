@@ -226,49 +226,56 @@ object ImageEditing {
     }
 
     /*
-     * What the versions a save would leave behind it may still show, with nobody asked about it (docs/editing-design.md, "As
-     * built: the photo's details", the table; the web's `Behind`): `operations`, the ones every version there has, so a
-     * redaction past these is only in the new version; `location`, whether one of them may name a place.
+     * What a version of the file shows, or may: the operations it has, so a redaction past these isn't in it, and whether it
+     * may name a place.
      */
-    data class Behind(val operations: List<ImageEditOp>, val location: Boolean) {
-        /* `now`'s operations past those all of them have. */
-        fun since(now: List<ImageEditOp>): List<ImageEditOp> = now.drop(shared(now))
-
-        /*
-         * What is behind the next save, once one of `edit` landed over this. `cleaned`: it left no other version (a new file, or
-         * every earlier one deleted). `hasLocation`: the photo as opened has one, so a version saved with its details does too.
-         */
-        fun after(edit: PictureEdit, cleaned: Boolean, hasLocation: Boolean): Behind {
-            val own = hasLocation && !edit.removeDetails
-            return if (cleaned) Behind(edit.operations, own) else Behind(edit.operations.take(shared(edit.operations)), location || own)
-        }
-
-        private fun shared(now: List<ImageEditOp>): Int {
-            var at = 0
-            while (at < now.size && at < operations.size && now[at] == operations[at]) at++
-            return at
-        }
-
+    data class Shown(val operations: List<ImageEditOp>, val location: Boolean) {
         companion object {
-            /*
-             * Save on top: behind it is someone else's version, which this session never read. It may hold anything the edit
-             * removes, whatever was settled before it came.
-             */
-            val THEIRS = Behind(emptyList(), location = true)
+            /* A version this session never read: it may hold anything an edit removes. */
+            val UNREAD = Shown(emptyList(), location = true)
         }
     }
 
-    /*
-     * What this editing session has saved: the edit as last saved (the image as opened before the first save), and what is
-     * behind the next save. `after`: a save of `edit` that counts (one that landed where the editor writes from then on).
-     */
-    data class SaveRecord(val hasLocation: Boolean, val edit: PictureEdit = PictureEdit(), val behind: Behind = Behind(emptyList(), hasLocation)) {
-        /* Behind a save over the version this session is at, or over `onTopOf`, someone else's. */
-        fun over(onTopOf: String?): Behind = if (onTopOf == null) behind else Behind.THEIRS
+    /* How many operations two lists start with alike. */
+    private fun alike(a: List<ImageEditOp>, b: List<ImageEditOp>): Int = a.zip(b).takeWhile { (one, other) -> one == other }.size
 
-        /* A save that doesn't count (a new file that couldn't be found again where the editor writes) changes nothing. */
-        fun after(saved: PictureEdit, counts: Boolean, cleaned: Boolean, onTopOf: String? = null): SaveRecord =
-            if (counts) SaveRecord(hasLocation, saved, over(onTopOf).after(saved, cleaned, hasLocation)) else this
+    /*
+     * The versions of the file written that this session knows, by id: the one it opened (`from`) and every one it saved since
+     * (docs/editing-design.md, "As built: the photo's details", the table; the web's `Known`).
+     */
+    data class Known(val from: String?, val versions: Map<String, Shown>) {
+        /*
+         * What a save over the version `over` would leave in the history: what every version there shows together, from the
+         * file's list as the server has it now, newest first. Those older than the one opened were there before and aren't
+         * this edit's. Any other this session doesn't know is someone else's, whatever version is current: one saved and then
+         * set aside by a restore too. No list, or one without the version the save goes over, says nothing.
+         */
+        fun behind(listed: List<String>?, over: String?): Shown {
+            if (listed == null || over !in listed) return Shown.UNREAD
+            val opened = listed.indexOf(from)
+            return (if (opened < 0) listed else listed.take(opened + 1)).map { versions[it] ?: Shown.UNREAD }
+                .reduce { all, one -> Shown(all.operations.take(alike(all.operations, one.operations)), all.location || one.location) }
+        }
+    }
+
+    /* What this editing session has saved: the edit as last saved (the image as opened before the first save), and the versions it knows. */
+    data class SaveRecord(val hasLocation: Boolean, val known: Known, val edit: PictureEdit = PictureEdit()) {
+        constructor(versionId: String?, hasLocation: Boolean) :
+            this(hasLocation, Known(versionId, listOfNotNull(versionId).associateWith { Shown(emptyList(), hasLocation) }))
+
+        /* Behind a save over `over`, where the server lists `versions` now. A new JPEG beside a HEIC leaves the HEIC: its name says what that shows. */
+        fun behind(writing: Kind, versions: List<String>?, over: String?): Shown =
+            if (writing == Kind.HEIC) known.versions[known.from] ?: Shown.UNREAD else known.behind(versions, over)
+
+        /*
+         * A save of `saved` landed as `versionId`, of this file or (`newFile`) a new one. One that doesn't count (a new file
+         * that couldn't be found again where the editor writes) changes nothing.
+         */
+        fun after(saved: PictureEdit, versionId: String?, newFile: Boolean, counts: Boolean = true): SaveRecord {
+            if (!counts) return this
+            val mine = listOfNotNull(versionId).associateWith { Shown(saved.operations, hasLocation && !saved.removeDetails) }
+            return copy(known = if (newFile) Known(versionId, mine) else known.copy(versions = known.versions + mine), edit = saved)
+        }
     }
 
     /*
@@ -278,9 +285,9 @@ object ImageEditing {
      * can open the file; a shared photo's location asks only of a save that removes it while a version behind it may still
      * show it; anything else is a new version.
      */
-    fun mode(writing: Kind, edit: PictureEdit, behind: Behind, shared: Boolean): SaveMode {
+    fun mode(writing: Kind, edit: PictureEdit, behind: Shown, shared: Boolean): SaveMode {
         val mark = when {
-            imageEditRedacts(behind.since(edit.operations)) -> EditedMark.REDACTED
+            imageEditRedacts(edit.operations.drop(alike(edit.operations, behind.operations))) -> EditedMark.REDACTED
             edit.removeDetails && behind.location && shared -> EditedMark.NO_LOCATION
             else -> EditedMark.NONE
         }

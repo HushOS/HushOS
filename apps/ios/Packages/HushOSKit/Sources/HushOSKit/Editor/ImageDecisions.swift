@@ -3,8 +3,8 @@ import Observation
 
 /*
  * The image editor's one way from an edit to its save (docs/editing-design.md, "As built: the photo's details"): where
- * who can open the file decides how a save goes, or will be named, that is asked of the server first, every time, with
- * the edit frozen meanwhile. A close, a lock, another session or the screen going lets go of it, and its answer then does
+ * the edit takes something away, the server is asked first, every time, which versions the file has now and who can open
+ * it, with the edit frozen meanwhile. A close, a lock, another session or the screen going lets go of it, and its answer then does
  * nothing, however late it comes: a save never lands behind "Discard your changes?". The web's `decide`
  * (image-editor.tsx), Android's ImageEdit.decide.
  */
@@ -12,12 +12,24 @@ import Observation
     /* The operations, what Undo took back and Remove location and camera details. */
     public var list = ImageEditList()
     /* The session's saves. */
-    public var state = ImageSaveState(heic: false, hasLocation: false)
-    /* Who can open the file is being asked. */
+    public var state = ImageSaveState(heic: false, hasLocation: false, versionId: nil)
+    /* The server is being asked about the file. */
     public private(set) var asking = false
     @ObservationIgnored private var task: Task<Void, Never>?
 
     public init() {}
+
+    /* What the server says of the file a save writes, now: who can open it, and its versions' ids, newest first (nil: no answer). */
+    public struct Now: Sendable {
+        public let audience: ImageEditing.Audience
+        public let versions: [String]?
+
+        public init(audience: ImageEditing.Audience, versions: [String]?) {
+            self.audience = audience
+            self.versions = versions
+        }
+    }
+    public typealias Ask = @MainActor () async -> Now
 
     /* What a save that met someone else's newer version was, for Save on top. */
     public enum Attempt: Equatable, Sendable {
@@ -40,40 +52,39 @@ import Observation
         case confirm(Question)
     }
 
-    /* Save: nothing while one is asked about or on its way. */
-    public func save(who: @escaping @MainActor () async -> ImageEditing.Audience, go: @escaping @MainActor (Step) -> Void) {
+    /* Save, over the version the session is at: nothing while one is asked about or on its way. */
+    public func save(over current: String?, ask: @escaping Ask, go: @escaping @MainActor (Step) -> Void) {
         guard !list.frozen, state.changed(list.edit) else { return }
-        decide(nil, onTopOf: nil, who: who, go: go)
+        decide(nil, over: current, onTopOf: nil, ask: ask, go: go)
     }
 
     /*
-     * Save on top, of the same edit, on `theirs`. Asked about again: their version is behind this save now, whatever was
-     * settled before it came, and the file may have been shared while the choices were up.
+     * Save on top, of the same edit, on `theirs`. Asked about again: their version is in the history now, and the file may
+     * have been shared while the choices were up.
      */
-    public func saveOnTop(of theirs: String, after attempt: Attempt, who: @escaping @MainActor () async -> ImageEditing.Audience,
-                          go: @escaping @MainActor (Step) -> Void) {
-        decide(attempt, onTopOf: theirs, who: who, go: go)
+    public func saveOnTop(of theirs: String, after attempt: Attempt, ask: @escaping Ask, go: @escaping @MainActor (Step) -> Void) {
+        decide(attempt, over: theirs, onTopOf: theirs, ask: ask, go: go)
     }
 
-    private func decide(_ attempt: Attempt?, onTopOf: String?, who: @escaping @MainActor () async -> ImageEditing.Audience,
-                        go: @escaping @MainActor (Step) -> Void) {
+    private func decide(_ attempt: Attempt?, over: String?, onTopOf: String?, ask: @escaping Ask, go: @escaping @MainActor (Step) -> Void) {
         guard !asking else { return }
         let edit = list.ask()
-        let step = { (state: ImageSaveState, audience: ImageEditing.Audience) -> Step in
-            if case .replace(let reason) = attempt { return .confirm(Question(reason: reason, who: audience.who, onTopOf: onTopOf)) }
-            switch state.plan(edit, shared: audience.shared, onTopOf: onTopOf) {
+        let step = { [state] (now: Now) -> Step in
+            if case .replace(let reason) = attempt { return .confirm(Question(reason: reason, who: now.audience.who, onTopOf: onTopOf)) }
+            switch state.plan(edit, shared: now.audience.shared, behind: state.behind(now.versions, over: over)) {
             case .version: return .version(onTopOf: onTopOf)
             case .newFile(let mark): return .newFile(mark)
-            case .ask(let reason): return .ask(Question(reason: reason, who: audience.who, onTopOf: onTopOf))
+            case .ask(let reason): return .ask(Question(reason: reason, who: now.audience.who, onTopOf: onTopOf))
             }
         }
-        if attempt == nil || attempt == .version, !state.needsAudience(edit, onTopOf: onTopOf) { return go(step(state, .unknown)) }
+        // Nothing an edit can take away is taken away: nothing to ask, and nobody is waited for.
+        if attempt == nil || attempt == .version, !state.removes(edit) { return go(step(Now(audience: .unknown, versions: nil))) }
         asking = true
         task = Task {
-            let audience = await who()
+            let now = await ask()
             guard !Task.isCancelled else { return }
             asking = false
-            go(step(state, audience))
+            go(step(now))
         }
     }
 

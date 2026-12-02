@@ -34,6 +34,9 @@ BYTE, ASCII, SHORT, LONG, RATIONAL, UNDEFINED, SRATIONAL, UTF8 = 1, 2, 3, 4, 5, 
 WIDTHS = {BYTE: 1, ASCII: 1, SHORT: 2, LONG: 4, RATIONAL: 8, UNDEFINED: 1, SRATIONAL: 8, UTF8: 1, 13: 4}
 EXIF, GPS = 0x8769, 0x8825
 
+# After a colour profile, where nothing reads it.
+AFTER_PROFILE = b"HushMarker:51.507361"
+
 MARKERS = {
     name: f"HUSH-{name}".encode()
     for name in (
@@ -495,6 +498,34 @@ def read_back(exif, width, height):
     assert tuple(map(float, place[2])) == (51.0, 30.0, 26.5) and place[1] == "N"
 
 
+def own_profile(icc):
+    """`icc` with its red primary moved a little: one no platform knows by name, so none is written from a name."""
+    own = bytearray(icc)
+    for at in range(132, 132 + 12 * struct.unpack(">I", icc[128:132])[0], 12):
+        if own[at : at + 4] == b"rXYZ":
+            own[struct.unpack(">I", icc[at + 4 : at + 8])[0] + 10] ^= 0x05
+    own[84:100] = bytes(16)
+    assert len(own) == struct.unpack(">I", own[:4])[0] and bytes(own) != icc
+    return bytes(own)
+
+
+def profiles(icc):
+    """
+    A profile with a marker after it: "after" declares its own length, "longer" one past everything there is, so it is no
+    profile. A writer that copies a file's profile whole carries the marker on.
+    """
+    own = own_profile(icc)
+    longer = struct.pack(">I", len(own) + len(AFTER_PROFILE) + 1) + own[4:]
+    for name, profile in {"after": own + AFTER_PROFILE, "longer": longer + AFTER_PROFILE}.items():
+        for kind in ("jpg", "png", "webp"):
+            at = os.path.join(OUT, f"profile-{name}.{kind}")
+            harbour(96, 64).save(at, icc_profile=profile, quality=90, **({"subsampling": 0} if kind == "jpg" else {}))
+            with Image.open(at) as image:
+                assert image.info["icc_profile"] == profile, at
+    with open(os.path.join(OUT, "profile.icc"), "wb") as file:
+        file.write(own)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     with Image.open(os.path.join(HERE, "photo.jpg")) as file:
@@ -533,6 +564,7 @@ def main():
     clear.save(buffer, format="WEBP", quality=90, icc_profile=icc)
     with open(os.path.join(OUT, "profile-alpha.webp"), "wb") as file:
         file.write(buffer.getvalue())
+    profiles(icc)
     puts = []
     for name in ("grey.jpg", "grid.png", "clear.png", "photo.webp", "location/plain.webp", "../photo-lossless.webp", "details/profile-alpha.webp"):
         with open(os.path.join(HERE, name), "rb") as file:

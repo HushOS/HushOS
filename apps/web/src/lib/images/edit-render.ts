@@ -25,7 +25,7 @@ export type EditRender = {
     ops: readonly EditOp[];
     /* Remove location and camera details: nothing but the colour profile is kept. */
     removeDetails: boolean;
-    /* The source has a video beside its picture (isMotionPhoto). */
+    /* The file being written has a video beside its picture (isMotionPhoto), which this save would lose. */
     motion: boolean;
     format: ConvertFormat;
     maxPixels: number;

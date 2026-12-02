@@ -1,5 +1,6 @@
 import type VipsFactory from 'wasm-vips';
 import { RESULT_MAX_BYTES } from '@/lib/tools/protocol';
+import { declaredProfile } from './icc';
 
 /*
  * The image module (docs/file-tools-design.md, section 2, "The image module: one engine, two
@@ -619,6 +620,20 @@ function opened(
                     guard(() => image.copy()),
                 );
                 image.setInt('orientation', 1);
+            }
+            // The profile alone, never what a file holds after it, nor bytes that aren't one.
+            if (image.getTypeof('icc-profile-data')) {
+                const stored = image.getBlob('icc-profile-data');
+                const profile = declaredProfile(stored)?.slice() ?? null;
+                const drop = !profile && options.metadata === 'profile-only';
+                if (drop || (profile && profile.length < stored.length)) {
+                    image = track(
+                        scope,
+                        guard(() => image.copy()),
+                    );
+                    if (profile) image.setBlob('icc-profile-data', profile);
+                    else image.remove('icc-profile-data');
+                }
             }
             let last = 0;
             if (onProgress)

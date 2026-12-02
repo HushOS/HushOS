@@ -68,6 +68,8 @@ export type EditInput = {
     ops: EditOp[];
     /* Remove location and camera details; else the result keeps the EXIF details.ts rebuilds. */
     removeDetails: boolean;
+    /* The file being written has no video beside its picture, whatever the source has (a new file saved from it). */
+    still: boolean;
     /* The source's own format; a HEIC's is JPEG. */
     format: ConvertFormat;
     name: string;

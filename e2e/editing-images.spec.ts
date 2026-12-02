@@ -677,7 +677,7 @@ test('an animated image is refused before anything could flatten it', async () =
     await closeEditor(page);
 });
 
-test('a motion photo keeps its details: removing them would lose its video', async () => {
+test('a motion photo keeps its details, its redacted copy can lose them, and a version restored away still counts', async () => {
     await page.goto('/app/drive');
     await openEditor(page, 'motion-google.jpg');
     await expect(stage(page)).toBeVisible({ timeout: 60_000 });
@@ -688,7 +688,53 @@ test('a motion photo keeps its details: removing them would lose its video', asy
     );
     await page.keyboard.press('Escape');
     await expect(save(page)).toBeDisabled();
+
+    // Redacted into a new file, which has no video: from here its details come off like any other's.
+    const asked = page.getByRole('alertdialog');
+    const copy = 'motion-google (redacted).jpg';
+    await dialog(page).getByRole('button', { name: 'Redact' }).click();
+    await drag(page, [0.1, 0.1], [0.4, 0.4]);
+    await save(page).click();
+    await asked.getByRole('button', { name: 'Save as a new file' }).click();
+    await expect(status(page)).toContainText(`Saved as “${copy}”`, { timeout: 60_000 });
+    await removeDetails(page, false, true);
+    await save(page).click();
+    await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
+    await expect(status(page)).not.toContainText('Saved as');
+
+    /*
+     * Someone saves the copy and then restores the version before: the current version is the one this
+     * editor wrote, and what they saved is still in the history, so the next save asks about it.
+     */
+    const other = await page.context().newPage();
+    await other.goto('/app/drive');
+    await openEditor(other, copy);
+    await expect(stage(other)).toBeVisible({ timeout: 60_000 });
+    await dialog(other).getByRole('button', { name: 'Flip vertically' }).click();
+    await save(other).click();
+    await expect(status(other)).toContainText('Saved', { timeout: 60_000 });
+    await closeEditor(other);
+    await rightClick(row(other, copy), grip);
+    await other.getByRole('menuitem', { name: 'Versions' }).click();
+    await dialog(other).getByRole('button', { name: 'Restore earlier version' }).first().click();
+    await expect(other.getByText(/Earlier version of .+ restored/)).toBeVisible();
+    await other.close();
+
+    await dialog(page).getByRole('button', { name: 'Flip horizontally' }).click();
+    await save(page).click();
+    await expect(asked).toContainText('Save the redacted image', { timeout: 60_000 });
+    await asked.getByRole('button', { name: 'Replace and delete the original' }).click();
+    await asked.getByRole('button', { name: 'Replace and delete' }).click();
+    await expect(status(page)).toContainText('Saved. Earlier versions deleted.', {
+        timeout: 60_000,
+    });
     await closeEditor(page);
+    expect(await earlierVersions(page, copy)).toBe(0);
+    expect(read(await download(page, copy)).has('exif-data')).toBe(false);
+    // The photo itself is as it was, its video with it.
+    expect(sha256(await download(page, 'motion-google.jpg'))).toBe(
+        sha256(readFileSync(join(CONVERT, 'motion-google.jpg'))),
+    );
 });
 
 test('HEIC opens for editing where the browser decodes it, and is refused in words elsewhere', async ({

@@ -131,7 +131,13 @@ export type Rendered = {
 /* The operations rendered at full resolution in the source's format (a HEIC's is JPEG). */
 export function renderImage(
     bytes: Uint8Array,
-    edit: { ops: EditOp[]; removeDetails: boolean; format: ConvertFormat; name: string },
+    edit: {
+        ops: EditOp[];
+        removeDetails: boolean;
+        still: boolean;
+        format: ConvertFormat;
+        name: string;
+    },
 ): Running<Rendered> {
     let run: ToolRun<EditSummary> | null = null;
     let cancelled = false;
@@ -147,6 +153,7 @@ export function renderImage(
                 mode: 'edit',
                 ops: edit.ops,
                 removeDetails: edit.removeDetails,
+                still: edit.still,
                 format: edit.format,
                 name: edit.name,
                 maxPixels: CONVERT_MAX_PIXELS,
