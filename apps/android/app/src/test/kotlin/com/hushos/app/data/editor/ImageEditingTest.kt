@@ -68,70 +68,97 @@ class ImageEditingTest {
                 else -> ImageEditing.SaveMode.Version
             }
             assertEquals("$kind redacts=$redacts located=$located shared=$shared removes=$removes", expected,
-                ImageEditing.mode(kind, PictureEdit(ops, removes), ImageEditing.SaveRecord(located), shared))
+                ImageEditing.mode(kind, PictureEdit(ops, removes), ImageEditing.SaveRecord(located).behind, shared))
         }
     }
 
     private val box = ImageEditOp.Box(2, 2, 10u, 10u, EditColour.RED, 4u)
     private val otherRedact = ImageEditOp.Redact(8u, 8u, 4u, 4u, EditColour.WHITE)
 
-    /*
-     * A redaction already saved is in the file (a version or the new file the editor writes now): the next save, with
-     * nothing redacted since, is a plain version, located and shared or not. Fails if every save after a redaction asks
-     * again (and "Save as a new file" makes yet another copy each time).
-     */
-    @Test fun noQuestionWhenNothingNewWasRedactedSinceTheLastSave() {
-        val saved = ImageEditing.SaveRecord(true).after(PictureEdit(listOf(turn, redact)), counts = true, settled = false)
-        assertEquals(ImageEditing.SaveMode.Version, ImageEditing.mode(ImageEditing.Kind.JPEG, PictureEdit(listOf(turn, redact, arrow)), saved, true))
-        // Undone back past what was saved and drawn again without a redaction: still nothing new redacted.
-        val longer = ImageEditing.SaveRecord(false).after(PictureEdit(listOf(turn, redact, arrow)), counts = true, settled = false)
-        assertEquals(listOf(box), longer.since(listOf(turn, redact, box)))
-        assertEquals(ImageEditing.SaveMode.Version, ImageEditing.mode(ImageEditing.Kind.PNG, PictureEdit(listOf(turn, redact, box)), longer, false))
-    }
+    private fun ask(edit: PictureEdit, behind: ImageEditing.Behind, shared: Boolean = true) =
+        (ImageEditing.mode(ImageEditing.Kind.JPEG, edit, behind, shared) as? ImageEditing.SaveMode.Ask)?.mark
 
-    /* A redaction recorded since the last save asks again: the version that save left in the history doesn't have it. */
-    @Test fun aRedactionAddedAfterASaveAsksAgain() {
-        val saved = ImageEditing.SaveRecord(false).after(PictureEdit(listOf(turn)), counts = true, settled = false)
-        assertEquals(ImageEditing.SaveMode.Ask(EditedMark.REDACTED), ImageEditing.mode(ImageEditing.Kind.JPEG, PictureEdit(listOf(turn, arrow, redact)), saved, false))
-        // The saved redaction undone and another drawn in its place: a new one, asked.
-        val redacted = ImageEditing.SaveRecord(false).after(PictureEdit(listOf(redact)), counts = true, settled = false)
-        assertEquals(listOf(otherRedact), redacted.since(listOf(otherRedact)))
-        assertEquals(ImageEditing.SaveMode.Ask(EditedMark.REDACTED), ImageEditing.mode(ImageEditing.Kind.WEBP, PictureEdit(listOf(otherRedact)), redacted, false))
-    }
+    private enum class Step { DETAILS, REDACT, UNDO, SHARE, THEIRS, NEW_FILE, REPLACE, REPLACE_PARTLY, CANCEL }
 
-    /*
-     * A shared photo's location is asked at the session's first save that removes it, whatever was saved with the details
-     * kept before, and again only once a save put it back. Fails if the question is tied to the first save, asked while the
-     * details are kept, or lost after a save that kept them.
-     */
-    @Test fun theLocationIsAskedAtTheFirstSaveThatRemovesIt() {
-        var record = ImageEditing.SaveRecord(hasLocation = true)
-        val asked = listOf(false, true, true, false, true).map { removes ->
-            val edit = PictureEdit(listOf(turn), removes)
-            ImageEditing.mode(ImageEditing.Kind.JPEG, edit, record, true)
-                .also { record = record.after(edit, counts = true, settled = it is ImageEditing.SaveMode.Ask) }
+    private class Old(val location: Boolean, val operations: List<ImageEditOp>)
+
+    /* What a walk left behind with nobody asked, or null. */
+    private fun walk(path: List<Step>, location: Boolean): String? {
+        val history = mutableListOf(Old(location, emptyList()))
+        var record = ImageEditing.SaveRecord(location)
+        var edit = PictureEdit()
+        var shared = false
+        var stale = false
+        var redactions = 0u
+        for (step in path) {
+            when (step) {
+                Step.DETAILS -> edit = edit.copy(removeDetails = !edit.removeDetails)
+                Step.REDACT -> edit = edit.copy(operations = edit.operations + ImageEditOp.Redact(redactions++, 0u, 4u, 4u, EditColour.BLACK))
+                Step.UNDO -> edit = edit.copy(operations = edit.operations.dropLast(1))
+                Step.SHARE -> shared = true
+                Step.THEIRS -> { history += Old(true, emptyList()); stale = true }
+                else -> {}
+            }
+            if (step < Step.NEW_FILE) continue
+            var onTopOf: String? = null
+            var asked = ask(edit, record.behind, shared)
+            if (asked != null && step == Step.CANCEL) continue
+            // Refused as stale where it would be a version of this file. A replacement then offers only a copy or theirs;
+            // a plain version, Save on top.
+            if (stale && !(asked != null && step == Step.NEW_FILE)) {
+                if (asked != null) continue
+                onTopOf = "theirs"
+                asked = ask(edit, record.over(onTopOf), shared)
+                if (asked != null && step == Step.CANCEL) continue
+            }
+            stale = false
+            val cleaned = asked != null && (step == Step.NEW_FILE || step == Step.REPLACE)
+            if (cleaned) history.clear()
+            else if (asked == null) {
+                if (edit.operations.any { op -> history.any { op !in it.operations } }) return "redaction"
+                if (edit.removeDetails && shared && history.any { it.location }) return "location"
+            }
+            history += Old(location && !edit.removeDetails, edit.operations)
+            record = record.after(edit, counts = true, cleaned = cleaned, onTopOf = onTopOf)
         }
-        val location = ImageEditing.SaveMode.Ask(EditedMark.NO_LOCATION)
-        val version = ImageEditing.SaveMode.Version
-        assertEquals(listOf(version, location, version, version, location), asked)
+        return null
+    }
+
+    /*
+     * Every way a save starts or is repeated (the table in docs/editing-design.md, "As built: the photo's details"), in every
+     * order of five steps, against a history that knows what each version really shows: the web's walk (edit-save.test.ts).
+     * Fails if a save nobody was asked about leaves an earlier version with what the edit removes: the location where others
+     * can open the file, a redaction at all.
+     */
+    @Test fun noSaveLeavesBehindWhatItsEditRemovesWithNobodyAsked() {
+        fun paths(length: Int): List<List<Step>> = if (length == 0) listOf(emptyList()) else paths(length - 1).flatMap { path -> Step.entries.map { path + it } }
+        val all = paths(5)
+        for (location in listOf(true, false)) {
+            val left = all.mapNotNull { path -> walk(path, location)?.let { "$it: $path" } }
+            assertEquals(emptyList<String>(), left.take(5))
+        }
+    }
+
+    /* Settled, the next save of the same edit doesn't ask again; a save that kept the details starts it over. */
+    @Test fun whatWasSettledIsNotAskedAgain() {
+        val edit = PictureEdit(listOf(turn, redact), removeDetails = true)
+        for (behind in listOf(ImageEditing.SaveRecord(true).behind, ImageEditing.Behind.THEIRS)) {
+            assertEquals(EditedMark.REDACTED, ask(edit, behind))
+            val settled = behind.after(edit, cleaned = true, hasLocation = true)
+            assertNull(ask(edit.copy(operations = edit.operations + arrow), settled))
+            assertEquals(EditedMark.REDACTED, ask(edit.copy(operations = edit.operations + otherRedact), settled))
+            // Undone back past what was saved and drawn again without a redaction: still nothing new redacted.
+            assertNull(ask(edit.copy(operations = listOf(turn, redact, box)), behind.after(edit.copy(operations = edit.operations + arrow), true, true)))
+            val kept = settled.after(edit.copy(removeDetails = false), cleaned = false, hasLocation = true)
+            assertEquals(EditedMark.NO_LOCATION, ask(edit, kept))
+        }
+        // A purge that left a version leaves the question too.
+        assertEquals(EditedMark.REDACTED, ask(edit, ImageEditing.SaveRecord(true).after(edit, counts = true, cleaned = false).behind))
         // The checkbox alone is a save, and asks; while the editor writes to a HEIC it is always a new JPEG.
-        val opened = ImageEditing.SaveRecord(hasLocation = true)
-        assertEquals(location, ImageEditing.mode(ImageEditing.Kind.JPEG, PictureEdit(removeDetails = true), opened, true))
+        val opened = ImageEditing.SaveRecord(hasLocation = true).behind
+        assertEquals(EditedMark.NO_LOCATION, ask(PictureEdit(removeDetails = true), opened))
         assertEquals(ImageEditing.SaveMode.NewFile(EditedMark.NO_LOCATION), ImageEditing.mode(ImageEditing.Kind.HEIC, PictureEdit(removeDetails = true), opened, true))
         assertEquals(ImageEditing.SaveMode.NewFile(EditedMark.NONE), ImageEditing.mode(ImageEditing.Kind.HEIC, PictureEdit(removeDetails = true), opened, false))
-    }
-
-    /*
-     * A photo whose location was removed while nobody else could open it, then shared: the next removing save asks, since the
-     * version before still shows the place; once answered it doesn't again. Fails if a plain save settles what nobody was asked.
-     */
-    @Test fun aPhotoSharedAfterItsLocationWentStillAsks() {
-        val edit = PictureEdit(listOf(turn), removeDetails = true)
-        val opened = ImageEditing.SaveRecord(hasLocation = true)
-        assertEquals(ImageEditing.SaveMode.Version, ImageEditing.mode(ImageEditing.Kind.JPEG, edit, opened, shared = false))
-        val alone = opened.after(edit, counts = true, settled = false)
-        assertEquals(ImageEditing.SaveMode.Ask(EditedMark.NO_LOCATION), ImageEditing.mode(ImageEditing.Kind.JPEG, edit, alone, shared = true))
-        assertEquals(ImageEditing.SaveMode.Version, ImageEditing.mode(ImageEditing.Kind.JPEG, edit, alone.after(edit, counts = true, settled = true), shared = true))
     }
 
     /*
@@ -144,7 +171,7 @@ class ImageEditingTest {
         val on = EditList().remove(true)!!
         assertNotEquals(opened.edit, on.edit)
         assertEquals(opened.edit, on.remove(false)!!.edit)
-        val saved = opened.after(on.edit, counts = true, settled = false)
+        val saved = opened.after(on.edit, counts = true, cleaned = false)
         assertEquals(saved.edit, on.edit)
         assertNotEquals(saved.edit, on.remove(false)!!.edit)
         val drawn = on.add(turn)!!.add(arrow)!!.undo()!!.redo()!!
@@ -161,10 +188,10 @@ class ImageEditingTest {
      */
     @Test fun aNewFileThatCouldntBeLocatedIsNotCountedAsSaved() {
         val before = ImageEditing.SaveRecord(hasLocation = true)
-        val after = before.after(PictureEdit(listOf(redact), removeDetails = true), counts = false, settled = false)
+        val after = before.after(PictureEdit(listOf(redact), removeDetails = true), counts = false, cleaned = false)
         assertEquals(before, after)
-        assertEquals(ImageEditing.SaveMode.Ask(EditedMark.REDACTED), ImageEditing.mode(ImageEditing.Kind.JPEG, PictureEdit(listOf(redact)), after, false))
-        assertEquals(ImageEditing.SaveMode.Ask(EditedMark.NO_LOCATION), ImageEditing.mode(ImageEditing.Kind.JPEG, PictureEdit(removeDetails = true), after, true))
+        assertEquals(ImageEditing.SaveMode.Ask(EditedMark.REDACTED), ImageEditing.mode(ImageEditing.Kind.JPEG, PictureEdit(listOf(redact)), after.behind, false))
+        assertEquals(ImageEditing.SaveMode.Ask(EditedMark.NO_LOCATION), ImageEditing.mode(ImageEditing.Kind.JPEG, PictureEdit(removeDetails = true), after.behind, true))
     }
 
     /*
@@ -182,7 +209,7 @@ class ImageEditingTest {
         assertEquals(ImageEditing.Plan.ReplaceAndPurge(EditedMark.NO_LOCATION), ImageEditing.plan(location, ImageEditing.Answer.REPLACE, true))
         assertEquals(ImageEditing.Plan.NewFile(EditedMark.REDACTED), ImageEditing.plan(asked, ImageEditing.Answer.NEW_FILE, false))
         // A HEIC's save is its new JPEG whatever is answered.
-        val heic = ImageEditing.mode(ImageEditing.Kind.HEIC, PictureEdit(listOf(redact)), ImageEditing.SaveRecord(true), true)
+        val heic = ImageEditing.mode(ImageEditing.Kind.HEIC, PictureEdit(listOf(redact)), ImageEditing.SaveRecord(true).behind, true)
         assertEquals(ImageEditing.Plan.NewFile(EditedMark.REDACTED), ImageEditing.plan(heic, ImageEditing.Answer.REPLACE, true))
     }
 
@@ -444,7 +471,7 @@ class ImageEditingTest {
         val bench = Bench()
         val heic = bench.add("IMG_0001.HEIC", "heic bytes")
         bench.mimes[heic.id] = "image/heic"
-        val mode = ImageEditing.mode(ImageEditing.Kind.HEIC, PictureEdit(listOf(turn)), ImageEditing.SaveRecord(hasLocation = true), shared = false)
+        val mode = ImageEditing.mode(ImageEditing.Kind.HEIC, PictureEdit(listOf(turn)), ImageEditing.SaveRecord(hasLocation = true).behind, shared = false)
         val plan = ImageEditing.plan(mode, null, false) as ImageEditing.Plan.NewFile
         val name = ImageEditing.name(heic.name, ImageEditing.Kind.HEIC, plan.mark)!!
         val made = ImageSave.newFile(png, thumb, name, ImageEditing.mime(ImageEditing.Kind.HEIC), folder,

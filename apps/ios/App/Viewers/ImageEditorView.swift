@@ -148,6 +148,7 @@ struct ImageEditorScreen: View {
     var body: some View {
         NavigationStack {
             content
+                .safeAreaInset(edge: .top, spacing: 0) { verdictBelow }
                 .navigationTitle((marked ?? shown).name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbar }
@@ -270,20 +271,32 @@ struct ImageEditorScreen: View {
         return VStack(spacing: 1) {
             // Its end too: "IMG_0001.heic" and "IMG_0002.heic" start alike.
             Text(row.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1).truncationMode(.middle)
-            if let provenance = store.provenance(of: row) {
-                UnverifiedMark(provenance: provenance).frame(minHeight: 16)
-            } else if let saved = store.savedCopy(of: row) {
-                Text(saved.line).font(.caption).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let seen = store.seenBy(of: row) {
-                Text("Added by \(seen.shown) · Not verified").font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1).truncationMode(.middle)
-            }
+                // Only where it is crowded: there a larger name would show less of itself.
+                .dynamicTypeSize(...(crowded ? DynamicTypeSize.large : .accessibility5))
+                .accessibilityShowsLargeContentViewer { Text(row.name) }
+            if !crowded { verdict(row) }
         }
-        // Beside larger buttons on a phone: a name asking for more than the room left is dropped, not shortened.
+        // Beside larger buttons on a phone: a header asking for more than the room left is dropped, not shortened.
         .frame(width: crowded ? 72 : nil)
         .padding(.horizontal, crowded ? 0 : Alpine.Space.s2)
-        .dynamicTypeSize(...DynamicTypeSize.large)
-        .accessibilityShowsLargeContentViewer { Text(row.name) }
+    }
+
+    /* The verdict on the version read, where the header has no room for it: a line of its own under the bar, at the reader's size. */
+    @ViewBuilder private var verdictBelow: some View {
+        if crowded {
+            verdict(marked ?? shown).frame(maxWidth: .infinity).padding(.horizontal, Alpine.Space.s4).background(Alpine.ground)
+        }
+    }
+
+    @ViewBuilder private func verdict(_ row: Opened) -> some View {
+        if let provenance = store.provenance(of: row) {
+            UnverifiedMark(provenance: provenance).frame(minHeight: 16)
+        } else if let saved = store.savedCopy(of: row) {
+            Text(saved.line).font(.caption).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if let seen = store.seenBy(of: row) {
+            Text("Added by \(seen.shown) · Not verified").font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(crowded ? nil : 1).truncationMode(.middle)
+        }
     }
 
     /* The header's exact row, as the family verdicts know it. */
@@ -362,7 +375,7 @@ struct ImageEditorScreen: View {
             }
             .accessibilityLabel(ImageWords.colour)
             .disabled(tool == nil)
-            ImageMore(removeDetails: removeDetails, heic: heic).disabled(saving)
+            ImageMore(removeDetails: removeDetails, heic: heic, motion: source?.motion == true).disabled(saving)
         }
     }
 
@@ -603,7 +616,7 @@ struct ImageEditorScreen: View {
     /* Remove location and camera details: a change to save of its own, never one Undo takes back. */
     private var removeDetails: Binding<Bool> {
         Binding(get: { list.removeDetails }, set: { on in
-            guard list.remove(on) else { return }
+            guard source?.motion != true, list.remove(on) else { return }
             status = nil
             revision += 1
         })
@@ -847,20 +860,20 @@ struct ImageEditorScreen: View {
      * Who can open the file a save is about to write (the one opened, or a copy made since), as the server says now
      * (Vault.sharingNow). No answer, someone else's place or a family folder is possibly shared, never private.
      */
-    private func whoCanOpen(_ file: Opened) async -> ImageEditing.Audience {
+    private func whoCanOpen(_ file: Opened, _ vault: Vault) async -> ImageEditing.Audience {
         guard !store.isFamily(file) else { return .unknown }
-        return (try? await store.vault.sharingNow(of: file, firstName: DriveStore.firstName)) ?? .unknown
+        return (try? await vault.sharingNow(of: file, firstName: DriveStore.firstName)) ?? .unknown
     }
 
     private func save() {
         guard phase == .editing, !saving, let target, let token = session.take(store.vault) else { return }
-        decisions.save(who: { await whoCanOpen(target) }, go: { step in if stillOn(token) { go(step) } })
+        decisions.save(who: { await whoCanOpen(target, token.owner) }, go: { step in if stillOn(token) { go(step) } })
     }
 
     /* Save on top of `theirs`, after `attempt` met it: asked about again, with the edit the stale choices held. */
     private func saveOnTop(of theirs: String, after attempt: ImageDecisions.Attempt) {
         guard let target, let token = session.take(store.vault) else { return settled() }
-        decisions.saveOnTop(of: theirs, after: attempt, who: { await whoCanOpen(target) }, go: { step in if stillOn(token) { go(step) } })
+        decisions.saveOnTop(of: theirs, after: attempt, who: { await whoCanOpen(target, token.owner) }, go: { step in if stillOn(token) { go(step) } })
     }
 
     private func go(_ step: ImageDecisions.Step) {
@@ -941,7 +954,7 @@ struct ImageEditorScreen: View {
             switch saved {
             case .stale(let current): showStale(current, .version)
             case .saved(let landed, let versionId):
-                landedVersion(landed, versionId: versionId, session: using, edit: edit)
+                landedVersion(landed, versionId: versionId, session: using, edit: edit, .version(onTopOf: onTopOf))
                 status = EditorWords.saved
                 if let parent = landed.node.parentId { await store.refresh(folder: parent) }
             }
@@ -975,7 +988,7 @@ struct ImageEditorScreen: View {
                 target = made.file
                 startedFrom = versionId
                 saveSession = SaveSession()
-                saveState.landed(edit, newFile: true)
+                saveState.landed(edit, .newFile)
                 revision += 1
             }
             await store.refresh(folder: folder.id)
@@ -1007,14 +1020,12 @@ struct ImageEditorScreen: View {
             switch saved {
             case .stale(let current): showStale(current, .replace(question.reason))
             case .saved(let landed, let versionId):
-                landedVersion(landed, versionId: versionId, session: using, edit: edit, asked: true)
+                landedVersion(landed, versionId: versionId, session: using, edit: edit, .replaced(purge, onTopOf: question.onTopOf))
                 status = purge == .deleted ? ImageEditing.savedPurged
                     : purge == .unsupported ? ImageEditing.savedServerTooOld : ImageEditing.savedNotPurged
                 purgeNoticeWords = purge == .unsupported ? ImageEditing.savedServerTooOld : ImageEditing.savedNotPurged
                 // The upload is saved whatever the purge did; an earlier version left is said in an alert the person
                 // acknowledges, and the editor doesn't close before that.
-                saveState.purged(purge)
-                revision += 1
                 if saveState.owesPurgeNotice { purgeNotice = true }
                 if let parent = landed.node.parentId { await store.refresh(folder: parent) }
             }
@@ -1023,7 +1034,7 @@ struct ImageEditorScreen: View {
         }
     }
 
-    private func landedVersion(_ landed: Opened, versionId: String?, session using: SaveSession, edit: ImageEdit, asked: Bool = false) {
+    private func landedVersion(_ landed: Opened, versionId: String?, session using: SaveSession, edit: ImageEdit, _ how: ImageSaveState.Landed) {
         // The header moves to the row only when it lists the version this save published.
         marked = ImageEditing.marked(marked ?? shown, after: landed, versionId: versionId, at: destination)
         if destination?.holds(landed) == true {
@@ -1032,7 +1043,7 @@ struct ImageEditorScreen: View {
             saveSession = using.saved(versionId, at: Date())
             onSaved(landed)
         }
-        saveState.landed(edit, newFile: false, asked: asked)
+        saveState.landed(edit, how)
         revision += 1
     }
 
@@ -1179,13 +1190,14 @@ struct ImageEditorScreen: View {
 private struct ImageMore: View {
     @Binding var removeDetails: Bool
     let heic: Bool
+    let motion: Bool
 
     var body: some View {
         Menu {
             Section {
-                Toggle(ImageEditing.removeDetails, systemImage: "location.slash", isOn: $removeDetails)
+                Toggle(ImageEditing.removeDetails, systemImage: "location.slash", isOn: $removeDetails).disabled(motion)
             } header: {
-                if heic { Text(ImageEditing.heicLine) }
+                if motion { Text(ImageEditing.motion) } else if heic { Text(ImageEditing.heicLine) }
             }
         } label: { HeaderIcon(symbol: "ellipsis") }
             .accessibilityLabel(ImageWords.more)

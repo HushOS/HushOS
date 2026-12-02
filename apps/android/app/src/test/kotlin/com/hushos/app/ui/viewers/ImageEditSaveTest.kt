@@ -76,10 +76,15 @@ class ImageEditSaveTest {
         }
     }
 
+    /* The vault the app is on, and how often the editor said its session was refused. */
+    private var current: Vault? = null
+    private var refused = 0
+
     /* An editor open on the photo, its location and camera details to be removed. */
-    private fun editing(): ImageEdit {
-        val edit = ImageEdit(photo, RuntimeEnvironment.getApplication(), UnconfinedScopes.create(), vault, current = { vault },
-            sharing = { file -> withContext(Dispatchers.IO) { vault.sharingNow(file) } }, saved = {})
+    private fun editing(file: Opened = photo): ImageEdit {
+        current = vault
+        val edit = ImageEdit(file, RuntimeEnvironment.getApplication(), UnconfinedScopes.create(), vault, current = { current },
+            sharing = { asking, about -> withContext(Dispatchers.IO) { asking.sharingNow(about) } }, saved = {}, refused = { refused += 1 })
         edit.load()
         eventually("the editor never opened the photo: ${edit.phase}") { edit.phase != ImageEdit.Phase.Loading }
         assertEquals(ImageEdit.Phase.Editing, edit.phase)
@@ -161,5 +166,76 @@ class ImageEditSaveTest {
         assertEquals(theirs, version())
         assertTrue(edit.question!!.edit.removeDetails)
         assertEquals(theirs, edit.question!!.onTopOf)
+    }
+
+    /*
+     * The photo's location settled (a new file without it), then another device saves that file with a place in it and shares
+     * it: their version is behind Save on top, so it asks, though this session has nothing left to ask about.
+     */
+    @Test
+    fun saveOnTopAsksAboutTheirVersionWhateverWasSettledBefore() {
+        server.linked.add(photo.id)
+        val edit = editing()
+        edit.save()
+        eventually("the first save never asked") { edit.question != null }
+        edit.answer(ImageEditing.Answer.NEW_FILE)
+        eventually("the new file was never saved: ${edit.failure}") { edit.target.id != photo.id && !edit.busy }
+        val copy = edit.target.id
+        server.newVersion(copy, File("../../../e2e/fixtures/images/edit/details/camera.jpg").readBytes())
+        val theirs = server.node(copy).version!!.id
+        server.linked.add(copy)
+        edit.add(com.hushos.core.ImageEditOp.Rotate(1u))
+        edit.save()
+        eventually("the save was never stale: ${edit.failure}") { edit.stale != null && !edit.busy }
+        edit.saveOnTop(edit.stale!!.currentVersionId!!)
+        eventually("Save on top never asked") { edit.question != null }
+        assertEquals(theirs, server.node(copy).version!!.id)
+    }
+
+    /* No answer is said as an incomplete one is: the confirmation never reads like a file only this person can open. */
+    @Test
+    fun noAnswerNamesThePeopleOfTheFolder() {
+        server.extraRoutes = { _, segments, _, _ -> if (segments.takeLast(2) == listOf("shares", "mine")) 500 to org.json.JSONObject().put("message", "down") else null }
+        val edit = editing()
+        edit.save()
+        eventually("the save never asked") { edit.question != null }
+        assertEquals(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER), edit.question!!.sharing)
+        assertEquals(0, refused)
+    }
+
+    /* The session that asked was refused: it is told once, nothing is asked or saved. Asked under a session gone by then: nobody is. */
+    @Test
+    fun aRefusalEndsOnlyTheSessionThatAsked() {
+        val gone = { method: String, segments: List<String>, _: Map<String, String>, _: org.json.JSONObject ->
+            if (method == "GET" && segments.takeLast(2) == listOf("shares", "mine")) 401 to org.json.JSONObject().put("message", "Sign in") else null
+        }
+        val before = version()
+        server.extraRoutes = gone
+        val edit = editing()
+        edit.save()
+        eventually("the refusal was never said") { refused == 1 && !edit.busy }
+        assertNull(edit.question)
+
+        val late = editing()
+        val answer = held()
+        late.save()
+        // Another account is signed in by the time the first one's request is refused.
+        current = Vault(RuntimeEnvironment.getApplication(), vault.api)
+        answer.countDown()
+        Thread.sleep(500)
+        assertEquals(1, refused)
+        assertNull(late.question)
+        assertEquals(before, version())
+    }
+
+    /* A photo with a video beside it: its details can't be turned off, so no save of theirs alone loses the video. */
+    @Test
+    fun aMotionPhotoKeepsItsDetails() {
+        server.file(trip, "motion.jpg", File("../../../e2e/fixtures/images/convert/motion-google.jpg").readBytes())
+        val motion = vault.listChildren(trip).single { it.name == "motion.jpg" }
+        val edit = editing(motion)
+        assertTrue(edit.motion)
+        assertFalse(edit.removeDetails)
+        assertFalse(edit.edited)
     }
 }

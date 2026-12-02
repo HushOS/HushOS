@@ -172,12 +172,14 @@ async function openForEdit(context: ToolContext, maxPixels: number) {
     // On the file's own bytes, before anything is decoded: any metadata an edit drops that may name a place.
     const location = hasLocation(bytes);
     const exif = exifBlock(bytes);
+    const motion = isMotionPhoto(bytes);
     try {
         if (kind !== 'heif')
             return {
                 module,
                 bytes,
                 location,
+                motion,
                 exif,
                 kind: kind as EditKind,
                 image: openBytes(module, bytes, maxPixels),
@@ -189,6 +191,7 @@ async function openForEdit(context: ToolContext, maxPixels: number) {
             module,
             bytes: null,
             location,
+            motion,
             exif,
             kind: 'heif' as const,
             image: openPixels(module, pixels, kind, maxPixels),
@@ -202,7 +205,7 @@ async function openForEdit(context: ToolContext, maxPixels: number) {
 }
 
 async function editOpen(input: EditOpenInput, context: ToolContext): Promise<EditOpenSummary> {
-    const { bytes, kind, image, location } = await openForEdit(context, input.maxPixels);
+    const { bytes, kind, image, location, motion } = await openForEdit(context, input.maxPixels);
     try {
         const preview = guarded(() => image.preview(input.edge));
         const summary: EditOpenSummary = {
@@ -211,6 +214,7 @@ async function editOpen(input: EditOpenInput, context: ToolContext): Promise<Edi
             kind,
             alpha: image.alpha,
             location,
+            motion,
             grid: kind === 'jpeg' && bytes ? jpegGrid(bytes, image.orientation) : null,
         };
         await context.produce(
@@ -244,7 +248,10 @@ function drawText(annotation: Extract<Annotation, { op: 'text' }>, tile: Rect) {
 }
 
 async function edit(input: EditInput, context: ToolContext): Promise<EditSummary> {
-    const { module, bytes, exif, kind, image } = await openForEdit(context, input.maxPixels);
+    const { module, bytes, exif, kind, image, motion } = await openForEdit(
+        context,
+        input.maxPixels,
+    );
     try {
         // The source's own format, a HEIC's JPEG: never another (a version that changed format).
         const format: ConvertFormat = kind === 'heif' ? 'jpeg' : kind;
@@ -258,6 +265,7 @@ async function edit(input: EditInput, context: ToolContext): Promise<EditSummary
                     exif,
                     ops: input.ops,
                     removeDetails: input.removeDetails,
+                    motion,
                     format,
                     maxPixels: input.maxPixels,
                     thumbnail: input.thumbnail,

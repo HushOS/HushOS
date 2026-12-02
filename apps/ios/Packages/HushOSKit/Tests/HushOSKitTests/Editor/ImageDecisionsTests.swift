@@ -130,6 +130,25 @@ extension OnFakeDrive {
             #expect(steps.last == .confirm(.init(reason: .redaction, who: nil, onTopOf: "theirs")))
         }
 
+        /*
+         * The location settled (a new file without it), then someone else saves that file and shares it: their version is
+         * behind Save on top, so it asks, though this session has nothing left to ask about.
+         */
+        @Test func saveOnTopAsksAboutTheirVersionWhateverWasSettledBefore() async throws {
+            let server = try FakeDrive()
+            let (vault, file) = try await ready(server)
+            link([server.g], on: server)
+            let editor = editor()
+            editor.state.landed(editor.list.edit, .newFile)
+            editor.list.add(.rotate(turns: 1))
+            var steps: [ImageDecisions.Step] = []
+            editor.save(who: who(vault, file)) { steps.append($0) }
+            #expect(steps == [.version(onTopOf: nil)])
+            editor.saveOnTop(of: "theirs", after: .version, who: who(vault, file)) { steps.append($0) }
+            try await until { steps.count == 2 }
+            #expect(steps.last == .ask(.init(reason: .location, who: "Anyone with the link", onTopOf: "theirs")))
+        }
+
         /* No answer is possibly shared: asked, never a plain version. */
         @Test func noAnswerIsAskedAbout() async throws {
             let server = try FakeDrive()

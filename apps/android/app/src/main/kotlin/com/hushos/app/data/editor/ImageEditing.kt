@@ -226,46 +226,69 @@ object ImageEditing {
     }
 
     /*
-     * What this editing session has saved: the edit as last saved (the image as opened before the first save), and
-     * whether an earlier version of the file written may still show the location, with nobody asked about it
-     * (`locationLeft`): at the opening, when the photo has one; after a save that kept the details, always (the version it
-     * made shows it). A save that removed them settles it when it was asked about, or made a new file (`settled`); a plain
-     * version leaves it as it was, since the file may be shared before the next save. `after`: a save of `edit` that counts
-     * (one that landed where the editor writes from then on).
+     * What the versions a save would leave behind it may still show, with nobody asked about it (docs/editing-design.md, "As
+     * built: the photo's details", the table; the web's `Behind`): `operations`, the ones every version there has, so a
+     * redaction past these is only in the new version; `location`, whether one of them may name a place.
      */
-    data class SaveRecord(val hasLocation: Boolean, val edit: PictureEdit = PictureEdit(), val locationLeft: Boolean = hasLocation) {
-        /* The operations after the longest start `now` shares with the list as last saved: what this session hasn't saved. */
-        fun since(now: List<ImageEditOp>): List<ImageEditOp> {
-            val operations = edit.operations
-            var at = 0
-            while (at < now.size && at < operations.size && now[at] == operations[at]) at++
-            return now.drop(at)
+    data class Behind(val operations: List<ImageEditOp>, val location: Boolean) {
+        /* `now`'s operations past those all of them have. */
+        fun since(now: List<ImageEditOp>): List<ImageEditOp> = now.drop(shared(now))
+
+        /*
+         * What is behind the next save, once one of `edit` landed over this. `cleaned`: it left no other version (a new file, or
+         * every earlier one deleted). `hasLocation`: the photo as opened has one, so a version saved with its details does too.
+         */
+        fun after(edit: PictureEdit, cleaned: Boolean, hasLocation: Boolean): Behind {
+            val own = hasLocation && !edit.removeDetails
+            return if (cleaned) Behind(edit.operations, own) else Behind(edit.operations.take(shared(edit.operations)), location || own)
         }
 
+        private fun shared(now: List<ImageEditOp>): Int {
+            var at = 0
+            while (at < now.size && at < operations.size && now[at] == operations[at]) at++
+            return at
+        }
+
+        companion object {
+            /*
+             * Save on top: behind it is someone else's version, which this session never read. It may hold anything the edit
+             * removes, whatever was settled before it came.
+             */
+            val THEIRS = Behind(emptyList(), location = true)
+        }
+    }
+
+    /*
+     * What this editing session has saved: the edit as last saved (the image as opened before the first save), and what is
+     * behind the next save. `after`: a save of `edit` that counts (one that landed where the editor writes from then on).
+     */
+    data class SaveRecord(val hasLocation: Boolean, val edit: PictureEdit = PictureEdit(), val behind: Behind = Behind(emptyList(), hasLocation)) {
+        /* Behind a save over the version this session is at, or over `onTopOf`, someone else's. */
+        fun over(onTopOf: String?): Behind = if (onTopOf == null) behind else Behind.THEIRS
+
         /* A save that doesn't count (a new file that couldn't be found again where the editor writes) changes nothing. */
-        fun after(saved: PictureEdit, counts: Boolean, settled: Boolean): SaveRecord =
-            if (counts) SaveRecord(hasLocation, saved, hasLocation && (!saved.removeDetails || (locationLeft && !settled))) else this
+        fun after(saved: PictureEdit, counts: Boolean, cleaned: Boolean, onTopOf: String? = null): SaveRecord =
+            if (counts) SaveRecord(hasLocation, saved, over(onTopOf).after(saved, cleaned, hasLocation)) else this
     }
 
     /*
      * The save an edit gets, as the web's savePlan decides it. `shared`: the file this save writes, as things stand now.
      * While the editor writes to a HEIC: always a new JPEG beside it, never asked, whose name says what a question would be
-     * about ("(redacted)", "(no location)"). Otherwise a redaction recorded since this
-     * session's last save asks (the version that save left in the history doesn't have it; one already saved is in the
-     * file); a shared photo's location asks only of a save that removes it while an earlier version still shows it; anything
-     * else is a new version.
+     * about ("(redacted)", "(no location)"). Otherwise a redaction that a version behind this save doesn't have asks, whoever
+     * can open the file; a shared photo's location asks only of a save that removes it while a version behind it may still
+     * show it; anything else is a new version.
      */
-    fun mode(writing: Kind, edit: PictureEdit, saved: SaveRecord, shared: Boolean): SaveMode = when {
-        writing == Kind.HEIC -> SaveMode.NewFile(
-            when {
-                imageEditRedacts(edit.operations) -> EditedMark.REDACTED
-                edit.removeDetails && saved.locationLeft && shared -> EditedMark.NO_LOCATION
-                else -> EditedMark.NONE
-            },
-        )
-        imageEditRedacts(saved.since(edit.operations)) -> SaveMode.Ask(EditedMark.REDACTED)
-        edit.removeDetails && saved.locationLeft && shared -> SaveMode.Ask(EditedMark.NO_LOCATION)
-        else -> SaveMode.Version
+    fun mode(writing: Kind, edit: PictureEdit, behind: Behind, shared: Boolean): SaveMode {
+        val mark = when {
+            imageEditRedacts(behind.since(edit.operations)) -> EditedMark.REDACTED
+            edit.removeDetails && behind.location && shared -> EditedMark.NO_LOCATION
+            else -> EditedMark.NONE
+        }
+        return when {
+            writing == Kind.HEIC -> SaveMode.NewFile(mark)
+            mark == EditedMark.NONE -> SaveMode.Version
+            else -> SaveMode.Ask(mark)
+        }
     }
 
     /* A new file's name beside its source (the save path takes the next free one); null: a new version of the same file. */
@@ -353,6 +376,7 @@ object ImageEditing {
     const val TOO_LARGE = "This image is too large to edit here."
     const val FAILED = "This image couldn’t be opened for editing."
     const val ANIMATED = "This image is animated, so HushOS can’t edit it without losing its frames."
+    const val MOTION_NOTE = "This is a motion photo. Removing its details would lose its video."
     const val REMOVE_DETAILS = "Remove location and camera details"
     const val HEIC_NOTE = "Saved as a new JPEG beside the original."
     const val REDACTED_TITLE = "Save the redacted image"

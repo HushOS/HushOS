@@ -330,6 +330,8 @@ object ImageRender {
     fun render(source: ByteArray, edit: PictureEdit, maxPixels: Long, maxOutput: Long,
                encodeAs: ImageEditing.Kind? = null, check: () -> Unit = {}): Rendered {
         val kind = encodeAs ?: ImageEditing.kind(source) ?: throw Refused("damaged")
+        // As a cleaned copy is refused: the save would be the picture without its video.
+        if (edit.removeDetails && com.hushos.app.data.transfers.ImageClean.isMotionPhoto(source)) throw Refused("motion")
         val decoded = decode(source, maxPixels)
         val operations = edit.operations
         var bitmap = decoded.bitmap

@@ -36,6 +36,7 @@ export const IMAGE_EDIT_WORDS = {
     resultTooLarge: 'This image would be too large to save.',
     invalid: 'This edit couldn’t be saved.',
     animated: 'This image is animated, so HushOS can’t edit it without losing its frames.',
+    motion: 'This is a motion photo. Removing its details would lose its video.',
     text: 'This browser can’t draw text on images, so the edit wasn’t saved.',
 };
 
@@ -48,6 +49,7 @@ const refusals: Record<string, string> = {
     'too-large': IMAGE_EDIT_WORDS.resultTooLarge,
     invalid: IMAGE_EDIT_WORDS.invalid,
     animated: IMAGE_EDIT_WORDS.animated,
+    motion: IMAGE_EDIT_WORDS.motion,
     text: IMAGE_EDIT_WORDS.text,
 };
 

@@ -84,7 +84,6 @@ import com.hushos.app.ui.sharing.LinkSession
 import com.hushos.app.ui.sharing.SharingRefresh
 import com.hushos.app.ui.sharing.accessOf
 import com.hushos.app.ui.sharing.names
-import com.hushos.app.ui.sharing.sharingNow
 import com.hushos.app.ui.viewers.ArchiveBrowse
 import com.hushos.app.ui.viewers.ArchiveSubject
 import com.hushos.app.ui.viewers.Reading
@@ -1457,9 +1456,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * can say who can open them. Quiet: without it the rows only leave that out.
      */
     fun refreshAccess() = viewModelScope.launch { sharingLoads.now() }
-
-    /* Who can open a file of this drive as the server says now; null when it doesn't answer. */
-    suspend fun sharingNow(file: Opened): com.hushos.app.data.editor.ImageEditing.Sharing? = quietly { it.sharingNow(file) }
 
     private suspend fun readAccess(): Pair<Map<String, Access>, Set<String>>? {
         val asked = vault ?: return null
@@ -2943,7 +2939,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         imageEdit?.end()
         val opening = vault ?: return
         imageEdit = com.hushos.app.ui.viewers.ImageEdit(item, context, viewModelScope, opening, current = { vault },
-            sharing = { file -> com.hushos.app.ui.viewers.imageSharing(this, file) },
+            sharing = { asking, file -> com.hushos.app.ui.viewers.imageSharing(this, asking, file) },
             saved = { parent -> parent?.let { refresh(it) } }, refused = ::archiveRefused).also { it.load() }
         _state.update { it.copy(editingImage = item.id) }
     }

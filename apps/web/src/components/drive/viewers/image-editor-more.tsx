@@ -1,4 +1,5 @@
 import { EllipsisIcon, MapPinOffIcon } from 'lucide-react';
+import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
     DropdownMenu,
@@ -11,8 +12,9 @@ import {
 
 /*
  * The image editor's overflow, beside Save: Remove location and camera details, its check the one
- * place that shows it is on, and, for a HEIC, what Save makes (`note`), which the message after the
- * save says again by name.
+ * place that shows it is on, and above it a line where there is something to say (`note`): what Save
+ * makes of a HEIC, which the message after the save says again by name, or why a motion photo's
+ * details stay (`removable`).
  */
 
 export const REMOVE_DETAILS = 'Remove location and camera details';
@@ -21,15 +23,20 @@ export function ImageEditorMore({
     removeDetails,
     onRemoveDetails,
     disabled,
+    removable,
     note,
 }: {
     removeDetails: boolean;
     onRemoveDetails: (remove: boolean) => void;
+    /* A save is asked about or on its way: the menu closes, and its check stays as that save has it. */
     disabled: boolean;
+    removable: boolean;
     note: string | null;
 }) {
+    const [open, setOpen] = useState(false);
+    if (open && disabled) setOpen(false);
     return (
-        <DropdownMenu>
+        <DropdownMenu open={open && !disabled} onOpenChange={setOpen}>
             <DropdownMenuTrigger
                 render={
                     <Button
@@ -50,6 +57,7 @@ export function ImageEditorMore({
                         checked={removeDetails}
                         onCheckedChange={onRemoveDetails}
                         closeOnClick={false}
+                        disabled={disabled || !removable}
                     >
                         <MapPinOffIcon aria-hidden="true" />
                         {REMOVE_DETAILS}

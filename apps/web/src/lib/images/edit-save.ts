@@ -20,44 +20,78 @@ export type SaveQuestion = 'redacted' | 'location' | null;
 /* How a save goes: what it asks first, and why a new file is saved apart, for its name. */
 export type SavePlan = { ask: SaveQuestion; mark: 'none' | 'redacted' | 'no-location' };
 
+/* What a save renders: the operations, and whether the photo's details go. */
+export type Edit = { ops: readonly EditOp[]; removeDetails: boolean };
+
 /*
- * The question a save asks. `sinceSave`: the operations recorded since this session's last save
- * (all of them before the first). A redaction added since then asks, whatever was saved before: the
- * version that save left in the history doesn't have it. A photo's location asks only when this save
- * removes it, a version before it still shows it (`locationLeft`), and the file the save writes is
- * shared. A HEIC is never asked: it always saves a new JPEG beside the original, whose name says the
- * same (`mark`).
+ * What the versions a save would leave behind it may still show, with nobody asked about it
+ * (docs/editing-design.md, "As built: the photo's details", the table): `ops`, the operations every one
+ * of them has, so a redaction past these is only in the new version; `location`, whether one of them
+ * may name a place.
  */
-export function savePlan(edit: {
-    heic: boolean;
-    sinceSave: readonly EditOp[];
-    /* Remove location and camera details. */
-    removeDetails: boolean;
-    locationLeft: boolean;
-    /* Of the file this save writes, now. Null where it can't be told: taken as shared. */
-    whoCanOpen: WhoCanOpen | null;
-}): SavePlan {
-    const mark = editRedacts(edit.sinceSave)
-        ? 'redacted'
-        : edit.removeDetails && edit.locationLeft && isShared(edit.whoCanOpen)
-          ? 'no-location'
-          : 'none';
-    if (edit.heic || mark === 'none') return { ask: null, mark };
-    return { ask: mark === 'redacted' ? 'redacted' : 'location', mark };
+export type Behind = { ops: readonly EditOp[]; location: boolean };
+
+/* The file as opened: one version, with nothing done to it. */
+export const behindOpened = (location: boolean): Behind => ({ ops: [], location });
+
+/*
+ * Save on top: behind it is someone else's version, which this session never read. It may hold anything
+ * the edit removes, whatever was settled before it came.
+ */
+export const BEHIND_THEIRS: Behind = { ops: [], location: true };
+
+/*
+ * What is behind the next save, once one of `edit` landed over `behind`. `cleaned`: it left no other
+ * version (a new file, or every earlier version deleted). `location`: the photo as opened has one, so a
+ * version saved with its details does too.
+ */
+export function behindAfter(save: {
+    behind: Behind;
+    edit: Edit;
+    cleaned: boolean;
+    location: boolean;
+}): Behind {
+    const own = save.location && !save.edit.removeDetails;
+    if (save.cleaned) return { ops: save.edit.ops, location: own };
+    return {
+        ops: save.edit.ops.slice(0, shared(save.edit.ops, save.behind.ops)),
+        location: save.behind.location || own,
+    };
+}
+
+/* How many operations two lists start with alike. */
+function shared(a: readonly EditOp[], b: readonly EditOp[]) {
+    let i = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) i++;
+    return i;
 }
 
 /*
- * Whether an earlier version of the file written may still show the location, with nobody asked about
- * it: at the opening, when the photo has one; after a save that kept the details, always (the version
- * it made shows it). A save that removed them settles it when it was asked about, or made a new file
- * (`settled`); a plain version leaves it as it was, since the file may be shared before the next save.
+ * The question a save of `edit` asks. A redaction that a version behind it doesn't have asks, whoever
+ * can open the file. A photo's location asks only when this save removes it, a version behind it may
+ * still show it, and the file the save writes is shared. A HEIC is never asked: it always saves a new
+ * JPEG beside the original, whose name says the same (`mark`).
  */
-export const locationLeftAfter = (save: {
-    location: boolean;
-    removeDetails: boolean;
-    settled: boolean;
-    left: boolean;
-}) => save.location && (!save.removeDetails || (save.left && !save.settled));
+export function savePlan({
+    heic,
+    edit,
+    behind,
+    whoCanOpen,
+}: {
+    heic: boolean;
+    edit: Edit;
+    behind: Behind;
+    /* Of the file this save writes, now. Null where it can't be told: taken as shared. */
+    whoCanOpen: WhoCanOpen | null;
+}): SavePlan {
+    const mark = editRedacts(edit.ops.slice(shared(edit.ops, behind.ops)))
+        ? 'redacted'
+        : edit.removeDetails && behind.location && isShared(whoCanOpen)
+          ? 'no-location'
+          : 'none';
+    if (heic || mark === 'none') return { ask: null, mark };
+    return { ask: mark === 'redacted' ? 'redacted' : 'location', mark };
+}
 
 export function isShared(who: WhoCanOpen | null | undefined) {
     if (!who) return true;
@@ -168,8 +202,9 @@ export type StaleAttempt =
     | { mode: 'replace'; mark: 'redacted' | 'no-location' };
 
 /*
- * Save on top after `attempt` was refused stale: `plan` is what the same edit gets now, with who can
- * open the file asked again, since it may have been shared while the choices were up. A plain version
+ * Save on top after `attempt` was refused stale: `plan` is what the same edit gets now, over their
+ * version (BEHIND_THEIRS) and with who can open the file asked again, since it may have been shared
+ * while the choices were up. A plain version
  * asks what that plan asks, else just goes. Replace and delete the original asks its confirmation
  * again, since what it deletes is now their version's history too, never a plain version that leaves
  * the original in it.

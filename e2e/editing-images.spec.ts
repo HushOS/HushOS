@@ -6,7 +6,6 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import Vips from 'wasm-vips';
 import {
     appModule,
-    dragOnto,
     e2eDatabase,
     grip,
     newFolder,
@@ -46,6 +45,7 @@ const FILES = [
     join(EDIT, 'photo.webp'),
     join(EDIT, 'details/camera.jpg'),
     join(EDIT, 'details/camera.webp'),
+    join(CONVERT, 'motion-google.jpg'),
 ];
 /* A text in every picture camera.jpg hides of itself, and in every place a leftover could come from. */
 const MARKERS = Object.values(
@@ -486,8 +486,13 @@ test('the question before a save holds through a close, and is asked again by Sa
         await held.promise;
         await route.continue();
     });
-    await save(page).click();
+    // By its key, with the menu open: the menu goes, so what it shows is never other than what is saved.
+    await dialog(page).getByRole('button', { name: 'More', exact: true }).click();
+    await expect(remove(page)).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+s');
     await waiting;
+    await expect(remove(page)).toHaveCount(0);
+    await expect(dialog(page).getByRole('button', { name: 'More', exact: true })).toBeDisabled();
     await dialog(page).getByRole('button', { name: 'Close preview' }).click();
     await expect(asked).toContainText('Discard your changes?');
     const answered = page.waitForResponse('**/api/drive/shares/mine');
@@ -510,7 +515,11 @@ test('the question before a save holds through a close, and is asked again by Sa
     await save(page).click();
     await expect(asked).toContainText('This file changed', { timeout: 60_000 });
     await other.goto('/app/drive');
-    await dragOnto(other, row(other, 'Trip'), row(other, 'Everyone'), 'Move to “Everyone”');
+    await rightClick(row(other, 'Trip'), grip);
+    await other.getByRole('menuitem', { name: /^Move M/ }).click();
+    const moving = other.getByRole('dialog');
+    await moving.getByRole('button', { name: 'Everyone', exact: true }).click();
+    await moving.getByRole('button', { name: 'Move here' }).click();
     await expect(row(other, 'Trip')).toHaveCount(0);
     await asked.getByRole('button', { name: 'Save on top' }).click();
     await expect(asked).toContainText('Save without the location', { timeout: 60_000 });
@@ -665,6 +674,20 @@ test('an animated image is refused before anything could flatten it', async () =
     );
     await expect(stage(page)).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    await closeEditor(page);
+});
+
+test('a motion photo keeps its details: removing them would lose its video', async () => {
+    await page.goto('/app/drive');
+    await openEditor(page, 'motion-google.jpg');
+    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+    await dialog(page).getByRole('button', { name: 'More', exact: true }).click();
+    await expect(remove(page)).toBeDisabled();
+    await expect(page.getByRole('menu')).toContainText(
+        'This is a motion photo. Removing its details would lose its video.',
+    );
+    await page.keyboard.press('Escape');
+    await expect(save(page)).toBeDisabled();
     await closeEditor(page);
 });
 

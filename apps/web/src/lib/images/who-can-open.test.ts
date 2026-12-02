@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { savePlan } from './edit-save';
+import { behindOpened, savePlan } from './edit-save';
 import { audienceNow, type WhoCanOpen } from './who-can-open';
 
 /*
@@ -13,9 +13,8 @@ const photo = { id: 'photo', workspaceId: 'mine', parentId: 'trip' };
 const ask = (whoCanOpen: WhoCanOpen | null) =>
     savePlan({
         heic: false,
-        sinceSave: [{ op: 'rotate', turns: 1 }],
-        removeDetails: true,
-        locationLeft: true,
+        edit: { ops: [], removeDetails: true },
+        behind: behindOpened(true),
         whoCanOpen,
     }).ask;
 

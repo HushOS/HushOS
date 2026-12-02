@@ -56,6 +56,8 @@ export type EditOpenSummary = {
     kind: EditKind;
     alpha: boolean;
     location: boolean;
+    /* It has a video beside its picture: its details are never removed, which would lose it. */
+    motion: boolean;
     /* The block grid a crop alone keeps to for a lossless JPEG crop; null where none can be. */
     grid: JpegGrid | null;
 };

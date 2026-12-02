@@ -31,6 +31,7 @@ import {
 import { cropJpeg, jpegGrid, onGrid } from './jpeg-crop';
 import type { ConvertFormat } from './limits';
 import { exifBlock } from './location';
+import { isMotionPhoto } from './motion';
 
 /*
  * The image editor's rules and its save, over the real WebAssembly (the vips.wasm the worker runs):
@@ -116,6 +117,7 @@ function edit(
             exif: exifBlock(source),
             ops,
             removeDetails,
+            motion: isMotionPhoto(source),
             format,
             maxPixels: MAX,
             thumbnail: THUMB,
@@ -598,6 +600,64 @@ describe('the lossless crop of a JPEG', () => {
         );
         expect(lossless).toBe(false);
         expect([decode(made).image.width, decode(made).image.height]).toEqual([64, 64]);
+    });
+
+    /*
+     * The checkbox alone: every place a JPEG can carry something of the photo besides its picture and
+     * its profile, each holding a marker that must be in no saved file.
+     */
+    it('writes no segment of the source’s: a marker in any of them is gone', () => {
+        const source = fixture('photo.jpg');
+        const marker = Buffer.from('HushMarker:51.507361');
+        const segment = (kind: number, ...body: (string | number[])[]) => {
+            const whole = Buffer.concat(
+                body.map((part) =>
+                    typeof part === 'string' ? Buffer.from(part, 'latin1') : Buffer.from(part),
+                ),
+            );
+            const head = Buffer.from([0xff, kind, 0, 0]);
+            head.writeUInt16BE(whole.length + 2, 2);
+            return Buffer.concat([head, whole]);
+        };
+        const text = marker.toString('latin1');
+        const adobe = [0, 100, 0, 0, 0, 0, 1];
+        const unused = [0x03, ...marker, ...Array.from({ length: 64 - marker.length }, () => 1)];
+        const planted = {
+            'Adobe’s, longer than it is': segment(0xee, 'Adobe', adobe, text),
+            'an unused table': segment(0xdb, unused),
+            'a JFIF thumbnail': segment(0xe0, 'JFIF\0', [1, 1, 0, 0, 1, 0, 1, 1, 7], text),
+            'a JFXX thumbnail': segment(0xe0, 'JFXX\0', [0x10], text),
+            'a multi-picture index': segment(0xe2, 'MPF\0', text),
+            'an APP2 of its own': segment(0xe2, text),
+            'an APP of its own': segment(0xef, text),
+            'a comment': segment(0xfe, text),
+        };
+        const places = Object.entries(planted).map(
+            ([name, bytes]) =>
+                [name, Buffer.concat([source.subarray(0, 2), bytes, source.subarray(2)])] as const,
+        );
+        for (const [name, bytes] of [
+            ...places,
+            ['after the picture', Buffer.concat([source, marker])] as const,
+        ]) {
+            expect(contains(new Uint8Array(bytes), text), name).toBe(true);
+            const { made, lossless } = edit(new Uint8Array(bytes), [], 'jpeg', true);
+            expect(lossless, name).toBe(true);
+            expect(contains(made, text), name).toBe(false);
+            expect(
+                sameAsSource(source, made, { left: 0, top: 0, width: 256, height: 192 }, 0),
+                name,
+            ).toBe(0);
+        }
+    });
+
+    it('never removes the details of a motion photo, whose video the save would lose', () => {
+        const motion = new Uint8Array(readFileSync(join(ROOT, 'convert/motion-google.jpg')));
+        for (const ops of [[], [{ op: 'flip', direction: 'horizontal' }]] as EditOp[][])
+            expect(() => edit(motion, ops, 'jpeg', true)).toThrow(new EditRefused('motion'));
+        // The same file with no video in it is cleaned like any other.
+        const still = new Uint8Array(readFileSync(join(ROOT, 'convert/motion-off.jpg')));
+        expect(edit(still, [], 'jpeg', true).made.length).toBeGreaterThan(0);
     });
 
     it('leaves progressive JPEGs and turned ones to the re-encode', () => {

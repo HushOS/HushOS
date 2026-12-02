@@ -47,8 +47,8 @@ import Observation
     }
 
     /*
-     * Save on top, of the same edit, on `theirs`. Asked about again: the file may have been shared while the choices were
-     * up, and a version that lost its location would leave the place in the history with nobody asked.
+     * Save on top, of the same edit, on `theirs`. Asked about again: their version is behind this save now, whatever was
+     * settled before it came, and the file may have been shared while the choices were up.
      */
     public func saveOnTop(of theirs: String, after attempt: Attempt, who: @escaping @MainActor () async -> ImageEditing.Audience,
                           go: @escaping @MainActor (Step) -> Void) {
@@ -61,13 +61,13 @@ import Observation
         let edit = list.ask()
         let step = { (state: ImageSaveState, audience: ImageEditing.Audience) -> Step in
             if case .replace(let reason) = attempt { return .confirm(Question(reason: reason, who: audience.who, onTopOf: onTopOf)) }
-            switch state.plan(edit, shared: audience.shared) {
+            switch state.plan(edit, shared: audience.shared, onTopOf: onTopOf) {
             case .version: return .version(onTopOf: onTopOf)
             case .newFile(let mark): return .newFile(mark)
             case .ask(let reason): return .ask(Question(reason: reason, who: audience.who, onTopOf: onTopOf))
             }
         }
-        if attempt == nil || attempt == .version, !state.needsAudience(edit) { return go(step(state, .unknown)) }
+        if attempt == nil || attempt == .version, !state.needsAudience(edit, onTopOf: onTopOf) { return go(step(state, .unknown)) }
         asking = true
         task = Task {
             let audience = await who()

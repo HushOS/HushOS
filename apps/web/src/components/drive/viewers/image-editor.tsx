@@ -98,8 +98,10 @@ import {
 } from '@/lib/images/edit-ops';
 import { IMAGE_EDIT_WORDS, openImage, renderImage, type Running } from '@/lib/images/edit-run';
 import {
+    behindAfter,
+    BEHIND_THEIRS,
+    behindOpened,
     copyAfterStale,
-    locationLeftAfter,
     purgeEarlierVersions,
     saveOnTop,
     savePlan,
@@ -267,13 +269,6 @@ function saveFailure(error: unknown) {
 const sameOps = (a: readonly EditOp[], b: readonly EditOp[]) =>
     a.length === b.length && a.every((op, i) => op === b[i]);
 
-/* The operations after the longest start `ops` shares with `saved`: what this session hasn't saved. */
-function sinceSaved(ops: readonly EditOp[], saved: readonly EditOp[]) {
-    let i = 0;
-    while (i < ops.length && i < saved.length && ops[i] === saved[i]) i++;
-    return ops.slice(i);
-}
-
 const MIME: Record<ConvertFormat, string> = {
     jpeg: 'image/jpeg',
     png: 'image/png',
@@ -335,8 +330,8 @@ export function ImageEditor({
     }, [ops]);
     /* How many saves this session has made: a HEIC's first one makes its JPEG. */
     const [saveCount, setSaveCount] = useState(0);
-    /* Whether a save that removes the details still has the location to ask about (`locationLeftAfter`). */
-    const [locationLeft, setLocationLeft] = useState(false);
+    /* What the versions behind the next save may still show (edit-save.ts). */
+    const [behind, setBehind] = useState(behindOpened(false));
     const dirty = !sameOps(ops, saved.ops) || removeDetails !== saved.removeDetails;
     const dirtyNow = useRef(false);
     useEffect(() => {
@@ -463,7 +458,7 @@ export function ImageEditor({
                 setRemoveDetails(false);
                 setSaved(UNEDITED);
                 setSaveCount(0);
-                setLocationLeft(summary.location);
+                setBehind(behindOpened(summary.location));
                 setPhase({ kind: 'editing' });
             } catch (error) {
                 if (!still()) return;
@@ -620,6 +615,12 @@ export function ImageEditor({
         });
     }, [tool]);
 
+    /* What is behind a save that goes over the version this session is at, or over `onTopOf`, someone else's. */
+    const over = useCallback(
+        (onTopOf: string | undefined) => (onTopOf === undefined ? behind : BEHIND_THEIRS),
+        [behind],
+    );
+
     /*
      * Render and save. `mode`: a new version (from `onTopOf`, Save on top's, or the version the
      * session is at), a new file beside the source (`mark` names why), or a new version and then
@@ -641,15 +642,15 @@ export function ImageEditor({
             const taken = token();
             // A confirmed save renders the edit its confirmation described, never one changed since.
             const edit = how.edit ?? { ops, removeDetails };
-            const counted = () => {
+            /* `cleaned`: it left no version behind it (a new file, or every earlier version deleted). */
+            const counted = (cleaned: boolean) => {
                 setSaved(edit);
-                setSaveCount((count) => count + 1);
-                setLocationLeft(
-                    locationLeftAfter({
+                setBehind(
+                    behindAfter({
+                        behind: over(how.mode === 'file' ? undefined : how.onTopOf),
+                        edit,
+                        cleaned,
                         location: current.summary.location,
-                        removeDetails: edit.removeDetails,
-                        settled: how.mode !== 'version',
-                        left: locationLeft,
                     }),
                 );
             };
@@ -711,9 +712,10 @@ export function ImageEditor({
                     // the next save asks again rather than writing over the original.
                     if (located) {
                         target.current = savedTarget(target.current, located, made.versionId);
+                        setSaveCount((count) => count + 1);
                         onTarget(located);
                         onRead(made.versionId, located);
-                        counted();
+                        counted(true);
                     }
                     setStatus(imageEditorWords.savedAs(located?.name ?? newName));
                     void invalidateFolders(queryClient, file.parentId);
@@ -756,7 +758,8 @@ export function ImageEditor({
                     sessionSaved(using, result.versionId, Date.now()),
                 );
                 onRead(result.versionId, listed);
-                counted();
+                setSaveCount((count) => count + 1);
+                counted(false);
                 void invalidateFolders(queryClient, listed.parentId);
                 if (how.mode !== 'replace') {
                     setStatus(imageEditorWords.saved);
@@ -771,8 +774,10 @@ export function ImageEditor({
                       ).catch(() => null)
                     : null;
                 if (!live(taken)) return;
-                if (purged?.status === 'purged') setStatus(imageEditorWords.purged);
-                else {
+                if (purged?.status === 'purged') {
+                    counted(true);
+                    setStatus(imageEditorWords.purged);
+                } else {
                     // Saved, but the original may still be in Versions: the editor stays, and says so,
                     // until the person acknowledges it; a close waiting on this save doesn't go on.
                     purgeComplete = false;
@@ -798,7 +803,7 @@ export function ImageEditor({
             size,
             ops,
             removeDetails,
-            locationLeft,
+            over,
             askedToLeave,
             token,
             live,
@@ -823,15 +828,9 @@ export function ImageEditor({
             // A HEIC saves a new JPEG beside it until there is one to write to: never a version of the HEIC.
             const heic =
                 opened.summary.kind === 'heif' && target.current.file.id === opened.file.id;
-            const plan = (who: WhoCanOpen | null) =>
-                savePlan({
-                    heic,
-                    sinceSave: sinceSaved(edit.ops, saved.ops),
-                    removeDetails: edit.removeDetails,
-                    locationLeft,
-                    whoCanOpen: who,
-                });
             const onTopOf = retry?.onTopOf;
+            const plan = (who: WhoCanOpen | null) =>
+                savePlan({ heic, edit, behind: over(onTopOf), whoCanOpen: who });
             const go = (decided: SavePlan) =>
                 save(
                     heic
@@ -857,7 +856,7 @@ export function ImageEditor({
             if (next.do === 'confirm') setConfirming(asked);
             else setQuestion(asked);
         },
-        [opened, saved.ops, locationLeft, save, token, live, beginSaving, endSaving],
+        [opened, over, save, token, live, beginSaving, endSaving],
     );
 
     const requestSave = useCallback(() => {
@@ -981,14 +980,19 @@ export function ImageEditor({
                       <ImageEditorMore
                           removeDetails={removeDetails}
                           onRemoveDetails={(remove) => {
+                              // Never while a save is asked about or on its way: it is of the edit as it was.
+                              if (savingNow.current || opened?.summary.motion) return;
                               setRemoveDetails(remove);
                               setStatus(null);
                           }}
                           disabled={saving}
+                          removable={!opened?.summary.motion}
                           note={
-                              opened?.summary.kind === 'heif' && saveCount === 0
-                                  ? imageEditorWords.heic
-                                  : null
+                              opened?.summary.motion
+                                  ? IMAGE_EDIT_WORDS.motion
+                                  : opened?.summary.kind === 'heif' && saveCount === 0
+                                    ? imageEditorWords.heic
+                                    : null
                           }
                       />
                   )}

@@ -116,6 +116,7 @@ import com.hushos.app.data.transfers.VaultSaveWriter
 import com.hushos.app.data.transfers.toolReader
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.sharing.sharingNow
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
@@ -184,12 +185,12 @@ object ImageEditorWords {
  * Who can open `item` as things stand now, for the save's question and its confirmation (the contract's "Location case" and
  * "Replace and delete"): a family folder's or someone else's share is shared ("People who can open this folder"); in the own
  * drive, the people and links on the file and every folder above it, asked of the server for this save (Vault.sharingNow),
- * not what the screens last heard. No answer: shared, naming no one.
+ * not what the screens last heard, under the vault the editor opened with. Throws when there is no answer.
  */
-suspend fun imageSharing(model: DriveViewModel, item: Opened): ImageEditing.Sharing {
+suspend fun imageSharing(model: DriveViewModel, vault: Vault, item: Opened): ImageEditing.Sharing {
     val place = placeOf(model, model.state.value, item)
-    val own = if (place is FolderPlace.Mine) model.sharingNow(item) else null
-    return imageSharingIn(place) { own ?: ImageEditing.Sharing(true, null) }
+    val own = if (place is FolderPlace.Mine) withContext(Dispatchers.IO) { vault.sharingNow(item) } else null
+    return imageSharingIn(place) { own ?: ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER) }
 }
 
 /*
@@ -215,7 +216,7 @@ fun imageSharingIn(place: FolderPlace, own: () -> ImageEditing.Sharing): ImageEd
  * the view model, so a rotation keeps it; every path that ends a session ends this one (`end`). No drafts for images.
  */
 class ImageEdit(val item: Opened, private val context: Context, private val scope: CoroutineScope, opening: Vault,
-                current: () -> Vault?, private val sharing: suspend (Opened) -> ImageEditing.Sharing, private val saved: (parentId: String?) -> Unit,
+                current: () -> Vault?, private val sharing: suspend (Vault, Opened) -> ImageEditing.Sharing, private val saved: (parentId: String?) -> Unit,
                 private val refused: (com.hushos.app.data.drive.Shared.Session?) -> Unit = {}) {
     private val signedIn = com.hushos.app.data.drive.Shared.session(context)
     private val session = EditSession(opening, current)
@@ -263,6 +264,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     /* The source's kind, and the kind the file being written is in (a HEIC's new JPEG is JPEG from then on). */
     var kind by mutableStateOf<ImageEditing.Kind?>(null); private set
     var writing by mutableStateOf<ImageEditing.Kind?>(null); private set
+    /* The source has a video beside its picture: its details are never removed, which would lose it (ImageClean). */
+    var motion by mutableStateOf(false); private set
     /* The source's upright size at full resolution. */
     private var fullWidth = 0
     private var fullHeight = 0
@@ -362,7 +365,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         total to ((if (large) manager.largeMemoryClass else manager.memoryClass).toLong() shl 20)
     }
 
-    private class Loaded(val file: Opened, val bytes: ByteArray, val kind: ImageEditing.Kind, val decoded: ImageRender.Decoded, val located: Boolean)
+    private class Loaded(val file: Opened, val bytes: ByteArray, val kind: ImageEditing.Kind, val decoded: ImageRender.Decoded, val located: Boolean, val motion: Boolean)
 
     private class Refusal(val words: String, val retry: Boolean) : Exception(words)
 
@@ -406,7 +409,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                     } catch (refused: ImageRender.Refused) {
                         throw Refusal(if (refused.code == "too-many-pixels") ImageEditing.TOO_LARGE else ImageEditing.FAILED, false)
                     }
-                    Loaded(file, read, kind, decoded, ImageEditing.hasLocation(read))
+                    Loaded(file, read, kind, decoded, ImageEditing.hasLocation(read), com.hushos.app.data.transfers.ImageClean.isMotionPhoto(read))
                 }
             }
             if (sessionRefused(opened.exceptionOrNull())) return@launch
@@ -427,6 +430,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             saveSession = SaveSession()
             kind = loaded.kind
             writing = loaded.kind
+            motion = loaded.motion
             fullWidth = loaded.decoded.width
             fullHeight = loaded.decoded.height
             screenBase = loaded.decoded.bitmap
@@ -497,7 +501,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 
     /* The checkbox: nothing on screen changes with it. */
     fun remove(details: Boolean) {
-        if (phase != Phase.Editing || saving) return
+        if (phase != Phase.Editing || saving || motion) return
         history = history.remove(details) ?: return
         status = null
         failure = null
@@ -635,8 +639,9 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         if (phase != Phase.Editing || busy) return
         val kind = writing ?: return
         val token = session.take() ?: return
-        val alone = ImageEditing.mode(kind, edit, record, shared = false)
-        if (alone !is ImageEditing.SaveMode.Ask && alone == ImageEditing.mode(kind, edit, record, shared = true)) {
+        val behind = record.over(onTopOf)
+        val alone = ImageEditing.mode(kind, edit, behind, shared = false)
+        if (alone !is ImageEditing.SaveMode.Ask && alone == ImageEditing.mode(kind, edit, behind, shared = true)) {
             ImageEditing.plan(alone, null, false)?.let { perform(it, onTopOf, edit) }
             return
         }
@@ -645,17 +650,22 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         failure = null
         asking = scope.launch {
             val who = try {
-                sharing(target)
+                sharing(token.owner, target)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                ImageEditing.Sharing(true, null)
+            } catch (error: Exception) {
+                // A refusal of the session that asked: that session's alone to end (`refused`), never the one in use by now.
+                if (session.live(token) && sessionRefused(error)) {
+                    letGo()
+                    return@launch
+                }
+                ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER)
             }
             // Let go of meanwhile, whether or not `sharing` noticed: its answer does nothing.
             ensureActive()
             if (!session.live(token)) return@launch
             deciding = false
-            when (val mode = ImageEditing.mode(kind, edit, record, who.shared)) {
+            when (val mode = ImageEditing.mode(kind, edit, behind, who.shared)) {
                 // Held until answered: nothing changes the edit under the question.
                 is ImageEditing.SaveMode.Ask -> question = Question(mode, who, edit, onTopOf)
                 else -> {
@@ -809,7 +819,9 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                             saveSession = using.saved(saved.versionId, System.currentTimeMillis())
                         }
                         if (TextEditing.speaksFor(saved.item, saved.versionId, destination)) marked = saved.item
-                        record = record.after(edit, counts = located != false, settled = plan != ImageEditing.Plan.Version)
+                        // Nothing else is left of the file: a new one, or every earlier version deleted.
+                        val cleaned = done.made != null || done.saved.purged == com.hushos.app.data.editor.Purged.ALL
+                        record = record.after(edit, counts = located != false, cleaned = cleaned, onTopOf = onTopOf)
                         status = ImageSave.status(done.saved, done.name)
                         // Saved, but earlier versions left: said in an alert the person dismisses, and asked before a close.
                         if (done.saved.purged != null && done.saved.purged != com.hushos.app.data.editor.Purged.ALL) {
@@ -844,6 +856,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     }
 
     private fun failureWords(error: Throwable): String = when {
+        error is ImageRender.Refused && error.code == "motion" -> ImageEditing.MOTION_NOTE
         error is ImageRender.Refused && (error.code == "too-many-pixels" || error.code == "too-large-here") -> ImageEditing.TOO_LARGE
         else -> SaveRuns.reason(error) ?: EditorWords.SAVE_FAILED
     }
@@ -1022,8 +1035,13 @@ private fun More(edit: ImageEdit) {
     Box {
         IconButton(enabled = !edit.busy, onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, ImageEditorWords.MORE) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
-            if (edit.kind == ImageEditing.Kind.HEIC && edit.writing == ImageEditing.Kind.HEIC)
-                Text(ImageEditing.HEIC_NOTE, Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2),
+            val note = when {
+                edit.motion -> ImageEditing.MOTION_NOTE
+                edit.kind == ImageEditing.Kind.HEIC && edit.writing == ImageEditing.Kind.HEIC -> ImageEditing.HEIC_NOTE
+                else -> null
+            }
+            if (note != null)
+                Text(note, Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2),
                     style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
             DropdownMenuItem(
                 text = { Text(ImageEditing.REMOVE_DETAILS, style = MaterialTheme.typography.bodyLarge) },
@@ -1035,6 +1053,7 @@ private fun More(edit: ImageEdit) {
                     role = Role.Checkbox
                     toggleableState = ToggleableState(edit.removeDetails)
                 },
+                enabled = !edit.motion && !edit.busy,
                 onClick = { edit.remove(!edit.removeDetails) },
             )
         }
