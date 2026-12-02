@@ -1,16 +1,31 @@
-import { redo, undo } from '@codemirror/commands';
+import { redo, undo, undoDepth } from '@codemirror/commands';
 import type { Text } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import {
+    ArrowDownIcon,
     ArrowDownToLineIcon,
+    ArrowLeftIcon,
     ArrowLeftToLineIcon,
+    ArrowRightIcon,
     ArrowRightToLineIcon,
+    ArrowUpIcon,
     ArrowUpToLineIcon,
-    ChevronDownIcon,
+    Columns3Icon,
+    Rows3Icon,
     Trash2Icon,
     TriangleAlertIcon,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+    createContext,
+    Fragment,
+    useCallback,
+    useContext,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+    type CSSProperties,
+} from 'react';
 import {
     DataGrid,
     type CalculatedColumn,
@@ -24,8 +39,20 @@ import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
-    DropdownMenuTrigger,
+    DropdownMenuSeparator,
+    DropdownMenuSub,
+    DropdownMenuSubContent,
+    DropdownMenuSubTrigger,
 } from '@/components/ui/dropdown-menu';
+import { cn } from '@/lib/utils';
+import { boundaryAt, boundaryStart } from '@/lib/editor/table-place';
+import {
+    handleProps,
+    layoutOf,
+    ROW_HEIGHT,
+    TableHandles,
+    type Axis,
+} from '@/components/drive/viewers/table-handles';
 import {
     columnName,
     FORMULA_WORDS,
@@ -57,17 +84,40 @@ export const tableWords = {
     text: 'Text',
     row: 'Row',
     column: 'Column',
+    insertRow: 'Insert row',
+    insertColumn: 'Insert column',
     rowAbove: 'Insert row above',
     rowBelow: 'Insert row below',
+    rowUp: 'Move row up',
+    rowDown: 'Move row down',
     deleteRow: 'Delete row',
     columnLeft: 'Insert column left',
     columnRight: 'Insert column right',
+    moveLeft: 'Move column left',
+    moveRight: 'Move column right',
     deleteColumn: 'Delete column',
+    rowMenu: (row: string) => `Row ${row}`,
+    columnMenu: (column: string) => `Column ${column}`,
     grid: (name: string) => `Table of ${name}`,
     empty: 'This table has no rows.',
     tooLarge: TOO_LARGE_WORDS,
     formula: FORMULA_WORDS,
 };
+
+/* The cell the person is in, as the corner names it. */
+const Reference = createContext('');
+/* The corner over the row numbers: where spreadsheets say which cell it is (the grid tells a screen reader itself). */
+function Corner() {
+    return (
+        <span
+            aria-hidden="true"
+            data-table-reference
+            className="block truncate px-1 text-center font-mono text-xs font-normal text-muted-foreground tabular-nums"
+        >
+            {useContext(Reference)}
+        </span>
+    );
+}
 
 /* The row numbers' column: not one of the file's. */
 const NUMBERS = 'rows';
@@ -78,7 +128,9 @@ const gridStyle = {
     '--rdg-background-color': 'var(--background)',
     '--rdg-header-background-color': 'var(--card)',
     '--rdg-border-color': 'var(--rule)',
-    '--rdg-row-hover-background-color': 'var(--hover)',
+    // Solid, as the row numbers take it too, and the cells scroll under them.
+    '--rdg-row-hover-background-color':
+        'color-mix(in oklab, var(--foreground) 6%, var(--background))',
     '--rdg-selection-color': 'var(--ring)',
     '--rdg-font-size': '13px',
     '--rdg-frozen-column-shadow-color': 'transparent',
@@ -96,12 +148,15 @@ function CellEditor({
     keep,
     onType,
     onClose,
+    settleRef,
 }: {
     initial: string;
     keep: (value: string) => void;
     /* Each value as typed (null once it is kept or dropped): a save or a draft takes it in meanwhile. */
     onType: (value: string | null) => void;
     onClose: RenderEditCellContentProps<number>['onClose'];
+    /* Set to what keeps the value and closes the editor, as Enter does: a row or column edit asks it first. */
+    settleRef: { current: (() => void) | null };
 }) {
     const [value, setValue] = useState(initial);
     const latest = useRef(value);
@@ -124,6 +179,24 @@ function CellEditor({
             if (!settled.current) keeping.current(latest.current);
         };
     }, []);
+    const finish = () => {
+        if (settled.current) return;
+        settled.current = true;
+        onType(null);
+        keep(latest.current);
+        onClose(false, true);
+    };
+    const finishing = useRef(finish);
+    useEffect(() => {
+        finishing.current = finish;
+    });
+    useEffect(() => {
+        const now = () => finishing.current();
+        settleRef.current = now;
+        return () => {
+            if (settleRef.current === now) settleRef.current = null;
+        };
+    }, [settleRef]);
     const type = (next: string) => {
         latest.current = next;
         setValue(next);
@@ -159,10 +232,7 @@ function CellEditor({
                 } else if (event.key === 'Enter') {
                     event.preventDefault();
                     event.stopPropagation();
-                    settled.current = true;
-                    onType(null);
-                    keep(latest.current);
-                    onClose(false, true);
+                    finish();
                 } else if (event.key === 'Escape') {
                     event.preventDefault();
                     event.stopPropagation();
@@ -255,12 +325,20 @@ export function TableGrid({
 
     const grid = useRef<DataGridHandle>(null);
     const [active, setActive] = useState<{ row: number; column: number } | null>(null);
+    /* The last cell of the file's the person was in, while a row number or a column letter has the keyboard. */
+    const last = useRef<{ row: number; column: number } | null>(null);
+    /* Keeps the cell being typed into and closes its editor (CellEditor). */
+    const settleRef = useRef<(() => void) | null>(null);
+    const firstRow = useRef<HTMLButtonElement>(null);
 
     /* An edit of the table, made to the editor's text as one change. */
     const apply = useCallback(
         (made: { change: TableChange; doc: TableDoc } | null) => {
             if (!made || !view || readOnly || view.state.readOnly) return false;
             view.dispatch({ changes: made.change, userEvent: 'input.table' });
+            // What was undone is gone from the history, and its columns' keys with it.
+            const depth = undoDepth(view.state);
+            reshaped.current = reshaped.current.filter((step) => step.depth < depth);
             tables.set(view.state.doc, { dialect, table: made.doc });
             return true;
         },
@@ -274,6 +352,16 @@ export function TableGrid({
         [apply, view, dialect],
     );
 
+    /*
+     * Each column's key in the grid, which keeps the width it was given by it: a moved column takes its
+     * key along, an added one gets its own, and Undo and Redo of either bring back the keys they had
+     * (`reshaped`, by how deep in the editor's history the edit is). Null until a column is moved,
+     * added or removed.
+     */
+    const [keys, setKeys] = useState<string[] | null>(null);
+    const added = useRef(0);
+    const reshaped = useRef<{ depth: number; before: string[] | null; after: string[] }[]>([]);
+
     const rows = useMemo(
         () => Array.from({ length: table?.rows ?? 0 }, (_, index) => index),
         [table?.rows],
@@ -285,15 +373,45 @@ export function TableGrid({
             name: '',
             frozen: true,
             resizable: false,
-            width: Math.max(44, 16 + String(table.rows).length * 8),
-            cellClass: 'text-end text-muted-foreground bg-card',
-            renderCell: ({ rowIdx }) => rowIdx + 1,
+            width: Math.max(48, 24 + String(table.rows).length * 8),
+            headerCellClass: 'p-0!',
+            renderHeaderCell: () => <Corner />,
+            cellClass: cn('bg-card text-end text-muted-foreground', !readOnly && 'p-0!'),
+            renderCell: ({ rowIdx, tabIndex }) =>
+                readOnly ? (
+                    rowIdx + 1
+                ) : (
+                    <button
+                        type="button"
+                        tabIndex={tabIndex}
+                        aria-haspopup="menu"
+                        className={cn(handleClass, 'text-end')}
+                        {...handleProps('row', rowIdx)}
+                    >
+                        {rowIdx + 1}
+                    </button>
+                ),
         };
         const data = Array.from(
             { length: Math.max(table.columns, 1) },
             (_, column): Column<number> => ({
-                key: String(column),
+                key: keyOf(keys, column),
                 name: columnName(column),
+                headerCellClass: readOnly ? undefined : 'p-0!',
+                renderHeaderCell: ({ tabIndex }) =>
+                    readOnly ? (
+                        columnName(column)
+                    ) : (
+                        <button
+                            type="button"
+                            tabIndex={tabIndex}
+                            aria-haspopup="menu"
+                            className={cn(handleClass, 'text-start font-bold')}
+                            {...handleProps('column', column)}
+                        >
+                            {columnName(column)}
+                        </button>
+                    ),
                 width: 160,
                 minWidth: 48,
                 resizable: true,
@@ -324,29 +442,46 @@ export function TableGrid({
                         keep={(value) => setCell(row, column, value)}
                         onType={(value) => typeInto(row, column, value)}
                         onClose={onClose}
+                        settleRef={settleRef}
                     />
                 ),
             }),
         );
         return [numbers, ...data];
-    }, [table, readOnly, setCell, typeInto]);
+    }, [table, readOnly, keys, setCell, typeInto]);
 
     const dataColumn = (column: CalculatedColumn<number> | undefined) =>
-        column && column.key !== NUMBERS ? Number(column.key) : null;
+        column && column.key !== NUMBERS ? column.idx - 1 : null;
 
-    // Row and column edits act on the active cell's row and column; with none, at the end.
-    const doc = table;
     const atRow = active?.row ?? null;
     const atColumn = active?.column ?? null;
-    const canEdit = !readOnly && doc !== null;
+    const canEdit = !readOnly && table !== null;
     /*
-     * After a row or column edit from a menu the keyboard goes back to the grid, on the cell the edit
-     * made (never to the menu's button, where Enter would open the menu again).
+     * After a row or column edit the keyboard goes back to the grid, on the row or column the edit made
+     * or moved: in the cell's own other place, or the one the person was last in while it shows, else the
+     * first that does (so the grid never jumps sideways for a row).
      */
-    const moveTo = (row: number, column: number) => {
-        const idx = column + 1;
+    const goTo = (axis: Axis, at: number, other: number | null) => {
+        const element = grid.current?.element;
+        const across: Axis = axis === 'row' ? 'column' : 'row';
+        let beside = other ?? last.current?.[across] ?? 0;
+        if (element && other === null) {
+            const { ends, origin, from, to } = layoutOf(element, rows.length)[across];
+            const shows = (index: number) =>
+                boundaryStart(ends, index) >= from - origin - 1 &&
+                boundaryStart(ends, index + 1) <= to - origin + 1;
+            if (beside >= ends.length || !shows(beside)) {
+                const near = boundaryAt(ends, from - origin);
+                const first = boundaryStart(ends, near) < from - origin - 1 ? near + 1 : near;
+                beside = Math.min(first, ends.length - 1);
+            }
+        }
+        const cell = axis === 'row' ? { row: at, column: beside } : { row: beside, column: at };
         requestAnimationFrame(() => {
-            grid.current?.setActivePosition({ idx, rowIdx: row }, { shouldFocus: true });
+            grid.current?.setActivePosition(
+                { idx: cell.column + 1, rowIdx: cell.row },
+                { shouldFocus: true },
+            );
             // The grid doesn't focus a cell that was already the active one (a row inserted above it).
             requestAnimationFrame(() =>
                 grid.current?.element
@@ -355,28 +490,69 @@ export function TableGrid({
             );
         });
     };
-    const rowEdit = (kind: 'above' | 'below' | 'delete') => {
-        if (!doc) return;
-        const row = atRow ?? (kind === 'above' ? 0 : doc.rows - 1);
-        if (kind === 'delete') {
-            if (row < 0 || !apply(doc.removeRow(row))) return;
-            if (doc.rows > 1) moveTo(Math.min(row, doc.rows - 2), atColumn ?? 0);
-            return;
-        }
-        const at = kind === 'above' ? Math.max(row, 0) : row + 1;
-        if (apply(doc.insertRow(at))) moveTo(at, atColumn ?? 0);
+    /* The table as its text is now, the cell being typed into kept first: what a row or column edit is made to. */
+    const current = () => {
+        if (!canEdit || !view || view.state.readOnly) return null;
+        settleRef.current?.();
+        return tableOf(view.state.doc, dialect);
     };
-    const columnEdit = (kind: 'left' | 'right' | 'delete') => {
-        if (!doc) return;
-        const column = atColumn ?? (kind === 'left' ? 0 : Math.max(doc.columns - 1, 0));
-        if (kind === 'delete') {
-            if (apply(doc.removeColumn(column)))
-                moveTo(atRow ?? 0, Math.max(0, Math.min(column, doc.columns - 2)));
-            return;
-        }
-        const at = kind === 'left' ? column : column + 1;
-        if (apply(doc.insertColumn(at))) moveTo(atRow ?? 0, at);
+    /* A column edit that landed: its keys changed as its columns were. */
+    const reshape = (columnsNow: number, change: (keys: string[]) => void) => {
+        if (!view) return;
+        const after = Array.from({ length: columnsNow }, (_, column) => keyOf(keys, column));
+        change(after);
+        reshaped.current.push({ depth: undoDepth(view.state), before: keys, after });
+        setKeys(after);
     };
+    const insert = (axis: Axis, at: number, other: number | null = null) => {
+        const doc = current();
+        if (!doc || !apply(axis === 'row' ? doc.insertRow(at) : doc.insertColumn(at))) return;
+        if (axis === 'column')
+            reshape(doc.columns, (list) => list.splice(at, 0, `added-${++added.current}`));
+        goTo(axis, at, other);
+    };
+    const move = (axis: Axis, from: number, to: number, other: number | null = null) => {
+        const doc = current();
+        if (!doc) return;
+        const made = axis === 'row' ? doc.moveRow(from, to) : doc.moveColumn(from, to);
+        if (apply(made) && axis === 'column')
+            reshape(doc.columns, (list) => list.splice(to, 0, ...list.splice(from, 1)));
+        // Past one the same, nothing changes, and the keyboard still goes on to it.
+        goTo(axis, to, other);
+    };
+    const remove = (axis: Axis, at: number, other: number | null = null) => {
+        const doc = current();
+        if (!doc || !apply(axis === 'row' ? doc.removeRow(at) : doc.removeColumn(at))) return;
+        if (axis === 'column') reshape(doc.columns, (list) => list.splice(at, 1));
+        const left = (axis === 'row' ? doc.rows : doc.columns) - 1;
+        // The last row gone: the button that adds one is all there is.
+        if (axis === 'row' && left === 0) requestAnimationFrame(() => firstRow.current?.focus());
+        else goTo(axis, Math.max(0, Math.min(at, left - 1)), other);
+    };
+    /* Undo and Redo are the editor's: a table edit is one step of its history. */
+    const history = (redoing: boolean) => {
+        if (!view || !canEdit) return;
+        const depth = undoDepth(view.state);
+        if (!(redoing ? redo : undo)(view)) return;
+        const step = reshaped.current.find(
+            (one) => one.depth === (redoing ? undoDepth(view.state) : depth),
+        );
+        if (step) setKeys(redoing ? step.after : step.before);
+        // What had the keyboard may be gone with it (a row taken back, a column drawn anew): the cell there now.
+        const now = shownTable(view.state.doc, dialect);
+        if (!now) return;
+        const { rows: height, columns: width } = now;
+        const { row, column } = last.current ?? { row: 0, column: 0 };
+        requestAnimationFrame(() => {
+            if (grid.current?.element?.contains(document.activeElement)) return;
+            if (height === 0) firstRow.current?.focus();
+            else goTo('row', Math.min(row, height - 1), Math.max(0, Math.min(column, width - 1)));
+        });
+    };
+
+    /* The menu of a row, a column or a cell (both): where it opened, kept while it closes. */
+    const [menu, setMenu] = useState<(Place & { open: boolean; at: DOMRect }) | null>(null);
+    const openMenu = (place: Place, at: DOMRect) => setMenu({ ...place, open: true, at });
 
     if (tooLarge)
         return (
@@ -390,145 +566,286 @@ export function TableGrid({
             ? table.value(atRow, atColumn)
             : '';
     return (
-        <div className="flex min-h-0 flex-1 flex-col" data-table-editor>
-            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule px-4 py-2">
-                <DropdownMenu>
-                    <DropdownMenuTrigger disabled={!canEdit} render={<Button variant="outline" />}>
-                        {tableWords.row}
-                        <ChevronDownIcon aria-hidden="true" />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent className="w-56" finalFocus={false}>
-                        <DropdownMenuItem onClick={() => rowEdit('above')}>
-                            <ArrowUpToLineIcon aria-hidden="true" />
-                            {tableWords.rowAbove}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => rowEdit('below')}>
-                            <ArrowDownToLineIcon aria-hidden="true" />
-                            {tableWords.rowBelow}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                            disabled={table.rows === 0}
-                            onClick={() => rowEdit('delete')}
-                        >
-                            <Trash2Icon aria-hidden="true" />
-                            {tableWords.deleteRow}
-                        </DropdownMenuItem>
-                    </DropdownMenuContent>
-                </DropdownMenu>
-                <DropdownMenu>
-                    <DropdownMenuTrigger disabled={!canEdit} render={<Button variant="outline" />}>
-                        {tableWords.column}
-                        <ChevronDownIcon aria-hidden="true" />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent className="w-56" finalFocus={false}>
-                        <DropdownMenuItem
-                            disabled={table.rows === 0}
-                            onClick={() => columnEdit('left')}
-                        >
-                            <ArrowLeftToLineIcon aria-hidden="true" />
-                            {tableWords.columnLeft}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                            disabled={table.rows === 0}
-                            onClick={() => columnEdit('right')}
-                        >
-                            <ArrowRightToLineIcon aria-hidden="true" />
-                            {tableWords.columnRight}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                            disabled={table.columns === 0}
-                            onClick={() => columnEdit('delete')}
-                        >
-                            <Trash2Icon aria-hidden="true" />
-                            {tableWords.deleteColumn}
-                        </DropdownMenuItem>
-                    </DropdownMenuContent>
-                </DropdownMenu>
-                <span className="min-w-12 font-mono text-[13px] text-muted-foreground tabular-nums">
-                    {atRow !== null && atColumn !== null
-                        ? `${columnName(atColumn)}${atRow + 1}`
-                        : ''}
-                </span>
-                {looksLikeFormula(activeValue) && (
-                    <output className="flex min-w-0 items-center gap-1.5 text-[13px] text-warning">
-                        <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                        <span className="truncate">{tableWords.formula}</span>
-                    </output>
-                )}
-            </div>
+        // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- what the grid's cells, and the button of an empty one, pass up
+        <div
+            // No wider than its room: a wide table scrolls sideways inside it.
+            className="flex min-h-0 min-w-0 flex-1 flex-col"
+            data-table-editor
+            onKeyDown={(event) => {
+                const key = event.key.toLowerCase();
+                if (!(event.metaKey || event.ctrlKey) || (key !== 'z' && key !== 'y')) return;
+                // In a cell being typed into they are the text area's own.
+                if (isEditing(event.target)) return;
+                event.preventDefault();
+                history(key === 'y' || event.shiftKey);
+            }}
+        >
             {table.rows === 0 ? (
-                <p className="px-6 py-10 text-center text-sm text-muted-foreground">
-                    {tableWords.empty}
-                </p>
+                <div className="flex flex-col items-center gap-4 px-6 py-10 text-center text-sm text-muted-foreground">
+                    <p>{tableWords.empty}</p>
+                    {canEdit && (
+                        <Button
+                            ref={firstRow}
+                            variant="outline"
+                            className="text-foreground"
+                            onClick={() => insert('row', 0)}
+                        >
+                            {tableWords.insertRow}
+                        </Button>
+                    )}
+                </div>
             ) : (
-                <div className="min-h-0 flex-1">
-                    <DataGrid
-                        ref={grid}
-                        aria-label={tableWords.grid(name)}
-                        columns={columns}
-                        rows={rows}
-                        rowHeight={32}
-                        headerRowHeight={32}
-                        style={gridStyle}
-                        onActivePositionChange={({ rowIdx, column }) => {
-                            const at = dataColumn(column);
-                            setActive(
-                                rowIdx >= 0 && at !== null ? { row: rowIdx, column: at } : null,
-                            );
-                        }}
-                        onCellKeyDown={(args, event) => {
-                            if (args.mode !== 'ACTIVE') return;
-                            const mod = event.metaKey || event.ctrlKey;
-                            const key = event.key.toLowerCase();
-                            // Undo and Redo are the editor's: a table edit is one step of its history.
-                            if (mod && (key === 'z' || key === 'y')) {
-                                event.preventGridDefault();
-                                event.preventDefault();
-                                if (view && !readOnly) {
-                                    if (key === 'y' || event.shiftKey) redo(view);
-                                    else undo(view);
-                                }
-                                return;
-                            }
-                            // Tab leaves the grid, as the text editor's does: the keyboard never gets stuck in it.
-                            if (event.key === 'Tab') {
-                                event.preventGridDefault();
-                                return;
-                            }
-                            const column = dataColumn(args.column);
-                            if (
-                                (event.key === 'Delete' || event.key === 'Backspace') &&
-                                column !== null
-                            ) {
-                                event.preventGridDefault();
-                                event.preventDefault();
-                                setCell(args.rowIdx, column, '');
-                            }
-                        }}
-                        onCellCopy={({ row, column }, event) => {
-                            const at = dataColumn(column);
-                            // Inside the cell's editor a copy is the browser's, of what is selected there.
-                            if (at === null || isEditing(event.target)) return;
-                            event.clipboardData.setData('text/plain', table.value(row, at));
-                            event.preventDefault();
-                        }}
-                        onCellPaste={({ row, column }, event) => {
-                            const at = dataColumn(column);
-                            // Inside the cell's editor a paste is the text area's own.
-                            if (at === null || isEditing(event.target)) return row;
-                            event.preventDefault();
-                            setCell(row, at, event.clipboardData.getData('text/plain'));
-                            return row;
-                        }}
-                        // The grid hands a paste to onCellPaste only with this, its change contract; the
-                        // rows themselves never change (they are row numbers), so there is nothing to take.
-                        onRowsChange={ignoreRows}
-                    />
+                // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- what the grid's own cells pass up
+                <div
+                    className="flex min-h-0 flex-1 flex-col"
+                    onKeyDown={(event) => {
+                        const place = placeOf(event.target);
+                        if (!place || !canEdit) return;
+                        if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey))
+                            return;
+                        event.preventDefault();
+                        openMenu(place, place.cell.getBoundingClientRect());
+                    }}
+                    onContextMenu={(event) => {
+                        const place = placeOf(event.target);
+                        if (!place || !canEdit) return;
+                        event.preventDefault();
+                        openMenu(place, new DOMRect(event.clientX, event.clientY));
+                    }}
+                >
+                    <TableHandles
+                        grid={grid}
+                        rows={table.rows}
+                        disabled={!canEdit}
+                        version={table}
+                        words={{ row: tableWords.insertRow, column: tableWords.insertColumn }}
+                        onInsert={insert}
+                        onMove={move}
+                        onMenu={(axis, index, handle) =>
+                            openMenu(
+                                {
+                                    row: axis === 'row' ? index : null,
+                                    column: axis === 'column' ? index : null,
+                                },
+                                handle.getBoundingClientRect(),
+                            )
+                        }
+                    >
+                        <Reference
+                            value={active ? `${columnName(active.column)}${active.row + 1}` : ''}
+                        >
+                            <DataGrid
+                                ref={grid}
+                                aria-label={tableWords.grid(name)}
+                                columns={columns}
+                                rows={rows}
+                                rowHeight={ROW_HEIGHT}
+                                headerRowHeight={ROW_HEIGHT}
+                                style={gridStyle}
+                                onActivePositionChange={({ rowIdx, column }) => {
+                                    const at = dataColumn(column);
+                                    const cell =
+                                        rowIdx >= 0 && at !== null
+                                            ? { row: rowIdx, column: at }
+                                            : null;
+                                    if (cell) last.current = cell;
+                                    setActive(cell);
+                                }}
+                                onCellKeyDown={(args, event) => {
+                                    if (args.mode !== 'ACTIVE') return;
+                                    // Tab leaves the grid, as the text editor's does: the keyboard never gets stuck in it.
+                                    if (event.key === 'Tab') {
+                                        event.preventGridDefault();
+                                        return;
+                                    }
+                                    const column = dataColumn(args.column);
+                                    if (
+                                        (event.key === 'Delete' || event.key === 'Backspace') &&
+                                        column !== null
+                                    ) {
+                                        event.preventGridDefault();
+                                        event.preventDefault();
+                                        setCell(args.rowIdx, column, '');
+                                    }
+                                }}
+                                onCellCopy={({ row, column }, event) => {
+                                    const at = dataColumn(column);
+                                    // Inside the cell's editor a copy is the browser's, of what is selected there.
+                                    if (at === null || isEditing(event.target)) return;
+                                    event.clipboardData.setData('text/plain', table.value(row, at));
+                                    event.preventDefault();
+                                }}
+                                onCellPaste={({ row, column }, event) => {
+                                    const at = dataColumn(column);
+                                    // Inside the cell's editor a paste is the text area's own.
+                                    if (at === null || isEditing(event.target)) return row;
+                                    event.preventDefault();
+                                    setCell(row, at, event.clipboardData.getData('text/plain'));
+                                    return row;
+                                }}
+                                // The grid hands a paste to onCellPaste only with this, its change contract; the
+                                // rows themselves never change (they are row numbers), so there is nothing to take.
+                                onRowsChange={ignoreRows}
+                            />
+                        </Reference>
+                    </TableHandles>
                 </div>
             )}
+            {looksLikeFormula(activeValue) && (
+                // Under the grid, and only for such a cell: nothing above it moves.
+                <output className="flex shrink-0 items-center gap-1.5 border-t border-rule bg-card px-3 py-2 text-[13px] text-warning">
+                    <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                    <span className="min-w-0">{tableWords.formula}</span>
+                </output>
+            )}
+            <DropdownMenu
+                open={menu?.open ?? false}
+                onOpenChange={(open) => !open && setMenu((was) => was && { ...was, open })}
+            >
+                {menu && (
+                    <DropdownMenuContent
+                        className="w-56"
+                        aria-label={menuName(menu)}
+                        anchor={{ getBoundingClientRect: () => menu.at }}
+                        // Back to the cell the grid has the keyboard on, the one an edit went to included.
+                        finalFocus={() =>
+                            grid.current?.element?.querySelector<HTMLElement>(
+                                '[role="row"] [tabindex="0"]',
+                            ) ?? false
+                        }
+                        // The menu key let go over its own menu opens no other.
+                        onContextMenu={(event) => event.preventDefault()}
+                    >
+                        {(['row', 'column'] as const).map((axis) => {
+                            const at = menu[axis];
+                            if (at === null) return null;
+                            const items = (
+                                <EditItems
+                                    axis={axis}
+                                    at={at}
+                                    count={axis === 'row' ? table.rows : Math.max(table.columns, 1)}
+                                    other={menu[axis === 'row' ? 'column' : 'row']}
+                                    edit={{ insert, move, remove }}
+                                />
+                            );
+                            // A row number's and a column letter's menu are its edits; a cell has both, one inside each.
+                            if (menu.row === null || menu.column === null)
+                                return <Fragment key={axis}>{items}</Fragment>;
+                            return (
+                                <DropdownMenuSub key={axis}>
+                                    <DropdownMenuSubTrigger>
+                                        {axis === 'row' ? (
+                                            <Rows3Icon aria-hidden="true" />
+                                        ) : (
+                                            <Columns3Icon aria-hidden="true" />
+                                        )}
+                                        {tableWords[axis]}
+                                    </DropdownMenuSubTrigger>
+                                    <DropdownMenuSubContent className="w-56">
+                                        {items}
+                                    </DropdownMenuSubContent>
+                                </DropdownMenuSub>
+                            );
+                        })}
+                    </DropdownMenuContent>
+                )}
+            </DropdownMenu>
         </div>
     );
 }
+
+/* A row (its number), a column (its letter), or a cell of both. */
+type Place = { row: number | null; column: number | null };
+
+/* The cell, row number or column letter an event came from, or null for the corner and a cell being typed into. */
+function placeOf(target: EventTarget) {
+    if (!(target instanceof HTMLElement) || isEditing(target)) return null;
+    const cell = target.closest<HTMLElement>('[role="gridcell"], [role="columnheader"]');
+    const row = cell?.closest('[role="row"]');
+    if (!cell || !row) return null;
+    // The grid counts its header as the first row and the row numbers as the first column, from 1.
+    const at = {
+        cell,
+        row: cell.role === 'columnheader' ? null : Number(row.ariaRowIndex) - 2,
+        column: cell.ariaColIndex === '1' ? null : Number(cell.ariaColIndex) - 2,
+    };
+    return at.row === null && at.column === null ? null : at;
+}
+
+const menuName = ({ row, column }: Place) => {
+    if (row === null) return tableWords.columnMenu(columnName(column ?? 0));
+    return column === null
+        ? tableWords.rowMenu(String(row + 1))
+        : `${columnName(column)}${row + 1}`;
+};
+
+type Edit = (axis: Axis, at: number, other: number | null) => void;
+
+/* A row's or a column's five edits, as menu items. */
+function EditItems({
+    axis,
+    at,
+    count,
+    other,
+    edit,
+}: {
+    axis: Axis;
+    at: number;
+    count: number;
+    /* The cell's other place, when the menu is a cell's. */
+    other: number | null;
+    edit: {
+        insert: Edit;
+        remove: Edit;
+        move: (axis: Axis, from: number, to: number, other: number | null) => void;
+    };
+}) {
+    const row = axis === 'row';
+    const [InsertBefore, InsertAfter] = row
+        ? [ArrowUpToLineIcon, ArrowDownToLineIcon]
+        : [ArrowLeftToLineIcon, ArrowRightToLineIcon];
+    const [MoveBack, MoveOn] = row ? [ArrowUpIcon, ArrowDownIcon] : [ArrowLeftIcon, ArrowRightIcon];
+    return (
+        <>
+            <DropdownMenuItem onClick={() => edit.insert(axis, at, other)}>
+                <InsertBefore aria-hidden="true" />
+                {row ? tableWords.rowAbove : tableWords.columnLeft}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => edit.insert(axis, at + 1, other)}>
+                <InsertAfter aria-hidden="true" />
+                {row ? tableWords.rowBelow : tableWords.columnRight}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+                disabled={at === 0}
+                onClick={() => edit.move(axis, at, at - 1, other)}
+            >
+                <MoveBack aria-hidden="true" />
+                {row ? tableWords.rowUp : tableWords.moveLeft}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+                disabled={at >= count - 1}
+                onClick={() => edit.move(axis, at, at + 1, other)}
+            >
+                <MoveOn aria-hidden="true" />
+                {row ? tableWords.rowDown : tableWords.moveRight}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onClick={() => edit.remove(axis, at, other)}>
+                <Trash2Icon aria-hidden="true" />
+                {row ? tableWords.deleteRow : tableWords.deleteColumn}
+            </DropdownMenuItem>
+        </>
+    );
+}
+
+/* A row number or a column letter: a click opens its menu, a drag moves it (table-handles.tsx). */
+const handleClass =
+    'block size-full cursor-grab touch-manipulation px-2 outline-none select-none [-webkit-touch-callout:none] hover:bg-hover';
+
+/* A column's key in the grid: the one it was given, or its place while no column has moved. */
+const keyOf = (keys: string[] | null, column: number) =>
+    keys?.[column] ?? `${keys ? 'late' : 'at'}-${column}`;
 
 /* Whether an event came from inside the open cell's editor. */
 const isEditing = (target: EventTarget) =>

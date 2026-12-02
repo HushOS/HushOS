@@ -667,6 +667,13 @@ export class TableDoc {
         };
     }
 
+    /* The same for a move, which may give the text it started from (a blank row past a blank one): no change. */
+    private changed(edits: [number, number, string][]) {
+        return this.change(
+            edits.filter(([from, to, insert]) => this.text.slice(from, to) !== insert),
+        );
+    }
+
     private cellAt(row: number, column: number) {
         const at = (this.parsed.firsts[row]! + column) * 2;
         return [this.parsed.cells[at]!, this.parsed.cells[at + 1]!] as const;
@@ -741,18 +748,81 @@ export class TableDoc {
         return this.change([[start, end, '']]);
     }
 
-    /* An empty column before column `at` (after the last for `columns`), in every row that reaches it. Blank lines are left alone. */
+    /*
+     * Row `from` moved so it is row `to`, its text verbatim: the rows between shift by one, every
+     * other row keeps its bytes. With no final newline none is added, whichever row is last after it;
+     * a blank row made the last one is written as `""`, where a blank line would be no row at all.
+     * Null for no move, or one that gives the same text.
+     */
+    moveRow(from: number, to: number) {
+        const rows = this.rows;
+        if (from === to || from < 0 || to < 0 || from >= rows || to >= rows) return null;
+        const { starts, ends, nexts } = this.parsed;
+        const [first, last] = [Math.min(from, to), Math.max(from, to)];
+        const body = (a: number, b: number) =>
+            this.text.slice(starts[a], ends[b]) + this.closing(ends[b]!);
+        const moved = body(from, from);
+        const others = from < to ? body(from + 1, to) : body(to, from - 1);
+        const ended = nexts[last]! > ends[last]!;
+        // The row that is the last of these after the move, blank at the end of a text with no final newline.
+        const bottom = from < to ? from : from - 1;
+        const kept = !ended && starts[bottom] === ends[bottom] ? this.emptyCell : '';
+        const insert =
+            (from < to ? `${others}\n${moved}` : `${moved}\n${others}`) +
+            kept +
+            (ended ? '\n' : '');
+        return this.changed([[starts[first]!, nexts[last]!, insert]]);
+    }
+
+    /* An empty column before column `at` (after the last for `columns`), in every row that reaches it. Blank lines are left alone, unless the table is nothing else: each is then its one empty cell. */
     insertColumn(at: number) {
         if (at < 0) return null;
         const edits: [number, number, string][] = [];
+        const blank = this.columns === 1 && !/[^\n]/.test(this.text);
         for (let row = 0; row < this.rows; row++) {
             const count = this.width(row);
             const [start, end] = [this.parsed.starts[row]!, this.parsed.ends[row]!];
-            if (end === start || count < at) continue;
+            if ((end === start && !blank) || count < at) continue;
             const position = at < count ? this.cellAt(row, at)[0] : end;
             edits.push([position, position, this.closing(position) + this.delimiter]);
         }
         return this.change(edits);
+    }
+
+    /*
+     * Column `from` moved so it is column `to`, each cell's text verbatim. A row keeps the number of
+     * cells it has, the ones it is short of counting as empty: only where a value lands past its end
+     * is the row written out that far. So a row too short for both columns, and a blank line, keep
+     * their bytes. Null for no move, or one that gives the same text.
+     */
+    moveColumn(from: number, to: number) {
+        if (from === to || from < 0 || to < 0 || from >= this.columns || to >= this.columns)
+            return null;
+        const [first, last] = [Math.min(from, to), Math.max(from, to)];
+        const edits: [number, number, string][] = [];
+        for (let row = 0; row < this.rows; row++) {
+            const count = this.width(row);
+            if (count <= first) continue;
+            // The cells the move touches, the row's own last one at most, and what each holds after it.
+            const span = Array.from(
+                { length: last - first + 1 },
+                (_, at) => this.raw(row, first + at) ?? '',
+            );
+            const start = this.cellAt(row, first)[0];
+            const end = this.cellAt(row, Math.min(last, count - 1))[1];
+            if (from < to) span.push(span.shift()!);
+            else span.unshift(span.pop()!);
+            let length = Math.min(span.length, count - first);
+            for (let at = span.length; at > length; at--) if (span[at - 1] !== '') length = at;
+            // A quote never closed ends the text: closed when its cell is no longer the last.
+            if (this.closing(end)) {
+                const was = count - 1;
+                const now = was === from ? to : was + (from < to ? -1 : 1);
+                if (now - first !== length - 1) span[now - first] += this.quote;
+            }
+            edits.push([start, end, span.slice(0, length).join(this.delimiter)]);
+        }
+        return this.changed(edits);
     }
 
     removeColumn(column: number) {

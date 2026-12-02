@@ -101,6 +101,9 @@ const scrollText = () => {
     return `${text}${'\n'.repeat(400)}`;
 };
 
+/* Rows and columns added and moved in place: quotes as written, CRLF rows, an LF in a cell, no final newline. */
+export const ORDER = 'id,name,city\r\n1,"Ann ""A""",Oslo\r\n2,"Bob\nB",Rome\r\n3,Cid,"Paris"';
+
 /*
  * Every file the editing specs edit, by name. Two name addresses on the app's own origin (so no
  * policy would stop a fetch), which a test counts requests for: the Markdown file's image and
@@ -153,6 +156,18 @@ const FIXTURES: Record<string, (origin: string) => string | Uint8Array> = {
     'nogrid.csv': () => 'a,b\nc,d\n',
     'held.csv': () => 'a,b\nc,d\n',
     'composed.csv': () => 'a,b\nc,d\n',
+    'inserted.csv': () => ORDER,
+    'dragged.csv': () => ORDER,
+    'keyed.csv': () => ORDER,
+    'resized.csv': () => ORDER,
+    'wide.csv': () =>
+        [1, 2]
+            .map((at) => `${Array.from({ length: 30 }, (_, c) => `${at}.${c + 1}`).join(',')}\n`)
+            .join(''),
+    'touched.csv': () => ORDER,
+    'far.csv': () => Array.from({ length: 200 }, (_, at) => `${at + 1},x\n`).join(''),
+    'halfway.csv': () => 'a,b\nc,d\ne,f\n',
+    'emptied.csv': () => 'a,b\n',
     // A flowchart whose node links to the app's own origin, and a type outside the twelve pele
     // is fetched with.
     'diagram.md': (origin) => {

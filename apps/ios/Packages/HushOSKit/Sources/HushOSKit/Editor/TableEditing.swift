@@ -70,6 +70,27 @@ public enum TableEditing {
         return name
     }
 
+    /*
+     * Where a row or a column dragged in the grid would go (the web's lib/editor/table-place.ts). A boundary is the line before
+     * a row or column: 0 before the first, `count` after the last. All are `size` long, the first one starting at 0.
+     */
+    public static func boundary(at along: CGFloat, size: CGFloat, count: Int) -> Int {
+        min(count, max(0, Int((along / size).rounded())))
+    }
+
+    /* The place a row or column dropped at a boundary takes, or nil when that is where it is. */
+    public static func dropPlace(from: Int, boundary: Int) -> Int? {
+        let to = boundary > from ? boundary - 1 : boundary
+        return to == from ? nil : to
+    }
+
+    /* How far the grid scrolls in a sixtieth of a second while a drag is at `along`, between its edges `start` and `end`. */
+    public static func edgeScroll(at along: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
+        let edge: CGFloat = 56, fastest: CGFloat = 12
+        func into(_ distance: CGFloat) -> CGFloat { min(1, max(0, (edge - distance) / edge)) }
+        return (into(end - along) - into(along - start)) * fastest
+    }
+
     /* A change in UTF-16 units, as NSString and the text view count them, made to `text`. */
     public static func applied(_ change: TableChange, to text: String) -> String {
         (text as NSString).replacingCharacters(in: range(of: change), with: change.insert)

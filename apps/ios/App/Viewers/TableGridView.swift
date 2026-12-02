@@ -8,9 +8,10 @@ import UIKit
  * a grid by the core (TableDocument). The text stays the text view's, under the grid: every edit here is handed back as one
  * change (TableChange) that the editor makes to the text view, so saving, the stale choices and drafts are the text editor's,
  * unchanged. Rows are drawn only as they scroll on screen (a lazy stack); the row numbers and column letters are the
- * spreadsheet's. A tap edits a cell in a sheet (a value may hold line breaks); a long press offers the row's and the
- * column's edits, as the Row and Column menus above the grid do for the cell chosen last. Cells past a short row's end are
- * drawn, never written.
+ * spreadsheet's. A tap edits a cell in a sheet (a value may hold line breaks). A tap on a row number or a column letter opens
+ * its menu, and one held and dragged moves its row or column to where the line shows; a cell held has both, inside
+ * Row and Column. The + after the last row and after the last column adds one there. Cells past a short row's end are drawn,
+ * never written.
  */
 struct TableGridView: View {
     let doc: TableDocument
@@ -22,35 +23,32 @@ struct TableGridView: View {
     @State private var chosen: TableCellAt?
     @State private var editing: TableCellAt?
     @State private var value = ""
+    /* The row number or column letter tapped, whose menu is up. */
+    @State private var menu = HeaderMenuAt()
+    @State private var drag: TableDrag?
+    @State private var position = ScrollPosition()
+    @State private var scroll = TableScroll()
 
     private static let cellWidth: CGFloat = 132
     private static let rowHeight: CGFloat = 40
+    /* The letters' row: 44 points to tap. */
+    private static let headerHeight: CGFloat = 44
 
     var body: some View {
         let rows = Int(doc.rows())
         let columns = max(Int(doc.columns()), 1)
-        let numbers = max(40, CGFloat(String(rows).count) * 9 + 20)
-        VStack(spacing: 0) {
-            bar(rows: rows)
+        let numbers = max(44, CGFloat(String(rows).count) * 9 + 20)
+        Group {
             if rows == 0 {
-                Text(TableWords.empty).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView([.horizontal, .vertical]) {
-                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                        Section {
-                            ForEach(0 ..< rows, id: \.self) { row in
-                                TableRowView(doc: doc, row: row, columns: columns, numbers: numbers, revision: revision,
-                                             chosen: chosen, cellWidth: Self.cellWidth, height: Self.rowHeight,
-                                             open: open, menu: { cellMenu($0) })
-                            }
-                        } header: {
-                            letters(columns: columns, numbers: numbers)
-                        }
+                VStack(spacing: Alpine.Space.s4) {
+                    Text(TableWords.empty).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    if editable {
+                        Button(TableWords.insertRow) { insert(.row, at: 0) }.buttonStyle(.bordered).controlSize(.large)
                     }
                 }
-                .background(Alpine.ground)
-                .accessibilityLabel(TableWords.grid)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                grid(rows: rows, columns: columns, numbers: numbers)
             }
         }
         .sheet(item: $editing) { at in
@@ -61,52 +59,169 @@ struct TableGridView: View {
         }
     }
 
-    /* The Row and Column menus, for the cell chosen last (none chosen: the first row or column, or the end). */
-    private func bar(rows: Int) -> some View {
-        HStack(spacing: Alpine.Space.s3) {
-            Menu(TableWords.row) {
-                Button(TableWords.rowAbove, systemImage: "arrow.up.to.line") { edit(.insertRow(at: chosen?.row ?? 0)) }
-                Button(TableWords.rowBelow, systemImage: "arrow.down.to.line") { edit(.insertRow(at: (chosen?.row ?? rows - 1) + 1)) }
-                Button(TableWords.deleteRow, systemImage: "trash", role: .destructive) {
-                    edit(.removeRow(chosen?.row ?? rows - 1))
-                }.disabled(rows == 0)
+    private func grid(rows: Int, columns: Int, numbers: CGFloat) -> some View {
+        ScrollView([.horizontal, .vertical]) {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                    ForEach(0 ..< rows, id: \.self) { row in
+                        TableRowView(doc: doc, row: row, columns: columns, numbers: numbers, revision: revision,
+                                     chosen: chosen, dragged: drag, cellWidth: Self.cellWidth, height: Self.rowHeight,
+                                     open: open, menu: { cellMenu($0, rows: rows, columns: columns) },
+                                     number: { number(row, of: rows, width: numbers) })
+                    }
+                    if editable { adder(.row, at: rows).frame(width: numbers, height: Self.headerHeight) }
+                } header: {
+                    letters(columns: columns, numbers: numbers)
+                }
             }
-            Menu(TableWords.column) {
-                let last = max(Int(doc.columns()) - 1, 0)
-                Button(TableWords.columnLeft, systemImage: "arrow.left.to.line") { edit(.insertColumn(at: chosen?.column ?? 0)) }
-                    .disabled(rows == 0)
-                Button(TableWords.columnRight, systemImage: "arrow.right.to.line") { edit(.insertColumn(at: (chosen?.column ?? last) + 1)) }
-                    .disabled(rows == 0)
-                Button(TableWords.deleteColumn, systemImage: "trash", role: .destructive) {
-                    edit(.removeColumn(chosen?.column ?? last))
-                }.disabled(doc.columns() == 0)
-            }
-            if let chosen {
-                Text("\(TableEditing.columnName(chosen.column))\(chosen.row + 1)")
-                    .font(Theme.Text.footnote.monospacedDigit()).foregroundStyle(Alpine.inkMuted)
-            }
-            Spacer(minLength: 0)
         }
-        .disabled(!editable)
-        .tint(Alpine.primary)
-        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
-        .background(Alpine.surface)
+        .defaultScrollAnchor(.topLeading)
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, now in scroll.geometry = now }
+        // A row number or a column letter held, then dragged: only there, so a cell held keeps its own menu.
+        .gesture(TableReorder(
+            begins: { editable && header(at: $0, rows: rows, columns: columns, numbers: numbers) != nil },
+            began: { began(at: $0, rows: rows, columns: columns, numbers: numbers) },
+            moved: { drag?.at = $0; follow(rows: rows, columns: columns, numbers: numbers) },
+            ended: drop,
+            cancelled: { drag = nil }
+        ))
+        .overlay(alignment: .topLeading) { marks(rows: rows, columns: columns, numbers: numbers) }
+        // Held near an edge, a drag scrolls the grid toward it.
+        .task(id: drag != nil) {
+            while drag != nil, !Task.isCancelled {
+                scrollOn(rows: rows, columns: columns, numbers: numbers)
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+        .sensoryFeedback(.impact, trigger: drag != nil) { _, now in now }
+        .onChange(of: editable) { _, now in if !now { drag = nil } }
+        .background(Alpine.ground)
+        .accessibilityLabel(TableWords.grid)
     }
+
+    // MARK: Row numbers and column letters
 
     private func letters(columns: Int, numbers: CGFloat) -> some View {
         HStack(spacing: 0) {
-            Color.clear.frame(width: numbers, height: 32)
+            Color.clear.frame(width: numbers, height: Self.headerHeight)
             ForEach(0 ..< columns, id: \.self) { column in
                 // The padding inside the column's width, as each cell's is: letters and cells keep one stride.
                 Text(TableEditing.columnName(column))
-                    .font(Theme.Text.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
+                    .font(Theme.Text.footnote.weight(.semibold))
+                    .foregroundStyle(chosen?.column == column ? Alpine.ink : Alpine.inkMuted)
                     .padding(.leading, Alpine.Space.s2)
-                    .frame(width: Self.cellWidth, height: 32, alignment: .leading)
+                    .frame(width: Self.cellWidth, height: Self.headerHeight, alignment: .leading)
+                    .background(drag?.marks(.column, column) == true ? Alpine.tint : Alpine.surface)
                     .border(Alpine.rule, width: 0.5)
+                    .modifier(HeaderActions(axis: .column, index: column, count: columns, editable: editable,
+                                            open: { openMenu(.column, column, numbers: numbers) }, move: move))
             }
+            if editable { adder(.column, at: columns).frame(width: 44, height: Self.headerHeight) }
         }
         .background(Alpine.surface)
-        .accessibilityHidden(true)
+    }
+
+    private func number(_ row: Int, of rows: Int, width: CGFloat) -> some View {
+        Text("\(row + 1)")
+            .font(Theme.Text.footnote.monospacedDigit())
+            .foregroundStyle(chosen?.row == row ? Alpine.ink : Alpine.inkMuted)
+            .frame(width: width - Alpine.Space.s2, height: Self.rowHeight, alignment: .trailing)
+            .padding(.trailing, Alpine.Space.s2)
+            .background(drag?.marks(.row, row) == true ? Alpine.tint : Alpine.surface)
+            .border(Alpine.rule, width: 0.5)
+            .modifier(HeaderActions(axis: .row, index: row, count: rows, editable: editable,
+                                    open: { openMenu(.row, row, numbers: width) }, move: move))
+    }
+
+    /* The + past the last row or column. */
+    private func adder(_ axis: TableAxis, at: Int) -> some View {
+        Button {
+            insert(axis, at: at)
+            // The + stays under the finger, with the new row or column beside it.
+            guard let was = scroll.geometry else { return }
+            let by = axis == .row ? CGSize(width: 0, height: Self.rowHeight) : CGSize(width: Self.cellWidth, height: 0)
+            let most = CGPoint(x: was.contentSize.width + by.width - was.containerSize.width,
+                               y: was.contentSize.height + by.height + was.contentInsets.bottom - was.containerSize.height)
+            let to = CGPoint(x: max(0, min(was.contentOffset.x + by.width, most.x)), y: max(0, min(was.contentOffset.y + by.height, most.y)))
+            Task { withAnimation { position.scrollTo(point: to) } }
+        } label: {
+            Image(systemName: "plus").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
+                .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(axis == .row ? TableWords.insertRow : TableWords.insertColumn)
+    }
+
+    /* The menu of a row number or a column letter, at it. */
+    private func openMenu(_ axis: TableAxis, _ index: Int, numbers: CGFloat) {
+        let offset = scroll.offset
+        let count = axis == .row ? Int(doc.rows()) : max(Int(doc.columns()), 1)
+        let frame = axis == .row
+            ? CGRect(x: -offset.x, y: Self.headerHeight + CGFloat(index) * Self.rowHeight - offset.y, width: numbers, height: Self.rowHeight)
+            : CGRect(x: numbers + CGFloat(index) * Self.cellWidth - offset.x, y: 0, width: Self.cellWidth, height: Self.headerHeight)
+        menu = HeaderMenuAt(opened: menu.opened + 1, frame: frame, items: items(axis, index, of: count))
+    }
+
+    /* A row's or a column's five edits, in groups: insert, move, delete. */
+    private func items(_ axis: TableAxis, _ index: Int, of count: Int, beside: Int? = nil) -> [[TableMenuItem]] {
+        let row = axis == .row
+        return [
+            [
+                TableMenuItem(words: row ? TableWords.rowAbove : TableWords.columnLeft, symbol: row ? "arrow.up.to.line" : "arrow.left.to.line") {
+                    insert(axis, at: index, beside: beside)
+                },
+                TableMenuItem(words: row ? TableWords.rowBelow : TableWords.columnRight, symbol: row ? "arrow.down.to.line" : "arrow.right.to.line") {
+                    insert(axis, at: index + 1, beside: beside)
+                },
+            ],
+            [
+                TableMenuItem(words: row ? TableWords.rowUp : TableWords.moveLeft, symbol: row ? "arrow.up" : "arrow.left", disabled: index == 0) {
+                    move(axis, from: index, to: index - 1, beside: beside)
+                },
+                TableMenuItem(words: row ? TableWords.rowDown : TableWords.moveRight, symbol: row ? "arrow.down" : "arrow.right", disabled: index >= count - 1) {
+                    move(axis, from: index, to: index + 1, beside: beside)
+                },
+            ],
+            [
+                TableMenuItem(words: row ? TableWords.deleteRow : TableWords.deleteColumn, symbol: "trash", destructive: true) {
+                    chosen = nil
+                    edit(row ? .removeRow(index) : .removeColumn(index))
+                },
+            ],
+        ]
+    }
+
+    /* A cell's menu: its row's edits in one submenu and its column's in another. */
+    @ViewBuilder private func cellMenu(_ at: TableCellAt, rows: Int, columns: Int) -> some View {
+        Menu(TableWords.row, systemImage: "rectangle.split.1x2") { groups(items(.row, at.row, of: rows, beside: at.column)) }
+        Menu(TableWords.column, systemImage: "rectangle.split.2x1") { groups(items(.column, at.column, of: columns, beside: at.row)) }
+    }
+
+    private func groups(_ groups: [[TableMenuItem]]) -> some View {
+        ForEach(groups.indices, id: \.self) { group in
+            Section { ForEach(groups[group]) { $0.button } }
+        }
+    }
+
+    // MARK: Edits
+
+    /* The cell of a row or column an edit made or moved is chosen: in the place beside it the person was in. */
+    private func choose(_ axis: TableAxis, _ index: Int, beside: Int?) {
+        chosen = axis == .row
+            ? TableCellAt(row: index, column: beside ?? chosen?.column ?? 0)
+            : TableCellAt(row: beside ?? chosen?.row ?? 0, column: index)
+    }
+
+    private func insert(_ axis: TableAxis, at: Int, beside: Int? = nil) {
+        edit(axis == .row ? .insertRow(at: at) : .insertColumn(at: at))
+        choose(axis, at, beside: beside)
+    }
+
+    private func move(_ axis: TableAxis, from: Int, to: Int) { move(axis, from: from, to: to, beside: nil) }
+    private func move(_ axis: TableAxis, from: Int, to: Int, beside: Int?) {
+        edit(axis == .row ? .moveRow(from: from, to: to) : .moveColumn(from: from, to: to))
+        choose(axis, to, beside: beside)
     }
 
     /* A tap: the cell is chosen and its value opens in the sheet. */
@@ -116,13 +231,228 @@ struct TableGridView: View {
         if editable { editing = at }
     }
 
-    @ViewBuilder private func cellMenu(_ at: TableCellAt) -> some View {
-        Button(TableWords.rowAbove, systemImage: "arrow.up.to.line") { chosen = at; edit(.insertRow(at: at.row)) }
-        Button(TableWords.rowBelow, systemImage: "arrow.down.to.line") { chosen = at; edit(.insertRow(at: at.row + 1)) }
-        Button(TableWords.columnLeft, systemImage: "arrow.left.to.line") { chosen = at; edit(.insertColumn(at: at.column)) }
-        Button(TableWords.columnRight, systemImage: "arrow.right.to.line") { chosen = at; edit(.insertColumn(at: at.column + 1)) }
-        Button(TableWords.deleteRow, systemImage: "trash", role: .destructive) { chosen = nil; edit(.removeRow(at.row)) }
-        Button(TableWords.deleteColumn, systemImage: "trash", role: .destructive) { chosen = nil; edit(.removeColumn(at.column)) }
+    // MARK: Dragging a row or a column
+
+    /* The row number or column letter at a point of the grid as it is scrolled, or nil. */
+    private func header(at point: CGPoint, rows: Int, columns: Int, numbers: CGFloat) -> (axis: TableAxis, index: Int)? {
+        let x = point.x + scroll.offset.x, y = point.y + scroll.offset.y
+        if point.y < Self.headerHeight {
+            let column = Int(((x - numbers) / Self.cellWidth).rounded(.down))
+            return x >= numbers && column < columns ? (.column, column) : nil
+        }
+        let row = Int(((y - Self.headerHeight) / Self.rowHeight).rounded(.down))
+        return x < numbers && row < rows ? (.row, row) : nil
+    }
+
+    private func began(at point: CGPoint, rows: Int, columns: Int, numbers: CGFloat) {
+        guard let on = header(at: point, rows: rows, columns: columns, numbers: numbers) else { return }
+        drag = TableDrag(axis: on.axis, from: on.index, at: point)
+        follow(rows: rows, columns: columns, numbers: numbers)
+    }
+
+    /* Where the drag would drop now: the line nearest the finger, in the part of the grid that shows. */
+    private func follow(rows: Int, columns: Int, numbers: CGFloat) {
+        guard var now = drag else { return }
+        let size = scroll.geometry?.containerSize ?? .zero
+        let along = now.axis == .row
+            ? min(max(now.at.y, Self.headerHeight), size.height) + scroll.offset.y - Self.headerHeight
+            : min(max(now.at.x, 0), size.width) + scroll.offset.x - numbers
+        now.boundary = now.axis == .row
+            ? TableEditing.boundary(at: along, size: Self.rowHeight, count: rows)
+            : TableEditing.boundary(at: along, size: Self.cellWidth, count: columns)
+        now.offset = scroll.offset
+        if now != drag { drag = now }
+    }
+
+    private func scrollOn(rows: Int, columns: Int, numbers: CGFloat) {
+        guard let now = drag, let geometry = scroll.geometry else { return }
+        let size = geometry.containerSize
+        var to = geometry.contentOffset
+        if now.axis == .row {
+            let most = geometry.contentSize.height + geometry.contentInsets.bottom - size.height
+            to.y = min(max(to.y + TableEditing.edgeScroll(at: now.at.y, from: Self.headerHeight, to: size.height - geometry.contentInsets.bottom), 0), max(most, 0))
+        } else {
+            let most = geometry.contentSize.width - size.width
+            to.x = min(max(to.x + TableEditing.edgeScroll(at: now.at.x, from: 0, to: size.width), 0), max(most, 0))
+        }
+        guard to != geometry.contentOffset else { return }
+        position.scrollTo(point: to)
+        follow(rows: rows, columns: columns, numbers: numbers)
+    }
+
+    private func drop() {
+        guard let now = drag else { return }
+        drag = nil
+        if let to = now.to { move(now.axis, from: now.from, to: to) }
+    }
+
+    /* Over the grid: the line where the dragged row or column would go, and the menu's anchor. */
+    @ViewBuilder private func marks(rows: Int, columns: Int, numbers: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            HeaderMenu(at: menu).frame(width: menu.frame.width, height: menu.frame.height)
+                .offset(x: menu.frame.minX, y: menu.frame.minY)
+            if let drag, drag.to != nil {
+                let width = numbers + CGFloat(columns) * Self.cellWidth, height = Self.headerHeight + CGFloat(rows) * Self.rowHeight
+                if drag.axis == .row {
+                    Alpine.primary.frame(width: width, height: 2)
+                        .offset(x: -drag.offset.x, y: Self.headerHeight + CGFloat(drag.boundary) * Self.rowHeight - drag.offset.y - 1)
+                } else {
+                    Alpine.primary.frame(width: 2, height: height - drag.offset.y)
+                        .offset(x: numbers + CGFloat(drag.boundary) * Self.cellWidth - drag.offset.x - 1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+enum TableAxis { case row, column }
+
+/* A row or column being dragged: where the finger is in the grid's frame, the line nearest it, how far the grid is scrolled. */
+private struct TableDrag: Equatable {
+    let axis: TableAxis
+    let from: Int
+    var at: CGPoint
+    var boundary = 0
+    var offset = CGPoint.zero
+
+    var to: Int? { TableEditing.dropPlace(from: from, boundary: boundary) }
+    func marks(_ axis: TableAxis, _ index: Int) -> Bool { self.axis == axis && from == index }
+}
+
+/* The grid's scroll as it is now: read when a finger or a menu asks, never drawn from, so a scroll redraws nothing. */
+private final class TableScroll {
+    var geometry: ScrollGeometry?
+    var offset: CGPoint { geometry?.contentOffset ?? .zero }
+}
+
+/*
+ * A touch held on a row number or a column letter, then moved. UIKit's long press, so a touch that moves first still scrolls
+ * the grid, and one held anywhere else is the cell's own context menu.
+ */
+private struct TableReorder: UIGestureRecognizerRepresentable {
+    let begins: (CGPoint) -> Bool
+    let began: (CGPoint) -> Void
+    let moved: (CGPoint) -> Void
+    let ended: () -> Void
+    let cancelled: () -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        let converter: CoordinateSpaceConverter
+        var begins: (CGPoint) -> Bool = { _ in false }
+        init(converter: CoordinateSpaceConverter) { self.converter = converter }
+
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool { begins(converter.localLocation) }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator(converter: converter) }
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let press = UILongPressGestureRecognizer()
+        press.minimumPressDuration = 0.35
+        press.delegate = context.coordinator
+        return press
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        context.coordinator.begins = begins
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        switch recognizer.state {
+        case .began: began(context.converter.localLocation)
+        case .changed: moved(context.converter.localLocation)
+        case .ended: ended()
+        case .cancelled, .failed: cancelled()
+        default: break
+        }
+    }
+}
+
+/* What a row number and a column letter answer: a tap opens the menu, and VoiceOver has the moves as actions. */
+private struct HeaderActions: ViewModifier {
+    let axis: TableAxis
+    let index: Int
+    let count: Int
+    let editable: Bool
+    let open: () -> Void
+    let move: (TableAxis, Int, Int) -> Void
+
+    func body(content: Self.Content) -> some View {
+        if editable {
+            content
+                .contentShape(Rectangle())
+                .onTapGesture(perform: open)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(axis == .row ? TableWords.rowNamed(index) : TableWords.columnNamed(index))
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction(.default, open)
+                .accessibilityActions {
+                    if index > 0 {
+                        Button(axis == .row ? TableWords.rowUp : TableWords.moveLeft) { move(axis, index, index - 1) }
+                    }
+                    if index < count - 1 {
+                        Button(axis == .row ? TableWords.rowDown : TableWords.moveRight) { move(axis, index, index + 1) }
+                    }
+                }
+        } else {
+            content.accessibilityHidden(true)
+        }
+    }
+}
+
+/* One item of a row's or a column's menu, for a context menu (SwiftUI) and the header's (UIKit). */
+private struct TableMenuItem: Identifiable {
+    let words: String
+    let symbol: String
+    var disabled = false
+    var destructive = false
+    let run: @MainActor () -> Void
+    var id: String { words }
+
+    @MainActor var button: some View {
+        Button(words, systemImage: symbol, role: destructive ? .destructive : nil, action: run).disabled(disabled)
+    }
+
+    @MainActor var action: UIAction {
+        UIAction(title: words, image: UIImage(systemName: symbol),
+                 attributes: destructive ? .destructive : disabled ? .disabled : []) { _ in run() }
+    }
+}
+
+/* The menu last asked for: which time, at which row number or column letter of the grid as it is scrolled. */
+private struct HeaderMenuAt {
+    var opened = 0
+    var frame = CGRect.zero
+    var items: [[TableMenuItem]] = []
+}
+
+/*
+ * The system's menu, opened by a tap on a row number or a column letter. SwiftUI's Menu opens as the finger lands, so one held
+ * to be dragged would open it too: a button laid over the tapped one, never touched, is asked for its menu instead.
+ */
+private struct HeaderMenu: UIViewRepresentable {
+    let at: HeaderMenuAt
+
+    final class Coordinator { var opened = 0 }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .custom)
+        button.showsMenuAsPrimaryAction = true
+        button.isAccessibilityElement = false
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        guard at.opened != context.coordinator.opened else { return }
+        context.coordinator.opened = at.opened
+        button.menu = UIMenu(children: at.items.map { UIMenu(options: .displayInline, children: $0.map(\.action)) })
+        // Once it is laid over the one tapped.
+        DispatchQueue.main.async { button.performPrimaryAction() }
     }
 }
 
@@ -131,8 +461,10 @@ enum TableEditAction {
     case set(row: Int, column: Int, value: String)
     case insertRow(at: Int)
     case removeRow(Int)
+    case moveRow(from: Int, to: Int)
     case insertColumn(at: Int)
     case removeColumn(Int)
+    case moveColumn(from: Int, to: Int)
 
     /* The change it makes to `doc`'s text (and to `doc`), or nil when it changes nothing. */
     func change(in doc: TableDocument) -> TableChange? {
@@ -141,8 +473,10 @@ enum TableEditAction {
             doc.set(row: UInt32(max(row, 0)), column: UInt32(max(column, 0)), value: value)
         case .insertRow(let at): doc.insertRow(at: UInt32(max(at, 0)))
         case .removeRow(let row): row < 0 ? nil : doc.removeRow(row: UInt32(row))
+        case .moveRow(let from, let to): from < 0 || to < 0 ? nil : doc.moveRow(from: UInt32(from), to: UInt32(to))
         case .insertColumn(let at): doc.insertColumn(at: UInt32(max(at, 0)))
         case .removeColumn(let column): column < 0 ? nil : doc.removeColumn(column: UInt32(column))
+        case .moveColumn(let from, let to): from < 0 || to < 0 ? nil : doc.moveColumn(from: UInt32(from), to: UInt32(to))
         }
     }
 }
@@ -154,28 +488,24 @@ struct TableCellAt: Identifiable, Equatable {
 }
 
 /* One row: its number and its cells, read from the table when it comes on screen (and again at each change). */
-private struct TableRowView<Menu: View>: View {
+private struct TableRowView<Menu: View, Number: View>: View {
     let doc: TableDocument
     let row: Int
     let columns: Int
     let numbers: CGFloat
     let revision: Int
     let chosen: TableCellAt?
+    let dragged: TableDrag?
     let cellWidth: CGFloat
     let height: CGFloat
     let open: (TableCellAt) -> Void
     let menu: (TableCellAt) -> Menu
+    let number: () -> Number
 
     var body: some View {
         let cells = doc.row(row: UInt32(row))
         HStack(spacing: 0) {
-            Text("\(row + 1)")
-                .font(Theme.Text.footnote.monospacedDigit()).foregroundStyle(Alpine.inkMuted)
-                .frame(width: numbers - Alpine.Space.s2, height: height, alignment: .trailing)
-                .padding(.trailing, Alpine.Space.s2)
-                .background(Alpine.surface)
-                .border(Alpine.rule, width: 0.5)
-                .accessibilityHidden(true)
+            number()
             ForEach(0 ..< columns, id: \.self) { column in
                 let at = TableCellAt(row: row, column: column)
                 let cell = column < cells.count ? cells[column] : nil
@@ -187,6 +517,7 @@ private struct TableRowView<Menu: View>: View {
     private func cellView(_ cell: TableCell?, at: TableCellAt) -> some View {
         let shown = cell?.value.replacingOccurrences(of: "\n", with: " ↵ ") ?? ""
         let isChosen = chosen == at
+        let isDragged = dragged?.marks(.row, at.row) == true || dragged?.marks(.column, at.column) == true
         return HStack(spacing: Alpine.Space.s1) {
             if cell?.formula == true {
                 Image(systemName: "exclamationmark.triangle").font(.caption).foregroundStyle(Alpine.warning)
@@ -196,7 +527,7 @@ private struct TableRowView<Menu: View>: View {
         .frame(width: cellWidth - Alpine.Space.s2 * 2, height: height, alignment: .leading)
         .padding(.horizontal, Alpine.Space.s2)
         // A cell past the row's end is drawn, never written.
-        .background(cell == nil ? Alpine.rule.opacity(0.35) : isChosen ? Alpine.tint : Alpine.surface)
+        .background(isDragged ? Alpine.tint : cell == nil ? Alpine.rule.opacity(0.35) : isChosen ? Alpine.tint : Alpine.surface)
         .border(isChosen ? Alpine.primary : Alpine.rule, width: isChosen ? 1.5 : 0.5)
         .contentShape(Rectangle())
         .onTapGesture { open(at) }
@@ -289,12 +620,20 @@ enum TableWords {
     static let text = "Text"
     static let row = "Row"
     static let column = "Column"
+    static let insertRow = "Insert row"
+    static let insertColumn = "Insert column"
     static let rowAbove = "Insert row above"
     static let rowBelow = "Insert row below"
+    static let rowUp = "Move row up"
+    static let rowDown = "Move row down"
     static let deleteRow = "Delete row"
     static let columnLeft = "Insert column left"
     static let columnRight = "Insert column right"
+    static let moveLeft = "Move column left"
+    static let moveRight = "Move column right"
     static let deleteColumn = "Delete column"
+    static func rowNamed(_ row: Int) -> String { "Row \(row + 1)" }
+    static func columnNamed(_ column: Int) -> String { "Column \(TableEditing.columnName(column))" }
     static let grid = "Table"
     static let empty = "This table has no rows."
     static let value = "Cell value"

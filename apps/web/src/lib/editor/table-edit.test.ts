@@ -86,6 +86,7 @@ const cases = JSON.parse(
         maxColumns: number;
         fits: boolean;
     }[];
+    moves: { characters: string[]; length: number; changes: number; digest: string };
 };
 
 function bytesOf(parts: Part[]) {
@@ -139,6 +140,10 @@ function run(doc: TableDoc, op: string, args: (number | string)[]) {
             return doc.insertColumn(a as number);
         case 'removeColumn':
             return doc.removeColumn(a as number);
+        case 'moveRow':
+            return doc.moveRow(a as number, b as number);
+        case 'moveColumn':
+            return doc.moveColumn(a as number, b as number);
     }
     throw new Error(op);
 }
@@ -281,6 +286,81 @@ describe('edits', () => {
             expect(c.text.slice(0, from) + insert + c.text.slice(to)).toBe(edited.doc.text);
         }
         expect(edited?.doc.text ?? c.text).toBe(c.after);
+    });
+});
+
+/*
+ * Every text of the fixture's characters up to its length (quotes open, closed and doubled, blank
+ * lines, uneven rows, no final newline), every row and every column moved to every place: the table
+ * read from the text after is the table before with that one row or column moved, and the same texts
+ * come out of the core (the digest, which its test works out the same way).
+ */
+describe('moves', () => {
+    const { characters, length, changes, digest } = cases.moves;
+    const texts = [''];
+    for (let at = 0; texts[at]!.length < length; at++)
+        for (const character of characters) texts.push(texts[at]! + character);
+    const values = (doc: TableDoc) =>
+        Array.from({ length: doc.rows }, (_, row) => doc.row(row).map((cell) => cell.value));
+    const shifted = <T>(list: T[], from: number, to: number) => {
+        const next = [...list];
+        next.splice(to, 0, ...next.splice(from, 1));
+        return next;
+    };
+    const padded = (row: string[], columns: number) => [
+        ...row,
+        ...Array<string>(columns - row.length).fill(''),
+    ];
+
+    test('read back as the table with one row or column moved, as the core writes them', () => {
+        let [hash, made] = [0x811c9dc5, 0];
+        // Even rows of two cells or more: the move and then the move back is the text it began as.
+        const back = (text: string, even: boolean, undone: string | undefined, name: string) => {
+            if (even && !text.includes('"') && undone !== text) expect.fail(`${name}, and back`);
+        };
+        const add = (text: string) => {
+            for (let at = 0; at < text.length; at++)
+                hash = Math.imul(hash ^ text.charCodeAt(at), 0x01000193) >>> 0;
+            hash = Math.imul(hash, 0x01000193) >>> 0;
+        };
+        for (const text of texts) {
+            const doc = new TableDoc(text, dialectOf());
+            const before = values(doc);
+            const { rows, columns } = doc;
+            const even = columns > 1 && before.every((row) => row.length === columns);
+            for (let from = 0; from < rows; from++)
+                for (let to = 0; to < rows; to++) {
+                    const after = doc.moveRow(from, to)?.doc ?? doc;
+                    if (after !== doc) made++;
+                    add(after.text);
+                    if (JSON.stringify(values(after)) !== JSON.stringify(shifted(before, from, to)))
+                        expect.fail(`${JSON.stringify(text)}: row ${from} to ${to}`);
+                    const undone = (after.moveRow(to, from)?.doc ?? after).text;
+                    back(text, even, undone, `${JSON.stringify(text)}: row ${from} to ${to}`);
+                }
+            for (let from = 0; from < columns; from++)
+                for (let to = 0; to < columns; to++) {
+                    const after = doc.moveColumn(from, to)?.doc ?? doc;
+                    if (after !== doc) made++;
+                    add(after.text);
+                    const name = `${JSON.stringify(text)}: column ${from} to ${to}`;
+                    const read = values(after);
+                    if (read.length !== rows) expect.fail(name);
+                    back(text, even, (after.moveColumn(to, from)?.doc ?? after).text, name);
+                    read.forEach((row, at) => {
+                        const wanted = shifted(padded(before[at]!, columns), from, to);
+                        if (JSON.stringify(padded(row, columns)) !== JSON.stringify(wanted))
+                            expect.fail(name);
+                        // Never shorter, and longer only to reach a cell that has something in it.
+                        const grown = row.length - before[at]!.length;
+                        const needless = row.at(-1) === '' && !text.includes('"');
+                        if (grown < 0 || (grown > 0 && needless))
+                            expect.fail(`${name}: ${row.length} cells`);
+                    });
+                }
+        }
+        expect(made).toBe(changes);
+        expect(hash.toString(16).padStart(8, '0')).toBe(digest);
     });
 });
 

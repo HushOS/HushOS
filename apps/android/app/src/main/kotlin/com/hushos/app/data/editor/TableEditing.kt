@@ -7,6 +7,7 @@ import com.hushos.core.tableEncode
 import com.hushos.core.tableFits
 import com.hushos.core.tableFormula
 import com.hushos.core.tableOpen
+import kotlin.math.roundToInt
 
 /*
  * Tables on the phone (docs/editing-design.md section 1, "Tables: CSV and TSV"; the web's lib/editor/table-edit.ts, iOS's
@@ -55,6 +56,24 @@ object TableEditing {
             left = (left - 1) / 26
         }
         return name.toString()
+    }
+
+    /*
+     * Where a row or a column dragged in the grid would go (the web's lib/editor/table-place.ts). A boundary is the line before
+     * a row or column: 0 before the first, `count` after the last. All are `size` long, the first one starting at 0.
+     */
+    fun boundary(along: Float, size: Int, count: Int): Int = (along / size).roundToInt().coerceIn(0, count)
+
+    /* The place a row or column dropped at a boundary takes, or null when that is where it is. */
+    fun dropPlace(from: Int, boundary: Int): Int? = (if (boundary > from) boundary - 1 else boundary).takeIf { it != from }
+
+    /*
+     * How far the grid scrolls in a frame while a drag is at `along`, between its edges `start` and `end`: `fastest` at an edge
+     * and past it, nothing farther than `edge` from both.
+     */
+    fun edgeScroll(along: Float, start: Float, end: Float, edge: Float, fastest: Float): Float {
+        fun into(distance: Float) = ((edge - distance) / edge).coerceIn(0f, 1f)
+        return (into(end - along) - into(along - start)) * fastest
     }
 
     /* A change, in UTF-16 units as Kotlin's strings and Android's Editable count them, made to `buffer` in place. */

@@ -221,6 +221,8 @@ fn run(doc: &TableDocument, op: &str, args: &[Value]) -> Option<TableChange> {
         "removeRow" => doc.remove_row(at(0)),
         "insertColumn" => doc.insert_column(at(0)),
         "removeColumn" => doc.remove_column(at(0)),
+        "moveRow" => doc.move_row(at(0), at(1)),
+        "moveColumn" => doc.move_column(at(0), at(1)),
         other => panic!("{other}"),
     }
 }
@@ -250,6 +252,73 @@ fn every_edit_changes_the_text_as_the_fixture_says() {
         }
         assert_eq!(doc.text(), case["after"].as_str().unwrap(), "{name}");
     }
+}
+
+/// Every text of the fixture's characters up to its length, every row and every column
+/// moved to every place: the table read from the text after is the table before with
+/// that one row or column moved, and the same texts come out of the web's twin (the
+/// digest, which its test works out the same way).
+#[test]
+fn every_move_reads_back_as_the_table_moved_and_is_the_webs() {
+    let cases = cases();
+    let moves = &cases["moves"];
+    let characters: Vec<&str> =
+        moves["characters"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
+    let length = moves["length"].as_u64().unwrap() as usize;
+    let mut texts = vec![String::new()];
+    let mut at = 0;
+    while texts[at].len() < length {
+        for character in &characters {
+            texts.push(texts[at].clone() + character);
+        }
+        at += 1;
+    }
+    let values = |doc: &TableDocument| -> Vec<Vec<String>> {
+        (0..doc.rows()).map(|row| doc.row(row).into_iter().map(|cell| cell.value).collect()).collect()
+    };
+    fn shifted<T: Clone>(list: &[T], from: u32, to: u32) -> Vec<T> {
+        let mut next = list.to_vec();
+        let moved = next.remove(from as usize);
+        next.insert(to as usize, moved);
+        next
+    }
+    let (mut hash, mut made) = (0x811c_9dc5_u32, 0_u64);
+    let mut add = |text: String| {
+        for byte in text.bytes() {
+            hash = (hash ^ byte as u32).wrapping_mul(0x0100_0193);
+        }
+        hash = hash.wrapping_mul(0x0100_0193);
+    };
+    for text in &texts {
+        let open = || TableDocument::new(text.clone(), dialect(&Value::Null));
+        let doc = open();
+        let (rows, columns) = (doc.rows(), doc.columns());
+        let before = values(&doc);
+        let padded = |row: &[String]| {
+            let mut row = row.to_vec();
+            row.resize(columns as usize, String::new());
+            row
+        };
+        for (from, to) in (0..rows).flat_map(|from| (0..rows).map(move |to| (from, to))) {
+            let moved = open();
+            made += moved.move_row(from, to).is_some() as u64;
+            assert_eq!(values(&moved), shifted(&before, from, to), "{text:?}: row {from} to {to}");
+            add(moved.text());
+        }
+        for (from, to) in (0..columns).flat_map(|from| (0..columns).map(move |to| (from, to))) {
+            let moved = open();
+            made += moved.move_column(from, to).is_some() as u64;
+            let after = values(&moved);
+            assert_eq!(after.len(), before.len(), "{text:?}: column {from} to {to}");
+            for (row, was) in after.iter().zip(&before) {
+                let wanted = shifted(&padded(was), from, to);
+                assert_eq!(padded(row), wanted, "{text:?}: column {from} to {to}");
+            }
+            add(moved.text());
+        }
+    }
+    assert_eq!(made, moves["changes"].as_u64().unwrap());
+    assert_eq!(format!("{hash:08x}"), moves["digest"].as_str().unwrap());
 }
 
 #[test]

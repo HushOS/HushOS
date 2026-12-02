@@ -81,6 +81,8 @@ private func run(_ doc: TableDocument, _ op: String, _ args: [Arg]) -> TableChan
     case "removeRow": doc.removeRow(row: args[0].number)
     case "insertColumn": doc.insertColumn(at: args[0].number)
     case "removeColumn": doc.removeColumn(column: args[0].number)
+    case "moveRow": doc.moveRow(from: args[0].number, to: args[1].number)
+    case "moveColumn": doc.moveColumn(from: args[0].number, to: args[1].number)
     default: nil
     }
 }
@@ -175,6 +177,36 @@ private func dialect(_ delimiter: String, _ quote: String) -> TableDialect {
 
 @Test func columnNamesRunAToZThenAA() {
     #expect([0, 25, 26, 27, 51, 52, 701, 702].map(TableEditing.columnName) == ["A", "Z", "AA", "AB", "AZ", "BA", "ZZ", "AAA"])
+}
+
+/*
+ * A drag: the line nearest the finger, and the place a row dropped there takes. Dropped at either side of itself it stays;
+ * past itself, the rows it passed have moved up. One off puts a row beside where its line was drawn.
+ */
+@Test func aDraggedRowDropsAtTheLineNearestTheFinger() {
+    let line = { TableEditing.boundary(at: $0, size: 40, count: 4) }
+    #expect([-30, 0, 19, 21, 59, 61, 159, 900].map(line) == [0, 0, 0, 1, 1, 2, 4, 4])
+    let rows = ["a", "b", "c", "d"]
+    for from in rows.indices {
+        for boundary in 0 ... rows.count {
+            let to = TableEditing.dropPlace(from: from, boundary: boundary)
+            #expect((to == nil) == (boundary == from || boundary == from + 1))
+            guard let to else { continue }
+            var moved = rows
+            moved.insert(moved.remove(at: from), at: to)
+            let before = rows[..<boundary].filter { $0 != rows[from] }
+            #expect(Array(moved.prefix(before.count + 1)) == before + [rows[from]])
+        }
+    }
+}
+
+/* A drag scrolls the grid toward the edge it nears, not between them, and no faster far past one. */
+@Test func aDragScrollsTowardTheEdgeItNears() {
+    let speed = { TableEditing.edgeScroll(at: $0, from: 44, to: 600) }
+    #expect(speed(300) == 0)
+    #expect(speed(590) > speed(560) && speed(560) > 0)
+    #expect(speed(50) < 0)
+    #expect(speed(5000) == speed(600) && speed(-5000) == speed(44))
 }
 
 /* Whether a text, as it is after an edit, still shows as a table: rows, width and size, counted without indexing it. */

@@ -870,13 +870,53 @@ impl Doc {
         self.apply(vec![edit])
     }
 
-    /* Blank lines are left alone by column edits: they hold no cells to move. */
+    /* The same for a move, which may give the text it started from (a blank row past a blank one): no change. */
+    fn apply_changed(&mut self, edits: Vec<(usize, usize, String)>) -> Option<TableChange> {
+        let edits =
+            edits.into_iter().filter(|(from, to, insert)| self.text[*from..*to] != **insert).collect();
+        self.apply(edits)
+    }
+
+    /*
+     * Row `from` moved so it is row `to`, its text verbatim: the rows between shift by one, every
+     * other row keeps its bytes. With no final newline none is added, whichever row is last after it;
+     * a blank row made the last one is written as `""`, where a blank line would be no row at all.
+     */
+    fn move_row(&mut self, from: u32, to: u32) -> Option<TableChange> {
+        let (from, to) = (from as usize, to as usize);
+        let records = &self.parsed.records;
+        if from == to || from >= records.len() || to >= records.len() {
+            return None;
+        }
+        let (first, last) = (records[from.min(to)], records[from.max(to)]);
+        let body = |a: usize, b: usize| {
+            self.text[records[a].start..records[b].end].to_owned() + &self.closing(records[b].end)
+        };
+        let moved = body(from, from);
+        let others = if from < to { body(from + 1, to) } else { body(to, from - 1) };
+        let ended = last.next > last.end;
+        // The row that is the last of these after the move, blank at the end of a text with no final newline.
+        let bottom = records[if from < to { from } else { from - 1 }];
+        let mut insert = if from < to { format!("{others}\n{moved}") } else { format!("{moved}\n{others}") };
+        if ended {
+            insert.push('\n');
+        } else if bottom.start == bottom.end {
+            insert += &self.empty_cell();
+        }
+        self.apply_changed(vec![(first.start, last.next, insert)])
+    }
+
+    /*
+     * Blank lines are left alone by column edits: they hold no cells to move. Unless the table is
+     * nothing else: each is then its one empty cell, which a column is added beside.
+     */
     fn insert_column(&mut self, at: u32) -> Option<TableChange> {
         let at = at as usize;
         let delimiter = (self.delimiter as char).to_string();
         let mut edits = Vec::new();
+        let blank = self.text.bytes().all(|byte| byte == b'\n');
         for record in &self.parsed.records {
-            if record.end == record.start || record.count < at {
+            if (record.end == record.start && !blank) || record.count < at {
                 continue;
             }
             let position =
@@ -884,6 +924,56 @@ impl Doc {
             edits.push((position, position, self.closing(position) + &delimiter));
         }
         self.apply(edits)
+    }
+
+    /*
+     * Column `from` moved so it is column `to`, each cell's text verbatim. A row keeps the number of
+     * cells it has, the ones it is short of counting as empty: only where a value lands past its end
+     * is the row written out that far. So a row too short for both columns, and a blank line, keep
+     * their bytes.
+     */
+    fn move_column(&mut self, from: u32, to: u32) -> Option<TableChange> {
+        let (from, to) = (from as usize, to as usize);
+        if from == to || from >= self.parsed.width || to >= self.parsed.width {
+            return None;
+        }
+        let (first, last) = (from.min(to), from.max(to));
+        let delimiter = (self.delimiter as char).to_string();
+        let mut edits = Vec::new();
+        for record in &self.parsed.records {
+            if record.count <= first {
+                continue;
+            }
+            // The cells the move touches, the row's own last one at most, and what each holds after it.
+            let mut span: Vec<String> =
+                (first..=last).map(|column| self.raw(record, column).unwrap_or("").to_owned()).collect();
+            let start = self.parsed.cells[record.first + first].start;
+            let end = self.parsed.cells[record.first + last.min(record.count - 1)].end;
+            if from < to {
+                span.rotate_left(1);
+            } else {
+                span.rotate_right(1);
+            }
+            let filled = span.iter().rposition(|cell| !cell.is_empty()).map_or(0, |at| at + 1);
+            let length = filled.max(span.len().min(record.count - first));
+            // A quote never closed ends the text: closed when its cell is no longer the last.
+            let closing = self.closing(end);
+            if !closing.is_empty() {
+                let was = record.count - 1;
+                let now = if was == from {
+                    to
+                } else if from < to {
+                    was - 1
+                } else {
+                    was + 1
+                };
+                if now - first != length - 1 {
+                    span[now - first] += &closing;
+                }
+            }
+            edits.push((start, end, span[..length].join(&delimiter)));
+        }
+        self.apply_changed(edits)
     }
 
     fn remove_column(&mut self, column: u32) -> Option<TableChange> {
@@ -994,6 +1084,12 @@ impl TableDocument {
         self.doc().remove_row(row)
     }
 
+    /// Row `from` moved so it is row `to`, its text verbatim, or `None` when that
+    /// changes nothing.
+    pub fn move_row(&self, from: u32, to: u32) -> Option<TableChange> {
+        self.doc().move_row(from, to)
+    }
+
     /// An empty column before column `at` (after the last for `columns`), in every
     /// row that reaches it.
     pub fn insert_column(&self, at: u32) -> Option<TableChange> {
@@ -1002,6 +1098,13 @@ impl TableDocument {
 
     pub fn remove_column(&self, column: u32) -> Option<TableChange> {
         self.doc().remove_column(column)
+    }
+
+    /// Column `from` moved so it is column `to`, each cell's text verbatim, or `None`
+    /// when that changes nothing. A row is written out past its end only for a value
+    /// that lands there.
+    pub fn move_column(&self, from: u32, to: u32) -> Option<TableChange> {
+        self.doc().move_column(from, to)
     }
 }
 

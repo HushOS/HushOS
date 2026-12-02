@@ -50,6 +50,8 @@ class TableEditingTest {
             "removeRow" -> doc.removeRow(at(0))
             "insertColumn" -> doc.insertColumn(at(0))
             "removeColumn" -> doc.removeColumn(at(0))
+            "moveRow" -> doc.moveRow(at(0), at(1))
+            "moveColumn" -> doc.moveColumn(at(0), at(1))
             else -> error(op)
         }
     }
@@ -149,6 +151,34 @@ class TableEditingTest {
         val edited = state.text.replace("2,x", "2,y")
         assertArrayEquals("id,note\r\n1,\"one\r\ntwo\"\r\n2,y\r\n".toByteArray(), state.bytes(edited))
         assertArrayEquals("id,note\r\n1,\"one\ntwo\"\r\n2,y\r\n".toByteArray(), state.bytes(edited, table.dialect))
+    }
+
+    /*
+     * A drag: the line nearest the finger, and the place a row dropped there takes. Dropped at either side of itself it stays;
+     * past itself, the rows it passed have moved up. One off puts a row beside where its line was drawn.
+     */
+    @Test fun aDraggedRowDropsAtTheLineNearestTheFinger() {
+        val lines = listOf(-30f, 0f, 19f, 21f, 59f, 61f, 159f, 900f).map { TableEditing.boundary(it, 40, 4) }
+        assertEquals(listOf(0, 0, 0, 1, 1, 2, 4, 4), lines)
+        val rows = listOf("a", "b", "c", "d")
+        for (from in rows.indices) for (boundary in 0..rows.size) {
+            val to = TableEditing.dropPlace(from, boundary)
+            assertEquals(boundary == from || boundary == from + 1, to == null)
+            if (to == null) continue
+            val moved = rows.toMutableList().apply { add(to, removeAt(from)) }
+            val before = rows.take(boundary) - rows[from]
+            assertEquals(before + rows[from], moved.take(before.size + 1))
+        }
+    }
+
+    /* A drag scrolls the grid toward the edge it nears, not between them, and no faster far past one. */
+    @Test fun aDragScrollsTowardTheEdgeItNears() {
+        val speed = { at: Float -> TableEditing.edgeScroll(at, 48f, 600f, 56f, 12f) }
+        assertEquals(0f, speed(300f), 0f)
+        assertTrue(speed(590f) > speed(560f) && speed(560f) > 0)
+        assertTrue(speed(50f) < 0)
+        assertEquals(speed(600f), speed(5000f), 0f)
+        assertEquals(speed(48f), speed(-5000f), 0f)
     }
 
     /* Whether a text, as it is after an edit, still shows as a table: rows, width and size, counted without indexing it. */
