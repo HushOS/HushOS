@@ -1,0 +1,23 @@
+apps/android/AGENTS.md
+  s_c60e24772e04af::t_12719742c7cff4 413
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageCrop.kt
+  s_c60e24772e04af::t_448e8bbb65c914 5,14,19,39-40,47,80-83,85-86,103-107,109-112,124,133,146-149
+docs/editing-design.md
+  s_c60e24772e04af::t_f2da07a9f15919 343
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1ffaae28c1606af92a0aceb5f8536c025573f4b2",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
