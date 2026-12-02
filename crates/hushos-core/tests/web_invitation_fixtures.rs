@@ -32,7 +32,11 @@ fn the_web_s_member_list_is_the_one_built_here_from_the_same_people() {
     let roster = roster_parse(b(&fixture, "roster")).expect("the web's roster parses here");
     let people: Vec<Person> = (1..=3).map(person).collect();
     let mut want = vec![
-        people[0].entry(&[GroupRole::Billing, GroupRole::Guardian, GroupRole::Members], 1, MemberStatus::Active),
+        people[0].entry(
+            &[GroupRole::Billing, GroupRole::Guardian, GroupRole::Members],
+            1,
+            MemberStatus::Active,
+        ),
         people[1].entry(&[], 1, MemberStatus::Active),
         people[2].entry(&[GroupRole::Members], 1, MemberStatus::Left),
     ];
@@ -40,7 +44,10 @@ fn the_web_s_member_list_is_the_one_built_here_from_the_same_people() {
     assert_eq!(roster.members, want);
     let digest = &fixture["emailDigest"];
     assert_eq!(group_invitation_email_digest(s(digest, "email")), s(digest, "digest"));
-    assert_eq!(group_invitation_email_digest(format!("  {} ", s(digest, "email").to_uppercase())), s(digest, "digest"));
+    assert_eq!(
+        group_invitation_email_digest(format!("  {} ", s(digest, "email").to_uppercase())),
+        s(digest, "digest")
+    );
 }
 
 #[test]
@@ -74,7 +81,8 @@ fn every_web_invitation_gives_here_exactly_the_roles_it_gives_on_the_web() {
     );
     // Past its expiry, at the second and long after, or asking a family role other than managing it:
     // nothing.
-    for name in ["expired-at-the-second", "expired-long-ago", "organizer-asked-for-too", "guardian-asked-for"] {
+    for name in ["expired-at-the-second", "expired-long-ago", "organizer-asked-for-too", "guardian-asked-for"]
+    {
         assert!(cases.iter().any(|c| s(c, "name") == name && c["expected"].is_null()), "{name}");
     }
 }

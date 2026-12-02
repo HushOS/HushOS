@@ -153,6 +153,13 @@ data class FamilyView(
     /* The member list still names this account's previous keys: a note, not a warning. */
     val ownEntryBehind: Boolean,
     val foreign: List<ForeignNotice>,
+    /*
+     * The family's sharing setting as its member list sets it (docs/family-sharing-design.md 1), whether the list carries a
+     * policy this app doesn't know (then nothing is changed here), and whether this account may share from its folders now.
+     */
+    val sharing: com.hushos.core.SharingPolicy = com.hushos.core.SharingPolicy.OFF,
+    val unknownPolicies: Boolean = false,
+    val mayShare: Boolean = false,
 )
 
 /* The hard warning's technical details: what was shown differently, at which version, and where each side came from. */
@@ -939,12 +946,15 @@ class FamilySync(
 
     private fun view(groupId: String, chain: AcceptedRosters, areas: List<FamilyArea>, reset: Boolean): FamilyView {
         val roster = chain.roster()
+        // A list whose policies don't read is shown as the default (off) and changed by nobody here.
+        val policies = runCatching { chain.policies() }.getOrElse { com.hushos.core.GroupPolicies(com.hushos.core.SharingPolicy.OFF, true) }
         val owners = ledger.foreignListings().filter { it.groupId.equals(groupId, ignoreCase = true) }.groupingBy { it.openedBy }.eachCount()
         return FamilyView(
             groupId, roster.rosterVersion, chain.rosterDigest(), chain.groupKeyVersion(),
             roster.members.filter { it.status == MemberStatus.ACTIVE }.map { FamilyMember(it.userId, it.roles.map(::role), commitment(it), it.sinceVersion) },
             areas, reset, chain.ownEntryWrongAt().isNotEmpty(), chain.ownEntryBehindAt().isNotEmpty(),
             owners.map { ForeignNotice(it.key, it.value) }.sortedBy { it.owner.orEmpty() },
+            policies.sharing, policies.unknownPolicies, runCatching { chain.mayShare(userId) }.getOrDefault(false),
         )
     }
 

@@ -184,6 +184,49 @@ export const keySealResponse = t.Object({
 /* PUT /groups/:id/key-seals (9) and POST .../areas/:workspaceId/grants (22): how many were written. */
 export const storedResponse = t.Object({ stored: t.Integer() });
 
+/* GET /groups/:id/shares: the family's shares and links, for its managers. */
+const person = t.Nullable(t.Object({ id: t.String(), name: t.String(), email: t.String() }));
+export const familySharesResponse = t.Object({
+    shares: t.Array(
+        t.Object({
+            id: t.String(),
+            workspaceId: t.String(),
+            nodeId: t.String(),
+            role: t.Union([t.Literal('viewer'), t.Literal('editor')]),
+            createdAt: t.String(),
+            sharedBy: person,
+            grantee: person,
+            recordDigest: t.Nullable(t.String()),
+            record: t.Nullable(
+                t.Object({
+                    statement: t.String(),
+                    signature: t.String(),
+                    granterMlDsaPublicKey: t.String(),
+                }),
+            ),
+        }),
+    ),
+    links: t.Array(
+        t.Object({
+            id: t.String(),
+            workspaceId: t.String(),
+            nodeId: t.String(),
+            createdAt: t.String(),
+            expiresAt: t.Nullable(t.String()),
+            hasPassword: t.Boolean(),
+            sharedBy: person,
+            recordDigest: t.Nullable(t.String()),
+            record: t.Nullable(
+                t.Object({
+                    statement: t.String(),
+                    signature: t.String(),
+                    granterMlDsaPublicKey: t.String(),
+                }),
+            ),
+        }),
+    ),
+});
+
 /* POST /groups/:id/invitations (route 11, 201). */
 export const invitedResponse = t.Object({ id: t.String(), expiresAt: t.String() });
 

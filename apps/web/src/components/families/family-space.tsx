@@ -19,6 +19,7 @@ import { errorCopy } from '@/lib/groups/copy';
 import {
     areaClient,
     FamilySpaceProvider,
+    maySharePer,
     pruneAreas,
     type FamilySpace,
 } from '@/lib/families/spaces';
@@ -173,6 +174,9 @@ export function FamilySpaceScope({
         areas,
         members: detail.data?.members ?? [],
         manager: active && canManage(summary.roles),
+        sharing: result.status === 'accepted' ? result.view.policies.sharing : 'off',
+        mayShare: active && result.status === 'accepted' && maySharePer(result.view, userId),
+        unknownPolicies: result.status === 'accepted' && result.view.unknownPolicies,
         recheck,
     };
     return (

@@ -125,6 +125,25 @@ test('with no answer for its folder, the editor never opens the row the viewer h
     await close(page);
 });
 
+test('a save that failed says so on a phone’s width, with Save and Close beside it', async () => {
+    const size = page.viewportSize()!;
+    await openEditor(page, 'README');
+    await page.setViewportSize({ width: 390, height: size.height });
+    await editor(page).click();
+    await page.keyboard.insertText('more ');
+    await page.route('**/nodes/*/children*', (route) => route.abort());
+    const saves = dialog(page).getByRole('button', { name: 'Save', exact: true });
+    await saves.click();
+    await expect(dialog(page).getByRole('alert')).toBeInViewport({ ratio: 1, timeout: 60_000 });
+    await expect(saves).toBeInViewport({ ratio: 1 });
+    await expect(dialog(page).getByRole('button', { name: 'Close preview' })).toBeInViewport({
+        ratio: 1,
+    });
+    await page.unroute('**/nodes/*/children*');
+    await close(page, { discard: true });
+    await page.setViewportSize(size);
+});
+
 test('files the editor can’t keep exactly open read-only with a note', async () => {
     for (const [name, note] of [
         ['classic.txt', 'This file uses line endings HushOS can’t edit without changing them.'],

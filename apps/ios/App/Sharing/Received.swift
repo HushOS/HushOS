@@ -184,13 +184,15 @@ struct SharedView: View {
     }
 
     @ViewBuilder private func received(_ mount: ShareMount) -> some View {
-        let from = "From \(granter(mount).split(separator: " ").first.map(String.init) ?? granter(mount)) · \(mount.share.role == "editor" ? "can edit" : "can view")"
+        // A family's share says who made it and in which family (the sealer may be a manager after a key change).
+        let who = mount.family?.line ?? "From \(granter(mount).split(separator: " ").first.map(String.init) ?? granter(mount))"
+        let from = "\(who) · \(mount.share.role == "editor" ? "can edit" : "can view")"
         if let root = mount.root {
             Group {
                 if root.isFolder {
-                    NavigationLink(value: root) { NodeRow(item: root, note: from, access: false) }
+                    NavigationLink(value: root) { NodeRow(item: root, note: from, access: false, familyVerified: mount.family?.verified) }
                 } else {
-                    Button { Opener.open(root, store: store) { viewing = $0 } } label: { NodeRow(item: root, note: from, access: false) }
+                    Button { Opener.open(root, store: store) { viewing = $0 } } label: { NodeRow(item: root, note: from, access: false, familyVerified: mount.family?.verified) }
                         .buttonStyle(.plain)
                 }
             }
@@ -393,8 +395,13 @@ struct SharedView: View {
                     try await store.turnOffLink(link, for: item)
                     store.notify("Link turned off")
                 }
+            } catch let partly as FamilyEndUnlisted {
+                store.notify(partly.localizedDescription, important: true)
             } catch {
-                store.notify((row.link != nil ? "Couldn’t turn the link off. " : "Couldn’t stop sharing. ") + "Check your connection and try again.")
+                // A refusal in the server's words, as the share sheet says it; the connection only when nothing answered.
+                if let words = ErrorWords.say(error, otherwise: "Try again.") {
+                    store.notify((row.link != nil ? "Couldn’t turn the link off. " : "Couldn’t stop sharing. ") + words)
+                }
             }
             // By me reads its list again when the answer changed (`loadKey`).
             await store.refreshSharing()

@@ -2,6 +2,7 @@
 
 pub(crate) mod area_ledger;
 pub(crate) mod area_open;
+pub(crate) mod family_shares;
 pub(crate) mod group_trust;
 pub(crate) mod group_verdicts;
 // `groups::groups` on purpose: the group is named after the module it grew from.
@@ -10,6 +11,7 @@ pub(crate) mod groups;
 pub(crate) mod invitation;
 pub(crate) mod join;
 pub(crate) mod ledger_settings;
+pub(crate) mod policies;
 pub(crate) mod roster_calls;
 pub(crate) mod rotation_records;
 pub(crate) mod succession_path;

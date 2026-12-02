@@ -126,6 +126,76 @@ describe('removing someone: hold, finish, remove', () => {
         expect(synced.areas[0]).toMatchObject({ write: 'writable', name: 'Family' });
     });
 
+    test('each folder’s list of shares is read once Bob is paused and while he is still a member, so what he shared outlives him', async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        const seen: { held: boolean; removed: boolean; bob: string | undefined }[] = [];
+        ctx.rotations = {
+            ...ctx.rotations!,
+            seeShares: async (_id, view) => {
+                const routes = server.log.map((entry) => entry.route);
+                seen.push({
+                    held: routes.includes('hold'),
+                    removed: routes.includes('remove'),
+                    bob: view.members.find((member) => member.userId === BOB)?.status,
+                });
+                return 'seen';
+            },
+        };
+        expect(await removeMember(ctx, groupId, BOB, { family: 'Lindqvist' })).toEqual({
+            status: 'removed',
+        });
+        // Before the hold he could still list more; after the roster nothing read is from before it.
+        expect(seen).toEqual([{ held: true, removed: false, bob: 'active' }]);
+    });
+
+    test('a list read is made again under a hold placed again when it took so long the first could have run out', async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        const order: string[] = [];
+        let clock = Date.now();
+        const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+        try {
+            ctx.rotations = {
+                ...ctx.rotations!,
+                seeShares: async () => {
+                    order.push(
+                        `read after ${server.log.filter((entry) => entry.route === 'hold').length} holds`,
+                    );
+                    // The first read outlasts what a hold is trusted for.
+                    if (order.length === 1) clock += 11 * 60_000;
+                    return 'seen';
+                },
+            };
+            expect(await removeMember(ctx, groupId, BOB, { family: 'Lindqvist' })).toEqual({
+                status: 'removed',
+            });
+        } finally {
+            now.mockRestore();
+        }
+        // Read under a hold placed right before it, each time.
+        expect(order).toEqual(['read after 2 holds', 'read after 3 holds']);
+    });
+
+    test('someone who left without being marked left yet is marked first, and lists read while anyone leaves count for nothing', async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        // Carol leaves; nobody has marked her left. Then Alice removes Bob.
+        server.departures.push(CAROL);
+        const read: (string | undefined)[] = [];
+        ctx.rotations = {
+            ...ctx.rotations!,
+            seeShares: async (_id, view) => {
+                read.push(view.members.find((member) => member.userId === CAROL)?.status);
+                // Somebody leaves while the first read is under way.
+                return read.length === 1 ? 'left' : 'seen';
+            },
+        };
+        expect(await removeMember(ctx, groupId, BOB, { family: 'Lindqvist' })).toEqual({
+            status: 'removed',
+        });
+        // Never read while the member list still says Carol is in, and read again once it counted for nothing.
+        expect(read).toEqual(['left', 'left']);
+        expect(server.sent('remove')).toHaveLength(1);
+    });
+
     const pro = { id: 'sub_pro', name: 'Family Pro', standing: 'paused' as const };
 
     test('Bob pays for a plan that gives nothing: asked first, before any demotion, hold or walk; then the call carries its id', async () => {
@@ -444,7 +514,16 @@ describe('a removal’s answers that say a folder moved: the same roster bytes, 
 
     test('left-due: the departed are marked left first (every folder rotated), then the removal goes again', async () => {
         const { server, ctx, groupId } = await family({ carol: true });
-        server.departures.push(CAROL);
+        // She leaves as the removal is being built, after it looked for departures.
+        const rotations = ctx.rotations!;
+        let built = 0;
+        ctx.rotations = {
+            ...rotations,
+            read: (...asked) => {
+                if (built++ === 0) server.departures.push(CAROL);
+                return rotations.read(...asked);
+            },
+        };
         server.answer('remove', refusal(409, 'left-due', { userIds: [CAROL] }));
         expect(await removeMember(ctx, groupId, BOB)).toEqual({ status: 'removed' });
         const [marked] = server.sent('rosters');

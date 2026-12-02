@@ -17,6 +17,7 @@ import { madeFor } from './ids';
 import { admissionFits, lockPool } from './pool';
 import { pgCode } from './readiness';
 import { unheldWorkspaceCondition } from './reports';
+import { endDisallowedShares } from './family-shares';
 import {
     rootWorkIn,
     rotateNodeIn,
@@ -1199,8 +1200,10 @@ async function revokeAccess(tx: Tx, groupId: string, userId: string) {
                 and(
                     inArray(driveShares.workspaceId, areaIds),
                     isNull(driveShares.revokedAt),
+                    // What they made with a record outlives them (docs/family-sharing-design.md,
+                    // decision 3): only the family's setting or a key change ends it.
                     or(
-                        eq(driveShares.granterUserId, userId),
+                        and(eq(driveShares.granterUserId, userId), isNull(driveShares.record)),
                         eq(driveShares.granteeUserId, userId),
                     ),
                 ),
@@ -1218,6 +1221,7 @@ async function revokeAccess(tx: Tx, groupId: string, userId: string) {
                     inArray(driveLinks.workspaceId, areaIds),
                     isNull(driveLinks.revokedAt),
                     eq(driveLinks.granterUserId, userId),
+                    isNull(driveLinks.record),
                 ),
             );
     }
@@ -1618,6 +1622,9 @@ export async function appendChain(input: {
                         return refuse({ status: 'left-due', userIds: pending.sort() });
                     await tx.insert(groupRosters).values(rosterRow(groupId, roster, rosterDigest!));
                     await recordCommitments(tx, groupId, roster);
+                    // A sharing setting turned off or narrowed ends what it no longer allows, in
+                    // this very transaction (docs/family-sharing-design.md 4).
+                    await endDisallowedShares(tx, groupId, roster.statement);
                     // 6. The diff policy, and whether a holder is dropped.
                     const dropsHolder = await applyRoster(
                         tx,
@@ -3392,6 +3399,7 @@ export async function spacesFor(userId: string) {
                           workspaceId: driveRotations.workspaceId,
                           nodeId: driveRotations.nodeId,
                           targetEpoch: driveRotations.targetEpoch,
+                          startedBy: driveRotations.startedBy,
                       })
                       .from(driveRotations)
                       .where(

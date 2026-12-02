@@ -11,6 +11,7 @@
 use crate::account::identity::{IdentityKeys, PinnedKeys, ServedKeys, SuccessionLink, KEM_PUBLIC_KEY_BYTES};
 use crate::drive::shares::{open_hybrid, seal_hybrid, SealKind};
 use crate::groups::group_trust::{version_index, AcceptedRosters};
+use crate::groups::policies::{policy_parts, RosterPolicy};
 use crate::groups::succession_path::{succession_path, SuccessionPath, VerifiedLinks};
 use crate::primitives::bytes::{decode, encode, SecretBytes};
 use crate::primitives::canonical::{
@@ -198,7 +199,7 @@ pub enum GroupKind {
 }
 
 impl GroupKind {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             GroupKind::Family => "family",
             GroupKind::Org => "org",
@@ -266,7 +267,7 @@ pub enum MemberStatus {
 }
 
 impl MemberStatus {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             MemberStatus::Active => "active",
             MemberStatus::Left => "left",
@@ -324,10 +325,16 @@ pub struct Roster {
     #[cfg_attr(feature = "uniffi", uniffi(default = []))]
     pub areas: Vec<RosterArea>,
     /// The statement's format (design 2.10): 1, rows of three fields, as
-    /// shipped; or 2, rows that also commit to the area root's key, and
-    /// retirement rows. A chain never goes back from 2 to 1.
+    /// shipped; 2, rows that also commit to the area root's key, and
+    /// retirement rows; or 3, format 2 with the group's policies
+    /// (docs/family-sharing-design.md 1). A chain never goes back to a lower one.
     #[cfg_attr(feature = "uniffi", uniffi(default = 1))]
     pub format: u8,
+    /// Format 3 only: the group's policies, sorted by name, each once
+    /// (`policies.rs`). Empty on formats 1 and 2, where every policy reads as
+    /// its default.
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    pub policies: Vec<RosterPolicy>,
 }
 
 /// One area row a roster lists: a key (a new area or a rotation) or, in
@@ -349,8 +356,8 @@ pub struct RosterArea {
     pub retired: bool,
 }
 
-/// The formats a roster statement may have (design 2.10).
-pub(crate) const ROSTER_FORMATS: [u8; 2] = [1, 2];
+/// The formats a roster statement may have (design 2.10; 3, docs/family-sharing-design.md 1).
+pub(crate) const ROSTER_FORMATS: [u8; 3] = [1, 2, 3];
 /* The tags of a format 2 area row. */
 const KEY_ROW: &str = "key";
 const RETIRED_ROW: &str = "retired";
@@ -441,7 +448,7 @@ fn area_parts(areas: &[RosterArea], format: u8) -> CoreResult<Value> {
     Ok(Value::Array(rows))
 }
 
-/* A roster's format, checked: 1 or 2. */
+/* A roster's format, checked: 1, 2 or 3. */
 pub(crate) fn roster_format(roster: &Roster) -> CoreResult<u8> {
     if ROSTER_FORMATS.contains(&roster.format) {
         Ok(roster.format)
@@ -527,7 +534,11 @@ pub(crate) fn roster_bytes(roster: &Roster) -> CoreResult<Vec<u8>> {
         .map(|m| member_parts(m, roster.kind, version))
         .collect::<CoreResult<Vec<_>>>()?;
     ascending(&roster.members.iter().map(|m| m.user_id.as_str()).collect::<Vec<_>>(), "roster members")?;
-    encode_statement(&[
+    // Policies are a format 3 field: an earlier format carries none.
+    if format < 3 && !roster.policies.is_empty() {
+        return Err(input("Invalid roster."));
+    }
+    let mut parts = vec![
         json!(ROSTER_DOMAIN),
         json!(format),
         json!(uuid(&roster.group_id, "group id")?),
@@ -538,7 +549,11 @@ pub(crate) fn roster_bytes(roster: &Roster) -> CoreResult<Vec<u8>> {
         json!(uuid(&roster.signer_user_id, "user id")?),
         Value::Array(members),
         area_parts(&roster.areas, format)?,
-    ])
+    ];
+    if format == 3 {
+        parts.push(policy_parts(&roster.policies, roster.kind)?);
+    }
+    encode_statement(&parts)
 }
 
 /// The roster a statement's bytes hold, refused unless the bytes are its
@@ -553,11 +568,28 @@ pub(crate) fn parse_roster(statement: &[u8]) -> CoreResult<Roster> {
     let format = match parts.get(1).and_then(Value::as_u64) {
         Some(1) => 1u8,
         Some(2) => 2u8,
+        Some(3) => 3u8,
         _ => return Err(input("Invalid roster.")),
     };
-    if parts.len() != 10 || parts[0] != json!(ROSTER_DOMAIN) {
+    // Format 3 has one more field, the policies (docs/family-sharing-design.md 1).
+    if parts.len() != if format == 3 { 11 } else { 10 } || parts[0] != json!(ROSTER_DOMAIN) {
         return Err(input("Invalid roster."));
     }
+    let policies = match parts.get(10) {
+        None => vec![],
+        Some(list) => list
+            .as_array()
+            .ok_or_else(|| input("Invalid group policy."))?
+            .iter()
+            .map(|row| match row.as_array().map(Vec::as_slice) {
+                Some([name, value]) => Ok(RosterPolicy {
+                    name: text(name, "group policy")?.into(),
+                    value: text(value, "group policy")?.into(),
+                }),
+                _ => Err(input("Invalid group policy.")),
+            })
+            .collect::<CoreResult<Vec<_>>>()?,
+    };
     let areas = parts[9]
         .as_array()
         .ok_or_else(|| input("Invalid roster areas."))?
@@ -647,6 +679,7 @@ pub(crate) fn parse_roster(statement: &[u8]) -> CoreResult<Roster> {
         members,
         areas,
         format,
+        policies,
     };
     require_canonical(statement, &roster_bytes(&roster)?, "roster")?;
     Ok(roster)
@@ -1420,7 +1453,8 @@ pub fn next_area_key(
     workspace_key: Vec<u8>,
     root_key: Option<Vec<u8>>,
 ) -> CoreResult<RosterArea> {
-    let format = if root_key.is_some() { 2 } else { chain.roster.format };
+    // A root key's row is format 2's, which format 3 keeps.
+    let format = if root_key.is_some() { chain.roster.format.max(2) } else { chain.roster.format };
     let mut rows =
         area_rows(&chain, vec![AreaKey { workspace_id, workspace_key, root_key }], format, vec![])?;
     Ok(rows.remove(0))
@@ -1722,6 +1756,7 @@ pub(crate) mod tests {
             members,
             areas: vec![],
             format: 1,
+            policies: vec![],
         }
     }
 
@@ -1914,6 +1949,8 @@ pub(crate) mod tests {
         pub(crate) kind: GroupKind,
         /* The format rosters are signed in (1 unless a test asks for 2: tombstones, root commitments). */
         pub(crate) format: u8,
+        /* The policies a format 3 roster lists (docs/family-sharing-design.md 1). */
+        pub(crate) policies: Vec<RosterPolicy>,
     }
 
     impl History {
@@ -1929,6 +1966,7 @@ pub(crate) mod tests {
                 seeds: vec![group_seed_at(1)],
                 kind,
                 format: 1,
+                policies: vec![],
             }
         }
 
@@ -1989,6 +2027,23 @@ pub(crate) mod tests {
                         .collect()
                 }
             });
+            // From format 2 on, a key row commits to its root's key too: one of its own per area and version.
+            let areas: Vec<RosterArea> = areas
+                .into_iter()
+                .map(|row| match row.root_commitment {
+                    None if self.format >= 2 && !row.retired => RosterArea {
+                        root_commitment: Some(
+                            area_root_commitment(&Sha256::digest(
+                                format!("root {} {}", row.workspace_id, row.workspace_key_version).as_bytes(),
+                            ))
+                            .unwrap(),
+                        ),
+                        ..row
+                    },
+                    _ => row,
+                })
+                .collect();
+            let policies = if self.format == 3 { self.policies.clone() } else { vec![] };
             // Built without roster_next's checks, so a test can write the histories a server, a
             // removed holder or a broken client might serve.
             let roster = match (self.statements.last(), self.rosters.last()) {
@@ -2027,6 +2082,7 @@ pub(crate) mod tests {
                         members,
                         areas: areas.clone(),
                         format: self.format,
+                        policies: policies.clone(),
                     }
                 }
                 _ => {
@@ -2043,6 +2099,7 @@ pub(crate) mod tests {
                         members,
                         areas: areas.clone(),
                         format: self.format,
+                        policies: policies.clone(),
                     }
                 }
             };
@@ -3016,6 +3073,7 @@ pub(crate) mod tests {
             members: members[..MAX_ROSTER_MEMBERS].to_vec(),
             areas: vec![],
             format: 1,
+            policies: vec![],
         };
         let bytes = roster_statement(roster.clone()).unwrap();
         assert_eq!(roster_parse(bytes.clone()).unwrap().members.len(), MAX_ROSTER_MEMBERS);
@@ -3211,6 +3269,7 @@ pub(crate) mod tests {
                 keys,
                 None,
                 None,
+                None,
             )
         };
         let key = |workspace_id: &str, byte: u8| AreaKey {
@@ -3292,6 +3351,7 @@ pub(crate) mod tests {
             Some(vec![extra]),
             None,
             None,
+            None,
         )
         .unwrap_err();
         assert!(error.to_string().contains("at most 1,024 areas"), "{error}");
@@ -3325,6 +3385,7 @@ pub(crate) mod tests {
             removing.clone(),
             o.user_id.clone(),
             Some(keys),
+            None,
             None,
             None,
         )
@@ -3464,7 +3525,20 @@ pub(crate) mod tests {
         let two = Roster { format: 2, areas: vec![key_row.clone(), tombstone.clone()], ..one.clone() };
         assert_eq!(roster_parse(roster_statement(two.clone()).unwrap()).unwrap(), two);
         assert!(roster_statement(Roster { format: 1, ..two.clone() }).is_err());
-        assert!(roster_statement(Roster { format: 3, ..two.clone() }).is_err());
+        assert!(roster_statement(Roster { format: 4, ..two.clone() }).is_err());
+        // Format 3 keeps format 2's rows and adds the policies; earlier formats carry none.
+        let three = Roster {
+            format: 3,
+            policies: vec![RosterPolicy { name: "sharing".into(), value: "managers".into() }],
+            ..two.clone()
+        };
+        assert_eq!(roster_parse(roster_statement(three.clone()).unwrap()).unwrap(), three);
+        assert!(roster_statement(Roster { format: 2, ..three.clone() }).is_err());
+        let bare = String::from_utf8(roster_statement(three.clone()).unwrap()).unwrap();
+        let without = bare.replace(r#",[["sharing","managers"]]]"#, "]");
+        assert!(roster_parse(without.into_bytes()).is_err(), "a format 3 roster without its policies");
+        let relabelled = bare.replace(r#"roster",3,"#, r#"roster",2,"#);
+        assert!(roster_parse(relabelled.into_bytes()).is_err(), "policies on format 2");
         assert!(roster_statement(Roster {
             areas: vec![RosterArea { root_commitment: None, ..key_row.clone() }],
             ..two.clone()
@@ -3512,6 +3586,7 @@ pub(crate) mod tests {
                     Some(keys),
                     Some(retire),
                     format,
+                    None,
                 )
             };
         assert!(next(&chain, vec![], vec![], Some(1)).unwrap_err().to_string().contains("older format"));
@@ -3578,6 +3653,7 @@ pub(crate) mod tests {
                 o.user_id.clone(),
                 Some(keys),
                 Some(retire),
+                None,
                 None,
             )
         };
@@ -3744,6 +3820,7 @@ pub(crate) mod tests {
                 o.user_id.clone(),
                 Some(keys),
                 Some(retire),
+                None,
                 None,
             )
         };

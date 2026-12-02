@@ -66,6 +66,119 @@ struct NodeCacheTests {
         await #expect(throws: CoreError.self) { try await vault.open(planted) }
     }
 
+    /* A folder of Maya's shared with this account while its keys are changing: at epoch 2, its key before at epoch 1. */
+    private struct Rekeying {
+        let workspace: String
+        let rootId: String
+        let grantee: String
+        let maya: FamilyPerson
+        let me: FamilyPerson
+        let oldKey: Data
+        let newKey: Data
+
+        func wrap(_ id: String, under parent: String, _ parentKey: Data, _ parentEpoch: UInt64, _ key: Data, _ epoch: UInt64) throws -> String {
+            base64urlEncode(bytes: try nodeWrap(ctx: NodeKeyContext(workspaceId: workspace, nodeId: id, parentId: parent, parentKeyEpoch: parentEpoch, keyEpoch: epoch),
+                                                parentKey: parentKey, nodeKey: key))
+        }
+
+        func row(_ id: String, parent: String, key: Data, epoch: UInt64, parentEpoch: UInt64, envelope: String) throws -> NodeView {
+            let metadata = try metadataSeal(ctx: MetadataContext(workspaceId: workspace, nodeId: id, metadataVersion: 1), nodeKey: key,
+                                            metadata: NodeMetadata(name: id, mime: nil, size: nil, modified: nil, attributes: [:]))
+            return NodeView(id: id, workspaceId: workspace, parentId: parent, kind: "folder", keyEpoch: epoch, parentKeyEpoch: parentEpoch, keyEnvelope: envelope,
+                            metadataVersion: 1, metadataEnvelope: base64urlEncode(bytes: metadata), currentVersion: nil, trashedAt: nil, changeSeq: 1,
+                            createdAt: nil, updatedAt: nil)
+        }
+
+        /* A child of the shared folder, wrapped under its key at `epoch` (1: not reached by the change; 2: reached). */
+        func child(_ id: String, at epoch: UInt64) throws -> NodeView {
+            let key = try randomBytes(length: 32)
+            return try row(id, parent: rootId, key: key, epoch: epoch, parentEpoch: epoch, envelope: try wrap(id, under: rootId, epoch == 1 ? oldKey : newKey, epoch, key, epoch))
+        }
+
+        /* The folder's key sealed to this account at `epoch`, signed by `by`. */
+        func envelope(_ key: Data, epoch: UInt64, by signer: FamilyPerson) throws -> String {
+            base64urlEncode(bytes: try shareSeal(ctx: ShareContext(workspaceId: workspace, nodeId: rootId, keyEpoch: epoch, granteeUserId: grantee, granterUserId: maya.userId),
+                                                 nodeKey: key, granter: signer.keys, granteePublicKey: try base64urlDecode(value: me.keys.encryptionPublicKey),
+                                                 granteeKemPublicKey: try base64urlDecode(value: me.keys.kemPublicKey!)))
+        }
+
+        func share(previous: String?, epoch: Int = 2, previousEpoch: Int = 1) throws -> SharedWithMeView {
+            SharedWithMeView(id: "share-1", workspaceId: workspace, role: "viewer", keyEpoch: epoch, shareEnvelope: try envelope(newKey, epoch: 2, by: maya),
+                             prevShareEnvelope: previous, prevKeyEpoch: previous == nil ? nil : previousEpoch, createdAt: "",
+                             granter: .init(id: maya.userId, name: "Maya", email: "maya@example.com", encryptionPublicKey: maya.keys.encryptionPublicKey),
+                             node: try row(rootId, parent: UUID().uuidString.lowercased(), key: newKey, epoch: 2, parentEpoch: 1, envelope: ""))
+        }
+
+        func pinned() throws -> PinnedGranter {
+            PinnedGranter(signingPublicKey: try base64urlDecode(value: maya.keys.signingPublicKey), mlDsaPublicKey: try base64urlDecode(value: maya.keys.mlDsaPublicKey!),
+                          replacedKeys: false, name: "Maya")
+        }
+    }
+
+    private func rekeying() async throws -> Rekeying {
+        Rekeying(workspace: foreign, rootId: theirsId, grantee: session.userId, maya: try await onLargeStack { try FamilyPerson() }, me: try await onLargeStack { try FamilyPerson() },
+                 oldKey: try randomBytes(length: 32), newKey: try randomBytes(length: 32))
+    }
+
+    /*
+     * A share whose folder is being re-keyed: what the change hasn't reached is still wrapped under the key before, which
+     * the share (and a re-keyed folder inside it) carries. Both open meanwhile, beside what it has reached, and the key
+     * before goes once the share stops carrying it. Fails if only the new key is kept: everything not reached yet won't
+     * open until the change ends.
+     */
+    @Test func whatAKeyChangeHasNotReachedInAShareStillOpens() async throws {
+        let (vault, _, _) = try await vault()
+        let r = try await rekeying()
+        _ = try await vault.openReceived(try r.share(previous: try r.envelope(r.oldKey, epoch: 1, by: r.maya)), granter: try r.pinned(), identities: [r.me.keys])
+        #expect(try await vault.open(try r.child(childId, at: 1)).name == childId, "not reached yet")
+        #expect(try await vault.open(try r.child(newerId, at: 2)).name == newerId, "reached")
+
+        // Reached, but what it holds isn't: its own key before is served beside the new one.
+        let (oldInner, newInner, deepKey) = (try randomBytes(length: 32), try randomBytes(length: 32), try randomBytes(length: 32))
+        var inner = try r.row(currentId, parent: theirsId, key: newInner, epoch: 2, parentEpoch: 2, envelope: try r.wrap(currentId, under: theirsId, r.newKey, 2, newInner, 2))
+        inner.prevKeyEnvelope = try r.wrap(currentId, under: theirsId, r.oldKey, 1, oldInner, 1)
+        inner.prevKeyEpoch = 1
+        inner.prevParentKeyEpoch = 1
+        _ = try await vault.open(inner)
+        let deep = try r.row(plantedId, parent: currentId, key: deepKey, epoch: 1, parentEpoch: 1, envelope: try r.wrap(plantedId, under: currentId, oldInner, 1, deepKey, 1))
+        #expect(try await vault.open(deep).name == plantedId)
+
+        // The change finished: the share carries no key before, and none is kept.
+        _ = try await vault.openReceived(try r.share(previous: nil), granter: try r.pinned(), identities: [r.me.keys])
+        let late = try r.child(UUID().uuidString.lowercased(), at: 1)
+        await #expect(throws: CoreError.self) { try await vault.open(late) }
+    }
+
+    /*
+     * A key before that is damaged, or signed by anyone but the share's granter, is only left out: the share and what the
+     * change has reached open, and nothing opens under that key. Fails if it stops the share, or a stranger's is kept.
+     */
+    @Test func aBadPreviousEnvelopeLeavesTheShareAndWhatWasReKeyedOpen() async throws {
+        let r = try await rekeying()
+        let stranger = try await onLargeStack { try FamilyPerson() }
+        for previous in [base64urlEncode(bytes: Data(repeating: 7, count: 4565)), "not base64url!", try r.envelope(r.oldKey, epoch: 1, by: stranger)] {
+            let (vault, _, _) = try await vault()
+            #expect(try await vault.openReceived(try r.share(previous: previous), granter: try r.pinned(), identities: [r.me.keys]).name == theirsId)
+            #expect(try await vault.open(try r.child(childId, at: 2)).name == childId)
+            let unreached = try r.child(newerId, at: 1)
+            await #expect(throws: CoreError.self) { try await vault.open(unreached) }
+        }
+    }
+
+    /*
+     * Epochs below zero: the key before is left out and the share opens, and a share whose own epoch is one is refused.
+     * Fails (the app stops) if either is converted.
+     */
+    @Test func anEpochBelowZeroLeavesOutTheKeyBeforeOrRefusesTheShare() async throws {
+        let (vault, _, _) = try await vault()
+        let r = try await rekeying()
+        let previous = try r.envelope(r.oldKey, epoch: 1, by: r.maya)
+        #expect(try await vault.openReceived(try r.share(previous: previous, previousEpoch: -1), granter: try r.pinned(), identities: [r.me.keys]).name == theirsId)
+        #expect(try await vault.open(try r.child(childId, at: 2)).name == childId)
+        let refused = try r.share(previous: nil, epoch: -1)
+        await #expect(throws: ContactError.self) { _ = try await vault.openReceived(refused, granter: try r.pinned(), identities: [r.me.keys]) }
+    }
+
     @Test func aWriteAnsweredForAnotherWorkspaceIsNotCached() async throws {
         let (vault, _, rootKey) = try await vault()
         let serverKey = try randomBytes(length: 32)

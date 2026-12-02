@@ -244,6 +244,10 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
                                 else "HushOS finishes it on this device the next time it checks the family.")
                         }
                         KeyChanges(model, groupId, name, view)
+                        // What a key change did with the folders' shares and links, for the managers to look over.
+                        if (manages) for ((_, report) in families.carryReports.filterValues { it.first == groupId }) {
+                            Info("Shared outside the family", carryReportLines(report.second))
+                        }
                         Folders(view, openFolder, delete = if (manages) { area -> families.askDeleteFolder(groupId, area.workspaceId, area.name ?: "Family folder") } else null,
                             rename = if (manages) { area, root, name -> families.askRenameFolder(groupId, area.workspaceId, root.id, name) } else null,
                             writable = families::writable, create = if (manages) { { families.askNewFolder(groupId) } } else null)
@@ -276,6 +280,9 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
                                 busy = families.roleBusy != null, remove = remove) { _ -> startCheck(ref, standing) }
                         }
                         if (manages) Invitations(model, groupId)
+                        // Sharing from the family's folders: the setting, and a manager's list of what is shared outside it.
+                        SharingSetting(model, groupId, view, manages)
+                        if (manages) SharedOutside(model, groupId, view.rosterDigest)
                         FamilyPlanSection(model, groupId)
                         TechnicalDetailsRow(view)
                         Leaving(model, groupId, me)

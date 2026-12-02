@@ -581,14 +581,13 @@ Stopping cuts the server off at once and then rotates keys. The owner's device g
 - Objects are never re-encrypted. A former member gets nothing further from the API. Once any download URL they held has expired (fifteen minutes for shared content), they get nothing further from the store.
 - A password link made before this release cannot be re-sealed without its password, and is stopped by the rotation. Its owner makes a new one.
 
-### No sharing in family folders
+### Sharing from family folders
 
-Family folders take no shares or links (docs/groups-design.md 3.4).
+A family's managers choose who may share from its folders (docs/family-sharing-design.md): Off (every family starts there), Managers or Everyone.
 
-- The web never offered Share there.
-- The server now refuses, with 409 `family-sharing`, to make a share or link in one, to seal one again, or to change its password or expiry. Stopping one still works.
-- A server of an earlier release with families on (`GROUPS_ENABLED`, on by default) accepted them from any API client, though no HushOS app made them.
-- The web and native apps refuse to re-key an item that has one. A key change below the folder's top level stops until they are stopped. The web says "An item in this family folder has shares or links".
+- The server refuses, with 409 `family-sharing`, a share or link the family's latest member list does not allow, and one without a record its maker signed.
+- A member list that turns sharing off or narrows it ends, in its own transaction, every share and link it no longer allows.
+- Shares and links a server of an earlier release stored without a record (from an API client; no HushOS app made them) are never carried by a key change, which ends them.
 
 To find any (hushos.com, with families off, has none):
 
@@ -1837,7 +1836,7 @@ A deployment that turns it off keeps existing family data, but does not stop ser
 - An account is in one family at most, whatever `GROUP_OWNED_LIMIT` says (see [One family per account](#one-family-per-account)).
 - So without billing, one account can hand itself one family's areas: by default 10 × 10 GiB. With Polar billing, a family's areas draw on its plan's pool instead.
 - Each area also adds about 2.7 MiB to the largest request body a group's managers may send, since a roster carries every area's workspace documents again.
-- That is about 35 MiB at the default and about 141 MiB at the maximum of 50, which is why the maximum is 50.
+- That is about 48 MiB at the default and about 155 MiB at the maximum of 50, which is why the maximum is 50.
 
 #### Family-write rules
 
@@ -2570,6 +2569,16 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### Family items due for new keys (`20261201204048_family_rekeys_due`)
+
+- Adds the table `family_rekeys_due` (a folder, an item, since when): an item whose family share or link ended and that still needs new keys. Nothing existing is rewritten. The previous release never reads it; rolling back leaves the rows, and their items keep their keys until a key change reaches them.
+
+#### Records beside family shares (`20261201180508_family_share_records`)
+
+- Adds four nullable columns with no default to `drive_shares` and to `drive_links` (`shared_by`, a foreign key to `users` that becomes null when that account goes, `record`, `record_signature`, `record_ml_dsa_key`) and a check that the last three are set together. Nothing is rewritten; the `ALTER`s take a brief exclusive lock on both tables.
+- The previous release never reads the columns. Shares and links made in family folders on this release carry records; a container of the previous release beside it still refuses every share in a family folder, and a walk it runs ends every one (its old rule). Roll quickly, or keep sharing Off until every container is on this release.
+- To roll back, the columns can stay. Family shares made meanwhile are then ended by the next key change of their folder.
 
 #### One version per editing session (`20261201055842_upload_edit_sessions`)
 

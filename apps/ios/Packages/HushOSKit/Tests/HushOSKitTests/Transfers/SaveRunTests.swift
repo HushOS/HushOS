@@ -126,6 +126,9 @@ actor FakeWriter: SaveRunWriter {
     func set(uploading: @escaping @Sendable () async -> Void) { self.uploading = uploading }
     /* A completion whose reply names another item than the one written. */
     var landedAs: String?
+    /* The folder the completion's answer shows the file in, where it was moved before that answer (a completion asked again). */
+    var landsIn: String?
+    func set(landsIn: String?) { self.landsIn = landsIn }
     func set(landedAs: String?) { self.landedAs = landedAs }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
                       signing: (metadata: Signing, version: Signing), editSession: EditSessionSave?,
@@ -167,7 +170,7 @@ actor FakeWriter: SaveRunWriter {
         await landing?()
         finish("up-\(n)")
         if replacing == nil { live.insert(nodeId) }
-        return opened(landedAs ?? nodeId, parent: folder.id)
+        return opened(landedAs ?? nodeId, parent: landsIn ?? folder.id, name: name)
     }
     /* What each streamed upload read, in full, once it landed. */
     var streamed: [Data] = []

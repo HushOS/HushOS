@@ -112,6 +112,8 @@ export function createGroupsApi(client = () => apiClient()) {
         /* 6 */
         identities: (groupId: string, after: string | null) =>
             answer(groups(groupId).identities.get({ query: after ? { after } : {} })),
+        /* The family's shares and links, for its managers (docs/family-sharing-design.md 5). */
+        familyShares: (groupId: string) => answer(groups(groupId).shares.get()),
         /* 7 */
         postRoster: (groupId: string, call: RosterCallBody) =>
             answer(groups(groupId).rosters.post(body(call))) as Promise<ChainHead>,

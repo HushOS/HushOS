@@ -1,0 +1,9 @@
+{
+    "sharing": {
+        "kinds": ["family"],
+        "values": ["off", "managers", "everyone"],
+        "default": "off",
+        "changedBy": "members",
+        "server": ["drive.share", "drive.link", "groups.roster"]
+    }
+}

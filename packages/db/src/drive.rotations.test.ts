@@ -444,6 +444,45 @@ describe('rotation', () => {
         ).toBe('ok');
     });
 
+    test('a key change isn’t someone’s change to a copy: one that wasn’t shared still goes after it', async () => {
+        const project = await folder(rootId, rootEpoch);
+        const copy = await file(project.id, project.keyEpoch);
+        const started = await rotations.startRotation({
+            workspaceId: owner.workspaceId,
+            nodeId: project.id,
+            startedBy: owner.userId,
+        });
+        if (started.status !== 'ok') throw new Error(started.status);
+        const { targetEpoch } = started.rotation;
+        const ws = {
+            workspaceId: owner.workspaceId,
+            rootId: project.id,
+            targetEpoch,
+            userId: owner.userId,
+        };
+        await signed.rotateNodes({ ...ws, nodes: [rotated(await current(project.id), rootEpoch)] });
+        const resealed = await signed.rotateNodes({
+            ...ws,
+            nodes: [
+                rotated(await current(copy.id), targetEpoch, {
+                    versions: [{ id: copy.currentVersionId!, contentKeyEnvelope: env() }],
+                }),
+            ],
+        });
+        expect(resealed).toEqual([{ id: copy.id, status: 'ok' }]);
+        expect(await rotations.finishRotation(ws)).toBe(true);
+        expect(
+            await drive.removeUnsharedCopy({
+                workspaceId: owner.workspaceId,
+                nodeId: copy.id,
+                versionId: copy.currentVersionId!,
+                parentId: project.id,
+                metadataVersion: 1,
+                writer: owner.userId,
+            }),
+        ).toEqual({ status: 'deleted' });
+    });
+
     /*
      * A rotation finishes once its work is empty, so a writer who kept adding nodes in the subtree
      * could keep it open for good. A node made after it began, under a folder already at the
@@ -880,6 +919,7 @@ describe('rotation', () => {
         const linkedAgain = await workFor(linked.id);
         const updated = await drive.updateLink({
             workspaceId: owner.workspaceId,
+            userId: owner.userId,
             linkId: link.link.id,
             keyEpoch: linked.keyEpoch,
             seal: {
@@ -894,6 +934,7 @@ describe('rotation', () => {
         const linkedNow = await workFor(linked.id);
         await drive.updateLink({
             workspaceId: owner.workspaceId,
+            userId: owner.userId,
             linkId: link.link.id,
             keyEpoch: linked.keyEpoch,
             expiresAt: new Date(Date.now() + 86_400_000),

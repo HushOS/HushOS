@@ -1,0 +1,98 @@
+import Foundation
+import HushOSCore
+
+/*
+ * Replace keys for one family folder (the web's lib/groups/removal.ts replaceKeys, Android's
+ * FamilyRemoval.replaceKeys): a roster call that gives the folder a new area key and its top folder
+ * a new key, sent on route 24 through the one staging gate and the outbox, as every roster call is.
+ * What it is built from is read afresh on every attempt (lib/groups/rotations.ts): the top folder as
+ * route 29 serves it, a target epoch drawn from the folder's epochs, and each workspace document the
+ * folder holds (its tag list and its list of shares), which the core opens under the key being
+ * replaced and seals again under the new one. The top folder's shares and links go with their
+ * records, the family's member lists and this device's mark of the list, so only those that verify
+ * and are listed are sealed again. Once it lands, the rest of the folder is walked as any key change
+ * from its top folder is (FamilyArea.walkTarget). On iOS this is run for a folder whose top folder an
+ * ended share or link left due (rekeyDueItems): nothing else re-keys a top folder.
+ */
+extension FamilySync {
+    public func replaceKeys(_ summary: GroupSummary, workspaceId: String) async throws -> RoleEnd {
+        try await exclusive(summary.id) { try await self.replaceKeysInTurn(summary, workspaceId: workspaceId) }
+    }
+
+    private func replaceKeysInTurn(_ summary: GroupSummary, workspaceId: String) async throws -> RoleEnd {
+        let me = userId.lowercased()
+        do {
+            for _ in 0 ..< 3 {
+                let staged = try await stageCall(summary) { view, revision, kems in
+                    guard view.members.contains(where: { $0.userId.lowercased() == me && $0.roles.contains("members") }) else {
+                        throw StageRefused(words: PolicyWords.managersOnly)
+                    }
+                    let rotation = try await self.areaRotation(summary.id, workspaceId: workspaceId)
+                    return try self.ledger.areaRotationBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
+                                                            groupId: summary.id, expectedRevision: revision, rotation: rotation,
+                                                            accountKeyVersion: try await self.vault.accountKeyVersion(), kems: kems)
+                }
+                switch staged {
+                case .refused(let words): return .refused(words)
+                case .unchanged: return .landed
+                case .wiped: return .wiped
+                case .waiting: return .waiting(ManageWords.earlierWaiting(summary.name))
+                case .call(let call):
+                    switch try await sendKept(summary.id, outboxId: call.outboxId, entry: call.entry, only: nil) {
+                    case .landed:
+                        // The folder's list as the call wrote it again: this device's mark of it moves on once the call landed.
+                        for carried in call.carries { if let mark = carried.mark { try await vault.keepMark(carried.workspaceId, mark) } }
+                        return .landed
+                    case .pending(let words): return .pending(words)
+                    case .refused(let words): return .refused(words)
+                    case .wiped: return .wiped
+                    case .otherKeys, .other: return .refused(ManageWords.keepsChanging(summary.name))
+                    // The folder or the member list moved first: read again and built again over it.
+                    case .stale: continue
+                    }
+                }
+            }
+            return .refused(ManageWords.keepsChanging(summary.name))
+        } catch let error as GroupsAPIError where error.isNotMember {
+            _ = await removedInTurn(summary.id)
+            return .wiped
+        }
+    }
+
+    /* What the call re-keys the folder from, read afresh: never kept, since each answer says the folder moved. */
+    func areaRotation(_ groupId: String, workspaceId: String) async throws -> AreaRotation {
+        let served = try await api.areaRoot(groupId, workspaceId: workspaceId)
+        // Drawn after the top folder is read: the target is above every epoch the folder carries.
+        let target = try await vault.familyEpoch(workspaceId)
+        var documents: [ServedDocument] = []
+        for kind in [FamilySharingWords.documentKind, "tags"].sorted() {
+            guard let document = try await vault.api.document(workspaceId: workspaceId, kind: kind) else { continue }
+            documents.append(ServedDocument(kind: document.kind, version: try document.listVersion, envelope: try base64urlDecode(value: document.envelope)))
+        }
+        // As a roster rotation re-keys a top folder: under the area key one version on from the one it is under now.
+        var root = Vault.rotating(served, rootId: served.node.id, epoch: target, workspaceId: workspaceId)
+        root.parentId = workspaceId
+        root.wrappedParentKeyEpoch = served.node.parentKeyEpoch
+        // Epochs no server counts to are refused, never converted or added to.
+        let (next, overflows) = served.node.parentKeyEpoch.addingReportingOverflow(1)
+        guard !overflows, let changeSeq = UInt64(exactly: served.node.changeSeq ?? 0) else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
+        root.parentKeyEpoch = next
+        let shared = !served.shares.isEmpty || !served.links.isEmpty
+        let familyShares = shared
+            ? FamilySharesRotation(rosters: try await vault.servedRosters(of: workspaceId),
+                                   mark: try vault.sharesMarks.read(workspaceId))
+            : nil
+        return AreaRotation(workspaceId: workspaceId, targetEpoch: target, root: root, changeSeq: changeSeq,
+                            documents: documents, familyShares: familyShares)
+    }
+}
+
+extension Vault {
+    /* One key epoch drawn from a family folder, as a write there (its final gate): the target a Replace keys goes to. */
+    func familyEpoch(_ workspaceId: String) async throws -> UInt64 {
+        try await writing {
+            guard try familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
+            return try await api.allocateEpochs(workspaceId: workspaceId, count: 1).from
+        }
+    }
+}

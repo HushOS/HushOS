@@ -145,6 +145,8 @@ members = [[userId,keyVersion,encryptionPublicKey,signingPublicKey,mlDsaPublicKe
 areas   = [[workspaceId,workspaceKeyVersion,commitment], ...]
 ```
 
+Format 2 (2.10) changes the area rows. Format 3 (`docs/family-sharing-design.md` 1) adds one last field, `policies = [[name,value],...]`, the group's policies (family sharing first), from one registry shared by both twins and the server (`crates/hushos-core/fixtures/group-policies.json`).
+
 **Members.**
 
 - `members` is sorted by `userId`.
@@ -1579,35 +1581,9 @@ Clients switch between spaces:
 
 Leaving a space wipes its local state on every device.
 
-#### Shares inside family folders (proposed, not in 1c)
+#### Shares inside family folders
 
-**Today.** The web hides Share and links in family folders in milestone 1c, and the server refuses them there (409 `family-sharing`).
-
-**Why.** A Drive walk re-seals a node's shares and links under its new key only when the walker can tell that each was made by someone entitled to make it, to keys that person vouched for.
-
-- In one's own Drive, that is the owner's sealed sharing ledger.
-- In a family folder the ledger is each member's own. So a manager's walk after a removal can re-seal only the shares the manager made, and every other member's share is closed silently.
-- Re-sealing what the server lists instead would let the server add recipients.
-
-**The proposal: share records signed at family level.**
-
-- A member who shares a node in a family folder signs a share record, hybrid, under their identity, and stores it beside the share:
-
-    ```
-    ["hushos/group/share",1,groupId,workspaceId,nodeId,granteeUserId,granteeKeyDigest,role,granterUserId,granterKeyVersion]
-    ```
-
-- A walker re-seals a share only when its record verifies:
-    - under a granter who is active on the member list the walk is judged by (the staged one for a removal's rotation);
-    - to the grantee keys the record names (checked against the served identity).
-- It drops the share otherwise.
-- A link carries the same kind of record over its link id.
-- Revoking deletes the record with the share, so a revoked share cannot come back through a walk.
-
-Open:
-
-- whether a member without `members` may see others' records (they name outsiders);
-- records for shares made before the change (none exist: Share is hidden until this lands).
+Built as `docs/family-sharing-design.md` describes (agreed 2026-12-01): the family's managers choose who may share (Off, Managers, Everyone) as a group policy on roster format 3; each share and link carries a record its maker signed; each family folder keeps a signed, sealed list of its live records (`family-shares`); and a key change carries a share or link only when its record verifies and its digest is on that list. The server refuses a share or link the family's latest member list does not allow (409 `family-sharing`) and ends, in the roster's transaction, every one a new member list no longer allows.
 
 ### 3.5 Storage and the payer
 

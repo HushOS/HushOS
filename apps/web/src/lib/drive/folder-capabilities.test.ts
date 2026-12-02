@@ -22,15 +22,39 @@ const changing: (keyof FolderCapabilities)[] = [
 ];
 
 describe('a family folder', () => {
+    test('shows who can open its items to every member, whatever the sharing setting', () => {
+        // Every member sees who outside the family can open the family's items (as in Info),
+        // a member who may not share and a folder they may not write included.
+        for (const mayShare of [true, false])
+            for (const writable of [true, false])
+                expect(
+                    folderCapabilities({ kind: 'family', writable, waiting: false, mayShare })
+                        .whoCanOpen,
+                ).toBe(true);
+        expect(folderCapabilities({ kind: 'mine' }).whoCanOpen).toBe(true);
+        // Someone else's share: who else they shared it with is theirs to know.
+        expect(folderCapabilities({ kind: 'shared', editor: true }).whoCanOpen).toBe(false);
+    });
+
     test('that this device may not write offers nothing that adds to it or changes it', () => {
-        const caps = folderCapabilities({ kind: 'family', writable: false, waiting: false });
+        const caps = folderCapabilities({
+            kind: 'family',
+            writable: false,
+            waiting: false,
+            mayShare: true,
+        });
         for (const key of changing) expect(caps[key], key).toBe(false);
         // Reading stays: earlier versions are still there to look at.
         expect(caps.versions).toBe(true);
     });
 
     test('a key change has not reached: uploads queue, but nothing new is wrapped under its key', () => {
-        const caps = folderCapabilities({ kind: 'family', writable: true, waiting: true });
+        const caps = folderCapabilities({
+            kind: 'family',
+            writable: true,
+            waiting: true,
+            mayShare: true,
+        });
         expect(caps.add).toBe(true);
         expect(caps.change).toBe(true);
         expect(caps.makeFolder).toBe(false);
@@ -39,34 +63,60 @@ describe('a family folder', () => {
         expect(caps.edit).toBe(false);
     });
 
-    test('is never shared, saved to My files or reported from, however writable', () => {
+    test('offers Share only when the family’s setting allows this person, and the folder takes a write now', () => {
         for (const writable of [true, false])
-            for (const waiting of [true, false]) {
-                const caps = folderCapabilities({ kind: 'family', writable, waiting });
-                expect(caps.share).toBe(false);
-                expect(caps.saveCopy).toBe(false);
-                expect(caps.report).toBe(false);
-            }
+            for (const waiting of [true, false])
+                for (const mayShare of [true, false]) {
+                    const caps = folderCapabilities({
+                        kind: 'family',
+                        writable,
+                        waiting,
+                        mayShare,
+                    });
+                    // A share's record is signed and listed under the folder's key as it is now.
+                    expect(caps.share, `${writable} ${waiting} ${mayShare}`).toBe(
+                        mayShare && writable && !waiting,
+                    );
+                    // Tags where the folder takes writes, whatever the sharing setting.
+                    expect(caps.tags).toBe(writable);
+                    // Never saved to My files or reported from.
+                    expect(caps.saveCopy).toBe(false);
+                    expect(caps.report).toBe(false);
+                }
+    });
+
+    test('a selection mixing a family item and one of my own offers Share only if both may be shared', () => {
+        const family = { kind: 'family' as const, writable: true, waiting: false };
+        expect(selectionCapabilities([{ kind: 'mine' }, { ...family, mayShare: true }]).share).toBe(
+            true,
+        );
+        expect(
+            selectionCapabilities([{ kind: 'mine' }, { ...family, mayShare: false }]).share,
+        ).toBe(false);
     });
 
     test('tags its items only where this device may write, even while a key change walks it', () => {
         // The family's tag list is re-sealed with the member list, so the walk holds nothing up.
-        expect(folderCapabilities({ kind: 'family', writable: true, waiting: true }).tags).toBe(
-            true,
-        );
-        expect(folderCapabilities({ kind: 'family', writable: true, waiting: false }).tags).toBe(
-            true,
-        );
+        expect(
+            folderCapabilities({ kind: 'family', writable: true, waiting: true, mayShare: false })
+                .tags,
+        ).toBe(true);
+        expect(
+            folderCapabilities({ kind: 'family', writable: true, waiting: false, mayShare: false })
+                .tags,
+        ).toBe(true);
         // Read-only: its tags show, but nothing changes them from here.
         for (const waiting of [true, false])
-            expect(folderCapabilities({ kind: 'family', writable: false, waiting }).tags).toBe(
-                false,
-            );
+            expect(
+                folderCapabilities({ kind: 'family', writable: false, waiting, mayShare: false })
+                    .tags,
+            ).toBe(false);
     });
 
     test('offers Versions, as My files does', () => {
         expect(
-            folderCapabilities({ kind: 'family', writable: true, waiting: false }).versions,
+            folderCapabilities({ kind: 'family', writable: true, waiting: false, mayShare: false })
+                .versions,
         ).toBe(true);
     });
 });
@@ -113,7 +163,7 @@ describe('where an item is', () => {
 
     test('in a family folder’s screen, every item is the family’s and carries its write state', () => {
         const view = {
-            family: { writable: false, waiting: true },
+            family: { writable: false, waiting: true, mayShare: true },
             workspaceId: MINE,
             editor: () => true,
         };
@@ -121,6 +171,7 @@ describe('where an item is', () => {
             kind: 'family',
             writable: false,
             waiting: true,
+            mayShare: true,
         });
     });
 });
@@ -128,13 +179,15 @@ describe('where an item is', () => {
 describe('the Trash', () => {
     test('puts back and deletes forever only where this device may write, never a share', () => {
         expect(folderCapabilities({ kind: 'mine' }).restore).toBe(true);
-        expect(folderCapabilities({ kind: 'family', writable: true, waiting: true }).restore).toBe(
-            true,
-        );
+        expect(
+            folderCapabilities({ kind: 'family', writable: true, waiting: true, mayShare: false })
+                .restore,
+        ).toBe(true);
         for (const waiting of [true, false])
-            expect(folderCapabilities({ kind: 'family', writable: false, waiting }).restore).toBe(
-                false,
-            );
+            expect(
+                folderCapabilities({ kind: 'family', writable: false, waiting, mayShare: false })
+                    .restore,
+            ).toBe(false);
         // What an editor trashed in someone else's folder is in its owner's Trash, not this one.
         expect(folderCapabilities({ kind: 'shared', editor: true }).restore).toBe(false);
     });
@@ -220,6 +273,8 @@ describe('a list outside a folder screen', () => {
             kind: 'family',
             writable: false,
             waiting: false,
+            // Outside its folder screen the sharing setting isn't known: Share is not offered.
+            mayShare: false,
         });
     });
 

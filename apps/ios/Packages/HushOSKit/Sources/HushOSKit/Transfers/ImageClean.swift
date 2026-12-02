@@ -57,6 +57,35 @@ public enum ImageClean {
         }
     }
 
+    /* Remove location and camera details as it stands when Share or New link is pressed. */
+    public enum Choice: Sendable, Equatable {
+        case off, copy, replace
+        public var mode: Mode? {
+            switch self {
+            case .off: nil
+            case .copy: .copy
+            case .replace: .replace
+            }
+        }
+    }
+
+    /*
+     * Off only by the switch. A folder that stopped taking copies, or a file no longer known for a photo (renamed under the
+     * open sheet), still asks for a cleaned one, which `ready` then refuses: the original is never what is shared instead.
+     * Replacing needs the folder to allow it still (`mayReplace`).
+     */
+    public static func choice(_ item: Opened, on: Bool, mode: Mode, mayReplace: Bool) -> Choice {
+        guard on else { return .off }
+        return mode == .replace && plan(item)?.replaceable == true && mayReplace ? .replace : .copy
+    }
+
+    /* The file isn't as the sheet had it: `now` is what its folder lists, for the sheet to go on from, and why it stopped. */
+    public struct Changed: WordedError {
+        public let now: Opened
+        public let message: String
+        public var errorDescription: String? { message }
+    }
+
     /* "IMG_0001.HEIC" cleaned: "IMG_0001 (cleaned).jpg", the core's converted name of "IMG_0001 (cleaned).HEIC". */
     public static func cleanedName(_ name: String, format: ImageFormat) -> String {
         imageConvertedName(source: sourceForCopy(name), format: format, resized: false)
@@ -197,6 +226,35 @@ public enum ImageClean {
         return "\(subject) could already have opened or kept it."
     }
 
+    public static let couldNotCheck = "HushOS couldn’t check who else could already have it."
+
+    /* What was read, after saying it when that isn't all: an unanswered or failed lookup is never "nobody". */
+    public static func whoHadIt(_ names: [String], linked: Bool, checked: Bool) -> String {
+        let known = alreadyOpened(names, linked: linked)
+        return checked ? known : [couldNotCheck, known].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /*
+     * The same of a family item: the family first, always named, then everyone outside it whoever shared it with them, on
+     * the item or a folder above (FamilyWhoCanOpen.Reach); never this account's own shares alone. In My files the people
+     * and links alone. A link past its end date counts: it opened this while it lasted.
+     */
+    public static func whoHadIt(_ reach: FamilyWhoCanOpen.Reach) -> String {
+        whoHadIt([reach.everyone].compactMap { $0 } + reach.people.map(\.name), linked: reach.hadLink, checked: reach.complete)
+    }
+
+    public static let checkingWho = "Checking who could already have it."
+
+    /* The option is on and the file can't be cleaned as it is now. */
+    public static func cannotWords(_ name: String) -> String {
+        "Location and camera details can’t be removed from “\(name)” now, so nothing was shared. Turn the option off to share it as it is."
+    }
+
+    /* What became of a copy whose share or link wasn't made, or may have been. */
+    public static func keptWords(_ copy: String) -> String { "“\(copy)” was changed or shared by someone else meanwhile, so it was kept." }
+    public static func leftWords(_ copy: String) -> String { "“\(copy)” is still in the folder. Delete it if you don’t need it." }
+    public static func unknownWords(_ copy: String) -> String { "HushOS couldn’t tell whether “\(copy)” was shared, so it was kept. Check who can open it." }
+
     public static func staleWords(_ name: String) -> String {
         "“\(name)” changed since you opened it, so nothing was replaced or shared. Try again."
     }
@@ -221,25 +279,58 @@ public enum ImageClean {
         "“\(name)” is a motion photo, and its video would be lost, so it wasn’t cleaned or shared."
     }
 
-    /* What the sheet shares now, and what becomes of it once the share or link is made, or isn't. */
+    /* The copy may have been shared: kept, and said as that alone. */
+    public struct MaybeShared: WordedError {
+        public let message: String
+        public var errorDescription: String? { message }
+    }
+
+    /*
+     * What the sheet shares now. Its run ended as it landed, so nothing deletes a copy by its id any more (a stop, a
+     * sign-out, the next launch's recovery): someone else in the folder may have saved to it or shared it since.
+     */
     public struct Cleaned: Sendable {
         /* The new copy, or the original once replaced. */
         public let item: Opened
         /* The cleaned version as this save minted it: the share or link is held to it. */
         public let versionId: String
-        let run: SaveRun?
-
-        /* The share or link was made: the copy is kept and its run's record goes. */
-        public func keep() async { if let run { _ = await TextSave.end(run) } }
+        /* Removes the copy while it is still as it was made; nil for a replaced original, which stays as it now is. */
+        let remove: (@Sendable () async -> CopyRemoval)?
 
         /*
-         * The share or link wasn't made: the copy is deleted for good, and how that went comes back (nil with no copy),
-         * so one that may still be there is said. A replaced original stays as it now is (a version that landed is
-         * never rolled back, file-tools-design.md section 3).
+         * Shares or links what was cleaned (`grant`, held to its version), whose outcome decides what becomes of the copy:
+         * - Made: it stays. A family folder's share that didn't reach its list is made too, and comes back to be said.
+         * - Not made (refused, or stopped before it was sent): it goes, unless someone changed or shared it meanwhile; one
+         *   that is still there is said.
+         * - No definite answer (GrantUnknown): it may have been made, so it stays, and that is said.
+         * Runs where it is called from (the sheet's `grant` touches the screen).
          */
-        public func drop() async -> SaveRunStopped? {
-            guard let run else { return nil }
-            return await run.cancel()
+        public nonisolated(nonsending) func granting(_ grant: (Opened, String) async throws -> Void) async throws -> FamilySharesUnlisted? {
+            do {
+                try Task.checkCancellation()
+                try await grant(item, versionId)
+                return nil
+            } catch let unlisted as FamilySharesUnlisted {
+                return unlisted
+            } catch let made as any GrantMade {
+                throw made
+            } catch let unknown as GrantUnknown {
+                guard remove != nil else { throw unknown.reason }
+                throw MaybeShared(message: ImageClean.unknownWords(item.name))
+            } catch {
+                throw await withdrawn(error)
+            }
+        }
+
+        /* The copy removed while it is still as it was made, and why it wasn't shared, with what to know of one that stays. */
+        func withdrawn(_ error: any Error) async -> any Error {
+            let left: String
+            switch await remove?() {
+            case .changed?: left = ImageClean.keptWords(item.name)
+            case .left?: left = ImageClean.leftWords(item.name)
+            case .gone?, nil: return error
+            }
+            return ImageConvertRefused([ErrorWords.say(error), left].compactMap { $0 }.joined(separator: " "))
         }
     }
 
@@ -249,6 +340,10 @@ public enum ImageClean {
      */
     protocol Drive: Sendable {
         func target(_ item: Opened) async throws -> (folder: Opened, file: Opened?)
+        /* Thrown unless this account may share `item` as its family stands now (in My files: always). */
+        func requireMayShare(_ item: Opened) async throws
+        /* Removes `copy` while it is still as it was saved into `folder`, `versionId` its one version, and nobody has a share or link on it. */
+        func removeCopy(_ copy: Opened, whileOnly versionId: String, savedInto folder: String) async -> CopyRemoval
         /* Reads `item` in a tool run and hands its bytes to `transform` (ImageClean.cleaned). */
         func clean(_ item: Opened, lease: ImagesPdf.Lease,
                    transform: @escaping @Sendable (Data, () throws -> Void) throws -> ImageConvert.Converted) async throws -> ImageConvert.Converted
@@ -260,16 +355,59 @@ public enum ImageClean {
     }
 
     /*
+     * Before anyone is looked up and anything is made, and again once Replace and delete is confirmed: the photo as its
+     * folder lists it now, still one this cleans, at the version the sheet opened, which this account may still share.
+     */
+    public static func ready(vault: Vault, item: Opened) async throws -> Opened { try await ready(VaultCleanDrive(vault: vault), item: item) }
+
+    static func ready(_ drive: some Drive, item: Opened) async throws -> Opened {
+        guard let now = try await drive.target(item).file else { throw DriveAPIError.notFound("This file isn’t in its folder any more.") }
+        guard let plan = plan(now) else { throw Changed(now: now, message: cannotWords(now.name)) }
+        guard now.node.currentVersion?.id == item.node.currentVersion?.id, plan == Self.plan(item) else { throw Changed(now: now, message: staleWords(now.name)) }
+        try await drive.requireMayShare(now)
+        return now
+    }
+
+    /*
+     * One share or link with the option on, whole: the photo and the family checked (`ready`), who it is for (`before`),
+     * the cleaned copy or replacement made, then `grant` on it. Nothing after a refusal or a stop, and never the original.
+     */
+    public static nonisolated(nonsending) func act<Checked: Sendable>(vault: Vault, item: Opened, mode: Mode, cleaning: (Bool) -> Void = { _ in },
+                                                            before: () async throws -> Checked,
+                                                            grant: (Checked, Opened, String) async throws -> Void) async throws
+        -> (item: Opened, checked: Checked, unlisted: FamilySharesUnlisted?) {
+        try await act(VaultCleanDrive(vault: vault), item: item, mode: mode, cleaning: cleaning, before: before, grant: grant)
+    }
+
+    static nonisolated(nonsending) func act<Checked: Sendable>(_ drive: some Drive, item: Opened, mode: Mode, cleaning: (Bool) -> Void = { _ in },
+                                                     before: () async throws -> Checked,
+                                                     grant: (Checked, Opened, String) async throws -> Void) async throws
+        -> (item: Opened, checked: Checked, unlisted: FamilySharesUnlisted?) {
+        let now = try await ready(drive, item: item)
+        guard let startedFrom = now.node.currentVersion?.id else { throw ImageConvertRefused(toolFailedMessage()) }
+        let checked = try await before()
+        try Task.checkCancellation()
+        cleaning(true)
+        let cleaned: Cleaned
+        do {
+            cleaned = try await make(drive, item: now, mode: mode, startedFrom: startedFrom)
+        } catch {
+            cleaning(false)
+            throw error
+        }
+        cleaning(false)
+        let unlisted = try await cleaned.granting { target, version in try await grant(checked, target, version) }
+        return (cleaned.item, checked, unlisted)
+    }
+
+    /*
      * Makes the cleaned image and saves it as `mode` asks; returns what to share. `startedFrom` is
      * the version the sheet opened: what is read and what a replacement saves on top of, never one a
      * refresh brought in. Throws when nothing may be shared: a cancel, a refusal (in words), a moving
      * image, a stale original, a version that can't be told, or earlier versions that couldn't all be
-     * deleted. On a throw, any new file it made is gone again.
+     * deleted. On a throw, any new file it made is gone again; a copy that landed is handed back even when
+     * stopped meanwhile, for `granting` to remove.
      */
-    public static func make(vault: Vault, item: Opened, mode: Mode, startedFrom: String) async throws -> Cleaned {
-        try await make(VaultCleanDrive(vault: vault), item: item, mode: mode, startedFrom: startedFrom)
-    }
-
     static func make(_ drive: some Drive, item: Opened, mode: Mode, startedFrom: String) async throws -> Cleaned {
         guard let plan = plan(item), mode == .copy || plan.replaceable else { throw ImageConvertRefused(toolFailedMessage()) }
         let (folder, listed) = try await drive.target(item)
@@ -277,7 +415,8 @@ public enum ImageClean {
         // What is about to be read, checked as it is listed now (never only as the sheet saw it): the version the sheet
         // opened, of a kind this cleans the same way, within the size; else nothing is read.
         guard file.node.currentVersion?.id == startedFrom else { throw ImageConvertRefused(staleWords(item.name)) }
-        guard let listedPlan = Self.plan(file), listedPlan == plan else { throw ImageConvertRefused(staleWords(item.name)) }
+        guard let listedPlan = Self.plan(file) else { throw Changed(now: file, message: cannotWords(file.name)) }
+        guard listedPlan == plan else { throw ImageConvertRefused(staleWords(item.name)) }
         if (file.size ?? 0) > ImageConvert.limits.maxBytes {
             throw ImageConvertRefused("“\(item.name)” is larger than 64 MB, too large to clean here.")
         }
@@ -313,11 +452,16 @@ public enum ImageClean {
                                               mime: ImageConvert.mime(plan.format), sources: sources,
                                               thumbnail: converted.thumbnail, in: folder, minted: minted)
                 lease.release()
-                // Stopped while it uploaded: what landed goes, never handed over.
-                try Task.checkCancellation()
                 // Its version as minted, or the grant can't be held to it: the copy goes.
                 guard let versionId = minted.id else { throw ImageConvertRefused(toolFailedMessage()) }
-                return Cleaned(item: copy, versionId: versionId, run: run)
+                // Landed and known: the run's record goes now, and with it every delete by the copy's id.
+                ended = true
+                let retired = await TextSave.end(run)
+                let cleaned = Cleaned(item: copy, versionId: versionId,
+                                      remove: { await drive.removeCopy(copy, whileOnly: versionId, savedInto: folder.id) })
+                // Its record couldn't be let go of: never shared, or the next launch's recovery could delete what someone was given.
+                guard retired else { throw await cleaned.withdrawn(ImageConvertRefused(toolFailedMessage())) }
+                return cleaned
             case .replace:
                 let saved = try await run.version(converted.bytes, of: file, in: folder, startedFrom: startedFrom, sources: sources,
                                                   mime: ImageConvert.mime(plan.format), thumbnail: converted.thumbnail)
@@ -331,7 +475,11 @@ public enum ImageClean {
                     // Nothing is deleted on a guess about which version this save made.
                     guard let versionId else { throw ImageConvertRefused(unknownVersionWords(item.name)) }
                     try Task.checkCancellation()
-                    return Cleaned(item: try await purgeEarlier(drive, landed, kept: versionId, name: item.name), versionId: versionId, run: nil)
+                    // Asked once more now the upload is done, however long it took: refused, the cleaned version stays and
+                    // nothing is deleted or shared.
+                    try await drive.requireMayShare(landed)
+                    try Task.checkCancellation()
+                    return Cleaned(item: try await purgeEarlier(drive, landed, kept: versionId, name: item.name), versionId: versionId, remove: nil)
                 }
             }
         } catch {
@@ -360,6 +508,12 @@ public enum ImageClean {
     }
 }
 
+/*
+ * What became of a copy asked to be removed while still as it was made: gone (deleted, in the trash, or not there any
+ * more), kept because someone changed or shared it meanwhile, or left (no permission, no answer, a server without the route).
+ */
+public enum CopyRemoval: Sendable, Equatable { case gone, changed, left }
+
 /* Whether the act that started a clean is still on: closed by its task's cancel, from any thread. */
 final class StillOpen: @unchecked Sendable {
     private let lock = NSLock()
@@ -373,6 +527,10 @@ struct VaultCleanDrive: ImageClean.Drive {
     let vault: Vault
 
     func target(_ item: Opened) async throws -> (folder: Opened, file: Opened?) { try await vault.editTarget(item) }
+    func requireMayShare(_ item: Opened) async throws { try await vault.requireMayShareNow(item) }
+    func removeCopy(_ copy: Opened, whileOnly versionId: String, savedInto folder: String) async -> CopyRemoval {
+        await vault.removeCopy(copy, whileOnly: versionId, savedInto: folder)
+    }
     func clean(_ item: Opened, lease: ImagesPdf.Lease,
                transform: @escaping @Sendable (Data, () throws -> Void) throws -> ImageConvert.Converted) async throws -> ImageConvert.Converted {
         try await ImageConvert.produce(vault: vault, image: item, lease: lease, transform: transform)

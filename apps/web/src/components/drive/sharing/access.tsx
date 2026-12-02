@@ -6,7 +6,7 @@ import type { Access } from '@/components/shared/access-cell';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { DriveNode } from '@hushos/drive/client';
-import { familySpaceOf, mySharingQueryOptions } from '@/lib/drive/drive';
+import { clientFor, driveKeys, familySpaceOf, mySharingQueryOptions } from '@/lib/drive/drive';
 import { accessIndex } from '@/lib/images/who-can-open';
 
 /*
@@ -22,6 +22,41 @@ export function useAccessIndex(enabled: boolean) {
         (): Map<string, Access> => accessIndex(mine.data ?? { shares: [], links: [] }),
         [mine.data],
     );
+}
+
+/*
+ * Each shared item of a family folder: who outside the family has it and how many links still
+ * open it, from the folder's shares and links (every member sees them, as in each item's Info).
+ * Null for none: nothing is asked. `known` only once the server answered: until then (and if it
+ * never does) an item missing from the index may still be shared, so nothing is said of it.
+ */
+export function familyGrantsKey(workspaceId: string | null) {
+    return [...driveKeys.all, 'grants', workspaceId] as const;
+}
+export function useFamilyAccessIndex(workspaceId: string | null) {
+    const grants = useQuery({
+        queryKey: familyGrantsKey(workspaceId),
+        queryFn: () => clientFor(workspaceId!).workspaceGrants(workspaceId!),
+        enabled: workspaceId !== null,
+        staleTime: 15_000,
+    });
+    const index = useMemo(() => {
+        const index = new Map<string, Access>();
+        const entry = (id: string) => {
+            let found = index.get(id);
+            if (!found) index.set(id, (found = { people: [], links: 0 }));
+            return found;
+        };
+        // As of when the server answered: one that ends after it shows until the next ask.
+        const now = grants.dataUpdatedAt;
+        for (const share of grants.data?.shares ?? [])
+            entry(share.nodeId).people.push({ id: share.grantee.id, name: share.grantee.name });
+        // The server sends only links that still open; one that ended since is left out too.
+        for (const link of grants.data?.links ?? [])
+            if (!link.expiresAt || Date.parse(link.expiresAt) > now) entry(link.nodeId).links++;
+        return index;
+    }, [grants.data, grants.dataUpdatedAt]);
+    return { index, known: grants.data !== undefined };
 }
 
 /*

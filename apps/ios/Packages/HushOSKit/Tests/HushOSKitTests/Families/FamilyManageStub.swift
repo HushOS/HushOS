@@ -42,6 +42,45 @@ final class ManageStub: @unchecked Sendable {
     var declined: [String] = []
     /* Runs as a request arrives (method, path), before it is answered. */
     var beforeAnswer: (@Sendable (String, String) -> Void)?
+    /* Route 7 calls (a settings change), their bodies. */
+    var rosterCalls: [Data] = []
+    /* Links made (POST /nodes/:id/links), their bodies. */
+    var linkPosts: [[String: Any]] = []
+    /* Shares and links ended: "DELETE <path>" and the workspace the body named. */
+    var ended: [(path: String, workspaceId: String?)] = []
+    /* Ends carried out whose answer is lost (503 after), counted down; and an answer given instead of ending anything. */
+    var loseEndAnswers = 0
+    var endRefusal: (Int, Any)?
+    /* Items due for new keys (GET /workspaces/:id/rekeys), until a key change of theirs finishes. */
+    var due: [String] = []
+    /* Key changes started (POST /nodes/:id/rotation), by node, and scripted answers by node instead of starting one. */
+    var rotationStarts: [String] = []
+    var startAnswers: [String: (Int, Any)] = [:]
+    /* Document PUTs answered 503 before anything is stored, counted down. */
+    var failDocumentPuts = 0
+    /* Document reads answered 503, counted down. */
+    var failDocumentGets = 0
+    /* Grants made for one version alone, "<node>/<version>/shares" or "links"; and a refusal answered instead. */
+    var versionGrants: [String] = []
+    var versionGrantRefusal: (Int, Any)?
+    /* Runs as a grant for one version arrives, before the server makes it. */
+    var beforeVersionGrant: (@Sendable () -> Void)?
+    /* Items a link was made for. */
+    var linkedNodes: Set<String> = []
+    /* What every document PUT is answered with instead. */
+    var documentPutRefusal: (Int, Any)?
+    /* Document PUTs refused 409 `key-changed`, counted down; and the key version each PUT named. */
+    var keyChangedPuts = 0
+    var putKeyVersions: [UInt64?] = []
+    /* Answers GET /workspaces/:id/rekeys and POST /nodes/:id/shares instead of the server. */
+    var rekeysAnswer: (Int, Any)?
+    var shareAnswer: (Int, Any)?
+    /* Shares by node, as the server keeps them: one per grantee (a new one replaces theirs), each with its record. */
+    var nodeShares: [String: [[String: Any]]] = [:]
+    /* Each record ever sent for a node and grantee, oldest first: what a stale server could serve instead. */
+    var recordHistory: [String: [[String: Any]]] = [:]
+    /* Route 24 calls (Replace keys), their bodies. */
+    var areaRotationCalls: [Data] = []
 }
 
 /*
@@ -135,6 +174,19 @@ extension FamilyServer {
         }
     }
 
+    /* Another manager sets who may share from the family's folders. */
+    func creatorSetsSharing(_ policy: SharingPolicy) throws {
+        let f = family
+        try lock.withLock {
+            let accepted = try creatorChain()
+            chain += [try onLargeStackNow {
+                try rosterSign(roster: try rosterNext(chain: accepted, members: accepted.roster().members, signerUserId: f.creator.userId, areaKeys: nil,
+                                                      retireAreas: nil, format: nil, policies: ["sharing": sharingPolicyValue(policy: policy)]),
+                               groupSeed: f.groupSeed, signer: f.creator.keys)
+            }]
+        }
+    }
+
     /* The creator changes the member list on their own (a roster that only re-signs it): another manager's win. */
     func creatorChangesTheList() throws {
         let f = family
@@ -195,6 +247,7 @@ extension FamilyServer {
                 "mlDsaPublicKey": served.mlDsa?.publicKey as Any, "kemPublicKey": served.kem?.publicKey as Any, "keysSignature": served.keysSignature as Any,
             ]])
         }
+        if let routed = sharingRoute(method: method, path: path, sent: sent) { return routed }
         let group = "/api/groups/\(f.groupId)"
         guard path.hasPrefix(group) else { return nil }
         let rest = String(path.dropFirst(group.count))
@@ -203,6 +256,12 @@ extension FamilyServer {
             && !(parts.first == "areas" && parts.last != "grants")
         if handled, notMember { return (404, ["code": "not-member", "message": "You are not in this group."]) }
         switch (method, parts) {
+        case ("POST", ["rosters"]):
+            return lock.withLock {
+                manage.rosterCalls.append(body ?? Data())
+                manage.callBodies.append(body ?? Data())
+                return apply(sent, userId: "")
+            }
         case ("GET", ["key-seal"]):
             return lock.withLock { manage.keySeal.map { (200, $0 as Any) } ?? (409, ["code": "no-seal", "message": "No seal."] as Any) }
         case ("GET", ["pending"]):
@@ -266,6 +325,113 @@ extension FamilyServer {
         default:
             return nil
         }
+    }
+
+    /* The routes sharing from a family folder uses: links, ending one, key changes of an item. Documents: FamilyServer.documentRoute. */
+    func sharingRoute(method: String, path: String, sent: [String: Any]) -> (Int, Any)? {
+        let parts = path.split(separator: "/").map(String.init)
+        // /api/drive/nodes/:id/versions/:versionId/shares and /links: made as the plain routes make them, only while that is
+        // the file's current version and no other is left.
+        if method == "POST", parts.count == 7, parts[0] == "api", parts[2] == "nodes", parts[4] == "versions", ["shares", "links"].contains(parts[6]) {
+            lock.withLock { manage.beforeVersionGrant }?()
+            let refusal = lock.withLock { () -> (Int, Any)? in
+                if let refusal = manage.versionGrantRefusal { return refusal }
+                guard tree[parts[3]]?.currentVersion?.id == parts[5], earlier[parts[3]]?.isEmpty ?? true else {
+                    return (409, ["code": "stale", "message": "This file changed since you last saw it.", "data": ["versionMoved": true]])
+                }
+                manage.versionGrants.append("\(parts[3])/\(parts[5])/\(parts[6])")
+                return nil
+            }
+            return refusal ?? sharingRoute(method: method, path: "/api/drive/nodes/\(parts[3])/\(parts[6])", sent: sent)
+        }
+        // /api/drive/nodes/:id/links
+        if method == "GET", parts.count == 5, parts[0] == "api", parts[2] == "nodes", parts[4] == "links" { return (200, ["links": [Any]()]) }
+        if method == "POST", parts.count == 5, parts[0] == "api", parts[2] == "nodes", parts[4] == "links" {
+            return lock.withLock {
+                manage.linkPosts.append(sent)
+                manage.linkedNodes.insert(parts[3])
+                return (201, ["link": ["id": sent["linkId"] as? String ?? "", "keyEpoch": sent["keyEpoch"] ?? 1, "secretEnvelope": sent["secretEnvelope"] ?? NSNull(),
+                                       "hasPassword": sent["hasPassword"] ?? false, "expiresAt": sent["expiresAt"] ?? NSNull(), "useCount": 0,
+                                       "lastUsedAt": NSNull(), "createdAt": "2026-12-01T10:00:00.000Z", "kdfVersion": Int(linkKdfVersion())]])
+            }
+        }
+        // GET /api/drive/workspaces/:id/rekeys: what is due and has no finished key change.
+        if method == "GET", parts.count == 5, parts[0] == "api", parts[2] == "workspaces", parts[4] == "rekeys" {
+            return lock.withLock {
+                if let answer = manage.rekeysAnswer { return answer }
+                let left = manage.due.filter { rotations.runs[$0]?.finished != true || !(rotations.runs[$0]?.applied.contains($0) ?? false) }
+                return (200, ["nodes": left.map { ["nodeId": $0] }])
+            }
+        }
+        // POST /api/drive/nodes/:id/rotation: a key change of the item and what is under it, one above its key now.
+        if method == "POST", parts.count == 5, parts[0] == "api", parts[2] == "nodes", parts[4] == "rotation" {
+            return lock.withLock {
+                let nodeId = parts[3]
+                manage.rotationStarts.append(nodeId)
+                if let answer = manage.startAnswers[nodeId] { return answer }
+                guard let node = tree[nodeId] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
+                let target = node.keyEpoch + 1
+                rotations.runs[nodeId] = RotationStub.Run(id: UUID().uuidString.lowercased(), workspaceId: node.workspaceId, target: target, applied: [])
+                return (200, ["rotation": ["nodeId": nodeId, "targetEpoch": target]])
+            }
+        }
+        if method == "POST", parts.count == 5, parts[0] == "api", parts[2] == "nodes", parts[4] == "shares", let answer = lock.withLock({ manage.shareAnswer }) {
+            return answer
+        }
+        // POST and GET /api/drive/nodes/:id/shares: made (replacing the grantee's own), and listed with their records.
+        if parts.count == 5, parts[0] == "api", parts[2] == "nodes", parts[4] == "shares" {
+            let nodeId = parts[3]
+            return lock.withLock {
+                if method == "GET" { return (200, ["shares": manage.nodeShares[nodeId] ?? []]) }
+                guard method == "POST", let grantee = sent["granteeUserId"] as? String else { return nil }
+                let person = manage.people.first { $0.value.person.userId.lowercased() == grantee.lowercased() }
+                let share: [String: Any] = [
+                    "id": UUID().uuidString.lowercased(), "role": sent["role"] ?? "viewer", "keyEpoch": sent["keyEpoch"] ?? 1,
+                    "createdAt": "2026-12-01T10:00:00.000Z", "suite": 4,
+                    "grantee": ["id": grantee.lowercased(), "name": person?.value.name ?? "", "email": person?.key ?? ""],
+                    "record": sent["record"] ?? NSNull(),
+                ]
+                manage.nodeShares[nodeId, default: []].removeAll { ($0["grantee"] as? [String: Any])?["id"] as? String == grantee.lowercased() }
+                manage.nodeShares[nodeId, default: []].append(share)
+                if let record = sent["record"] as? [String: Any] { manage.recordHistory["\(nodeId)/\(grantee.lowercased())", default: []].append(record) }
+                return (201, ["share": share])
+            }
+        }
+        // GET /api/groups/:id/areas/:ws/root (route 29) and POST .../rotations (route 24, Replace keys).
+        if parts.count == 6, parts[0] == "api", parts[1] == "groups", parts[2] == family.groupId, parts[3] == "areas" {
+            if method == "GET", parts[5] == "root" {
+                return lock.withLock {
+                    guard let root = tree[family.rootId] else { return (404, ["message": "No root."]) }
+                    var json = node(json: root)
+                    json["depth"] = 0
+                    json["shares"] = [Any]()
+                    json["links"] = [Any]()
+                    return (200, json)
+                }
+            }
+            if method == "POST", parts[5] == "rotations" {
+                return lock.withLock {
+                    manage.areaRotationCalls.append((try? JSONSerialization.data(withJSONObject: sent)) ?? Data())
+                    return apply(sent, userId: "")
+                }
+            }
+        }
+        // DELETE /api/drive/shares/:id and /api/drive/links/:id
+        if method == "DELETE", parts.count == 4, parts[0] == "api", parts[1] == "drive", ["shares", "links"].contains(parts[2]) {
+            return lock.withLock {
+                if let refusal = manage.endRefusal { return refusal }
+                // Ended already: what the server tells someone who may end it.
+                if manage.ended.contains(where: { $0.path == path }) { return (404, ["code": "ended", "message": "This was already stopped."]) }
+                for node in manage.nodeShares.keys { manage.nodeShares[node]?.removeAll { $0["id"] as? String == parts[3] } }
+                manage.ended.append((path, sent["workspaceId"] as? String))
+                if manage.loseEndAnswers > 0 {
+                    manage.loseEndAnswers -= 1
+                    return (503, ["message": "HushOS is temporarily unavailable."])
+                }
+                return (200, ["revoked": true])
+            }
+        }
+        return nil
     }
 
     /*
