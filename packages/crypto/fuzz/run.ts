@@ -7,6 +7,7 @@ import {
     readFileSync,
     renameSync,
     rmSync,
+    statSync,
     writeFileSync,
 } from 'node:fs';
 import { freemem, platform, totalmem } from 'node:os';
@@ -136,11 +137,19 @@ function run(command: string, argv: string[], cwd: string, env: Record<string, s
     }).status;
 }
 
-const libFuzzer = (target: RunTarget, artifacts: string) => [
-    // -runs=0 executes the corpus it was given, then stops. It would still cut each input to
-    // -max_len, and some seeds are longer than the cap the mutations keep to: without one,
-    // libFuzzer takes the longest input's length.
-    ...(replay ? ['-runs=0'] : [`-max_total_time=${seconds}`, `-max_len=${MAX_LEN[target]}`]),
+/* The largest file in a corpus directory, so a replay can be given room for all of it. */
+const largest = (dir: string) =>
+    existsSync(dir)
+        ? Math.max(0, ...readdirSync(dir).map((name) => statSync(join(dir, name)).size))
+        : 0;
+
+const libFuzzer = (target: RunTarget, artifacts: string, corpus: string) => [
+    // -runs=0 executes the corpus it was given, then stops. It still cuts each input to -max_len
+    // (and, unset, to at most 1 MiB), and some seeds are longer than the cap the mutations keep
+    // to: a replay's cap is its largest input.
+    ...(replay
+        ? ['-runs=0', `-max_len=${Math.max(MAX_LEN[target], largest(corpus))}`]
+        : [`-max_total_time=${seconds}`, `-max_len=${MAX_LEN[target]}`]),
     '-rss_limit_mb=2048',
     '-timeout=30',
     '-print_final_stats=1',
@@ -175,7 +184,7 @@ function rust(target: RunTarget) {
                   '--',
                   '-jobs=1',
                   '-workers=1',
-                  ...libFuzzer(target, artifacts),
+                  ...libFuzzer(target, artifacts, join(fuzz, 'corpus', target)),
               ],
         fuzz,
         { CARGO_BUILD_JOBS: '8' },
@@ -226,7 +235,7 @@ async function js(target: Target) {
             crypto,
         );
     await bundle();
-    if (!merge) return jazzer([corpus], libFuzzer(target, artifacts));
+    if (!merge) return jazzer([corpus], libFuzzer(target, artifacts, corpus));
     // -merge=1 copies into the first directory the fewest inputs that keep the others' coverage.
     const smaller = `${corpus}.merged`;
     rmSync(smaller, { recursive: true, force: true });

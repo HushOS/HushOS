@@ -294,7 +294,8 @@ jobs:
             - name: Open or update the draft advisory
               env:
                   GH_TOKEN: ${{ secrets.FUZZ_REPORT_TOKEN }}
-                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+                  # The attempt, whose logs and fuzz-findings-<target>-<attempt> artifacts these are.
+                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
               run: |
                   if [ -z "$GH_TOKEN" ]; then
                       echo "::error title=Not reported::The FUZZ_REPORT_TOKEN secret is not set, so this failing night has no advisory. $RUN_URL"
@@ -302,8 +303,9 @@ jobs:
                   fi
                   summary="Nightly fuzzing failed on main"
                   line="- $(date -u +%F): $GITHUB_SHA, $RUN_URL"
-                  number=$(gh api "repos/$GITHUB_REPOSITORY/security-advisories?state=draft&per_page=100" \
-                      --jq "[.[] | select(.summary == \"$summary\")][0].ghsa_id // empty")
+                  # Every page, one id a line; the first is the one to add to.
+                  number=$(gh api --paginate "repos/$GITHUB_REPOSITORY/security-advisories?state=draft&per_page=100" \
+                      --jq ".[] | select(.summary == \"$summary\") | .ghsa_id" | head -n 1)
                   if [ -n "$number" ]; then
                       description=$(gh api "repos/$GITHUB_REPOSITORY/security-advisories/$number" --jq .description)
                       jq -n --arg d "$description"$'\n'"$line" '{description: $d}' |
@@ -312,5 +314,5 @@ jobs:
                       description="Untriaged: a nightly fuzz run failed. A failing target's crash or diverging inputs are in its fuzz-findings artifact; a run that failed before fuzzing has none. CONTRIBUTING.md (Fuzzing, Triage a finding) says how to reproduce them. Close this advisory once triaged, and open a public issue only if the cause is not a vulnerability."$'\n\n'"Failing nights:"$'\n'"$line"
                       jq -n --arg s "$summary" --arg d "$description" \
                           '{summary: $s, description: $d, vulnerabilities: [{package: {ecosystem: "other", name: "hushos"}}]}' |
-                          gh api --method POST "repos/$GITHUB_REPOSITORY/security-advisories" --input - --jq .html_url
+                          gh api --method POST "repos/$GITHUB_REPOSITORY/security-advisories" --input - > /dev/null
                   fi
