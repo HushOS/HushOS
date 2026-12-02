@@ -1,4 +1,4 @@
-import type { DBSchema } from 'idb';
+import type { DBSchema, IDBPTransaction } from 'idb';
 import { cachedConnection } from './connection';
 import type { NodeChange, NodeView } from './api';
 
@@ -22,34 +22,40 @@ export interface TreeMirror {
      * `nextCursor`, atomically. Every tab of this device writes here, each pulling from where
      * its own catalogue stands, so changes at or below the cursor are already here or newer
      * and are left alone: a slow page never puts back what another tab moved on or deleted.
-     * A page asked for from past the cursor is refused (null), since the mirror was cleared
+     * A page asked for from past the cursor is refused (false), since the mirror was cleared
      * after it was asked for and the cursor would claim the gap: the caller pulls again from
-     * no later than the cursor. Otherwise it returns the folders its tombstones took off,
-     * which may have left rows below them (see dropBelow).
+     * no later than the cursor.
+     *
+     * A folder's tombstone takes the folder's row alone and is remembered (`purged`), in the same
+     * write. What was inside stays until each row's own tombstone, minutes later, when the server's
+     * purge job reaches it. Never drop it with the folder: one of those rows may have been moved
+     * out first, with its own change on a later page that may not come in this pull, and what is
+     * inside it did not change, so the feed never names it again.
      */
     apply(
         workspaceId: string,
         from: number,
         changes: NodeChange[],
         nextCursor: number,
-    ): Promise<string[] | null>;
+    ): Promise<boolean>;
     rows(workspaceId: string): Promise<NodeView[]>;
     /*
-     * Drops every row below these nodes, which the feed tombstoned. The server purges a
-     * folder's contents later, a level at a time, and tombstones each as it goes; nothing can
-     * reach them meanwhile, so they leave now rather than linger as rows without a parent
-     * (which a build would take for a missed page and start over), whether or not this
-     * device held the folder itself (a pull from nothing gets the contents, then the folder's
-     * tombstone). One read of the whole workspace in a write transaction, so the caller asks
-     * only when something can be below: a folder `apply` took off, or a tombstoned node that
-     * rows of the same pull name as their parent. The fan-out's own tombstones, of rows already
-     * dropped, ask for nothing. Only the tab whose `apply` took the folder off asks: if it is
-     * closed or locked before it does, the rows stay until the fan-out tombstones them or the
-     * next build finds them without a parent and starts over.
+     * The rows, the cursor they stand at and the folders deleted forever that rows may still be
+     * in, read together: another tab may clear in between. Rows below one of `purged` are hidden,
+     * not missing a page. Those no row is in any more are forgotten here, where every row is read
+     * anyway; each tombstone `apply` can't tell for a file's adds one.
      */
-    dropBelow(workspaceId: string, nodeIds: string[]): Promise<void>;
-    /* The rows and the cursor they stand at, read together: another tab may clear in between. */
-    snapshot(workspaceId: string): Promise<{ cursor: number; rows: NodeView[] }>;
+    snapshot(
+        workspaceId: string,
+    ): Promise<{ cursor: number; rows: NodeView[]; purged: Set<string> }>;
+    /*
+     * Forgets a workspace an older version of the app wrote, as its record without `purged` says:
+     * until 2026-12 a deleted folder's contents were dropped with it, which lost what had been
+     * moved out first (see `apply`), and nothing on disk says what is missing. `apply` never adds
+     * `purged` to such a record, so a tab still running that version, whose writes leave it out,
+     * has the mirror pulled again at the next load.
+     */
+    clearOld(workspaceId: string): Promise<void>;
     /* Forgets everything about `workspaceId`, or every workspace when none is named. */
     clear(workspaceId?: string): Promise<void>;
     /* Every workspace with rows or a cursor here. */
@@ -58,26 +64,37 @@ export interface TreeMirror {
 
 interface Schema extends DBSchema {
     nodes: { key: string; value: NodeView; indexes: { workspace: string } };
-    cursors: { key: string; value: { workspaceId: string; cursor: number } };
+    /*
+     * `purged` is kept here, not in a store of its own: that takes a new database version, which
+     * shuts out tabs still running the old one.
+     */
+    cursors: { key: string; value: CursorRecord };
 }
 
-/* What sits below `nodeIds` among `rows`, at any depth. */
-function purgedBelow(nodeIds: string[], rows: NodeView[]) {
-    const children = new Map<string, string[]>();
-    for (const row of rows)
-        if (row.parentId) {
-            const list = children.get(row.parentId) ?? [];
-            list.push(row.id);
-            children.set(row.parentId, list);
+type CursorRecord = { workspaceId: string; cursor: number; purged?: string[] };
+
+/* The folders of `purged` that some row is in. */
+function stillHolding(purged: Iterable<string>, rows: NodeView[]) {
+    const parents = new Set(rows.map((row) => row.parentId));
+    return new Set([...purged].filter((id) => parents.has(id)));
+}
+
+async function clearWorkspace(
+    tx: IDBPTransaction<Schema, ('nodes' | 'cursors')[], 'readwrite'>,
+    workspaceId: string,
+) {
+    const nodes = tx.objectStore('nodes');
+    const cursors = tx.objectStore('cursors');
+    // Alone here, as it nearly always is, its rows go at once rather than one by one.
+    if ((await cursors.getAllKeys()).every((id) => id === workspaceId)) await nodes.clear();
+    else {
+        let cursor = await nodes.index('workspace').openKeyCursor(workspaceId);
+        while (cursor) {
+            await nodes.delete(cursor.primaryKey);
+            cursor = await cursor.continue();
         }
-    const gone: string[] = [];
-    const queue = [...nodeIds];
-    for (let index = 0; index < queue.length; index++)
-        for (const child of children.get(queue[index]!) ?? []) {
-            gone.push(child);
-            queue.push(child);
-        }
-    return gone;
+    }
+    await cursors.delete(workspaceId);
 }
 
 export function createIndexedDbMirror(name = 'hushos-drive-mirror'): TreeMirror {
@@ -97,45 +114,52 @@ export function createIndexedDbMirror(name = 'hushos-drive-mirror'): TreeMirror 
             const tx = db.transaction(['nodes', 'cursors'], 'readwrite');
             const nodes = tx.objectStore('nodes');
             const cursors = tx.objectStore('cursors');
-            const current = (await cursors.get(workspaceId))?.cursor ?? 0;
+            const record = await cursors.get(workspaceId);
+            const current = record?.cursor ?? 0;
             if (from > current) {
                 await tx.done;
-                return null;
+                return false;
             }
-            const folders: string[] = [];
+            const purged = new Set(record?.purged);
             for (const change of changes) {
                 if (change.changeSeq <= current) continue;
                 if (change.kind === 'node') await nodes.put(change.node);
                 else if (change.kind === 'tombstone') {
+                    // One never held may be a folder too: a pull from nothing gets what is inside
+                    // a purged folder, and the folder only as its tombstone.
                     const row = await nodes.get(change.nodeId);
-                    if (!row) continue;
-                    await nodes.delete(change.nodeId);
-                    if (row.kind === 'folder') folders.push(row.id);
+                    if (row) await nodes.delete(change.nodeId);
+                    if (row?.kind !== 'file') purged.add(change.nodeId);
                 }
             }
-            await cursors.put({ workspaceId, cursor: Math.max(current, nextCursor) });
+            const next: CursorRecord = { workspaceId, cursor: Math.max(current, nextCursor) };
+            if (!record || record.purged) next.purged = [...purged];
+            await cursors.put(next);
             await tx.done;
-            return folders;
+            return true;
         },
         async rows(workspaceId) {
             const db = await open();
             return db.getAllFromIndex('nodes', 'workspace', workspaceId);
         },
-        async dropBelow(workspaceId, nodeIds) {
-            if (!nodeIds.length) return;
-            const db = await open();
-            const tx = db.transaction('nodes', 'readwrite');
-            const rows = await tx.store.index('workspace').getAll(workspaceId);
-            for (const id of purgedBelow(nodeIds, rows)) await tx.store.delete(id);
-            await tx.done;
-        },
         async snapshot(workspaceId) {
             const db = await open();
-            const tx = db.transaction(['nodes', 'cursors']);
-            const cursor = (await tx.objectStore('cursors').get(workspaceId))?.cursor ?? 0;
+            const tx = db.transaction(['nodes', 'cursors'], 'readwrite');
+            const cursors = tx.objectStore('cursors');
+            const record = await cursors.get(workspaceId);
             const rows = await tx.objectStore('nodes').index('workspace').getAll(workspaceId);
+            const purged = stillHolding(record?.purged ?? [], rows);
+            if (record?.purged && purged.size < record.purged.length)
+                await cursors.put({ ...record, purged: [...purged] });
             await tx.done;
-            return { cursor, rows };
+            return { cursor: record?.cursor ?? 0, rows, purged };
+        },
+        async clearOld(workspaceId) {
+            const db = await open();
+            const tx = db.transaction(['nodes', 'cursors'], 'readwrite');
+            const record = await tx.objectStore('cursors').get(workspaceId);
+            if (record && !record.purged) await clearWorkspace(tx, workspaceId);
+            await tx.done;
         },
         async clear(workspaceId) {
             const db = await open();
@@ -143,15 +167,7 @@ export function createIndexedDbMirror(name = 'hushos-drive-mirror'): TreeMirror 
             if (workspaceId === undefined) {
                 await tx.objectStore('nodes').clear();
                 await tx.objectStore('cursors').clear();
-            } else {
-                const index = tx.objectStore('nodes').index('workspace');
-                let cursor = await index.openKeyCursor(workspaceId);
-                while (cursor) {
-                    await tx.objectStore('nodes').delete(cursor.primaryKey);
-                    cursor = await cursor.continue();
-                }
-                await tx.objectStore('cursors').delete(workspaceId);
-            }
+            } else await clearWorkspace(tx, workspaceId);
             await tx.done;
         },
         async workspaces() {
@@ -165,44 +181,49 @@ export function createIndexedDbMirror(name = 'hushos-drive-mirror'): TreeMirror 
 export function createMemoryMirror(): TreeMirror {
     const nodes = new Map<string, NodeView>();
     const cursors = new Map<string, number>();
+    const deleted = new Map<string, Set<string>>();
     return {
         async cursor(workspaceId) {
             return cursors.get(workspaceId) ?? 0;
         },
         async apply(workspaceId, from, changes, nextCursor) {
             const current = cursors.get(workspaceId) ?? 0;
-            if (from > current) return null;
-            const folders: string[] = [];
+            if (from > current) return false;
+            const purged = deleted.get(workspaceId) ?? new Set<string>();
             for (const change of changes) {
                 if (change.changeSeq <= current) continue;
                 if (change.kind === 'node') nodes.set(change.node.id, change.node);
                 else if (change.kind === 'tombstone') {
                     const row = nodes.get(change.nodeId);
                     nodes.delete(change.nodeId);
-                    if (row?.kind === 'folder') folders.push(row.id);
+                    if (row?.kind !== 'file') purged.add(change.nodeId);
                 }
             }
             cursors.set(workspaceId, Math.max(current, nextCursor));
-            return folders;
+            deleted.set(workspaceId, purged);
+            return true;
         },
         async rows(workspaceId) {
             return [...nodes.values()].filter((node) => node.workspaceId === workspaceId);
         },
-        async dropBelow(workspaceId, nodeIds) {
-            const held = [...nodes.values()].filter((node) => node.workspaceId === workspaceId);
-            for (const id of purgedBelow(nodeIds, held)) nodes.delete(id);
-        },
         async snapshot(workspaceId) {
-            return {
-                cursor: cursors.get(workspaceId) ?? 0,
-                rows: [...nodes.values()].filter((node) => node.workspaceId === workspaceId),
-            };
+            const rows = [...nodes.values()].filter((node) => node.workspaceId === workspaceId);
+            const purged = stillHolding(deleted.get(workspaceId) ?? [], rows);
+            deleted.set(workspaceId, purged);
+            return { cursor: cursors.get(workspaceId) ?? 0, rows, purged: new Set(purged) };
         },
+        // Nothing here outlives the version that wrote it.
+        async clearOld() {},
         async clear(workspaceId) {
             for (const [id, node] of nodes)
                 if (workspaceId === undefined || node.workspaceId === workspaceId) nodes.delete(id);
-            if (workspaceId === undefined) cursors.clear();
-            else cursors.delete(workspaceId);
+            if (workspaceId === undefined) {
+                cursors.clear();
+                deleted.clear();
+            } else {
+                cursors.delete(workspaceId);
+                deleted.delete(workspaceId);
+            }
         },
         async workspaces() {
             return [...cursors.keys()];

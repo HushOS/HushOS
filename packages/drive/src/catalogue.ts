@@ -466,30 +466,31 @@ export function recentAcross(
 
 /*
  * Orders mirror rows so every parent comes before its children, which is what
- * the worker needs to open keys. Rows whose parent is missing are returned
- * apart: a mirror with orphans is one that missed a page and should be rebuilt.
+ * the worker needs to open keys. Two kinds are returned apart: `hidden`, what was inside a folder
+ * deleted forever (`purged`) and waits for its own tombstone, and `orphans`, whose parent is
+ * missing otherwise: a mirror with those is one that missed a page and should be rebuilt.
  */
-export function parentsFirst(rows: NodeView[]) {
+export function parentsFirst(rows: NodeView[], purged: Iterable<string> = []) {
     const byParent = new Map<string | null, NodeView[]>();
     for (const row of rows) {
         const list = byParent.get(row.parentId) ?? [];
         list.push(row);
         byParent.set(row.parentId, list);
     }
-    const ordered: NodeView[] = [];
-    const queue = [...(byParent.get(null) ?? [])];
-    byParent.delete(null);
-    while (queue.length) {
-        const row = queue.shift()!;
-        ordered.push(row);
-        const children = byParent.get(row.id);
-        if (children) {
-            queue.push(...children);
-            byParent.delete(row.id);
-        }
-    }
-    const orphans = [...byParent.values()].flat();
-    return { ordered, orphans };
+    // Everything below `tops`, parents first, leaving in `byParent` what nothing reached.
+    const below = (tops: Iterable<string | null>) => {
+        const found: NodeView[] = [];
+        const take = (parent: string | null) => {
+            for (const row of byParent.get(parent) ?? []) found.push(row);
+            byParent.delete(parent);
+        };
+        for (const top of tops) take(top);
+        for (let index = 0; index < found.length; index++) take(found[index]!.id);
+        return found;
+    };
+    const ordered = below([null]);
+    const hidden = below(purged);
+    return { ordered, hidden, orphans: [...byParent.values()].flat() };
 }
 
 /*

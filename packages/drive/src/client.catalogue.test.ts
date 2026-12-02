@@ -1,7 +1,9 @@
+import 'fake-indexeddb/auto';
+import { openDB } from 'idb';
 import { afterEach, describe, expect, test } from 'vitest';
 import type { ChangeFeed, DriveApi, NodeChange, NodeView } from './api';
 import { createDriveClient, type Rpc } from './client';
-import { createMemoryMirror, type TreeMirror } from './mirror';
+import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
 
 /*
  * Recent, search and tags answer from the catalogue each tab keeps in memory,
@@ -82,6 +84,7 @@ function server() {
         file: (id: string, parentId: string) => write(id, parentId),
         trash: (id: string) => write(id, rows.get(id)!.node.parentId, { trashedAt: 'now' }),
         restore: (id: string) => write(id, rows.get(id)!.node.parentId, { trashedAt: null }),
+        move: (id: string, parentId: string) => write(id, parentId, { parentId }),
         rename: (id: string, name: string) =>
             write(id, rows.get(id)!.node.parentId, { metadataEnvelope: name }),
         /* Delete forever: the node alone, as purgeNode does; its contents wait for the fan-out. */
@@ -170,9 +173,9 @@ function drive() {
 }
 
 describe('deleting a folder forever', () => {
-    test('takes everything inside it out of Recent, search and tags at once, and off the disk', async () => {
+    test('takes everything inside it out of Recent, search and tags at once, and off the disk as the server empties it', async () => {
         const s = drive();
-        const mirror = createMemoryMirror();
+        const { mirror, cleared } = counted(createMemoryMirror());
         const client = tab(s.api, mirror);
         await client.buildCatalogue(WS);
         expect(recentIds(client)).toEqual(['notes.md']);
@@ -184,8 +187,26 @@ describe('deleting a folder forever', () => {
         expect(client.search('scan')).toEqual([]);
         expect(client.search('receipts')).toEqual([]);
         expect(client.localListing('receipts')).toBeNull();
-        // The fan-out has not run: the mirror drops the contents itself, so the next load
-        // finds no rows without a parent (which it would take for a missed page and start over).
+
+        // A load before the fan-out has run: the rows still on disk are neither shown nor taken
+        // for a missed page, which would pull the whole tree again.
+        const reloaded = tab(s.api, mirror);
+        await reloaded.buildCatalogue(WS);
+        expect(cleared.count).toBe(0);
+        expect(recentIds(reloaded)).toEqual(['notes.md']);
+        expect(reloaded.search('scan')).toEqual([]);
+        expect(reloaded.localListing('receipts')).toBeNull();
+
+        // The fan-out, a level at a time, with another load between the two.
+        s.purge('receipts');
+        s.purge('return.pdf');
+        await client.catchUp();
+        const between = tab(s.api, mirror);
+        await between.buildCatalogue(WS);
+        expect(cleared.count).toBe(0);
+        expect(between.search('scan')).toEqual([]);
+        s.purge('scan.pdf');
+        await client.catchUp();
         expect((await mirror.rows(WS)).map((row) => row.id).sort()).toEqual(['notes.md', 'root']);
     });
 });
@@ -383,7 +404,7 @@ describe('a tab that slept while another kept the mirror current', () => {
 });
 
 describe('a device that pulls from nothing while a deleted folder is still being emptied', () => {
-    test('keeps none of its contents and never starts the pull over', async () => {
+    test('shows none of its contents and never starts the pull over', async () => {
         const s = drive();
         // Deleted forever; the server's fan-out has not reached what was inside yet.
         s.purge('taxes');
@@ -392,8 +413,9 @@ describe('a device that pulls from nothing while a deleted folder is still being
         await client.buildCatalogue(WS);
 
         expect(cleared.count).toBe(0);
-        expect((await mirror.rows(WS)).map((row) => row.id).sort()).toEqual(['notes.md', 'root']);
         expect(recentIds(client)).toEqual(['notes.md']);
+        expect(client.search('scan')).toEqual([]);
+        expect(client.localListing('receipts')).toBeNull();
     });
 });
 
@@ -435,27 +457,112 @@ describe('a refile while another tab clears the mirror', () => {
     });
 });
 
-describe('a pull that fails after a page carrying a deletion', () => {
-    test('still takes what was inside the deleted folder off the disk', async () => {
+/* The second page from now on never arrives; the first is applied. */
+function breakAfterOnePage(api: DriveApi) {
+    const changes = api.changes.bind(api);
+    let calls = 0;
+    api.changes = async (ws, since, limit) => {
+        if (++calls === 2) throw new Error('Failed to fetch');
+        return changes(ws, since, limit);
+    };
+}
+
+describe('a pull that breaks off between a deleted folder and one moved out of it first', () => {
+    test('loses nothing of what is inside the one moved out, here or at the next load', async () => {
         const s = drive();
+        s.restore('taxes');
         const mirror = createMemoryMirror();
         const client = tab(s.api, mirror);
         await client.buildCatalogue(WS);
+
+        // Receipts leaves Taxes before Taxes goes. Renamed once more after 600 other changes, its
+        // row comes a page later than the tombstone; scan.pdf never changed, so it never comes.
+        s.move('receipts', 'root');
+        s.trash('taxes');
         s.purge('taxes');
         for (let index = 0; index < 600; index++) s.file(`f${index}`, 'root');
-        // The second page never arrives; the first, with the tombstone, was applied.
+        s.rename('receipts', 'Receipts 2025');
+        breakAfterOnePage(s.api);
+        await expect(client.catchUp()).rejects.toThrow('Failed to fetch');
+        await client.catchUp();
+
+        const reloaded = tab(s.api, mirror);
+        await reloaded.buildCatalogue(WS);
+        for (const [name, each] of Object.entries({ client, reloaded })) {
+            expect(
+                each.search('scan').map((hit) => hit.node.id),
+                name,
+            ).toEqual(['scan.pdf']);
+            // return.pdf was still in Taxes.
+            expect(each.search('return')).toEqual([]);
+        }
+    });
+});
+
+describe('a tab that loads while another tab’s pull is only partway', () => {
+    test('finds what is inside a folder moved out of a deleted one, once its own row comes', async () => {
+        const s = drive();
+        s.restore('taxes');
+        const base = createMemoryMirror();
+        await tab(s.api, base).buildCatalogue(WS);
+
+        // Between this tab's pull and its read of the disk, the deletion and a long backlog happen,
+        // and the other tab puts down the first page of them: the folder is gone, and Receipts,
+        // moved out of it, comes a page later.
+        let late = true;
+        const { mirror, cleared } = counted({
+            ...base,
+            snapshot: async (ws) => {
+                if (late) {
+                    late = false;
+                    const from = await base.cursor(ws);
+                    s.move('receipts', 'root');
+                    s.trash('taxes');
+                    s.purge('taxes');
+                    for (let index = 0; index < 600; index++) s.file(`f${index}`, 'root');
+                    s.rename('receipts', 'Receipts 2025');
+                    const page = await s.api.changes(ws, from, 500);
+                    await base.apply(ws, from, page.changes, page.nextCursor);
+                }
+                return base.snapshot(ws);
+            },
+        });
+        const client = tab(s.api, mirror, worker());
+        await client.buildCatalogue(WS);
+        expect(client.search('scan')).toEqual([]);
+        await client.catchUp();
+
+        expect(client.search('scan').map((hit) => hit.node.id)).toEqual(['scan.pdf']);
+        expect(client.search('return')).toEqual([]);
+        expect(cleared.count).toBe(0);
+    });
+});
+
+describe('a browser that lost rows to an older version of the app', () => {
+    test('pulls the tree again at its next load, once, and finds them', async () => {
+        const s = drive();
+        s.restore('taxes');
+        const name = `mirror-${Math.random()}`;
+        const first = tab(s.api, createIndexedDbMirror(name));
+        await first.buildCatalogue(WS);
+        // As that version left it: scan.pdf dropped, and a record that names no deleted folders.
+        const db = await openDB(name);
+        await db.delete('nodes', 'scan.pdf');
+        const { cursor } = await db.get('cursors', WS);
+        await db.put('cursors', { workspaceId: WS, cursor });
+        db.close();
+
+        const asked: number[] = [];
         const changes = s.api.changes.bind(s.api);
-        let calls = 0;
         s.api.changes = async (ws, since, limit) => {
-            if (++calls === 2) throw new Error('Failed to fetch');
+            asked.push(since);
             return changes(ws, since, limit);
         };
-        await expect(client.catchUp()).rejects.toThrow('Failed to fetch');
-
-        const ids = (await mirror.rows(WS)).map((row) => row.id);
-        expect(ids).not.toContain('receipts');
-        expect(ids).not.toContain('scan.pdf');
-        expect(ids).not.toContain('return.pdf');
+        const reloaded = tab(s.api, createIndexedDbMirror(name));
+        await reloaded.buildCatalogue(WS);
+        expect(reloaded.search('scan').map((hit) => hit.node.id)).toEqual(['scan.pdf']);
+        await tab(s.api, createIndexedDbMirror(name)).buildCatalogue(WS);
+        expect(asked).toEqual([0, cursor]);
     });
 });
 
@@ -471,7 +578,7 @@ describe('a tab whose page is refused while the tab that cleared the mirror pull
             ...base,
             apply: async (ws, from, changes, next) => {
                 const applied = await base.apply(ws, from, changes, next);
-                if (applied === null && race === 'pull') {
+                if (!applied && race === 'pull') {
                     race = null;
                     await other.buildCatalogue(WS);
                 }
@@ -562,37 +669,6 @@ describe('a folder made, filled and renamed while a tab was hidden', () => {
         await asleep.catchUp();
 
         expect(named(asleep)).toEqual([['lease.pdf', 'lease.pdf']]);
-    });
-});
-
-describe('the server emptying a folder already deleted here', () => {
-    test('never reads the whole mirror again for the tombstones of rows already gone', async () => {
-        const s = drive();
-        const base = createMemoryMirror();
-        // Each sweep reads every row of the workspace in a write transaction.
-        let sweeps = 0;
-        const mirror: TreeMirror = {
-            ...base,
-            dropBelow: (ws, ids) => {
-                sweeps++;
-                return base.dropBelow(ws, ids);
-            },
-        };
-        const client = tab(s.api, mirror);
-        await client.buildCatalogue(WS);
-        s.purge('taxes');
-        await client.catchUp();
-        expect(sweeps).toBe(1);
-
-        // The fan-out, a level at a time.
-        s.purge('receipts');
-        s.purge('return.pdf');
-        await client.catchUp();
-        s.purge('scan.pdf');
-        await client.catchUp();
-
-        expect(sweeps).toBe(1);
-        expect((await base.rows(WS)).map((row) => row.id).sort()).toEqual(['notes.md', 'root']);
     });
 });
 
