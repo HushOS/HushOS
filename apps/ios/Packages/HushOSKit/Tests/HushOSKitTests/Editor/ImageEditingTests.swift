@@ -335,9 +335,9 @@ private struct Decoded {
 
     /*
      * A profile says how long it is, and what a file holds after it is no part of it (make_details.py: a marker after the
-     * profile's end, or after a profile that says it is longer). Fails if Core Graphics' own copy of the profile is written.
+     * profile's end, or after one that says it is longer, or cuts its last tag). Fails if Core Graphics' own copy of it is written.
      */
-    @Test(arguments: ["jpg", "png", "webp"], ["after", "longer"]) func theProfileIsWrittenAlone(_ kind: String, _ end: String) throws {
+    @Test(arguments: ["jpg", "png", "webp"], ["after", "longer", "cut"]) func theProfileIsWrittenAlone(_ kind: String, _ end: String) throws {
         let marker = Data("HushMarker:51.507361".utf8)
         let source = try EditFixture.data("details/profile-\(end).\(kind)")
         for removeDetails in [true, false] {
@@ -346,7 +346,7 @@ private struct Decoded {
                 let image = try #require(CGImageSourceCreateWithData(made.bytes as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
                 let profile = try #require(image.colorSpace?.copyICCData() as Data?)
                 #expect(made.bytes.range(of: marker) == nil && profile.range(of: marker) == nil)
-                if end == "after" { #expect(try profile == EditFixture.data("details/profile.icc")) }
+                #expect(ImageConvert.isWhole([UInt8](profile)))
             }
         }
     }

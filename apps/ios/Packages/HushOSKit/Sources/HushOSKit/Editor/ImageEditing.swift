@@ -972,25 +972,12 @@ final class EditCanvas {
 
     /* The image drawn as it is, in its own colour space when that is RGB (else sRGB): its values never converted. */
     convenience init(_ image: CGImage) throws {
-        let own = image.colorSpace.flatMap { $0.model == .rgb ? Self.alone($0) : nil }
-        // The same values, now in the space as its profile alone has it.
-        let image = own.flatMap { image.copy(colorSpace: $0) } ?? image
-        let space = own ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        let image = try ImageConvert.withProfileAlone(image)
+        let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
         try self.init(width: image.width, height: image.height, space: space)
         let context = try self.context()
         context.interpolationQuality = .none
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-    }
-
-    /*
-     * The colour space with its profile alone: a profile says how long it is (ICC.1, 7.2), and Core Graphics keeps, and
-     * writes into a saved file, whatever the source had after it. Nil when it says it is longer than it is, so is none.
-     */
-    private static func alone(_ space: CGColorSpace) -> CGColorSpace? {
-        guard let profile = space.copyICCData() as Data?, profile.count >= 4 else { return space }
-        let length = profile.prefix(4).reduce(0) { $0 << 8 | Int($1) }
-        if length == profile.count { return space }
-        return length < profile.count ? CGColorSpace(iccData: profile.prefix(length) as CFData) : nil
     }
 
     deinit { pixels.deallocate() }

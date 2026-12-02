@@ -511,12 +511,13 @@ def own_profile(icc):
 
 def profiles(icc):
     """
-    A profile with a marker after it: "after" declares its own length, "longer" one past everything there is, so it is no
-    profile. A writer that copies a file's profile whole carries the marker on.
+    A profile with a marker after it: "after" declares its own length, "longer" one past everything there is and "cut" one
+    through its last tag, so those are no profile. A writer that copies a file's profile whole carries the marker on.
     """
     own = own_profile(icc)
-    longer = struct.pack(">I", len(own) + len(AFTER_PROFILE) + 1) + own[4:]
-    for name, profile in {"after": own + AFTER_PROFILE, "longer": longer + AFTER_PROFILE}.items():
+    lengths = {"after": len(own), "longer": len(own) + len(AFTER_PROFILE) + 1, "cut": len(own) - 16}
+    for name, length in lengths.items():
+        profile = struct.pack(">I", length) + own[4:] + AFTER_PROFILE
         for kind in ("jpg", "png", "webp"):
             at = os.path.join(OUT, f"profile-{name}.{kind}")
             harbour(96, 64).save(at, icc_profile=profile, quality=90, **({"subsampling": 0} if kind == "jpg" else {}))

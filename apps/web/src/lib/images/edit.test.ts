@@ -656,7 +656,7 @@ describe('the lossless crop of a JPEG', () => {
      * passes it by, so a writer that copies the bytes whole carries it into the saved file.
      */
     it('writes the profile alone, never what follows it or what only claims to be one', () => {
-        // make_details.py: a marker after the profile's end, or after a profile that says it is longer.
+        // make_details.py: a marker after the profile's end, or after one that says it is longer, or cuts its last tag.
         const profile = Buffer.from(fixture('details/profile.icc')).toString('latin1');
         const turn = { op: 'rotate', turns: 1 } as const;
         for (const [file, ops] of [
@@ -665,7 +665,7 @@ describe('the lossless crop of a JPEG', () => {
             ['png', [turn]],
             ['webp', [turn]],
         ] as [string, EditOp[]][])
-            for (const end of ['after', 'longer']) {
+            for (const end of ['after', 'longer', 'cut']) {
                 const name = `${end}.${file}, ${ops.length ? 'encoded' : 'as it is'}`;
                 const source = fixture(`details/profile-${end}.${file}`);
                 for (const removeDetails of ops.length ? [true, false] : [true]) {

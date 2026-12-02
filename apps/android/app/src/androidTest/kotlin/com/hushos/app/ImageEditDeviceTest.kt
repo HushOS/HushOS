@@ -219,11 +219,11 @@ class ImageEditDeviceTest {
 
     /*
      * A profile says how long it is, and what a file holds after it is no part of it (make_details.py: a marker after the
-     * profile's end, or after a profile that says it is longer). Fails if an encoder carried the source's profile over whole.
+     * profile's end, or after one that says it is longer, or cuts its last tag). Fails if an encoder carried the source's profile over whole.
      */
     @Test
     fun nothingAfterAProfileIsWritten() {
-        for (kind in listOf("jpg", "png", "webp")) for (end in listOf("after", "longer")) {
+        for (kind in listOf("jpg", "png", "webp")) for (end in listOf("after", "longer", "cut")) {
             val source = source("details/profile-$end.$kind")
             assertTrue("$kind $end", open(source).has("HushMarker:51.507361"))
             for (removeDetails in listOf(true, false)) for (operations in listOf(emptyList(), listOf(ImageEditOp.Rotate(2u))))

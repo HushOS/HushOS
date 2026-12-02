@@ -1,13 +1,20 @@
 /*
  * A colour profile as its own header declares it (ICC.1, 7.2: its length first, "acsp" at 36), without
  * whatever a file holds after it: an image's metadata can be kept there, where every reader passes it
- * by and a writer that copies the profile whole carries it on. Null when the bytes aren't one, or end
- * before it does.
+ * by and a writer that copies the profile whole carries it on. Null when the bytes aren't one, or it
+ * doesn't hold its own tags.
  */
 export function declaredProfile(bytes: Uint8Array): Uint8Array | null {
     // The header and the count of its tags.
     if (bytes.length < 132) return null;
-    const length = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+    const length = view.getUint32(0);
     const named = String.fromCharCode(...bytes.subarray(36, 40)) === 'acsp';
-    return named && length >= 132 && length <= bytes.length ? bytes.subarray(0, length) : null;
+    if (!named || length > bytes.length) return null;
+    // Its table of tags and every tag, whole inside that length: a length that cuts one is damaged.
+    const table = 132 + 12 * view.getUint32(128);
+    if (table > length) return null;
+    for (let at = 132; at < table; at += 12)
+        if (view.getUint32(at + 4) + view.getUint32(at + 8) > length) return null;
+    return bytes.subarray(0, length);
 }

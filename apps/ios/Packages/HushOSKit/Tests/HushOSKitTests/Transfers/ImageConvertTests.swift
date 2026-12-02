@@ -185,6 +185,50 @@ import UniformTypeIdentifiers
         #expect(Self.near(Read(made.bytes).at(8, 8), [128, 128, 128], 6))
     }
 
+    /* What make_details.py puts after a profile's end, or after a profile that says it is longer than it is. */
+    static let afterProfile = Data("HushMarker:51.507361".utf8)
+    static func profile(of bytes: Data) throws -> Data {
+        let image = try #require(CGImageSourceCreateWithData(bytes as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        return try #require(image.colorSpace?.copyICCData() as Data?)
+    }
+
+    /* Nothing a file holds after its colour profile is in the converted one, its details kept or not. */
+    @Test(arguments: ["jpg", "png", "webp"], ["after", "longer", "cut"])
+    func nothingAfterAProfileIsConverted(_ kind: String, _ end: String) throws {
+        let source = "../edit/details/profile-\(end).\(kind)"
+        for format in [ImageFormat.jpeg, .png, .webp] {
+            for (strip, longest) in [(true, nil), (false, nil), (true, 48)] as [(Bool, UInt32?)] {
+                let made = try Self.convert(source, format, longest: longest, strip: strip).bytes
+                let profile = try Self.profile(of: made)
+                #expect(made.range(of: Self.afterProfile) == nil && profile.range(of: Self.afterProfile) == nil, "\(format) \(strip)")
+                #expect(ImageConvert.isWhole([UInt8](profile)), "\(format) \(strip)")
+            }
+        }
+    }
+
+    /* Every pixel as Display P3 has it, which is how both are compared: the file's own values are another profile's. */
+    private static func seen(_ bytes: Data) throws -> [UInt8] {
+        let image = try #require(CGImageSourceCreateWithData(bytes as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        var rgba = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        let context = CGContext(data: &rgba, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                space: CGColorSpace(name: CGColorSpace.displayP3)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return rgba
+    }
+
+    /* A Display P3 photo keeps its values and its profile exactly; one whose profile had bytes after it is drawn in P3, its colours the same. */
+    @Test func everyColourIsAsItWas() throws {
+        let photo = "../edit/photo.jpg"
+        let (before, after) = (Read(try Self.fixture(photo)), Read(try Self.convert(photo, .png, strip: true).bytes))
+        #expect(before.profile == CGColorSpace.displayP3 as String && after.profile == before.profile)
+        #expect(after.rgba == before.rgba)
+        for kind in ["jpg", "png"] {
+            let name = "../edit/details/profile-after.\(kind)"
+            let (before, after) = (try Self.seen(Self.fixture(name)), try Self.seen(Self.convert(name, .png, strip: true).bytes))
+            #expect(before.count == after.count && zip(before, after).allSatisfy { abs(Int($0) - Int($1)) <= 2 }, "\(kind)")
+        }
+    }
+
     @Test func aFailedRunSaysWhatMayStillBeThere() {
         let reason = ImageConvertRefused("“b.jpg” is damaged, or isn’t an image HushOS can convert.")
         let left = SaveRunStopped(reason: .failed, message: "Some of what was made may still be there.", cleanup: .left)
