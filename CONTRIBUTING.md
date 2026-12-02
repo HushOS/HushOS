@@ -649,8 +649,9 @@ bun run e2e -- --project=webkit
 - `bun run check` (lint, format and typecheck) and `bun run build`, each in its own job.
 - `bun run test` in five jobs side by side (web, the web app's database tests, crypto, db and drive, the rest), each with its own Postgres.
 - The Chromium suite (projects `chromium` and `mobile`) and the families-on suite, both against that one production build (`bun run start`, web and jobs worker).
-- Both suites are split into three shards each by measured time: `scripts/e2e-shard.ts` reads `e2e/durations.json` (see [e2e/README.md](e2e/README.md#shards)).
-- A pull request that touches only Markdown, `docs/`, the phone apps (`apps/ios/`, `apps/android/`) or the release workflows and scripts runs lint, format and typecheck alone: no unit tests, build or browser suites. Deleting or renaming a doc still runs the unit tests (the roadmap's links are checked). MDX pages and `DESIGN.md` render in the app, so they do not count. A push to `main` always runs everything.
+- The Chromium suite is split into four shards and the families one into three, by measured time: `scripts/e2e-shard.ts` reads `e2e/durations.json` (see [e2e/README.md](e2e/README.md#shards)).
+- A pull request that touches only Markdown, `docs/`, the phone apps (`apps/ios/`, `apps/android/`) or the release workflows and scripts runs lint, format and typecheck alone: no unit tests, build or browser suites. Deleting or renaming a doc still runs the unit tests (the roadmap's links are checked). MDX pages and `DESIGN.md` render in the app, so they do not count. A push to `main` runs every suite except one a pull request run already passed on the same files and parent.
+- The push relay's image is built on a pull request only when `crates/hushos-push`, the Rust workspace's manifests or lockfile, the Rust toolchain, `.dockerignore` or `ci.yml` changes. Every push to `main` builds and publishes it.
 - `CI ok` passes when every job that ran passed. It is the one check to require.
 
 ### Images and deploys

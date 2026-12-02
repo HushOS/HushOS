@@ -27,7 +27,8 @@ concurrency:
 jobs:
     # What a pull request touches, so the jobs it cannot affect stay skipped (and `CI ok` still
     # passes): `app` the unit tests, the build and check's database and spec steps (lint, format
-    # and typecheck always run), `browser` the browser suites, `rust` the core's tests. Browser
+    # and typecheck always run), `browser` the browser suites, `rust` the core's tests, `relay`
+    # the push relay's image. Browser
     # implies app, since the suites test the build. Anything unlisted, or a diff that cannot be
     # read, runs everything. A push to main classifies nothing: its diff is only against the
     # previous push, so a docs-only commit after a failed or cancelled one would otherwise deploy
@@ -57,6 +58,7 @@ jobs:
             app: ${{ steps.paths.outputs.app }}
             browser: ${{ steps.paths.outputs.browser }}
             rust: ${{ steps.paths.outputs.rust }}
+            relay: ${{ steps.paths.outputs.relay }}
             # On a push to main: the suites a pull request run passed on this tree, which this run skips.
             reused_app: ${{ steps.reuse.outputs.app }}
             reused_browser: ${{ steps.reuse.outputs.browser }}
@@ -82,11 +84,13 @@ jobs:
                       echo "app=true" >> "$GITHUB_OUTPUT"
                       echo "browser=true" >> "$GITHUB_OUTPUT"
                       echo "rust=true" >> "$GITHUB_OUTPUT"
+                      echo "relay=true" >> "$GITHUB_OUTPUT"
                       exit 0
                   fi
                   app=false
                   browser=false
                   rust=false
+                  relay=false
                   # roadmap.test.ts checks every docs/ file the roadmap links to exists. An
                   # assignment, so a failed diff fails this step (bash -e) rather than reading as none.
                   deleted=$(git diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD -- docs)
@@ -123,11 +127,21 @@ jobs:
                       case "$file" in
                           crates/* | Cargo.toml | Cargo.lock | rust-toolchain* | packages/crypto/* | .github/workflows/ci.yml) rust=true ;;
                       esac
+                      # The relay's image compiles hushos-push alone, which uses no other crate here;
+                      # cargo reads the other members' manifests, not one deeper down (the fuzz
+                      # crate's, a workspace of its own). Each of these sets rust too, whose tests the
+                      # image waits for.
+                      case "$file" in
+                          crates/hushos-push/* | Cargo.toml | Cargo.lock | rust-toolchain* | .dockerignore | .github/workflows/ci.yml) rust=true relay=true ;;
+                          crates/*/*/Cargo.toml) ;;
+                          crates/*/Cargo.toml) rust=true relay=true ;;
+                      esac
                   done <<< "$files"
                   echo "app=$app" >> "$GITHUB_OUTPUT"
                   echo "browser=$browser" >> "$GITHUB_OUTPUT"
                   echo "rust=$rust" >> "$GITHUB_OUTPUT"
-                  echo "unit tests and build: $app, browser suites: $browser, Rust core tests: $rust"
+                  echo "relay=$relay" >> "$GITHUB_OUTPUT"
+                  echo "unit tests and build: $app, browser suites: $browser, Rust core tests: $rust, relay image: $relay"
             # A squash merge of a pull request that was up to date when its run passed lands the
             # tree that run tested (refs/pull/N/merge) on the parent it was merged onto.
             - name: Suites this tree already passed
@@ -374,15 +388,16 @@ jobs:
             - run: cargo clippy -p hushos-push --all-targets --locked -- -D warnings
 
     # The relay's image, on its own: a relay change never waits on the web suites, and a web
-    # change never rebuilds the relay. Pull requests that touch it build it without publishing;
-    # main publishes `sha-<commit>`, which the owner deploys by hand until the deploy job lands
+    # change never rebuilds the relay. Pull requests that touch it build it without publishing (a
+    # core or crypto change does not: the image took its turn after the Rust tests and was often the
+    # last job to finish, for a build that change can't reach); main publishes `sha-<commit>`, which the owner deploys by hand until the deploy job lands
     # (docs/push-relay.md, "Deploying"). Nothing here moves its `latest`.
     push-image:
         name: Image push relay
         needs: [changes, rust]
         # After the Rust tests, or on main when a pull request run passed them on this tree.
         if: >-
-            !cancelled() && needs.changes.outputs.rust == 'true' &&
+            !cancelled() && needs.changes.outputs.relay == 'true' &&
             (needs.rust.result == 'success' ||
             (needs.rust.result == 'skipped' && needs.changes.outputs.reused_rust == 'true'))
         runs-on: ubuntu-latest
@@ -431,7 +446,7 @@ jobs:
     # project for mobile.spec.ts. Files are split by measured time (scripts/e2e-shard.ts).
     # A public repository's standard runners cost nothing, and the plan offers no larger ones.
     e2e:
-        name: Browser tests (chromium ${{ matrix.shard }}/3)
+        name: Browser tests (chromium ${{ matrix.shard }}/4)
         needs: [changes, build]
         if: needs.changes.outputs.browser == 'true' && needs.changes.outputs.reused_browser != 'true'
         runs-on: ubuntu-latest
@@ -439,7 +454,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3]
+                shard: [1, 2, 3, 4]
         steps:
             - uses: actions/checkout@v7
             - uses: oven-sh/setup-bun@v2
@@ -502,7 +517,7 @@ jobs:
             - name: Run the browser suite against the production build
               # Assigned first, so a shard script that fails stops the step rather than run every file.
               run: |
-                  shard=$(bun scripts/e2e-shard.ts chromium ${{ matrix.shard }} 3)
+                  shard=$(bun scripts/e2e-shard.ts chromium ${{ matrix.shard }} 4)
                   bun run e2e -- --project=chromium --project=mobile "$shard"
             # The whole log is in the artifact below; its end is enough to see a server
             # that fell over.
