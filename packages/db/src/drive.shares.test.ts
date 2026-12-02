@@ -10,7 +10,7 @@ import {
 import * as signed from '../test/signed';
 import { db } from './client';
 import * as drive from './drive';
-import { accountIdentities, driveShares, workspaceKeys } from './schema';
+import { accountIdentities, driveLinks, driveShares, users, workspaceKeys } from './schema';
 
 /*
  * Authorization is the walk. A member owns everything; a grantee holds the
@@ -218,15 +218,38 @@ describe('authorization', () => {
             (await drive.authorizeUpload(guest.userId, owner.workspaceId, shared.uploadId))?.role,
         ).toBe('viewer');
 
-        expect(await drive.revokeShare(owner.workspaceId, granted.share.id)).toMatchObject({
+        expect(
+            await drive.revokeShare(owner.workspaceId, granted.share.id, owner.userId),
+        ).toMatchObject({
             nodeId: project.id,
         });
         expect(await drive.authorize(guest.userId, owner.workspaceId, shared.node.id)).toBeNull();
         expect(await drive.authorizeVersions(guest.userId, owner.workspaceId, versionIds)).toEqual(
             new Set(),
         );
-        // Revoking twice is not a second revocation.
-        expect(await drive.revokeShare(owner.workspaceId, granted.share.id)).toBeNull();
+        // Revoking twice is not a second revocation, and says so: an unknown one answers otherwise.
+        expect(await drive.revokeShare(owner.workspaceId, granted.share.id, owner.userId)).toBe(
+            'ended',
+        );
+        expect(await drive.revokeShare(owner.workspaceId, randomUUID(), owner.userId)).toBeNull();
+        // Shared with them again since: the old one's end is not the new one's, which stays.
+        const again = await drive.createShare({
+            workspaceId: owner.workspaceId,
+            nodeId: project.id,
+            granterUserId: owner.userId,
+            granteeUserId: guest.userId,
+            role: 'viewer',
+            keyEpoch: project.keyEpoch,
+            shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
+        });
+        if (again.status !== 'ok') throw new Error(again.status);
+        expect(await drive.revokeShare(owner.workspaceId, granted.share.id, owner.userId)).toBe(
+            'shared-again',
+        );
+        expect((await drive.listSharesForGrantee(guest.userId)).map((share) => share.id)).toEqual([
+            again.share.id,
+        ]);
+        await drive.revokeShare(owner.workspaceId, again.share.id, owner.userId);
         expect(await drive.listSharesForGrantee(guest.userId)).toEqual([]);
     });
 });
@@ -509,7 +532,249 @@ describe('suite 4 only', () => {
         expect(mine[0]?.granteeIdentity.identityVersion).toBe(2);
         expect(mine[0]?.granteeIdentity.mlDsaPublicKey).toHaveLength(1952);
         expect(mine[0]?.granteeIdentity.kemPublicKey).toHaveLength(1184);
-        await drive.revokeShare(owner.workspaceId, made.share.id);
+        await drive.revokeShare(owner.workspaceId, made.share.id, owner.userId);
         expect((await reseal()).status).toBe('not-found');
+    });
+});
+
+describe('how many shares and links an item may have', () => {
+    /*
+     * As many as its key change can seal again in one node of a batch (MAX_SHARES_PER_NODE,
+     * MAX_LINKS_PER_NODE): the last place is taken, one more is refused, and ending one frees it.
+     * The rows before the last are written directly; only live ones count.
+     */
+    test('shares: the last place is taken, one more is refused, and ending one frees a place', async () => {
+        const node = await folder(rootId, rootEpoch);
+        const others = await db
+            .insert(users)
+            .values(
+                Array.from({ length: drive.MAX_SHARES_PER_NODE - 1 }, (_, index) => ({
+                    name: `Person ${index}`,
+                    email: `cap-${index}@example.com`,
+                    normalizedEmail: `cap-${index}@example.com`,
+                    emailVerifiedAt: new Date(),
+                })),
+            )
+            .returning({ id: users.id });
+        const values = (granteeUserId: string) => ({
+            workspaceId: owner.workspaceId,
+            nodeId: node.id,
+            granterUserId: owner.userId,
+            granteeUserId,
+            role: 'viewer' as const,
+            keyEpoch: node.keyEpoch,
+            shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
+        });
+        const rows = await db
+            .insert(driveShares)
+            .values(others.map((other) => values(other.id)))
+            .returning({ id: driveShares.id });
+        // One revoked share takes no place.
+        await db.insert(driveShares).values({ ...values(guest.userId), revokedAt: new Date() });
+        const share = (who: string) => drive.createShare(values(who));
+        expect((await share(guest.userId)).status).toBe('ok');
+        expect(await share(stranger.userId)).toEqual({ status: 'too-many-shares' });
+        // Someone already there may still be given a new role.
+        expect((await drive.createShare({ ...values(guest.userId), role: 'editor' })).status).toBe(
+            'ok',
+        );
+        await drive.revokeShare(owner.workspaceId, rows[0]!.id, owner.userId);
+        expect((await share(stranger.userId)).status).toBe('ok');
+    });
+
+    test('links: the last place is taken, one more is refused, and ending one frees a place', async () => {
+        const node = await folder(rootId, rootEpoch);
+        const values = () => ({
+            id: randomUUID(),
+            workspaceId: owner.workspaceId,
+            nodeId: node.id,
+            granterUserId: owner.userId,
+            tokenHash: randomBytes(32),
+            keyEpoch: node.keyEpoch,
+            linkEnvelope: keyEnvelope(),
+            linkSalt: randomBytes(16),
+            secretEnvelope: randomBytes(104),
+            hasPassword: false,
+            expiresAt: null,
+        });
+        const rows = await db
+            .insert(driveLinks)
+            .values(Array.from({ length: drive.MAX_LINKS_PER_NODE - 1 }, values))
+            .returning({ id: driveLinks.id });
+        // A stopped link takes no place.
+        await db.insert(driveLinks).values({ ...values(), revokedAt: new Date() });
+        expect((await drive.createLink(values())).status).toBe('ok');
+        expect(await drive.createLink(values())).toEqual({ status: 'too-many-links' });
+        // One past its end date still does: the key change carries it like any other.
+        await db
+            .update(driveLinks)
+            .set({ expiresAt: new Date(Date.now() - 60_000) })
+            .where(eq(driveLinks.id, rows[0]!.id));
+        expect(await drive.createLink(values())).toEqual({ status: 'too-many-links' });
+        await drive.revokeLink(owner.workspaceId, rows[0]!.id, owner.userId);
+        expect((await drive.createLink(values())).status).toBe('ok');
+    });
+});
+
+/*
+ * A cleaned copy is in sight from the moment it is saved, so by the time its share is refused someone
+ * may have saved over it, be uploading onto it, have moved or renamed it, or have shared it: removing
+ * it then would take their work, for good. Only a copy that is still nothing but what its maker saved goes.
+ */
+describe('removing a copy that wasn’t shared after all', () => {
+    const remove = (
+        node: { id: string },
+        versionId: string,
+        writer = owner.userId,
+        parentId = rootId,
+    ) =>
+        drive.removeUnsharedCopy({
+            workspaceId: owner.workspaceId,
+            nodeId: node.id,
+            versionId,
+            // As it was made: in the top folder unless said, at metadata version 1.
+            parentId,
+            metadataVersion: 1,
+            writer,
+        });
+    const still = async (node: { id: string }) => {
+        const found = await drive.authorize(owner.userId, owner.workspaceId, node.id);
+        return found !== null && !found.trashed;
+    };
+
+    test('it goes for good while its one version is the one its maker saved', async () => {
+        const { node } = await file(rootId, rootEpoch);
+        expect(await remove(node, node.currentVersionId!)).toEqual({ status: 'deleted' });
+        expect(await still(node)).toBe(false);
+        expect(await remove(node, node.currentVersionId!)).toEqual({ status: 'not-found' });
+    });
+
+    test('it stays, whole, once someone saved over it, restored theirs or not', async () => {
+        const { node } = await file(rootId, rootEpoch);
+        const cleaned = node.currentVersionId!;
+        const { node: over } = await file(rootId, rootEpoch, {
+            nodeId: node.id,
+            keyEpoch: node.keyEpoch,
+            expectedVersionId: cleaned,
+        });
+        expect(await remove(node, cleaned)).toEqual({ status: 'changed' });
+        // The cleaned one current again, the edit still in its history: still theirs to lose.
+        expect((await drive.restoreVersion(owner.workspaceId, cleaned)).status).toBe('ok');
+        expect(await remove(node, cleaned)).toEqual({ status: 'changed' });
+        expect(await still(node)).toBe(true);
+        const history = await drive.listVersions(owner.workspaceId, node.id);
+        expect(history!.versions.map((version) => version.id).sort()).toEqual(
+            [cleaned, over.currentVersionId!].sort(),
+        );
+    });
+
+    test('it stays where someone moved it, and goes once it is back where it was made', async () => {
+        const { node } = await file(rootId, rootEpoch);
+        const version = node.currentVersionId!;
+        const album = await folder(rootId, rootEpoch);
+        const move = (parentId: string, parentKeyEpoch: number) =>
+            drive.moveNode({
+                workspaceId: owner.workspaceId,
+                nodeId: node.id,
+                parentId,
+                parentKeyEpoch,
+                keyEnvelope: keyEnvelope(),
+            });
+        expect((await move(album.id, album.keyEpoch)).status).toBe('ok');
+        expect(await remove(node, version)).toEqual({ status: 'changed' });
+        expect(await still(node)).toBe(true);
+        expect((await move(rootId, rootEpoch)).status).toBe('ok');
+        expect(await remove(node, version)).toEqual({ status: 'deleted' });
+    });
+
+    test('it stays once someone renamed it', async () => {
+        const { node } = await file(rootId, rootEpoch);
+        const renamed = await signed.renameNode({
+            workspaceId: owner.workspaceId,
+            userId: owner.userId,
+            nodeId: node.id,
+            keyEpoch: node.keyEpoch,
+            metadataVersion: node.metadataVersion,
+            metadataEnvelope: metadataEnvelope(),
+        });
+        expect(renamed.status).toBe('ok');
+        expect(await remove(node, node.currentVersionId!)).toEqual({ status: 'changed' });
+        expect(await still(node)).toBe(true);
+    });
+
+    test('it stays while someone is uploading onto it', async () => {
+        const { node } = await file(rootId, rootEpoch);
+        const objectId = randomUUID();
+        const begun = await signed.beginUpload({
+            workspaceId: owner.workspaceId,
+            userId: owner.userId,
+            node: {
+                existing: true,
+                id: node.id,
+                keyEpoch: node.keyEpoch,
+                expectedVersionId: node.currentVersionId,
+            },
+            version: { id: randomUUID(), contentKeyEnvelope: keyEnvelope() },
+            object: {
+                id: objectId,
+                objectKey: `ws/${owner.workspaceId}/${objectId}`,
+                contentSuite: 2,
+                chunkSize: Number(8n * MiB),
+                chunkCount: 1,
+                contentNonce: randomBytes(16),
+                ciphertextSize: MiB + 16n,
+            },
+            multipartId: `mp-${objectId}`,
+            expiresAt: new Date(Date.now() + 3600_000),
+        });
+        expect(begun.status).toBe('ok');
+        expect(await remove(node, node.currentVersionId!)).toEqual({ status: 'changed' });
+        expect(await still(node)).toBe(true);
+    });
+
+    test('it stays once anyone has a share or a link on it, and goes when those have ended', async () => {
+        const { node } = await file(rootId, rootEpoch);
+        const version = node.currentVersionId!;
+        const shared = await share(node, guest.userId);
+        if (shared.status !== 'ok') throw new Error(shared.status);
+        expect(await remove(node, version)).toEqual({ status: 'changed' });
+        await drive.revokeShare(owner.workspaceId, shared.share.id, owner.userId);
+        const linkId = randomUUID();
+        await db.insert(driveLinks).values({
+            id: linkId,
+            workspaceId: owner.workspaceId,
+            nodeId: node.id,
+            granterUserId: owner.userId,
+            tokenHash: randomBytes(32),
+            keyEpoch: node.keyEpoch,
+            linkEnvelope: keyEnvelope(),
+            linkSalt: randomBytes(16),
+            secretEnvelope: randomBytes(104),
+            hasPassword: false,
+        });
+        expect(await remove(node, version)).toEqual({ status: 'changed' });
+        await drive.revokeLink(owner.workspaceId, linkId, owner.userId);
+        expect(await remove(node, version)).toEqual({ status: 'deleted' });
+    });
+
+    test('an editor of a shared folder puts it in its owner’s Trash; a viewer and a stranger touch nothing', async () => {
+        const project = await folder(rootId, rootEpoch);
+        const { node } = await file(project.id, project.keyEpoch);
+        const version = node.currentVersionId!;
+        expect(await remove(node, version, stranger.userId, project.id)).toEqual({
+            status: 'not-found',
+        });
+        expect((await share(project, guest.userId, 'viewer')).status).toBe('ok');
+        expect(await remove(node, version, guest.userId, project.id)).toEqual({
+            status: 'forbidden',
+        });
+        expect(await still(node)).toBe(true);
+        expect((await share(project, guest.userId, 'editor')).status).toBe('ok');
+        expect(await remove(node, version, guest.userId, project.id)).toEqual({
+            status: 'trashed',
+        });
+        expect((await drive.authorize(owner.userId, owner.workspaceId, node.id))?.trashed).toBe(
+            true,
+        );
     });
 });

@@ -11,6 +11,7 @@ import {
     type UploadRow,
     type VersionRow,
 } from '@hushos/db';
+import { familySharesRepository } from '@hushos/db';
 import {
     documentPadStep,
     METADATA_PAD_STEP,
@@ -18,6 +19,7 @@ import {
     partLength,
     validObjectSize,
 } from '@hushos/crypto/drive';
+import type { ShareRecordView } from './api';
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
 import { storageEnv } from '@hushos/env/storage';
@@ -472,7 +474,39 @@ const rotating = () =>
     );
 /* Sharing is not offered in family folders (docs/groups-design.md 3.4); the repository refuses it. */
 const familySharing = () =>
-    new DriveError('family-sharing', 'Sharing isn’t available in family folders.', 409);
+    new DriveError(
+        'family-sharing',
+        'Your family’s managers haven’t turned on sharing for you.',
+        409,
+    );
+const notYours = () =>
+    new DriveError(
+        'forbidden',
+        'Only the person who shared this or a family manager can change it.',
+        403,
+    );
+const badRecord = () =>
+    new DriveError('invalid', 'This share’s record doesn’t match. Refresh and try again.', 400);
+/* A family share's or link's record as a client sends it (Base64url), or none. */
+function recordInput(record: ShareRecordView | null | undefined) {
+    if (!record) return null;
+    return {
+        statement: decodeEnvelope(record.statement, undefined, 1024),
+        signature: decodeEnvelope(record.signature, 3373),
+        mlDsaKey: decodeEnvelope(record.granterMlDsaPublicKey, 1952),
+    };
+}
+function recordView(
+    record: { statement: Buffer; signature: Buffer; mlDsaKey: Buffer } | null,
+): ShareRecordView | null {
+    return record
+        ? {
+              statement: b64(record.statement),
+              signature: b64(record.signature),
+              granterMlDsaPublicKey: b64(record.mlDsaKey),
+          }
+        : null;
+}
 const trashed = () =>
     new DriveError('trashed', 'This item is in the trash. Restore it first.', 409);
 const topFolderPurge = () => new DriveError('invalid', 'The top folder cannot be deleted.', 409);
@@ -1137,6 +1171,39 @@ export async function discardVersion(
     }
 }
 
+/* A copy made to be shared and then not shared, removed only while it is nothing but that (removeUnsharedCopy). */
+export async function removeUnsharedCopy(
+    userId: string,
+    workspaceId: string,
+    nodeId: string,
+    versionId: string,
+    created: { parentId: string; metadataVersion: number },
+) {
+    await requireAccess(userId, workspaceId, nodeId, 'editor');
+    const result = await driveRepository.removeUnsharedCopy({
+        workspaceId,
+        nodeId,
+        versionId,
+        ...created,
+        writer: userId,
+    });
+    switch (result.status) {
+        case 'not-found':
+            throw notFound();
+        case 'forbidden':
+            throw forbidden();
+        case 'changed':
+            throw new DriveError(
+                'stale',
+                'This file was changed, moved or shared since, so it was kept.',
+                409,
+            );
+        case 'deleted':
+        case 'trashed':
+            return { removed: result.status };
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Shares                                                                     */
 /* ------------------------------------------------------------------------- */
@@ -1151,7 +1218,30 @@ function shareView(row: Awaited<ReturnType<typeof driveRepository.listNodeShares
         // which grants nothing now, so they can re-seal it in suite 4 or revoke it.
         suite: row.suite as 1 | 2 | 3 | 4,
         grantee: row.grantee,
+        sharedById: row.sharedById ?? null,
+        // The digest the family folder's list holds for it, and the record itself: a client
+        // takes a share off the list by the digest of a statement that names this item and
+        // recipient, never by the served digest (docs/family-sharing-design.md 4).
+        recordDigest: recordDigestOf(row.record ?? null),
+        record: storedRecord(row),
     };
+}
+/* A share's or link's stored record as served, or null for one from before records. */
+function storedRecord(row: {
+    record?: Buffer | null;
+    recordSignature?: Buffer | null;
+    recordMlDsaKey?: Buffer | null;
+}) {
+    return row.record && row.recordSignature && row.recordMlDsaKey
+        ? recordView({
+              statement: row.record,
+              signature: row.recordSignature,
+              mlDsaKey: row.recordMlDsaKey,
+          })
+        : null;
+}
+function recordDigestOf(record: Buffer | null) {
+    return record ? createHash('sha256').update(record).digest('base64url') : null;
 }
 
 /* Owners alone share: a node's key sealed by the client to a contact's identity, with a role. */
@@ -1166,6 +1256,8 @@ export async function shareNode(
         shareEnvelope: string;
         /* The version the share is for: refused (stale, naming the current one) once it isn't current. */
         expectedVersionId?: string;
+        /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
+        record?: ShareRecordView | null;
     },
 ) {
     await requireMember(userId, workspaceId);
@@ -1178,8 +1270,11 @@ export async function shareNode(
         role: input.role,
         keyEpoch: input.keyEpoch,
         shareEnvelope: shareEnvelope(input.shareEnvelope),
+        record: recordInput(input.record),
     });
     switch (result.status) {
+        case 'invalid':
+            throw badRecord();
         case 'not-found':
             throw notFound();
         case 'trashed':
@@ -1190,6 +1285,24 @@ export async function shareNode(
             throw stale({ currentVersionId: result.currentVersionId, versionMoved: true });
         case 'self':
             throw new DriveError('invalid', 'You already have access to your own files.', 409);
+        case 'member':
+            throw new DriveError(
+                'invalid',
+                'They’re in your family, so they can already open this.',
+                409,
+            );
+        case 'too-many-shares':
+            throw new DriveError(
+                'too-many-shares',
+                'This item is shared with as many people as it can be. Stop sharing with someone to add another.',
+                409,
+            );
+        case 'shared-by-other':
+            throw new DriveError(
+                'conflict',
+                'Someone else in your family already shared this with them. Only they can change it, or a family manager can end it.',
+                409,
+            );
         case 'unsupported':
             throw new DriveError('unsupported', 'Update HushOS to share.', 409);
         case 'family-sharing':
@@ -1234,8 +1347,16 @@ export async function resealShare(
 
 export async function revokeShare(userId: string, workspaceId: string, shareId: string) {
     await requireMember(userId, workspaceId);
-    const revoked = await driveRepository.revokeShare(workspaceId, shareId);
+    const revoked = await driveRepository.revokeShare(workspaceId, shareId, userId);
     if (!revoked) throw new DriveError('not-found', 'This share no longer exists.', 404);
+    if (revoked === 'forbidden') throw notYours();
+    if (revoked === 'ended') throw new DriveError('ended', 'This share no longer exists.', 404);
+    if (revoked === 'shared-again')
+        throw new DriveError(
+            'conflict',
+            'It was shared with them again since. Check who can open it.',
+            409,
+        );
     return { revoked: true };
 }
 
@@ -1277,6 +1398,27 @@ export async function listSharedWithMe(userId: string) {
                 ...publicIdentity(row.granter),
             },
             node: granteeView(nodeView(row.node)),
+            // A family share (docs/family-sharing-design.md 5): the family's name, who made the
+            // share with the identity its record is checked under, and the record itself.
+            family:
+                row.record && row.recordSignature && row.recordMlDsaKey && row.familyName
+                    ? {
+                          name: row.familyName,
+                          sharedBy: row.maker
+                              ? {
+                                    id: row.maker.id,
+                                    name: row.maker.name,
+                                    email: row.maker.email,
+                                    ...publicIdentity(row.maker),
+                                }
+                              : null,
+                          record: recordView({
+                              statement: row.record,
+                              signature: row.recordSignature,
+                              mlDsaKey: row.recordMlDsaKey,
+                          })!,
+                      }
+                    : null,
         })),
     };
 }
@@ -1991,7 +2133,10 @@ async function presignDownload(workspaceId: string, versionId: string, ttl: numb
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const hashToken = (token: string) => createHash('sha256').update(token).digest();
 
-function linkView(row: Awaited<ReturnType<typeof driveRepository.listNodeLinks>>[number]) {
+function linkView(
+    row: Omit<Awaited<ReturnType<typeof driveRepository.listNodeLinks>>[number], 'sharedById'> &
+        ({ sharedById: string | null } | { sharedBy: string | null }),
+) {
     return {
         id: row.id,
         keyEpoch: row.keyEpoch,
@@ -2002,6 +2147,9 @@ function linkView(row: Awaited<ReturnType<typeof driveRepository.listNodeLinks>>
         useCount: row.useCount,
         lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
         createdAt: row.createdAt.toISOString(),
+        sharedById: 'sharedById' in row ? row.sharedById : (row.sharedBy ?? null),
+        recordDigest: recordDigestOf(row.record ?? null),
+        record: storedRecord(row),
     };
 }
 
@@ -2026,6 +2174,8 @@ export async function createLink(
         expiresAt: string | null;
         /* The version the link is for: refused (stale, naming the current one) once it isn't current. */
         expectedVersionId?: string;
+        /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
+        record?: ShareRecordView | null;
     },
 ) {
     requireMadeFor(workspaceId, [{ kind: 'link', id: input.linkId, seed: input.linkIdSeed }]);
@@ -2044,8 +2194,11 @@ export async function createLink(
         hasPassword: input.hasPassword,
         expiresAt: linkExpiry(input.expiresAt) ?? null,
         expectedVersionId: input.expectedVersionId ?? null,
+        record: recordInput(input.record),
     });
     switch (result.status) {
+        case 'invalid':
+            throw badRecord();
         case 'not-found':
             throw notFound();
         case 'trashed':
@@ -2056,6 +2209,12 @@ export async function createLink(
             throw stale({ currentVersionId: result.currentVersionId, versionMoved: true });
         case 'conflict':
             throw new DriveError('conflict', 'A link with this id already exists.', 409);
+        case 'too-many-links':
+            throw new DriveError(
+                'too-many-links',
+                'This item has as many links as it can have. Stop a link to make another.',
+                409,
+            );
         case 'family-sharing':
             throw familySharing();
         case 'ok':
@@ -2093,6 +2252,7 @@ export async function updateLink(
 ) {
     await requireMember(userId, workspaceId);
     const result = await driveRepository.updateLink({
+        userId,
         workspaceId,
         linkId,
         keyEpoch: input.keyEpoch,
@@ -2115,6 +2275,8 @@ export async function updateLink(
             throw stale();
         case 'family-sharing':
             throw familySharing();
+        case 'forbidden':
+            throw notYours();
         case 'ok':
             return { link: linkView(result.link) };
     }
@@ -2127,8 +2289,10 @@ export async function listNodeLinks(userId: string, workspaceId: string, nodeId:
 
 export async function revokeLink(userId: string, workspaceId: string, linkId: string) {
     await requireMember(userId, workspaceId);
-    const revoked = await driveRepository.revokeLink(workspaceId, linkId);
+    const revoked = await driveRepository.revokeLink(workspaceId, linkId, userId);
     if (!revoked) throw new DriveError('not-found', 'This link no longer exists.', 404);
+    if (revoked === 'forbidden') throw notYours();
+    if (revoked === 'ended') throw new DriveError('ended', 'This link no longer exists.', 404);
     return { revoked: true };
 }
 
@@ -2818,6 +2982,7 @@ export function rotationWorkView(row: RotationWorkRow) {
                 kemPublicKey: share.granteeKemPublicKey,
                 keysSignature: share.granteeKeysSignature,
             }),
+            record: recordView(share.record),
         })),
         links: row.links.map((link) => ({
             id: link.id,
@@ -2826,15 +2991,42 @@ export function rotationWorkView(row: RotationWorkRow) {
             // Which derivation sealed it: a client ends a link of an older one (its secret no longer
             // opens, and every reader refuses it) instead of failing the rotation on it.
             kdfVersion: link.kdfVersion,
+            record: recordView(link.record),
         })),
     };
 }
 const noRotation = () => new DriveError('not-found', 'No rotation is running here.', 404);
 
+/*
+ * A family folder's items whose share or link ended and that still need new keys
+ * (docs/family-sharing-design.md 4): what any manager's device takes up.
+ */
+export async function rekeysDue(userId: string, workspaceId: string) {
+    await requireMember(userId, workspaceId);
+    return { nodes: await familySharesRepository.listRekeysDue(workspaceId) };
+}
+
+/*
+ * Who can open each item of a workspace beyond its members: the live shares (to whom) and the
+ * links that still open, by item. A family folder's Who can open column; any member may ask.
+ */
+export async function workspaceGrants(userId: string, workspaceId: string) {
+    await requireMember(userId, workspaceId);
+    const { shares, links } = await driveRepository.listWorkspaceGrants(workspaceId);
+    return {
+        shares,
+        links: links.map((link) => ({
+            nodeId: link.nodeId,
+            expiresAt: link.expiresAt?.toISOString() ?? null,
+        })),
+    };
+}
+
 export async function startRotation(userId: string, workspaceId: string, nodeId: string) {
     await requireMember(userId, workspaceId);
-    // A group's area keys move through its rosters: only a `members` holder starts a rotation there.
-    if (!(await driveRepository.mayStartRotation(userId, workspaceId)))
+    // A group's area keys move through its rosters: only a `members` holder starts a rotation
+    // there, or any member for an item whose family share ended (its new keys are owed).
+    if (!(await driveRepository.mayStartRotation(userId, workspaceId, nodeId)))
         throw forbidden('Only someone who manages the group can rotate keys in its folders.');
     // A family folder's top folder is re-keyed only with its area key, on the roster that commits
     // to its new key (groups design 2.10): a Drive rotation there would leave the roster naming
@@ -2937,7 +3129,7 @@ export type RotatedNodeWire = {
             rekey?: RekeyWire | null;
             dropOrigin?: boolean;
         }[];
-        shares: { id: string; shareEnvelope: string }[];
+        shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
         links: { id: string; linkEnvelope: string; secretEnvelope: string }[];
         unsealableLinks: string[];
     } | null;
@@ -2998,6 +3190,9 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                   shares: node.rotated.shares.map((share) => ({
                       id: share.id,
                       shareEnvelope: shareEnvelope(share.shareEnvelope),
+                      ...(share.prevShareEnvelope
+                          ? { prevShareEnvelope: shareEnvelope(share.prevShareEnvelope) }
+                          : {}),
                   })),
                   links: node.rotated.links.map((link) => ({
                       id: link.id,

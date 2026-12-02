@@ -350,6 +350,19 @@ export const reportEnvelopeSchema = t.Union([
  * client still sealing an older suite hears 409 "Update HushOS to share" from
  * the domain rather than a bare 400.
  */
+/*
+ * A family share's or link's record (docs/family-sharing-design.md 2): its statement (at most
+ * 1024 bytes), the maker's hybrid signature (3373 bytes) and ML-DSA key (1952 bytes), Base64url.
+ */
+export const shareRecordSchema = t.Object({
+    statement: t.String({ minLength: 1, maxLength: 1366, pattern: '^[A-Za-z0-9_-]+$' }),
+    signature: t.String({ minLength: 4498, maxLength: 4498, pattern: '^[A-Za-z0-9_-]+$' }),
+    granterMlDsaPublicKey: t.String({
+        minLength: 2603,
+        maxLength: 2603,
+        pattern: '^[A-Za-z0-9_-]+$',
+    }),
+});
 export const shareEnvelopeSchema = t.Union([
     keyEnvelopeSchema,
     t.String({ minLength: 1547, maxLength: 1547, pattern: '^[A-Za-z0-9_-]+$' }),
@@ -577,18 +590,28 @@ export const rotatedNodeSchema = t.Object({
                 }),
                 { maxItems: 1000 },
             ),
-            shares: t.Array(t.Object({ id: uuidSchema, shareEnvelope: shareEnvelopeSchema }), {
-                maxItems: 1000,
-            }),
+            // As many as an item may have (packages/db drive.ts), so its key change fits one node.
+            shares: t.Array(
+                t.Object({
+                    id: uuidSchema,
+                    shareEnvelope: shareEnvelopeSchema,
+                    // In a family folder: the node's current key sealed again by the walker, which
+                    // packages/db rotations.ts keeps where the walker isn't the share's granter.
+                    prevShareEnvelope: t.Optional(shareEnvelopeSchema),
+                }),
+                { maxItems: driveRepository.MAX_SHARES_PER_NODE },
+            ),
             links: t.Array(
                 t.Object({
                     id: uuidSchema,
                     linkEnvelope: keyEnvelopeSchema,
                     secretEnvelope: linkSecretSchema,
                 }),
-                { maxItems: 1000 },
+                { maxItems: driveRepository.MAX_LINKS_PER_NODE },
             ),
-            unsealableLinks: t.Array(uuidSchema, { maxItems: 1000 }),
+            unsealableLinks: t.Array(uuidSchema, {
+                maxItems: driveRepository.MAX_LINKS_PER_NODE,
+            }),
         }),
     ),
 });

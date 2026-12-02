@@ -558,6 +558,47 @@ describe('every roster is checked as devices check it', () => {
     });
 });
 
+describe('format 3 member lists and older writers', () => {
+    /*
+     * An app or tab from before format 3 refuses a format 3 statement ("Invalid
+     * roster"), so it never holds a chain to sign over once a family has one:
+     * it cannot go back a format. Whatever it, or anyone, signs is checked here
+     * as devices check it.
+     */
+    test('a format 2 roster after a format 3 one is refused; dropping a policy is turning it to its default, which any signer may', async () => {
+        const { fam, holder } = await withHolder();
+        fam.h.format = 3;
+        fam.h.policies = [{ name: 'sharing', value: 'everyone' }];
+        const { call } = await nextRoster(fam, fam.organizer, entries(fam.h));
+        expect(await groups.postRoster(fam.organizer.userId, fam.groupId, call)).toMatchObject({
+            version: 3,
+        });
+        const { revision } = await head(fam.groupId);
+        const upload = async (by: Member, signed: Awaited<ReturnType<typeof forgedRoster>>) =>
+            refusal(
+                groups.postRoster(by.userId, fam.groupId, {
+                    expectedRevision: revision,
+                    roster: wire(signed),
+                }),
+            );
+        const older = await forgedRoster(fam, fam.organizer, (r) => {
+            const { policies: _, ...rest } = r;
+            return { ...rest, format: 2 };
+        });
+        expect(await upload(fam.organizer, older)).toMatchObject({ code: 'invalid' });
+        expect(await rosterCount(fam.groupId)).toBe(3);
+        // Every roster's signer holds `members`, the role that changes sharing: a list without
+        // the policy reads as Off, a change any of them may sign, never a way to widen it.
+        const dropped = await forgedRoster(fam, holder, (r) => ({ ...r, policies: [] }));
+        expect(
+            await groups.postRoster(holder.userId, fam.groupId, {
+                expectedRevision: revision,
+                roster: wire(dropped),
+            }),
+        ).toMatchObject({ version: 4 });
+    });
+});
+
 describe('the route policy and departures', () => {
     test('a plain roster cannot add a member, an admission cannot change anyone else, a removal names its target', async () => {
         const { fam, holder } = await withHolder();
@@ -3084,8 +3125,8 @@ describe('the root a roster rotation re-keys (route 29)', () => {
         const revokedShare = await share(former);
         const liveLink = await link(true);
         const revokedLink = await link(false);
-        await driveRepository.revokeShare(fam.areaId, revokedShare);
-        await driveRepository.revokeLink(fam.areaId, revokedLink);
+        await driveRepository.revokeShare(fam.areaId, revokedShare, fam.organizer.userId);
+        await driveRepository.revokeLink(fam.areaId, revokedLink, fam.organizer.userId);
         const [now] = await db.select().from(driveNodes).where(eq(driveNodes.id, root!.id));
         return { root: now!, outsider, liveShare, revokedShare, liveLink, revokedLink };
     }

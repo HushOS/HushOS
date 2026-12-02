@@ -1,0 +1,2225 @@
+import Foundation
+import HushOSCore
+import Testing
+@testable import HushOSKit
+
+/*
+ * Sharing from family folders (docs/family-sharing-design.md): the folder's list of shares kept
+ * through another device's writes, the family's Sharing setting (managers only, a policies call on
+ * route 7), links refused while the setting doesn't allow this person and listed once it does,
+ * and ending a share from the managers' list on the right route. Each fails on the defect it names.
+ */
+
+/* A folder's list on a server that compares versions, with another device able to write first. */
+private actor ListServer: FamilySharesLedger {
+    var version = 0
+    var entries: [FamilyListEntry] = []
+    var writes = 0
+    var signed = 0
+    /* Runs before each of the next writes lands, oldest first: another device's write in between. */
+    var others: [@Sendable (inout [FamilyListEntry]) -> Void] = []
+    /* Every write's base is checked against the version now. */
+    var alwaysStale = false
+    /* The marks kept, in order: the mark each signed version named. */
+    var keptMarks: [String] = []
+    /* Removals owed from earlier ends. */
+    var owed: [FamilyGrant] = []
+
+    func otherDeviceWrites(_ change: @escaping @Sendable (inout [FamilyListEntry]) -> Void) { others.append(change) }
+    func stale() { alwaysStale = true }
+    var pairs: [String] { entries.map { "\($0.nodeId)/\($0.grantee)/\($0.digest)" } }
+
+    func readList(_ workspaceId: String) async throws -> FamilySharesRead {
+        FamilySharesRead(version: version, json: version == 0 ? nil : "listed")
+    }
+
+    func checkList(_ workspaceId: String, json: String?) async throws -> [FamilyListEntry] { json == nil ? [] : entries }
+
+    func signList(_ workspaceId: String, current: String?, entries next: [FamilyListEntry]) async throws -> FamilySharesSigned {
+        signed += 1
+        pendingWrite = next
+        return FamilySharesSigned(document: "signed-\(signed)",
+                                  mark: FamilySharesMark(seen: [SeenList(rosterVersion: 1, listVersion: UInt64(signed), digest: "signed-\(signed)", records: next.map(\.digest))]))
+    }
+    private var pendingWrite: [FamilyListEntry] = []
+
+    func writeList(_ workspaceId: String, base: Int, json: String) async throws {
+        if !others.isEmpty {
+            let change = others.removeFirst()
+            change(&entries)
+            version += 1
+        }
+        guard !alwaysStale, base == version else { throw FamilySharesStale() }
+        entries = pendingWrite
+        version += 1
+        writes += 1
+    }
+
+    func keepMark(_ workspaceId: String, _ mark: FamilySharesMark) async throws { keptMarks += mark.seen.map(\.digest) }
+    func owe(_ grant: FamilyGrant) { owed.append(grant) }
+    func pendingRemovals(_ workspaceId: String) async -> [FamilyGrant] { owed }
+    func settleRemovals(_ workspaceId: String, _ grants: [FamilyGrant]) async { owed.removeAll { grants.contains($0) } }
+    func keyChanged(_ workspaceId: String) async {}
+}
+
+private func entry(_ node: String, _ grantee: String, _ digest: String) -> FamilyListEntry { FamilyListEntry(digest: digest, nodeId: node, grantee: grantee) }
+
+@Suite struct FamilySharesListTests {
+    private static let folder = "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0e"
+
+    /* A grant joins the list beside the others, written once over the version read. Fails if it replaces the list. */
+    @Test func aGrantJoinsTheListBesideTheOthers() async throws {
+        let server = ListServer()
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "a")))
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "ana", "b")))
+        #expect(await server.pairs == ["n/sam/a", "n/ana/b"])
+        #expect(await server.writes == 2)
+    }
+
+    /*
+     * A role change replaces the pair's entry in the same edit: the old record never stays listed beside the new.
+     * Fails if a grant only adds.
+     */
+    @Test func aRoleChangeReplacesThePairsEntry() async throws {
+        let server = ListServer()
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "viewer")))
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "editor")))
+        #expect(await server.pairs == ["n/sam/editor"])
+        #expect(await server.writes == 2)
+    }
+
+    /*
+     * Another device adds its grant between this read and this write: the write is refused (`stale`), the list read
+     * again and the change made again over theirs. Fails if their grant is lost (written over), or this one is dropped.
+     */
+    @Test func aWriteAnotherDeviceBeatIsMadeAgainOverTheirs() async throws {
+        let server = ListServer()
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "a")))
+        await server.otherDeviceWrites { $0.append(entry("m", "ana", "theirs")) }
+        #expect(try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "bo", "mine"))))
+        #expect(await server.pairs == ["n/sam/a", "m/ana/theirs", "n/bo/mine"])
+        #expect(await server.signed == 3)
+    }
+
+    /*
+     * Ending a grant takes every entry of its (item, grantee) pair off, whichever record each names, and nothing else.
+     * Fails if an entry of the pair stays (a stale statement keeping the grant listed) or another pair goes.
+     */
+    @Test func endingAGrantTakesEveryEntryOfItsPairOffAndNothingElse() async throws {
+        let server = ListServer()
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "a")))
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "ana", "b")))
+        // Another device's old client left a second entry for the same pair.
+        await server.otherDeviceWrites { $0.append(entry("n", "sam", "older")) }
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("m", "sam", "c")))
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.ending(FamilyGrant(nodeId: "n", grantee: "sam")))
+        #expect(await server.pairs == ["n/ana/b", "m/sam/c"])
+    }
+
+    /* Granting what's there, or ending a pair the list doesn't hold, writes nothing (and signs nothing). Fails on a needless new version. */
+    @Test func aChangeThatChangesNothingWritesNothing() async throws {
+        let server = ListServer()
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "a")))
+        let before = (await server.writes, await server.signed)
+        #expect(try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "a"))) == false)
+        #expect(try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.ending(FamilyGrant(nodeId: "z", grantee: "x"))) == false)
+        #expect((await server.writes, await server.signed) == before)
+    }
+
+    /* A list that keeps changing under it gives up after a few tries rather than spin. Fails if it never returns. */
+    @Test func aListThatKeepsChangingGivesUp() async throws {
+        let server = ListServer()
+        await server.stale()
+        await #expect(throws: FamilySharesStale.self) {
+            try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "a")))
+        }
+        #expect(await server.signed == FamilySharesList.tries)
+    }
+
+    /*
+     * The mark is kept only once a write landed, and it is the one the landed version was signed with: a write another
+     * device beat keeps nothing of its own. Fails if the mark moves before the write, or on a refused one.
+     */
+    @Test func theMarkIsKeptOnlyAfterTheWriteLands() async throws {
+        let server = ListServer()
+        await server.otherDeviceWrites { $0.append(entry("m", "ana", "theirs")) }
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "mine")))
+        #expect(await server.keptMarks == ["signed-2"])
+        let refused = ListServer()
+        await refused.stale()
+        _ = try? await FamilySharesList.update(Self.folder, on: refused, change: FamilySharesList.granting(entry("n", "sam", "a")))
+        #expect(await refused.keptMarks.isEmpty)
+    }
+
+    /*
+     * A removal an earlier end couldn't write rides the next write and is settled only once that lands; a pair the list
+     * no longer holds is settled with nothing written. Fails if an owed removal is forgotten or settled by a failed write.
+     */
+    @Test func anOwedRemovalRidesTheNextWriteAndSettlesOnlyWhenItLands() async throws {
+        let server = ListServer()
+        for (grantee, digest) in [("sam", "a"), ("ana", "b")] {
+            try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", grantee, digest)))
+        }
+        await server.owe(FamilyGrant(nodeId: "n", grantee: "sam"))
+        await server.stale()
+        _ = try? await FamilySharesList.update(Self.folder, on: server, change: { $0 })
+        #expect(await server.owed == [FamilyGrant(nodeId: "n", grantee: "sam")], "settled by a write that never landed")
+
+        let fresh = ListServer()
+        for (grantee, digest) in [("sam", "a"), ("ana", "b")] {
+            try await FamilySharesList.update(Self.folder, on: fresh, change: FamilySharesList.granting(entry("n", grantee, digest)))
+        }
+        await fresh.owe(FamilyGrant(nodeId: "n", grantee: "sam"))
+        try await FamilySharesList.update(Self.folder, on: fresh, change: FamilySharesList.granting(entry("m", "bo", "c")))
+        #expect(await fresh.pairs == ["n/ana/b", "m/bo/c"])
+        #expect(await fresh.owed.isEmpty)
+
+        let gone = ListServer()
+        await gone.owe(FamilyGrant(nodeId: "n", grantee: "sam"))
+        #expect(try await FamilySharesList.update(Self.folder, on: gone, change: { $0 }) == false)
+        #expect(await gone.owed.isEmpty)
+    }
+
+    /* The device's mark keeps the records the core named, so a removed person's shares are judged later. Fails if `records` is dropped. */
+    @Test func theStoredMarkKeepsItsRecords() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let marks = FamilySharesMarks(folder: folder, userId: "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e01")
+        let mark = FamilySharesMark(seen: [SeenList(rosterVersion: 3, listVersion: 7, digest: "d", records: ["r1", "r2"]),
+                                           SeenList(rosterVersion: 4, listVersion: 8, digest: "e", records: nil)])
+        try marks.write(Self.folder, mark, seen: true)
+        #expect(try marks.read(Self.folder) == mark)
+    }
+
+    /*
+     * The manager's report counts a link the core couldn't seal again as ended, not kept. Fails if an unsealable link is
+     * reported as kept (the person who has it can't open the item any more).
+     */
+    @Test func anUnsealableLinkIsCountedAsEndedNotKept() {
+        var totals = FamilyCarryTotals()
+        let rotated = RotatedNode(nodeId: "n", keyEnvelope: Data(), rewrap: false, metadata: nil, versions: [], unsealableLinks: ["l1"])
+        totals.add(CarriedNode(node: rotated, carried: ["s1", "l1"], ended: [EndedShare(id: "s2", reason: .notListed)], fromRemoved: 0))
+        #expect(totals.carried == 1)
+        #expect(totals.ended == 2)
+    }
+
+    /* A family item's path, the item first, its top folder last: every folder by id, and what each is shared with. */
+    private struct Path: Sendable {
+        var item: Opened
+        var folders: [String: Opened] = [:]
+        var people: [String: [ShareView]] = [:]
+        var links: [String: [LinkView]] = [:]
+
+        /* An item `levels` folders below the workspace's top ("f1" holds it, "f<levels>" is the top). */
+        init(levels: Int) {
+            item = opened("file", parent: "f1", version: "v", name: "Map.pdf")
+            for level in 1 ... levels { folders["f\(level)"] = opened("f\(level)", parent: level == levels ? "ws" : "f\(level + 1)", name: "Folder \(level)") }
+        }
+
+        static func share(_ id: String, _ name: String) -> ShareView {
+            ShareView(id: "s-\(id)", role: "viewer", keyEpoch: 1, createdAt: "", suite: 4, grantee: .init(id: id, name: name, email: "\(id)@example.com"))
+        }
+
+        static func link(expires: String?) -> LinkView {
+            LinkView(id: "l", keyEpoch: 1, secretEnvelope: nil, hasPassword: false, expiresAt: expires, useCount: 0, lastUsedAt: nil, createdAt: "")
+        }
+
+        func whoCanOpen(asked: Asked = Asked(), failing: String? = nil) async -> FamilyWhoCanOpen.Answer { await reach(asked: asked, failing: failing).answer }
+
+        /* `failing`: the node neither of whose grants answer; `noShares`, `noLinks`: those whose one kind doesn't. */
+        func reach(asked: Asked = Asked(), failing: String? = nil, noShares: String? = nil, noLinks: String? = nil,
+                   family: String? = "Lindqvist family") async -> FamilyWhoCanOpen.Reach {
+            struct Failed: Error {}
+            let path = self
+            return await FamilyWhoCanOpen.reach(item, family: family, shares: { node in
+                asked.add()
+                if [failing, noShares].contains(node.id) { throw Failed() }
+                return path.people[node.id] ?? []
+            }, links: { node in
+                if [failing, noLinks].contains(node.id) { throw Failed() }
+                return path.links[node.id] ?? []
+            }, parent: { path.folders[$0] })
+        }
+    }
+
+    private final class Asked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func add() { lock.withLock { value += 1 } }
+    }
+
+    /*
+     * Who can open: the item's own people, then each folder's above it through that folder, each person once by the
+     * nearest; a link anywhere on the path is said once, last, without a folder (as the web and Android), an expired one
+     * not at all. A grant query that fails makes it incomplete, never the family and whoever did load.
+     */
+    @Test func whoCanOpenNamesThePathsPeopleAndOneLinkAndIsIncompleteWhenAQueryFails() async {
+        var path = Path(levels: 2)
+        path.people = ["file": [Path.share("sam", "Sam")], "f1": [Path.share("ana", "Ana"), Path.share("sam", "Sam")], "f2": [Path.share("bo", "Bo")]]
+        path.links = ["file": [Path.link(expires: "2020-01-01T00:00:00.000Z")]]
+        #expect(await path.whoCanOpen() == .lines(["Everyone in Lindqvist family", "Sam", "Ana, through “Folder 1”", "Bo, through “Folder 2”"]))
+        path.links["f1"] = [Path.link(expires: nil)]
+        #expect(await path.whoCanOpen() == .lines(["Everyone in Lindqvist family", "Sam", "Ana, through “Folder 1”", "Bo, through “Folder 2”", "Anyone with the link"]))
+        #expect(await path.whoCanOpen(failing: "f1") == .incomplete)
+    }
+
+    /*
+     * What "Replace and delete the original?" says of a family file: the family first, then everyone outside it, whoever in
+     * the family shared it with them, on the item or a folder above. Fails if it is said from this account's own shares, or
+     * if the family is left out or folded into the others.
+     */
+    @Test func theReplaceWarningNamesTheFamilyAndEveryOutsiderOnThePath() async {
+        var path = Path(levels: 2)
+        #expect(ImageClean.whoHadIt(await path.reach()) == "Everyone in Lindqvist family could already have opened or kept it.")
+        path.people = ["file": [Path.share("sam", "Sam")], "f2": [Path.share("priya", "Priya Nair"), Path.share("sam", "Sam")]]
+        #expect(ImageClean.whoHadIt(await path.reach()) == "Everyone in Lindqvist family, Sam and Priya Nair could already have opened or kept it.")
+        path.links["f2"] = [Path.link(expires: nil)]
+        #expect(ImageClean.whoHadIt(await path.reach())
+            == "Everyone in Lindqvist family, Sam, Priya Nair and anyone with a link could already have opened or kept it.")
+        // A link that has ended opened it while it lasted: it counts here, though Info no longer says it.
+        path.links["f2"] = [Path.link(expires: "2020-01-01T00:00:00.000Z")]
+        #expect(ImageClean.whoHadIt(await path.reach())
+            == "Everyone in Lindqvist family, Sam, Priya Nair and anyone with a link could already have opened or kept it.")
+        #expect(await path.whoCanOpen() == .lines(["Everyone in Lindqvist family", "Sam", "Priya Nair, through “Folder 2”"]))
+        path.people["f1"] = [Path.share("ana", "Ana"), Path.share("bo", "Bo")]
+        path.links = [:]
+        #expect(ImageClean.whoHadIt(await path.reach()) == "Everyone in Lindqvist family, Sam and 3 others could already have opened or kept it.")
+    }
+
+    /*
+     * Where some of it can't be read (a query that fails, a folder above that isn't found), the warning says so, and still
+     * names the family and whoever was found. Fails if an unread path reads as checked, or the family goes with it.
+     */
+    @Test func theReplaceWarningStillNamesTheFamilyWhenTheRestCouldNotBeChecked() async {
+        let unread = "HushOS couldn’t check who else could already have it. "
+        #expect(ImageClean.whoHadIt(FamilyWhoCanOpen.Reach(family: "Lindqvist family")) == unread + "Everyone in Lindqvist family could already have opened or kept it.")
+        var path = Path(levels: 2)
+        #expect(ImageClean.whoHadIt(await path.reach(failing: "file")) == unread + "Everyone in Lindqvist family could already have opened or kept it.")
+        // Found above the one that failed: named all the same.
+        path.people["f2"] = [Path.share("priya", "Priya Nair")]
+        #expect(ImageClean.whoHadIt(await path.reach(failing: "file")) == unread + "Everyone in Lindqvist family and Priya Nair could already have opened or kept it.")
+        path.folders["f2"] = nil
+        #expect(ImageClean.whoHadIt(await path.reach()) == unread + "Everyone in Lindqvist family could already have opened or kept it.")
+    }
+
+    /*
+     * One lookup that fails takes nothing from what the other found, nor from the folders above: the photo's links don't
+     * answer, and Priya, whom it is shared with, and Sam above are named all the same, after saying it isn't all. The other
+     * way round, its link is. In My files the same, without a family. Fails if an answer is dropped with the one that failed.
+     */
+    @Test func aLookupThatFailsTakesNothingFromWhatTheOthersFound() async {
+        let unread = "HushOS couldn’t check who else could already have it. "
+        var path = Path(levels: 2)
+        path.people = ["file": [Path.share("priya", "Priya Nair")], "f1": [Path.share("sam", "Sam")]]
+        path.links["file"] = [Path.link(expires: nil)]
+        #expect(ImageClean.whoHadIt(await path.reach(noLinks: "file")) == unread + "Everyone in Lindqvist family, Priya Nair and Sam could already have opened or kept it.")
+        #expect(ImageClean.whoHadIt(await path.reach(noShares: "file")) == unread + "Everyone in Lindqvist family, Sam and anyone with a link could already have opened or kept it.")
+        #expect(ImageClean.whoHadIt(await path.reach(noLinks: "file", family: nil)) == unread + "Priya Nair and Sam could already have opened or kept it.")
+        #expect(ImageClean.whoHadIt(await path.reach(family: nil)) == "Priya Nair, Sam and anyone with a link could already have opened or kept it.")
+        #expect(ImageClean.whoHadIt(await Path(levels: 1).reach(family: nil)) == "")
+    }
+
+    /* A folder above that can't be found leaves who it lets in unknown. Fails if the part found is said as everyone. */
+    @Test func aMissingFolderAboveMakesWhoCanOpenIncomplete() async {
+        var path = Path(levels: 3)
+        path.folders["f2"] = nil
+        #expect(await path.whoCanOpen() == .incomplete)
+    }
+
+    /* A path that loops back on itself stops where it does, asking for nothing twice. Fails if it goes round to the depth cap. */
+    @Test func aLoopingPathStopsAtOnceAndIsIncomplete() async {
+        var path = Path(levels: 2)
+        path.folders["f2"] = opened("f2", parent: "f1", name: "Folder 2")
+        let asked = Asked()
+        #expect(await path.whoCanOpen(asked: asked) == .incomplete)
+        #expect(asked.count == 3)
+    }
+
+    /* A grant forty folders up still opens the item. Past 64 the answer is incomplete, not cut short. Fails under a lower cap (32 once). */
+    @Test func aGrantFarAboveIsNamedAndAPathPastTheDepthIsIncomplete() async {
+        var path = Path(levels: 40)
+        path.people["f40"] = [Path.share("ana", "Ana")]
+        #expect(await path.whoCanOpen() == .lines(["Everyone in Lindqvist family", "Ana, through “Folder 40”"]))
+        // The deepest item a drive holds: at depth 64, under 64 folders, whose top one lets someone in. One more is incomplete.
+        var deepest = Path(levels: 64)
+        deepest.people["f64"] = [Path.share("bo", "Bo")]
+        #expect(await deepest.whoCanOpen() == .lines(["Everyone in Lindqvist family", "Bo, through “Folder 64”"]))
+        #expect(await Path(levels: 65).whoCanOpen() == .incomplete)
+    }
+
+    /*
+     * Owed removals are kept on disk per account and folder, so a relaunch still owes them, and the sign-out wipe
+     * removes them. Fails if they live only in memory, or outlive the account on the phone.
+     */
+    @Test func owedRemovalsOutliveARelaunchButNotASignOut() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("pending-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("group", isDirectory: true)
+        let user = "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e02"
+        let grant = FamilyGrant(nodeId: "n", grantee: "link:l")
+        try FamilySharesPending(folder: root.appendingPathComponent("local/groups", isDirectory: true), userId: user).owe(grant, in: Self.folder)
+        // A relaunch: a new store over the same files still owes it.
+        #expect(FamilySharesPending(folder: root.appendingPathComponent("local/groups", isDirectory: true), userId: user).of(Self.folder) == [grant])
+        let store = AccountStore(root: root, temporary: base.appendingPathComponent("tmp", isDirectory: true)) {}
+        store.claim(AccountOwner(userId: user, origin: "https://hushos.com"))
+        store.wipe()
+        #expect(FamilySharesPending(folder: root.appendingPathComponent("local/groups", isDirectory: true), userId: user).of(Self.folder).isEmpty)
+
+        // Work of the ended session that answers late writes neither store back.
+        let account = CopyEpoch()
+        let ended = TemporaryCopies.session(account)
+        let folder = root.appendingPathComponent("local/groups", isDirectory: true)
+        TemporaryCopies.endAccount(account)
+        #expect(throws: GuardError.self) { try FamilySharesPending(folder: folder, userId: user, session: ended).owe(grant, in: Self.folder) }
+        #expect(throws: GuardError.self) { try FamilySharesMarks(folder: folder, userId: user, session: ended).write(Self.folder, FamilySharesMark(seen: [])) }
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty ?? true)
+    }
+
+    /*
+     * A family folder's list says who can open an item from the family's grants as My files' rows do: an open link
+     * first, else the first names of the item's own shares; nothing for an item with none of its own (an expired link
+     * included, and a folder's grants never stand for what is in it). Fails if another item's grant or an ended link shows.
+     */
+    @Test func aFamilyListLineComesFromTheItemsOwnGrants() throws {
+        let json = """
+        {"shares":[{"nodeId":"a","grantee":{"id":"u1","name":"Sam Lee"}},{"nodeId":"a","grantee":{"id":"u2","name":"Priya Das"}},
+                   {"nodeId":"b","grantee":{"id":"u1","name":"Sam Lee"}},{"nodeId":"folder","grantee":{"id":"u3","name":"Erik"}}],
+         "links":[{"nodeId":"b","expiresAt":null},{"nodeId":"c","expiresAt":"2020-01-01T00:00:00.000Z"}]}
+        """
+        let grants = try JSONDecoder().decode(WorkspaceGrants.self, from: Data(json.utf8))
+        #expect(grants.line(for: "a")?.text == "Sam and Priya")
+        #expect(grants.line(for: "b")?.link == "Anyone with the link")
+        #expect(grants.line(for: "c") == nil, "an ended link")
+        #expect(grants.line(for: "d") == nil)
+    }
+
+    /*
+     * A mark only moves forward: one that comes late (a batch's answer, after a list edit on this phone stored a newer one)
+     * changes nothing at a member list version that has seen a newer list, and still adds what it alone saw. Within what
+     * the core takes: 64 rows, 4,096 record digests, the newest kept. Fails if a write replaces what was stored.
+     */
+    @Test func aLateMarkNeverPutsAnOlderListBack() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let marks = FamilySharesMarks(folder: folder, userId: "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e03")
+        func row(_ roster: UInt64, _ list: UInt64, _ digest: String, _ records: [String]? = []) -> SeenList {
+            SeenList(rosterVersion: roster, listVersion: list, digest: digest, records: records)
+        }
+        try marks.write(Self.folder, FamilySharesMark(seen: [row(3, 4, "four"), row(5, 9, "nine", ["r"])]), seen: true)
+        try marks.write(Self.folder, FamilySharesMark(seen: [row(4, 6, "six"), row(5, 8, "eight", ["r", "s"])]))
+        #expect(try marks.read(Self.folder)?.seen == [row(3, 4, "four"), row(4, 6, "six"), row(5, 9, "nine", ["r"])])
+        // The same list, read whole since: the later one's records, unless it has none; and another list at that version, which changes nothing.
+        #expect(FamilySharesMarks.merged([row(5, 9, "nine", nil)], [row(5, 9, "nine", ["r"])]) == [row(5, 9, "nine", ["r"])])
+        #expect(FamilySharesMarks.merged([row(5, 9, "nine", ["r"])], [row(5, 9, "nine", ["r", "s"])]) == [row(5, 9, "nine", ["r", "s"])])
+        #expect(FamilySharesMarks.merged([row(5, 9, "nine", ["r"])], [row(5, 9, "nine", nil)]) == [row(5, 9, "nine", ["r"])])
+        #expect(FamilySharesMarks.merged([row(5, 9, "nine")], [row(5, 9, "fork", ["r"])]) == [row(5, 9, "nine")])
+        let many = (1 ... 70).map { row(UInt64($0), UInt64($0), "d", Array(repeating: "r", count: 100)) }
+        let kept = FamilySharesMarks.merged(Array(many.prefix(40)), Array(many.suffix(30)))
+        #expect(kept.map(\.rosterVersion) == Array(7 ... 70))
+        #expect(kept.filter { $0.records != nil }.map(\.rosterVersion) == Array(31 ... 70))
+    }
+
+    /*
+     * What counts as seen. A family check saw {ana, lee} at version 5. An edit that moves the list to {ana, late}, and a
+     * walk at the next member list version, move the version and digest and keep only ana: late was listed by someone who
+     * may have left by then, and lee is gone. Another read of a version already moved to holds that list whole, and a row
+     * already held is left as it is. Where an edit makes or meets the first list, with no check before it, that list's
+     * records are kept, and late, listed after it, isn't. Fails if an edit or a walk counts what it read as seen, a read is
+     * held back by the edit before it, or the first list is kept with no records (late would be carried as by a device that
+     * has seen none).
+     */
+    @Test func onlyAFamilyChecksReadCountsAListAsSeen() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let marks = FamilySharesMarks(folder: folder, userId: "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e04")
+        func row(_ roster: UInt64, _ list: UInt64, _ digest: String, _ records: [String]? = nil) -> SeenList {
+            SeenList(rosterVersion: roster, listVersion: list, digest: digest, records: records)
+        }
+        func kept(_ rows: [SeenList], seen: Bool = false, in workspace: String = Self.folder) throws -> [SeenList]? {
+            try marks.write(workspace, FamilySharesMark(seen: rows), seen: seen)
+            return try marks.read(workspace)?.seen
+        }
+        #expect(try kept([row(3, 5, "five", ["ana", "lee"])], seen: true) == [row(3, 5, "five", ["ana", "lee"])])
+        // The check before an edit reads the same version, whatever it holds by then.
+        #expect(try kept([row(3, 5, "five", ["ana", "late", "lee"])]) == [row(3, 5, "five", ["ana", "lee"])])
+        #expect(try kept([row(3, 7, "seven", ["ana", "late"])]) == [row(3, 7, "seven", ["ana"])])
+        #expect(try kept([row(3, 7, "seven", ["ana"]), row(4, 8, "eight", ["ana", "late"])]) == [row(3, 7, "seven", ["ana"]), row(4, 8, "eight", ["ana"])])
+        // Moved with no records of its own (they didn't fit): those seen before stay.
+        #expect(try kept([row(4, 9, "nine")])?.last == row(4, 9, "nine", ["ana"]))
+        #expect(try kept([row(4, 9, "nine", ["ana", "late"])], seen: true)?.last == row(4, 9, "nine", ["ana", "late"]))
+        let unchecked = "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e05"
+        #expect(try kept([row(3, 1, "one", ["ana"])], in: unchecked) == [row(3, 1, "one", ["ana"])])
+        #expect(try kept([row(3, 2, "two", ["ana", "late"])], in: unchecked) == [row(3, 2, "two", ["ana"])])
+        #expect(try kept([row(3, 2, "two", ["ana"]), row(4, 3, "three", ["ana", "late"])], in: unchecked)?.last == row(4, 3, "three", ["ana"]))
+    }
+
+    /*
+     * A document version no server counts to is refused. Fails (the app stops) if it is converted, or one is added to it.
+     */
+    @Test(arguments: [-1, Int.max])
+    func aDocumentVersionThatCantBeIsRefused(version: Int) {
+        let document = DocumentView(kind: "family-shares", version: version, envelope: "", updatedAt: "")
+        #expect(throws: FamilyFailure.self) { _ = try document.listVersion }
+    }
+
+    /* Narrowing asks first: to Off from anything, and Everyone to Managers; widening doesn't. */
+    @Test func onlyANarrowerSettingAsksFirst() {
+        #expect(SharingPolicy.everyone.narrows(to: .managers))
+        #expect(SharingPolicy.everyone.narrows(to: .off))
+        #expect(SharingPolicy.managers.narrows(to: .off))
+        #expect(!SharingPolicy.off.narrows(to: .managers))
+        #expect(!SharingPolicy.managers.narrows(to: .everyone))
+        #expect(!SharingPolicy.managers.narrows(to: .managers))
+    }
+
+    /* The walk's report, in the owner's words. */
+    @Test func theWalksReportSaysWhatWasKeptFromWhomAndWhatEnded() {
+        #expect(FamilySharingWords.carried(FamilyCarryTotals(carried: 3)) == ["3 shares kept."])
+        // Ended for other reasons: no word about the list.
+        #expect(!FamilySharingWords.carried(FamilyCarryTotals(ended: 2)).contains(FamilySharingWords.listUnreadable))
+        #expect(FamilySharingWords.carried(FamilyCarryTotals(carried: 2, ended: 1, fromRemoved: 2)) == [
+            "2 shares kept.", "2 were made by people no longer in the family. Check them in Shared outside the family.", "1 share ended.",
+        ])
+    }
+}
+
+extension OnFakeDrive {
+    @Suite struct FamilySharingTests {
+        typealias Managed = FamilyManageTests.Managed
+
+        static func view(_ m: Managed) async throws -> FamilyView {
+            guard case .accepted(let view) = await m.phone.sync.sync(m.summary) else { throw FamilyFailure(message: "not accepted") }
+            return view
+        }
+
+        /*
+         * A manager sets Sharing to Everyone: one policies call on route 7 (no member's route), signed into the member
+         * list, which then reads Everyone and lets this account share. Fails if it goes anywhere else or the next member
+         * list doesn't carry it.
+         */
+        @Test func aManagersSettingIsAPoliciesCallOnRoute7() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await Self.view(m).sharing == .off)
+            #expect(try await !Self.view(m).mayShare)
+            let end = try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) }
+            #expect(end == .landed)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls.count } == 1)
+            #expect(m.server.lock.withLock { m.server.manage.memberCalls }.isEmpty)
+            let view = try await Self.view(m)
+            #expect(view.sharing == .everyone)
+            #expect(view.mayShare)
+            #expect(try m.kept.isEmpty)
+        }
+
+        /*
+         * Someone who doesn't manage the family can't change it: nothing is signed, kept or sent, whatever the screen
+         * offered. Fails if a member's phone stages a policies call.
+         */
+        @Test func aMemberWhoDoesntManageCantStageTheSetting() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            try m.server.creatorSetsRoles([m.me.lowercased(): []])
+            #expect(try await Self.view(m).members.first { $0.userId.lowercased() == m.me.lowercased() }?.roles.isEmpty == true)
+            let end = try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) }
+            #expect(end == .refused(PolicyWords.managersOnly))
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            #expect(try m.kept.isEmpty)
+        }
+
+        /*
+         * With the setting Off (every family's start) a link in a family folder is refused before anything is minted
+         * or sent. Then, set to Everyone, the link carries its maker's signed record and its digest joins the folder's
+         * list of shares, sealed and written. Fails if a link goes out without a record, or isn't listed (the next key
+         * change would end it).
+         */
+        @Test func aFamilyLinkIsRefusedWhileOffAndListedOnceAllowed() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            await #expect(throws: (any Error).self) { _ = try await m.phone.vault.createLink(for: file, password: nil, expiresAt: nil) }
+            #expect(m.server.lock.withLock { m.server.manage.linkPosts }.isEmpty)
+
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
+            _ = try await Self.view(m)
+            let made = try await m.phone.vault.createLink(for: file, password: nil, expiresAt: nil)
+            let sent = try #require(m.server.lock.withLock { m.server.manage.linkPosts }.first)
+            let wire = try #require(sent["record"] as? [String: Any])
+            let record = SignedShareRecord(statement: try #require(wire["statement"] as? String), signature: try #require(wire["signature"] as? String),
+                                           granterMlDsaPublicKey: try #require(wire["granterMlDsaPublicKey"] as? String))
+            let parsed = try shareRecordParse(statement: record.statement)
+            #expect(parsed.grantee == (try linkGrantee(linkId: made.link.id)))
+            #expect(parsed.granterUserId == m.me.lowercased())
+            // The list on the server, opened and checked as any device reads it, names the link's record.
+            let listed = try await m.phone.vault.checkList(m.family.workspaceId, json: try await m.phone.vault.readList(m.family.workspaceId).json)
+            #expect(listed == [FamilyListEntry(digest: try shareRecordDigest(record: record), nodeId: file.id.lowercased(), grantee: try linkGrantee(linkId: made.link.id))])
+        }
+
+        /*
+         * End from the managers' list: a share goes to the shares route and a link to the links route, each naming the
+         * family folder. Fails if a share is ended as a link (or the other way), or without its workspace.
+         */
+        @Test func endingFromTheManagersListUsesEachOnesOwnRoute() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            let share = FamilyShareRow(id: "5a5a5a5a-0000-4000-8000-000000000001", workspaceId: m.family.workspaceId, nodeId: m.family.fileId, role: "viewer",
+                                       createdAt: "2026-12-01T10:00:00.000Z", sharedBy: nil,
+                                       grantee: .init(id: "5a5a5a5a-0000-4000-8000-0000000000aa", name: "Sam", email: "sam@example.com"))
+            let link = FamilyShareRow(id: "5a5a5a5a-0000-4000-8000-000000000002", workspaceId: m.family.workspaceId, nodeId: m.family.fileId,
+                                      createdAt: "2026-12-01T10:00:00.000Z", sharedBy: nil, hasPassword: false)
+            try await m.phone.vault.endFamilyShare(share)
+            try await m.phone.vault.endFamilyShare(link)
+            let ended = m.server.lock.withLock { m.server.manage.ended }
+            #expect(ended.map(\.path) == ["/api/drive/shares/\(share.id)", "/api/drive/links/\(link.id)"])
+            #expect(ended.allSatisfy { $0.workspaceId == m.family.workspaceId })
+        }
+
+        /* Everyone may share, and the family's file carries a link of this phone's, listed. The link's view and its record. */
+        static func sharedFile(_ m: Managed) async throws -> (file: Opened, link: LinkView, digest: String, record: SharedWithMeView.Record) {
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
+            _ = try await Self.view(m)
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            let made = try await m.phone.vault.createLink(for: file, password: nil, expiresAt: nil)
+            let wire = try #require(m.server.lock.withLock { m.server.manage.linkPosts }.last?["record"] as? [String: Any])
+            let record = SharedWithMeView.Record(statement: wire["statement"] as! String, signature: wire["signature"] as! String,
+                                                 granterMlDsaPublicKey: wire["granterMlDsaPublicKey"] as! String)
+            return (file, made.link, try shareRecordDigest(record: record.signed), record)
+        }
+
+        /* The digests on the family folder's list, as any device reads it. */
+        static func listed(_ m: Managed) async throws -> [String] {
+            try await m.phone.vault.checkList(m.family.workspaceId, json: try await m.phone.vault.readList(m.family.workspaceId).json).map(\.digest)
+        }
+
+        /*
+         * A manager ends a link: the link ends, its (item, link) entry leaves the folder's list whatever the server says
+         * of it, and the item gets new keys, a key change of that item walked to its end. Fails if the entry stays
+         * listed, or the item keeps the keys the link opened.
+         */
+        @Test func endingALinkTakesItsEntryOffAndGivesTheItemNewKeys() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, digest, _) = try await Self.sharedFile(m)
+            #expect(try await Self.listed(m) == [digest])
+            let before = try #require(m.server.node(file.id)).keyEpoch
+            // What the server serves of it is a lie: the pair alone decides what leaves the list.
+            let row = FamilyShareRow(id: link.id, workspaceId: m.family.workspaceId, nodeId: file.id, createdAt: link.createdAt, sharedBy: nil,
+                                     hasPassword: false, recordDigest: "not-the-digest")
+            let rekeyed = try await m.phone.vault.endFamilyShare(row)
+            guard case .rekeyed = rekeyed else { Issue.record("not re-keyed: \(rekeyed)"); return }
+            #expect(m.server.lock.withLock { m.server.manage.ended }.map(\.path) == ["/api/drive/links/\(link.id)"])
+            #expect(try await Self.listed(m).isEmpty)
+            #expect(m.server.lock.withLock { m.server.manage.rotationStarts } == [file.id])
+            #expect(try #require(m.server.node(file.id)).keyEpoch == before + 1)
+            #expect(!m.server.running(file.id))
+        }
+
+        /*
+         * The folder's top folder changes keys only with the member list (403 `forbidden`), and another key change
+         * running (409) holds an item back: both are said and left due, nothing walked. Fails if either is walked or thrown.
+         */
+        @Test func aTopFolderOrABusyFolderIsLeftDue() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            m.server.lock.withLock {
+                m.server.manage.startAnswers[m.family.rootId] = (403, ["code": "forbidden", "message": "Only a manager can do that."])
+                m.server.manage.startAnswers[m.family.fileId] = (409, ["code": "busy", "message": "Another key change is running here."])
+            }
+            #expect(try await m.phone.vault.rekeyFamilyItem(m.family.rootId, in: m.family.workspaceId) == .top)
+            #expect(try await m.phone.vault.rekeyFamilyItem(m.family.fileId, in: m.family.workspaceId) == .busy)
+            #expect(m.server.rotationBatches.isEmpty)
+        }
+
+        /*
+         * A manager's device after a check re-keys every item due in a writable folder, each walked to its end. Fails
+         * if any is skipped (it would keep the keys an ended share or link opened).
+         */
+        @Test func aManagersDeviceReKeysEveryDueItem() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let view = try await Self.view(m)
+            _ = try await m.phone.vault.children(of: m.family.rootId)
+            let folder = try await m.phone.vault.createFolder(in: m.family.rootId, name: "Trips")
+            m.server.lock.withLock { m.server.manage.due = [m.family.fileId, folder.id] }
+            let done = try await m.phone.sync.rekeyDueItems(view)
+            let results = try #require(done[m.family.workspaceId.lowercased()])
+            #expect(results.count == 2)
+            #expect(results.allSatisfy { if case .rekeyed = $0 { true } else { false } })
+            #expect(m.server.lock.withLock { m.server.manage.rotationStarts } == [m.family.fileId, folder.id])
+            #expect(!m.server.running(m.family.fileId) && !m.server.running(folder.id))
+            // A member who doesn't manage the family re-keys nothing.
+            try m.server.creatorSetsRoles([m.me.lowercased(): []])
+            m.server.lock.withLock { m.server.manage.due = [m.family.fileId]; m.server.manage.rotationStarts = [] }
+            #expect(try await m.phone.sync.rekeyDueItems(try await Self.view(m)).isEmpty)
+            #expect(m.server.lock.withLock { m.server.manage.rotationStarts }.isEmpty)
+        }
+
+        /*
+         * A recipient's row: "From Maya in Lindqvist family", verified only when the maker's record names this item,
+         * this account and one of its keys, signed under the maker's keys as trusted here. Fails if a record for
+         * other keys, another item or someone else's keys passes, or a good one is marked Unverified.
+         */
+        @Test func aFamilyShareIsVerifiedOnlyWhenItsRecordHoldsForThisRecipient() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
+            _ = try await Self.view(m)
+            _ = try await m.phone.vault.children(of: m.family.rootId)
+            let outsider = try await onLargeStack { try FamilyPerson() }
+            let keys = outsider.keys
+            let granter = try await m.phone.vault.identityKeys()
+            let record = try m.phone.vault.areaLedger.familyShareRecord(
+                workspaceId: m.family.workspaceId, nodeId: m.family.fileId,
+                grantee: .user(userId: outsider.userId, encryptionPublicKey: try base64urlDecode(value: keys.encryptionPublicKey),
+                               kemPublicKey: try base64urlDecode(value: keys.kemPublicKey!)),
+                role: .viewer, granter: granter
+            )
+            let maker = PinnedGranter(signingPublicKey: try base64urlDecode(value: granter.signingPublicKey),
+                                      mlDsaPublicKey: try base64urlDecode(value: granter.mlDsaPublicKey!), replacedKeys: false, name: "Maya")
+            func holds(_ record: SignedShareRecord, sharer: PinnedGranter? = nil, node: String? = nil, identities: [IdentityKeys]? = nil) -> Bool {
+                FamilyShareFrom.holds(record, sharerUserId: m.me, sharer: sharer ?? maker, workspaceId: m.family.workspaceId, nodeId: node ?? m.family.fileId,
+                                      granteeUserId: outsider.userId, identities: identities ?? [keys])
+            }
+            #expect(holds(record))
+            #expect(!holds(record, node: m.family.rootId), "a record for another item")
+            let other = try await onLargeStack { try FamilyPerson() }
+            #expect(!holds(record, identities: [other.keys]), "a record for keys this account doesn't hold")
+            let stranger = PinnedGranter(signingPublicKey: try base64urlDecode(value: other.keys.signingPublicKey),
+                                         mlDsaPublicKey: try base64urlDecode(value: other.keys.mlDsaPublicKey!), replacedKeys: false, name: "Sam")
+            #expect(!holds(record, sharer: stranger), "a record checked under someone else's keys")
+            var tampered = record
+            tampered.signature = String(record.signature.dropLast(4)) + (record.signature.hasSuffix("AAAA") ? "BBBB" : "AAAA")
+            #expect(!holds(tampered))
+
+            let from = SharedWithMeView.FromFamily(name: "Lindqvist family",
+                                                   sharedBy: SharedWithMeView.Granter(id: m.me, name: "Maya Lindqvist", email: "maya@example.com", encryptionPublicKey: ""),
+                                                   record: SharedWithMeView.Record(statement: record.statement, signature: record.signature,
+                                                                                   granterMlDsaPublicKey: record.granterMlDsaPublicKey))
+            #expect(FamilyShareFrom(from, verified: true).line == "From Maya in Lindqvist family")
+        }
+
+        /*
+         * The server ends a link but the list can't be written then: the end says so (FamilyEndUnlisted), the removal is
+         * kept on this phone, and the next family check takes the digest off. Made again with the same record, its
+         * owed removal goes. Fails if an unwritten removal is forgotten (the list keeps naming an ended share).
+         */
+        @Test func aRemovalTheListCouldntTakeIsKeptAndTriedAgain() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, digest, _) = try await Self.sharedFile(m)
+            let row = FamilyShareRow(id: link.id, workspaceId: m.family.workspaceId, nodeId: file.id, createdAt: link.createdAt, sharedBy: nil,
+                                     hasPassword: false)
+            m.server.lock.withLock { m.server.manage.failDocumentPuts = 1 }
+            await #expect(throws: FamilyEndUnlisted.self) { try await m.phone.vault.endFamilyShare(row) }
+            #expect(m.server.lock.withLock { m.server.manage.ended }.count == 1)
+            #expect(try await Self.listed(m) == [digest])
+            let pending = FamilySharesPending.shared(for: m.me)
+            #expect(pending.of(m.family.workspaceId) == [FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id))])
+            #expect(try await m.phone.vault.retryPendingRemovals(try await Self.view(m)) == false)
+            #expect(try await Self.listed(m).isEmpty)
+            #expect(pending.of(m.family.workspaceId).isEmpty)
+        }
+
+        /*
+         * A link the server made whose digest the list couldn't take is a partial success, in the owner's words. Fails if
+         * it is said as a failure (or as anything else).
+         */
+        @Test func aShareTheListCouldntTakeIsSharedButSaidSo() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
+            _ = try await Self.view(m)
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            m.server.lock.withLock { m.server.manage.failDocumentPuts = 1 }
+            do {
+                _ = try await m.phone.vault.createLink(for: file, password: nil, expiresAt: nil)
+                Issue.record("said as nothing")
+            } catch let partly as FamilySharesUnlisted {
+                #expect(partly.localizedDescription == "Shared, but your family’s list of shares didn’t update, so a key change may end it. Share it again to fix it.")
+            }
+            #expect(m.server.lock.withLock { m.server.manage.linkPosts }.count == 1)
+        }
+
+        /*
+         * A list write names the key version it was sealed under. Refused `key-changed` once, the family is checked
+         * again and the write tried once more, and lands; refused twice, it is not tried a third time and the link is
+         * said as shared but unlisted. Fails if the key version isn't sent, or the refusal isn't followed by a check
+         * and one retry (or is retried for ever).
+         */
+        @Test func aListWriteRefusedForAKeyChangeChecksTheFamilyAndTriesOnce() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
+            _ = try await Self.view(m)
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            let rosters = "/api/groups/\(m.family.groupId)/rosters"
+
+            m.server.lock.withLock { m.server.manage.keyChangedPuts = 1 }
+            let checks = m.server.count(rosters)
+            _ = try await m.phone.vault.createLink(for: file, password: nil, expiresAt: nil)
+            let sent = m.server.lock.withLock { m.server.manage.putKeyVersions }
+            #expect(sent.count == 2)
+            #expect(sent.allSatisfy { $0 != nil }, "a list write without its key version")
+            #expect(m.server.count(rosters) > checks, "retried without checking the family again")
+            #expect(try await Self.listed(m).count == 1)
+
+            m.server.lock.withLock { m.server.manage.keyChangedPuts = 2; m.server.manage.putKeyVersions = [] }
+            await #expect(throws: FamilySharesUnlisted.self) { _ = try await m.phone.vault.createLink(for: file, password: nil, expiresAt: nil) }
+            #expect(m.server.lock.withLock { m.server.manage.putKeyVersions }.count == 2, "a second refusal was tried again")
+        }
+
+        /*
+         * An entry another device already took off: the end is done at once, with no write and nothing owed. Fails if
+         * it writes, or leaves a removal owed for a grant the list no longer holds.
+         */
+        @Test func anEntryAlreadyRemovedElsewhereCompletesTheEndWithNothingOwed() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, _, _) = try await Self.sharedFile(m)
+            let grant = FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id))
+            // Another device ended it first and took its entry off.
+            try await FamilySharesList.update(m.family.workspaceId, on: m.phone.vault, change: FamilySharesList.ending(grant))
+            #expect(try await Self.listed(m).isEmpty)
+            let writes = m.server.lock.withLock { m.server.manage.putKeyVersions.count }
+            let row = FamilyShareRow(id: link.id, workspaceId: m.family.workspaceId, nodeId: file.id, createdAt: link.createdAt, sharedBy: nil, hasPassword: false)
+            try await m.phone.vault.endFamilyShare(row)
+            #expect(m.server.lock.withLock { m.server.manage.putKeyVersions.count } == writes, "a list write for nothing")
+            #expect(FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).isEmpty)
+        }
+
+        /* Grace, pinned on this phone, to share with (she waits to join, so isn't in the family yet). */
+        static func grace(_ m: Managed) async throws -> ContactPin {
+            _ = try await m.phone.vault.addContact(email: FamilyManageTests.graceEmail)
+            return try #require(try await m.phone.vault.contacts().first { $0.userId.lowercased() == m.grace.userId.lowercased() })
+        }
+
+        /*
+         * A role change replaces the pair's entry in the same edit, and an end then leaves nothing of it, even when the
+         * server serves the statement from before the role change. Fails if the old record stays listed, or a stale
+         * statement keeps the current grant on the list.
+         */
+        @Test func aRoleChangeReplacesThePairAndAStaleStatementCantKeepItListed() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
+            _ = try await Self.view(m)
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            let grace = try await Self.grace(m)
+            let key = "\(file.id)/\(grace.userId.lowercased())"
+            func record(_ wire: [String: Any]) -> SharedWithMeView.Record {
+                SharedWithMeView.Record(statement: wire["statement"] as! String, signature: wire["signature"] as! String,
+                                        granterMlDsaPublicKey: wire["granterMlDsaPublicKey"] as! String)
+            }
+            _ = try await m.phone.vault.share(file, with: grace, role: "viewer")
+            _ = try await m.phone.vault.share(file, with: grace, role: "editor")
+            let history = m.server.lock.withLock { m.server.manage.recordHistory[key] ?? [] }
+            #expect(history.count == 2)
+            #expect(try await Self.listed(m) == [try shareRecordDigest(record: record(history[1]).signed)], "the old record stayed listed")
+
+            // The server serves the pre-role-change statement for the live share: the end still takes the grant off.
+            let served = try #require(try await m.phone.vault.shares(of: file).first)
+            let stale = FamilyShareRow(id: served.id, workspaceId: m.family.workspaceId, nodeId: file.id, role: "editor", createdAt: served.createdAt, sharedBy: nil,
+                                       grantee: .init(id: grace.userId, name: grace.name, email: grace.email), recordDigest: try shareRecordDigest(record: record(history[0]).signed),
+                                       record: record(history[0]))
+            try await m.phone.vault.endFamilyShare(stale)
+            #expect(try await Self.listed(m).isEmpty)
+            #expect(FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).isEmpty)
+        }
+
+        /*
+         * An item's key change that stopped after it started (route 25 still names it): a manager's device walks it to
+         * its end from the server's node and target, then goes on with the items due. Fails if a running item key change
+         * holds the folder back (nothing re-keyed), or is left unfinished.
+         */
+        @Test func anInterruptedItemKeyChangeIsResumedThenTheDueItemsGoOn() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            _ = try await m.phone.vault.children(of: m.family.rootId)
+            let folder = try await m.phone.vault.createFolder(in: m.family.rootId, name: "Trips")
+            let before = try #require(m.server.node(m.family.fileId)).keyEpoch
+            m.server.lock.withLock {
+                m.server.rotations.runs[m.family.fileId] = RotationStub.Run(id: UUID().uuidString.lowercased(), workspaceId: m.family.workspaceId,
+                                                                             target: before + 1, applied: [])
+                m.server.manage.due = [folder.id]
+            }
+            let view = try await Self.view(m)
+            #expect(view.areas.first?.itemWalkTarget?.nodeId == m.family.fileId)
+            let done = try await m.phone.sync.rekeyDueItems(view)
+            #expect(!m.server.running(m.family.fileId))
+            #expect(try #require(m.server.node(m.family.fileId)).keyEpoch == before + 1)
+            #expect(done[m.family.workspaceId.lowercased()]?.count == 2)
+            #expect(m.server.lock.withLock { m.server.manage.rotationStarts } == [folder.id])
+        }
+
+        /*
+         * The folder's top folder left due (the server refuses an item key change of it): a manager's iOS device replaces
+         * the folder's keys with the member list, a call on route 24 the family's chain accepts. Fails if nothing schedules
+         * it (an iOS-only family keeps the old key for good).
+         */
+        @Test func aDueTopFolderIsReplacedWithTheMemberList() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let view = try await Self.view(m)
+            let chain = m.server.lock.withLock { m.server.chain.count }
+            m.server.lock.withLock {
+                m.server.manage.due = [m.family.rootId]
+                m.server.manage.startAnswers[m.family.rootId] = (403, ["code": "forbidden", "message": "Only with the member list."])
+            }
+            let done = try await FamilyManageTests.quickly { try await m.phone.sync.rekeyDueItems(view) }
+            #expect(done[m.family.workspaceId.lowercased()] == [.top], "\(done)")
+            #expect(m.server.lock.withLock { m.server.manage.areaRotationCalls }.count == 1)
+            #expect(m.server.lock.withLock { m.server.chain.count } == chain + 1, "the Replace keys call didn't land")
+        }
+
+        /* A link of the file, as the rotation work route serves it to a walker: its sealed secret and its record. */
+        static func workLink(_ m: Managed, _ link: LinkView) throws -> [String: Any] {
+            let post = try #require(m.server.lock.withLock { m.server.manage.linkPosts }.first { $0["linkId"] as? String == link.id })
+            return ["id": link.id, "hasPassword": false, "secretEnvelope": post["secretEnvelope"] ?? NSNull(), "kdfVersion": Int(linkKdfVersion()),
+                    "record": post["record"] ?? NSNull()]
+        }
+
+        /* An item key change of the file running on the server, with the file's link served to the walk. */
+        static func fileRunWithLink(_ m: Managed, _ link: LinkView) throws -> WalkTarget {
+            let file = try #require(m.server.node(m.family.fileId))
+            let served = try Self.workLink(m, link)
+            m.server.lock.withLock {
+                m.server.rotations.runs[file.id] = RotationStub.Run(id: UUID().uuidString.lowercased(), workspaceId: m.family.workspaceId,
+                                                                     target: file.keyEpoch + 1, applied: [])
+                m.server.rotations.workLinks[file.id] = [served]
+            }
+            return WalkTarget(workspaceId: m.family.workspaceId, rotationId: nil, nodeId: file.id, targetEpoch: file.keyEpoch + 1)
+        }
+
+        /*
+         * A device that only walks moves its mark on: after a batch the server took, it keeps the mark the carry returns.
+         * Fails if the walker's mark stays where it was (a later replay of an older list would pass it).
+         */
+        @Test func aWalkerKeepsTheMarkItsCarryReturnsAfterAConfirmedBatch() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, link, _, _) = try await Self.sharedFile(m)
+            let marks = FamilySharesMarks.shared(for: m.me)
+            try Self.forgetMarks(m)
+            let carried = try await m.phone.vault.resumeItemRotation(try Self.fileRunWithLink(m, link))
+            #expect(carried.carried == 1, "the listed link wasn't carried")
+            #expect(try marks.read(m.family.workspaceId)?.seen.isEmpty == false, "the walker's mark didn't move")
+        }
+
+        /*
+         * A list that doesn't read (damaged, or sealed under another key) doesn't stall the walk: its shares end with the
+         * old key, and after the batch lands the list is written again, empty and signed here, over the version served.
+         * Fails if the walk stops on it, carries a share it can't judge, or leaves the unreadable list in place.
+         */
+        @Test func anUnreadableListEndsItsSharesAndIsWrittenAgainEmpty() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, link, _, _) = try await Self.sharedFile(m)
+            let held = try #require(m.server.document(m.family.workspaceId, "family-shares"))
+            m.server.storeDocument(m.family.workspaceId, "family-shares", version: held.version, envelope: try randomBytes(length: 120))
+            let carried = try await m.phone.vault.resumeItemRotation(try Self.fileRunWithLink(m, link))
+            #expect(carried.carried == 0 && carried.ended == 1)
+            // The manager is told why, after the counts (Android's CarryTally words).
+            #expect(FamilySharingWords.carried(carried) == ["0 shares kept.", "1 share ended.",
+                                                            "This folder’s list of shares couldn’t be checked, so its shares ended."])
+            // Nothing of the link went to the server with the batch: it ended with the old key.
+            let batch = try #require(m.server.sent("/api/drive/nodes/\(m.family.fileId)/rotation/nodes").last?["nodes"] as? [[String: Any]])
+            let rotated = try #require(batch.first { $0["id"] as? String == m.family.fileId }?["rotated"] as? [String: Any])
+            #expect((rotated["links"] as? [Any])?.isEmpty == true && (rotated["shares"] as? [Any])?.isEmpty == true)
+            #expect(m.server.document(m.family.workspaceId, "family-shares")?.version == held.version + 1)
+            #expect(try await Self.listed(m).isEmpty)
+            #expect(!m.server.running(m.family.fileId))
+        }
+
+        /*
+         * A share listed while a walk runs is judged by the list that names it: the list is read again for every batch.
+         * Fails if a later batch is judged by the list read before it changed (the share ended as not listed).
+         */
+        @Test func aLinkListedMidWalkIsCarriedByTheLaterBatch() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, _, _, _) = try await Self.sharedFile(m)
+            let trips = try await m.phone.vault.createFolder(in: m.family.rootId, name: "Trips")
+            _ = try await m.phone.vault.children(of: trips.id)
+            let inner = try await m.phone.vault.createFolder(in: trips.id, name: "Inner")
+            let tripsRow = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == trips.id })
+            let innerRow = try #require(try await m.phone.vault.children(of: trips.id).first { $0.id == inner.id })
+            let tripsLink = try await m.phone.vault.createLink(for: tripsRow, password: nil, expiresAt: nil).link
+            // Inner's link is made, but its list write fails: not listed when the walk begins.
+            m.server.lock.withLock { m.server.manage.failDocumentPuts = 1 }
+            await #expect(throws: FamilySharesUnlisted.self) { _ = try await m.phone.vault.createLink(for: innerRow, password: nil, expiresAt: nil) }
+            let innerPost = try #require(m.server.lock.withLock { m.server.manage.linkPosts }.last)
+            let innerLink = try #require(innerPost["linkId"] as? String)
+            let innerWire = try #require(innerPost["record"] as? [String: Any])
+            let innerRecord = SignedShareRecord(statement: innerWire["statement"] as! String, signature: innerWire["signature"] as! String,
+                                                granterMlDsaPublicKey: innerWire["granterMlDsaPublicKey"] as! String)
+            // The list with Inner's link on it, made now and served from between the walk's two batches.
+            let read = try await m.phone.vault.readList(m.family.workspaceId)
+            var entries = try await m.phone.vault.checkList(m.family.workspaceId, json: read.json)
+            entries.append(FamilyListEntry(digest: try shareRecordDigest(record: innerRecord), nodeId: inner.id.lowercased(), grantee: try linkGrantee(linkId: innerLink)))
+            let signed = try await m.phone.vault.signList(m.family.workspaceId, current: read.json, entries: entries)
+            let sealed = try m.phone.vault.areaLedger.sealDocument(workspaceId: m.family.workspaceId, kind: "family-shares", version: UInt64(read.version + 1),
+                                                                   json: signed.document)
+            final class Once: @unchecked Sendable { var done = false }
+            let once = Once()
+            let server = m.server
+            let workspace = m.family.workspaceId
+            let version = read.version + 1
+            let tripsNode = try #require(m.server.node(trips.id))
+            // Read before the lock is taken (workLink takes it too; NSLock doesn't nest).
+            let tripsServed = try Self.workLink(m, tripsLink)
+            m.server.lock.withLock {
+                server.rotations.runs[trips.id] = RotationStub.Run(id: UUID().uuidString.lowercased(), workspaceId: workspace, target: tripsNode.keyEpoch + 1, applied: [])
+                server.rotations.rotationBatch = 1
+                server.rotations.workLinks[trips.id] = [tripsServed]
+                server.rotations.workLinks[inner.id] = [["id": innerLink, "hasPassword": false, "secretEnvelope": innerPost["secretEnvelope"] ?? NSNull(),
+                                                         "kdfVersion": Int(linkKdfVersion()), "record": innerWire]]
+                server.rotations.beforeRotationSend = { ids in
+                    guard !once.done, ids.contains(trips.id) else { return }
+                    once.done = true
+                    server.storeDocument(workspace, "family-shares", version: version, envelope: sealed.envelope)
+                }
+            }
+            let carried = try await m.phone.vault.resumeItemRotation(WalkTarget(workspaceId: workspace, rotationId: nil, nodeId: trips.id, targetEpoch: tripsNode.keyEpoch + 1))
+            #expect(carried.carried == 2, "Inner's link, listed between the batches, was ended")
+            #expect(carried.ended == 0)
+        }
+
+        /*
+         * The list can't be read between two batches (the server is down): the walk stops there, to be tried again, and no
+         * share is judged without it. The next walk carries what was left. Fails if it goes on without the list, or ends a
+         * share or link.
+         */
+        @Test func aFailedListReadBetweenBatchesStopsTheWalkAndEndsNothing() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.sharedFile(m)
+            let trips = try await m.phone.vault.createFolder(in: m.family.rootId, name: "Trips")
+            _ = try await m.phone.vault.children(of: trips.id)
+            let inner = try await m.phone.vault.createFolder(in: trips.id, name: "Inner")
+            let tripsLink = try await m.phone.vault.createLink(for: try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == trips.id }),
+                                                               password: nil, expiresAt: nil).link
+            let innerLink = try await m.phone.vault.createLink(for: try #require(try await m.phone.vault.children(of: trips.id).first { $0.id == inner.id }),
+                                                               password: nil, expiresAt: nil).link
+            let before = try await Self.listed(m)
+            let (tripsServed, innerServed) = (try Self.workLink(m, tripsLink), try Self.workLink(m, innerLink))
+            let epoch = try #require(m.server.node(trips.id)).keyEpoch + 1
+            let server = m.server
+            m.server.lock.withLock {
+                server.rotations.runs[trips.id] = RotationStub.Run(id: UUID().uuidString.lowercased(), workspaceId: m.family.workspaceId, target: epoch, applied: [])
+                server.rotations.rotationBatch = 1
+                server.rotations.workLinks = [trips.id: [tripsServed], inner.id: [innerServed]]
+                server.rotations.beforeRotationSend = { ids in
+                    if ids.contains(trips.id) { server.lock.withLock { server.manage.failDocumentGets = 1 } }
+                }
+            }
+            let target = WalkTarget(workspaceId: m.family.workspaceId, rotationId: nil, nodeId: trips.id, targetEpoch: epoch)
+            do {
+                _ = try await m.phone.vault.resumeItemRotation(target)
+                Issue.record("the walk went on")
+            } catch {
+                #expect(FamilySync.transient(error), "\(error)")
+            }
+            #expect(m.server.rotationBatches == [[trips.id]], "a batch was sent without the list")
+            #expect(m.server.running(trips.id))
+            #expect(try await Self.listed(m) == before)
+            let carried = try await m.phone.vault.resumeItemRotation(target)
+            #expect(carried == FamilyCarryTotals(carried: 1))
+            #expect(!m.server.running(trips.id))
+        }
+
+        /*
+         * The app stopped while the list write of an end is on its way: what is on disk as the write reaches the server is
+         * all a relaunch has, and it owes the removal. Fails if the removal is kept only once the write has failed (a write
+         * that never returns would leave the ended grant listed for good).
+         */
+        @Test func anEndOwesItsRemovalBeforeTheListWriteIsSent() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, _, _) = try await Self.sharedFile(m)
+            final class Seen: @unchecked Sendable { var owed: [FamilyGrant]? }
+            let seen = Seen()
+            let (user, workspace) = (m.me, m.family.workspaceId)
+            m.server.beforeDocumentPut = { seen.owed = FamilySharesPending.shared(for: user).of(workspace) }
+            let row = FamilyShareRow(id: link.id, workspaceId: workspace, nodeId: file.id, createdAt: link.createdAt, sharedBy: nil, hasPassword: false)
+            try await m.phone.vault.endFamilyShare(row)
+            #expect(seen.owed == [FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id))])
+            // This one did return: nothing is owed any more.
+            #expect(FamilySharesPending.shared(for: user).of(workspace).isEmpty)
+        }
+
+        /* The family's file shared with Grace, as the sheet shows it and as the managers' list does. */
+        static func sharedWithGrace(_ m: Managed) async throws -> (file: Opened, share: ShareView, row: FamilyShareRow) {
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
+            _ = try await Self.view(m)
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            _ = try await m.phone.vault.share(file, with: try await Self.grace(m), role: "viewer")
+            let share = try #require(try await m.phone.vault.shares(of: file).first)
+            #expect(try await Self.listed(m).count == 1)
+            return (file, share, FamilyShareRow(id: share.id, workspaceId: m.family.workspaceId, nodeId: file.id, role: share.role, createdAt: share.createdAt, sharedBy: nil,
+                                                grantee: .init(id: share.grantee.id, name: share.grantee.name, email: share.grantee.email)))
+        }
+
+        /*
+         * An End that landed but whose answer was lost, pressed again: the server says it has ended, so the End is done, from
+         * the share sheet and from the managers' list alike. The entry leaves the list and the item gets new keys. Fails if
+         * the second press is said as an error (the ended grant stays listed, the item on keys it opened).
+         */
+        @Test(arguments: [false, true])
+        func endingAgainAfterALostAnswerIsDone(fromTheManagersList: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, share, row) = try await Self.sharedWithGrace(m)
+            func end() async throws {
+                if fromTheManagersList { try await m.phone.vault.endFamilyShare(row) } else { try await m.phone.vault.revokeShare(share, for: file) }
+            }
+            m.server.lock.withLock { m.server.manage.loseEndAnswers = 1 }
+            await #expect(throws: DriveAPIError.self) { try await end() }
+            #expect(try await Self.listed(m).count == 1)
+            #expect(m.server.lock.withLock { m.server.manage.rotationStarts }.isEmpty)
+            try await end()
+            #expect(try await Self.listed(m).isEmpty)
+            #expect(m.server.lock.withLock { m.server.manage.rotationStarts } == [file.id])
+            #expect(FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).isEmpty)
+        }
+
+        /*
+         * The same loss with nobody pressing End again (the share is gone from every screen): the next family check takes the
+         * entry off. Fails if a lost answer owes nothing, which leaves the ended grant listed for good.
+         */
+        @Test func aLostEndAnswerIsFinishedByTheNextFamilyCheck() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, _, row) = try await Self.sharedWithGrace(m)
+            m.server.lock.withLock { m.server.manage.loseEndAnswers = 1 }
+            await #expect(throws: DriveAPIError.self) { try await m.phone.vault.endFamilyShare(row) }
+            #expect(try await m.phone.vault.retryPendingRemovals(try await Self.view(m)) == false)
+            #expect(try await Self.listed(m).isEmpty)
+        }
+
+        /*
+         * A refused End ended nothing: not found (no access, an id the server never had, an older server), forbidden, too
+         * many requests, or shared again since (`conflict`: the share this phone shows is gone, its replacement live). The
+         * server's words are what is said. Fails if any is taken for an ended share, or owes a removal (a live share would
+         * leave the list, and end at the next key change).
+         */
+        @Test(arguments: [(404, "not-found"), (403, "forbidden"), (429, "limited"), (409, "conflict")])
+        func aRefusedEndLeavesTheListAloneAndOwesNothing(status: Int, code: String) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, _, row) = try await Self.sharedWithGrace(m)
+            let before = try await Self.listed(m)
+            let writes = m.server.lock.withLock { () -> Int in
+                m.server.manage.endRefusal = (status, ["code": code, "message": "Refused."])
+                return m.server.manage.putKeyVersions.count
+            }
+            do {
+                try await m.phone.vault.endFamilyShare(row)
+                Issue.record("not refused")
+            } catch {
+                #expect(error is DriveAPIError)
+                #expect(ErrorWords.say(error) == "Refused.")
+            }
+            #expect(FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).isEmpty)
+            #expect(try await m.phone.vault.retryPendingRemovals(try await Self.view(m)) == false)
+            #expect(try await Self.listed(m) == before)
+            #expect(m.server.lock.withLock { m.server.manage.putKeyVersions.count } == writes)
+            #expect(m.server.lock.withLock { m.server.manage.rotationStarts }.isEmpty)
+        }
+
+        /* No answer, a timeout, a failing server and an answer that doesn't read may all have ended it. Fails if one owes nothing. */
+        @Test func onlyAnEndWithNoDefiniteAnswerMayHaveLanded() {
+            let unread = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: ""))
+            for error: Error in [DriveAPIError.transport("lost"), CancellationError(), unread, DriveAPIError.server(408, ""), DriveAPIError.server(500, ""), DriveAPIError.server(503, "")] {
+                #expect(Vault.endMayHaveLanded(error), "\(error)")
+            }
+            for error: Error in [DriveAPIError.notFound(""), DriveAPIError.forbidden(""), DriveAPIError.held(""), DriveAPIError.notAuthenticated(), DriveAPIError.server(400, ""),
+                                 DriveAPIError.server(429, ""), FamilyWriteError.notOpen] {
+                #expect(!Vault.endMayHaveLanded(error), "\(error)")
+            }
+        }
+
+        /* As a phone that never read this folder's list. */
+        static func forgetMarks(_ m: Managed) throws {
+            let file = FamilySharesMarks.shared(for: m.me).folder.appendingPathComponent("\(m.me.lowercased()).family-shares.json")
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        }
+
+        /* The next list after `json` holding `entries`, as a member of the family signs and seals it now, at document version `version`. */
+        static func nextList(_ m: Managed, after json: String?, _ entries: [FamilyListEntry], version: Int) async throws -> (json: String, envelope: Data) {
+            let signed = try await m.phone.vault.signList(m.family.workspaceId, current: json, entries: entries)
+            return (signed.document, try m.phone.vault.areaLedger.sealDocument(workspaceId: m.family.workspaceId, kind: "family-shares", version: UInt64(version),
+                                                                              json: signed.document).envelope)
+        }
+
+        /* The row a device that just read `json` holds of it. */
+        static func seen(_ m: Managed, _ json: String) async throws -> FamilySharesMark {
+            try m.phone.vault.areaLedger.familySharesCheck(workspaceId: m.family.workspaceId, document: json, rosters: try await m.phone.vault.servedRosters(of: m.family.workspaceId), mark: nil).mark
+        }
+
+        /*
+         * Two items of the family folder, each with a link: `first` (this account's own) and `second`, made by Grace, who has left
+         * the family since; the folder's key change of that removal runs, handing out one item at a time, `first` first. The
+         * list before the removal holds both, and is no longer sealed or served: each test says what is.
+         */
+        struct Departed {
+            let target: WalkTarget
+            let first: FamilyListEntry
+            let second: FamilyListEntry
+            let list: String
+        }
+
+        static func departed(_ m: Managed, secretOpens: Bool = true,
+                             whileListed: ((_ envelope: Data, _ version: Int) async throws -> Void)? = nil) async throws -> Departed {
+            let f = m.family
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            m.server.put(f.docs)
+            _ = try await Self.view(m)
+            let (mine, hers) = f.docs.id < f.file.id ? (f.docs, f.file) : (f.file, f.docs)
+            let herKey = hers.id == f.file.id ? f.fileKey : f.docsKey
+
+            // Grace's own device: the family as her settings' pin vouches for it, and the folder opened with her grant.
+            let (grace, rosters) = (m.grace, m.server.lock.withLock { m.server.chain })
+            let chain = try m.server.lock.withLock { try m.server.creatorChain() }
+            let head = chain.roster().rosterVersion
+            let grant = try areaGrantSeal(
+                workspaceKey: f.areaKey,
+                ctx: AreaGrantContext(groupId: f.groupId, workspaceId: f.workspaceId, workspaceKeyVersion: 1, granteeUserId: grace.userId, granteeKeyVersion: grace.keys.keyVersion,
+                                      granterUserId: f.creator.userId, rosterVersion: head, rosterDigest: chain.rosterDigest()),
+                chain: chain, areaIdSeed: f.workspaceSeed, granteeKemPublicKey: try base64urlDecode(value: grace.keys.kemPublicKey!), granter: f.creator.keys)
+            let link = try newId(kind: .link, scopeId: f.workspaceId).id
+            let (firstKeys, signerKeys, hersNode) = (try f.firstKeys, try f.signerKeys, hers)
+            let record = try await onLargeStack { () -> SignedShareRecord in
+                let ledger = AreaLedger()
+                try ledger.openAccount(userId: grace.userId, signingPublicKey: try base64urlDecode(value: grace.keys.signingPublicKey), accountKey: grace.root)
+                guard case .accepted(let hersChain) = try acceptRosters(groupId: f.groupId, firstKeys: firstKeys, anchor: .created, pins: [], rosters: rosters, successions: [],
+                                                                        mlDsaKeys: signerKeys, me: grace.own, cache: nil) else { throw FamilyFailure(message: "Grace's chain didn't accept") }
+                var settings = Settings()
+                settings.setGroupPin(f.groupId, try pinAfter(pins: [], chain: hersChain, checkedAt: "2026-12-01T09:00:00.000Z"))
+                let key = try settingsKeyCreate(userId: grace.userId, accountKey: grace.root)
+                try ledger.useSettingsEnvelope(userId: grace.userId, keyEnvelope: key.envelope,
+                                               settingsEnvelope: try settingsSeal(userId: grace.userId, settingsKey: key.key, settingsVersion: 1, json: try settings.json()))
+                guard case .accepted = try ledger.acceptServed(me: grace.own, groupId: f.groupId, record: nil,
+                                                               served: ServedChain(after: 0, firstKeys: firstKeys, rosters: rosters, successions: [], signerKeys: signerKeys),
+                                                               guard: .absent, checkedAt: "2026-12-01T09:00:00.000Z") else { throw FamilyFailure(message: "Grace's device didn't accept") }
+                _ = try ledger.openFamilyArea(
+                    groupId: f.groupId,
+                    area: ServedArea(workspaceId: f.workspaceId, idSeed: f.workspaceSeed, servedVersion: 1,
+                                     grant: ServedAreaGrant(envelope: grant, workspaceKeyVersion: 1, granteeKeyVersion: grace.keys.keyVersion, granterUserId: f.creator.userId,
+                                                            rosterVersion: head, rosterDigest: chain.rosterDigest(),
+                                                            granterMlDsaPublicKey: try base64urlDecode(value: f.creator.keys.mlDsaPublicKey!),
+                                                            granterHistory: SignerHistory(served: f.creator.served, links: []), holder: grace.envelope),
+                                     selfGrant: nil),
+                    accountKeyVersion: 1)
+                _ = try ledger.openListedNode(workspaceId: f.workspaceId, node: try f.root.servedKey())
+                _ = try ledger.openListedNode(workspaceId: f.workspaceId, node: try hersNode.servedKey())
+                return try ledger.familyShareRecord(workspaceId: f.workspaceId, nodeId: hersNode.id, grantee: .link(linkId: link), role: .viewer, granter: grace.keys)
+            }
+            let made = try linkCreate(ctx: LinkContext(workspaceId: f.workspaceId, nodeId: hers.id, keyEpoch: hers.keyEpoch, linkId: link), nodeKey: herKey, password: nil)
+            let hersServed: [String: Any] = ["id": link, "hasPassword": false, "secretEnvelope": secretOpens ? made.secretEnvelope : base64urlEncode(bytes: Data(repeating: 7, count: 92)),
+                                             "kdfVersion": Int(linkKdfVersion()), "record": Vault.wire(record)]
+            let myRow = try #require(try await m.phone.vault.children(of: f.rootId).first { $0.id == mine.id })
+            let myLink = try await m.phone.vault.createLink(for: myRow, password: nil, expiresAt: nil).link
+            let read = try await m.phone.vault.readList(f.workspaceId)
+            let first = try #require(try await m.phone.vault.checkList(f.workspaceId, json: read.json).first)
+            let second = FamilyListEntry(digest: try shareRecordDigest(record: record), nodeId: hers.id, grantee: try linkGrantee(linkId: link))
+            let (list, sealed) = try await Self.nextList(m, after: read.json, [first, second], version: read.version + 1)
+            try await whileListed?(sealed, read.version + 1)
+
+            // She is removed: the folder's keys change, and what is under the top folder waits for this walk.
+            try m.server.replaceKeys(leaving: grace.userId)
+            let myServed = try Self.workLink(m, myLink)
+            m.server.lock.withLock {
+                m.server.rotations.rotationBatch = 1
+                m.server.rotations.workLinks = [mine.id: [myServed], hers.id: [hersServed]]
+            }
+            #expect(try await Self.view(m).members.allSatisfy { $0.userId != grace.userId })
+            return Departed(target: WalkTarget(workspaceId: f.workspaceId, rotationId: nil, nodeId: f.rootId, targetEpoch: 100), first: first, second: second, list: list)
+        }
+
+        /*
+         * Reading the same list twice never revives a departed person's ended share. This phone last saw the list without
+         * Grace's link, never saw one from before she left, and is served one two versions on, signed by a member, that holds it
+         * again: a list past a gap can't bring it back. Every batch is judged so, though the first one's answer moves this
+         * phone's mark to that very list. Fails if a later batch is judged by the mark the first moved.
+         */
+        @Test func aDepartedPersonsEndedShareIsNotRevivedByReadingTheListTwice() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let d = try await Self.departed(m)
+            let ended = try await Self.nextList(m, after: d.list, [d.first], version: 10)
+            let between = try await Self.nextList(m, after: ended.json, [d.first], version: 11)
+            let fork = try await Self.nextList(m, after: between.json, [d.first, d.second], version: 12)
+            try Self.forgetMarks(m)
+            try FamilySharesMarks.shared(for: m.me).write(m.family.workspaceId, try await Self.seen(m, ended.json), seen: true)
+            m.server.storeDocument(m.family.workspaceId, "family-shares", version: 12, envelope: fork.envelope)
+            let totals = try await m.phone.vault.walkFamilyFolder(d.target, progress: { _ in }, checkStop: {})
+            #expect(m.server.rotationBatches == [[d.first.nodeId], [d.second.nodeId]])
+            #expect(totals == FamilyCarryTotals(carried: 1, ended: 1), "Grace's ended link was sealed the new key")
+        }
+
+        /*
+         * The report counts a departed person's shares only where they are kept. Grace's link is listed and this phone never saw
+         * a list from before she left, so it is kept and counted; with a secret that no longer opens it can't be sealed
+         * again, and is neither. Fails if an ended one is said to be among those kept.
+         */
+        @Test(arguments: [true, false])
+        func aDepartedPersonsLinkIsCountedOnlyWhenKept(secretOpens: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let d = try await Self.departed(m, secretOpens: secretOpens)
+            let list = try await Self.nextList(m, after: d.list, [d.first, d.second], version: 10)
+            try Self.forgetMarks(m)
+            m.server.storeDocument(m.family.workspaceId, "family-shares", version: 10, envelope: list.envelope)
+            let totals = try await m.phone.vault.walkFamilyFolder(d.target, progress: { _ in }, checkStop: {})
+            #expect(totals == (secretOpens ? FamilyCarryTotals(carried: 2, fromRemoved: 1) : FamilyCarryTotals(carried: 1, ended: 1)))
+            let sent = try #require(m.server.sent("/api/drive/nodes/\(m.family.rootId)/rotation/nodes").last?["nodes"] as? [[String: Any]])
+            let rotated = try #require(sent.first?["rotated"] as? [String: Any])
+            #expect((rotated["links"] as? [Any])?.count == (secretOpens ? 1 : 0))
+            #expect((rotated["unsealableLinks"] as? [Any])?.count == (secretOpens ? 0 : 1))
+            // Sealed twice, the item's key is the one sent: it opens under it.
+            let listed = try await m.phone.vault.children(of: m.family.rootId).first { $0.id == d.second.nodeId }
+            #expect(listed?.node.keyEpoch == 100)
+        }
+
+        /* The same family, this account managing nothing in it. */
+        static func asPlainMember(_ view: FamilyView, _ me: String) -> FamilyView {
+            FamilyView(groupId: view.groupId, rosterVersion: view.rosterVersion, rosterDigest: view.rosterDigest, groupKeyVersion: view.groupKeyVersion,
+                       members: view.members.filter { $0.userId.lowercased() != me.lowercased() }, areas: view.areas, recordReset: view.recordReset,
+                       ownEntryWrong: view.ownEntryWrong, ownEntryBehind: view.ownEntryBehind, foreign: view.foreign)
+        }
+
+        /* This phone's mark of the family folder, at its newest. */
+        static func newestSeen(_ m: Managed) throws -> SeenList? { try FamilySharesMarks.shared(for: m.me).read(m.family.workspaceId)?.seen.last }
+
+        /*
+         * Grace shares after this phone last read the folder's list, and is removed on another device. The family check this
+         * phone made in between saw it listed while she was in the family, so this phone's walk carries it. Fails if a check
+         * reads no list, a plain member's included (any member's phone may walk): everything she shared since the last read
+         * ends, though shares outlive their maker.
+         */
+        @Test(arguments: [true, false])
+        func whatAFamilyCheckSawListedOutlivesItsMaker(manager: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let d = try await Self.departed(m, whileListed: { envelope, version in
+                m.server.storeDocument(m.family.workspaceId, "family-shares", version: version, envelope: envelope)
+                let view = try await Self.view(m)
+                _ = try await m.phone.sync.rekeyDueItems(manager ? view : Self.asPlainMember(view, m.me))
+            })
+            // The removal sealed the same list again under the folder's new key.
+            let sealed = try await m.phone.vault.areaLedger.sealDocument(workspaceId: m.family.workspaceId, kind: "family-shares", version: 10, json: d.list)
+            m.server.storeDocument(m.family.workspaceId, "family-shares", version: 10, envelope: sealed.envelope)
+            let totals = try await m.phone.vault.walkFamilyFolder(d.target, progress: { _ in }, checkStop: {})
+            // Seen while she was in the family, so there is nothing for a manager to check: `fromRemoved` counts only what wasn't.
+            #expect(totals == FamilyCarryTotals(carried: 2), "what Grace shared ended with her")
+        }
+
+        /*
+         * A check moves the mark to the list as it is, except while someone has left and isn't marked left yet (or that can't
+         * be asked): what they list from then on isn't taken as seen. Fails if the mark moves then, or stays once nobody is.
+         */
+        @Test func aFamilyCheckSeesTheListUnlessSomeoneWhoLeftIsNotMarkedSo() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.sharedFile(m)
+            let before = try #require(try Self.newestSeen(m))
+            let read = try await m.phone.vault.readList(m.family.workspaceId)
+            let next = try await Self.nextList(m, after: read.json, [], version: read.version + 1)
+            m.server.storeDocument(m.family.workspaceId, "family-shares", version: read.version + 1, envelope: next.envelope)
+            let view = try await Self.view(m)
+            m.server.lock.withLock { m.server.dueMarkLeft = [m.grace.userId.lowercased()] }
+            _ = try await m.phone.sync.rekeyDueItems(view)
+            #expect(try Self.newestSeen(m) == before)
+            m.server.lock.withLock { m.server.dueMarkLeft = [] }
+            _ = try await m.phone.sync.rekeyDueItems(view)
+            #expect(try Self.newestSeen(m)?.listVersion == before.listVersion + 1)
+        }
+
+        /*
+         * This phone shares something itself while Grace has left unmarked, so it reads and signs the list she added to. That
+         * moves its mark's version, and her late record is not seen for it: the walk after she is marked left ends that share.
+         * One a family check had seen listed before is carried, the phone's own edit since taking nothing from it. Fails if
+         * an edit counts what it read as seen (whoever her record names gets the folder's next key), or forgets what was.
+         */
+        @Test(arguments: [false, true])
+        func anEditCountsNothingItReadAsSeen(seenBefore: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            var json: String?
+            let d = try await Self.departed(m, whileListed: { envelope, version in
+                let view = try await Self.view(m)
+                // The list without hers, seen whole.
+                _ = try await m.phone.sync.rekeyDueItems(view)
+                #expect(try Self.newestSeen(m)?.records?.count == 1)
+                m.server.storeDocument(m.family.workspaceId, "family-shares", version: version, envelope: envelope)
+                if seenBefore { _ = try await m.phone.sync.rekeyDueItems(view) }
+                m.server.lock.withLock { m.server.departed = [m.grace.userId.lowercased()] }
+                let docs = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.docs.id })
+                _ = try await m.phone.vault.createLink(for: docs, password: nil, expiresAt: nil)
+                json = try await m.phone.vault.readList(m.family.workspaceId).json
+            })
+            let list = try #require(json)
+            #expect(try await Self.seen(m, list).seen.last?.listVersion == (try Self.newestSeen(m))?.listVersion, "the edit didn't move the mark")
+            let sealed = try await m.phone.vault.areaLedger.sealDocument(workspaceId: m.family.workspaceId, kind: "family-shares", version: 10, json: list)
+            m.server.storeDocument(m.family.workspaceId, "family-shares", version: 10, envelope: sealed.envelope)
+            #expect(try await m.phone.vault.walkFamilyFolder(d.target, progress: { _ in }, checkStop: {})
+                == (seenBefore ? FamilyCarryTotals(carried: 2) : FamilyCarryTotals(carried: 1, ended: 1)))
+        }
+
+        /*
+         * A check that reads the version an edit already moved the mark to still sees the list whole: the core hands that row
+         * back as it is. Fails if the edit's own share never counts as seen (it would end with whoever made it).
+         */
+        @Test func aCheckSeesWholeWhatAnEditAlreadyMovedTo() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, _, first, _) = try await Self.sharedFile(m)
+            _ = try await m.phone.sync.rekeyDueItems(try await Self.view(m))
+            _ = try await m.phone.vault.createLink(for: file, password: nil, expiresAt: nil)
+            let moved = try #require(try Self.newestSeen(m))
+            #expect(moved.records == [first])
+            _ = try await m.phone.sync.rekeyDueItems(try await Self.view(m))
+            let seen = try #require(try Self.newestSeen(m))
+            #expect(seen.listVersion == moved.listVersion)
+            #expect(try await Set(seen.records ?? []) == Set(Self.listed(m)) && seen.records?.count == 2)
+        }
+
+        /*
+         * Grace left, the member list doesn't say so yet, and the server presents a list with a record she added since. A
+         * check keeps no mark of it, whether the server says who is due (a manager), or only no longer lists her (a member),
+         * or she left while the lists were read, or the second look gets no answer; so the walk after she is marked left ends
+         * that share. Fails if the mark is kept on any of them: the walk would hand whoever it names the folder's next key.
+         */
+        @Test(arguments: ["due", "not listed", "left meanwhile", "no second answer"])
+        func whatSomeoneListsAfterLeavingIsNeverTakenAsSeen(how: String) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let grace = m.grace.userId.lowercased()
+            var (before, after): (SeenList?, SeenList?) = (nil, nil)
+            let d = try await Self.departed(m, whileListed: { envelope, version in
+                let view = try await Self.view(m)
+                before = try Self.newestSeen(m)
+                let server = m.server
+                server.storeDocument(m.family.workspaceId, "family-shares", version: version, envelope: envelope)
+                server.lock.withLock {
+                    server.details = 0
+                    switch how {
+                    case "due": server.dueMarkLeft = [grace]
+                    case "not listed": server.departed = [grace]
+                    case "left meanwhile": server.beforeDetail = { look in if look == 2 { server.lock.withLock { server.departed = [grace] } } }
+                    default: server.beforeDetail = { look in if look == 2 { server.lock.withLock { server.detailFails = true } } }
+                    }
+                }
+                _ = try await m.phone.sync.rekeyDueItems(how == "due" ? view : Self.asPlainMember(view, m.me))
+                server.lock.withLock { server.beforeDetail = nil; server.detailFails = false; server.dueMarkLeft = [] }
+                after = try Self.newestSeen(m)
+            })
+            #expect(after == before)
+            let sealed = try await m.phone.vault.areaLedger.sealDocument(workspaceId: m.family.workspaceId, kind: "family-shares", version: 10, json: d.list)
+            m.server.storeDocument(m.family.workspaceId, "family-shares", version: 10, envelope: sealed.envelope)
+            #expect(try await m.phone.vault.walkFamilyFolder(d.target, progress: { _ in }, checkStop: {}) == FamilyCarryTotals(carried: 1, ended: 1))
+        }
+
+        /*
+         * Both looks at who is in the family, and each list, are held to the member list the check accepted. While the lists
+         * are read, Grace leaves and another check here accepts the list marking her left; or she leaves and is let back in;
+         * or the list itself is checked against one accepted since, whatever the server says of its version. Then nothing is
+         * kept. Fails if the second look goes by whatever is accepted by then: all agree again, and what she listed after
+         * leaving counts as seen before it.
+         */
+        @Test(arguments: ["marked left meanwhile", "let back in", "another list accepted"])
+        func aReadCountsOnlyUnderTheMemberListItWasAskedAbout(how: String) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (server, workspace) = (m.server, m.family.workspaceId)
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            _ = try await Self.sharedFile(m)
+            let view = try await Self.view(m)
+            _ = try await m.phone.sync.rekeyDueItems(view)
+            let before = try #require(try Self.newestSeen(m))
+            let read = try await m.phone.vault.readList(workspace)
+            let next = try await Self.nextList(m, after: read.json, [], version: read.version + 1)
+            server.storeDocument(workspace, "family-shares", version: read.version + 1, envelope: next.envelope)
+
+            let group = "/api/groups/\(m.family.groupId)"
+            let looks = ArchiveSessionsTests.Counter()
+            let onList = how == "another list accepted"
+            server.lock.withLock {
+                server.holds = { request in
+                    guard request.httpMethod == "GET", let path = request.url?.path else { return false }
+                    return onList ? path.hasSuffix("/documents/family-shares") : path == group && looks.next() == 2
+                }
+            }
+            let check = Task { try await m.phone.sync.rekeyDueItems(view) }
+            try #require(await server.arrived(), "the request this holds was never sent")
+            switch how {
+            case "marked left meanwhile":
+                try server.replaceKeys(leaving: m.grace.userId)
+                #expect(try await Self.view(m).rosterVersion == view.rosterVersion + 1)
+            case "let back in":
+                try server.creatorChangesTheList()
+                try server.creatorChangesTheList()
+            default:
+                try server.creatorChangesTheList()
+                #expect(try await Self.view(m).rosterVersion == view.rosterVersion + 1)
+                // Said to be the one asked about still.
+                server.lock.withLock { server.headVersion = Int(view.rosterVersion) }
+            }
+            server.heldRelease.signal()
+            _ = try await check.value
+            #expect(try Self.newestSeen(m) == before)
+        }
+
+        /* A list that can't be read stops nothing: the check ends as it would have, its mark as it was. Fails if it throws. */
+        @Test(arguments: [true, false])
+        func aListThatCantBeReadDoesNotStopTheFamilyCheck(unreadable: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.sharedFile(m)
+            let before = try Self.newestSeen(m)
+            let view = try await Self.view(m)
+            if unreadable {
+                m.server.storeDocument(m.family.workspaceId, "family-shares", version: 9, envelope: Data(repeating: 7, count: 120))
+            } else {
+                m.server.lock.withLock { m.server.manage.failDocumentGets = 1 }
+            }
+            #expect(try await m.phone.sync.rekeyDueItems(view).isEmpty)
+            #expect(try Self.newestSeen(m) == before)
+        }
+
+        /* Two folders, one in the other, each with a link of this account's; the outer's key change runs an item at a time. */
+        struct Nested {
+            let outer: FamilyListEntry
+            let inner: FamilyListEntry
+            let target: WalkTarget
+            let json: String
+            let version: Int
+        }
+
+        static func nested(_ m: Managed) async throws -> Nested {
+            _ = try await Self.sharedFile(m)
+            let trips = try await m.phone.vault.createFolder(in: m.family.rootId, name: "Trips")
+            _ = try await m.phone.vault.children(of: trips.id)
+            let inner = try await m.phone.vault.createFolder(in: trips.id, name: "Inner")
+            let tripsLink = try await m.phone.vault.createLink(for: try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == trips.id }),
+                                                               password: nil, expiresAt: nil).link
+            let innerLink = try await m.phone.vault.createLink(for: try #require(try await m.phone.vault.children(of: trips.id).first { $0.id == inner.id }),
+                                                               password: nil, expiresAt: nil).link
+            let read = try await m.phone.vault.readList(m.family.workspaceId)
+            let entries = try await m.phone.vault.checkList(m.family.workspaceId, json: read.json)
+            let (tripsServed, innerServed) = (try Self.workLink(m, tripsLink), try Self.workLink(m, innerLink))
+            let epoch = try #require(m.server.node(trips.id)).keyEpoch + 1
+            m.server.lock.withLock {
+                m.server.rotations.runs[trips.id] = RotationStub.Run(id: UUID().uuidString.lowercased(), workspaceId: m.family.workspaceId, target: epoch, applied: [])
+                m.server.rotations.rotationBatch = 1
+                m.server.rotations.workLinks = [trips.id: [tripsServed], inner.id: [innerServed]]
+            }
+            return Nested(outer: try #require(entries.first { $0.nodeId == trips.id }), inner: try #require(entries.first { $0.nodeId == inner.id }),
+                          target: WalkTarget(workspaceId: m.family.workspaceId, rotationId: nil, nodeId: trips.id, targetEpoch: epoch),
+                          json: try #require(read.json), version: read.version)
+        }
+
+        /*
+         * Between two batches the server serves an older list than one this phone has read since: the walk stops there, and the
+         * item the older list doesn't name is neither re-keyed nor its link ended. Fails if a batch is held only to the mark
+         * the walk began from, which the older list still passes.
+         */
+        @Test func anOlderListServedMidWalkStopsItAndEndsNothing() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let n = try await Self.nested(m)
+            let older = try await Self.nextList(m, after: n.json, [n.outer], version: n.version + 1)
+            let newer = try await Self.nextList(m, after: older.json, [n.outer, n.inner], version: n.version + 2)
+            try Self.forgetMarks(m)
+            try FamilySharesMarks.shared(for: m.me).write(m.family.workspaceId, try await Self.seen(m, older.json), seen: true)
+            m.server.storeDocument(m.family.workspaceId, "family-shares", version: n.version + 2, envelope: newer.envelope)
+            let (server, workspace, trips, version) = (m.server, m.family.workspaceId, n.target.nodeId, n.version + 1)
+            m.server.lock.withLock {
+                server.rotations.beforeRotationSend = { ids in
+                    if ids.contains(trips) { server.storeDocument(workspace, "family-shares", version: version, envelope: older.envelope) }
+                }
+            }
+            await #expect(throws: CoreError.self) { _ = try await m.phone.vault.resumeItemRotation(n.target) }
+            #expect(m.server.rotationBatches == [[trips]], "an item was re-keyed by an older list")
+            #expect(m.server.running(trips))
+        }
+
+        /*
+         * After the walk put an unreadable list back, empty, every later batch still moves this phone's mark. Another member
+         * lists a share again two versions on, the next batch is judged by that list, and the mark is at it. Fails if the mark
+         * is saved only until the repair: the server could then go back to any list since.
+         */
+        @Test func theMarkStillMovesAfterAnUnreadableListWasPutBack() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let n = try await Self.nested(m)
+            var (json, newest) = (n.json, Data())
+            // The repair is the next version; this one is two after it.
+            for _ in 1 ... 3 { (json, newest) = try await Self.nextList(m, after: json, [n.inner], version: n.version + 2) }
+            let (server, workspace, version, envelope) = (m.server, m.family.workspaceId, n.version + 2, newest)
+            m.server.storeDocument(workspace, "family-shares", version: n.version, envelope: Data(repeating: 7, count: 120))
+            m.server.lock.withLock {
+                server.rotations.beforeWork = { page in if page == 2 { server.storeDocument(workspace, "family-shares", version: version, envelope: envelope) } }
+            }
+            #expect(try await m.phone.vault.resumeItemRotation(n.target) == FamilyCarryTotals(carried: 1, ended: 1, listUnreadable: true))
+            let latest = try #require(try await Self.seen(m, json).seen.last)
+            let moved = try #require(try Self.newestSeen(m))
+            #expect((moved.rosterVersion, moved.listVersion, moved.digest) == (latest.rosterVersion, latest.listVersion, latest.digest))
+        }
+
+        /*
+         * A list put back over an unreadable one follows the newest this phone has seen, not the one its walk began from: an edit
+         * made here meanwhile. Fails if it is given a version at or below that one: this phone would refuse it as older, always.
+         */
+        @Test func aListPutBackFollowsTheNewestSeenSinceTheWalkBegan() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, link, _, _) = try await Self.sharedFile(m)
+            let held = try #require(m.server.document(m.family.workspaceId, "family-shares"))
+            let read = try await m.phone.vault.readList(m.family.workspaceId)
+            var json = try #require(read.json)
+            for _ in 1 ... 4 { json = try await Self.nextList(m, after: json, [], version: held.version + 1).json }
+            let (seen, user, workspace) = (try await Self.seen(m, json), m.me, m.family.workspaceId)
+            m.server.storeDocument(workspace, "family-shares", version: held.version, envelope: Data(repeating: 7, count: 120))
+            let target = try Self.fileRunWithLink(m, link)
+            m.server.lock.withLock { m.server.rotations.beforeRotationSend = { _ in try? FamilySharesMarks.shared(for: user).write(workspace, seen, seen: true) } }
+            _ = try await m.phone.vault.resumeItemRotation(target)
+            #expect(try await Self.listed(m).isEmpty)
+        }
+
+        /*
+         * The same where the walk moved the mark itself: its first batch was judged by a list four versions on, and the second
+         * batch's doesn't read. The empty list put back is above the first batch's. Fails if it follows the walk's starting mark.
+         */
+        @Test func aListThatStopsReadingMidWalkIsPutBackAboveTheBatchBefore() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let n = try await Self.nested(m)
+            var (json, newer) = (n.json, Data())
+            for _ in 1 ... 4 { (json, newer) = try await Self.nextList(m, after: json, [n.outer, n.inner], version: n.version + 1) }
+            let reached = try #require(try await Self.seen(m, json).seen.last)
+            let (server, workspace, version) = (m.server, m.family.workspaceId, n.version + 1)
+            server.storeDocument(workspace, "family-shares", version: version, envelope: newer)
+            server.lock.withLock {
+                server.rotations.beforeWork = { page in
+                    if page == 2 { server.storeDocument(workspace, "family-shares", version: version, envelope: Data(repeating: 7, count: 120)) }
+                }
+            }
+            #expect(try await m.phone.vault.resumeItemRotation(n.target) == FamilyCarryTotals(carried: 1, ended: 1, listUnreadable: true))
+            let written = try #require(try await m.phone.vault.readList(workspace).json)
+            let put = try #require(try await Self.seen(m, written).seen.last)
+            #expect(put.listVersion > reached.listVersion)
+            // And this phone, whose mark is past the first batch's list, takes it as the next one.
+            #expect(try await Self.listed(m).isEmpty)
+        }
+
+        /*
+         * A batch's answer that comes after this phone stored a newer list (an End made meanwhile) leaves that one. Fails if the
+         * batch's own mark replaces it: the next batch would take the list from before the End again.
+         */
+        @Test func aBatchesLateAnswerLeavesANewerMark() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, link, _, _) = try await Self.sharedFile(m)
+            let read = try await m.phone.vault.readList(m.family.workspaceId)
+            let next = try await Self.nextList(m, after: read.json, [], version: read.version + 1)
+            let (seen, user, workspace) = (try await Self.seen(m, next.json), m.me, m.family.workspaceId)
+            let target = try Self.fileRunWithLink(m, link)
+            m.server.lock.withLock { m.server.rotations.beforeRotationSend = { _ in try? FamilySharesMarks.shared(for: user).write(workspace, seen, seen: true) } }
+            #expect(try await m.phone.vault.resumeItemRotation(target).carried == 1)
+            #expect(try FamilySharesMarks.shared(for: user).read(workspace)?.seen.last == seen.seen.last)
+        }
+
+        /*
+         * A share listed just as the walk asks for its first items, and served on one of them, is judged by a list that names it.
+         * Fails if the first batch is judged by a list read before its items were (the new share would end at once).
+         */
+        @Test func aShareListedAsTheWalkBeginsIsCarriedByItsFirstBatch() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, link, _, _) = try await Self.sharedFile(m)
+            let read = try await m.phone.vault.readList(m.family.workspaceId)
+            let entries = try await m.phone.vault.checkList(m.family.workspaceId, json: read.json)
+            let without = try await Self.nextList(m, after: read.json, [], version: read.version + 1)
+            let with = try await Self.nextList(m, after: without.json, entries, version: read.version + 2)
+            let target = try Self.fileRunWithLink(m, link)
+            let (server, workspace, version) = (m.server, m.family.workspaceId, read.version + 2)
+            m.server.storeDocument(workspace, "family-shares", version: read.version + 1, envelope: without.envelope)
+            m.server.lock.withLock {
+                server.rotations.beforeWork = { page in if page == 1 { server.storeDocument(workspace, "family-shares", version: version, envelope: with.envelope) } }
+            }
+            #expect(try await m.phone.vault.resumeItemRotation(target) == FamilyCarryTotals(carried: 1))
+        }
+
+        /* A link of a derivation no version can be ends at a key change. Fails (the app stops) if its version is converted. */
+        @Test(arguments: [-1, Int.max])
+        func aLinkWhoseDerivationCantBeEnds(version: Int) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, link, _, _) = try await Self.sharedFile(m)
+            let target = try Self.fileRunWithLink(m, link)
+            m.server.lock.withLock { m.server.rotations.workLinks[m.family.fileId]?[0]["kdfVersion"] = version }
+            #expect(try await m.phone.vault.resumeItemRotation(target) == FamilyCarryTotals(ended: 1))
+        }
+
+        /*
+         * A top folder served at a change order below zero, or under the last key version there is, is refused as replacing the
+         * folder's keys begins. Fails (the app stops) if the one is converted or the other added to.
+         */
+        @Test(arguments: [(-1, 1), (101, UInt64.max)])
+        func aTopFolderServedAtNumbersThatCantBeIsRefused(changeSeq: Int, parentKeyEpoch: UInt64) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            m.server.lock.withLock {
+                m.server.rotations.seq = changeSeq - 1
+                m.server.change(m.family.rootId) { $0["parentKeyEpoch"] = NSNumber(value: parentKeyEpoch) }
+            }
+            do {
+                _ = try await m.phone.sync.areaRotation(m.summary.id, workspaceId: m.family.workspaceId)
+                Issue.record("not refused")
+            } catch {
+                #expect((error as? FamilyFailure)?.message == FamilyWords.couldntCheckKeys)
+            }
+        }
+
+        /*
+         * Another member shared the folder above with someone outside: what "Replace and delete the original?" reads names
+         * them, though this account has shared nothing and its own ledger is empty. Fails if it asks for the item's grants
+         * alone, or goes by what this account shared.
+         */
+        @Test func theReplaceWarningReadsWhatOtherMembersSharedAbove() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            m.server.lock.withLock {
+                m.server.manage.nodeShares[m.family.rootId] = [["id": UUID().uuidString.lowercased(), "role": "viewer", "keyEpoch": 1, "suite": 4,
+                                                                "createdAt": "2026-12-01T10:00:00.000Z", "sharedBy": ["id": m.family.creator.userId, "name": "Maya"],
+                                                                "grantee": ["id": UUID().uuidString.lowercased(), "name": "Priya Nair", "email": "priya@example.com"]]]
+            }
+            let reach = await m.phone.vault.familyReach(file, family: m.summary.name) { _ in nil }
+            #expect(ImageClean.whoHadIt(reach) == "Everyone in \(m.summary.name) and Priya Nair could already have opened or kept it.")
+        }
+
+        /* The app's drive, the photo's bytes from the fixture (not the store) and a journal of its own: the real save path and purge. */
+        struct PhoneClean: ImageClean.Drive {
+            let real: VaultCleanDrive
+            let journal = SaveRunJournal(url: FileManager.default.temporaryDirectory.appendingPathComponent("save-runs-\(UUID().uuidString).json"),
+                                         epoch: SaveRunJournal.Epoch())
+            func target(_ item: Opened) async throws -> (folder: Opened, file: Opened?) { try await real.target(item) }
+            func clean(_ item: Opened, lease: ImagesPdf.Lease,
+                       transform: @escaping @Sendable (Data, () throws -> Void) throws -> ImageConvert.Converted) async throws -> ImageConvert.Converted {
+                try transform(ImageCleanTests.quadrants) {}
+            }
+            func requireMayShare(_ item: Opened) async throws { try await real.requireMayShare(item) }
+            func removeCopy(_ copy: Opened, whileOnly versionId: String, savedInto folder: String) async -> CopyRemoval {
+                await real.removeCopy(copy, whileOnly: versionId, savedInto: folder)
+            }
+            func sources(of item: Opened) async throws -> SaveSources { try await real.sources(of: item) }
+            func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun {
+                try await SaveRun.start(writer: real.vault, targets: targets, results: results, journal: journal, pause: { _ in })
+            }
+            func versions(of item: Opened) async throws -> [VersionListView] { try await real.versions(of: item) }
+            func discard(_ version: VersionListView, of item: Opened, whileCurrent: String) async throws {
+                try await real.discard(version, of: item, whileCurrent: whileCurrent)
+            }
+        }
+
+        /* A photo in the family folder, Sharing on for everyone, and Grace outside the family in this account's contacts. */
+        static func photo(_ m: Managed) async throws -> (photo: Opened, drive: PhoneClean) {
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
+            _ = try await Self.view(m)
+            let drive = PhoneClean(real: VaultCleanDrive(vault: m.phone.vault))
+            let top = try await m.phone.vault.open(try await m.phone.vault.listChildren(of: m.family.rootId, in: m.family.workspaceId).folder, replacing: true)
+            let run = try await drive.start([top], [])
+            let made = try await run.file(ImageCleanTests.quadrants, name: "IMG.jpg", mime: "image/jpeg", sources: .ownWriting, in: top)
+            _ = await TextSave.end(run)
+            m.server.lock.withLock { m.server.keepsReplaced = true }
+            return (try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == made.id }), drive)
+        }
+
+        static func cleaned(_ photo: Opened, _ drive: PhoneClean, _ mode: ImageClean.Mode) async throws -> ImageClean.Cleaned {
+            try await ImageClean.make(drive, item: photo, mode: mode, startedFrom: try #require(photo.node.currentVersion?.id))
+        }
+
+        /*
+         * A photo in a family folder shared without its location: the copy lands beside it through the family's write path,
+         * and its share or link is held to that version, carries a record signed for the copy, and has an entry of its own
+         * on the folder's list, which a key change of the copy carries. Fails if the record or the entry is missing or
+         * names the original (the next key change would end the share).
+         */
+        @Test(arguments: [false, true])
+        func aCleanedCopySharedFromAFamilyFolderHasItsOwnRecordAndEntry(asLink: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (photo, drive) = try await Self.photo(m)
+            let vault = m.phone.vault
+            let grace = try await vault.checkGrantee(try await Self.grace(m), for: photo)
+            let cleaned = try await Self.cleaned(photo, drive, .copy)
+            #expect(cleaned.item.id != photo.id)
+            #expect(m.server.node(cleaned.item.id)?.parentId == m.family.rootId)
+            let unlisted = try await cleaned.granting { target, version in
+                if asLink {
+                    _ = try await vault.createLink(for: target, password: nil, expiresAt: nil, expectedVersionId: version)
+                } else {
+                    _ = try await vault.share(target, to: grace, role: "viewer", expectedVersionId: version)
+                }
+            }
+            #expect(unlisted == nil)
+            let kind = asLink ? "links" : "shares"
+            #expect(m.server.lock.withLock { m.server.manage.versionGrants } == ["\(cleaned.item.id)/\(cleaned.versionId)/\(kind)"])
+            let post = try #require(m.server.sent("/api/drive/nodes/\(cleaned.item.id)/versions/\(cleaned.versionId)/\(kind)").first)
+            let wire = try #require(post["record"] as? [String: Any])
+            let record = SharedWithMeView.Record(statement: try #require(wire["statement"] as? String), signature: try #require(wire["signature"] as? String),
+                                                 granterMlDsaPublicKey: try #require(wire["granterMlDsaPublicKey"] as? String))
+            let linkId = post["linkId"] as? String
+            let grantee = asLink ? try linkGrantee(linkId: try #require(linkId)) : m.grace.userId.lowercased()
+            let entries = try await vault.checkList(m.family.workspaceId, json: try await vault.readList(m.family.workspaceId).json)
+            #expect(entries == [FamilyListEntry(digest: try shareRecordDigest(record: record.signed), nodeId: cleaned.item.id, grantee: grantee)])
+
+            // New keys for the copy: what it is shared with is sealed again, not ended.
+            let epoch = try #require(m.server.node(cleaned.item.id)).keyEpoch + 1
+            let served: [String: Any] = asLink
+                ? ["id": linkId!, "hasPassword": false, "secretEnvelope": post["secretEnvelope"] ?? NSNull(), "kdfVersion": Int(linkKdfVersion()), "record": wire]
+                : ["id": UUID().uuidString.lowercased(), "granteeUserId": grantee, "record": wire,
+                   "grantee": try JSONSerialization.jsonObject(with: JSONEncoder().encode(ServedIdentity(
+                       keyVersion: m.grace.keys.keyVersion, encryptionPublicKey: m.grace.keys.encryptionPublicKey, signingPublicKey: m.grace.keys.signingPublicKey,
+                       mlDsaPublicKey: m.grace.keys.mlDsaPublicKey, kemPublicKey: m.grace.keys.kemPublicKey)))]
+            m.server.lock.withLock {
+                m.server.rotations.runs[cleaned.item.id] = RotationStub.Run(id: UUID().uuidString.lowercased(), workspaceId: m.family.workspaceId, target: epoch, applied: [])
+                if asLink { m.server.rotations.workLinks[cleaned.item.id] = [served] } else { m.server.rotations.workShares[cleaned.item.id] = [served] }
+            }
+            let target = WalkTarget(workspaceId: m.family.workspaceId, rotationId: nil, nodeId: cleaned.item.id, targetEpoch: epoch)
+            #expect(try await vault.resumeItemRotation(target) == FamilyCarryTotals(carried: 1))
+        }
+
+        /*
+         * The share was made but the folder's list couldn't take it, even because the session ended by then: the copy stays,
+         * and what comes back is what a plain share says. Fails if it is taken for a failed share (the copy deleted, the
+         * person left with nothing).
+         */
+        @Test(arguments: [503, 401])
+        func aCleanedCopySharedButNotListedStays(status: Int) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (photo, drive) = try await Self.photo(m)
+            let vault = m.phone.vault
+            let grace = try await vault.checkGrantee(try await Self.grace(m), for: photo)
+            let cleaned = try await Self.cleaned(photo, drive, .copy)
+            m.server.lock.withLock { m.server.manage.documentPutRefusal = (status, ["message": "Refused."]) }
+            let unlisted = try await cleaned.granting { target, version in
+                _ = try await vault.share(target, to: grace, role: "viewer", expectedVersionId: version)
+            }
+            #expect(unlisted?.localizedDescription == "Shared, but your family’s list of shares didn’t update, so a key change may end it. Share it again to fix it.")
+            #expect(m.server.node(cleaned.item.id) != nil, "the shared copy was deleted")
+            #expect(try await vault.shares(of: cleaned.item).count == 1)
+            #expect(drive.journal.list().isEmpty)
+        }
+
+        /* A share the server refused deletes the copy, as in My files, and lists nothing. Fails if the copy is left in the family's folder. */
+        @Test func aCleanedCopyWhoseShareIsRefusedGoes() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (photo, drive) = try await Self.photo(m)
+            let vault = m.phone.vault
+            let grace = try await vault.checkGrantee(try await Self.grace(m), for: photo)
+            let cleaned = try await Self.cleaned(photo, drive, .copy)
+            m.server.lock.withLock { m.server.manage.versionGrantRefusal = (409, ["code": "member", "message": "Refused."]) }
+            await #expect(throws: DriveAPIError.self) {
+                _ = try await cleaned.granting { target, version in _ = try await vault.share(target, to: grace, role: "viewer", expectedVersionId: version) }
+            }
+            #expect(m.server.node(cleaned.item.id) == nil)
+            #expect(m.server.node(photo.id) != nil)
+            #expect(try await Self.listed(m).isEmpty)
+        }
+
+        /*
+         * The sheet closed once the server has the share: the copy stays and its entry still reaches the folder's list.
+         * Fails if closing stops the list's write (what was shared is off the list, and the next key change ends it).
+         */
+        @Test func aSheetClosedAfterTheShareStillListsIt() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (photo, drive) = try await Self.photo(m)
+            let vault = m.phone.vault
+            let grace = try await vault.checkGrantee(try await Self.grace(m), for: photo)
+            let cleaned = try await Self.cleaned(photo, drive, .copy)
+            let work = Task {
+                try await cleaned.granting { target, version in _ = try await vault.share(target, to: grace, role: "viewer", expectedVersionId: version) }
+            }
+            m.server.lock.withLock { m.server.beforeDocumentPut = { work.cancel() } }
+            #expect(try await work.value == nil)
+            #expect(m.server.node(cleaned.item.id) != nil)
+            #expect(try await Self.listed(m).count == 1)
+        }
+
+        /*
+         * Someone in the family saved to the copy, moved it or renamed it before its share was made, and the share is refused:
+         * the copy stays, as they have it, said. Fails if it is deleted by its id or its version alone, their edit with it, or
+         * from a folder whose people have it by now.
+         */
+        @Test(arguments: ["saved", "moved", "renamed"])
+        func aCopySomeoneElseChangedIsKeptWhenItsShareIsRefused(how: String) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (photo, drive) = try await Self.photo(m)
+            let vault = m.phone.vault
+            let grace = try await vault.checkGrantee(try await Self.grace(m), for: photo)
+            let cleaned = try await Self.cleaned(photo, drive, .copy)
+            let mine = try #require(m.server.node(cleaned.item.id)?.currentVersion)
+            m.server.put(m.family.docs)
+            m.server.lock.withLock {
+                if how == "saved" { m.server.earlier[cleaned.item.id] = [mine] } else { m.server.manage.versionGrantRefusal = (409, ["code": "member", "message": "No."]) }
+                m.server.change(cleaned.item.id) { json in
+                    switch how {
+                    case "saved":
+                        var version = json["currentVersion"] as? [String: Any] ?? [:]
+                        version["id"] = UUID().uuidString.lowercased()
+                        json["currentVersion"] = version
+                    case "moved": json["parentId"] = m.family.docs.id
+                    default: json["metadataVersion"] = 2
+                    }
+                }
+            }
+            do {
+                _ = try await cleaned.granting { target, version in _ = try await vault.share(target, to: grace, role: "viewer", expectedVersionId: version) }
+                Issue.record("shared")
+            } catch {
+                #expect(ErrorWords.say(error)?.hasSuffix(" “IMG (cleaned).jpg” was changed or shared by someone else meanwhile, so it was kept.") == true)
+            }
+            #expect(m.server.node(cleaned.item.id) != nil, "their save was deleted")
+            #expect(!m.server.requested("/api/drive/nodes/\(cleaned.item.id)/trash", method: "POST"))
+            #expect(!m.server.requested("/api/drive/nodes/\(cleaned.item.id)", method: "DELETE"))
+        }
+
+        /*
+         * What the server answers a copy's held removal, and what that says became of it. A server from before (501, or a 404
+         * of its own) removed nothing, and the plain trash and delete, which take whatever the file has become, are never
+         * tried instead. It names the folder the copy was saved into, though a listing since shows it in another, and the
+         * metadata it was made with. Fails if one is, an answer is taken for another, or the folder is the one shown now.
+         */
+        @Test(arguments: [(200, "", CopyRemoval.gone), (404, "not-found", .gone), (409, "stale", .changed), (409, "rotating", .left), (404, "", .left),
+                          (501, "unsupported", .left), (403, "forbidden", .left), (503, "", .left)])
+        func aCopysHeldRemovalSaysWhatBecameOfIt(status: Int, code: String, became: CopyRemoval) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (photo, _) = try await Self.photo(m)
+            let version = try #require(photo.node.currentVersion?.id)
+            m.server.clearRequests()
+            m.server.lock.withLock { m.server.whileOnlyAnswer = (status, status == 200 ? ["removed": "trashed"] : ["code": code, "message": "No."]) }
+            let shown = Opened(node: photo.node.with(parentId: .some(m.family.docs.id)), metadata: photo.metadata, nodeKey: nil)
+            #expect(await m.phone.vault.removeCopy(shown, whileOnly: version, savedInto: m.family.rootId) == became)
+            let path = "/api/drive/nodes/\(photo.id)/while-only/\(version)"
+            #expect(m.server.writes == [path])
+            let body = try #require(m.server.sent(path, method: "DELETE").first)
+            #expect(body["parentId"] as? String == m.family.rootId)
+            #expect((body["metadataVersion"] as? NSNumber)?.intValue == 1)
+            #expect(body["workspaceId"] as? String == m.family.workspaceId)
+        }
+
+        /*
+         * The sheet closed while the share's request is on its way: the server makes it, and what it answers is what counts.
+         * Fails if closing gives the request up: the copy would be deleted under the person it was just shared with.
+         */
+        @Test(arguments: [false, true])
+        func aGrantSentOutlivesTheSheet(asLink: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (photo, drive) = try await Self.photo(m)
+            let vault = m.phone.vault
+            let grace = try await vault.checkGrantee(try await Self.grace(m), for: photo)
+            let cleaned = try await Self.cleaned(photo, drive, .copy)
+            let work = Task {
+                try await cleaned.granting { target, version in
+                    if asLink {
+                        _ = try await vault.createLink(for: target, password: nil, expiresAt: nil, expectedVersionId: version)
+                    } else {
+                        _ = try await vault.share(target, to: grace, role: "viewer", expectedVersionId: version)
+                    }
+                }
+            }
+            m.server.lock.withLock { m.server.manage.beforeVersionGrant = { work.cancel(); Thread.sleep(forTimeInterval: 0.2) } }
+            #expect(try await work.value == nil)
+            #expect(m.server.node(cleaned.item.id) != nil)
+            #expect(try await Self.listed(m).count == 1)
+        }
+
+        /*
+         * The sheet closed while the last check before the share's request still runs (a write gate held): nothing was sent
+         * yet, so nothing is, and the copy goes by the held removal. Fails if the share is made after the sheet is gone, or
+         * the stop is taken for a request that got no answer (the copy left, said to be maybe shared).
+         */
+        @Test(.timeLimit(.minutes(2)), arguments: [false, true])
+        func aStopAtTheGateSendsNoGrant(asLink: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (photo, drive) = try await Self.photo(m)
+            let vault = m.phone.vault
+            let grace = try await vault.checkGrantee(try await Self.grace(m), for: photo)
+            let cleaned = try await Self.cleaned(photo, drive, .copy)
+            let (arrived, release) = (AsyncStream<Void>.makeStream(), AsyncStream<Void>.makeStream())
+            let held = ArchiveSessionsTests.Counter()
+            await vault.setBeforeGate { _ in
+                guard held.next() == 1 else { return }
+                arrived.continuation.yield()
+                // Deaf to the stop, as a check under way is: what it lets go of is decided after it.
+                await Task.detached { for await _ in release.stream { break } }.value
+            }
+            let work = Task {
+                try await cleaned.granting { target, version in
+                    if asLink {
+                        _ = try await vault.createLink(for: target, password: nil, expiresAt: nil, expectedVersionId: version)
+                    } else {
+                        _ = try await vault.share(target, to: grace, role: "viewer", expectedVersionId: version)
+                    }
+                }
+            }
+            for await _ in arrived.stream { break }
+            work.cancel()
+            release.continuation.yield()
+            await #expect(throws: CancellationError.self) { _ = try await work.value }
+            await vault.setBeforeGate(nil)
+            #expect(m.server.lock.withLock { m.server.manage.versionGrants }.isEmpty)
+            #expect(!m.server.requested("/api/drive/nodes/\(cleaned.item.id)/versions/\(cleaned.versionId)/\(asLink ? "links" : "shares")", method: "POST"))
+            #expect(m.server.node(cleaned.item.id) == nil, "the copy was left")
+            #expect(try await Self.listed(m).isEmpty)
+        }
+
+        /*
+         * A share or link held to a version that gets no definite answer may have been made: thrown as that, which keeps the
+         * copy. Refused, it wasn't. One held to no version fails as it always has. Fails if either is taken for the other.
+         */
+        @Test(arguments: [(503, true), (408, true), (500, true), (200, true), (403, false), (404, false), (409, false), (429, false)])
+        func aGrantWithNoDefiniteAnswerMayHaveBeenMade(status: Int, unknown: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (photo, _) = try await Self.photo(m)
+            let vault = m.phone.vault
+            let grace = try await vault.checkGrantee(try await Self.grace(m), for: photo)
+            let version = try #require(photo.node.currentVersion?.id)
+            // 200: an answer that doesn't read.
+            m.server.lock.withLock { m.server.manage.versionGrantRefusal = (status, ["message": "No."]) }
+            for grant in [{ @Sendable in _ = try await vault.share(photo, to: grace, role: "viewer", expectedVersionId: version) },
+                          { @Sendable in _ = try await vault.createLink(for: photo, password: nil, expiresAt: nil, expectedVersionId: version) }] as [@Sendable () async throws -> Void] {
+                do {
+                    try await grant()
+                    Issue.record("not refused")
+                } catch {
+                    #expect((error is GrantUnknown) == unknown, "\(error)")
+                }
+            }
+            m.server.lock.withLock { m.server.manage.shareAnswer = (503, ["message": "No."]) }
+            await #expect(throws: DriveAPIError.self) { _ = try await vault.share(photo, to: grace, role: "viewer") }
+        }
+
+        /*
+         * Another manager turned Sharing off, or it can't be asked: a share without location, and the Replace question's
+         * confirmation, check the family afresh and stop in the server's words, with nobody looked up and nothing made or
+         * deleted. Fails if what this phone last accepted is taken for it (the original would be gone by the refusal).
+         */
+        @Test(arguments: [ImageClean.Mode.copy, .replace], [true, false])
+        func anActChecksTheFamilyAfreshBeforeItMakesOrDeletesAnything(mode: ImageClean.Mode, answers: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (photo, drive) = try await Self.photo(m)
+            if answers { try m.server.creatorSetsSharing(.off) } else { m.server.lock.withLock { m.server.rostersFail = true } }
+            m.server.clearRequests()
+            var reached = false
+            do {
+                _ = try await ImageClean.act(drive, item: photo, mode: mode, before: { reached = true }) { _, _, _ in reached = true }
+                Issue.record("not refused")
+            } catch {
+                if answers { #expect(ErrorWords.say(error) == "Your family’s managers haven’t turned on sharing for you.") }
+            }
+            #expect(!reached)
+            #expect(m.server.writes.isEmpty)
+            #expect(m.server.node(photo.id)?.currentVersion?.id == photo.node.currentVersion?.id)
+        }
+
+        /*
+         * The Replace question reads the folders above and their grants as they are when it is asked. Since this phone listed
+         * the photo, its folder was moved into another, which someone shared with Priya. Fails if either is read from what the
+         * phone had: the question would name nobody outside the family.
+         */
+        @Test func theReplaceQuestionReadsThePathAndItsGrantsAsTheyAreNow() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            let vault = m.phone.vault
+            let trips = try await vault.createFolder(in: m.family.rootId, name: "Trips")
+            let album = try await vault.createFolder(in: m.family.rootId, name: "Album")
+            _ = try await vault.children(of: album.id)
+            let inner = try await vault.createFolder(in: album.id, name: "Inner")
+            let shown = try #require(try await vault.children(of: album.id).first { $0.id == inner.id })
+            _ = try await vault.children(of: trips.id)
+            // Another device moves the album, and another member shares where it went. The move is made here, since it takes
+            // the keys; then the phone reads the album back where it was, and the server moves on without it.
+            let before = try #require(m.server.node(album.id))
+            _ = try await vault.move(album.id, to: trips.id)
+            let moved = try #require(m.server.node(album.id))
+            #expect(moved.parentId == trips.id)
+            m.server.put(before)
+            await vault.forget(album.id)
+            _ = try await vault.listChildren(of: m.family.rootId, in: m.family.workspaceId)
+            m.server.put(moved)
+            m.server.lock.withLock {
+                m.server.manage.nodeShares[trips.id] = [["id": UUID().uuidString.lowercased(), "role": "viewer", "keyEpoch": 1, "suite": 4, "createdAt": "2026-12-01T10:00:00.000Z",
+                                                         "grantee": ["id": UUID().uuidString.lowercased(), "name": "Priya Nair", "email": "priya@example.com"]]]
+            }
+            // By what this phone holds, the album is still under the top folder, shared with nobody.
+            let held = await vault.familyReach(shown, family: "Lindqvist family") { _ in nil }
+            #expect(held.people.isEmpty && held.complete)
+            let now = await vault.reachNow(shown, family: "Lindqvist family")
+            #expect(ImageClean.whoHadIt(now) == "Everyone in Lindqvist family and Priya Nair could already have opened or kept it.")
+        }
+
+        /*
+         * Replace and delete the original in a family folder: the cleaned version becomes the file's, every earlier one is
+         * deleted held to it, and the link made is held to it too. Fails if a version with the details is left behind, or
+         * the family's write gate refuses either step.
+         */
+        @Test func replacingAFamilyPhotoLeavesOnlyTheCleanedVersion() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (photo, drive) = try await Self.photo(m)
+            let original = try #require(photo.node.currentVersion?.id)
+            let cleaned = try await Self.cleaned(photo, drive, .replace)
+            #expect(cleaned.item.id == photo.id)
+            #expect(m.server.requested("/api/drive/versions/\(original)/beneath/\(cleaned.versionId)", method: "DELETE"))
+            #expect(m.server.lock.withLock { m.server.earlier[photo.id] ?? [] }.isEmpty)
+            let vault = m.phone.vault
+            #expect(try await cleaned.granting { target, version in
+                _ = try await vault.createLink(for: target, password: nil, expiresAt: nil, expectedVersionId: version)
+            } == nil)
+            #expect(m.server.lock.withLock { m.server.manage.versionGrants } == ["\(photo.id)/\(cleaned.versionId)/links"])
+        }
+
+        /*
+         * The family's setting doesn't let this account share: refused before anyone is looked up and before a photo would
+         * be cleaned or its original deleted. Fails if it is refused only where the share is made.
+         */
+        @Test func aShareTheSettingDoesNotAllowIsRefusedBeforeAnythingIsDone() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let grace = try await Self.grace(m)
+            _ = try await Self.view(m)
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            m.server.clearRequests()
+            await #expect(throws: DriveAPIError.self) { _ = try await m.phone.vault.checkGrantee(grace, for: file) }
+            await #expect(throws: DriveAPIError.self) { try await m.phone.vault.requireMayShare(file) }
+            #expect(m.server.writes.isEmpty)
+            #expect(!m.server.requested("/api/auth/contacts/lookup", method: "POST"))
+        }
+
+        /*
+         * My files: someone is taken out of this account's own list of shares before the End is sent. Refused (they were shared
+         * with again since: 409 `conflict`, in the server's words), they go back, so the newer share is sealed at the next key
+         * change; with no answer they stay out, since it may have ended; and one that wasn't there isn't put there.
+         */
+        @Test func aRefusedStopSharingInMyFilesPutsThemBack() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            let item = opened("0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e11", parent: m.family.personalRoot.id, workspace: m.family.personal)
+            @Sendable func share(_ grantee: String) -> ShareView {
+                ShareView(id: UUID().uuidString.lowercased(), role: "viewer", keyEpoch: 1, createdAt: "", suite: 4, grantee: .init(id: grantee, name: "Sam", email: "sam@example.com"))
+            }
+            let link = LinkView(id: "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e12", keyEpoch: 1, secretEnvelope: nil, hasPassword: false, expiresAt: nil, useCount: 0, lastUsedAt: nil, createdAt: "")
+            let vault = m.phone.vault
+            try await vault.saveLedger(node: item.id, grantee: "sam", link: link.id)
+            let words = "This was shared with them again. Refresh to see it."
+            m.server.lock.withLock { m.server.manage.endRefusal = (409, ["code": "conflict", "message": words]) }
+            for end in [{ @Sendable in try await vault.revokeShare(share("sam"), for: item) }, { @Sendable in try await vault.revokeLink(link, for: item) },
+                        { @Sendable in try await vault.revokeShare(share("ana"), for: item) }] as [@Sendable () async throws -> Void] {
+                do {
+                    try await end()
+                    Issue.record("not refused")
+                } catch {
+                    #expect(ErrorWords.say(error) == words)
+                }
+            }
+            #expect(try await vault.savedLedger() == SharingLedger(shares: [item.id: ["sam"]], links: [link.id: item.id]))
+            m.server.lock.withLock { m.server.manage.endRefusal = (503, ["message": "Down."]) }
+            await #expect(throws: DriveAPIError.self) { try await vault.revokeShare(share("sam"), for: item) }
+            await #expect(throws: DriveAPIError.self) { try await vault.revokeLink(link, for: item) }
+            #expect(try await vault.savedLedger() == SharingLedger())
+        }
+
+        /*
+         * A node the server didn't apply the first time (stale) and did the next is counted once in the report: only nodes
+         * the server applied count. Fails if a refused batch's carry is counted too.
+         */
+        @Test func theReportCountsOnlyNodesTheServerApplied() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, link, _, _) = try await Self.sharedFile(m)
+            let target = try Self.fileRunWithLink(m, link)
+            final class Once: @unchecked Sendable { var done = false }
+            let once = Once()
+            let server = m.server
+            let file = m.family.fileId
+            m.server.lock.withLock {
+                server.rotations.beforeRotationSend = { _ in
+                    guard !once.done else { return }
+                    once.done = true
+                    // Another change to the file lands first: this batch is stale for it.
+                    server.lock.withLock { server.change(file) { $0["changeSeq"] = 9_999 } }
+                }
+            }
+            let carried = try await m.phone.vault.resumeItemRotation(target)
+            #expect(carried.carried == 1)
+            #expect(!m.server.running(file))
+        }
+
+        /* A session that ended while a manager's device re-keys stops it and is said, never taken for an item left due. */
+        @Test func aSessionThatEndsWhileReKeyingIsThrown() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let view = try await Self.view(m)
+            m.server.lock.withLock { m.server.manage.rekeysAnswer = (401, ["message": "Sign in."]) }
+            do {
+                _ = try await m.phone.sync.rekeyDueItems(view)
+                Issue.record("not thrown")
+            } catch {
+                #expect(endsSession(error))
+            }
+        }
+
+        /* The server's refusals of a family share say what happened, in the owner's words. */
+        @Test func aShareToAMemberOrOverAnothersIsSaidInItsWords() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let elsewhere = "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d"
+            for (code, words) in [("member", "They’re in your family, so they can already open this."),
+                                  ("shared-by-other", "Someone else in your family already shared this with them. Only they can change it, or a family manager can end it."),
+                                  ("too-many-shares", "This item is shared with as many people as it can be. Stop sharing with someone to add another."),
+                                  ("too-many-links", "This item has as many links as it can have. Stop a link to make another.")] {
+                m.server.lock.withLock { m.server.manage.shareAnswer = (409, ["code": code, "message": "Refused."]) }
+                do {
+                    _ = try await m.phone.vault.api.createShare(nodeId: m.family.fileId, body: ["workspaceId": elsewhere], kept: DriveAPI.Dispatch())
+                    Issue.record("not refused")
+                } catch DriveAPIError.server(409, let said) {
+                    #expect(said == words)
+                }
+            }
+        }
+    }
+}
+
+private extension Vault {
+    func saveLedger(node: String, grantee: String, link: String) async throws {
+        _ = try await updateSettings {
+            $0.ledger.addShare(node: node, grantee: grantee)
+            $0.ledger.addLink(link, node: node)
+        }
+    }
+
+    func savedLedger() async throws -> SharingLedger { try await loadSettings().ledger }
+}

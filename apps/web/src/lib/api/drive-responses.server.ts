@@ -116,9 +116,21 @@ const workspaceGrant = t.Object({
     encryptedKey: t.String(),
 });
 /* A rotation the owner's device has not finished. */
-const rotation = t.Object({ id: t.String(), nodeId: t.String(), targetEpoch: t.Integer() });
+const rotation = t.Object({
+    id: t.String(),
+    nodeId: t.String(),
+    targetEpoch: t.Integer(),
+    // A family folder's (route 25): who started it, null for a roster's own.
+    startedBy: t.Optional(t.Nullable(t.String())),
+});
 
 const role = t.Union([t.Literal('viewer'), t.Literal('editor')]);
+/* A family share's or link's record (ShareRecordView). */
+const shareRecord = t.Object({
+    statement: t.String(),
+    signature: t.String(),
+    granterMlDsaPublicKey: t.String(),
+});
 /* ShareView: the owner's view of a live share; suite told apart by the envelope's length. */
 const shareFields = {
     id: t.String(),
@@ -127,6 +139,10 @@ const shareFields = {
     createdAt: t.String(),
     suite: t.Union([t.Literal(1), t.Literal(2), t.Literal(3), t.Literal(4)]),
     grantee: t.Object({ id: t.String(), name: t.String(), email: t.String() }),
+    // In a family folder: who made it (docs/family-sharing-design.md 5).
+    sharedById: t.Optional(t.Nullable(t.String())),
+    recordDigest: t.Optional(t.Nullable(t.String())),
+    record: t.Optional(t.Nullable(shareRecord)),
 };
 /* LinkView: the owner's view of a live link, never its token. Null secret on links made before it. */
 const linkFields = {
@@ -139,6 +155,9 @@ const linkFields = {
     useCount: t.Integer(),
     lastUsedAt: t.Nullable(t.String()),
     createdAt: t.String(),
+    sharedById: t.Optional(t.Nullable(t.String())),
+    recordDigest: t.Optional(t.Nullable(t.String())),
+    record: t.Optional(t.Nullable(shareRecord)),
 };
 
 /* GET /drive/workspace: the personal workspace, the member's grant, its root and any rotation. */
@@ -218,6 +237,23 @@ export const sharedWithMeResponse = t.Object({
                 ...servedIdentityFields,
             }),
             node,
+            // A family share: the family's name, its maker and their record (family sharing, 5).
+            family: t.Optional(
+                t.Nullable(
+                    t.Object({
+                        name: t.String(),
+                        sharedBy: t.Nullable(
+                            t.Object({
+                                id: t.String(),
+                                name: t.String(),
+                                email: t.String(),
+                                ...servedIdentityFields,
+                            }),
+                        ),
+                        record: shareRecord,
+                    }),
+                ),
+            ),
         }),
     ),
 });
@@ -328,8 +364,14 @@ export const rotationWorkNode = t.Object({
             rekey,
         }),
     ),
+    // In a family folder each carries the record its maker signed, null for none.
     shares: t.Array(
-        t.Object({ id: t.String(), granteeUserId: t.String(), grantee: servedIdentity }),
+        t.Object({
+            id: t.String(),
+            granteeUserId: t.String(),
+            grantee: servedIdentity,
+            record: t.Optional(t.Nullable(shareRecord)),
+        }),
     ),
     links: t.Array(
         t.Object({
@@ -337,6 +379,7 @@ export const rotationWorkNode = t.Object({
             hasPassword: t.Boolean(),
             secretEnvelope: t.Nullable(t.String()),
             kdfVersion: t.Integer(),
+            record: t.Optional(t.Nullable(shareRecord)),
         }),
     ),
 });
@@ -399,6 +442,19 @@ export const capabilitiesResponse = t.Object({
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */
 export const epochsResponse = t.Object({ from: t.Integer(), to: t.Integer() });
+
+/* GET /drive/workspaces/:id/grants: every live share and link in a workspace, by item. */
+export const workspaceGrantsResponse = t.Object({
+    shares: t.Array(
+        t.Object({
+            nodeId: t.String(),
+            grantee: t.Object({ id: t.String(), name: t.String() }),
+        }),
+    ),
+    links: t.Array(t.Object({ nodeId: t.String(), expiresAt: t.Nullable(t.String()) })),
+});
+/* GET /drive/workspaces/:id/rekeys: a family folder's items still due for new keys. */
+export const rekeysDueResponse = t.Object({ nodes: t.Array(t.Object({ nodeId: t.String() })) });
 
 /* POST /drive/workspaces/:id/root: false when the root was there already (a retry). */
 export const rootResponse = t.Object({ created: t.Boolean(), root: node });
@@ -563,6 +619,11 @@ export const purgedResponse = t.Object({ purged: t.Boolean() });
 
 /* DELETE /drive/versions/:id. */
 export const discardedResponse = t.Object({ discarded: t.Boolean() });
+
+/* DELETE /drive/nodes/:id/while-only/:versionId: gone for good, or in the folder owner's Trash. */
+export const copyRemovedResponse = t.Object({
+    removed: t.Union([t.Literal('deleted'), t.Literal('trashed')]),
+});
 
 /* POST /drive/nodes/:id/shares: the new share as the owner lists it. */
 export const shareResponse = t.Object({ share: t.Object(shareFields) });

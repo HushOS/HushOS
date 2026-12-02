@@ -131,6 +131,10 @@ class FamilyFixture(val server: FakeDrive) {
         .put("granterUserId", creator.id).put("rosterVersion", 2).put("rosterDigest", rosterDigest(r2.statement)).put("envelope", base64urlEncode(grant))
     /* The key change route 25 names in the folder: its run id, from the top folder, to this epoch. */
     @Volatile var run: Triple<String, String, Long>? = null
+    /* GET /drive/workspaces/:id/grants of the family folder: its shares and links by item (none unless a test sets them). */
+    @Volatile var grants: () -> JSONObject = { JSONObject().put("shares", JSONArray()).put("links", JSONArray()) }
+    /* Route 29's top folder's shares, as rotation work serves them (whole, with their records): none unless a test sets them. */
+    @Volatile var rootShares: () -> JSONArray = { JSONArray() }
     /* Route 8's seal of the group key to Maya (a manager), or none. */
     @Volatile var keySeal: JSONObject? = null
     /* Route 16: who waits to be let in, as JSON rows. */
@@ -200,6 +204,8 @@ class FamilyFixture(val server: FakeDrive) {
     val asked = java.util.Collections.synchronizedList(ArrayList<String>())
 
     // Core 5b: removals, marking the departed left, key replacements and folder deletions.
+    /* Who has left and isn't marked left yet: route 3 no longer lists them active, the member list still does. */
+    @Volatile var leftUnmarked: Set<String> = emptySet()
     /* Route 3's due for a manager: the departed to mark left, folders owed new keys, and who holds whom. */
     @Volatile var dueMarkLeft: List<String> = emptyList()
     /* Route 3's `due.grants`: (workspace id, user id) of members owed a folder's current key. */
@@ -280,7 +286,7 @@ class FamilyFixture(val server: FakeDrive) {
                 .put("head", JSONObject().put("version", chain.size).put("revision", revision)).put("members", JSONArray()
                 .put(JSONObject().put("userId", creator.id).put("name", "Sam Lindqvist").put("email", "sam@example.org").put("state", "active").put("roles", JSONArray().put("billing").put("members")))
                 .put(JSONObject().put("userId", member.id.lowercase()).put("name", "Maya").put("email", "me@example.org").put("state", "active").put("roles", JSONArray()))
-                .apply { joined.forEach { person -> put(JSONObject().put("userId", person.id.lowercase()).put("name", nameOf(person)).put("email", emailOf(person)).put("state", "active").put("roles", JSONArray())) } })
+                .apply { joined.forEach { person -> put(JSONObject().put("userId", person.id.lowercase()).put("name", nameOf(person)).put("email", emailOf(person)).put("state", if (person.id.lowercase() in leftUnmarked) "left" else "active").put("roles", JSONArray())) } })
             method == "GET" && path == "groups/$groupId/rosters" -> {
                 if (notMember) return notMemberAnswer()
                 if (rostersFail) return 503 to JSONObject().put("message", "Drive is temporarily unavailable. Please try again.")
@@ -351,7 +357,8 @@ class FamilyFixture(val server: FakeDrive) {
             method == "POST" && path == "groups/$groupId/areas/$workspaceId/rotations" -> applyRotating("rotations", body)
             method == "POST" && path == "groups/$groupId/areas/$workspaceId/delete" -> applyRotating("delete", body)
             method == "GET" && path == "groups/$groupId/areas/$workspaceId/root" -> if (notMember) notMemberAnswer() else
-                200 to server.node(servedRootId ?: rootId).json().put("depth", 0).put("versions", JSONArray()).put("shares", JSONArray()).put("links", JSONArray())
+                200 to server.node(servedRootId ?: rootId).json().put("depth", 0).put("versions", JSONArray()).put("shares", rootShares()).put("links", JSONArray())
+            method == "GET" && path == "drive/workspaces/$workspaceId/grants" -> 200 to grants()
             method == "GET" && segments.size == 5 && path.startsWith("drive/workspaces/$workspaceId/documents/") ->
                 if (documentReads.incrementAndGet() >= documentsFailFrom) 503 to JSONObject().put("message", "Unavailable.") else 200 to JSONObject().put("document", documents[segments[4]]?.let { (version, envelope) ->
                     JSONObject().put("kind", segments[4]).put("version", version).put("envelope", envelope).put("envelopeSuite", 1)
@@ -391,15 +398,17 @@ class FamilyFixture(val server: FakeDrive) {
      * Sam changes the family folder's keys with the member list, as a removal does (groups-server 8, option A): roster 3
      * lists the folder at key version 2 with its top folder's new key, Maya gets a grant of version 2, and the top folder
      * is re-keyed at `target` under the new area key, its previous key wrapped under it too; everything below it is still
-     * under the old keys, a key change from the top folder for any member to walk. The new chain.
+     * under the old keys, a key change from the top folder for any member to walk. The new chain. `leaving`: who the same
+     * member list marks as left, as a removal's does.
      */
-    fun replaceKeys(target: Long = 100L, resealDocuments: Boolean = false): List<SignedGroupStatement> {
+    fun replaceKeys(target: Long = 100L, resealDocuments: Boolean = false, leaving: FakeDrive.Person? = null): List<SignedGroupStatement> {
         val held = chain
         val accepted = (acceptRosters(groupId, groupPublicKey(groupSeed), GroupAnchor.CREATED, emptyList(), held, emptyList(), signerKeys,
             OwnIdentities(creator.id, listOf(creator.servedKeys())), null) as RosterChain.Accepted).chain
         val newArea = randomBytes(32u)
         val newRoot = randomBytes(32u)
-        val roster = rosterNext(accepted, accepted.roster().members, creator.id, listOf(AreaKey(workspaceId, newArea, newRoot)), null, null)
+        val members = accepted.roster().members.map { if (leaving != null && it.userId.equals(leaving.id, ignoreCase = true)) it.copy(status = MemberStatus.LEFT, roles = emptyList()) else it }
+        val roster = rosterNext(accepted, members, creator.id, listOf(AreaKey(workspaceId, newArea, newRoot)), null, null)
         val next = rosterSign(roster, groupSeed, creator.keys)
         val chain3 = (acceptRosters(groupId, groupPublicKey(groupSeed), GroupAnchor.CREATED, emptyList(), held + next, emptyList(), signerKeys,
             OwnIdentities(creator.id, listOf(creator.servedKeys())), null) as RosterChain.Accepted).chain
@@ -625,6 +634,27 @@ class FamilyFixture(val server: FakeDrive) {
             if (it.userId.equals(userId, ignoreCase = true)) it.copy(roles = (it.roles + GroupRole.BILLING).distinct().sortedBy { role -> role.ordinal }) else it
         }
         chain = chain + rosterSign(rosterNext(accepted, members, creator.id, null, null, null), groupSeed, creator.keys)
+    }
+
+    /* Sam, on his own device, takes managing from Maya and lets only managers share: what her phone hasn't checked yet. */
+    fun samKeepsSharingToManagers() {
+        val accepted = creatorChain()
+        val members = accepted.roster().members.map { if (it.userId.equals(member.id, ignoreCase = true)) it.copy(roles = emptyList()) else it }
+        chain = chain + rosterSign(rosterNext(accepted, members, creator.id, null, null, null, mapOf("sharing" to "managers")), groupSeed, creator.keys)
+    }
+
+    /* Sam, on his own device, lets `person` in for the first time, with no roles. */
+    fun samLetsIn(person: FakeDrive.Person) {
+        val accepted = creatorChain()
+        val members = (accepted.roster().members + person.entry(emptyList(), accepted.roster().rosterVersion + 1uL)).sortedBy { it.userId }
+        chain = chain + rosterSign(rosterNext(accepted, members, creator.id, null, null, null), groupSeed, creator.keys)
+        joined.add(person)
+    }
+
+    /* Sam, on his own device, marks `person`, who left, as left (the folder's keys aside: the next key change's). */
+    fun samMarksLeft(person: FakeDrive.Person) {
+        replaceKeys(target = 7_000L, resealDocuments = true, leaving = person)
+        joined.removeIf { it.id.equals(person.id, ignoreCase = true) }
     }
 
     /* Sam, on his own device, lets `person` (marked left) in again: a new membership, active with no roles. */

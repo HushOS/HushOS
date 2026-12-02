@@ -214,6 +214,34 @@ test('closing the sheet while it cleans leaves no copy, no share and no upload',
     }
 });
 
+test('a share the server refuses takes the copy back, by the server’s own guarded delete', async () => {
+    const grant = /\/versions\/[^/]+\/shares$/;
+    await owner.route(grant, (route) =>
+        route.fulfill({
+            status: 409,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 'stale', message: 'This item changed.' }),
+        }),
+    );
+    const removed = owner.waitForResponse(
+        (reply) => reply.request().method() === 'DELETE' && reply.url().includes('/while-only/'),
+        { timeout: 120_000 },
+    );
+    await openShare('quadrants.jpg');
+    await dialog(owner).getByRole('checkbox', { name: OPTION }).click();
+    await shareWith(owner, /E2E Tester/);
+    // Nobody touched it: it is as this browser says it made it, so it goes for good.
+    expect((await removed).status()).toBe(200);
+    await expect(dialog(owner)).toContainText('This item changed.');
+    await expect(dialog(owner)).not.toContainText('so it was kept');
+    await expect(dialog(owner)).not.toContainText('still in the folder');
+    await owner.unroute(grant);
+    await closeShare();
+    await owner.reload();
+    await expect(row(owner, 'quadrants.jpg')).toBeVisible({ timeout: 60_000 });
+    await expect(row(owner, 'quadrants (cleaned).jpg')).toHaveCount(0);
+});
+
 test('shared with the guest: the guest gets the cleaned copy, the original stays as it was', async () => {
     await openShare('quadrants.jpg');
     await dialog(owner).getByRole('checkbox', { name: OPTION }).click();

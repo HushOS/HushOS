@@ -365,6 +365,9 @@ class GroupsApi(private val session: Shared.Session) {
     /* 3 */
     fun group(groupId: String): GroupDetail = GroupDetail.from(call("/groups/${id(groupId)}"))
 
+    /* The family's shares and links outside the family (managers only): docs/family-sharing-design.md 5. */
+    fun familyShares(groupId: String): JSONObject = call("/groups/${id(groupId)}/shares")
+
     /* 5: the rosters after `after` (none: from version 1). */
     fun rosters(groupId: String, after: Int): RosterPage = RosterPage.from(call("/groups/${id(groupId)}/rosters" + if (after > 0) "?after=$after" else ""))
 

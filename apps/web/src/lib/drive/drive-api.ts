@@ -186,6 +186,13 @@ export const driveApi: DriveApi = {
         unwrapDrive(api().nodes({ id: nodeId }).versions.get({ query: { workspaceId } })),
     restoreVersion: (workspaceId, versionId) =>
         unwrapDrive(api().versions({ id: versionId }).restore.post({ workspaceId })),
+    removeUnsharedCopy: (workspaceId, nodeId, versionId, created) =>
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                ['while-only']({ versionId })
+                .delete({ workspaceId, ...created }),
+        ),
     discardVersion: (workspaceId, versionId, whileCurrent) =>
         unwrapDrive(
             whileCurrent
@@ -265,6 +272,9 @@ export const driveApi: DriveApi = {
                 .shares({ id: shareId })
                 .changes.get({ query: cursor ? { cursor } : {} }),
         ),
+    rekeysDue: (workspaceId) => unwrapDrive(api().workspaces({ id: workspaceId }).rekeys.get()),
+    workspaceGrants: (workspaceId) =>
+        unwrapDrive(api().workspaces({ id: workspaceId }).grants.get()),
     startRotation: (workspaceId, nodeId) =>
         unwrapDrive(api().nodes({ id: nodeId }).rotation.post({ workspaceId })),
     rotationWork: (workspaceId, nodeId, after) =>

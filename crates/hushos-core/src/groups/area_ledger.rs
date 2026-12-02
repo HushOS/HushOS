@@ -47,17 +47,21 @@
 //! committed (`group_verdicts.rs`, the twin of the worker's `recordVerdicts`
 //! and `judgeWith`).
 
+use crate::account::identity::IdentityKeys;
 use crate::drive::drive::{
     document_open, document_seal, node_open_checked, node_wrap_checked, previous_root_key_open,
     DocumentContext, NodeKeyContext,
 };
+use crate::groups::family_shares::{EndedShare, FamilyCarry};
 use crate::groups::group_trust::{AcceptedRosters, GroupPin};
 use crate::groups::group_trust::{GroupReading, GroupVerdict, SuccessionCache};
 use crate::groups::group_verdicts::{
     copy_prior, GroupWriter, Judge, RecordReader, RecordStatement, RecordVerdict, ServedRecord,
 };
 use crate::groups::groups::{area_key_commitment, area_root_check, area_write_version};
-use crate::groups::rotation_records::{rekey_node_records, RotatedNode, RotatingNode};
+use crate::groups::rotation_records::{
+    carried_only, carry_items, rekey_node_records, reseal_grants, RotatedNode, RotatingNode,
+};
 use crate::primitives::bytes::{random, SecretBytes};
 use crate::primitives::canonical::uuid;
 use crate::primitives::error::{input, CoreError, CoreResult};
@@ -98,9 +102,13 @@ pub const DOCUMENT_NOT_CURRENT: &str = "This document is not sealed under the fo
 const NOT_AREA_DOCUMENT: &str = "Only a family folder's documents are sealed here.";
 /// A walk handed a node outside the family folders: personal rotations re-seal as the apps always have.
 pub const NOT_A_FAMILY_FOLDER: &str = "Only a family folder's items are re-keyed here.";
-/// A node in a family folder with shares or links, which a family folder never has (design 3.4).
+/// A node in a family folder with a share or link the walk was not told to carry
+/// (docs/family-sharing-design.md 3): only shares whose record verifies and whose
+/// digest is on the folder's list are re-sealed ([`AreaLedger::rotate_node_carrying`]),
+/// since re-sealing one the server alone lists would hand the fresh node key to
+/// whoever it names.
 pub const SHARED_IN_FAMILY: &str =
-    "This item has shares or links, which a family folder never has, so it was not re-keyed.";
+    "This item has a share or link this device couldn’t check, so it was not re-keyed.";
 /// A copy out of, or a verdict in, a folder the family's committed chain does not list, or that was
 /// not opened under this family here.
 pub const NOT_THIS_FAMILYS: &str = "This folder is not one of this family’s.";
@@ -189,6 +197,21 @@ impl AreaBlock {
             AreaBlock::RootBehind => "root-behind",
         }
     }
+}
+
+/// One node of a walk that carries shares and links
+/// ([`AreaLedger::rotate_node_carrying`]): the node as the rotation call sends
+/// it, the shares and links carried (ids, in the order judged), those ended
+/// and why, and how many carried records are by people since removed that
+/// this device could not check against a list it saw before (for the manager
+/// to look over: "shares carried: N, from people now removed: M").
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CarriedNode {
+    pub node: RotatedNode,
+    pub carried: Vec<String>,
+    pub ended: Vec<EndedShare>,
+    pub from_removed: u32,
 }
 
 /// What opening a family folder's key found: the version held, and whether
@@ -1759,7 +1782,7 @@ impl AreaLedger {
     ///     parent_key_epoch: 1, key_epoch: 1, wrapped_parent_key_epoch: 1, key_envelope: vec![0; 72],
     ///     kind: NodeKind::File, metadata_version: 1, metadata_envelope: vec![0; 64],
     ///     metadata_signer: None, metadata_signature: None, metadata_rekey: None,
-    ///     versions: vec![], share_ids: vec![], link_ids: vec![],
+    ///     versions: vec![], share_ids: vec![], link_ids: vec![], shares: vec![], links: vec![],
     /// };
     /// // Another identity's seed is refused before anything is made.
     /// let other = ledger.rotate_node(personal.into(), node.clone(), 2, random_bytes(32)?).unwrap_err();
@@ -1784,7 +1807,8 @@ impl AreaLedger {
         if !state.is_area(&workspace_id) {
             return Err(refused(NOT_A_FAMILY_FOLDER));
         }
-        if !node.share_ids.is_empty() || !node.link_ids.is_empty() {
+        // No share or link is carried here: rotate_node_carrying judges them against the folder's list.
+        if node.has_grants() {
             return Err(refused(SHARED_IN_FAMILY));
         }
         let key = RotatingNodeKey {
@@ -1805,6 +1829,9 @@ impl AreaLedger {
                 rewrap: true,
                 metadata: None,
                 versions: vec![],
+                shares: vec![],
+                links: vec![],
+                unsealable_links: vec![],
             },
             Rotation::Fresh { key_envelope, result: (metadata, versions), .. } => RotatedNode {
                 node_id: node.node_id,
@@ -1812,7 +1839,93 @@ impl AreaLedger {
                 rewrap: false,
                 metadata: Some(metadata),
                 versions,
+                shares: vec![],
+                links: vec![],
+                unsealable_links: vec![],
             },
+        })
+    }
+
+    /// [`AreaLedger::rotate_node`] for a node with shares or links in a family
+    /// folder (docs/family-sharing-design.md 3): each one is judged by `carry`
+    /// (built once per walk with [`AreaLedger::family_carry`]) against the
+    /// folder's list, and only those whose record verifies and is listed are
+    /// sealed again under the fresh key, by the unlocked account as their
+    /// granter (`walker`, its open identity; a share to the grantee keys its
+    /// record names, a link from its sealed secret, or `unsealable_links` when
+    /// that no longer opens). The rest are left out, so they end when the node
+    /// moves to its new key, and are reported in `ended`; `from_removed`
+    /// counts carried records of people since removed that this device could
+    /// not check against a list it saw before. A share or link named only in
+    /// `share_ids` or `link_ids`, with nothing to judge it by, refuses the node
+    /// ([`SHARED_IN_FAMILY`]); so does a list older than the mark
+    /// (`OLDER_LIST`). The twin of the worker's `driveRotateNodes` with
+    /// `familyShares`.
+    pub fn rotate_node_carrying(
+        &self,
+        workspace_id: String,
+        node: RotatingNode,
+        target_epoch: u64,
+        walker: IdentityKeys,
+        carry: Arc<FamilyCarry>,
+    ) -> CoreResult<CarriedNode> {
+        let granter_user_id = self.signer_of(&walker)?;
+        if carry.workspace_id != workspace_id {
+            return Err(refused(NOT_THIS_FAMILYS));
+        }
+        // Every share and link the server listed must be one this walk can judge.
+        let items = carry_items(&node)?;
+        // Judged before anything is made: a refusal (an older list) leaves nothing pending.
+        let report = carry.judge(&items)?;
+        let sent = carried_only(&node, &report.carried);
+        let signing_seed = Zeroizing::new(walker.signing_seed.to_vec());
+        let mut state = self.lock();
+        state.check_seed(&signing_seed)?;
+        state.require_writable(&workspace_id)?;
+        if !state.is_area(&workspace_id) {
+            return Err(refused(NOT_A_FAMILY_FOLDER));
+        }
+        let key = RotatingNodeKey {
+            node_id: sent.node_id.clone(),
+            parent_id: sent.parent_id.clone(),
+            parent_key_epoch: sent.parent_key_epoch,
+            key_epoch: sent.key_epoch,
+            wrapped_parent_key_epoch: sent.wrapped_parent_key_epoch,
+            key_envelope: sent.key_envelope.clone(),
+        };
+        let rotation = state.rotate_key_with(&workspace_id, &key, target_epoch, |old, fresh| {
+            let records = rekey_node_records(&workspace_id, &sent, old, fresh, target_epoch, &signing_seed)?;
+            let grants =
+                reseal_grants(&workspace_id, &sent, old, fresh, target_epoch, &granter_user_id, &walker)?;
+            Ok((records, grants))
+        })?;
+        let node = match rotation {
+            Rotation::Rewrap { key_envelope, .. } => RotatedNode {
+                node_id: sent.node_id,
+                key_envelope,
+                rewrap: true,
+                metadata: None,
+                versions: vec![],
+                shares: vec![],
+                links: vec![],
+                unsealable_links: vec![],
+            },
+            Rotation::Fresh { key_envelope, result: ((metadata, versions), grants), .. } => RotatedNode {
+                node_id: sent.node_id,
+                key_envelope,
+                rewrap: false,
+                metadata: Some(metadata),
+                versions,
+                shares: grants.shares,
+                links: grants.links,
+                unsealable_links: grants.unsealable_links,
+            },
+        };
+        Ok(CarriedNode {
+            node,
+            carried: report.carried,
+            ended: report.ended,
+            from_removed: report.from_removed,
         })
     }
 
@@ -2265,6 +2378,30 @@ impl AreaLedger {
     /* The family's committed chain, if any: none after a refusal or a fork (held_back). */
     pub(crate) fn committed_chain(&self, group_id: &str) -> Option<Arc<AcceptedRosters>> {
         self.lock().chains.get(group_id).cloned()
+    }
+
+    /*
+     * The committed chain of the family whose folder `workspace_id` is, opened here (the worker's
+     * familyChainOf): what a share's record and the folder's list of shares are made and checked
+     * against. NOT_THIS_FAMILYS for a folder no family (or more than one) opened here, or that its
+     * chain does not list; NO_CHAIN while the family has none committed.
+     */
+    pub(crate) fn family_chain_of(&self, workspace_id: &str) -> CoreResult<Arc<AcceptedRosters>> {
+        let state = self.lock();
+        let group_id = state.family_of(workspace_id).ok_or_else(|| refused(NOT_THIS_FAMILYS))?;
+        let chain = state.chains.get(&group_id).cloned().ok_or_else(|| refused(NO_CHAIN))?;
+        if !chain.area_keys.contains_key(workspace_id) {
+            return Err(refused(NOT_THIS_FAMILYS));
+        }
+        Ok(chain)
+    }
+
+    /* The unlocked account's user id, for keys that must be its open identity (check_seed). */
+    pub(crate) fn signer_of(&self, keys: &IdentityKeys) -> CoreResult<String> {
+        let state = self.lock();
+        state.check_seed(&keys.signing_seed)?;
+        let (user_id, _) = state.account.as_ref().ok_or_else(|| refused(NO_ACCOUNT))?;
+        Ok(user_id.clone())
     }
 
     /*
@@ -2756,6 +2893,7 @@ mod tests {
                 members: vec![entry.clone()],
                 areas,
                 format,
+                policies: vec![],
             };
             signed.push(roster_sign(roster, group_seed_at(1), owner.keys.clone()).unwrap());
         }
@@ -3421,7 +3559,11 @@ mod tests {
         RecordOrigin, ServedOrigin, TrustedKeys, VersionStatement,
     };
 
-    /* The walk tests' family: 1 manages and walks, 2 writes, 3 was removed at roster 2, 4 reads. */
+    /*
+     * The walk tests' family: 1 manages and walks, 2 writes, 3 was removed at roster 2, 4 reads.
+     * Format 3, with sharing open to everyone (docs/family-sharing-design.md 1), so a walk can carry
+     * a member's share.
+     */
     struct Family {
         people: Vec<Person>,
         chain: Arc<AcceptedRosters>,
@@ -3464,7 +3606,11 @@ mod tests {
                 signer_user_id: people[0].user_id.clone(),
                 members: entries(removed),
                 areas: vec![row(version)],
-                format: 2,
+                format: 3,
+                policies: vec![crate::groups::policies::RosterPolicy {
+                    name: "sharing".into(),
+                    value: "everyone".into(),
+                }],
             };
             signed.push(roster_sign(roster, group_seed_at(1), people[0].keys.clone()).unwrap());
         }
@@ -3674,6 +3820,8 @@ mod tests {
             versions: vec![],
             share_ids: vec![],
             link_ids: vec![],
+            shares: vec![],
+            links: vec![],
         }
     }
     /* The node's key as a listing serves it, opened on `ledger`. */
@@ -4180,5 +4328,280 @@ mod tests {
         );
         reading.uncommit(GROUP.into(), false);
         assert_eq!(message(form(&records[1], f.writers())), NOT_THIS_FAMILYS);
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Sharing from family folders: a walk that carries shares and links */
+    /* ---------------------------------------------------------------- */
+
+    #[test]
+    fn signing_the_folder_s_list_hands_back_the_mark_of_what_it_signed() {
+        use crate::groups::family_shares::OLDER_LIST;
+        let f = family();
+        let ledger = f.ledger(1);
+        let ended = crate::groups::family_shares::FamilyListEntry {
+            digest: crate::primitives::bytes::encode(&[7u8; 32]),
+            node_id: node(FILE),
+            grantee: "c1c1c1c1-0000-4000-8000-000000000009".into(),
+        };
+        let me = f.people[0].keys.clone();
+        let one = ledger
+            .family_shares_sign(AREA.into(), None, vec![], vec![ended.clone()], me.clone(), None)
+            .unwrap();
+        // The mark is what this device's own check of the stored version would keep.
+        let checked =
+            ledger.family_shares_check(AREA.into(), Some(one.document.clone()), vec![], None).unwrap();
+        assert_eq!(one.mark, checked.mark);
+        // Ending the share signs version 2; kept once stored, the list from before the edit, which
+        // still names it, is refused if the server replays it, and nothing is signed over it.
+        let two = ledger
+            .family_shares_sign(
+                AREA.into(),
+                Some(one.document.clone()),
+                vec![],
+                vec![],
+                me.clone(),
+                Some(one.mark),
+            )
+            .unwrap();
+        assert_eq!(two.mark.seen.iter().map(|row| row.list_version).collect::<Vec<_>>(), [2]);
+        let replayed = ledger.family_shares_check(
+            AREA.into(),
+            Some(one.document.clone()),
+            vec![],
+            Some(two.mark.clone()),
+        );
+        assert_eq!(message(replayed), OLDER_LIST);
+        let over = ledger.family_shares_sign(
+            AREA.into(),
+            Some(one.document),
+            vec![],
+            vec![ended],
+            me,
+            Some(two.mark),
+        );
+        assert_eq!(message(over), OLDER_LIST);
+    }
+
+    #[test]
+    fn a_carrying_walk_seals_listed_shares_and_links_again_and_leaves_out_the_rest() {
+        use crate::drive::links::{link_create, link_open, LinkContext};
+        use crate::drive::shares::{share_open, ShareContext};
+        use crate::groups::family_shares::{
+            sign_share_record, write_family_shares, CarryReason, EndedShare, ShareGrantee, ShareRole,
+            SignedShareRecord, FAMILY_SHARES_UNCHECKED,
+        };
+        use crate::groups::rotation_records::{RotatingLink, RotatingShare};
+        use crate::primitives::bytes::decode;
+        use crate::primitives::signatures::HybridPublicKey;
+        let f = family();
+        let ledger = f.ledger(1);
+        let file = file_node(&f, &key(1), 1, 1, Some(2));
+        list(&ledger, &file);
+        // Person 2 shares the file with person 5, outside the family, and makes a link; the server
+        // adds a share of its own.
+        let outsider = Person::new(5);
+        let grantee = &outsider;
+        let grantee_public = decode("k", &grantee.keys.encryption_public_key, None).unwrap();
+        let to_grantee = ShareGrantee::User {
+            user_id: grantee.user_id.clone(),
+            encryption_public_key: grantee_public.clone(),
+            kem_public_key: grantee.kem(),
+        };
+        const LINK: &str = "c1c1c1c1-0000-4000-8000-000000000001";
+        let record = |who: usize, grantee: &ShareGrantee| {
+            sign_share_record(
+                &f.chain,
+                AREA,
+                &node(FILE),
+                grantee,
+                ShareRole::Viewer,
+                &f.id(who),
+                &f.people[who - 1].keys,
+            )
+            .unwrap()
+        };
+        let shared = record(2, &to_grantee);
+        let linked = record(2, &ShareGrantee::Link { link_id: LINK.into() });
+        let planted = record(1, &to_grantee);
+        let entries = [&shared, &linked].map(|r| crate::groups::family_shares::family_list_entry(r).unwrap());
+        let (document, _) =
+            write_family_shares(&f.chain, AREA, None, &entries, &f.id(2), &f.people[1].keys).unwrap();
+        let link_at = |epoch| LinkContext {
+            workspace_id: AREA.into(),
+            node_id: node(FILE),
+            key_epoch: epoch,
+            link_id: LINK.into(),
+        };
+        let made = link_create(link_at(1), key(1), None).unwrap();
+        let share = |id: &str, record: &SignedShareRecord| RotatingShare {
+            id: id.into(),
+            grantee_user_id: grantee.user_id.clone(),
+            grantee_public_key: grantee_public.clone(),
+            grantee_kem_public_key: Some(grantee.kem()),
+            record: Some(record.clone()),
+        };
+        let shared_node = RotatingNode {
+            share_ids: vec!["shared".into(), "planted".into()],
+            link_ids: vec![LINK.into()],
+            shares: vec![share("shared", &shared), share("planted", &planted)],
+            links: vec![RotatingLink {
+                id: LINK.into(),
+                has_password: false,
+                secret_envelope: Some(decode("s", &made.secret_envelope, None).unwrap()),
+                kdf_version: Some(crate::drive::links::LINK_KDF_VERSION),
+                record: Some(linked.clone()),
+            }],
+            ..file.clone()
+        };
+        // The plain walk carries none of them, and neither does a list that does not verify.
+        assert_eq!(
+            message(ledger.rotate_node(AREA.into(), shared_node.clone(), 2, f.seed(1))),
+            SHARED_IN_FAMILY
+        );
+        let forged = document.replace(
+            &f.people[1].keys.ml_dsa_public_key.clone().unwrap(),
+            &f.people[0].keys.ml_dsa_public_key.clone().unwrap(),
+        );
+        // A list that does not verify never stalls the walk: it carries none of them, and the app
+        // puts back an empty one this account signs, past the served version.
+        let unread = ledger.family_carry(AREA.into(), Some(forged), vec![], None).unwrap();
+        assert!(unread.unreadable() && unread.mark().is_none());
+        let walked = ledger
+            .rotate_node_carrying(
+                AREA.into(),
+                shared_node.clone(),
+                2,
+                f.people[0].keys.clone(),
+                Arc::clone(&unread),
+            )
+            .unwrap();
+        assert!(walked.carried.is_empty() && walked.node.shares.is_empty() && walked.node.links.is_empty());
+        assert!(walked.ended.iter().all(|end| end.reason == CarryReason::ListUnreadable));
+        assert_eq!(walked.ended.len(), 3);
+        ledger.rotate_drop(AREA.into(), vec![node(FILE)]);
+        let served =
+            crate::groups::family_shares::FamilyDocumentServed { version: 3, envelope: b"junk".to_vec() };
+        let fresh = ledger
+            .family_shares_replace(AREA.into(), Arc::clone(&unread), Some(served), f.people[0].keys.clone())
+            .unwrap()
+            .unwrap();
+        let checked =
+            ledger.family_shares_check(AREA.into(), Some(fresh.document.clone()), vec![], None).unwrap();
+        assert_eq!(checked.list.as_ref().map(|list| (list.list_version, list.entries.len())), Some((4, 0)));
+        assert_eq!(checked.mark, fresh.mark);
+        // Outside a key change, an unreadable list is still refused.
+        let forged_again = document.replace(
+            &f.people[1].keys.ml_dsa_public_key.clone().unwrap(),
+            &f.people[0].keys.ml_dsa_public_key.clone().unwrap(),
+        );
+        assert_eq!(
+            message(ledger.family_shares_check(AREA.into(), Some(forged_again), vec![], None)),
+            FAMILY_SHARES_UNCHECKED
+        );
+        let carry = ledger.family_carry(AREA.into(), Some(document), vec![], None).unwrap();
+        // A list that reads needs no replacement, and the walk's mark moves to it.
+        assert!(ledger
+            .family_shares_replace(AREA.into(), Arc::clone(&carry), None, f.people[0].keys.clone())
+            .unwrap()
+            .is_none());
+        assert_eq!(carry.mark().map(|mark| mark.seen[0].list_version), Some(1));
+        // A share the server names by id alone is one nothing can judge.
+        let bare = RotatingNode { share_ids: vec!["shared".into(), "unseen".into()], ..shared_node.clone() };
+        let refused =
+            ledger.rotate_node_carrying(AREA.into(), bare, 2, f.people[0].keys.clone(), Arc::clone(&carry));
+        assert_eq!(message(refused), SHARED_IN_FAMILY);
+        // One id named for two shares: the listed one would admit the other.
+        let twice = RotatingNode {
+            share_ids: vec!["shared".into()],
+            shares: vec![share("shared", &shared), share("shared", &planted)],
+            ..shared_node.clone()
+        };
+        let refused =
+            ledger.rotate_node_carrying(AREA.into(), twice, 2, f.people[0].keys.clone(), Arc::clone(&carry));
+        assert_eq!(message(refused), crate::groups::family_shares::DUPLICATE_GRANT);
+        // Only the account's own identity walks.
+        let other = ledger.rotate_node_carrying(
+            AREA.into(),
+            shared_node.clone(),
+            2,
+            f.people[1].keys.clone(),
+            Arc::clone(&carry),
+        );
+        assert_eq!(message(other), NOT_THIS_ACCOUNT);
+        let walked = ledger
+            .rotate_node_carrying(AREA.into(), shared_node, 2, f.people[0].keys.clone(), carry)
+            .unwrap();
+        let mut carried = walked.carried.clone();
+        carried.sort();
+        assert_eq!(carried, ["c1c1c1c1-0000-4000-8000-000000000001", "shared"]);
+        assert_eq!(walked.ended, [EndedShare { id: "planted".into(), reason: CarryReason::NotListed }]);
+        assert_eq!(walked.from_removed, 0);
+        assert_eq!(walked.node.shares.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["shared"]);
+        assert!(walked.node.unsealable_links.is_empty());
+        assert_eq!(ledger.rotate_commit(AREA.into(), vec![node(FILE)]), 1);
+        let fresh = ledger.key_at_epoch(AREA.into(), node(FILE), 2).unwrap().to_vec();
+        assert_ne!(fresh, key(1));
+        // The grantee opens the fresh key from the share, sealed by the walker at the new epoch.
+        let walker = &f.people[0].keys;
+        let opened = share_open(
+            walked.node.shares[0].share_envelope.clone(),
+            HybridPublicKey {
+                signing_public_key: decode("k", &walker.signing_public_key, None).unwrap(),
+                ml_dsa_public_key: decode("k", walker.ml_dsa_public_key.as_ref().unwrap(), None).unwrap(),
+            },
+            grantee.keys.clone(),
+            ShareContext {
+                workspace_id: AREA.into(),
+                node_id: node(FILE),
+                key_epoch: 2,
+                grantee_user_id: grantee.user_id.clone(),
+                granter_user_id: f.id(1),
+            },
+        )
+        .unwrap();
+        assert_eq!(opened, fresh);
+        // The walker is not the share's granter (person 2 made it): the node's old key, sealed
+        // again by the walker at the old epoch, opens for the grantee under the walker's keys, so
+        // what is still under it stays open to them until the walk finishes.
+        let previous = walked.node.shares[0].prev_share_envelope.clone().expect("a previous envelope");
+        let at_old = ShareContext {
+            workspace_id: AREA.into(),
+            node_id: node(FILE),
+            key_epoch: 1,
+            grantee_user_id: grantee.user_id.clone(),
+            granter_user_id: f.id(1),
+        };
+        let walker_keys = HybridPublicKey {
+            signing_public_key: decode("k", &walker.signing_public_key, None).unwrap(),
+            ml_dsa_public_key: decode("k", walker.ml_dsa_public_key.as_ref().unwrap(), None).unwrap(),
+        };
+        let opened_old =
+            share_open(previous.clone(), walker_keys, grantee.keys.clone(), at_old.clone()).unwrap();
+        assert_eq!(opened_old, key(1));
+        // Under the maker's keys it does not open: it is the walker's, not a copy of theirs.
+        let maker = &f.people[1].keys;
+        let maker_keys = HybridPublicKey {
+            signing_public_key: decode("k", &maker.signing_public_key, None).unwrap(),
+            ml_dsa_public_key: decode("k", maker.ml_dsa_public_key.as_ref().unwrap(), None).unwrap(),
+        };
+        assert!(share_open(
+            previous,
+            maker_keys,
+            grantee.keys.clone(),
+            ShareContext { granter_user_id: f.id(2), ..at_old }
+        )
+        .is_err());
+        // The link's URL is unchanged and opens the fresh key.
+        let link = &walked.node.links[0];
+        let opened = link_open(
+            link_at(2),
+            link.link_envelope.clone(),
+            decode("s", &made.secret, None).unwrap(),
+            None,
+            decode("s", &made.link_salt, None).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(opened, fresh);
     }
 }

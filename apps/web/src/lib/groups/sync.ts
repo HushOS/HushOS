@@ -51,7 +51,12 @@ export type AreaState = {
         workspaceKeyVersion: number;
         changeSeq: number;
         root: AreaRoot | null;
-        rotation: { id: string; nodeId: string; targetEpoch: number } | null;
+        rotation: {
+            id: string;
+            nodeId: string;
+            targetEpoch: number;
+            startedBy?: string | null;
+        } | null;
     };
     /* What this device may do in it, as the worker will allow it (areaWrite). */
     write: AreaWrite;

@@ -41,6 +41,8 @@ type Entry<C> = {
      * the run and of its end, and this device's walk joins when it should.
      */
     refreshKeyChange?: () => Promise<void>;
+    /* Whether the family lets this person share from its folders, by its member list asked for now. */
+    mayShareNow?: () => Promise<boolean>;
     /*
      * Where the folder is, as a search hit or a Recent row says it: the family's name and the
      * folder's own, in place of "My files" (lib/drive/everywhere.ts). Null where not known yet.
@@ -126,6 +128,11 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
             if (!entry) return undefined;
             if (unaccepted(entry)) return FAMILY_NOT_ACCEPTED;
             return entry.refuseChange ? entry.refuseChange() : null;
+        },
+        /* Whether this person may share what is in a workspace, asked afresh: always outside a family. */
+        mayShareNow: async (workspaceId: string) => {
+            if (gone.has(workspaceId)) return false;
+            return (await entries.get(workspaceId)?.mayShareNow?.()) ?? true;
         },
         waitsForKeyChange: (folder: WriteTarget) => {
             if (gone.has(folder.workspaceId)) return false;

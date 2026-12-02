@@ -1,4 +1,5 @@
 import Foundation
+import HushOSCore
 
 /* The Drive API's views, as the server returns them (packages/drive/src/api.ts). */
 
@@ -249,6 +250,22 @@ public struct SharedWithMeView: Codable, Sendable, Identifiable {
     public let createdAt: String
     public let granter: Granter
     public let node: NodeView
+    /* A share from a family folder (docs/family-sharing-design.md 5): the family, who made it, and their record. */
+    public var family: FromFamily? = nil
+
+    public struct FromFamily: Codable, Sendable {
+        public let name: String
+        /* Who made it, with the identity the record is checked under; nil when their account is gone. */
+        public let sharedBy: Granter?
+        public let record: Record
+    }
+
+    public struct Record: Codable, Sendable, Hashable {
+        public let statement: String
+        public let signature: String
+        public let granterMlDsaPublicKey: String
+        var signed: SignedShareRecord { SignedShareRecord(statement: statement, signature: signature, granterMlDsaPublicKey: granterMlDsaPublicKey) }
+    }
 }
 
 public struct SharesResponse: Codable, Sendable { public let shares: [SharedWithMeView] }

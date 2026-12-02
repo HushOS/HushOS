@@ -8,7 +8,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { PasswordInput } from '@/components/auth/password-input';
 import { toast } from '@/components/ui/toast';
-import { driveClient, driveError, driveKeys, formatDay } from '@/lib/drive/drive';
+import { clientFor, driveError, driveKeys, formatDay } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
 import { LINK_PASSWORD_MIN_LENGTH } from '@hushos/drive/protocol';
 
@@ -90,7 +90,7 @@ export function LinkOptionsForm({
         }
         setSaving(true);
         try {
-            await driveClient.updateLink(node, link, {
+            await clientFor(node.workspaceId).updateLink(node, link, {
                 password: removePassword ? null : password.trim() ? password : undefined,
                 expiresAt: ends === 'keep' ? undefined : expiryDate(ends),
             });

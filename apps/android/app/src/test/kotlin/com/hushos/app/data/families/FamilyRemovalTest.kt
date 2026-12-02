@@ -357,7 +357,9 @@ class FamilyRemovalTest {
     fun anEntryWithEmptiedDocumentsIsNeverSentBeforeItsRecheckAfterARelaunch() {
         val first = phone()
         family.documents["tags"] = 1 to com.hushos.core.base64urlEncode(ByteArray(80) { 7 })
-        family.documentsFailFrom = 2
+        // The list of shares is seen first; then every kind is read in order (family-shares, none here, then tags): the read
+        // after the tags fails.
+        family.documentsFailFrom = 4
         // No answer is pending, the removal kept for the next open as well as its entry.
         assertTrue(remove(first) is RemovalEnd.Pending)
         assertEquals(1, kept(first).size)
@@ -366,7 +368,8 @@ class FamilyRemovalTest {
         val reads = family.documentReads.get()
         val next = phone(first.folder)
         assertEquals(listOf(CallEnd.Landed), next.sync.resumeOutbox(summary).values.toList())
-        assertEquals("read again before it was sent", reads + 1, family.documentReads.get())
+        // The folder gathered again with every kind it carries: its list of shares (still none) and the tags.
+        assertEquals("read again before it was sent", reads + 2, family.documentReads.get())
         assertEquals(listOf(clearedWords("tags")), next.sync.takeCleared(family.groupId))
         assertFalse(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
     }

@@ -111,6 +111,7 @@ extension DriveStore {
         familiesServed = nil
         familiesSyncedAt = nil
         familyStates = [:]
+        familyGrants = [:]
         familyVersions.reset()
         familyShown = [:]
         // Each family folder's tag list is the ended session's family's.
@@ -158,6 +159,49 @@ extension DriveStore {
     }
 
     func familyWritable(_ item: Opened) -> Bool { familyWritable(workspace: item.node.workspaceId) }
+
+    /*
+     * Whether the family's sharing setting lets this account share from its folder `workspace`, by the family's
+     * accepted check only (never the view kept for reading while a check gets no answer).
+     */
+    func familyMayShare(workspace: String) -> Bool {
+        guard let groupId = familyAreaGroups[workspace.lowercased()], case .accepted(let view)? = familyStates[groupId] else { return false }
+        return view.mayShare
+    }
+
+    /*
+     * Who can open a family item (FamilyWhoCanOpen): the family, then everyone outside it the item's grants and the
+     * folders' above it reach. Incomplete, never the family alone, when any of that can't be loaded. Nil for anything else.
+     */
+    func familyWhoCanOpen(_ item: Opened) async -> FamilyWhoCanOpen.Answer? { await familyReach(item)?.answer }
+
+    /* The same as it was read, whoever was found named even where the rest couldn't be. */
+    func familyReach(_ item: Opened) async -> FamilyWhoCanOpen.Reach? {
+        guard isFamily(item) else { return nil }
+        let workspace = item.node.workspaceId
+        return await vault.familyReach(item, family: family(of: item)?.name ?? familyName(of: item) ?? "your family") { id in
+            await self.known(id, in: workspace)
+        }
+    }
+
+    /* A family folder's grants read again (after a family check, a share or an end); kept as they were when the read fails. */
+    func loadFamilyGrants(_ workspaceId: String) async {
+        guard let grants = try? await inSession(nil, { try await $0.api.workspaceGrants(workspaceId) }),
+              let groupId = familyAreaGroups[workspaceId.lowercased()], familyShown[groupId] != nil else { return }
+        familyGrants[workspaceId.lowercased()] = grants
+    }
+
+    /* The name of the family an item's folder belongs to; nil for anything not in a family folder. */
+    func familyName(of item: Opened) -> String? {
+        guard let groupId = familyAreaGroups[item.node.workspaceId.lowercased()] else { return nil }
+        return familyList?.first { $0.id == groupId }?.name ?? "your family"
+    }
+
+    /* The family's member list as accepted, for the family a folder `workspace` belongs to; nil while unchecked. */
+    func familyView(workspace: String) -> FamilyView? {
+        guard let groupId = familyAreaGroups[workspace.lowercased()], case .accepted(let view)? = familyStates[groupId] else { return nil }
+        return view
+    }
 
     /*
      * Whether a manager may rename this family folder now: the family accepted by its latest sync (never the read-only
@@ -413,8 +457,10 @@ extension DriveStore {
             // A key change this phone saw re-key a top folder: walked from here, as any member's device does.
             guard stillShown() else { return }
             startWalks(view, summary: summary, session: session)
+            for area in view.areas where area.openable { Task { await loadFamilyGrants(area.workspaceId) } }
             // Its folders in search and Recent, in the background.
             Task { await self.indexFamilies(session) }
+            startRekeys(view, summary: summary, session: session)
         } else if case .failed(let message) = state, message == FamilyWords.noAnswer {
             // No answer: what this phone opened before stays on screen, read only.
         } else {
@@ -464,6 +510,7 @@ extension DriveStore {
     func clearFamily(_ groupId: String, roots: [String], details: Bool, problem: FolderProblem = .family(FamilyWords.openAgain)) {
         let areas = Set(familyAreaGroups.filter { $0.value == groupId }.map(\.key))
         guard !areas.isEmpty else { return }
+        for area in areas { familyGrants[area] = nil }
         familyVersions.cleared(groupId)
         var ids: Set<String> = []
         var folderIds = Set(roots)
@@ -624,6 +671,8 @@ struct FamilyWalkShown: Equatable {
     var done = 0
     /* By folder (lowercased): the words of the last stop. */
     var stopped: [String: String] = [:]
+    /* By folder (lowercased): what a finished walk did with its shares and links, for the manager (design 3). */
+    var carried: [String: FamilyCarryTotals] = [:]
 }
 
 extension DriveStore {
@@ -753,7 +802,7 @@ extension DriveStore {
         let rotating = Set(view.areas.filter(\.rotating).map { $0.workspaceId.lowercased() })
         if var shown = familyWalks[groupId] {
             shown.stopped = shown.stopped.filter { rotating.contains($0.key) }
-            familyWalks[groupId] = rotating.isEmpty ? nil : shown
+            familyWalks[groupId] = rotating.isEmpty && shown.carried.isEmpty ? nil : shown
         }
         let due = view.areas.compactMap(\.walkTarget)
         if !due.isEmpty { FamilyWalkTasks.soon(session: vault.api.session) }
@@ -771,7 +820,8 @@ extension DriveStore {
                             Task { @MainActor [weak self] in self?.familyWalks[groupId, default: FamilyWalkShown()].done = done }
                         })
                     }
-                    guard walked != nil else { return }
+                    guard let walked else { return }
+                    if case .walked(let totals) = walked, !totals.isEmpty { familyWalks[groupId, default: FamilyWalkShown()].carried[workspace] = totals }
                     walkEnded[target.key] = nil
                     familyWalks[groupId]?.stopped[workspace] = nil
                     await refreshFamily(summary, session: session)
@@ -785,6 +835,30 @@ extension DriveStore {
                     familyWalks[groupId, default: FamilyWalkShown()].stopped[workspace] = Self.walkWords(error)
                     FamilyWalkTasks.soon(session: vault.api.session)
                 }
+            }
+        }
+    }
+
+    /*
+     * After a family check (`rekeyDueItems`): on a manager's device, items whose share or link ended get new keys
+     * (docs/family-sharing-design.md 4), each writable folder's in turn; on every member's, an item's key change it
+     * started goes on, and each folder's list of shares is read, so what is on it now outlives whoever made it. One pass
+     * per family at a time; asked for while one runs, the latest runs after it (FamilyPasses).
+     */
+    func startRekeys(_ view: FamilyView, summary: GroupSummary, session: Session) {
+        // Removals from a folder's list an earlier end still owes, for anyone (FamilySharesPending).
+        FamilySync.taskOutsidePass { [vault] in _ = try? await vault.retryPendingRemovals(view) }
+        familyPasses.ask(summary.id, while: { [weak self] in self?.current(session) ?? false }) { [self] in
+            let done: [String: [FamilyRekey]]?
+            do {
+                done = try await inFamily(session) { families in try await families.rekeyDueItems(view) }
+            } catch {
+                if endsSession(error) { report(error) }
+                return
+            }
+            let rekeyed = done?.values.contains { $0.contains { if case .rekeyed = $0 { true } else { false } } } ?? false
+            if rekeyed {
+                await refreshFamily(summary, session: session)
             }
         }
     }
@@ -961,6 +1035,7 @@ struct FamilyPage: View {
                 folders(view)
                 if store.manages(groupId), let summary { FamilyManageSections(summary: summary) }
                 members(view)
+                if let summary { FamilySharingSections(summary: summary, view: view) }
                 if store.manages(groupId) { FamilyInvitationsSection(groupId: groupId) }
                 technical(view)
                 leavingSection
@@ -1094,6 +1169,16 @@ struct FamilyPage: View {
                 }
                 .padding(.vertical, Alpine.Space.s1)
                 .listRowBackground(Alpine.tint)
+            }
+        }
+        // What a finished walk did with a folder's shares and links: said to a manager (docs/family-sharing-design.md 3).
+        if store.manages(groupId) {
+            ForEach((walks?.carried ?? [:]).sorted { $0.key < $1.key }, id: \.key) { _, totals in
+                Section {
+                    ForEach(FamilySharingWords.carried(totals), id: \.self) { line in
+                        Text(line).font(Theme.Text.callout).foregroundStyle(Alpine.ink).alpineRow()
+                    }
+                }
             }
         }
         ForEach((walks?.stopped ?? [:]).sorted { $0.key < $1.key }, id: \.key) { workspace, words in

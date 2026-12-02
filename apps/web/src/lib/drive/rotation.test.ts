@@ -1,0 +1,57 @@
+import type { DriveNode } from '@hushos/drive/client';
+import { QueryClient, queryOptions } from '@tanstack/react-query';
+import { describe, expect, test, vi } from 'vitest';
+
+/*
+ * The item a share sheet seals under is read back from its folder's listing
+ * (currentNode), which must come from the client of the folder the item is
+ * in: a family folder's item is not in My files, whose client answers 404 for
+ * its parent, and sharing anything below a family folder's top level failed.
+ * The listing query's shape is the app's; the clients stand in for the server.
+ */
+
+const FAMILY = 'f0f0f0f0-0000-4000-8000-000000000001';
+const parent = 'parent-folder';
+const stale = {
+    id: 'item',
+    workspaceId: FAMILY,
+    parentId: parent,
+    keyEpoch: 3,
+    name: 'Taxes.pdf',
+} as DriveNode;
+
+const clients = vi.hoisted(() => ({
+    family: { listFolder: async (_id: string): Promise<unknown> => null },
+    personal: {
+        listFolder: async (_id: string): Promise<unknown> => {
+            throw new Error('This folder no longer exists.');
+        },
+    },
+}));
+clients.family.listFolder = async () => ({ children: [{ ...stale, keyEpoch: 7 }] });
+
+vi.mock('@/lib/drive/drive', () => {
+    const clientFor = (workspaceId?: string | null) =>
+        workspaceId === FAMILY ? clients.family : clients.personal;
+    return {
+        driveClient: clients.personal,
+        driveError: (error: Error) => error.message,
+        driveKeys: { all: ['drive'] },
+        folderQueryOptions: (folderId: string, workspaceId?: string | null) =>
+            queryOptions({
+                queryKey: ['drive', 'folder', folderId],
+                queryFn: () => clientFor(workspaceId).listFolder(folderId),
+            }),
+    };
+});
+vi.mock('@/components/ui/toast', () => ({ toast: { add: vi.fn() } }));
+vi.mock('@/lib/auth/auth-client', () => ({ authClient: { store: { getState: () => ({}) } } }));
+
+const { currentNode } = await import('./rotation');
+
+describe('the item as it is now', () => {
+    test('is read from its own family folder’s listing, at its current key', async () => {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        expect(await currentNode(queryClient, stale)).toMatchObject({ id: 'item', keyEpoch: 7 });
+    });
+});

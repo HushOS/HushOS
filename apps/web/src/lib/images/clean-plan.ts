@@ -56,6 +56,22 @@ export function cleanPlan(node: DriveNode): CleanPlan | null {
     return { format: kind, replaceable: true };
 }
 
+/*
+ * Asked to clean what can't be cleaned now (renamed so nothing says what it is, or its object went
+ * missing): nothing is shared, least of all the photo as it is. Only switching the option off does that.
+ */
+export const CLEAN_GONE = (name: string) =>
+    `Location and camera details can’t be removed from “${name}” now, so nothing was shared. Turn the option off to share it as it is.`;
+
+/* A copy that wasn't shared, and why it is still there (its clean-up is the guarded one, removeUnsharedCopy). */
+export const COPY_CHANGED = (name: string) =>
+    `“${name}” was changed or shared by someone else meanwhile, so it was kept.`;
+export const COPY_LEFT = (name: string) =>
+    `“${name}” is still in the folder. Delete it if you don’t need it.`;
+/* Its share or link went out and no answer says whether it was made: the copy stays, since it may be. */
+export const COPY_UNKNOWN = (name: string) =>
+    `HushOS couldn’t tell whether “${name}” was shared, so it was kept. Check who can open it.`;
+
 /* "IMG_0001.HEIC" cleaned: "IMG_0001 (cleaned).jpg"; "Beach.png": "Beach (cleaned).png". */
 export function cleanedName(source: string, format: ConvertFormat) {
     return convertedName(sourceForCopy(source), format, false);

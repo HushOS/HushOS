@@ -817,7 +817,9 @@ describe('another account', () => {
         expect(
             (await drive.startCompleting(account.workspaceId, mine.result.uploadId)).status,
         ).toBe('ok');
-        expect(await drive.revokeShare(account.workspaceId, shared.share.id)).not.toBeNull();
+        expect(
+            await drive.revokeShare(account.workspaceId, shared.share.id, account.userId),
+        ).not.toBeNull();
         const done = await drive.finishCompleting(
             account.workspaceId,
             mine.result.uploadId,

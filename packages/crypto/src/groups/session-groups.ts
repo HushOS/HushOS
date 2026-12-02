@@ -92,6 +92,7 @@ import {
     parseRoster,
     rosterDigest,
     rosterEntry,
+    rosterFormat,
     sameGroupKey,
     sealAreaGrant,
     sealGroupKey,
@@ -101,10 +102,18 @@ import {
     type GroupPublicKey,
     type GroupRole,
     type Roster,
+    type RosterFormat,
     type RosterMember,
     type SignedGroupStatement,
     type SignerHistory,
 } from './groups';
+import {
+    changedPolicies,
+    nextPolicies,
+    policyOf,
+    unknownPolicies,
+    type SharingPolicy,
+} from './policies';
 import {
     openIdentityMlDsaKey,
     openIdentitySigningKey,
@@ -166,6 +175,20 @@ import {
 } from '../primitives/signatures';
 import { grantAreaKey, openAreaSelfGrant, type WorkspaceKeyEnvelope } from '../drive/workspace';
 import { judgeWith, recordVerdicts } from './group-verdicts';
+import {
+    FAMILY_SHARES_DOCUMENT,
+    UNREADABLE_LIST,
+    checkMark,
+    markAfterRead,
+    readFamilyShares,
+    replaceFamilyShares,
+    servedEnvelopeBytes,
+    type FamilyListRead,
+    rostersOnChain,
+    type CarryReason,
+    type FamilySharesMark,
+} from './family-shares';
+import { carryNode } from './rotation-records';
 
 /*
  * The crypto worker's side of groups (milestone 1c; docs/groups-design.md 2.4
@@ -239,7 +262,7 @@ export type RotatedNodeWire = {
         metadataRekey?: RekeyOut | null;
         metadataDropOrigin?: boolean;
         versions: ({ id: string; contentKeyEnvelope: string } & RotatedRecord)[];
-        shares: { id: string; shareEnvelope: string }[];
+        shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
         links: { id: string; linkEnvelope: string; secretEnvelope: string }[];
         unsealableLinks: string[];
     } | null;
@@ -370,6 +393,26 @@ export type AreaRotationInput = {
      * key the rotation takes away.
      */
     documents: RotatedDocumentWire[];
+    /*
+     * The root's shares and links, carried as a family's key change carries
+     * them (docs/family-sharing-design.md 3): the rosters their records name
+     * (statements as served, kept only on the chain) and this device's mark of
+     * the folder's list. Without it a root with any share or link is refused.
+     */
+    familyShares?: { rosters: string[]; mark: FamilySharesMark | null };
+};
+/*
+ * What a key change did with one folder's shares and links (design 3, "What
+ * the walker reports"), and this device's mark of the folder's list once the
+ * call is stored (`mark`: after the list it read, or the empty one it wrote in
+ * place of one that did not read), for the caller to keep only then.
+ */
+export type FamilyCarryReport = {
+    workspaceId: string;
+    carried: number;
+    ended: { id: string; reason: CarryReason }[];
+    fromRemoved: number;
+    mark?: FamilySharesMark;
 };
 
 /*
@@ -428,7 +471,12 @@ export type GroupStageOp =
     | { kind: 'area'; name: string }
     | { kind: 'rotate'; rotation: AreaRotationInput }
     /* Deleting a family folder: its tombstone on the next roster (docs/groups-design.md 2.10). */
-    | { kind: 'retire'; workspaceId: string };
+    | { kind: 'retire'; workspaceId: string }
+    /*
+     * Changing the family's policies (docs/family-sharing-design.md 1), by name: the roster
+     * moves to format 3. Refused while the chain lists a policy this worker does not know.
+     */
+    | { kind: 'policies'; policies: Record<string, string> };
 
 /* A plain view of a committed chain: what the main thread may know of it. */
 export type GroupView = {
@@ -445,6 +493,13 @@ export type GroupView = {
     ownEntryWrongAt: number[];
     ownEntryBehindAt: number[];
     deadBranches: { version: number; signerUserId: string }[];
+    /*
+     * The family's policies as its member list sets them (docs/family-sharing-design.md 1):
+     * every registered one at its value or default, and `unknown` when the list carries a
+     * policy this worker does not know, which it then refuses to change.
+     */
+    policies: { sharing: SharingPolicy };
+    unknownPolicies: boolean;
 };
 
 type SealInput = {
@@ -804,6 +859,8 @@ export type GroupStaged = {
     needsCheck: string[];
     /* Workspace documents that did not open and were replaced by an empty one of their kind. */
     replaced: ReplacedDocument[];
+    /* What each rotated folder's root did with its shares and links (design 3). */
+    carries: FamilyCarryReport[];
     /*
      * An admission's newcomer and the key commitment of the contact pin it was
      * built from (the outbox's `admits`; keyCommitment in ./pins).
@@ -949,6 +1006,7 @@ export type GroupResults = {
         body: RosterCallBody;
         stagedEnvelope: string;
         replaced: ReplacedDocument[];
+        carries: FamilyCarryReport[];
     };
     groupDrop: { dropped: boolean };
     groupGrants: { grants: GrantWire[] };
@@ -1089,7 +1147,7 @@ type RekeyedNode = {
     metadataRekey?: RekeyOut | null;
     metadataDropOrigin?: true;
     versions: ({ id: string; contentKeyEnvelope: string } & RotatedRecord)[];
-    shares: { id: string; shareEnvelope: string }[];
+    shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
     links: Extract<RotatedNode, { links: unknown }>['links'];
 };
 
@@ -1123,6 +1181,7 @@ export type GroupHost = {
         old: Uint8Array;
         fresh: Uint8Array;
         parentKey: Uint8Array;
+        carried?: ReadonlySet<string>;
     }): Promise<RekeyedNode>;
 };
 
@@ -1414,6 +1473,8 @@ function viewOf(chain: AcceptedRosters): GroupView {
         ownEntryWrongAt: [...chain.ownEntryWrongAt],
         ownEntryBehindAt: [...chain.ownEntryBehindAt],
         deadBranches: chain.deadBranches.map((branch) => ({ ...branch })),
+        policies: { sharing: policyOf(chain.roster, 'sharing') },
+        unknownPolicies: unknownPolicies(chain.roster).length > 0,
     };
 }
 /* Whether an entry names exactly these keys: X25519, Ed25519 and the ML-DSA key by digest. */
@@ -2060,6 +2121,28 @@ export function createGroupSession(host: GroupHost) {
         areaReading(workspaceId, group);
         return rekeyOnly;
     }
+    /*
+     * The committed chain of the family whose folder `workspaceId` is, opened
+     * on this device: what a share's record and the folder's list of shares
+     * are made and checked against (docs/family-sharing-design.md 2, 3).
+     */
+    function familyChainOf(workspaceId: string) {
+        for (const [groupId, areas] of opened)
+            if (areas.has(workspaceId)) {
+                const chain = committed(groupId);
+                if (!Object.hasOwn(chain.areaKeys, workspaceId))
+                    throw new CryptoError('This folder is not one of this family’s.');
+                return chain;
+            }
+        throw new CryptoError('This folder is not one of this family’s.');
+    }
+    /* The chain a family folder's walk carries its shares under: as rotationJudge reads it. */
+    function walkChainOf(workspaceId: string, group: GroupRotationTrust) {
+        const { reading } = areaReading(workspaceId, group);
+        if (reading.status !== 'accepted')
+            throw new CryptoError('This folder is not one of this family’s.');
+        return reading.chain;
+    }
     /* A copy out of a family folder's record, judged as its member list says. */
     async function copyJudge(
         workspaceId: string,
@@ -2149,6 +2232,10 @@ export function createGroupSession(host: GroupHost) {
         selfGrant: WorkspaceKeyEnvelope,
         /* Where documents that did not open, and went on empty, are reported. */
         replaced: ReplacedDocument[],
+        /* The chain the roster call stages: who is removed, and what the family allows, at its head. */
+        carryChain: AcceptedRosters,
+        /* Where what was done with the root's shares and links is reported. */
+        carries: FamilyCarryReport[],
     ): Promise<RotationWire> {
         const { workspaceId, targetEpoch, root } = rotation;
         const toVersion = fromVersion + 1;
@@ -2163,12 +2250,74 @@ export function createGroupSession(host: GroupHost) {
         if (!fromKey) throw new CryptoError(NOT_OPENED);
         const documents: RotatedDocumentWire[] = [];
         const kinds = new Set<string>();
+        const premark = rotation.familyShares?.mark ? checkMark(rotation.familyShares.mark) : null;
+        const rosters = await rostersOnChain(carryChain, rotation.familyShares?.rosters ?? []);
+        // The folder's list as this key change reads it (none when the area has no such document).
+        let list: FamilyListRead = null;
+        let mark: FamilySharesMark | undefined;
         for (const document of rotation.documents) {
             if (kinds.has(document.kind))
                 throw new CryptoError('A folder’s document is sealed again only once.');
             kinds.add(document.kind);
-            const { value, replaced: empty } = await openOrReplace(document, fromKey, workspaceId);
-            if (empty) replaced.push({ workspaceId, kind: document.kind });
+            let value: unknown;
+            if (document.kind === FAMILY_SHARES_DOCUMENT) {
+                // A list that does not open, or (with the rosters to check it by) does not verify,
+                // never stalls the call: it carries no share or link and is written again, empty,
+                // by this manager, at a version past any seen (replaceFamilyShares).
+                let opened: unknown;
+                try {
+                    opened = await openDocument(decode(document.envelope), fromKey, {
+                        workspaceId,
+                        kind: document.kind,
+                        version: document.version,
+                    });
+                } catch (error) {
+                    if (!(error instanceof CryptoError)) throw error;
+                    opened = UNREADABLE_LIST;
+                }
+                list =
+                    opened === UNREADABLE_LIST
+                        ? 'unreadable'
+                        : rotation.familyShares
+                          ? await readFamilyShares({
+                                chain: carryChain,
+                                rosters,
+                                workspaceId,
+                                document: opened,
+                            })
+                          : null;
+                if (list === 'unreadable') {
+                    const me = host.identity();
+                    const fresh = await replaceFamilyShares({
+                        chain: carryChain,
+                        workspaceId,
+                        mark: premark,
+                        served: {
+                            version: document.version,
+                            envelope: servedEnvelopeBytes(document.envelope),
+                        },
+                        writerUserId: me.userId,
+                        signer: host.hybridKeys(),
+                        signerMlDsaPublicKey: decode(me.served.mlDsaPublicKey),
+                    });
+                    replaced.push({ workspaceId, kind: document.kind });
+                    value = fresh.document;
+                    mark = markAfterRead(premark, carryChain.roster, fresh.verified);
+                } else {
+                    value = opened;
+                    if (rotation.familyShares)
+                        try {
+                            mark = markAfterRead(premark, carryChain.roster, list);
+                        } catch (error) {
+                            // An older list than the mark: refused below if the root carries any.
+                            if (!(error instanceof CryptoError)) throw error;
+                        }
+                }
+            } else {
+                const opened = await openOrReplace(document, fromKey, workspaceId);
+                if (opened.replaced) replaced.push({ workspaceId, kind: document.kind });
+                value = opened.value;
+            }
             documents.push({
                 kind: document.kind,
                 version: document.version,
@@ -2181,17 +2330,48 @@ export function createGroupSession(host: GroupHost) {
                 ),
             });
         }
+        // The root's shares and links: only those whose record verifies and whose digest is on
+        // the folder's list, as the walk carries them below it; the rest end with the old key.
+        // A list that did not read carries none of them.
+        let node = root;
+        let carried: Set<string> | undefined;
+        const grants = root.shares.length > 0 || root.links.length > 0;
+        if (grants && (rotation.familyShares || list === 'unreadable')) {
+            const report = await carryNode({
+                chain: carryChain,
+                rosters,
+                workspaceId,
+                list,
+                mark: premark,
+                node: root,
+            });
+            carried = report.carried;
+            node = {
+                ...root,
+                shares: root.shares.filter((share) => report.carried.has(share.id)),
+                links: root.links.filter((link) => report.carried.has(link.id)),
+            };
+            carries.push({
+                workspaceId,
+                carried: report.carried.size,
+                ended: report.ended,
+                fromRemoved: report.fromRemoved,
+                ...(mark ? { mark } : {}),
+            });
+        } else if (mark && (rotation.familyShares || list === 'unreadable'))
+            carries.push({ workspaceId, carried: 0, ended: [], fromRemoved: 0, mark });
         const old = await host.currentKeyOf(workspaceId, root);
         try {
             const rekeyed = await host.rekeyNode({
                 workspaceId,
                 targetEpoch,
                 granterUserId: host.identity().userId,
-                node: root,
+                node,
                 judge,
                 old,
                 fresh: rootKey,
                 parentKey: areaKey,
+                ...(carried ? { carried } : {}),
             });
             const current = {
                 workspaceId,
@@ -3465,6 +3645,15 @@ export function createGroupSession(host: GroupHost) {
                 if (areaWriteVersion(chain, op.workspaceId) === null)
                     throw new CryptoError('This folder is not on the family’s member list.');
                 break;
+            case 'policies': {
+                if (typeof op.policies !== 'object' || op.policies === null)
+                    throw new CryptoError('Invalid group policy.');
+                // nextPolicies refuses a change while the chain lists a policy this worker does not know.
+                const next = nextPolicies(chain.roster, op.policies);
+                if (changedPolicies(chain.roster, { policies: next }).length === 0)
+                    throw new CryptoError('That doesn’t change the family’s settings.');
+                break;
+            }
         }
         // A family's removal rotates every area, and so does a Continue on an account change no
         // signed chain explains (the keys left behind may be in someone else's hands, 3.3); only
@@ -3508,7 +3697,12 @@ export function createGroupSession(host: GroupHost) {
             // Format 2 (docs/groups-design.md 2.10): each new key commits to its root's key too.
             const roster = await nextRoster(chain, members, {
                 signerUserId: me.userId,
-                format: ROSTER_FORMAT,
+                // Never below the chain's own; a policy moves the family to format 3.
+                format: Math.max(
+                    op.kind === 'policies' ? 3 : ROSTER_FORMAT,
+                    rosterFormat(chain.roster),
+                ) as RosterFormat,
+                ...(op.kind === 'policies' ? { policies: op.policies } : {}),
                 areaKeys: [...secrets.areaKeys].map(([workspaceId, workspaceKey]) => ({
                     workspaceId,
                     workspaceKey,
@@ -3602,6 +3796,7 @@ export function createGroupSession(host: GroupHost) {
                         : null,
                 needsCheck,
                 replaced: parts.replaced,
+                carries: parts.carries,
                 admits,
                 invitation,
                 invited,
@@ -3743,6 +3938,7 @@ export function createGroupSession(host: GroupHost) {
         // Rotations keep every writer's record (re-keyed): nobody's record is judged, or re-signed.
         const rotations: RotationWire[] = [];
         const replaced: ReplacedDocument[] = [];
+        const carries: FamilyCarryReport[] = [];
         for (const rotation of input.rotations) {
             const workspaceId = rotation.workspaceId;
             const key = secrets.areaKeys.get(workspaceId)!;
@@ -3757,6 +3953,8 @@ export function createGroupSession(host: GroupHost) {
                     rekeyOnly,
                     await selfGrantOf(chain.groupId, workspaceId, key, version),
                     replaced,
+                    stagedChain,
+                    carries,
                 ),
             );
         }
@@ -3779,7 +3977,7 @@ export function createGroupSession(host: GroupHost) {
             };
         }
         if (grants.length > 0) body.grants = grants;
-        return { body, replaced };
+        return { body, replaced, carries };
     }
     async function restage(
         input: GroupRequests['groupRestage'],
@@ -3818,6 +4016,7 @@ export function createGroupSession(host: GroupHost) {
             }
             let body = input.body;
             const replaced: ReplacedDocument[] = [];
+            const carries: FamilyCarryReport[] = [];
             if (input.rebuild) {
                 const rebuilt = new Map<string, RotationWire>();
                 for (const rotation of input.rebuild.rotations) {
@@ -3842,6 +4041,8 @@ export function createGroupSession(host: GroupHost) {
                             rekeyOnly,
                             existing.selfGrant,
                             replaced,
+                            stagedChain,
+                            carries,
                         ),
                     );
                 }
@@ -3860,6 +4061,7 @@ export function createGroupSession(host: GroupHost) {
                 body,
                 stagedEnvelope: input.stagedEnvelope,
                 replaced,
+                carries,
             };
         } finally {
             if (!kept) zeroSecrets(secrets);
@@ -4348,6 +4550,8 @@ export function createGroupSession(host: GroupHost) {
         isArea,
         rotationJudge,
         copyJudge,
+        familyChainOf,
+        walkChainOf,
         forget,
     };
 }

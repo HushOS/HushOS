@@ -24,7 +24,9 @@ Every client shows My files, a family folder and something shared with you throu
 | Edit a file in place (each save is a new version)                                    | yes  | writable, not waiting | editor (phones: editor of a folder above it)   |
 | Convert, edit pages, extract, compress (results land beside the source)              | yes  | writable, not waiting | editor of a folder above it (web: not yet (2)) |
 | Tags (3)                                                                             | yes  | writable              | no                                             |
-| Share with people, links, Who can open                                               | yes  | not yet (4)           | no                                             |
+| Share with people, links                                                             | yes  | allowed (4)           | no                                             |
+| Remove location and camera details, as Share and New link go to a photo (6)          | yes  | allowed, writable (6) | no                                             |
+| Who can open (Info and the list's column)                                            | yes  | yes (4)               | no                                             |
 | Save a copy to My files                                                              | no   | no                    | yes                                            |
 | Report                                                                               | no   | no                    | yes                                            |
 | Restore, delete forever (from the Trash)                                             | yes  | writable              | no (5)                                         |
@@ -32,8 +34,9 @@ Every client shows My files, a family folder and something shared with you throu
 1. A kept copy has to go with the family: leaving it or being removed deletes it, and it is fetched with the family folder's keys. Neither phone does that yet (iOS: `Offline.forgetUnshared` would delete it as "no longer shared"; Android: `FamilySync.wipe` keeps it).
 2. The web adds nothing to a folder shared with this person; the phones do, for an editor.
 3. Each family folder has one tag list, the family's: everyone in the family sees it and, where they may write, changes it. It is the folder's sealed workspace document, under the folder's key like the personal list under the workspace key (sealed, not signed). A key change re-seals it together with the member list, not item by item in the walk, so a walk still on its way to an item holds up nothing, as with a colour. A read-only folder shows its tags but offers no change to them, and each client refuses a tag write there before any request. The Tags page (phones: the tag views) lists My files' tags and each family folder's under its place, "<family> › <folder>"; tags with the same name in two places are two tags.
-4. Family sharing, chosen by the family's managers: `docs/family-sharing-design.md`.
+4. When the family's sharing setting lets this person share (Off, Managers or Everyone, chosen by its managers on the family's signed member list), the folder is writable and no key change is waiting: a share's record is signed and put on the folder's list under its key as it is now (`docs/family-sharing-design.md`). Who can open on a family item names the family and everyone it is shared with, for every member, whether or not they may share: in Info (the folders above it included, links past their end date left out, and "Couldn’t load everyone who can open this." with Try again when part of it didn't load) and in the list's column, drawn from the folder's live shares and links (`GET /drive/workspaces/:id/grants`), where each item shows its own people and link. On the web an item nothing is shared from reads as the family's name (nothing at all until the server has answered) and one under a shared folder as "Same as folder"; the phones' rows, as in My files, then show nothing.
 5. What an editor trashes in someone else's folder goes to its owner's Trash, never this person's.
+6. Where Share is, and the folder is writable with no key change waiting, since the cleaned copy is saved beside the photo. Replace and delete the original needs edit in place and delete too, and names the family and everyone the photo is shared with before it asks (`docs/editing-design.md`, "As built: cleaned share copies").
 
 A cell that reads "no" for a reason the code can name says so here, and the change that turns it on edits this table in the same pull request.
 
@@ -51,4 +54,4 @@ Shared with me lists the top of each share received, with nothing of its owner's
 - iOS: `HushOSKit` `FolderCapabilities` (or the app's `Drive/FolderCapabilities.swift`), Swift Testing suite beside it.
 - Android: `ui/drive/FolderCapabilities.kt`, JVM test beside it.
 
-All three take the same inputs (where the item is, whether this device may write there, whether a key change is pending, whether the person is an editor of a share) and give the same answers, cell for cell.
+All three take the same inputs (where the item is, whether this device may write there, whether a key change is pending, whether the family's setting lets this person share, whether the person is an editor of a share) and give the same answers, cell for cell.
