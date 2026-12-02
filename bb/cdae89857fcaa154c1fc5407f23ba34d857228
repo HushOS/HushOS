@@ -1,0 +1,147 @@
+apps/android/AGENTS.md
+  s_c60e24772e04af::t_a297be7f4e41f5 411-414,416
+apps/android/app/src/androidTest/kotlin/com/hushos/app/ImageEditDeviceTest.kt
+  s_c60e24772e04af::t_ba6e8b16501967 53-55,58-59,141-212,232,247
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageEditing.kt
+  s_c60e24772e04af::t_be38fdf45ae254 12,209-214,228-229,231,234-238,241,246-248,253,350
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageMarking.kt
+  s_c60e24772e04af::t_15eef339860850 1-589
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageRender.kt
+  s_c60e24772e04af::t_f48cfdfb6a228c 18,20,143-144,146,155-164,166,168,172-251,320-323
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_c60e24772e04af::t_1eb566e02e2b02 217-222
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_c60e24772e04af::t_5f040f4bafc4b3 15-17,21,24-26,34-35,41,49-50,65,90,128,154-173,278-283,289,291-292,294,296-306,308,310,314,319,343,425-426,428,430,439,441,448,451-454,458,460-475,479-480,486-503,505,509,533,556,567-573,583,585,595,623,638-639,778-782,808-816,822-828,835,839-841,857,935,946,950-968,974,981,1023-1027,1031-1049,1051-1052,1054-1055,1062,1064-1089
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageMarkBar.kt
+  s_c60e24772e04af::t_7898863da28779 1-195
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageStage.kt
+  s_c60e24772e04af::t_ee0e582b304982 1-376
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageEditingTest.kt
+  s_c60e24772e04af::t_7464a25b3a36c3 47,49,67,71-72,80,83,89,92,96-111,117,132,151,403,608
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageMarkingTest.kt
+  s_c60e24772e04af::t_339c2d2d7fc46c 1-205
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_99c528e98f5082 275,277-278,283
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_c60e24772e04af::t_743a0957959674 50-51,53-55,62,69,71,73-75,77,119,132-143,167,185,210,286,289,298-300,304,322-324,362-368,383-389,392,402,484-486,489,571,579,581-601,663-666,696-697,699,749,755,944,955,957,969-970,995,997-999,1012-1013,1032-1048,1063,1065-1080,1082
+apps/ios/App/Viewers/ImageMarkBar.swift
+  s_c60e24772e04af::t_6a5950c6452e54 1-123
+apps/ios/App/Viewers/ImageStage.swift
+  s_c60e24772e04af::t_4767f387071511 1-291
+apps/ios/App/Viewers/ImageTextField.swift
+  s_c60e24772e04af::t_e26ea49ea3e604 1-123
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_c60e24772e04af::t_fda0d3946e48e8 47-49,59-60,249-262,265-266,273,275-276,282-283,287,292,546-547,558-566,573,893,895-896,909-920,924,926-927
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageMarking.swift
+  s_30ebda06b48903::t_82ba04e9b8030e 1-573
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageMarks.swift
+  s_30ebda06b48903::t_a6acbc69a3e359 1-262
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageEditingTests.swift
+  s_c60e24772e04af::t_63edfbf137c9f5 17,27-32,46-47,49-50,53,55-56,128-130,143,164,303,306,325-326,354,382,397,461-463,472,482-508,515,526,537,627,696,905,934,944
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageMarkingTests.swift
+  s_c60e24772e04af::t_889050188ecb73 1-273
+apps/web/src/components/drive/tags/tag-colour.tsx
+  s_c60e24772e04af::t_7230b15acac8ec 179,183-186,206,210-215,231-232,261
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_30ebda06b48903::t_78bea676186c60 3,6,13,16,19-27,74-99,104,126,222-229,250-266,268-275,331-341,357,361-364,380,389,399-401,403-414,467,486,588-599,601-603,605-686,689,692-695,708,714,733,859,874-877,880,883-885,890-892,912-920,926-1002,1015,1019,1037-1038,1119-1208,1210-1216,1220,1266-1283,1292-1296,1299-1307,1311-1356,1456,1601
+apps/web/src/components/drive/viewers/image-mark-options.tsx
+  s_c60e24772e04af::t_54241d0d3cbc36 1-305
+apps/web/src/components/drive/viewers/image-marks.tsx
+  s_c60e24772e04af::t_03c2ce1a3e05f5 1-225
+apps/web/src/components/drive/viewers/image-stage.tsx
+  s_c60e24772e04af::t_4741b29804d781 1-658
+apps/web/src/components/drive/viewers/image-text-field.tsx
+  s_c60e24772e04af::t_5e5d4f3d6c2607 1-114
+apps/web/src/components/drive/viewers/image-tools.tsx
+  s_c60e24772e04af::t_d2b97f87cb85ca 1-260
+apps/web/src/content/roadmap.ts
+  s_c60e24772e04af::t_020312a0864417 284
+apps/web/src/hooks/use-mobile.ts
+  s_c60e24772e04af::t_72dc5020574c62 7
+apps/web/src/lib/images/edit-apply.ts
+  s_566b8e0c4467a4::t_5dab070cd5fe44 73
+apps/web/src/lib/images/edit-draw.ts
+  s_c60e24772e04af::t_39abeeb5d1eeef 1,4-5,7,69-73,100-123,125-129,131-134,229-259,264,342,344,346,355-356,379-385,395-415,425
+apps/web/src/lib/images/edit-history.ts
+  s_566b8e0c4467a4::t_2fc8a86c69ab53 1-87
+apps/web/src/lib/images/edit-marks.test.ts
+  s_c60e24772e04af::t_7bb819d67e783f 1-297
+apps/web/src/lib/images/edit-marks.ts
+  s_c60e24772e04af::t_ac4fa95a48ee68 1-1142
+apps/web/src/lib/images/edit-ops.ts
+  s_c60e24772e04af::t_bcbb59020c9a89 16-20,27-47,52-55,62-77,79,81-96,106,126-127,134-135,161,164,168-169,179-180,189-191,202-245,279
+apps/web/src/lib/images/edit-save.test.ts
+  s_c60e24772e04af::t_03442ec167ae15 31,37-50,52-63,71-80,95-97
+apps/web/src/lib/images/edit-save.ts
+  s_c60e24772e04af::t_fe97a66c7c7d1b 2-3,21-25,30-32,39
+apps/web/src/lib/images/edit-screen.ts
+  s_c60e24772e04af::t_28f2ec412eff3c 1-2,5,16,23,25-26,29,45,57-58,80-100,103-107,109-135,137,139-172,174-184,186-201,203-207,209
+apps/web/src/lib/images/edit.test.ts
+  s_c60e24772e04af::t_6adc432023ba98 8-9,11,13,37,51-59,133-134,147,150,159-170,179,184-193,223-229,315,336,352,358-367,373,391,393,523,525-526,540-541,545-547,606-715
+apps/web/src/lib/images/engine.ts
+  s_c60e24772e04af::t_c35922e65b7c91 152-158,166,835-843,846-849,859-868,870,875-940
+apps/web/src/lib/images/who-can-open.test.ts
+  s_c60e24772e04af::t_e3d33246f3ab65 15-17
+crates/hushos-core/src/lib.rs
+  s_c60e24772e04af::t_fbd2028d858a45 75-77,79-85
+crates/hushos-core/src/tools.rs
+  s_c60e24772e04af::t_8ae50fde7dffbd 8
+crates/hushos-core/src/tools/image_edit.rs
+  s_c60e24772e04af::t_5615514d8a12e8 16-21,28-37,40,43-44,47-48,51-58,89,95,98,104,107-108,114,116,118-119,122,124,126-129,134,136-137,159-217,221-223,234-238,243,266-267,271-272,276-282,286-291,296-299,314-315,584
+crates/hushos-core/src/tools/image_edit/tests.rs
+  s_c60e24772e04af::t_5064e3fac68987 10-11,40,47,55,57,66,68,74,76-77,83,89,103,111,126,143-152,159,165,177,180-181,185-193,238
+crates/hushos-core/src/tools/image_marks.rs
+  s_c60e24772e04af::t_9edff30517658d 1-1350
+crates/hushos-core/src/tools/image_marks/tests.rs
+  s_c60e24772e04af::t_84773fb216465f 1-326
+docs/editing-design.md
+  s_c60e24772e04af::t_5ae9ce7cb39609 63,84,237-238,240-241,247,249,258,270-289
+e2e/editing-image-marks.spec.ts
+  s_c60e24772e04af::t_2493f2e2cd7969 1-350
+e2e/editing-image.ts
+  s_c60e24772e04af::t_745a049a3c6071 1-87
+e2e/editing-images.spec.ts
+  s_c60e24772e04af::t_4239376aeaa611 7,9-22,146,153,166,197,199,223,239,279
+e2e/fixtures/images/edit/edit.json
+  s_c60e24772e04af::t_271b01f60f276b 3-24,306,324,364-366,384-386,400-403,415-690,3767,3775,4503,4871-4873,5054,5092-5094,5605-5607,6344,6352,6360,6512-6964
+e2e/fixtures/images/edit/make.py
+  s_c60e24772e04af::t_5fe0870fc868e9 12-13,19-20,25-28,32,43-47,59-71,128,133-147,158-160,169-175,453-458,482-483,494,508,518,522,529,552-554,570-616,631-632,635-656,659,678-681,691-692
+e2e/fixtures/images/edit/marks.json
+  s_c60e24772e04af::t_c59d373e464ebf 1-239
+e2e/fixtures/images/edit/marks.py
+  s_c60e24772e04af::t_ebdc9d1160a365 1-449
+packages/config/oxfmt.ts
+  s_c60e24772e04af::t_e8085510000f9e 23-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bbcdae89857fcaa154c1fc5407f23ba34d857228",
+  "prompts": {},
+  "sessions": {
+    "s_30ebda06b48903": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a59c38db-d601-49c5-a149-f92e40878e65",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
