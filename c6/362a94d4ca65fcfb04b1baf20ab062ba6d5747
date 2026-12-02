@@ -1,0 +1,77 @@
+apps/android/AGENTS.md
+  s_c60e24772e04af::t_0cf70acffeb6fa 404
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/TableEditing.kt
+  s_c60e24772e04af::t_3754bc575e34e8 10,61-78
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TableGrid.kt
+  s_c60e24772e04af::t_d43870b8973208 3,7,9-11,24,26,28-33,35-40,45,48-49,54,58-59,61,64-74,78,80,82,84,92-93,100-103,107-108,112-121,134-165,167-210,212-257,260-276,278-296,298-329,335-353,412-415,417-433,435-443,453-454,457-458,462-463,465-466
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/TableEditingTest.kt
+  s_c60e24772e04af::t_bdb6bf4491085c 53-54,156-183
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_321cd1ae2fa2dc 268
+apps/ios/App/Viewers/TableGridView.swift
+  s_c60e24772e04af::t_196a8c060da813 11-14,26-30,34-35,40-41,43-46,49-51,62-75,77-94,97-100,103-104,107,111-112,114-115,117-118,120,123-224,234-455,464,467,476,479,491,498,503,508,520,530,623-624,627-628,632-633,635-636
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/TableEditing.swift
+  s_c60e24772e04af::t_b9aaca6b999146 73-93
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/TableEditingTests.swift
+  s_c60e24772e04af::t_83187f356d15b3 84-85,182-211
+apps/web/src/components/drive/viewers/table-grid.tsx
+  s_c60e24772e04af::t_fa6e5a187658f5 1,5,7,9,11,13-14,18-28,42-45,47-55,87-88,91-92,96-97,99-100,107-121,131-133,151,158-159,182-199,235,328-332,339-341,355-364,376-393,398,400-414,445,451,454,458,460-462,464-479,481-484,493-505,507-515,517-521,523-555,569-582,584-596,598-691,694-752,757-849
+apps/web/src/components/drive/viewers/table-handles.tsx
+  s_30ebda06b48903::t_1597f6a350d11a 1-414
+apps/web/src/components/ui/dropdown-menu.tsx
+  s_c60e24772e04af::t_0e9fea8232d2fd 21,27-30,37
+apps/web/src/content/roadmap.ts
+  s_c60e24772e04af::t_f4dca5be36fd89 284
+apps/web/src/lib/editor/table-edit.test.ts
+  s_c60e24772e04af::t_dd8a62a7bb4d0c 89,143-146,292-366
+apps/web/src/lib/editor/table-edit.ts
+  s_c60e24772e04af::t_926e1e55f1bbd9 670-676,751-777,781,785,792-827
+apps/web/src/lib/editor/table-place.test.ts
+  s_c60e24772e04af::t_9acd86d0807395 1-60
+apps/web/src/lib/editor/table-place.ts
+  s_fe732417ee9cdb::t_11ce5b51cc87b7 1-42
+crates/hushos-core/fixtures/table-edit-cases.json
+  s_c60e24772e04af::t_dc1bab85a86205 2,1274-1731,1907-1999,2137-2143
+crates/hushos-core/src/tools/table_edit.rs
+  s_c60e24772e04af::t_8eeddf77a998fd 873-912,917,919,929-978,1087-1092,1102-1108
+crates/hushos-core/tests/table_edit.rs
+  s_c60e24772e04af::t_917f19f505f18c 224-225,257-323
+docs/editing-design.md
+  s_c60e24772e04af::t_88aea29f094498 45,217-222,225-233,236,238-239,241
+e2e/editing-tables.spec.ts
+  s_c60e24772e04af::t_d3e6697da92797 1-2,11,21-23,43-51,72-76,80-123,143,145,162-167,193-522
+e2e/editing.ts
+  s_c60e24772e04af::t_8cd0dce50970bd 104-106,159-170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c6362a94d4ca65fcfb04b1baf20ab062ba6d5747",
+  "prompts": {},
+  "sessions": {
+    "s_30ebda06b48903": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a59c38db-d601-49c5-a149-f92e40878e65",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fe732417ee9cdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b6666194-df82-46a7-a1ef-33e06788ffe9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
