@@ -1,5 +1,5 @@
 {
-    "_about": "Table editing (docs/editing-design.md section 1, Tables: CSV and TSV): hand-written outcomes every client is held to. Bytes are parts, each utf8 text or hex, repeated `repeat` times. `open`: what a file opens as (table null: not a table), within `withinMs` where given: a file that must fall back to Text without being indexed (where a client can count memory, as the core's tests do, it holds no more than a few copies of the file). `cells`: values by row, in the dialect given (comma and double quote unless said). `edits`: one edit of a text, the change in UTF-16 units and the text after. `saves`: bytes opened, edited and saved. `fits`: whether a text (parts of text, repeated) shows as a table at most `maxColumns` wide (100,000 rows and 8 MiB of UTF-8 for all).",
+    "_about": "Table editing (docs/editing-design.md section 1, Tables: CSV and TSV): hand-written outcomes every client is held to. Bytes are parts, each utf8 text or hex, repeated `repeat` times. `open`: what a file opens as (table null: not a table), within `withinMs` where given: a file that must fall back to Text without being indexed (where a client can count memory, as the core's tests do, it holds no more than a few copies of the file). `cells`: values by row, in the dialect given (comma and double quote unless said). `edits`: one edit of a text, the change in UTF-16 units and the text after. `saves`: bytes opened, edited and saved. `columnMoves`: whether a column move fits: the text after at most 8 MiB of UTF-8 (worked out before any of it is made), and the file a save of it writes, in the encoding and line breaks of `file`, at most the 8 MiB the editor opens. `bytes` is the text after in UTF-8, `saved` that file; `textFits` says the text alone is within its limit, so the move itself, asked for without the check, is refused only where that is false. `rowMoves`: the same for rows, held to the saved file alone. `moves`: every text of `characters` up to `length` long, every row moved to every place and then every column: how many changes, and the FNV-1a digest of every text after (as each twin's test writes it), so the twins agree on far more texts than the cases name. `fits`: whether a text (parts of text, repeated) shows as a table at most `maxColumns` wide (100,000 rows and 8 MiB of UTF-8 for all).",
     "open": [
         {
             "name": "Excel semicolons with a byte order mark and CRLF",
@@ -1271,6 +1271,464 @@
                 "insert": "\",,z"
             },
             "after": "x,\"oops\",,z"
+        },
+        {
+            "name": "a column beside a table of nothing but blank rows",
+            "text": "\n\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "insertColumn",
+            "args": [1],
+            "change": {
+                "from": 0,
+                "to": 1,
+                "insert": ",\n,"
+            },
+            "after": ",\n,\n"
+        },
+        {
+            "name": "a column before the only, blank row",
+            "text": "\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "insertColumn",
+            "args": [0],
+            "change": {
+                "from": 0,
+                "to": 0,
+                "insert": ","
+            },
+            "after": ",\n"
+        },
+        {
+            "name": "a blank row among others is still left alone",
+            "text": "a\n\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "insertColumn",
+            "args": [1],
+            "change": {
+                "from": 1,
+                "to": 1,
+                "insert": ","
+            },
+            "after": "a,\n\n"
+        },
+        {
+            "name": "a row moved down: the rows between move up, the rest keep their bytes",
+            "text": "a,1\nb,2\nc,3\nd,4\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [1, 2],
+            "change": {
+                "from": 4,
+                "to": 12,
+                "insert": "c,3\nb,2\n"
+            },
+            "after": "a,1\nc,3\nb,2\nd,4\n"
+        },
+        {
+            "name": "a row moved up takes its quotes and its line break inside a cell as they are",
+            "text": "a,1\nb,2\n\"x\"\"\ny\"z,3\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [2, 0],
+            "change": {
+                "from": 0,
+                "to": 19,
+                "insert": "\"x\"\"\ny\"z,3\na,1\nb,2\n"
+            },
+            "after": "\"x\"\"\ny\"z,3\na,1\nb,2\n"
+        },
+        {
+            "name": "the first row moved last in a file with no final newline: none is added",
+            "text": "a,1\nb,2\nc,3",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [0, 2],
+            "change": {
+                "from": 0,
+                "to": 11,
+                "insert": "b,2\nc,3\na,1"
+            },
+            "after": "b,2\nc,3\na,1"
+        },
+        {
+            "name": "the last row moved first in a file with no final newline: none is added",
+            "text": "a,1\nb,2\nc,3",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [2, 0],
+            "change": {
+                "from": 0,
+                "to": 11,
+                "insert": "c,3\na,1\nb,2"
+            },
+            "after": "c,3\na,1\nb,2"
+        },
+        {
+            "name": "a blank row moved last with no final newline is written, or it would be no row",
+            "text": "a\n\nb",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [1, 2],
+            "change": {
+                "from": 2,
+                "to": 4,
+                "insert": "b\n\"\""
+            },
+            "after": "a\nb\n\"\""
+        },
+        {
+            "name": "the last row moved above a blank one, with no final newline",
+            "text": "a\n\nb",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [2, 1],
+            "change": {
+                "from": 2,
+                "to": 4,
+                "insert": "b\n\"\""
+            },
+            "after": "a\nb\n\"\""
+        },
+        {
+            "name": "a blank row moved last with a final newline stays blank",
+            "text": "a\n\nb\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [1, 2],
+            "change": {
+                "from": 2,
+                "to": 5,
+                "insert": "b\n\n"
+            },
+            "after": "a\nb\n\n"
+        },
+        {
+            "name": "uneven rows move as they are",
+            "text": "a,b,c\n1\n,,\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [0, 2],
+            "change": {
+                "from": 0,
+                "to": 11,
+                "insert": "1\n,,\na,b,c\n"
+            },
+            "after": "1\n,,\na,b,c\n"
+        },
+        {
+            "name": "a row ending in a quote never closed is closed when it moves up",
+            "text": "a,1\nb,\"two",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [1, 0],
+            "change": {
+                "from": 0,
+                "to": 10,
+                "insert": "b,\"two\"\na,1"
+            },
+            "after": "b,\"two\"\na,1"
+        },
+        {
+            "name": "a row moved below a quote never closed closes it",
+            "text": "a,1\nb,\"two",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [0, 1],
+            "change": {
+                "from": 0,
+                "to": 10,
+                "insert": "b,\"two\"\na,1"
+            },
+            "after": "b,\"two\"\na,1"
+        },
+        {
+            "name": "a row moved past one the same changes nothing",
+            "text": "a\nb\nb\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [1, 2],
+            "change": null,
+            "after": "a\nb\nb\n"
+        },
+        {
+            "name": "a row moved where it is",
+            "text": "a\nb\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [1, 1],
+            "change": null,
+            "after": "a\nb\n"
+        },
+        {
+            "name": "no row to move",
+            "text": "a\nb\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [2, 0],
+            "change": null,
+            "after": "a\nb\n"
+        },
+        {
+            "name": "no row to move to",
+            "text": "a\nb\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [0, 2],
+            "change": null,
+            "after": "a\nb\n"
+        },
+        {
+            "name": "a row's move counts UTF-16 units before it",
+            "text": "😀é\nb\nc\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveRow",
+            "args": [1, 2],
+            "change": {
+                "from": 4,
+                "to": 8,
+                "insert": "c\nb\n"
+            },
+            "after": "😀é\nc\nb\n"
+        },
+        {
+            "name": "a column moved right: the ones between move left",
+            "text": "a,b,c,d\n1,2,3,4\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [0, 2],
+            "change": {
+                "from": 0,
+                "to": 13,
+                "insert": "b,c,a,d\n2,3,1"
+            },
+            "after": "b,c,a,d\n2,3,1,4\n"
+        },
+        {
+            "name": "a column moved left",
+            "text": "a,b,c,d\n1,2,3,4\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [3, 1],
+            "change": {
+                "from": 2,
+                "to": 15,
+                "insert": "d,b,c\n1,4,2,3"
+            },
+            "after": "a,d,b,c\n1,4,2,3\n"
+        },
+        {
+            "name": "a moved cell keeps its quotes, needed or not, and what follows them",
+            "text": "\"a\",\"x;y\"z,c\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [1, 0],
+            "change": {
+                "from": 0,
+                "to": 10,
+                "insert": "\"x;y\"z,\"a\""
+            },
+            "after": "\"x;y\"z,\"a\",c\n"
+        },
+        {
+            "name": "a row too short for both columns is untouched",
+            "text": "a,b,c,d\n1,2\n\n5,6,7,8\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [2, 3],
+            "change": {
+                "from": 4,
+                "to": 20,
+                "insert": "d,c\n1,2\n\n5,6,8,7"
+            },
+            "after": "a,b,d,c\n1,2\n\n5,6,8,7\n"
+        },
+        {
+            "name": "a value that lands past a short row's end is reached with empty cells",
+            "text": "a,b,c,d\n1,2\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [1, 3],
+            "change": {
+                "from": 2,
+                "to": 11,
+                "insert": "c,d,b\n1,,,2"
+            },
+            "after": "a,c,d,b\n1,,,2\n"
+        },
+        {
+            "name": "an empty cell that would land past a short row's end adds nothing",
+            "text": "a,b,c,d\n1,,3\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [1, 3],
+            "change": {
+                "from": 2,
+                "to": 12,
+                "insert": "c,d,b\n1,3,"
+            },
+            "after": "a,c,d,b\n1,3,\n"
+        },
+        {
+            "name": "a cell a short row doesn't have moves in as an empty one",
+            "text": "a,b,c,d\n1,2\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [3, 0],
+            "change": {
+                "from": 0,
+                "to": 11,
+                "insert": "d,a,b,c\n,1,2"
+            },
+            "after": "d,a,b,c\n,1,2\n"
+        },
+        {
+            "name": "... and takes the place of an empty last cell",
+            "text": "a,b,c,d\n1,2,\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [3, 0],
+            "change": {
+                "from": 0,
+                "to": 12,
+                "insert": "d,a,b,c\n,1,2"
+            },
+            "after": "d,a,b,c\n,1,2\n"
+        },
+        {
+            "name": "empty cells between two columns keep every row's delimiters",
+            "text": "a,b,c\n,,\n1,,\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [2, 0],
+            "change": {
+                "from": 0,
+                "to": 12,
+                "insert": "c,a,b\n,,\n,1,"
+            },
+            "after": "c,a,b\n,,\n,1,\n"
+        },
+        {
+            "name": "the last row, with no final newline, gets none",
+            "text": "a,b\n1,2",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [0, 1],
+            "change": {
+                "from": 0,
+                "to": 7,
+                "insert": "b,a\n2,1"
+            },
+            "after": "b,a\n2,1"
+        },
+        {
+            "name": "a quote never closed is closed when its cell moves left",
+            "text": "a,b\n1,\"two",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [1, 0],
+            "change": {
+                "from": 0,
+                "to": 10,
+                "insert": "b,a\n\"two\",1"
+            },
+            "after": "b,a\n\"two\",1"
+        },
+        {
+            "name": "... and stays as it is when its cell is still the last",
+            "text": "a,b,c\n1,2,\"three",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [0, 1],
+            "change": {
+                "from": 0,
+                "to": 9,
+                "insert": "b,a,c\n2,1"
+            },
+            "after": "b,a,c\n2,1,\"three"
+        },
+        {
+            "name": "a column of the same values moved past its twin changes nothing",
+            "text": "a,a\n1,1\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [0, 1],
+            "change": null,
+            "after": "a,a\n1,1\n"
+        },
+        {
+            "name": "a column moved where it is",
+            "text": "a,b\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [1, 1],
+            "change": null,
+            "after": "a,b\n"
+        },
+        {
+            "name": "no column to move",
+            "text": "a,b\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [2, 0],
+            "change": null,
+            "after": "a,b\n"
+        },
+        {
+            "name": "no column to move to",
+            "text": "a,b\n",
+            "delimiter": ",",
+            "quote": "\"",
+            "op": "moveColumn",
+            "args": [0, 2],
+            "change": null,
+            "after": "a,b\n"
+        },
+        {
+            "name": "semicolons and single quotes: a moved column in another dialect",
+            "text": "'a;b';c\n1;2\n",
+            "delimiter": ";",
+            "quote": "'",
+            "op": "moveColumn",
+            "args": [0, 1],
+            "change": {
+                "from": 0,
+                "to": 11,
+                "insert": "c;'a;b'\n2;1"
+            },
+            "after": "c;'a;b'\n2;1\n"
         }
     ],
     "saves": [
@@ -1446,6 +1904,99 @@
                     "utf8": "id,when,note\r\n1,,\"a \"\"b\"\"\"\r\n"
                 }
             ]
+        },
+        {
+            "name": "Excel multi-line: a row moved keeps CRLF between rows and LF inside its cell",
+            "file": "notes.csv",
+            "bytes": [
+                {
+                    "hex": "efbbbf"
+                },
+                {
+                    "utf8": "id,note\r\n1,\"one\ntwo\"\r\n2,x\r\n"
+                }
+            ],
+            "ops": [["moveRow", 1, 2]],
+            "saved": [
+                {
+                    "hex": "efbbbf"
+                },
+                {
+                    "utf8": "id,note\r\n2,x\r\n1,\"one\ntwo\"\r\n"
+                }
+            ]
+        },
+        {
+            "name": "Excel multi-line with no final newline: the first row moved last gets no break, the old last one a CRLF",
+            "file": "notes.csv",
+            "bytes": [
+                {
+                    "utf8": "id,note\r\n1,\"one\ntwo\"\r\n2,x"
+                }
+            ],
+            "ops": [["moveRow", 0, 2]],
+            "saved": [
+                {
+                    "utf8": "1,\"one\ntwo\"\r\n2,x\r\nid,note"
+                }
+            ]
+        },
+        {
+            "name": "a column moved and moved back gives the file's own bytes",
+            "file": "prices.csv",
+            "bytes": [
+                {
+                    "hex": "efbbbf"
+                },
+                {
+                    "utf8": "Name;Price;Note\r\nApple;1,50;\"Red; sweet\"\r\n\"Pear\";2,25;"
+                }
+            ],
+            "ops": [
+                ["moveColumn", 0, 2],
+                ["moveColumn", 2, 0]
+            ],
+            "saved": [
+                {
+                    "hex": "efbbbf"
+                },
+                {
+                    "utf8": "Name;Price;Note\r\nApple;1,50;\"Red; sweet\"\r\n\"Pear\";2,25;"
+                }
+            ]
+        },
+        {
+            "name": "a row moved and moved back gives the file's own bytes",
+            "file": "notes.csv",
+            "bytes": [
+                {
+                    "utf8": "id,note\r\n1,\"one\ntwo\"\r\n\"2\",x"
+                }
+            ],
+            "ops": [
+                ["moveRow", 2, 0],
+                ["moveRow", 0, 2]
+            ],
+            "saved": [
+                {
+                    "utf8": "id,note\r\n1,\"one\ntwo\"\r\n\"2\",x"
+                }
+            ]
+        },
+        {
+            "name": "rows mixing CRLF and LF: a moved row's break is the majority, never half of one",
+            "file": "mixed.csv",
+            "bytes": [
+                {
+                    "utf8": "a,1\r\nb,2\nc,3\r\n"
+                }
+            ],
+            "ops": [["moveRow", 1, 0]],
+            "saved": [
+                {
+                    "utf8": "b,2\r\na,1\r\nc,3\r\n"
+                }
+            ]
         }
     ],
     "fits": [
@@ -1583,5 +2134,926 @@
             "maxColumns": 1000,
             "fits": false
         }
-    ]
+    ],
+    "columnMoves": [
+        {
+            "name": "one wide row and 99,999 short ones: the last column made the first writes one empty cell a row",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 99999
+                }
+            ],
+            "args": [999, 0],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 300998,
+            "saved": 300998
+        },
+        {
+            "name": "empty cells landing past short rows add nothing",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": ",b\n",
+                    "repeat": 99998
+                }
+            ],
+            "args": [0, 999],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 300995,
+            "saved": 300995
+        },
+        {
+            "name": "to exactly 8 MiB",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 8379
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "x",
+                    "repeat": 224
+                },
+                {
+                    "text": "é\n"
+                }
+            ],
+            "args": [0, 999],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 8388608,
+            "saved": 8388608
+        },
+        {
+            "name": "one byte past it, counted in UTF-8 and not in UTF-16",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 8379
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "x",
+                    "repeat": 225
+                },
+                {
+                    "text": "é\n"
+                }
+            ],
+            "args": [0, 999],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": false,
+            "textFits": false,
+            "bytes": null,
+            "saved": null
+        },
+        {
+            "name": "one wide row and 99,999 short ones: 200 KB that would be 100 million cells",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 99999
+                }
+            ],
+            "args": [0, 999],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": false,
+            "textFits": false,
+            "bytes": null,
+            "saved": null
+        },
+        {
+            "name": "6 MB of text, 12 MB saved in UTF-16",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 99
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 60000
+                }
+            ],
+            "args": [0, 99],
+            "file": {
+                "encoding": "utf-16le",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": false,
+            "textFits": true,
+            "bytes": null,
+            "saved": null
+        },
+        {
+            "name": "UTF-16 saved to exactly 8 MiB",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 4189
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "x",
+                    "repeat": 111
+                },
+                {
+                    "text": "\n"
+                }
+            ],
+            "args": [0, 999],
+            "file": {
+                "encoding": "utf-16be",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 4194303,
+            "saved": 8388608
+        },
+        {
+            "name": "UTF-16 saved past it by one character",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 4189
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "x",
+                    "repeat": 112
+                },
+                {
+                    "text": "\n"
+                }
+            ],
+            "args": [0, 999],
+            "file": {
+                "encoding": "utf-16be",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": false,
+            "textFits": true,
+            "bytes": null,
+            "saved": null
+        },
+        {
+            "name": "CRLF rows with an LF inside a cell, saved to exactly 8 MiB",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 8370
+                },
+                {
+                    "text": ",\""
+                },
+                {
+                    "text": "x",
+                    "repeat": 860
+                },
+                {
+                    "text": "\n\"\n"
+                }
+            ],
+            "args": [0, 999],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "crlf",
+                "recordBreak": "crlf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 8380236,
+            "saved": 8388608
+        },
+        {
+            "name": "the same past it by a byte",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 8370
+                },
+                {
+                    "text": ",\""
+                },
+                {
+                    "text": "x",
+                    "repeat": 861
+                },
+                {
+                    "text": "\n\"\n"
+                }
+            ],
+            "args": [0, 999],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "crlf",
+                "recordBreak": "crlf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": false,
+            "textFits": true,
+            "bytes": null,
+            "saved": null
+        },
+        {
+            "name": "every break written one way, CRLF, the cell's too, to exactly 8 MiB",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 8370
+                },
+                {
+                    "text": ",\""
+                },
+                {
+                    "text": "x",
+                    "repeat": 859
+                },
+                {
+                    "text": "\n\"\n"
+                }
+            ],
+            "args": [0, 999],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "crlf",
+                "recordBreak": "crlf",
+                "cellBreak": "lf",
+                "breaksKept": false
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 8380235,
+            "saved": 8388608
+        },
+        {
+            "name": "the same past it by a byte, the cell's break being two",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 8370
+                },
+                {
+                    "text": ",\""
+                },
+                {
+                    "text": "x",
+                    "repeat": 860
+                },
+                {
+                    "text": "\n\"\n"
+                }
+            ],
+            "args": [0, 999],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "crlf",
+                "recordBreak": "crlf",
+                "cellBreak": "lf",
+                "breaksKept": false
+            },
+            "fits": false,
+            "textFits": true,
+            "bytes": null,
+            "saved": null
+        },
+        {
+            "name": "a byte order mark counted, to exactly 8 MiB",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 8379
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "x",
+                    "repeat": 223
+                },
+                {
+                    "text": "\n"
+                }
+            ],
+            "args": [0, 999],
+            "file": {
+                "encoding": "utf-8-bom",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 8388605,
+            "saved": 8388608
+        },
+        {
+            "name": "the same past it by a byte",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 8379
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "x",
+                    "repeat": 224
+                },
+                {
+                    "text": "\n"
+                }
+            ],
+            "args": [0, 999],
+            "file": {
+                "encoding": "utf-8-bom",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": false,
+            "textFits": true,
+            "bytes": null,
+            "saved": null
+        },
+        {
+            "name": "a move that adds nothing goes ahead in a file already past it",
+            "text": [
+                {
+                    "text": "a,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n",
+                    "repeat": 42000
+                }
+            ],
+            "args": [0, 1],
+            "file": {
+                "encoding": "utf-16le",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 4242000,
+            "saved": 8484002
+        },
+        {
+            "name": "two CRLF rows and one LF: nothing added to the text, each break a byte more saved, to exactly 8 MiB",
+            "text": [
+                {
+                    "text": "a",
+                    "repeat": 1398100
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "b",
+                    "repeat": 1398100
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "c",
+                    "repeat": 1398100
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "d",
+                    "repeat": 1398100
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "e",
+                    "repeat": 1398100
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "f",
+                    "repeat": 1398099
+                },
+                {
+                    "text": "\n"
+                }
+            ],
+            "args": [0, 1],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "crlf",
+                "recordBreak": "crlf",
+                "cellBreak": "crlf",
+                "breaksKept": false
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 8388605,
+            "saved": 8388608
+        },
+        {
+            "name": "the same past it by a byte",
+            "text": [
+                {
+                    "text": "a",
+                    "repeat": 1398100
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "b",
+                    "repeat": 1398100
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "c",
+                    "repeat": 1398100
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "d",
+                    "repeat": 1398100
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "e",
+                    "repeat": 1398100
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "f",
+                    "repeat": 1398100
+                },
+                {
+                    "text": "\n"
+                }
+            ],
+            "args": [0, 1],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "crlf",
+                "recordBreak": "crlf",
+                "cellBreak": "crlf",
+                "breaksKept": false
+            },
+            "fits": false,
+            "textFits": true,
+            "bytes": null,
+            "saved": null
+        }
+    ],
+    "rowMoves": [
+        {
+            "name": "two CRLF rows and one LF, saved as three CRLF, to exactly 8 MiB",
+            "text": [
+                {
+                    "text": "a",
+                    "repeat": 1398100
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "b",
+                    "repeat": 1398100
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "c",
+                    "repeat": 1398100
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "d",
+                    "repeat": 1398100
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "e",
+                    "repeat": 1398100
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "f",
+                    "repeat": 1398099
+                },
+                {
+                    "text": "\n"
+                }
+            ],
+            "args": [0, 2],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "crlf",
+                "recordBreak": "crlf",
+                "cellBreak": "crlf",
+                "breaksKept": false
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 8388605,
+            "saved": 8388608
+        },
+        {
+            "name": "the same past it by a byte",
+            "text": [
+                {
+                    "text": "a",
+                    "repeat": 1398100
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "b",
+                    "repeat": 1398100
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "c",
+                    "repeat": 1398100
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "d",
+                    "repeat": 1398100
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "e",
+                    "repeat": 1398100
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "f",
+                    "repeat": 1398100
+                },
+                {
+                    "text": "\n"
+                }
+            ],
+            "args": [0, 2],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "crlf",
+                "recordBreak": "crlf",
+                "cellBreak": "crlf",
+                "breaksKept": false
+            },
+            "fits": false,
+            "textFits": true,
+            "bytes": null,
+            "saved": null
+        },
+        {
+            "name": "a blank row made the last is written as two quotes, to exactly 8 MiB",
+            "text": [
+                {
+                    "text": "x",
+                    "repeat": 8388603
+                },
+                {
+                    "text": "\n\ny"
+                }
+            ],
+            "args": [1, 2],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 8388608,
+            "saved": 8388608
+        },
+        {
+            "name": "the same past it by a byte",
+            "text": [
+                {
+                    "text": "x",
+                    "repeat": 8388604
+                },
+                {
+                    "text": "\n\ny"
+                }
+            ],
+            "args": [1, 2],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": false,
+            "textFits": false,
+            "bytes": null,
+            "saved": null
+        },
+        {
+            "name": "a quote never closed is closed, to exactly 8 MiB",
+            "text": [
+                {
+                    "text": "x",
+                    "repeat": 8388604
+                },
+                {
+                    "text": "\n\"y"
+                }
+            ],
+            "args": [1, 0],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 8388608,
+            "saved": 8388608
+        },
+        {
+            "name": "the same past it by a byte",
+            "text": [
+                {
+                    "text": "x",
+                    "repeat": 8388605
+                },
+                {
+                    "text": "\n\"y"
+                }
+            ],
+            "args": [1, 0],
+            "file": {
+                "encoding": "utf-8",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": false,
+            "textFits": false,
+            "bytes": null,
+            "saved": null
+        },
+        {
+            "name": "a move that adds nothing goes ahead in a file already past it",
+            "text": [
+                {
+                    "text": "c\n"
+                },
+                {
+                    "text": "a,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n",
+                    "repeat": 42000
+                }
+            ],
+            "args": [0, 1],
+            "file": {
+                "encoding": "utf-16le",
+                "lineEnding": "lf",
+                "recordBreak": "lf",
+                "cellBreak": "lf",
+                "breaksKept": true
+            },
+            "fits": true,
+            "textFits": true,
+            "bytes": 4242002,
+            "saved": 8484006
+        }
+    ],
+    "moves": {
+        "characters": ["a", ",", "\"", "\n"],
+        "length": 6,
+        "changes": 23480,
+        "digest": "70b246f6"
+    }
 }

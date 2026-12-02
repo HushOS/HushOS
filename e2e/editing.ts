@@ -6,7 +6,7 @@ import { grip, landedOnHome, newContext, registerAccount } from './helpers';
 
 /*
  * What the editing specs share (editing-files, editing-preview, editing-conflicts,
- * editing-access and editing-tables): the steps a person takes in the editor, and the files they edit. Each spec
+ * editing-access and the two editing-tables specs): the steps a person takes in the editor, and the files they edit. Each spec
  * makes its own account and uploads only the files its tests use, so the four run on workers
  * of their own and CI's shards can balance them; one serial file of them all was the longest
  * file of the suite.
@@ -69,8 +69,9 @@ export async function earlierVersions(p: Page, name: string) {
     return count;
 }
 
-export async function close(p: Page) {
+export async function close(p: Page, { discard = false } = {}) {
     await dialog(p).getByRole('button', { name: 'Close preview' }).click();
+    if (discard) await p.getByRole('alertdialog').getByRole('button', { name: 'Discard' }).click();
     await expect(p.locator('[data-slot=dialog-content]')).toHaveCount(0);
 }
 
@@ -100,6 +101,9 @@ const scrollText = () => {
         text += `## Part ${part}\n\n${'Words go here. '.repeat(3 + (part % 5) * 6)}\n\n`;
     return `${text}${'\n'.repeat(400)}`;
 };
+
+/* Rows and columns added and moved in place: quotes as written, CRLF rows, an LF in a cell, no final newline. */
+export const ORDER = 'id,name,city\r\n1,"Ann ""A""",Oslo\r\n2,"Bob\nB",Rome\r\n3,Cid,"Paris"';
 
 /*
  * Every file the editing specs edit, by name. Two name addresses on the app's own origin (so no
@@ -153,6 +157,26 @@ const FIXTURES: Record<string, (origin: string) => string | Uint8Array> = {
     'nogrid.csv': () => 'a,b\nc,d\n',
     'held.csv': () => 'a,b\nc,d\n',
     'composed.csv': () => 'a,b\nc,d\n',
+    'inserted.csv': () => ORDER,
+    'dragged.csv': () => ORDER,
+    'keyed.csv': () => ORDER,
+    'resized.csv': () => ORDER,
+    'columns.csv': () => ORDER,
+    'wide.csv': () =>
+        [1, 2]
+            .map((at) => `${Array.from({ length: 30 }, (_, c) => `${at}.${c + 1}`).join(',')}\n`)
+            .join(''),
+    // One row of 1,000 cells over 99,999 of one: 200 KB, within the Table tab's limits.
+    'ragged.csv': () => `a${','.repeat(999)}\n${'a\n'.repeat(99_999)}`,
+    // The same shape in UTF-16: what a save writes is twice its characters.
+    'ragged16.csv': () => utf16le(`a${','.repeat(999)}\n${'a\n'.repeat(60_000)}`),
+    // 8 MiB, the most the editor opens, with one LF among its CRLFs: a byte more once a save writes that as CRLF too.
+    'full.csv': () =>
+        `${Array.from({ length: 8191 }, (_, at) => `${String(at + 1).padStart(4, '0')},${'x'.repeat(1017)}\r\n`).join('')}8192,${'x'.repeat(1018)}\n`,
+    'touched.csv': () => ORDER,
+    'far.csv': () => Array.from({ length: 200 }, (_, at) => `${at + 1},x\n`).join(''),
+    'halfway.csv': () => 'a,b\nc,d\ne,f\n',
+    'emptied.csv': () => 'a,b\n',
     // A flowchart whose node links to the app's own origin, and a type outside the twelve pele
     // is fetched with.
     'diagram.md': (origin) => {
