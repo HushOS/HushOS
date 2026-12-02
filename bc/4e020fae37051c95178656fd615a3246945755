@@ -1,0 +1,80 @@
+crates/hushos-core/src/tools/image_crop/tests.rs
+  s_c60e24772e04af::t_92953627ac19d7 1-177
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_c60e24772e04af::t_95d3fb37339598 77-79,297-299,348,420,424-425,932
+apps/web/src/lib/images/edit-crop.test.ts
+  s_c60e24772e04af::t_604854e74e6d8b 1-101
+apps/android/AGENTS.md
+  s_c60e24772e04af::t_6d0ebc43472ced 413
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageCropping.kt
+  s_c60e24772e04af::t_7fef1ac8190c64 1-59
+crates/hushos-core/src/lib.rs
+  s_c60e24772e04af::t_67e9fcc3482430 74-77
+apps/web/src/components/drive/viewers/image-crop.tsx
+  s_c60e24772e04af::t_a2d3bd444f9ee1 1,61-62,99,104-108,126,147
+  s_c60e24772e04af::t_f0a7746fe62b5a 2-60,63-98,100-103,109-125,127-146,148-191
+e2e/editing-image-crop.spec.ts
+  s_c60e24772e04af::t_527b7a40c2d7e7 229-234
+  s_c60e24772e04af::t_799aa10055dd1c 27-28,39,48,52-58,134-135,137,209-228,235-237
+  s_c60e24772e04af::t_a634fb0dc4c15f 1-26,29-38,40-47,49-51,59-133,136,138-208
+apps/ios/App/Viewers/ImageCropView.swift
+  s_c60e24772e04af::t_f00440de3430b4 1-204
+crates/hushos-core/src/tools/image_edit.rs
+  s_c60e24772e04af::t_5e79f7072de6c6 148
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_222ca1981afeac 279
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageCroppingTests.swift
+  s_c60e24772e04af::t_8470752cc026af 1-75
+e2e/fixtures/images/edit/make.py
+  s_c60e24772e04af::t_e3ca884cf24910 43,46,727
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_c60e24772e04af::t_a187ff2a6e3fd1 82-92,129,359,927,1034,1040-1059,1061,1067,1070,1072,1081,1249-1265,1309,1356-1366
+  s_c60e24772e04af::t_0c2441d98415cc 25
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageCropping.swift
+  s_c60e24772e04af::t_c490b2b5ac6097 1-57
+crates/hushos-core/src/tools/image_crop.rs
+  s_c60e24772e04af::t_19ce836e5ff242 1-351
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageCroppingTest.kt
+  s_c60e24772e04af::t_4e9f3f4f05ccf6 1-80
+e2e/fixtures/images/edit/crop.json
+  s_c60e24772e04af::t_47893297d328a6 1-189,198-203
+  s_c60e24772e04af::t_2800ec91f4bdff 190-197
+crates/hushos-core/src/tools.rs
+  s_c60e24772e04af::t_90a6e1cc0c7efc 7
+apps/web/src/lib/images/edit-crop.ts
+  s_c60e24772e04af::t_681662a63a2d9e 1-210,213-277
+  s_c60e24772e04af::t_43e5ee5be3cb9a 211-212
+packages/config/oxfmt.ts
+  s_c60e24772e04af::t_322a742936e49a 23-24
+docs/editing-design.md
+  s_c60e24772e04af::t_2b7728ac65691c 299
+  s_c60e24772e04af::t_385d28ce12fce2 63,240,290-298,300-302
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageEditingTests.swift
+  s_c60e24772e04af::t_c599d0598c85af 241-242
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageCrop.kt
+  s_c60e24772e04af::t_b1e6d1d6c00180 182
+  s_c60e24772e04af::t_05bbdd7445427d 1-181,183-186
+e2e/fixtures/images/edit/crop.py
+  s_c60e24772e04af::t_79dec8aed8ccce 208-213
+  s_c60e24772e04af::t_6d7d576c9675bd 1-207,214-244
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_c60e24772e04af::t_dc1187862df30e 18,77,128-129,299-301,416,481,498-500,821,907,920
+apps/web/src/components/drive/viewers/image-stage.tsx
+  s_c60e24772e04af::t_13611a480a9680 33,85,106,121-123,139-140,159-162,244,252,265-267,293,510-511,562,565-572,593,607
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bc4e020fae37051c95178656fd615a3246945755",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
