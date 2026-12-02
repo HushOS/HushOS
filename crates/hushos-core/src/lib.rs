@@ -71,6 +71,7 @@ pub use tools::image_convert::{
     IMAGE_CONVERT_CARD_PIXELS, IMAGE_CONVERT_LONGEST_MAX, IMAGE_CONVERT_LONGEST_MIN, IMAGE_CONVERT_MAX_BYTES,
     IMAGE_CONVERT_MAX_IMAGES, IMAGE_CONVERT_MAX_PIXELS,
 };
+pub use tools::image_details::image_edit_exif;
 pub use tools::image_edit::{
     image_edit_redacts, image_edit_rgb, image_edit_size, image_edited_name, image_has_location, EditColour,
     EditPoint, EditedMark, ImageEditOp, ImageEditSize, IMAGE_EDIT_HIGHLIGHT_PERCENT,
@@ -119,6 +120,11 @@ pub mod fuzzing {
     /// Whether an image may carry a location in the metadata an edit drops (`image_has_location`).
     pub fn image_location(bytes: &[u8]) -> bool {
         crate::tools::image_edit::location_in(bytes)
+    }
+
+    /// The EXIF an edit keeps of an image, for a result of `width` by `height` (`image_edit_exif`).
+    pub fn image_details(bytes: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+        crate::tools::image_details::details_of(bytes, width, height)
     }
 
     /// Each entry of a zip as its central directory records it, by index: its method (inside

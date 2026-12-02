@@ -585,6 +585,10 @@ fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {
     payload.get(4usize.checked_add(skip)?..).map(<[u8]>::to_vec)
 }
 
+/// The largest `Exif` item read, as the web reads (heif.ts): carrying one on as it is
+/// (`image_exif`) still takes only what fits a JPEG segment.
+const HEIF_EXIF_MAX: usize = 1024 * 1024;
+
 /// The most extents `iloc` may list across all its items: a table of zero-width fields could
 /// otherwise make millions of steps out of a few bytes.
 const HEIF_EXTENTS_MAX: u64 = 4096;
@@ -692,7 +696,7 @@ fn heif_item(bytes: &[u8], iloc: HeifBox, idat: Option<HeifBox>, id: u64) -> Opt
         for (offset, length) in parts {
             let start = origin.checked_add(usize::try_from(offset).ok()?)?;
             let stop = start.checked_add(usize::try_from(length).ok()?)?;
-            if stop > limit || out.len() + (stop - start) > EXIF_MAX + 4096 {
+            if stop > limit || out.len() + (stop - start) > HEIF_EXIF_MAX {
                 return None;
             }
             out.extend_from_slice(&bytes[start..stop]);

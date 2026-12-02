@@ -1,3 +1,4 @@
+import { addExif, keptExif } from './details';
 import { EditRefused, engineOperations, onlyCrop, type DrawText } from './edit-apply';
 import { editSize, type EditOp } from './edit-ops';
 import { ImageRefused, openBytes, type Opened, type Vips } from './engine';
@@ -8,15 +9,21 @@ import type { ConvertFormat } from './limits';
  * The editor's save, in the image worker (and in Node for the tests): the recorded operations on
  * the image at full resolution, then the result and its thumbnail. A crop alone of a JPEG keeps its
  * blocks as they are where the box keeps to their grid (jpeg-crop.ts), read back with libvips before
- * it is trusted and its thumbnail made from it; anything else goes through the image module, every
- * redaction a solid fill and every mark drawn on, with nothing kept but the colour profile.
+ * it is trusted and its thumbnail made from it, and so does a save of the photo as it is (the checkbox alone changed);
+ * anything else goes through the image module, every redaction a solid fill and every mark drawn on,
+ * with nothing kept but the colour profile. Then, unless the person asked for the details to go, the
+ * EXIF rebuilt from the source's (details.ts) is put in, the pixels not touched again.
  */
 
 export type EditRender = {
     image: Opened;
     /* The file libvips read, or null for pixels the browser decoded (a HEIC). */
     bytes: Uint8Array | null;
+    /* The source's EXIF block (`exifBlock`), or null when it has none. */
+    exif: Uint8Array | null;
     ops: readonly EditOp[];
+    /* Remove location and camera details: nothing but the colour profile is kept. */
+    removeDetails: boolean;
     format: ConvertFormat;
     maxPixels: number;
     thumbnail: { edge: number; maxBytes: number };
@@ -24,13 +31,26 @@ export type EditRender = {
 
 export function renderEdit(
     vips: Vips,
-    { image, bytes, ops, format, maxPixels, thumbnail: thumb }: EditRender,
+    { image, bytes, exif, ops, removeDetails, format, maxPixels, thumbnail: thumb }: EditRender,
     drawText?: DrawText,
     onProgress?: (fraction: number) => void,
 ) {
     const size = editSize(image.upright.width, image.upright.height, ops);
     if (!size) throw new EditRefused('invalid');
-    const crop = image.kind === 'jpeg' && format === 'jpeg' && bytes ? onlyCrop(ops) : null;
+    const details = removeDetails ? null : keptExif(exif, size.width, size.height);
+    const finished = (made: Uint8Array) => {
+        const out = details ? addExif(made, details) : made;
+        // Never saved without what the person was told is kept.
+        if (!out) throw new EditRefused('invalid');
+        return out;
+    };
+    // Nothing drawn, turned or resized: a crop, or the whole photo.
+    const crop =
+        image.kind !== 'jpeg' || format !== 'jpeg'
+            ? null
+            : ops.length
+              ? onlyCrop(ops)
+              : { left: 0, top: 0, ...image.upright };
     if (crop && bytes) {
         const cut = cropJpeg(bytes, crop, image.orientation);
         if (cut) {
@@ -40,7 +60,7 @@ export function renderEdit(
                 try {
                     if (back.width === size.width && back.height === size.height) {
                         const small = back.thumbnail(thumb.edge, thumb.maxBytes);
-                        return { made: cut, thumbnail: small, lossless: true, size };
+                        return { made: finished(cut), thumbnail: small, lossless: true, size };
                     }
                 } finally {
                     back.close();
@@ -53,5 +73,5 @@ export function renderEdit(
     image.apply(engineOperations(ops, image.upright, drawText));
     const made = image.encode({ format, metadata: 'profile-only' }, onProgress);
     const small = image.thumbnail(thumb.edge, thumb.maxBytes);
-    return { made, thumbnail: small, lossless: false, size };
+    return { made: finished(made), thumbnail: small, lossless: false, size };
 }

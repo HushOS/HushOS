@@ -32,6 +32,7 @@ import {
 import { createPortal } from 'react-dom';
 import { cn } from 'cn';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
+import { ImageEditorMore } from '@/components/drive/viewers/image-editor-more';
 import { Notice, Opening } from '@/components/drive/viewers/viewer-parts';
 import { Spinner } from '@/components/shared/motion';
 import {
@@ -96,6 +97,7 @@ import {
 import { IMAGE_EDIT_WORDS, openImage, renderImage, type Running } from '@/lib/images/edit-run';
 import {
     copyAfterStale,
+    locationLeftAfter,
     purgeEarlierVersions,
     saveOnTop,
     saveQuestion,
@@ -124,7 +126,9 @@ import type { EditGuard } from './text-editor';
  * screen's small sRGB copy; every crop, turn, flip, resize, redaction and mark is recorded as an
  * operation on the full-resolution image (lib/images/edit-ops.ts), played over that copy on screen
  * and, on save, rendered by the image module from the original (lib/images/edit-render.ts): one
- * pipeline, the conversion's. A save keeps nothing but the colour profile.
+ * pipeline, the conversion's. A save keeps the colour profile and the photo's details (its date,
+ * camera and place, rebuilt by lib/images/details.ts), or the profile alone once Remove location and
+ * camera details is on: off each time the editor opens, a change of its own, never part of Undo.
  *
  * Saving is the text editor's (lib/editor/text-save.ts): a new version in the same format, one per
  * editing session, with the stale choices; a HEIC always saves a new JPEG beside it; a redaction (or
@@ -146,7 +150,6 @@ export const imageEditorWords = {
     saving: 'Saving',
     saved: 'Saved',
     savedAs: (name: string) => `Saved as “${name}”`,
-    metadata: 'Location and camera details are removed when you save.',
     heic: 'Saved as a new JPEG beside the original.',
     failed: 'This file couldn’t be opened for editing.',
     movedAway: 'This file was moved or deleted, so it can’t be opened here.',
@@ -231,6 +234,11 @@ type Opened = {
     bitmap: ImageBitmap;
 };
 
+/* What a save renders: the recorded operations, and whether the photo's details go. */
+type Edit = { ops: EditOp[]; removeDetails: boolean };
+/* An opened image as it is: no operation, its details kept. */
+const UNEDITED: Edit = { ops: [], removeDetails: false };
+
 type SessionToken = { opening: number; account: number };
 type GuardRef = { readonly current: EditGuard };
 
@@ -314,17 +322,20 @@ export function ImageEditor({
     const opening = useRef(0);
     const target = useRef<EditTarget>(openedTarget(node));
 
-    /* The recorded operations, what Redo brings back, and the list as last saved. */
+    /* The recorded operations, what Redo brings back, and the edit as last saved. */
     const [ops, setOps] = useState<EditOp[]>([]);
     const [redo, setRedo] = useState<EditOp[]>([]);
-    const [savedOps, setSavedOps] = useState<EditOp[]>([]);
+    const [removeDetails, setRemoveDetails] = useState(false);
+    const [saved, setSaved] = useState(UNEDITED);
     const opsNow = useRef<EditOp[]>([]);
     useEffect(() => {
         opsNow.current = ops;
     }, [ops]);
-    /* How many saves this session has made: the first asks about a location, later ones don't. */
+    /* How many saves this session has made: a HEIC's first one makes its JPEG. */
     const [saveCount, setSaveCount] = useState(0);
-    const dirty = !sameOps(ops, savedOps);
+    /* Whether a save that removes the details still has the location to ask about (`locationLeftAfter`). */
+    const [locationLeft, setLocationLeft] = useState(false);
+    const dirty = !sameOps(ops, saved.ops) || removeDetails !== saved.removeDetails;
     const dirtyNow = useRef(false);
     useEffect(() => {
         dirtyNow.current = dirty;
@@ -360,12 +371,12 @@ export function ImageEditor({
     const [status, setStatus] = useState<string | null>(null);
     const [failure, setFailure] = useState<string | null>(null);
     /*
-     * The question a save asks, and the exact operations it asks about: what is saved (and, for
-     * Replace and delete, purged under) is that list, whatever happens on screen meanwhile.
+     * The question a save asks, and the exact edit it asks about: what is saved (and, for Replace
+     * and delete, purged under) is that one, whatever happens on screen meanwhile.
      */
     const [question, setQuestion] = useState<{
         reason: Exclude<SaveQuestion, null>;
-        ops: EditOp[];
+        edit: Edit;
     } | null>(null);
     /* A Replace and delete whose save landed and whose purge didn't finish: said until acknowledged. */
     /* What the person is told when the original stays in the history; null while nothing is. */
@@ -374,12 +385,13 @@ export function ImageEditor({
     const [confirming, setConfirming] = useState<{
         reason: Exclude<SaveQuestion, null>;
         onTopOf?: string;
-        ops: EditOp[];
+        edit: Edit;
     } | null>(null);
     /* Someone else's version is current: what was being saved, so Save on top saves the same (`saveOnTop`). */
     const [stale, setStale] = useState<{
         currentVersionId: string | null;
         attempt: StaleAttempt;
+        edit: Edit;
     } | null>(null);
     const [confirmTheirs, setConfirmTheirs] = useState(false);
     const running = useRef<Running<unknown> | null>(null);
@@ -451,8 +463,10 @@ export function ImageEditor({
                 setOpened({ file, bytes, summary, bitmap });
                 setOps([]);
                 setRedo([]);
-                setSavedOps([]);
+                setRemoveDetails(false);
+                setSaved(UNEDITED);
                 setSaveCount(0);
+                setLocationLeft(summary.location);
                 setPhase({ kind: 'editing' });
             } catch (error) {
                 if (!still()) return;
@@ -615,13 +629,23 @@ export function ImageEditor({
                 | { mode: 'version'; onTopOf?: string }
                 | { mode: 'file'; mark: 'none' | 'redacted' | 'no-location'; asCopy?: boolean }
                 | { mode: 'replace'; mark: 'redacted' | 'no-location'; onTopOf?: string }
-            ) & { ops?: EditOp[] },
+            ) & { edit?: Edit },
         ) => {
             const current = opened;
             if (!current || !size || savingNow.current || askedToLeave()) return;
             const taken = token();
-            // A confirmed save renders the list its confirmation described, never one changed since.
-            const list = how.ops ?? ops;
+            // A confirmed save renders the edit its confirmation described, never one changed since.
+            const edit = how.edit ?? { ops, removeDetails };
+            const counted = () => {
+                setSaved(edit);
+                setSaveCount((count) => count + 1);
+                setLocationLeft(
+                    locationLeftAfter({
+                        location: current.summary.location,
+                        removeDetails: edit.removeDetails,
+                    }),
+                );
+            };
             const heic = current.summary.kind === 'heif';
             const kind = current.summary.kind;
             const outFormat: ConvertFormat = kind === 'heif' ? 'jpeg' : kind;
@@ -640,7 +664,7 @@ export function ImageEditor({
             let rendered: Awaited<ReturnType<typeof renderImage>['result']> | null = null;
             try {
                 const render = renderImage(current.bytes, {
-                    ops: list,
+                    ...edit,
                     format: outFormat,
                     name: newName,
                 });
@@ -682,8 +706,7 @@ export function ImageEditor({
                         target.current = savedTarget(target.current, located, made.versionId);
                         onTarget(located);
                         onRead(made.versionId, located);
-                        setSavedOps(list);
-                        setSaveCount((count) => count + 1);
+                        counted();
                     }
                     setStatus(imageEditorWords.savedAs(located?.name ?? newName));
                     void invalidateFolders(queryClient, file.parentId);
@@ -691,7 +714,7 @@ export function ImageEditor({
                 }
                 const listed = listing.file;
                 if (!listed) {
-                    setStale({ currentVersionId: null, attempt: attemptOf(how) });
+                    setStale({ currentVersionId: null, attempt: attemptOf(how), edit });
                     return;
                 }
                 const from = how.onTopOf ?? startedFrom;
@@ -714,6 +737,7 @@ export function ImageEditor({
                     setStale({
                         currentVersionId: result.currentVersionId,
                         attempt: attemptOf(how),
+                        edit,
                     });
                     return;
                 }
@@ -725,8 +749,7 @@ export function ImageEditor({
                     sessionSaved(using, result.versionId, Date.now()),
                 );
                 onRead(result.versionId, listed);
-                setSavedOps(list);
-                setSaveCount((count) => count + 1);
+                counted();
                 void invalidateFolders(queryClient, listed.parentId);
                 if (how.mode !== 'replace') {
                     setStatus(imageEditorWords.saved);
@@ -767,6 +790,7 @@ export function ImageEditor({
             opened,
             size,
             ops,
+            removeDetails,
             askedToLeave,
             token,
             live,
@@ -787,14 +811,14 @@ export function ImageEditor({
             return void save({ mode: 'file', mark: editedMarkOf(ops) });
         const asked = saveQuestion({
             heic: false,
-            sinceSave: sinceSaved(ops, savedOps),
-            firstSave: saveCount === 0,
-            location: opened.summary.location,
+            sinceSave: sinceSaved(ops, saved.ops),
+            removeDetails,
+            locationLeft,
             whoCanOpen,
         });
-        if (asked) return setQuestion({ reason: asked, ops });
+        if (asked) return setQuestion({ reason: asked, edit: { ops, removeDetails } });
         void save({ mode: 'version' });
-    }, [opened, dirty, tool, ops, savedOps, saveCount, whoCanOpen, save]);
+    }, [opened, dirty, tool, ops, removeDetails, saved.ops, locationLeft, whoCanOpen, save]);
 
     /*
      * A dialog owns the keyboard while it is open: no editor shortcut changes the operations under
@@ -837,7 +861,8 @@ export function ImageEditor({
         setOpened(null);
         setOps([]);
         setRedo([]);
-        setSavedOps([]);
+        setRemoveDetails(false);
+        setSaved(UNEDITED);
         setTool('none');
         setPhase({ kind: 'loading', progress: null });
         setLoadFrom(listed);
@@ -907,6 +932,21 @@ export function ImageEditor({
                               {status}
                           </output>
                       )
+                  )}
+                  {phase.kind === 'editing' && (
+                      <ImageEditorMore
+                          removeDetails={removeDetails}
+                          onRemoveDetails={(remove) => {
+                              setRemoveDetails(remove);
+                              setStatus(null);
+                          }}
+                          disabled={saving}
+                          note={
+                              opened?.summary.kind === 'heif' && saveCount === 0
+                                  ? imageEditorWords.heic
+                                  : null
+                          }
+                      />
                   )}
                   <Button
                       disabled={!savable}
@@ -1122,12 +1162,6 @@ export function ImageEditor({
                         </>
                     )}
                 </div>
-                <p className="shrink-0 border-b border-rule bg-accent px-5 py-2 text-[13px] text-accent-foreground">
-                    {imageEditorWords.metadata}
-                    {opened.summary.kind === 'heif' && saveCount === 0 && (
-                        <> {imageEditorWords.heic}</>
-                    )}
-                </p>
                 <Stage
                     screen={screen.canvas}
                     size={size}
@@ -1314,7 +1348,7 @@ export function ImageEditor({
                             variant="outline"
                             onClick={() => {
                                 if (question)
-                                    setConfirming({ reason: question.reason, ops: question.ops });
+                                    setConfirming({ reason: question.reason, edit: question.edit });
                                 setQuestion(null);
                             }}
                         >
@@ -1326,7 +1360,7 @@ export function ImageEditor({
                                 const mark =
                                     question.reason === 'location' ? 'no-location' : 'redacted';
                                 setQuestion(null);
-                                void save({ mode: 'file', mark, ops: question.ops });
+                                void save({ mode: 'file', mark, edit: question.edit });
                             }}
                         >
                             {imageEditorWords.asNewFile}
@@ -1361,7 +1395,7 @@ export function ImageEditor({
                                     mode: 'replace',
                                     mark,
                                     onTopOf: confirming.onTopOf,
-                                    ops: confirming.ops,
+                                    edit: confirming.edit,
                                 });
                             }}
                         >
@@ -1409,7 +1443,7 @@ export function ImageEditor({
                             onClick={() => {
                                 if (!stale) return;
                                 setStale(null);
-                                void save(copyAfterStale(stale.attempt));
+                                void save({ ...copyAfterStale(stale.attempt), edit: stale.edit });
                             }}
                         >
                             {imageEditorWords.copy}
@@ -1431,9 +1465,9 @@ export function ImageEditor({
                                                     ? 'location'
                                                     : 'redacted',
                                             onTopOf: next.how.onTopOf,
-                                            ops: opsNow.current,
+                                            edit: stale.edit,
                                         });
-                                    else void save(next.how);
+                                    else void save({ ...next.how, edit: stale.edit });
                                 }}
                             >
                                 {imageEditorWords.onTop}

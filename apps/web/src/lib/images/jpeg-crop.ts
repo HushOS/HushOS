@@ -15,8 +15,8 @@
  *
  * The output keeps only the colour profile (APP2 ICC_PROFILE, byte for byte) and Adobe's APP14
  * (its colour transform decides how the pixels decode), under a fresh JFIF header: no EXIF, XMP,
- * IPTC, comments, JFIF thumbnail or trailing pictures (MPF), so location and camera details are
- * gone as from any edit. A JPEG with an EXIF orientation other than upright is never cropped here:
+ * IPTC, comments, JFIF thumbnail or trailing pictures (MPF); the details an edit keeps are written
+ * into it afterwards (details.ts). A JPEG with an EXIF orientation other than upright is never cropped here:
  * its edit turns the pixels, which a whole-block crop can't.
  *
  * Anything it doesn't take (progressive, arithmetic, 12-bit, several scans, a damaged stream) is

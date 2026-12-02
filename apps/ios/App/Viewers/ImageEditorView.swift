@@ -61,8 +61,8 @@ struct ImageEditorScreen: View {
     @State private var bytes: Data?
     @State private var source: ImageEditing.Source?
     /*
-     * The operations and what Undo took back (ImageEditList): frozen while a question about them is open or their save
-     * is on its way, so the save renders exactly the list the question described.
+     * The operations, what Undo took back and Remove location and camera details (ImageEditList): frozen while a question
+     * about them is open or their save is on its way, so the save renders exactly the edit the question described.
      */
     @State private var list = ImageEditList()
     private var operations: [ImageEditOp] { list.operations }
@@ -71,9 +71,11 @@ struct ImageEditorScreen: View {
     @State private var purgeNotice = false
     @State private var purgeNoticeWords = ImageEditing.savedNotPurged
     @State private var closeAfterNotice = false
-    /* The operations as last opened or saved: anything else is a change. */
-    /* The session's saves: the list as last saved, whether one has landed, and whether a HEIC is still written to (ImageSaveState). */
-    @State private var saveState = ImageSaveState(heic: false)
+    /*
+     * The session's saves: the edit as last opened or saved (anything else is a change), whether a location is left to ask
+     * about, and whether a HEIC is still written to (ImageSaveState).
+     */
+    @State private var saveState = ImageSaveState(heic: false, hasLocation: false)
     /* Moved on by every recorded change: what the store keeps for a rebuild is written again. */
     @State private var revision = 0
     /* The source's bytes held where the store's parked work can keep them across a rebuild. */
@@ -139,7 +141,7 @@ struct ImageEditorScreen: View {
     @State private var session = EditSession<Vault>()
 
     private var shown: Opened { target ?? item }
-    private var edited: Bool { saveState.changed(operations) }
+    private var edited: Bool { saveState.changed(list.edit) }
     private var size: (width: UInt32, height: UInt32)? { source.flatMap { ImageEditing.size($0, operations: operations) } }
     private var heic: Bool { saveState.writingHeic }
 
@@ -306,6 +308,9 @@ struct ImageEditorScreen: View {
                     .accessibilityLabel(ImageWords.redo)
                     .disabled(undone.isEmpty || saving || cropping || list.frozen)
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                ImageMore(removeDetails: removeDetails, heic: heic).disabled(saving || list.frozen)
+            }
             ToolbarItem(placement: .confirmationAction) {
                 Button { save() } label: {
                     if saving { ProgressView() } else { HeaderWord(text: EditorWords.save) }
@@ -388,8 +393,6 @@ struct ImageEditorScreen: View {
             .frame(maxHeight: .infinity)
         case .editing:
             VStack(spacing: 0) {
-                note(ImageEditing.metadataLine)
-                if heic { note(ImageEditing.heicLine) }
                 if let line = closing ? EditorWords.finishing : failure ?? (saving ? EditorWords.saving : status) {
                     note(line, failed: !closing && failure != nil)
                 }
@@ -594,6 +597,15 @@ struct ImageEditorScreen: View {
               ImageEditing.size(source, operations: operations + [operation]) != nil, list.add(operation) else { return }
         status = nil
         revision += 1
+    }
+
+    /* Remove location and camera details: a change to save of its own, never one Undo takes back. */
+    private var removeDetails: Binding<Bool> {
+        Binding(get: { list.removeDetails }, set: { on in
+            guard list.remove(on) else { return }
+            status = nil
+            revision += 1
+        })
     }
 
     private func undo() {
@@ -811,7 +823,7 @@ struct ImageEditorScreen: View {
             source = opened
             preview = opened.preview
             list = ImageEditList()
-            saveState = ImageSaveState(heic: opened.kind == .heic)
+            saveState = ImageSaveState(heic: opened.kind == .heic, hasLocation: opened.hasLocation)
             target = file
             read = file
             marked = file
@@ -842,10 +854,10 @@ struct ImageEditorScreen: View {
     }
 
     private func save() {
-        guard phase == .editing, !saving, !list.frozen, edited, let source, let target else { return }
-        // The list this save (and any question it asks) is about, frozen until it is answered.
+        guard phase == .editing, !saving, !list.frozen, edited, let target else { return }
+        // The edit this save (and any question it asks) is about, frozen until it is answered.
         let frozen = list.ask()
-        let plan = saveState.plan(frozen, hasLocation: source.hasLocation, shared: sharing(of: target).shared)
+        let plan = saveState.plan(frozen, shared: sharing(of: target).shared)
         switch plan {
         case .version: begin { await saveVersion() }
         case .newFile(let mark): begin { await saveNewFile(mark: mark) }
@@ -883,10 +895,10 @@ struct ImageEditorScreen: View {
     }
 
     /*
-     * Starts a save: the session's token, the source and the list the save's question described (frozen when it
-     * opened; a save asked for without one freezes the list now). Nothing changes the list until `settled`.
+     * Starts a save: the session's token, the source and the edit the save's question described (frozen when it
+     * opened; a save asked for without one freezes the edit now). Nothing changes the list until `settled`.
      */
-    private func starting() -> (EditSession<Vault>.Token, Data, [ImageEditOp], Opened)? {
+    private func starting() -> (EditSession<Vault>.Token, Data, ImageEdit, Opened)? {
         guard !saving, let token = session.take(store.vault), let bytes, let target else {
             settled()
             return nil
@@ -904,11 +916,11 @@ struct ImageEditorScreen: View {
     }
 
     private func saveVersion(onTopOf: String? = nil) async {
-        guard let (token, bytes, operations, file) = starting() else { return }
+        guard let (token, bytes, edit, file) = starting() else { return }
         defer { settled() }
         let vault = token.owner
         do {
-            let rendered = try await ImageSave.rendered(bytes, operations: operations, name: file.name)
+            let rendered = try await ImageSave.rendered(bytes, edit, name: file.name)
             defer { rendered.release() }
             guard stillOn(token) else { return }
             let (folder, listed) = try await vault.editTarget(file, at: destination)
@@ -922,7 +934,7 @@ struct ImageEditorScreen: View {
             switch saved {
             case .stale(let current): showStale(current, .version)
             case .saved(let landed, let versionId):
-                landedVersion(landed, versionId: versionId, session: using, operations: operations)
+                landedVersion(landed, versionId: versionId, session: using, edit: edit)
                 status = EditorWords.saved
                 if let parent = landed.node.parentId { await store.refresh(folder: parent) }
             }
@@ -934,11 +946,11 @@ struct ImageEditorScreen: View {
     /* A new file beside the file: a HEIC's JPEG, a redacted or location-free copy, or a copy after a stale answer. */
     private func saveNewFile(mark: EditedMark) async {
         guard let source, let from = read else { return settled() }
-        guard let (token, bytes, operations, file) = starting() else { return }
+        guard let (token, bytes, edit, file) = starting() else { return }
         defer { settled() }
         let vault = token.owner
         do {
-            let rendered = try await ImageSave.rendered(bytes, operations: operations, name: file.name)
+            let rendered = try await ImageSave.rendered(bytes, edit, name: file.name)
             defer { rendered.release() }
             guard stillOn(token) else { return }
             let (folder, _) = try await vault.editTarget(file, at: destination)
@@ -956,7 +968,7 @@ struct ImageEditorScreen: View {
                 target = made.file
                 startedFrom = versionId
                 saveSession = SaveSession()
-                saveState.landed(operations, newFile: true)
+                saveState.landed(edit, newFile: true)
                 revision += 1
             }
             await store.refresh(folder: folder.id)
@@ -967,7 +979,7 @@ struct ImageEditorScreen: View {
 
     /* Replace and delete: the confirmation first, then a new version, then every earlier version deleted. */
     private func replace(_ reason: ImageEditing.Reason, onTopOf: String? = nil) async {
-        guard let (token, bytes, operations, file) = starting() else { return }
+        guard let (token, bytes, edit, file) = starting() else { return }
         defer { settled() }
         let vault = token.owner
         do {
@@ -980,7 +992,7 @@ struct ImageEditorScreen: View {
             // Through the vault, as the Versions screen deletes (its family guard before every request), each deletion
             // only while this save's version is current.
             let (saved, purge) = try await ImageSave.replace(
-                { try await ImageSave.rendered(bytes, operations: operations, name: name) },
+                { try await ImageSave.rendered(bytes, edit, name: name) },
                 of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault), session: send,
                 confirm: { @MainActor in await confirm(reason) }, history: .vault(vault, file: listed),
                 stillOn: { @MainActor in stillOn(token) })
@@ -988,7 +1000,7 @@ struct ImageEditorScreen: View {
             switch saved {
             case .stale(let current): showStale(current, .replace(reason))
             case .saved(let landed, let versionId):
-                landedVersion(landed, versionId: versionId, session: using, operations: operations)
+                landedVersion(landed, versionId: versionId, session: using, edit: edit)
                 status = purge == .deleted ? ImageEditing.savedPurged
                     : purge == .unsupported ? ImageEditing.savedServerTooOld : ImageEditing.savedNotPurged
                 purgeNoticeWords = purge == .unsupported ? ImageEditing.savedServerTooOld : ImageEditing.savedNotPurged
@@ -1004,7 +1016,7 @@ struct ImageEditorScreen: View {
         }
     }
 
-    private func landedVersion(_ landed: Opened, versionId: String?, session using: SaveSession, operations: [ImageEditOp]) {
+    private func landedVersion(_ landed: Opened, versionId: String?, session using: SaveSession, edit: ImageEdit) {
         // The header moves to the row only when it lists the version this save published.
         marked = ImageEditing.marked(marked ?? shown, after: landed, versionId: versionId, at: destination)
         if destination?.holds(landed) == true {
@@ -1013,7 +1025,7 @@ struct ImageEditorScreen: View {
             saveSession = using.saved(versionId, at: Date())
             onSaved(landed)
         }
-        saveState.landed(operations, newFile: false)
+        saveState.landed(edit, newFile: false)
         revision += 1
     }
 
@@ -1056,7 +1068,7 @@ struct ImageEditorScreen: View {
 
     /* A close: an unfinished purge acknowledged first (OK, then on), unsaved changes asked about, else closed. */
     private func closeStep() {
-        switch saveState.close(operations) {
+        switch saveState.close(list.edit) {
         case .acknowledgePurge:
             closeAfterNotice = true
             purgeNotice = true
@@ -1100,7 +1112,8 @@ struct ImageEditorScreen: View {
     /* The editor's state, held by the store with its bytes (DriveStore.imageWork), for the editor presented again. */
     private func remember() {
         guard !ending, phase == .editing, let source, let target, let destination else { return }
-        let state = ImageEditorState(source: source, operations: operations, undone: undone, saveState: saveState, target: target,
+        let open = ImageEditList(operations: operations, undone: undone, removeDetails: list.removeDetails)
+        let state = ImageEditorState(source: source, list: open, saveState: saveState, target: target,
                                      startedFrom: startedFrom, saveSession: saveSession, destination: destination, read: read,
                                      status: status, tool: tool, colours: colours, redactColour: redactColour, askingLeave: confirmLeave)
         let work = heldWork() ?? ImageEditorWork(file: item, box: held, grant: store.editGrant(for: item))
@@ -1114,7 +1127,7 @@ struct ImageEditorScreen: View {
         bytes = data
         source = state.source
         preview = state.source.preview
-        list = ImageEditList(operations: state.operations, undone: state.undone)
+        list = state.list
         saveState = state.saveState
         target = state.target
         startedFrom = state.startedFrom
@@ -1148,6 +1161,26 @@ struct ImageEditorScreen: View {
     }
 }
 
+/*
+ * The editor's overflow, beside Save: Remove location and camera details, its check the one place that shows it is on,
+ * and, for a HEIC, what Save makes, which the line after the save says again by name.
+ */
+private struct ImageMore: View {
+    @Binding var removeDetails: Bool
+    let heic: Bool
+
+    var body: some View {
+        Menu {
+            Section {
+                Toggle(ImageEditing.removeDetails, systemImage: "location.slash", isOn: $removeDetails)
+            } header: {
+                if heic { Text(ImageEditing.heicLine) }
+            }
+        } label: { HeaderIcon(symbol: "ellipsis") }
+            .accessibilityLabel(ImageWords.more)
+    }
+}
+
 /* The source's bytes, held by reference so the store's parked work keeps the same copy (never a file, never a cache). */
 @MainActor final class ImageHeld {
     var bytes: Data?
@@ -1157,8 +1190,8 @@ struct ImageEditorScreen: View {
 /* What the image editor had when its screen was torn down without a close. */
 struct ImageEditorState {
     let source: ImageEditing.Source
-    let operations: [ImageEditOp]
-    let undone: [ImageEditOp]
+    /* Its operations, Undo's and the switch, no question open. */
+    let list: ImageEditList
     let saveState: ImageSaveState
     let target: Opened
     let startedFrom: String?
@@ -1200,6 +1233,7 @@ enum ImageWords {
     static let text = "Text"
     static let add = "Add"
     static let undo = "Undo"
+    static let more = "More"
     static let ok = "OK"
     static let redo = "Redo"
     static let black = "Black"

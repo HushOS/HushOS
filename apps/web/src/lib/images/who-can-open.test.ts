@@ -13,8 +13,8 @@ const ask = (whoCanOpen: ReturnType<typeof audience>) =>
     saveQuestion({
         heic: false,
         sinceSave: [{ op: 'rotate', turns: 1 }],
-        firstSave: true,
-        location: true,
+        removeDetails: true,
+        locationLeft: true,
         whoCanOpen,
     });
 

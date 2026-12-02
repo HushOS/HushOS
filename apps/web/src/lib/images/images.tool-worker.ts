@@ -19,7 +19,7 @@ import { renderEdit } from './edit-render';
 import { isAnimated } from './animation';
 import { isMotionPhoto } from './motion';
 import { jpegGrid } from './jpeg-crop';
-import { hasLocation } from './location';
+import { exifBlock, hasLocation } from './location';
 import { CONVERT_MAX_BYTES, convertedName, convertSize, MIME, type ConvertFormat } from './limits';
 import {
     PREVIEW,
@@ -171,12 +171,14 @@ async function openForEdit(context: ToolContext, maxPixels: number) {
     if (isAnimated(bytes)) throw new ToolError('animated');
     // On the file's own bytes, before anything is decoded: any metadata an edit drops that may name a place.
     const location = hasLocation(bytes);
+    const exif = exifBlock(bytes);
     try {
         if (kind !== 'heif')
             return {
                 module,
                 bytes,
                 location,
+                exif,
                 kind: kind as EditKind,
                 image: openBytes(module, bytes, maxPixels),
             };
@@ -187,6 +189,7 @@ async function openForEdit(context: ToolContext, maxPixels: number) {
             module,
             bytes: null,
             location,
+            exif,
             kind: 'heif' as const,
             image: openPixels(module, pixels, kind, maxPixels),
         };
@@ -241,7 +244,7 @@ function drawText(annotation: Extract<Annotation, { op: 'text' }>, tile: Rect) {
 }
 
 async function edit(input: EditInput, context: ToolContext): Promise<EditSummary> {
-    const { module, bytes, kind, image } = await openForEdit(context, input.maxPixels);
+    const { module, bytes, exif, kind, image } = await openForEdit(context, input.maxPixels);
     try {
         // The source's own format, a HEIC's JPEG: never another (a version that changed format).
         const format: ConvertFormat = kind === 'heif' ? 'jpeg' : kind;
@@ -252,7 +255,9 @@ async function edit(input: EditInput, context: ToolContext): Promise<EditSummary
                 {
                     image,
                     bytes,
+                    exif,
                     ops: input.ops,
+                    removeDetails: input.removeDetails,
                     format,
                     maxPixels: input.maxPixels,
                     thumbnail: input.thumbnail,

@@ -13,6 +13,7 @@ import { saveCopy, saveVersion } from '@/lib/editor/text-save';
 import { editedName, type EditOp } from './edit-ops';
 import {
     copyAfterStale,
+    locationLeftAfter,
     purgeEarlierVersions,
     saveOnTop,
     saveQuestion,
@@ -35,21 +36,35 @@ const sam = mergeAccess([{ people: [{ id: 'u1', name: 'Sam Lee' }], links: 0 }])
 
 describe('the question a save asks first', () => {
     test('a redaction asks, at the first save and at any later one that adds one', () => {
-        const ask = (sinceSave: EditOp[], firstSave: boolean) =>
-            saveQuestion({ heic: false, sinceSave, firstSave, location: false, whoCanOpen: own });
-        expect(ask([turn, redact], true)).toBe('redacted');
+        const ask = (sinceSave: EditOp[], removeDetails = false) =>
+            saveQuestion({
+                heic: false,
+                sinceSave,
+                removeDetails,
+                locationLeft: false,
+                whoCanOpen: own,
+            });
+        expect(ask([turn, redact])).toBe('redacted');
         // The version the last save left in the history doesn't have this redaction.
-        expect(ask([redact], false)).toBe('redacted');
-        expect(ask([turn], false)).toBeNull();
+        expect(ask([redact])).toBe('redacted');
+        expect(ask([redact], true)).toBe('redacted');
+        expect(ask([turn])).toBeNull();
         expect(ask([turn], true)).toBeNull();
     });
 
-    test('a shared photo with a location asks at its first save; an unshared one, or a later save, does not', () => {
+    test('a shared photo’s location asks only of a save that removes it', () => {
         const ask = (
-            location: boolean,
+            locationLeft: boolean,
             whoCanOpen: Parameters<typeof saveQuestion>[0]['whoCanOpen'],
-            firstSave = true,
-        ) => saveQuestion({ heic: false, sinceSave: [turn], firstSave, location, whoCanOpen });
+            removeDetails = true,
+        ) =>
+            saveQuestion({
+                heic: false,
+                sinceSave: [turn],
+                removeDetails,
+                locationLeft,
+                whoCanOpen,
+            });
         expect(ask(true, sam)).toBe('location');
         expect(ask(true, mergeAccess([{ people: [], links: 1 }]))).toBe('location');
         expect(ask(true, { kind: 'others' })).toBe('location');
@@ -57,7 +72,39 @@ describe('the question a save asks first', () => {
         expect(ask(true, undefined)).toBe('location');
         expect(ask(true, own)).toBeNull();
         expect(ask(false, sam)).toBeNull();
+        // Kept: nothing is being removed, so there is nothing to ask.
         expect(ask(true, sam, false)).toBeNull();
+        // The checkbox alone changed asks as well.
+        expect(
+            saveQuestion({
+                heic: false,
+                sinceSave: [],
+                removeDetails: true,
+                locationLeft: true,
+                whoCanOpen: sam,
+            }),
+        ).toBe('location');
+    });
+
+    test('a session asks at its first removing save, and again only once a save put the location back', () => {
+        const location = true;
+        let left = location;
+        const asked: (string | null)[] = [];
+        for (const removeDetails of [false, true, true, false, true]) {
+            asked.push(
+                saveQuestion({
+                    heic: false,
+                    sinceSave: [turn],
+                    removeDetails,
+                    locationLeft: left,
+                    whoCanOpen: sam,
+                }),
+            );
+            left = locationLeftAfter({ location, removeDetails });
+        }
+        expect(asked).toEqual([null, 'location', null, null, 'location']);
+        // A photo that never had one has none to ask about, whatever is saved.
+        expect(locationLeftAfter({ location: false, removeDetails: false })).toBe(false);
     });
 
     test('a HEIC never asks: it always saves a new JPEG beside the original', () => {
@@ -65,8 +112,8 @@ describe('the question a save asks first', () => {
             saveQuestion({
                 heic: true,
                 sinceSave: [redact],
-                firstSave: true,
-                location: true,
+                removeDetails: true,
+                locationLeft: true,
                 whoCanOpen: sam,
             }),
         ).toBeNull();

@@ -57,6 +57,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "image_details"
+path = "fuzz_targets/image_details.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "canonical"
 path = "fuzz_targets/canonical.rs"
 test = false

@@ -17,6 +17,8 @@ import com.hushos.app.data.transfers.ImagesPdf
 import com.hushos.core.EditColour
 import com.hushos.core.ImageEditOp
 import com.hushos.core.ImageFormat
+import com.hushos.core.imageAddExif
+import com.hushos.core.imageEditExif
 import com.hushos.core.imageEditRgb
 import com.hushos.core.imageEditSize
 import java.nio.ByteBuffer
@@ -34,7 +36,9 @@ import kotlin.math.sin
  * orientation, or a HEIC's rotation, applied) in its own colour space (a Display P3 photo stays P3), at full resolution
  * for a save or brought down for the screen; Canvas applies the operations in order, each on the image as the ones before
  * it left it; Bitmap.compress writes the source's format (a HEIC's as JPEG), which carries the colour profile and no other
- * metadata (no EXIF, XMP or IPTC is ever written). The same drawing serves the screen's copy, its coordinates scaled.
+ * metadata. The photo's details, unless the person asked for them to go, are then put in as the core rebuilds them
+ * (image_edit_exif: a list of EXIF tags; never a thumbnail, a maker note, XMP or IPTC, which hold pictures of the original).
+ * The same drawing serves the screen's copy, its coordinates scaled.
  * Plaintext stays in memory: the source's bytes, the Bitmap's native pixels, the encoded result.
  */
 object ImageRender {
@@ -321,12 +325,13 @@ object ImageRender {
      * A save's render (the work of a tool run): `source` decoded whole and upright, `operations` applied at full resolution,
      * encoded in the source's format (a HEIC's as JPEG, a lossless WebP's lossless), at most `maxOutput` bytes. Refused
      * ("refused") when the core refuses the list. `encodeAs`: the format the file being written is in (a HEIC's new JPEG,
-     * edited again from the same source, stays JPEG).
+     * edited again from the same source, stays JPEG). With the edit's `removeDetails` nothing but the colour profile is kept.
      */
-    fun render(source: ByteArray, operations: List<ImageEditOp>, maxPixels: Long, maxOutput: Long,
+    fun render(source: ByteArray, edit: PictureEdit, maxPixels: Long, maxOutput: Long,
                encodeAs: ImageEditing.Kind? = null, check: () -> Unit = {}): Rendered {
         val kind = encodeAs ?: ImageEditing.kind(source) ?: throw Refused("damaged")
         val decoded = decode(source, maxPixels)
+        val operations = edit.operations
         var bitmap = decoded.bitmap
         try {
             val size = imageEditSize(decoded.width.toUInt(), decoded.height.toUInt(), operations) ?: throw Refused("refused")
@@ -336,7 +341,9 @@ object ImageRender {
             val bytes = encode(bitmap, kind, kind == ImageEditing.Kind.WEBP && ImageEditing.losslessWebp(source), maxOutput)
             check()
             // Made from the saved pixels, as every upload's: never the source's.
-            return Rendered(bytes, ImagesPdf.Images.thumbnail(bytes), bitmap.width, bitmap.height)
+            val thumbnail = ImagesPdf.Images.thumbnail(bytes)
+            val details = if (edit.removeDetails) null else imageEditExif(source, size.width, size.height)
+            return Rendered(details?.let { imageAddExif(bytes, it) } ?: bytes, thumbnail, bitmap.width, bitmap.height)
         } finally {
             bitmap.recycle()
         }

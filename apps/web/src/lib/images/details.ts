@@ -1,0 +1,517 @@
+import { crc32 } from '@/lib/archives/zip-format';
+import { exifBlock, pngIdat, riffChunks } from './location';
+
+/*
+ * What an edited image keeps of its photo's details (docs/editing-design.md, section 2, "Location
+ * and camera details"): the date, the camera and the place, in an EXIF block written here from a
+ * list of tags, never the source's block with parts cut out. A camera's block embeds pictures of the
+ * photo as it was taken (IFD1's thumbnail, the previews in a MakerNote), so whatever isn't on the
+ * list, and every byte between the values, never reaches an edited image, whose crop or redaction it
+ * would undo. XMP, IPTC and the rest aren't EXIF and are never read. The result is encoded with
+ * nothing but its colour profile, and the block put into it afterwards (`addExif`), so libvips never
+ * writes EXIF of its own.
+ *
+ * Two steps, so nothing reads EXIF twice: `readDetails` takes a block to its listed tags as checked,
+ * typed values, and `keptExif` writes those as the block an edit keeps.
+ *
+ * The web's twin of the core's image_details.rs (`image_edit_exif`) and `image_add_exif`, held to the
+ * same bytes by e2e/fixtures/images/edit/details/details.json and fuzzed against it (differential.ts
+ * --target details).
+ */
+
+/* The largest block read: what a PNG, WebP or HEIF may hold past a JPEG's one segment. */
+const SOURCE_MAX = 1024 * 1024;
+/* The most entries a directory may have. */
+const ENTRIES_MAX = 512;
+
+const BYTE = 1;
+const ASCII = 2;
+const SHORT = 3;
+const LONG = 4;
+const RATIONAL = 5;
+const UNDEFINED = 7;
+const SRATIONAL = 10;
+/* Exif 3's own type for UTF-8 text, and TIFF's for a directory. */
+const UTF8 = 129;
+const IFD = 13;
+
+/*
+ * What a tag may hold. `text`: ASCII (or UTF-8) to its first NUL, no control characters, at most
+ * `size` bytes written, its NUL included; a longer one is left out, never cut. The others: exactly
+ * `size` values, SHORT or LONG (`whole`), RATIONAL or SRATIONAL (`ratio`), or BYTE.
+ */
+type Kept = readonly [tag: number, kind: 'text' | 'whole' | 'ratio' | 'byte', size: number];
+
+const COPYRIGHT = 0x8298;
+const EXIF_POINTER = 0x8769;
+const GPS_POINTER = 0x8825;
+
+/*
+ * The tags kept, each directory's in order. Not here, and so never kept: IFD1 (the thumbnail),
+ * MakerNote, UserComment and GPS's processing method and area (UNDEFINED, whatever an app put
+ * there), anything that describes the source's own pixels (ColorSpace, YCbCrPositioning,
+ * SubjectArea, the focal plane's resolution), ImageUniqueID, and any tag not known here.
+ */
+const IMAGE: readonly Kept[] = [
+    [0x010e, 'text', 2048], // ImageDescription
+    [0x010f, 'text', 256], // Make
+    [0x0110, 'text', 256], // Model
+    [0x011a, 'ratio', 1], // XResolution
+    [0x011b, 'ratio', 1], // YResolution
+    [0x0128, 'whole', 1], // ResolutionUnit
+    [0x0131, 'text', 256], // Software
+    [0x0132, 'text', 32], // DateTime
+    [0x013b, 'text', 1024], // Artist
+    [COPYRIGHT, 'text', 1024],
+];
+
+const CAMERA: readonly Kept[] = [
+    [0x829a, 'ratio', 1], // ExposureTime
+    [0x829d, 'ratio', 1], // FNumber
+    [0x8822, 'whole', 1], // ExposureProgram
+    [0x8827, 'whole', 1], // PhotographicSensitivity (ISO)
+    [0x8830, 'whole', 1], // SensitivityType
+    [0x8831, 'whole', 1], // StandardOutputSensitivity
+    [0x8832, 'whole', 1], // RecommendedExposureIndex
+    [0x8833, 'whole', 1], // ISOSpeed
+    [0x9003, 'text', 32], // DateTimeOriginal
+    [0x9004, 'text', 32], // DateTimeDigitized
+    [0x9010, 'text', 16], // OffsetTime
+    [0x9011, 'text', 16], // OffsetTimeOriginal
+    [0x9012, 'text', 16], // OffsetTimeDigitized
+    [0x9201, 'ratio', 1], // ShutterSpeedValue
+    [0x9202, 'ratio', 1], // ApertureValue
+    [0x9203, 'ratio', 1], // BrightnessValue
+    [0x9204, 'ratio', 1], // ExposureBiasValue
+    [0x9205, 'ratio', 1], // MaxApertureValue
+    [0x9206, 'ratio', 1], // SubjectDistance
+    [0x9207, 'whole', 1], // MeteringMode
+    [0x9208, 'whole', 1], // LightSource
+    [0x9209, 'whole', 1], // Flash
+    [0x920a, 'ratio', 1], // FocalLength
+    [0x9290, 'text', 16], // SubSecTime
+    [0x9291, 'text', 16], // SubSecTimeOriginal
+    [0x9292, 'text', 16], // SubSecTimeDigitized
+    [0xa215, 'ratio', 1], // ExposureIndex
+    [0xa217, 'whole', 1], // SensingMethod
+    [0xa402, 'whole', 1], // ExposureMode
+    [0xa403, 'whole', 1], // WhiteBalance
+    [0xa404, 'ratio', 1], // DigitalZoomRatio
+    [0xa405, 'whole', 1], // FocalLengthIn35mmFilm
+    [0xa406, 'whole', 1], // SceneCaptureType
+    [0xa407, 'whole', 1], // GainControl
+    [0xa40c, 'whole', 1], // SubjectDistanceRange
+    [0xa430, 'text', 256], // CameraOwnerName
+    [0xa431, 'text', 256], // BodySerialNumber
+    [0xa432, 'ratio', 4], // LensSpecification
+    [0xa433, 'text', 256], // LensMake
+    [0xa434, 'text', 256], // LensModel
+    [0xa435, 'text', 256], // LensSerialNumber
+];
+
+const PLACE: readonly Kept[] = [
+    [0x00, 'byte', 4], // GPSVersionID
+    [0x01, 'text', 8], // GPSLatitudeRef
+    [0x02, 'ratio', 3], // GPSLatitude
+    [0x03, 'text', 8], // GPSLongitudeRef
+    [0x04, 'ratio', 3], // GPSLongitude
+    [0x05, 'byte', 1], // GPSAltitudeRef
+    [0x06, 'ratio', 1], // GPSAltitude
+    [0x07, 'ratio', 3], // GPSTimeStamp
+    [0x08, 'text', 64], // GPSSatellites
+    [0x09, 'text', 8], // GPSStatus
+    [0x0a, 'text', 8], // GPSMeasureMode
+    [0x0b, 'ratio', 1], // GPSDOP
+    [0x0c, 'text', 8], // GPSSpeedRef
+    [0x0d, 'ratio', 1], // GPSSpeed
+    [0x0e, 'text', 8], // GPSTrackRef
+    [0x0f, 'ratio', 1], // GPSTrack
+    [0x10, 'text', 8], // GPSImgDirectionRef
+    [0x11, 'ratio', 1], // GPSImgDirection
+    [0x12, 'text', 64], // GPSMapDatum
+    [0x13, 'text', 8], // GPSDestLatitudeRef
+    [0x14, 'ratio', 3], // GPSDestLatitude
+    [0x15, 'text', 8], // GPSDestLongitudeRef
+    [0x16, 'ratio', 3], // GPSDestLongitude
+    [0x17, 'text', 8], // GPSDestBearingRef
+    [0x18, 'ratio', 1], // GPSDestBearing
+    [0x19, 'text', 8], // GPSDestDistanceRef
+    [0x1a, 'ratio', 1], // GPSDestDistance
+    [0x1d, 'text', 32], // GPSDateStamp
+    [0x1e, 'whole', 1], // GPSDifferential
+    [0x1f, 'ratio', 1], // GPSHPositioningError
+];
+
+type Entry = { tag: number; type: number; count: number; at: number };
+type Directory = { start: number; end: number; entries: Entry[] };
+
+/* The types each kind of number may come in. */
+const NUMBERS = { byte: [BYTE], whole: [SHORT, LONG], ratio: [RATIONAL, SRATIONAL] } as const;
+type NumberType = (typeof NUMBERS)[keyof typeof NUMBERS][number];
+
+/* A listed tag's value, checked against the list; `type` is TIFF's. */
+type Value =
+    /* Without its closing NUL; a copyright's two parts are parted by one. */
+    | { tag: number; type: typeof ASCII; text: Uint8Array }
+    /* RATIONAL and SRATIONAL as each one's numerator and denominator, in turn. */
+    | { tag: number; type: NumberType; numbers: number[] }
+    /* ExifVersion's, the only one ever written. */
+    | { tag: number; type: typeof UNDEFINED; version: string };
+
+/*
+ * What a photo says of itself: the listed tags of IFD0 (`image`), the Exif directory (`camera`) and
+ * the GPS one (`place`), each in tag order.
+ */
+type PhotoDetails = { image: Value[]; camera: Value[]; place: Value[] };
+
+const NOWHERE: Directory = { start: 0, end: 0, entries: [] };
+
+/* A block that can't be read safely: dropped whole. */
+class Unreadable extends Error {}
+
+class Block {
+    private readonly view: DataView;
+    private readonly little: boolean;
+    constructor(private readonly bytes: Uint8Array) {
+        this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        this.little = bytes[0] === 0x49;
+    }
+
+    private u16(at: number) {
+        if (at + 2 > this.bytes.length) throw new Unreadable();
+        return this.view.getUint16(at, this.little);
+    }
+
+    u32(at: number) {
+        if (at + 4 > this.bytes.length) throw new Unreadable();
+        return this.view.getUint32(at, this.little);
+    }
+
+    /*
+     * The directory at `start`, past the header and whole inside the block; its link to the next one
+     * (IFD1, the thumbnail's) is never read.
+     */
+    directory(start: number): Directory {
+        const count = this.u16(start);
+        const end = start + 2 + count * 12;
+        if (start < 8 || count > ENTRIES_MAX || end > this.bytes.length) throw new Unreadable();
+        const entries = Array.from({ length: count }, (_, index) => {
+            const at = start + 2 + index * 12;
+            return {
+                tag: this.u16(at),
+                type: this.u16(at + 2),
+                count: this.u32(at + 4),
+                // Where its value (or the value's offset) is in the block.
+                at: at + 8,
+            };
+        });
+        return { start, end, entries };
+    }
+
+    /* The directory `tag` points at: an empty one where there is no pointer, or one of 0 (TIFF's "none"). */
+    pointed(from: Directory, tag: number): Directory {
+        const entry = from.entries.find((each) => each.tag === tag);
+        if (!entry) return NOWHERE;
+        if ((entry.type !== LONG && entry.type !== IFD) || entry.count !== 1)
+            throw new Unreadable();
+        const start = this.u32(entry.at);
+        return start === 0 ? NOWHERE : this.directory(start);
+    }
+
+    /*
+     * Where an entry's value, `size` bytes, is in the block: in the entry when it fits its four, else
+     * where they point; null past the block.
+     */
+    private value(entry: Entry, size: number) {
+        const start = size <= 4 ? entry.at : this.u32(entry.at);
+        return start + size <= this.bytes.length ? start : null;
+    }
+
+    /* The directory's values on the list, as the list has them, in its order. The first entry of a tag is the one read. */
+    keep(from: Directory, list: readonly Kept[]): Value[] {
+        return list.flatMap(([tag, kind, size]) => {
+            const entry = from.entries.find((each) => each.tag === tag);
+            if (!entry) return [];
+            return (
+                (kind === 'text' ? this.text(entry, size) : this.numbers(entry, kind, size)) ?? []
+            );
+        });
+    }
+
+    private numbers(entry: Entry, kind: 'whole' | 'ratio' | 'byte', size: number): Value | null {
+        const types: readonly NumberType[] = NUMBERS[kind];
+        const type = types.find((each) => each === entry.type);
+        if (type === undefined || entry.count !== size) return null;
+        const width = type === BYTE ? 1 : type === SHORT ? 2 : 4;
+        // A rational is two numbers.
+        const count = kind === 'ratio' ? size * 2 : size;
+        const start = this.value(entry, count * width);
+        if (start === null) return null;
+        const numbers = Array.from({ length: count }, (_, index) => {
+            const at = start + index * width;
+            if (type === BYTE) return this.bytes[at]!;
+            if (type === SHORT) return this.u16(at);
+            return type === SRATIONAL ? this.u32(at) | 0 : this.u32(at);
+        });
+        return { tag: entry.tag, type, numbers };
+    }
+
+    /*
+     * A text to its first NUL (a copyright to its second: the photographer's, then the editor's), so
+     * nothing after it comes along.
+     */
+    private text(entry: Entry, most: number): Value | null {
+        // UTF-8 is written as ASCII, as everything wrote it before Exif 3.
+        if (entry.type !== ASCII && entry.type !== UTF8) return null;
+        const start = this.value(entry, entry.count);
+        if (start === null) return null;
+        const value = this.bytes.subarray(start, start + entry.count);
+        const ending = (from: number) => {
+            const nul = value.indexOf(0, from);
+            return nul < 0 ? value.length : nul;
+        };
+        const first = ending(0);
+        if (first === 0) return null;
+        let end = first;
+        if (entry.tag === COPYRIGHT && first + 1 < value.length) {
+            const second = ending(first + 1);
+            if (second > first + 1) end = second;
+        }
+        if (end >= most) return null;
+        const text = value.slice(0, end);
+        // Lines and tabs are text; any other control character isn't (the NUL between the two parts aside).
+        const control = (byte: number) =>
+            (byte < 32 && byte !== 0 && byte !== 9 && byte !== 10 && byte !== 13) || byte === 127;
+        return text.some(control) ? null : { tag: entry.tag, type: ASCII, text };
+    }
+}
+
+const overlap = (a: Directory, b: Directory) => a.start < b.end && b.start < a.end;
+
+/*
+ * A block's listed tags (`source` as `exifBlock` finds it), or null when it has none of them or can't
+ * be read safely: a directory outside it, with more than 512 entries or overlapping another (a
+ * cycle), or a block past 1 MiB. A value that isn't as the list has it (its type, its count, its
+ * place in the block) is left out alone.
+ */
+function readDetails(source: Uint8Array | null): PhotoDetails | null {
+    if (!source || source.length > SOURCE_MAX) return null;
+    try {
+        const block = new Block(source);
+        const first = block.directory(block.u32(4));
+        const exif = block.pointed(first, EXIF_POINTER);
+        const gps = block.pointed(first, GPS_POINTER);
+        // A directory that is, or runs into, another: a cycle, or a block made to be read two ways.
+        if (overlap(first, exif) || overlap(first, gps) || overlap(exif, gps)) return null;
+        const image = block.keep(first, IMAGE);
+        const camera = block.keep(exif, CAMERA);
+        let place = block.keep(gps, PLACE);
+        // A version alone says nothing of a place.
+        if (place.every((value) => value.tag === 0)) place = [];
+        return image.length || camera.length || place.length ? { image, camera, place } : null;
+    } catch (error) {
+        if (error instanceof Unreadable) return null;
+        throw error;
+    }
+}
+
+/* A value as TIFF writes it: its count and its bytes, big-endian. */
+function packed(value: Value) {
+    if (value.type === ASCII) {
+        const bytes = new Uint8Array(value.text.length + 1);
+        bytes.set(value.text);
+        return { count: bytes.length, bytes };
+    }
+    if (value.type === UNDEFINED) {
+        const bytes = Uint8Array.from(value.version, (digit) => digit.charCodeAt(0));
+        return { count: bytes.length, bytes };
+    }
+    const { type, numbers } = value;
+    const width = type === BYTE ? 1 : type === SHORT ? 2 : 4;
+    const bytes = new Uint8Array(numbers.length * width);
+    const view = new DataView(bytes.buffer);
+    numbers.forEach((number, index) => {
+        if (width === 1) view.setUint8(index, number);
+        else if (width === 2) view.setUint16(index * 2, number);
+        else view.setUint32(index * 4, number);
+    });
+    const ratio = type === RATIONAL || type === SRATIONAL;
+    return { count: ratio ? numbers.length / 2 : numbers.length, bytes };
+}
+
+/* A value's bytes after its directory, at an even length; none when it fits its entry. */
+const outside = (bytes: Uint8Array) => (bytes.length > 4 ? bytes.length + (bytes.length & 1) : 0);
+
+const directoryLength = (values: readonly Value[]) =>
+    6 + values.reduce((sum, value) => sum + 12 + outside(packed(value).bytes), 0);
+
+const byTag = (a: Value, b: Value) => a.tag - b.tag;
+
+/*
+ * The EXIF an edited image of `width` by `height` carries when its details are kept: `source` (the
+ * block as `exifBlock` finds it) rebuilt from its listed tags (`readDetails`), with the orientation
+ * upright and the pixel dimensions the result's. A TIFF structure for `addExif`, big-endian whatever
+ * the source's order. Null when there is nothing to keep.
+ */
+export function keptExif(source: Uint8Array | null, width: number, height: number) {
+    const details = readDetails(source);
+    return details && rebuilt(details, width, height);
+}
+
+/* The same from the image's own bytes (the core's `image_edit_exif`). */
+export const editExif = (image: Uint8Array, width: number, height: number) =>
+    keptExif(exifBlock(image), width, height);
+
+function rebuilt(details: PhotoDetails, width: number, height: number) {
+    const long = (tag: number, value: number): Value => ({ tag, type: LONG, numbers: [value] });
+    // Orientation: upright, as the pixels are.
+    const image: Value[] = [...details.image, { tag: 0x0112, type: SHORT, numbers: [1] }];
+    const camera: Value[] = [
+        ...details.camera,
+        { tag: 0x9000, type: UNDEFINED, version: '0232' }, // ExifVersion
+        long(0xa002, width), // PixelXDimension
+        long(0xa003, height), // PixelYDimension
+    ];
+    camera.sort(byTag);
+    const { place } = details;
+    // The Exif and GPS directories start where IFD0 and its values end, their pointers (12 bytes each) included.
+    const cameraAt = 8 + directoryLength(image) + (place.length ? 24 : 12);
+    image.push(long(EXIF_POINTER, cameraAt));
+    if (place.length) image.push(long(GPS_POINTER, cameraAt + directoryLength(camera)));
+    image.sort(byTag);
+
+    const directories = place.length ? [image, camera, place] : [image, camera];
+    const out = new Uint8Array(
+        directories.reduce((sum, values) => sum + directoryLength(values), 8),
+    );
+    const view = new DataView(out.buffer);
+    out.set([0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8]);
+    let at = 8;
+    for (const values of directories) {
+        view.setUint16(at, values.length);
+        at += 2;
+        // The values that don't fit in their entries, after the entries and "no next directory".
+        let valuesAt = at + 12 * values.length + 4;
+        for (const value of values) {
+            const { count, bytes } = packed(value);
+            view.setUint16(at, value.tag);
+            view.setUint16(at + 2, value.type);
+            view.setUint32(at + 4, count);
+            if (bytes.length > 4) {
+                view.setUint32(at + 8, valuesAt);
+                out.set(bytes, valuesAt);
+                valuesAt += outside(bytes);
+            } else out.set(bytes, at + 8);
+            at += 12;
+        }
+        at = valuesAt;
+    }
+    return out;
+}
+
+const be32 = (value: number) => {
+    const bytes = new Uint8Array(4);
+    new DataView(bytes.buffer).setUint32(0, value);
+    return bytes;
+};
+
+/*
+ * `encoded` (what the image module or the lossless crop made: a JPEG, PNG or WebP with no EXIF) with
+ * `exif` put in, where the core's `image_add_exif` puts it: an APP1 after a JPEG's JFIF header, an
+ * eXIf chunk before a PNG's image data, an EXIF chunk in an extended WebP. Null for anything else.
+ */
+export function addExif(encoded: Uint8Array, exif: Uint8Array): Uint8Array | null {
+    if (encoded[0] === 0xff && encoded[1] === 0xd8) {
+        const jfif = encoded[2] === 0xff && encoded[3] === 0xe0;
+        const at = jfif ? 4 + ((encoded[4]! << 8) | encoded[5]!) : 2;
+        const length = exif.length + 8;
+        if (at > encoded.length || length > 0xffff) return null;
+        // APP1, "Exif\0\0".
+        const marker = [0xff, 0xe1, length >> 8, length & 255, 0x45, 0x78, 0x69, 0x66, 0, 0];
+        return spliced(encoded, at, marker, exif, []);
+    }
+    const idat = pngIdat(encoded);
+    if (idat !== null) {
+        const chunk = new Uint8Array(4 + exif.length);
+        chunk.set([0x65, 0x58, 0x49, 0x66]); // eXIf
+        chunk.set(exif, 4);
+        return spliced(encoded, idat, be32(exif.length), chunk, be32(crc32(chunk)));
+    }
+    if (encoded[0] === 0x52 && encoded[8] === 0x57) return webpWithExif(encoded, exif);
+    return null;
+}
+
+function spliced(
+    bytes: Uint8Array,
+    at: number,
+    before: ArrayLike<number>,
+    body: Uint8Array,
+    after: ArrayLike<number>,
+) {
+    const added = before.length + body.length + after.length;
+    const out = new Uint8Array(bytes.length + added);
+    out.set(bytes.subarray(0, at));
+    out.set(before, at);
+    out.set(body, at + before.length);
+    out.set(after, at + before.length + body.length);
+    out.set(bytes.subarray(at), at + added);
+    return out;
+}
+
+/*
+ * A WebP rewritten as an extended one (the core's `webp_extended`): VP8X with its flags, the profile,
+ * the image's own chunks, then EXIF. Only those of the encoder's chunks are written again.
+ */
+function webpWithExif(encoded: Uint8Array, exif: Uint8Array) {
+    const chunks = riffChunks(encoded);
+    const find = (kind: string) => chunks.find((chunk) => chunk.kind === kind)?.body;
+    const icc = find('ICCP');
+    const extended = find('VP8X');
+    const lossless = find('VP8L');
+    const lossy = find('VP8 ');
+    let width: number;
+    let height: number;
+    let alpha = find('ALPH') !== undefined;
+    if (lossless && lossless.length >= 5) {
+        const bits =
+            (lossless[1]! | (lossless[2]! << 8) | (lossless[3]! << 16) | (lossless[4]! << 24)) >>>
+            0;
+        width = (bits & 0x3fff) + 1;
+        height = ((bits >>> 14) & 0x3fff) + 1;
+        // Bit 28: the image uses alpha.
+        alpha ||= (bits & 0x10000000) !== 0;
+    } else if (lossy && lossy.length >= 10) {
+        width = (lossy[6]! | (lossy[7]! << 8)) & 0x3fff;
+        height = (lossy[8]! | (lossy[9]! << 8)) & 0x3fff;
+    } else return null;
+    const u24 = (value: number) => [value & 255, (value >> 8) & 255, (value >> 16) & 255];
+    const flags = (icc ? 0x20 : 0) | (alpha ? 0x10 : 0) | 0x08;
+    const size = extended ? [...extended.subarray(4, 10)] : [...u24(width - 1), ...u24(height - 1)];
+    const picture = chunks.filter(({ kind }) => ['ALPH', 'VP8 ', 'VP8L'].includes(kind));
+    const parts = [
+        { kind: 'VP8X', body: Uint8Array.of(flags, 0, 0, 0, ...size) },
+        ...(icc ? [{ kind: 'ICCP', body: icc }] : []),
+        ...picture,
+        { kind: 'EXIF', body: exif },
+    ];
+    const out = new Uint8Array(
+        parts.reduce((sum, { body }) => sum + 8 + body.length + (body.length & 1), 12),
+    );
+    const view = new DataView(out.buffer);
+    const name = (text: string, at: number) =>
+        out.set(
+            Array.from(text, (character) => character.charCodeAt(0)),
+            at,
+        );
+    name('RIFF', 0);
+    view.setUint32(4, out.length - 8, true);
+    name('WEBP', 8);
+    let at = 12;
+    for (const { kind, body } of parts) {
+        name(kind, at);
+        view.setUint32(at + 4, body.length, true);
+        out.set(body, at + 8);
+        at += 8 + body.length + (body.length & 1);
+    }
+    return out;
+}

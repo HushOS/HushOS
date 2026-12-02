@@ -64,6 +64,8 @@ export const PREVIEW = '\u0000preview';
 export type EditInput = {
     mode: 'edit';
     ops: EditOp[];
+    /* Remove location and camera details; else the result keeps the EXIF details.ts rebuilds. */
+    removeDetails: boolean;
     /* The source's own format; a HEIC's is JPEG. */
     format: ConvertFormat;
     name: string;

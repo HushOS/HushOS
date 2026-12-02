@@ -1,0 +1,459 @@
+//! What an edited image keeps of its photo's details (docs/editing-design.md, section 2, "Location
+//! and camera details"): the date, the camera and the place, in an EXIF block written here from a
+//! list of tags, never the source's block with parts cut out. A camera's block embeds pictures of
+//! the photo as it was taken (IFD1's thumbnail, the previews in a MakerNote), so whatever isn't on
+//! the list, and every byte between the values, never reaches an edited image, whose crop or
+//! redaction it would undo. XMP, IPTC and the rest aren't EXIF and are never read.
+//!
+//! Two steps, so nothing reads EXIF twice: `read` takes a block to its listed tags as checked, typed
+//! values (`Details`), and `rebuilt` writes those as the block an edit keeps.
+//!
+//! Both phones call it; the web's twin is apps/web/src/lib/images/details.ts, held to the same bytes
+//! by e2e/fixtures/images/edit/details/details.json and fuzzed against it
+//! (apps/web/src/lib/images/differential.ts --target details).
+
+use crate::tools::image_convert::exif_block;
+
+/// The largest block read: what a PNG, WebP or HEIF may hold past a JPEG's one segment.
+const SOURCE_MAX: usize = 1024 * 1024;
+/// The most entries a directory may have.
+const ENTRIES_MAX: usize = 512;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// ASCII (or Exif 3's UTF-8), to its first NUL, no control characters; `size` is the most bytes
+    /// it takes written, its NUL included. A longer one is left out, never cut.
+    Text,
+    /// SHORT or LONG, exactly `size` of them.
+    Whole,
+    /// RATIONAL or SRATIONAL, exactly `size` of them.
+    Ratio,
+    /// BYTE, exactly `size` of them.
+    Byte,
+}
+
+struct Kept {
+    tag: u16,
+    kind: Kind,
+    size: u32,
+}
+
+const fn kept(tag: u16, kind: Kind, size: u32) -> Kept {
+    Kept { tag, kind, size }
+}
+
+const COPYRIGHT: u16 = 0x8298;
+const EXIF_POINTER: u16 = 0x8769;
+const GPS_POINTER: u16 = 0x8825;
+
+/// The tags kept, each directory's in order. Not here, and so never kept: IFD1 (the thumbnail),
+/// MakerNote, UserComment and GPS's processing method and area (UNDEFINED, whatever an app put
+/// there), anything that describes the source's own pixels (ColorSpace, YCbCrPositioning,
+/// SubjectArea, the focal plane's resolution), ImageUniqueID, and any tag not known here.
+const IMAGE: [Kept; 10] = [
+    kept(0x010E, Kind::Text, 2048), // ImageDescription
+    kept(0x010F, Kind::Text, 256),  // Make
+    kept(0x0110, Kind::Text, 256),  // Model
+    kept(0x011A, Kind::Ratio, 1),   // XResolution
+    kept(0x011B, Kind::Ratio, 1),   // YResolution
+    kept(0x0128, Kind::Whole, 1),   // ResolutionUnit
+    kept(0x0131, Kind::Text, 256),  // Software
+    kept(0x0132, Kind::Text, 32),   // DateTime
+    kept(0x013B, Kind::Text, 1024), // Artist
+    kept(COPYRIGHT, Kind::Text, 1024),
+];
+
+const CAMERA: [Kept; 41] = [
+    kept(0x829A, Kind::Ratio, 1),  // ExposureTime
+    kept(0x829D, Kind::Ratio, 1),  // FNumber
+    kept(0x8822, Kind::Whole, 1),  // ExposureProgram
+    kept(0x8827, Kind::Whole, 1),  // PhotographicSensitivity (ISO)
+    kept(0x8830, Kind::Whole, 1),  // SensitivityType
+    kept(0x8831, Kind::Whole, 1),  // StandardOutputSensitivity
+    kept(0x8832, Kind::Whole, 1),  // RecommendedExposureIndex
+    kept(0x8833, Kind::Whole, 1),  // ISOSpeed
+    kept(0x9003, Kind::Text, 32),  // DateTimeOriginal
+    kept(0x9004, Kind::Text, 32),  // DateTimeDigitized
+    kept(0x9010, Kind::Text, 16),  // OffsetTime
+    kept(0x9011, Kind::Text, 16),  // OffsetTimeOriginal
+    kept(0x9012, Kind::Text, 16),  // OffsetTimeDigitized
+    kept(0x9201, Kind::Ratio, 1),  // ShutterSpeedValue
+    kept(0x9202, Kind::Ratio, 1),  // ApertureValue
+    kept(0x9203, Kind::Ratio, 1),  // BrightnessValue
+    kept(0x9204, Kind::Ratio, 1),  // ExposureBiasValue
+    kept(0x9205, Kind::Ratio, 1),  // MaxApertureValue
+    kept(0x9206, Kind::Ratio, 1),  // SubjectDistance
+    kept(0x9207, Kind::Whole, 1),  // MeteringMode
+    kept(0x9208, Kind::Whole, 1),  // LightSource
+    kept(0x9209, Kind::Whole, 1),  // Flash
+    kept(0x920A, Kind::Ratio, 1),  // FocalLength
+    kept(0x9290, Kind::Text, 16),  // SubSecTime
+    kept(0x9291, Kind::Text, 16),  // SubSecTimeOriginal
+    kept(0x9292, Kind::Text, 16),  // SubSecTimeDigitized
+    kept(0xA215, Kind::Ratio, 1),  // ExposureIndex
+    kept(0xA217, Kind::Whole, 1),  // SensingMethod
+    kept(0xA402, Kind::Whole, 1),  // ExposureMode
+    kept(0xA403, Kind::Whole, 1),  // WhiteBalance
+    kept(0xA404, Kind::Ratio, 1),  // DigitalZoomRatio
+    kept(0xA405, Kind::Whole, 1),  // FocalLengthIn35mmFilm
+    kept(0xA406, Kind::Whole, 1),  // SceneCaptureType
+    kept(0xA407, Kind::Whole, 1),  // GainControl
+    kept(0xA40C, Kind::Whole, 1),  // SubjectDistanceRange
+    kept(0xA430, Kind::Text, 256), // CameraOwnerName
+    kept(0xA431, Kind::Text, 256), // BodySerialNumber
+    kept(0xA432, Kind::Ratio, 4),  // LensSpecification
+    kept(0xA433, Kind::Text, 256), // LensMake
+    kept(0xA434, Kind::Text, 256), // LensModel
+    kept(0xA435, Kind::Text, 256), // LensSerialNumber
+];
+
+const PLACE: [Kept; 30] = [
+    kept(0x00, Kind::Byte, 4),  // GPSVersionID
+    kept(0x01, Kind::Text, 8),  // GPSLatitudeRef
+    kept(0x02, Kind::Ratio, 3), // GPSLatitude
+    kept(0x03, Kind::Text, 8),  // GPSLongitudeRef
+    kept(0x04, Kind::Ratio, 3), // GPSLongitude
+    kept(0x05, Kind::Byte, 1),  // GPSAltitudeRef
+    kept(0x06, Kind::Ratio, 1), // GPSAltitude
+    kept(0x07, Kind::Ratio, 3), // GPSTimeStamp
+    kept(0x08, Kind::Text, 64), // GPSSatellites
+    kept(0x09, Kind::Text, 8),  // GPSStatus
+    kept(0x0A, Kind::Text, 8),  // GPSMeasureMode
+    kept(0x0B, Kind::Ratio, 1), // GPSDOP
+    kept(0x0C, Kind::Text, 8),  // GPSSpeedRef
+    kept(0x0D, Kind::Ratio, 1), // GPSSpeed
+    kept(0x0E, Kind::Text, 8),  // GPSTrackRef
+    kept(0x0F, Kind::Ratio, 1), // GPSTrack
+    kept(0x10, Kind::Text, 8),  // GPSImgDirectionRef
+    kept(0x11, Kind::Ratio, 1), // GPSImgDirection
+    kept(0x12, Kind::Text, 64), // GPSMapDatum
+    kept(0x13, Kind::Text, 8),  // GPSDestLatitudeRef
+    kept(0x14, Kind::Ratio, 3), // GPSDestLatitude
+    kept(0x15, Kind::Text, 8),  // GPSDestLongitudeRef
+    kept(0x16, Kind::Ratio, 3), // GPSDestLongitude
+    kept(0x17, Kind::Text, 8),  // GPSDestBearingRef
+    kept(0x18, Kind::Ratio, 1), // GPSDestBearing
+    kept(0x19, Kind::Text, 8),  // GPSDestDistanceRef
+    kept(0x1A, Kind::Ratio, 1), // GPSDestDistance
+    kept(0x1D, Kind::Text, 32), // GPSDateStamp
+    kept(0x1E, Kind::Whole, 1), // GPSDifferential
+    kept(0x1F, Kind::Ratio, 1), // GPSHPositioningError
+];
+
+const BYTE: u16 = 1;
+const ASCII: u16 = 2;
+const SHORT: u16 = 3;
+const LONG: u16 = 4;
+const RATIONAL: u16 = 5;
+const UNDEFINED: u16 = 7;
+const SRATIONAL: u16 = 10;
+
+/// The EXIF an edited image carries when its details are kept: the source's (JPEG, PNG, WebP or
+/// HEIF, as `image_exif` finds it) rebuilt from the tags on the list above, with the orientation
+/// upright and the pixel dimensions `width` by `height`, the result's. A TIFF structure for
+/// `image_add_exif`, big-endian whatever the source's order. None when the source has none of them,
+/// or a block that can't be read safely: a directory outside it, with more than 512 entries or
+/// overlapping another (a cycle), or a block past 1 MiB. A value that isn't as the list has it (its
+/// type, its count, its place in the block) is left out alone.
+///
+/// ```
+/// assert_eq!(hushos_core::image_edit_exif(b"not an image".to_vec(), 4, 3), None);
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn image_edit_exif(source: Vec<u8>, width: u32, height: u32) -> Option<Vec<u8>> {
+    let source = zeroize::Zeroizing::new(source);
+    details_of(&source, width, height)
+}
+
+pub(crate) fn details_of(source: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    Some(rebuilt(read(&exif_block(source)?)?, width, height))
+}
+
+/// A listed tag's value, checked against the list.
+enum Value {
+    /// Without its closing NUL; a copyright's two parts are parted by one.
+    Text(Vec<u8>),
+    Byte(Vec<u8>),
+    Short(Vec<u16>),
+    Long(Vec<u32>),
+    Ratio(Vec<(u32, u32)>),
+    SignedRatio(Vec<(i32, i32)>),
+    /// ExifVersion's, the only one ever written.
+    Version([u8; 4]),
+}
+
+impl Value {
+    /// As TIFF writes it: its type, its count and its bytes, big-endian.
+    fn packed(&self) -> (u16, u32, Vec<u8>) {
+        let (kind, count, bytes) = match self {
+            Value::Text(text) => (ASCII, text.len() + 1, [text.as_slice(), &[0]].concat()),
+            Value::Byte(bytes) => (BYTE, bytes.len(), bytes.clone()),
+            Value::Short(all) => (SHORT, all.len(), all.iter().flat_map(|n| n.to_be_bytes()).collect()),
+            Value::Long(all) => (LONG, all.len(), all.iter().flat_map(|n| n.to_be_bytes()).collect()),
+            Value::Ratio(all) => (
+                RATIONAL,
+                all.len(),
+                all.iter().flat_map(|(n, d)| [n.to_be_bytes(), d.to_be_bytes()].concat()).collect(),
+            ),
+            Value::SignedRatio(all) => (
+                SRATIONAL,
+                all.len(),
+                all.iter().flat_map(|(n, d)| [n.to_be_bytes(), d.to_be_bytes()].concat()).collect(),
+            ),
+            Value::Version(version) => (UNDEFINED, 4, version.to_vec()),
+        };
+        (kind, count as u32, bytes)
+    }
+}
+
+type Tags = Vec<(u16, Value)>;
+
+/// What a photo says of itself: the listed tags of IFD0 (`image`), the Exif directory (`camera`)
+/// and the GPS one (`place`), each in tag order.
+struct Details {
+    image: Tags,
+    camera: Tags,
+    place: Tags,
+}
+
+struct Entry {
+    tag: u16,
+    kind: u16,
+    count: u32,
+    /// Where its value (or the value's offset) is in the block.
+    at: usize,
+}
+
+struct Directory {
+    start: usize,
+    end: usize,
+    entries: Vec<Entry>,
+}
+
+struct Block<'a> {
+    bytes: &'a [u8],
+    little: bool,
+}
+
+impl<'a> Block<'a> {
+    fn open(bytes: &'a [u8]) -> Option<Self> {
+        if !(8..=SOURCE_MAX).contains(&bytes.len()) {
+            return None;
+        }
+        let little = bytes.starts_with(b"II*\0");
+        (little || bytes.starts_with(b"MM\0*")).then_some(Block { bytes, little })
+    }
+
+    fn u16(&self, at: usize) -> Option<u16> {
+        let b: [u8; 2] = self.bytes.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if self.little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+    }
+
+    fn u32(&self, at: usize) -> Option<u32> {
+        let b: [u8; 4] = self.bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(if self.little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+    }
+
+    /// The directory at `start`, past the header and whole inside the block; its link to the next
+    /// one (IFD1, the thumbnail's) is never read.
+    fn directory(&self, start: u32) -> Option<Directory> {
+        let start = start as usize;
+        let count = usize::from(self.u16(start)?);
+        let end = start.checked_add(2 + count * 12)?;
+        if start < 8 || count > ENTRIES_MAX || end > self.bytes.len() {
+            return None;
+        }
+        let entries = (0..count)
+            .map(|index| {
+                let at = start + 2 + index * 12;
+                Some(Entry {
+                    tag: self.u16(at)?,
+                    kind: self.u16(at + 2)?,
+                    count: self.u32(at + 4)?,
+                    at: at + 8,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Directory { start, end, entries })
+    }
+
+    /// The directory `tag` points at: an empty one where there is no pointer (or one of 0, TIFF's
+    /// "none"); None where it can't be read.
+    fn pointed(&self, from: &Directory, tag: u16) -> Option<Directory> {
+        let none = Directory { start: 0, end: 0, entries: Vec::new() };
+        let Some(entry) = from.entries.iter().find(|entry| entry.tag == tag) else { return Some(none) };
+        // LONG, or TIFF's own IFD type.
+        if !matches!(entry.kind, LONG | 13) || entry.count != 1 {
+            return None;
+        }
+        match self.u32(entry.at)? {
+            0 => Some(none),
+            start => self.directory(start),
+        }
+    }
+
+    /// Where an entry's value, `size` bytes, is in the block: in the entry when it fits its four,
+    /// else where they point; None past the block.
+    fn value(&self, entry: &Entry, size: usize) -> Option<usize> {
+        let start = if size <= 4 { entry.at } else { self.u32(entry.at)? as usize };
+        (start.checked_add(size)? <= self.bytes.len()).then_some(start)
+    }
+
+    /// The directory's values on the list, as the list has them, in the list's order. The first
+    /// entry of a tag is the one read.
+    fn keep(&self, from: &Directory, list: &[Kept]) -> Tags {
+        list.iter()
+            .filter_map(|kept| {
+                let entry = from.entries.iter().find(|entry| entry.tag == kept.tag)?;
+                let value = match kept.kind {
+                    Kind::Text => self.text(entry, kept),
+                    _ => self.numbers(entry, kept),
+                };
+                Some((kept.tag, value?))
+            })
+            .collect()
+    }
+
+    fn numbers(&self, entry: &Entry, kept: &Kept) -> Option<Value> {
+        let size = match (kept.kind, entry.kind) {
+            (Kind::Byte, BYTE) => 1,
+            (Kind::Whole, SHORT) => 2,
+            (Kind::Whole, LONG) => 4,
+            (Kind::Ratio, RATIONAL | SRATIONAL) => 8,
+            _ => return None,
+        };
+        if entry.count != kept.size {
+            return None;
+        }
+        let at = self.value(entry, size * kept.size as usize)?;
+        let each = || (0..kept.size as usize).map(move |index| at + index * size);
+        let pair = |at: usize| Some((self.u32(at)?, self.u32(at + 4)?));
+        Some(match entry.kind {
+            BYTE => Value::Byte(self.bytes[at..at + size * kept.size as usize].to_vec()),
+            SHORT => Value::Short(each().map(|at| self.u16(at)).collect::<Option<_>>()?),
+            LONG => Value::Long(each().map(|at| self.u32(at)).collect::<Option<_>>()?),
+            RATIONAL => Value::Ratio(each().map(pair).collect::<Option<_>>()?),
+            _ => Value::SignedRatio(
+                each().map(|at| pair(at).map(|(n, d)| (n as i32, d as i32))).collect::<Option<_>>()?,
+            ),
+        })
+    }
+
+    /// A text to its first NUL (a copyright to its second: the photographer's, then the editor's),
+    /// so nothing after it comes along.
+    fn text(&self, entry: &Entry, kept: &Kept) -> Option<Value> {
+        // ASCII, or Exif 3's UTF-8: written as ASCII, as everything wrote UTF-8 before it.
+        if !matches!(entry.kind, ASCII | 129) {
+            return None;
+        }
+        let count = entry.count as usize;
+        let at = self.value(entry, count)?;
+        let mut parts = self.bytes[at..at + count].split(|&byte| byte == 0);
+        let mut text = parts.next().filter(|text| !text.is_empty())?.to_vec();
+        if kept.tag == COPYRIGHT {
+            if let Some(editor) = parts.next().filter(|text| !text.is_empty()) {
+                text.push(0);
+                text.extend_from_slice(editor);
+            }
+        }
+        let control = |byte: &u8| matches!(byte, 1..=8 | 11 | 12 | 14..=31 | 127);
+        if text.len() >= kept.size as usize || text.iter().any(control) {
+            return None;
+        }
+        Some(Value::Text(text))
+    }
+}
+
+fn overlap(a: &Directory, b: &Directory) -> bool {
+    a.start < b.end && b.start < a.end
+}
+
+/// A block's listed tags, or None when it can't be read safely or has none of them.
+fn read(tiff: &[u8]) -> Option<Details> {
+    let block = Block::open(tiff)?;
+    let first = block.directory(block.u32(4)?)?;
+    let exif = block.pointed(&first, EXIF_POINTER)?;
+    let gps = block.pointed(&first, GPS_POINTER)?;
+    // A directory that is, or runs into, another: a cycle, or a block made to be read two ways.
+    if overlap(&first, &exif) || overlap(&first, &gps) || overlap(&exif, &gps) {
+        return None;
+    }
+    let mut details = Details {
+        image: block.keep(&first, &IMAGE),
+        camera: block.keep(&exif, &CAMERA),
+        place: block.keep(&gps, &PLACE),
+    };
+    // A version alone says nothing of a place.
+    if details.place.iter().all(|(tag, _)| *tag == 0) {
+        details.place.clear();
+    }
+    let empty = details.image.is_empty() && details.camera.is_empty() && details.place.is_empty();
+    (!empty).then_some(details)
+}
+
+/// The details as the block an edited image of `width` by `height` carries.
+fn rebuilt(details: Details, width: u32, height: u32) -> Vec<u8> {
+    let Details { mut image, mut camera, place } = details;
+    image.push((0x0112, Value::Short(vec![1]))); // Orientation: upright, as the pixels are
+    camera.push((0x9000, Value::Version(*b"0232"))); // ExifVersion
+    camera.push((0xA002, Value::Long(vec![width]))); // PixelXDimension
+    camera.push((0xA003, Value::Long(vec![height]))); // PixelYDimension
+    camera.sort_by_key(|(tag, _)| *tag);
+    // The Exif and GPS directories start where IFD0 and its values end, their pointers (12 bytes each) included.
+    let pointers = if place.is_empty() { 12 } else { 24 };
+    let camera_at = 8 + length(&image) + pointers;
+    image.push((EXIF_POINTER, Value::Long(vec![camera_at])));
+    if !place.is_empty() {
+        image.push((GPS_POINTER, Value::Long(vec![camera_at + length(&camera)])));
+    }
+    image.sort_by_key(|(tag, _)| *tag);
+    let mut out = b"MM\0*\0\0\0\x08".to_vec();
+    write(&mut out, &image);
+    write(&mut out, &camera);
+    if !place.is_empty() {
+        write(&mut out, &place);
+    }
+    out
+}
+
+/// A value's bytes after its directory, at an even length; none when it fits its entry.
+fn outside(size: usize) -> u32 {
+    if size > 4 {
+        (size + (size & 1)) as u32
+    } else {
+        0
+    }
+}
+
+/// A directory with its values as `write` lays them out.
+fn length(tags: &Tags) -> u32 {
+    6 + tags.iter().map(|(_, value)| 12 + outside(value.packed().2.len())).sum::<u32>()
+}
+
+/// A directory at the end of `out`: its entries, no next directory, then the values that don't fit
+/// in their entries, in order.
+fn write(out: &mut Vec<u8>, tags: &Tags) {
+    let mut at = out.len() as u32 + 6 + 12 * tags.len() as u32;
+    let mut after = Vec::new();
+    out.extend_from_slice(&(tags.len() as u16).to_be_bytes());
+    for (tag, value) in tags {
+        let (kind, count, mut bytes) = value.packed();
+        out.extend_from_slice(&tag.to_be_bytes());
+        out.extend_from_slice(&kind.to_be_bytes());
+        out.extend_from_slice(&count.to_be_bytes());
+        if bytes.len() > 4 {
+            out.extend_from_slice(&at.to_be_bytes());
+            at += outside(bytes.len());
+            bytes.resize(bytes.len() + (bytes.len() & 1), 0);
+            after.append(&mut bytes);
+        } else {
+            bytes.resize(4, 0);
+            out.append(&mut bytes);
+        }
+    }
+    out.extend_from_slice(&[0; 4]);
+    out.append(&mut after);
+}
+
+#[cfg(test)]
+mod tests;

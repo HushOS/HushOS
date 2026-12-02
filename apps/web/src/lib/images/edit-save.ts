@@ -5,7 +5,8 @@ import type { WhoCanOpen } from './who-can-open';
 /*
  * How an edited image is saved (docs/editing-design.md, section 2, "Redaction"; section 3). History
  * is not a hiding place: an earlier version stays 30 days for everyone who can open the file, so an
- * edit whose point is to remove something (a redaction, or a shared photo's location) asks first,
+ * edit whose point is to remove something (a redaction, or a shared photo's location with Remove
+ * location and camera details on) asks first,
  * and its default saves a new file beside the source, the original untouched. Replace and delete
  * the original saves a new version, then deletes every earlier one, as the versions dialog does
  * (`DELETE /api/drive/versions/:id`), and only once the version just saved is the current one.
@@ -19,23 +20,33 @@ export type SaveQuestion = 'redacted' | 'location' | null;
 /*
  * The question a save asks. `sinceSave`: the operations recorded since this session's last save
  * (all of them before the first). A redaction added since then asks, whatever was saved before: the
- * version that save left in the history doesn't have it. A shared photo's location asks only at the
- * first save: once saved, the current version carries none, and an earlier one that does was this
- * question's to settle. A HEIC is never asked: it always saves a new JPEG beside the original.
+ * version that save left in the history doesn't have it. A shared photo's location asks only when
+ * this save removes it and a version before it still shows it (`locationLeft`). A HEIC is never
+ * asked: it always saves a new JPEG beside the original.
  */
 export function saveQuestion(edit: {
     heic: boolean;
     sinceSave: readonly EditOp[];
-    firstSave: boolean;
-    location: boolean;
+    /* Remove location and camera details. */
+    removeDetails: boolean;
+    locationLeft: boolean;
     /* Null where it isn't known (a list that doesn't say): taken as shared. */
     whoCanOpen: WhoCanOpen | null | undefined;
 }): SaveQuestion {
     if (edit.heic) return null;
     if (editRedacts(edit.sinceSave)) return 'redacted';
-    if (!edit.firstSave || !edit.location) return null;
+    if (!edit.removeDetails || !edit.locationLeft) return null;
     return isShared(edit.whoCanOpen) ? 'location' : null;
 }
+
+/*
+ * Whether a removing save still has the location question to settle: at the opening, when the photo
+ * has a location; after a save that kept the details, again (whatever was settled before, the version
+ * it made shows it); after one that removed them, no more, since that save asked or had nobody to
+ * ask about.
+ */
+export const locationLeftAfter = (saved: { location: boolean; removeDetails: boolean }) =>
+    saved.location && !saved.removeDetails;
 
 export function isShared(who: WhoCanOpen | null | undefined) {
     if (!who) return true;

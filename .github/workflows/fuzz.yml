@@ -193,6 +193,8 @@ jobs:
                     - heif_exif
                     # The image editor's location check: the web's location.ts against the core.
                     - image_location
+                    # The EXIF an edited photo keeps: the web's details.ts against the core.
+                    - image_details
         steps:
             - uses: actions/checkout@v7
             - uses: oven-sh/setup-bun@v2
@@ -242,7 +244,7 @@ jobs:
             - name: Replay both corpora in the other twin
               id: differential
               # The web targets' replay is their "TypeScript" run (the web against the core).
-              if: matrix.target != 'archive' && matrix.target != 'tar' && matrix.target != 'heif_exif' && matrix.target != 'image_location'
+              if: matrix.target != 'archive' && matrix.target != 'tar' && matrix.target != 'heif_exif' && matrix.target != 'image_location' && matrix.target != 'image_details'
               continue-on-error: true
               # Anchored, so roster does not also run roster_build.
               run: bun run fuzz:diff -t "twins agree > ${{ matrix.target }} > on "

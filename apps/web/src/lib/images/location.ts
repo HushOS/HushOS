@@ -53,8 +53,16 @@ function pngChunks(bytes: Uint8Array) {
     return out;
 }
 
+/* Where a PNG's first IDAT chunk starts, by the chunks' lengths (the core's `png_idat`); null for anything else. */
+export function pngIdat(bytes: Uint8Array) {
+    if (!startsWith(bytes, '\x89PNG\r\n\x1a\n')) return null;
+    for (let at = 8; at + 12 <= bytes.length; at += 12 + be32(bytes, at))
+        if (ascii(bytes, at + 4, 4) === 'IDAT') return at;
+    return null;
+}
+
 /* A RIFF's chunks after its header, at most 4,096 (the core's `riff_chunks`). */
-function riffChunks(bytes: Uint8Array) {
+export function riffChunks(bytes: Uint8Array) {
     const out: { kind: string; body: Uint8Array }[] = [];
     let at = 12;
     while (at + 8 <= bytes.length && out.length < 4096) {

@@ -10,7 +10,8 @@ import UniformTypeIdentifiers
  * The image editor on the phone (editing milestone 3) held to the table every client is held to,
  * e2e/fixtures/images/edit/edit.json, which make.py works out with Pillow: each pixel case drawn by
  * ImageEditing's own renderer and encoder at full resolution and read back with ImageIO as a viewer
- * reads it. Then what a save keeps of the source (its colour profile, nothing else), and how it saves
+ * reads it. Then what a save keeps of the source (its colour profile, and the details of
+ * details/details.json unless asked to remove them), and how it saves
  * (a HEIC's new JPEG, a redaction's new file, replace and delete) against the text editor's stand-in
  * server (TextBench), which keeps versions as the server does.
  */
@@ -149,12 +150,12 @@ private struct Decoded {
 
     /*
      * The camera's photo (a JPEG and the same as HEIC, both with GPS, a camera make and model, and a Display P3
-     * profile) edited: nothing of its EXIF, GPS, TIFF, IPTC or XMP left, read back by ImageIO or found in the
+     * profile) edited with Remove location and camera details on: nothing of its EXIF, GPS, TIFF, IPTC or XMP left, read back by ImageIO or found in the
      * bytes; the profile kept. Fails if a save copies the source's properties, lets ImageIO write an EXIF
      * block of its own, or draws into sRGB.
      */
     @Test(arguments: ["photo.jpg", "photo.heic"])
-    func aSavedPhotoKeepsItsProfileAndNothingElse(_ name: String) throws {
+    func aPhotoSavedWithoutItsDetailsKeepsItsProfileAndNothingElse(_ name: String) throws {
         let source = try EditFixture.data(name)
         // The fixture does carry them: otherwise this proves nothing.
         #expect(source.range(of: Data("HushCanaryCam".utf8)) != nil || name.hasSuffix(".heic"))
@@ -162,7 +163,7 @@ private struct Decoded {
         let edited = try ImageEditing.edit(source, operations: [
             .crop(left: 8, top: 8, width: 200, height: 160),
             .box(left: 20, top: 20, width: 60, height: 40, colour: .red, stroke: 4),
-        ])
+        ], removeDetails: true)
         #expect(edited.kind == .jpeg)
         let out = Decoded(edited.bytes)
         #expect(out.type == UTType.jpeg.identifier)
@@ -182,6 +183,68 @@ private struct Decoded {
         #expect(out.profile == CGColorSpace.displayP3 as String)
     }
 
+    /* An image's edit with the details kept, and the EXIF the table says it has. */
+    struct Detailed: Sendable, CustomTestStringConvertible {
+        let file: String
+        let operations: [ImageEditOp]
+        var testDescription: String { file }
+    }
+
+    private static let crop = ImageEditOp.crop(left: 32, top: 16, width: 64, height: 48)
+    static let detailed = [
+        Detailed(file: "details/camera.jpg", operations: [crop, .redact(left: 8, top: 8, width: 40, height: 30, colour: .black)]),
+        Detailed(file: "details/camera-turned.jpg", operations: []),
+        Detailed(file: "details/camera.png", operations: [.flip(horizontal: true)]),
+        Detailed(file: "details/camera.webp", operations: [.rotate(turns: 1)]),
+        Detailed(file: "photo.heic", operations: [.crop(left: 0, top: 0, width: 30, height: 40)]),
+    ]
+
+    private static func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
+
+    /*
+     * The photo's details kept: each result's EXIF is details.json's, byte for byte (worked out by make_details.py from the
+     * tags it wrote), read back by ImageIO as the date and place it was taken, upright and at the result's size, with the
+     * same pixels and profile as without them; and not one of the pictures of the photo as it was taken that the source
+     * hides (IFD1, the maker note, XMP, Photoshop, MPF, JFXX, after the end), the box in the result and its thumbnail.
+     * Fails if ImageIO's copy of the metadata were used, a tag were lost, or the details put into the thumbnail.
+     */
+    @Test(arguments: detailed)
+    func aSavedPhotoKeepsItsDetailsAndNoEarlierPicture(_ each: Detailed) throws {
+        let table = try JSONSerialization.jsonObject(with: EditFixture.data("details/details.json")) as! [String: Any]
+        let markers = (table["markers"] as! [String: String]).values
+        let row = try #require((table["files"] as! [[String: Any]]).first { $0["file"] as! String == each.file })
+        let source = try EditFixture.data(each.file)
+        let hidden = markers.filter { source.range(of: Data($0.utf8)) != nil }
+        #expect(hidden.count > 7 || each.file == "photo.heic")
+
+        let kept = try ImageEditing.edit(source, operations: each.operations)
+        #expect((Int(kept.width), Int(kept.height)) == (row["width"] as! Int, row["height"] as! Int))
+        // The core's own reading of the result (image_exif: the orientation it sets is already 1).
+        #expect(Self.hex(try #require(imageExif(bytes: kept.bytes))) == row["exif"] as! String)
+        let out = Decoded(kept.bytes)
+        let exif = out.properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        let gps = out.properties[kCGImagePropertyGPSDictionary] as? [CFString: Any]
+        let tiff = out.properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        #expect(tiff?[kCGImagePropertyTIFFMake] as? String == "HushCanaryCam")
+        #expect(abs((gps?[kCGImagePropertyGPSLatitude] as? Double ?? 0) - 51.507) < 0.001)
+        if each.file != "photo.heic" {
+            #expect(exif?[kCGImagePropertyExifDateTimeOriginal] as? String == "2026:11:30 16:20:05")
+        }
+        #expect(out.orientation == nil || out.orientation == 1)
+
+        let removed = try ImageEditing.edit(source, operations: each.operations, removeDetails: true)
+        #expect(imageExif(bytes: removed.bytes) == nil)
+        let bare = Decoded(removed.bytes)
+        #expect(out.profile == bare.profile)
+        for x in stride(from: 0, to: out.width, by: 7) { #expect(out.at(x, out.height / 2) == bare.at(x, out.height / 2)) }
+        for data in [kept.bytes, removed.bytes, try #require(kept.thumbnail), try #require(removed.thumbnail)] {
+            for marker in markers { #expect(data.range(of: Data(marker.utf8)) == nil, "\(each.file): \(marker) left") }
+        }
+        #expect(kept.thumbnail == removed.thumbnail)
+        // ImageIO writes a thumbnail's own size into a block of its own; nothing the photo says of itself.
+        #expect(imageEditExif(source: kept.thumbnail!, width: 1, height: 1) == nil)
+    }
+
     /*
      * The sideways phone photo (orientation 6) comes out upright with no orientation but 1 or none, and the
      * size the core works out from its upright size. Fails if the pixels are left as stored with the tag dropped.
@@ -191,11 +254,14 @@ private struct Decoded {
         let opened = try ImageEditing.open(source)
         #expect((opened.width, opened.height) == (48, 64))
         #expect(ImageEditing.size(opened, operations: [.crop(left: 0, top: 0, width: 48, height: 64)]).map { [$0.width, $0.height] } == [48, 64])
-        let out = Decoded(try ImageEditing.edit(source, operations: []).bytes)
-        #expect(out.orientation == nil || out.orientation == 1)
-        #expect((out.width, out.height) == (48, 64))
-        // Stored bottom-left (blue) is the top-left upright.
-        #expect(zip(out.at(4, 4).prefix(3), [20, 20, 230]).allSatisfy { abs($0 - $1) <= 28 })
+        // Its details kept or removed: the orientation is applied once, and never left to apply again.
+        for removeDetails in [false, true] {
+            let out = Decoded(try ImageEditing.edit(source, operations: [], removeDetails: removeDetails).bytes)
+            #expect(out.orientation == nil || out.orientation == 1)
+            #expect((out.width, out.height) == (48, 64))
+            // Stored bottom-left (blue) is the top-left upright.
+            #expect(zip(out.at(4, 4).prefix(3), [20, 20, 230]).allSatisfy { abs($0 - $1) <= 28 })
+        }
     }
 
     /* The other formats come back as themselves, a lossless WebP as lossless. Fails if a save changes a file's format. */
@@ -300,10 +366,11 @@ extension TextBench {
      */
     @Test func aHeicSavesANewJpegBesideItAndLeavesTheOriginal() async throws {
         let heic = try EditFixture.data("photo.heic")
-        let heicSession = ImageSaveState(heic: true)
-        #expect(heicSession.plan([.rotate(turns: 1)], hasLocation: true, shared: false) == .newFile(.none))
-        #expect(heicSession.plan([.rotate(turns: 1)], hasLocation: true, shared: true) == .newFile(.noLocation))
-        #expect(heicSession.plan([.redact(left: 0, top: 0, width: 4, height: 4, colour: .black)], hasLocation: false, shared: false)
+        let heicSession = ImageSaveState(heic: true, hasLocation: true)
+        #expect(heicSession.plan(ImageEdit([.rotate(turns: 1)]), shared: true) == .newFile(.none))
+        #expect(heicSession.plan(ImageEdit([.rotate(turns: 1)], removeDetails: true), shared: false) == .newFile(.none))
+        #expect(heicSession.plan(ImageEdit([.rotate(turns: 1)], removeDetails: true), shared: true) == .newFile(.noLocation))
+        #expect(heicSession.plan(ImageEdit([.redact(left: 0, top: 0, width: 4, height: 4, colour: .black)]), shared: false)
             == .newFile(.redacted))
         let bench = TextBench()
         let original = await bench.add("IMG_0001.HEIC", "heic")
@@ -318,15 +385,17 @@ extension TextBench {
 
     /*
      * A redaction asks first; its default saves a new file "<name> (redacted)" under the next free name and
-     * leaves the original's bytes and versions alone. A shared photo with a location asks the same way with no
-     * redaction; an unshared one saves a version. Fails if a redacted edit would go out as a new version by default.
+     * leaves the original's bytes and versions alone. A shared photo whose location is being removed asks the same
+     * way with no redaction; an unshared one, or one that keeps it, saves a version. Fails if a redacted edit would go out as a new version by default.
      */
     @Test func aRedactedEditSavesANewFileAndLeavesTheOriginalAlone() async throws {
         let redact = ImageEditOp.redact(left: 10, top: 10, width: 40, height: 30, colour: .black)
-        let session = ImageSaveState(heic: false)
-        #expect(session.plan([redact], hasLocation: false, shared: false) == .ask(.redaction))
-        #expect(session.plan([.rotate(turns: 1)], hasLocation: true, shared: true) == .ask(.location))
-        #expect(session.plan([.rotate(turns: 1)], hasLocation: true, shared: false) == .version)
+        let session = ImageSaveState(heic: false, hasLocation: true)
+        #expect(session.plan(ImageEdit([redact]), shared: false) == .ask(.redaction))
+        #expect(session.plan(ImageEdit([.rotate(turns: 1)], removeDetails: true), shared: true) == .ask(.location))
+        #expect(session.plan(ImageEdit([.rotate(turns: 1)], removeDetails: true), shared: false) == .version)
+        #expect(session.plan(ImageEdit([.rotate(turns: 1)]), shared: true) == .version)
+        #expect(ImageSaveState(heic: false, hasLocation: false).plan(ImageEdit(removeDetails: true), shared: true) == .version)
         let bench = TextBench()
         let original = await bench.add("photo.jpg", "original")
         _ = await bench.add("photo (redacted).jpg", "taken")
@@ -411,7 +480,7 @@ extension TextBench {
     @Test func cancellationLeavesNothing() async throws {
         let before = ToolRuns.budget.waiting()
         let big = try Self.bigJpeg()
-        let task = Task { try await ImageSave.rendered(big, operations: [.rotate(turns: 1), .resize(width: 1500, height: 2000)], name: "big.jpg") }
+        let task = Task { try await ImageSave.rendered(big, ImageEdit([.rotate(turns: 1), .resize(width: 1500, height: 2000)]), name: "big.jpg") }
         try await Task.sleep(for: .milliseconds(20))
         task.cancel()
         do {
@@ -469,13 +538,13 @@ extension TextBench {
      */
     @Test func aRedactionAddedAfterASaveAsksAgain() {
         for newFile in [true, false] {
-            var session = ImageSaveState(heic: false)
-            #expect(session.plan([Self.redactA], hasLocation: false, shared: false) == .ask(.redaction))
-            session.landed([Self.redactA], newFile: newFile)
-            #expect(session.plan([Self.redactA, Self.redactB], hasLocation: false, shared: false) == .ask(.redaction), "after newFile: \(newFile)")
-            session.landed([Self.redactA, Self.box], newFile: false)
+            var session = ImageSaveState(heic: false, hasLocation: false)
+            #expect(session.plan(ImageEdit([Self.redactA]), shared: false) == .ask(.redaction))
+            session.landed(ImageEdit([Self.redactA]), newFile: newFile)
+            #expect(session.plan(ImageEdit([Self.redactA, Self.redactB]), shared: false) == .ask(.redaction), "after newFile: \(newFile)")
+            session.landed(ImageEdit([Self.redactA, Self.box]), newFile: false)
             // Undo the box, redact instead: the list since the save holds a redaction.
-            #expect(session.plan([Self.redactA, Self.redactB], hasLocation: false, shared: false) == .ask(.redaction))
+            #expect(session.plan(ImageEdit([Self.redactA, Self.redactB]), shared: false) == .ask(.redaction))
         }
     }
 
@@ -485,23 +554,54 @@ extension TextBench {
      * Fails if every save of an edit that ever held a redaction asks again.
      */
     @Test func noQuestionWhenNothingNewWasRedactedSinceTheLastSave() {
-        var session = ImageSaveState(heic: false)
-        session.landed([Self.redactA], newFile: false)
-        #expect(session.plan([Self.redactA, Self.box], hasLocation: false, shared: false) == .version)
-        #expect(session.plan([], hasLocation: false, shared: false) == .version)
+        var session = ImageSaveState(heic: false, hasLocation: false)
+        session.landed(ImageEdit([Self.redactA]), newFile: false)
+        #expect(session.plan(ImageEdit([Self.redactA, Self.box]), shared: false) == .version)
+        #expect(session.plan(ImageEdit(), shared: false) == .version)
         #expect(ImageEditing.sinceSave([Self.redactA, Self.box], saved: [Self.redactA]) == [Self.box])
         #expect(ImageEditing.sinceSave([Self.box], saved: [Self.redactA, Self.box]) == [Self.box])
     }
 
     /*
-     * A shared photo's location asks only at the session's first save: once saved, the current version carries none.
-     * Fails if the question comes back at every save, or never comes for the first.
+     * A shared photo's location asks at the session's first save that removes it, whatever was saved with the details kept
+     * before, and again only once a save put it back. Fails if the question is tied to the first save, asked while the
+     * details are kept, or lost after a save that kept them.
      */
-    @Test func theLocationIsAskedOnlyAtTheFirstSave() {
-        var session = ImageSaveState(heic: false)
-        #expect(session.plan([Self.box], hasLocation: true, shared: true) == .ask(.location))
-        session.landed([Self.box], newFile: false)
-        #expect(session.plan([Self.box, .rotate(turns: 1)], hasLocation: true, shared: true) == .version)
+    @Test func theLocationIsAskedAtTheFirstSaveThatRemovesIt() {
+        var session = ImageSaveState(heic: false, hasLocation: true)
+        let asked = [false, true, true, false, true].map { removes in
+            let edit = ImageEdit([Self.box], removeDetails: removes)
+            let plan = session.plan(edit, shared: true)
+            session.landed(edit, newFile: false)
+            return plan
+        }
+        #expect(asked == [.version, .ask(.location), .version, .version, .ask(.location)])
+        // The switch alone is a save, and asks.
+        #expect(ImageSaveState(heic: false, hasLocation: true).plan(ImageEdit(removeDetails: true), shared: true) == .ask(.location))
+    }
+
+    /*
+     * The switch is a change to save of its own: on is unsaved, back off is clean; after a save with it on, off is unsaved
+     * and a close asks. Undo and Redo never touch it. Fails if it doesn't count, or an Undo takes it back.
+     */
+    @Test func theSwitchIsAChangeOfItsOwn() {
+        var state = ImageSaveState(heic: false, hasLocation: true)
+        var list = ImageEditList()
+        #expect(!state.changed(list.edit))
+        list.remove(true)
+        #expect(state.changed(list.edit) && state.close(list.edit) == .askDiscard)
+        list.remove(false)
+        #expect(!state.changed(list.edit) && state.close(list.edit) == .close)
+        list.remove(true)
+        list.add(.rotate(turns: 1))
+        list.undo()
+        #expect(list.edit == ImageEdit(removeDetails: true))
+        list.redo()
+        #expect(list.edit == ImageEdit([.rotate(turns: 1)], removeDetails: true))
+        state.landed(list.edit, newFile: false)
+        #expect(!state.changed(list.edit))
+        list.remove(false)
+        #expect(state.changed(list.edit))
     }
 
     /*
@@ -509,11 +609,11 @@ extension TextBench {
      * never another new file. Fails if a second save makes a second JPEG.
      */
     @Test func aHeicMakesOneJpegThenSavesVersionsOfIt() {
-        var session = ImageSaveState(heic: true)
-        #expect(session.plan([Self.box], hasLocation: false, shared: false) == .newFile(.none))
-        session.landed([Self.box], newFile: true)
-        #expect(session.plan([Self.box, .rotate(turns: 1)], hasLocation: false, shared: false) == .version)
-        #expect(session.plan([Self.box, Self.redactA], hasLocation: false, shared: false) == .ask(.redaction))
+        var session = ImageSaveState(heic: true, hasLocation: false)
+        #expect(session.plan(ImageEdit([Self.box]), shared: false) == .newFile(.none))
+        session.landed(ImageEdit([Self.box]), newFile: true)
+        #expect(session.plan(ImageEdit([Self.box, .rotate(turns: 1)]), shared: false) == .version)
+        #expect(session.plan(ImageEdit([Self.box, Self.redactA]), shared: false) == .ask(.redaction))
     }
 
     /* Who could already have the original: the file's and its folders' people by first name, the link last. */
@@ -599,7 +699,7 @@ final class VersionDeleteProtocol: URLProtocol {
         #expect(who(known: ["photos": "trip"]) == (true, ImageEditing.peopleWhoCanOpen))
         // Possibly shared asks the location question at the first save.
         let unknown = who(loaded: false)
-        #expect(ImageSaveState(heic: false).plan([.rotate(turns: 1)], hasLocation: true, shared: unknown.0) == .ask(.location))
+        #expect(ImageSaveState(heic: false, hasLocation: true).plan(ImageEdit(removeDetails: true), shared: unknown.0) == .ask(.location))
     }
 
     /*
@@ -882,10 +982,10 @@ final class VersionDeleteProtocol: URLProtocol {
         let first = list.add(.rotate(turns: 1)), second = list.add(redact)
         #expect(first && second)
         let asked = list.ask()
-        #expect(asked == [.rotate(turns: 1), redact])
-        let undid = list.undo(), added = list.add(.flip(horizontal: true)), redid = list.redo()
-        #expect(!undid && !added && !redid)
-        #expect(list.operations == asked && list.frozen)
+        #expect(asked == ImageEdit([.rotate(turns: 1), redact]))
+        let undid = list.undo(), added = list.add(.flip(horizontal: true)), redid = list.redo(), removed = list.remove(true)
+        #expect(!undid && !added && !redid && !removed)
+        #expect(list.edit == asked && list.frozen)
         // Asked again while open (the confirmation after the question): the same list.
         let again = list.ask()
         #expect(again == asked)
@@ -893,7 +993,7 @@ final class VersionDeleteProtocol: URLProtocol {
         let undidNow = list.undo()
         #expect(undidNow && list.operations == [.rotate(turns: 1)])
         let redidNow = list.redo()
-        #expect(redidNow && list.operations == asked)
+        #expect(redidNow && list.edit == asked)
     }
 
     /*
@@ -916,16 +1016,17 @@ final class VersionDeleteProtocol: URLProtocol {
                                                          history: ImageSave.History(versions: { await bench.listing(file.id) },
                                                                                     discard: { _, _ in throw DriveAPIError.transport("offline") }))
         guard case .saved = saved else { Issue.record("not saved"); return }
-        var state = ImageSaveState(heic: false)
-        state.landed(operations, newFile: false)
+        var state = ImageSaveState(heic: false, hasLocation: true)
+        let saving = ImageEdit(operations)
+        state.landed(saving, newFile: false)
         state.purged(purge)
-        #expect(!state.changed(operations))
-        #expect(state.close(operations) == .acknowledgePurge)
+        #expect(!state.changed(saving))
+        #expect(state.close(saving) == .acknowledgePurge)
         state.acknowledged()
-        #expect(state.close(operations) == .close)
+        #expect(state.close(saving) == .close)
         // A full purge owes nothing; unsaved changes still ask.
         state.purged(.deleted)
-        #expect(state.close(operations) == .close)
-        #expect(state.close(operations + [.rotate(turns: 1)]) == .askDiscard)
+        #expect(state.close(saving) == .close)
+        #expect(state.close(ImageEdit(operations + [.rotate(turns: 1)])) == .askDiscard)
     }
 }
