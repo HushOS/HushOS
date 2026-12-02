@@ -1198,7 +1198,19 @@ impl TableDocument {
 
     /// Whether row `from` can be moved to `to`. Not when the file a save writes in the
     /// session's `format` (and this table's line breaks) is one the editor wouldn't open
-    /// again. The app asks before it moves one, and says why not.
+    /// again. The app asks before it moves one, and says why not: `move_row` doesn't ask.
+    ///
+    /// ```
+    /// use hushos_core::{table_open, text_open, TableDocument, TextOpened};
+    /// let bytes = b"Name,Price\nApple,1\nPear,2\n".to_vec();
+    /// let TextOpened::Editable { format, text } = text_open(bytes.clone()) else { unreachable!() };
+    /// let opened = table_open("prices.csv".into(), None, bytes).unwrap();
+    /// let table = TableDocument::new(text, opened.dialect);
+    /// if table.row_move_fits(2, 1, format) {
+    ///     table.move_row(2, 1);
+    /// }
+    /// assert_eq!(table.text(), "Name,Price\nPear,2\nApple,1\n");
+    /// ```
     pub fn row_move_fits(&self, from: u32, to: u32, format: TextFormat) -> bool {
         self.doc().row_move_fits(from, to, Written { format, dialect: &self.dialect })
     }
