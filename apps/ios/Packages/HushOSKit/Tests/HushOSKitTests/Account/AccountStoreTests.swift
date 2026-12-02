@@ -103,6 +103,43 @@ extension OfflineStore {
         #expect(store.owner() == nil)
     }
 
+    /*
+     * A run reading the account's files ends with its sign-out, what it made no longer counted, and no padding of it is
+     * fetched after; an archive still opening is refused. The app's store holds the process's own tools and the app's
+     * archives, where every screen's are: with a set of its own, as a test's has, a sign-out would leave them going.
+     */
+    @Test func signingOutEndsTheFileToolsAtWork() async throws {
+        let held = DispatchSemaphore(value: 0)
+        let (begun, begin) = AsyncStream.makeStream(of: Void.self)
+        let tools = store.tools
+        let run = Task {
+            try await tools.runs.run("Extracting Photos.zip") { control in
+                _ = try tools.budget.produce(bytes: 1000, control: control)
+                begin.finish()
+                // Bounded only so a sign-out that ends nothing fails here.
+                _ = held.wait(timeout: .now() + .seconds(20))
+            }
+        }
+        for await _ in begun {}
+        #expect(tools.budget.waiting() == 1000)
+        let born = tools.drains.generation
+        let opening = ArchiveSessions.$account.withValue(store.archives) { ArchiveSessions.generation }
+        store.wipe()
+        // Before its thread returns: the sign-out ends the run for whoever waits on it.
+        await #expect(throws: ToolCancelled.self) { try await run.value }
+        held.signal()
+        #expect(tools.budget.waiting() == 0)
+        #expect(tools.drains.generation != born, "padding owed from before the sign-out would still be fetched")
+
+        #expect(ArchiveSessions.$account.withValue(store.archives) { ArchiveSessions.generation } != opening, "an archive opened across the sign-out would stay open")
+
+        let app = AccountStore.shared
+        #expect(app.tools.runs === ToolRuns.shared)
+        #expect(app.tools.budget === ToolRuns.budget)
+        #expect(app.tools.drains === PaddingDrains.shared)
+        #expect(app.archives == ArchiveSessions.account)
+    }
+
     @Test func aRemovedDeviceKeepsNothingOfTheAccountEither() throws {
         store.claim(alice)
         try leaveAlicesData()

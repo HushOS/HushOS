@@ -243,6 +243,36 @@ public actor ToolRuns {
 }
 
 /*
+ * The file tools' work a sign-out ends (AccountStore.wipe): the runs, the budget of what they made,
+ * and the padding still draining. The process's own in the app, a store's own in a test: a sign-out
+ * one test makes never ends the runs of another beside it.
+ */
+struct ToolWork: Sendable {
+    static let process = ToolWork(runs: .shared, budget: ToolRuns.budget, drains: .shared)
+
+    let runs: ToolRuns
+    let budget: ToolBudget
+    let drains: PaddingDrains
+
+    init(runs: ToolRuns = ToolRuns(), budget: ToolBudget = ToolBudget(limitBytes: toolBudgetBytes()), drains: PaddingDrains = PaddingDrains()) {
+        self.runs = runs
+        self.budget = budget
+        self.drains = drains
+    }
+
+    /*
+     * No run goes on reading the account's files, and none starts. The results runs handed on are
+     * the save path's to drop; the budget they were counted in starts empty. The padding drains go
+     * too: they hold the old account's address and API client.
+     */
+    func end() {
+        runs.cancelAll()
+        budget.clear()
+        drains.cancelAll()
+    }
+}
+
+/*
  * The object store as the core's VersionReader reaches it. The core calls `fetch` on the run's
  * own thread (ToolRuns), which may block: the async fetch runs on a task of its own meanwhile,
  * and is cancelled as soon as the run ends, padding or not. Padding a run still owed when it

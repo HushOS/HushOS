@@ -306,23 +306,35 @@ import Testing
     }
 
     @Test func aWaitOnTheSavePathIsNoStallAndEndsWithTheRun() async throws {
+        // Runs of their own: never behind another suite's.
+        let runs = ToolRuns()
         // Folders taking three seconds under a watchdog of two: the run goes on.
-        let waited = try await ToolRuns.shared.run("Extracting", watchdog: .seconds(2), poll: .milliseconds(200)) { control in
+        let waited = try await runs.run("Extracting", watchdog: .seconds(2), poll: .milliseconds(200)) { control in
             try Extract.waiting(control) { try await Task.sleep(for: .seconds(3)) }
             return true
         }
         #expect(waited)
-        // Cancelled while it waits: the wait ends, and so does the run.
+        // Cancelled while it waits: the run ends, and the wait with it, its step cancelled rather than waited out.
+        // No step here is timed: a full run wakes a sleeping test seconds late.
+        let step = Log()
+        let (begun, begin) = AsyncStream.makeStream(of: Void.self)
+        let (returned, leave) = AsyncStream.makeStream(of: Void.self)
         let task = Task {
-            try await ToolRuns.shared.run("Extracting", watchdog: .seconds(30)) { control in
-                try Extract.waiting(control) { try await Task.sleep(for: .seconds(60)) }
+            try await runs.run("Extracting", watchdog: .seconds(30)) { control in
+                defer { leave.finish() }
+                try Extract.waiting(control) {
+                    begin.finish()
+                    do { try await Task.sleep(for: .seconds(60)) } catch { step.add("cancelled"); throw error }
+                    step.add("slept on")
+                }
                 return true
             }
         }
-        try await Task.sleep(for: .milliseconds(300))
+        for await _ in begun {}
         task.cancel()
-        let started = Date()
         await #expect(throws: ToolCancelled.self) { try await task.value }
-        #expect(Date().timeIntervalSince(started) < 5)
+        // The run's thread has returned, so the next run can start.
+        for await _ in returned {}
+        #expect(step.items == ["cancelled"])
     }
 }
