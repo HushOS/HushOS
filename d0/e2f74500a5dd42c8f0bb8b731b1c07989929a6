@@ -1,0 +1,91 @@
+apps/android/AGENTS.md
+  s_566b8e0c4467a4::t_60d06d1e4231e9 1174
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_566b8e0c4467a4::t_6d00b4585faf3a 1920-1932,1937-1942,1949,2204-2210,2214
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_566b8e0c4467a4::t_e85f265352516d 336-338,351-352,355,408-415
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_566b8e0c4467a4::t_d9e4e8d711b740 2561-2565,2572-2574,2577-2580,3744-3754
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FolderCapabilities.kt
+  s_566b8e0c4467a4::t_4898f897d18113 61-65,74,94-95,101,113,161-176
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_566b8e0c4467a4::t_c07ee2734080e4 29,31-33,64-65,99,101-102,107,151-152,293-294,298-302,304,306-322,327
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/VaultAttributesTest.kt
+  s_566b8e0c4467a4::t_6e12ffaaa4a088 116-132
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/FolderCapabilitiesTest.kt
+  s_566b8e0c4467a4::t_5a198a81ff0a2c 17,22,34,40,50,59,138-166
+apps/ios/AGENTS.md
+  s_566b8e0c4467a4::t_de21595a1f5531 995
+apps/ios/App/Drive/DriveStore.swift
+  s_566b8e0c4467a4::t_e63a923ec07c49 1419-1427,1436-1438,2258-2262
+apps/ios/App/Drive/RecentsView.swift
+  s_566b8e0c4467a4::t_c659c63df7b9ac 304-307,345-348,351-359,423,460,476,862-863,878-881
+apps/ios/App/Sharing/Received.swift
+  s_566b8e0c4467a4::t_d2b0d6fb23c62f 198-202,205,209,219-235
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/FolderCapabilities.swift
+  s_566b8e0c4467a4::t_9c1d49de56dfad 67-71,92,111-112,115,129,151,154,161-162,180-200
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_566b8e0c4467a4::t_52220390b11236 118-140,148-162,164-165,644-648,650
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/AttributesTests.swift
+  s_566b8e0c4467a4::t_4227567bd99ba2 53-72
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/FolderCapabilitiesTests.swift
+  s_566b8e0c4467a4::t_25af62be8303da 41,148-176
+apps/web/src/components/drive/details-panel.tsx
+  s_566b8e0c4467a4::t_c6a5950f281e93 33,363,365-371,378-379
+apps/web/src/components/drive/dialogs/folder-colour-dialog.tsx
+  s_566b8e0c4467a4::t_d6ca1c17bb910d 23,94
+apps/web/src/components/drive/dialogs/move-dialog.tsx
+  s_566b8e0c4467a4::t_0c7c976b47ee00 24,26,146-150,156-159,161
+apps/web/src/components/drive/dialogs/rename-dialog.tsx
+  s_566b8e0c4467a4::t_f84708e082890b 14,75
+apps/web/src/components/drive/dialogs/versions-dialog.tsx
+  s_566b8e0c4467a4::t_47165ade696e18 45,124,147
+apps/web/src/components/drive/home-view.tsx
+  s_566b8e0c4467a4::t_b4e77674122633 2-3,8,32,50,61,67-70,81-88,90-91,94,117-119,164-173,196,202-213,216-218,220-221,223,227-229,259-269,478-492,551-560,575-576,595,602,606,622-647
+apps/web/src/components/drive/list-actions.tsx
+  s_566b8e0c4467a4::t_730ad52de81bde 1-682
+apps/web/src/components/drive/node-actions.tsx
+  s_566b8e0c4467a4::t_5bdbbf51e0dab4 114,514
+apps/web/src/components/drive/search-view.tsx
+  s_566b8e0c4467a4::t_8be1b1bb6ef4e9 11-18,42-43,64-69,71-72,81-92,134-160,162-166,168-178,180-262,264-270,279
+apps/web/src/components/families/family-trash.tsx
+  s_566b8e0c4467a4::t_253c88a3c305d8 29,40,120-141,144,149,174,180,213,238,415
+apps/web/src/lib/drive/drive.ts
+  s_566b8e0c4467a4::t_24773cef619d88 89-108,241-242,513-529
+apps/web/src/lib/drive/folder-capabilities.test.ts
+  s_566b8e0c4467a4::t_a131ea76db4cbd 4-5,10,127-254
+apps/web/src/lib/drive/folder-capabilities.ts
+  s_566b8e0c4467a4::t_5c3d185fbeae62 42-47,65,84-85,103,136-191
+apps/web/src/lib/drive/move-across.test.ts
+  s_566b8e0c4467a4::t_0026fae8b5cef4 16-17,54,90-106
+apps/web/src/lib/drive/move-across.ts
+  s_566b8e0c4467a4::t_3d1cef630657b2 9,105-107,157-158
+apps/web/src/lib/drive/space-registry.test.ts
+  s_566b8e0c4467a4::t_867d513772d76f 2,49-71
+apps/web/src/lib/drive/space-registry.ts
+  s_566b8e0c4467a4::t_7ae50dff920ef4 25-27,57-65,115-117,127,134-153
+apps/web/src/lib/drive/trash-batch.test.ts
+  s_566b8e0c4467a4::t_0d55d130aa35c5 577-601
+apps/web/src/lib/drive/trash-batch.ts
+  s_566b8e0c4467a4::t_b9ba6437ef65d9 34-39,74,83-88,174-182,232-235,246,306,318
+apps/web/src/routes/_authenticated/app/_drive/shared.tsx
+  s_566b8e0c4467a4::t_d338f49775c895 3,17,20,24-25,166,169-195,231,241,258,262-263,441
+docs/folder-capabilities.md
+  s_566b8e0c4467a4::t_377198e19109b4 30,36,40-47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d0e2f74500a5dd42c8f0bb8b731b1c07989929a6",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
