@@ -1,5 +1,5 @@
-import { redo, undo, undoDepth } from '@codemirror/commands';
-import type { Text } from '@codemirror/state';
+import { redo, undo } from '@codemirror/commands';
+import type { StateEffect, Text } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import {
     ArrowDownIcon,
@@ -44,6 +44,7 @@ import {
     DropdownMenuSubContent,
     DropdownMenuSubTrigger,
 } from '@/components/ui/dropdown-menu';
+import { columnKeys, columnKeysChange } from '@/lib/editor/table-columns';
 import { cn } from '@/lib/utils';
 import { boundaryAt, boundaryStart } from '@/lib/editor/table-place';
 import {
@@ -283,6 +284,7 @@ export function TableGrid({
     name,
     pendingRef,
     onPending,
+    onRefused,
 }: {
     /* The editor whose text this is. */
     view: EditorView | null;
@@ -296,6 +298,8 @@ export function TableGrid({
     pendingRef: PendingCell;
     /* The open cell editor's value changed (typed, kept or dropped). */
     onPending: () => void;
+    /* A column can't be moved where it was asked to (columnMoveFits): the text is as it was. */
+    onRefused: () => void;
 }) {
     const table = useMemo(() => (text ? shownTable(text, dialect) : null), [text, dialect]);
     const tooLarge = text !== null && table === null;
@@ -330,15 +334,16 @@ export function TableGrid({
     /* Keeps the cell being typed into and closes its editor (CellEditor). */
     const settleRef = useRef<(() => void) | null>(null);
     const firstRow = useRef<HTMLButtonElement>(null);
+    const root = useRef<HTMLDivElement>(null);
 
     /* An edit of the table, made to the editor's text as one change. */
     const apply = useCallback(
-        (made: { change: TableChange; doc: TableDoc } | null) => {
+        (
+            made: { change: TableChange; doc: TableDoc } | null,
+            effects: StateEffect<unknown>[] = [],
+        ) => {
             if (!made || !view || readOnly || view.state.readOnly) return false;
-            view.dispatch({ changes: made.change, userEvent: 'input.table' });
-            // What was undone is gone from the history, and its columns' keys with it.
-            const depth = undoDepth(view.state);
-            reshaped.current = reshaped.current.filter((step) => step.depth < depth);
+            view.dispatch({ changes: made.change, effects, userEvent: 'input.table' });
             tables.set(view.state.doc, { dialect, table: made.doc });
             return true;
         },
@@ -352,15 +357,9 @@ export function TableGrid({
         [apply, view, dialect],
     );
 
-    /*
-     * Each column's key in the grid, which keeps the width it was given by it: a moved column takes its
-     * key along, an added one gets its own, and Undo and Redo of either bring back the keys they had
-     * (`reshaped`, by how deep in the editor's history the edit is). Null until a column is moved,
-     * added or removed.
-     */
-    const [keys, setKeys] = useState<string[] | null>(null);
+    /* Each column's key in the grid, which its width goes by: the editor's, with its history (table-columns.ts). */
+    const keys = view ? columnKeys(view.state) : null;
     const added = useRef(0);
-    const reshaped = useRef<{ depth: number; before: string[] | null; after: string[] }[]>([]);
 
     const rows = useMemo(
         () => Array.from({ length: table?.rows ?? 0 }, (_, index) => index),
@@ -496,34 +495,40 @@ export function TableGrid({
         settleRef.current?.();
         return tableOf(view.state.doc, dialect);
     };
-    /* A column edit that landed: its keys changed as its columns were. */
-    const reshape = (columnsNow: number, change: (keys: string[]) => void) => {
-        if (!view) return;
-        const after = Array.from({ length: columnsNow }, (_, column) => keyOf(keys, column));
+    /* What a column edit does to the columns' keys, in its own transaction: nothing for a row's. */
+    const reshaping = (axis: Axis, count: number, change: (keys: string[]) => void) => {
+        if (axis === 'row' || !view) return [];
+        const before = columnKeys(view.state);
+        const after = Array.from({ length: count }, (_, column) => keyOf(before, column));
         change(after);
-        reshaped.current.push({ depth: undoDepth(view.state), before: keys, after });
-        setKeys(after);
+        return [columnKeysChange.of({ before, after })];
     };
     const insert = (axis: Axis, at: number, other: number | null = null) => {
         const doc = current();
-        if (!doc || !apply(axis === 'row' ? doc.insertRow(at) : doc.insertColumn(at))) return;
-        if (axis === 'column')
-            reshape(doc.columns, (list) => list.splice(at, 0, `added-${++added.current}`));
-        goTo(axis, at, other);
+        if (!doc) return;
+        const keyed = reshaping(axis, doc.columns, (list) =>
+            list.splice(at, 0, `added-${++added.current}`),
+        );
+        if (apply(axis === 'row' ? doc.insertRow(at) : doc.insertColumn(at), keyed))
+            goTo(axis, at, other);
     };
     const move = (axis: Axis, from: number, to: number, other: number | null = null) => {
         const doc = current();
         if (!doc) return;
-        const made = axis === 'row' ? doc.moveRow(from, to) : doc.moveColumn(from, to);
-        if (apply(made) && axis === 'column')
-            reshape(doc.columns, (list) => list.splice(to, 0, ...list.splice(from, 1)));
+        // Said where the editor says what a save couldn't do; the keyboard stays with the column.
+        if (axis === 'column' && !doc.columnMoveFits(from, to)) return onRefused();
+        const keyed = reshaping(axis, doc.columns, (list) =>
+            list.splice(to, 0, ...list.splice(from, 1)),
+        );
+        apply(axis === 'row' ? doc.moveRow(from, to) : doc.moveColumn(from, to), keyed);
         // Past one the same, nothing changes, and the keyboard still goes on to it.
         goTo(axis, to, other);
     };
     const remove = (axis: Axis, at: number, other: number | null = null) => {
         const doc = current();
-        if (!doc || !apply(axis === 'row' ? doc.removeRow(at) : doc.removeColumn(at))) return;
-        if (axis === 'column') reshape(doc.columns, (list) => list.splice(at, 1));
+        if (!doc) return;
+        const keyed = reshaping(axis, doc.columns, (list) => list.splice(at, 1));
+        if (!apply(axis === 'row' ? doc.removeRow(at) : doc.removeColumn(at), keyed)) return;
         const left = (axis === 'row' ? doc.rows : doc.columns) - 1;
         // The last row gone: the button that adds one is all there is.
         if (axis === 'row' && left === 0) requestAnimationFrame(() => firstRow.current?.focus());
@@ -532,17 +537,16 @@ export function TableGrid({
     /* Undo and Redo are the editor's: a table edit is one step of its history. */
     const history = (redoing: boolean) => {
         if (!view || !canEdit) return;
-        const depth = undoDepth(view.state);
         if (!(redoing ? redo : undo)(view)) return;
-        const step = reshaped.current.find(
-            (one) => one.depth === (redoing ? undoDepth(view.state) : depth),
-        );
-        if (step) setKeys(redoing ? step.after : step.before);
         // What had the keyboard may be gone with it (a row taken back, a column drawn anew): the cell there now.
         const now = shownTable(view.state.doc, dialect);
         if (!now) return;
         const { rows: height, columns: width } = now;
         const { row, column } = last.current ?? { row: 0, column: 0 };
+        // The next key is the table's until then: Undo pressed again at once isn't lost with the cell.
+        queueMicrotask(() => {
+            if (!root.current?.contains(document.activeElement)) root.current?.focus();
+        });
         requestAnimationFrame(() => {
             if (grid.current?.element?.contains(document.activeElement)) return;
             if (height === 0) firstRow.current?.focus();
@@ -568,8 +572,10 @@ export function TableGrid({
     return (
         // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- what the grid's cells, and the button of an empty one, pass up
         <div
+            ref={root}
+            tabIndex={-1}
             // No wider than its room: a wide table scrolls sideways inside it.
-            className="flex min-h-0 min-w-0 flex-1 flex-col"
+            className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
             data-table-editor
             onKeyDown={(event) => {
                 const key = event.key.toLowerCase();
@@ -844,7 +850,7 @@ const handleClass =
     'block size-full cursor-grab touch-manipulation px-2 outline-none select-none [-webkit-touch-callout:none] hover:bg-hover';
 
 /* A column's key in the grid: the one it was given, or its place while no column has moved. */
-const keyOf = (keys: string[] | null, column: number) =>
+const keyOf = (keys: readonly string[] | null, column: number) =>
     keys?.[column] ?? `${keys ? 'late' : 'at'}-${column}`;
 
 /* Whether an event came from inside the open cell's editor. */

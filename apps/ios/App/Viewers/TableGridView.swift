@@ -19,6 +19,8 @@ struct TableGridView: View {
     let revision: Int
     let editable: Bool
     let edit: (TableEditAction) -> Void
+    /* A column can't be moved where it was asked to: the table would be too large, and the text is as it was. */
+    let refused: () -> Void
 
     @State private var chosen: TableCellAt?
     @State private var editing: TableCellAt?
@@ -77,26 +79,36 @@ struct TableGridView: View {
         }
         .defaultScrollAnchor(.topLeading)
         .scrollPosition($position)
-        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, now in scroll.geometry = now }
+        // A scroll asked for lands here: a drag's line is worked out from where the grid really is, the last scroll of one
+        // held still at an edge included.
+        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, now in
+            scroll.geometry = now
+            follow(rows: rows, columns: columns, numbers: numbers)
+        }
         // A row number or a column letter held, then dragged: only there, so a cell held keeps its own menu.
         .gesture(TableReorder(
             begins: { editable && header(at: $0, rows: rows, columns: columns, numbers: numbers) != nil },
             began: { began(at: $0, rows: rows, columns: columns, numbers: numbers) },
             moved: { drag?.at = $0; follow(rows: rows, columns: columns, numbers: numbers) },
-            ended: drop,
+            ended: {
+                follow(rows: rows, columns: columns, numbers: numbers)
+                drop()
+            },
             cancelled: { drag = nil }
         ))
         .overlay(alignment: .topLeading) { marks(rows: rows, columns: columns, numbers: numbers) }
         // Held near an edge, a drag scrolls the grid toward it.
         .task(id: drag != nil) {
             while drag != nil, !Task.isCancelled {
-                scrollOn(rows: rows, columns: columns, numbers: numbers)
+                scrollOn(numbers: numbers)
                 try? await Task.sleep(for: .milliseconds(16))
             }
         }
         .sensoryFeedback(.impact, trigger: drag != nil) { _, now in now }
         .onChange(of: editable) { _, now in if !now { drag = nil } }
         .background(Alpine.ground)
+        // Columns run A, B, C from the left whatever way the app's language reads, as a spreadsheet's file is written.
+        .environment(\.layoutDirection, .leftToRight)
         .accessibilityLabel(TableWords.grid)
     }
 
@@ -220,6 +232,7 @@ struct TableGridView: View {
 
     private func move(_ axis: TableAxis, from: Int, to: Int) { move(axis, from: from, to: to, beside: nil) }
     private func move(_ axis: TableAxis, from: Int, to: Int, beside: Int?) {
+        if axis == .column, !doc.columnMoveFits(from: UInt32(from), to: UInt32(to)) { return refused() }
         edit(axis == .row ? .moveRow(from: from, to: to) : .moveColumn(from: from, to: to))
         choose(axis, to, beside: beside)
     }
@@ -264,7 +277,8 @@ struct TableGridView: View {
         if now != drag { drag = now }
     }
 
-    private func scrollOn(rows: Int, columns: Int, numbers: CGFloat) {
+    /* Asks for the next scroll of a drag held near an edge; its line follows once that has landed. */
+    private func scrollOn(numbers: CGFloat) {
         guard let now = drag, let geometry = scroll.geometry else { return }
         let size = geometry.containerSize
         var to = geometry.contentOffset
@@ -277,7 +291,6 @@ struct TableGridView: View {
         }
         guard to != geometry.contentOffset else { return }
         position.scrollTo(point: to)
-        follow(rows: rows, columns: columns, numbers: numbers)
     }
 
     private func drop() {

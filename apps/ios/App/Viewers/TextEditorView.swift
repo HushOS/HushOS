@@ -393,9 +393,8 @@ struct TextEditorScreen: View {
                     }, onScroll: sourceScrolled))
                     .hiddenWhile(showTable && tableShowable)
                     if showTable, tableShowable, let doc = tableDoc {
-                        TableGridView(doc: doc, revision: tableRevision, editable: draft == nil && !accessUnsure && !saving) {
-                            tableEdit($0)
-                        }
+                        TableGridView(doc: doc, revision: tableRevision, editable: draft == nil && !accessUnsure && !saving,
+                                      edit: { tableEdit($0) }, refused: { failure = TableEditing.moveTooLarge })
                     }
                 }
             }
@@ -517,6 +516,8 @@ struct TextEditorScreen: View {
         if !edited { edited = true }
         draftTimer.changed { draftTurn() }
         status = nil
+        // Said of the table as it was when the column couldn't be moved.
+        if failure == TableEditing.moveTooLarge { failure = nil }
         scroll.revision += 1
         // Said of the text as it was when Preview was chosen; the size is asked again at the next one.
         if previewTooLong { previewTooLong = false }

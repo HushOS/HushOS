@@ -264,6 +264,8 @@ export function TableHandles({
             'pointermove',
             (move) => {
                 if (move.pointerId !== pointerId) return;
+                // Let go where no pointerup came from: no press is under way any more.
+                if (!touch && move.buttons === 0) return end();
                 if (drag.current) {
                     Object.assign(drag.current, { x: move.clientX, y: move.clientY });
                     return follow();
@@ -285,7 +287,19 @@ export function TableHandles({
             },
             { signal },
         );
-        window.addEventListener('pointercancel', end, { signal });
+        // Dropped only by the release itself: a gesture the system takes over, a capture lost without one
+        // (the drag's, on the box; a number's own ends as the box takes it) and another window all drop nothing.
+        const lost = (event: PointerEvent) => {
+            if (event.pointerId === pointerId) end();
+        };
+        window.addEventListener('pointercancel', lost, { signal });
+        box.current?.addEventListener(
+            'lostpointercapture',
+            (event) => {
+                if (event.target === event.currentTarget) lost(event);
+            },
+            { signal },
+        );
         window.addEventListener('blur', end, { signal });
         // Escape drops nothing, and is the drag's alone: the dialog under it stays.
         window.addEventListener(

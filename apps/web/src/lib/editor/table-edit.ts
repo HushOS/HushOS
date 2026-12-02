@@ -123,6 +123,9 @@ export type TableChange = { from: number; to: number; insert: string };
 
 /* What the grid says of a formula-looking cell. */
 export const FORMULA_WORDS = 'Other spreadsheet apps may run this as a formula.';
+/* What the editor says of a column move that would take the table past them (columnMoveFits). */
+export const MOVE_TOO_LARGE_WORDS =
+    'This column can’t be moved there. The table would be too large.';
 /* What the editor says when a table is past its limits. */
 export const TOO_LARGE_WORDS = 'This table is too large to show as a table. Edit it as text.';
 
@@ -790,37 +793,84 @@ export class TableDoc {
     }
 
     /*
+     * What moving column `from` to `to` does to a row: how many UTF-16 units longer it gets (a quote
+     * never closed, closed, included), worked out from where its cells are; nothing is written. Zero
+     * for a row the move doesn't touch. A value that lands past the row's end is the one that can
+     * make it much longer: every cell up to there is then written.
+     */
+    private columnMoveGrowth(row: number, from: number, to: number) {
+        const count = this.width(row);
+        if (count <= Math.min(from, to)) return 0;
+        const last = this.cellAt(row, count - 1);
+        // The last cell's quote, closed when the cell is no longer the last.
+        const open = this.closing(last[1]).length;
+        if (from < to) {
+            const [start, end] = this.cellAt(row, from);
+            return (
+                (to >= count && end > start ? to - count + 1 : 0) + (from < count - 1 ? open : 0)
+            );
+        }
+        if (from < count) return from === count - 1 ? open : 0;
+        return last[1] > last[0] ? 1 : 0;
+    }
+
+    /*
+     * Whether column `from` can be moved to `to`: not when that writes out so many short rows that the
+     * text is past TABLE_MAX_BYTES. Worked out before anything of the move is made.
+     */
+    columnMoveFits(from: number, to: number) {
+        if (from === to || from < 0 || to < 0 || from >= this.columns || to >= this.columns)
+            return true;
+        // Delimiters and quotes: one byte each.
+        let growth = 0;
+        for (let row = 0; row < this.rows; row++) growth += this.columnMoveGrowth(row, from, to);
+        // UTF-8 takes at most three bytes per UTF-16 unit: counted only when it could go either way.
+        if (growth === 0 || this.text.length * 3 + growth <= TABLE_MAX_BYTES) return true;
+        return utf8Length(this.text) + growth <= TABLE_MAX_BYTES;
+    }
+
+    /*
      * Column `from` moved so it is column `to`, each cell's text verbatim. A row keeps the number of
      * cells it has, the ones it is short of counting as empty: only where a value lands past its end
      * is the row written out that far. So a row too short for both columns, and a blank line, keep
-     * their bytes. Null for no move, or one that gives the same text.
+     * their bytes. Null for no move, one that gives the same text, or one that doesn't fit
+     * (columnMoveFits, which the grid asks to say so).
      */
     moveColumn(from: number, to: number) {
         if (from === to || from < 0 || to < 0 || from >= this.columns || to >= this.columns)
             return null;
-        const [first, last] = [Math.min(from, to), Math.max(from, to)];
+        if (!this.columnMoveFits(from, to)) return null;
+        const { delimiter } = this;
+        const first = Math.min(from, to);
         const edits: [number, number, string][] = [];
         for (let row = 0; row < this.rows; row++) {
             const count = this.width(row);
             if (count <= first) continue;
-            // The cells the move touches, the row's own last one at most, and what each holds after it.
-            const span = Array.from(
-                { length: last - first + 1 },
-                (_, at) => this.raw(row, first + at) ?? '',
-            );
             const start = this.cellAt(row, first)[0];
-            const end = this.cellAt(row, Math.min(last, count - 1))[1];
-            if (from < to) span.push(span.shift()!);
-            else span.unshift(span.pop()!);
-            let length = Math.min(span.length, count - first);
-            for (let at = span.length; at > length; at--) if (span[at - 1] !== '') length = at;
+            const end = this.cellAt(row, Math.min(Math.max(from, to), count - 1))[1];
             // A quote never closed ends the text: closed when its cell is no longer the last.
-            if (this.closing(end)) {
-                const was = count - 1;
-                const now = was === from ? to : was + (from < to ? -1 : 1);
-                if (now - first !== length - 1) span[now - first] += this.quote;
+            const closing = this.closing(end);
+            let insert: string;
+            if (from < to) {
+                const moved = this.raw(row, from)!;
+                // The cells after it, up to where it goes or the row's end, as they are.
+                const passed =
+                    from < count - 1
+                        ? this.text.slice(this.cellAt(row, from + 1)[0], end) + closing + delimiter
+                        : '';
+                // Past the row's end only a value is written, after the cells it is short of.
+                const past = to >= count && moved !== '' ? to - count + 1 : 0;
+                insert = passed + delimiter.repeat(past) + moved;
+            } else if (from < count) {
+                const passed = this.text.slice(start, this.cellAt(row, from - 1)[1]);
+                insert = this.raw(row, from)! + closing + delimiter + passed;
+            } else {
+                // A cell the row doesn't have comes in empty, in the place of an empty last one if it has one.
+                const [lastStart, lastEnd] = this.cellAt(row, count - 1);
+                if (lastEnd > lastStart) insert = delimiter + this.text.slice(start, end);
+                else insert = count - 1 === to ? '' : delimiter + this.text.slice(start, end - 1);
             }
-            edits.push([start, end, span.slice(0, length).join(this.delimiter)]);
+            edits.push([start, end, insert]);
         }
         return this.changed(edits);
     }

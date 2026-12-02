@@ -51,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -82,6 +84,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.hushos.app.data.editor.TableEditing
 import com.hushos.app.data.editor.TextEditing
@@ -125,7 +128,7 @@ data class CellEdit(val row: Int, val column: Int, val value: String)
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, cellEdit: CellEdit?, onCellEdit: (CellEdit?) -> Unit,
-              onEdit: ((TableDocument) -> TableChange?) -> Unit) {
+              onEdit: ((TableDocument) -> TableChange?) -> Unit, onRefused: () -> Unit) {
     val alpine = Alpine.colors
     val rows = doc.rows().toInt()
     val columns = maxOf(doc.columns().toInt(), 1)
@@ -142,6 +145,7 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, cellEdit: Ce
         choose(axis, at, beside)
     }
     fun move(axis: Axis, from: Int, to: Int, beside: Int? = null) {
+        if (axis == Axis.COLUMN && !doc.columnMoveFits(from.toUInt(), to.toUInt())) return onRefused()
         onEdit { if (axis == Axis.ROW) it.moveRow(from.toUInt(), to.toUInt()) else it.moveColumn(from.toUInt(), to.toUInt()) }
         choose(axis, to, beside)
     }
@@ -186,7 +190,8 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, cellEdit: Ce
             Text(TableWords.EMPTY, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
             if (editable) OutlinedButton(onClick = { insert(Axis.ROW, 0) }) { Text(TableWords.INSERT_ROW) }
         }
-    } else {
+    } else CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        // Columns run A, B, C from the left whatever way the phone's language reads, as a spreadsheet's file is written.
         val horizontal = rememberScrollState()
         val list = rememberLazyListState()
         val haptics = LocalHapticFeedback.current
@@ -243,12 +248,14 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, cellEdit: Ce
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     drag = dragged(header, down.position)
                     try {
-                        // Taken before the grid's scrolling and the header's tap see it.
+                        // Taken before the grid's scrolling and the header's tap see it. Dropped only by the finger lifting: a
+                        // touch the system takes over ends as one let go already consumed, and drops nothing.
                         while (true) {
                             val touch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                            if (touch.isConsumed) break
                             touch.consume()
                             if (!touch.pressed) {
-                                drag?.let { drop(it) }
+                                drag?.let { drop(dragged(it.header, touch.position)) }
                                 break
                             }
                             drag = drag?.let { dragged(it.header, touch.position) } ?: break

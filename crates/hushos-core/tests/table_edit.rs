@@ -321,6 +321,32 @@ fn every_move_reads_back_as_the_table_moved_and_is_the_webs() {
     assert_eq!(format!("{hash:08x}"), moves["digest"].as_str().unwrap());
 }
 
+/// A column move whose values land past short rows can write out far more than the file
+/// has. It is refused by arithmetic: a move that doesn't fit holds nothing of the text
+/// or the cells it would have made.
+#[test]
+fn a_column_move_past_the_limit_is_refused_before_anything_is_made() {
+    let cases = cases();
+    let list = cases["columnMoves"].as_array().expect("columnMoves");
+    assert!(list.iter().any(|case| case["fits"] == false) && list.iter().any(|case| case["fits"] == true));
+    for case in list {
+        let name = &case["name"];
+        let text = text_of(&case["text"]);
+        let doc = TableDocument::new(text.clone(), dialect(case));
+        let (from, to) = (case["args"][0].as_u64().unwrap() as u32, case["args"][1].as_u64().unwrap() as u32);
+        let fits = case["fits"].as_bool().unwrap();
+        assert_eq!(doc.column_move_fits(from, to), fits, "{name}");
+        let (change, peak) = counting::peak_during(|| doc.move_column(from, to));
+        assert_eq!(change.is_some(), fits, "{name}");
+        if fits {
+            assert_eq!(doc.text().len() as u64, case["bytes"].as_u64().unwrap(), "{name}");
+        } else {
+            assert!(peak < 1024, "{name}: {peak} bytes held for a move that isn't made");
+            assert!(doc.text() == text, "{name}");
+        }
+    }
+}
+
 #[test]
 fn every_save_writes_what_the_fixture_says() {
     let cases = cases();

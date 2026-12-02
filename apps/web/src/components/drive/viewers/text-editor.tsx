@@ -117,6 +117,7 @@ import {
 } from '@/lib/editor/text-edit';
 import {
     decodedAsIs,
+    MOVE_TOO_LARGE_WORDS,
     openTable,
     restoredTable,
     tableSaveBytes,
@@ -124,6 +125,7 @@ import {
     type TableChange,
     type TableOpened,
 } from '@/lib/editor/table-edit';
+import { columnKeysHistory } from '@/lib/editor/table-columns';
 import { startCheck, type Check } from '@/lib/editor/text-check';
 import { parseWarning, preloadParsers, structuredKindOf } from '@/lib/editor/text-parse';
 import {
@@ -394,6 +396,7 @@ function baseExtensions(): Extension[] {
         highlightActiveLineGutter(),
         highlightSpecialChars(),
         history(),
+        columnKeysHistory,
         drawSelection(),
         dropCursor(),
         EditorState.allowMultipleSelections.of(true),
@@ -635,6 +638,8 @@ export function TextEditor({
     const [finishing, setFinishing] = useState(false);
     const [status, setStatus] = useState<string | null>(null);
     const [failure, setFailure] = useState<string | null>(null);
+    /* The text a column couldn't be moved in (too large a table): said until that text changes. */
+    const [refused, setRefused] = useState<Text | null>(null);
     const [warning, setWarning] = useState<string | null>(null);
     const [edits, setEdits] = useState(0);
     const [stale, setStale] = useState<{ currentVersionId: string | null } | null>(null);
@@ -1710,6 +1715,8 @@ export function TextEditor({
     // Read at each render while shown: every change (the editor counts them in `edits`) renders again.
     const tableText = tableShown ? (sourceView?.state.doc ?? null) : null;
     const savable = editable && (dirty || cellTyped) && !saving && !ended && !reloading && !offer;
+    const moveRefused = refused !== null && refused === tableText;
+    const problem = failure ?? (moveRefused ? MOVE_TOO_LARGE_WORDS : null);
     const header = actions
         ? createPortal(
               <div className="flex min-w-0 items-center gap-3">
@@ -1777,13 +1784,16 @@ export function TextEditor({
                       <output className="truncate text-[13px] text-muted-foreground">
                           {editorWords.finishing}
                       </output>
-                  ) : failure ? (
+                  ) : problem ? (
                       <span
                           role="alert"
-                          className="min-w-0 truncate text-[13px] text-destructive"
-                          title={failure}
+                          className={cn(
+                              'min-w-0 truncate text-[13px] text-destructive',
+                              !failure && 'max-sm:hidden',
+                          )}
+                          title={problem}
                       >
-                          {failure}
+                          {problem}
                       </span>
                   ) : (
                       status &&
@@ -1794,7 +1804,7 @@ export function TextEditor({
                           </output>
                       )
                   )}
-                  {draftNotKept && !failure && !finishing && (
+                  {draftNotKept && !problem && !finishing && (
                       <output className="truncate text-[13px] text-muted-foreground max-sm:hidden">
                           {editorWords.draftNotKept}
                       </output>
@@ -1879,6 +1889,15 @@ export function TextEditor({
                         {editorWords.draftNotKept}
                     </output>
                 )}
+                {moveRefused && !failure && (
+                    // On a phone the header has no room for it: said here instead.
+                    <p
+                        role="alert"
+                        className="shrink-0 border-b border-rule px-5 py-2 text-[13px] text-destructive sm:hidden"
+                    >
+                        {MOVE_TOO_LARGE_WORDS}
+                    </p>
+                )}
                 {warning && (
                     // On a phone the header has no room for it: said here instead, and read out the same way.
                     <output className="flex shrink-0 items-center gap-1.5 border-b border-rule px-5 py-2 text-[13px] text-warning sm:hidden">
@@ -1908,6 +1927,7 @@ export function TextEditor({
                                     name={loadFrom.name}
                                     pendingRef={pendingCell}
                                     onPending={cellChanged}
+                                    onRefused={() => setRefused(tableText)}
                                 />
                             </Suspense>
                         </GridBoundary>

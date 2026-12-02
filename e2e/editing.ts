@@ -6,7 +6,7 @@ import { grip, landedOnHome, newContext, registerAccount } from './helpers';
 
 /*
  * What the editing specs share (editing-files, editing-preview, editing-conflicts,
- * editing-access and editing-tables): the steps a person takes in the editor, and the files they edit. Each spec
+ * editing-access and the two editing-tables specs): the steps a person takes in the editor, and the files they edit. Each spec
  * makes its own account and uploads only the files its tests use, so the four run on workers
  * of their own and CI's shards can balance them; one serial file of them all was the longest
  * file of the suite.
@@ -164,6 +164,8 @@ const FIXTURES: Record<string, (origin: string) => string | Uint8Array> = {
         [1, 2]
             .map((at) => `${Array.from({ length: 30 }, (_, c) => `${at}.${c + 1}`).join(',')}\n`)
             .join(''),
+    // One row of 1,000 cells over 99,999 of one: 200 KB, within the Table tab's limits.
+    'ragged.csv': () => `a${','.repeat(999)}\n${'a\n'.repeat(99_999)}`,
     'touched.csv': () => ORDER,
     'far.csv': () => Array.from({ length: 200 }, (_, at) => `${at + 1},x\n`).join(''),
     'halfway.csv': () => 'a,b\nc,d\ne,f\n',

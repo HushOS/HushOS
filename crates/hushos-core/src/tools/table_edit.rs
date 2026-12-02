@@ -927,51 +927,100 @@ impl Doc {
     }
 
     /*
+     * What moving column `from` to `to` does to a row: how many bytes longer it gets (delimiters and
+     * a quote never closed, closed), worked out from where its cells are; nothing is written. Zero
+     * for a row the move doesn't touch. A value that lands past the row's end is the one that can
+     * make it much longer: every cell up to there is then written.
+     */
+    fn column_move_growth(&self, record: &Record, from: usize, to: usize) -> usize {
+        let count = record.count;
+        if count <= from.min(to) {
+            return 0;
+        }
+        let cells = &self.parsed.cells[record.first..record.first + count];
+        let last = cells[count - 1];
+        // The last cell's quote, closed when the cell is no longer the last.
+        let open = self.closing(last.end).len();
+        if from < to {
+            let moved = cells[from];
+            let past = if to >= count && moved.end > moved.start { to - count + 1 } else { 0 };
+            past + if from < count - 1 { open } else { 0 }
+        } else if from < count {
+            if from == count - 1 {
+                open
+            } else {
+                0
+            }
+        } else {
+            (last.end > last.start) as usize
+        }
+    }
+
+    /*
+     * Whether column `from` can be moved to `to`: not when that writes out so many short rows that the
+     * text is past TABLE_MAX_BYTES. Worked out before anything of the move is made.
+     */
+    fn column_move_fits(&self, from: u32, to: u32) -> bool {
+        let (from, to) = (from as usize, to as usize);
+        if from == to || from >= self.parsed.width || to >= self.parsed.width {
+            return true;
+        }
+        let growth: u64 =
+            self.parsed.records.iter().map(|record| self.column_move_growth(record, from, to) as u64).sum();
+        growth == 0 || self.text.len() as u64 + growth <= TABLE_MAX_BYTES
+    }
+
+    /*
      * Column `from` moved so it is column `to`, each cell's text verbatim. A row keeps the number of
      * cells it has, the ones it is short of counting as empty: only where a value lands past its end
      * is the row written out that far. So a row too short for both columns, and a blank line, keep
      * their bytes.
      */
     fn move_column(&mut self, from: u32, to: u32) -> Option<TableChange> {
+        if !self.column_move_fits(from, to) {
+            return None;
+        }
         let (from, to) = (from as usize, to as usize);
         if from == to || from >= self.parsed.width || to >= self.parsed.width {
             return None;
         }
-        let (first, last) = (from.min(to), from.max(to));
         let delimiter = (self.delimiter as char).to_string();
         let mut edits = Vec::new();
         for record in &self.parsed.records {
-            if record.count <= first {
+            let count = record.count;
+            if count <= from.min(to) {
                 continue;
             }
-            // The cells the move touches, the row's own last one at most, and what each holds after it.
-            let mut span: Vec<String> =
-                (first..=last).map(|column| self.raw(record, column).unwrap_or("").to_owned()).collect();
-            let start = self.parsed.cells[record.first + first].start;
-            let end = self.parsed.cells[record.first + last.min(record.count - 1)].end;
-            if from < to {
-                span.rotate_left(1);
-            } else {
-                span.rotate_right(1);
-            }
-            let filled = span.iter().rposition(|cell| !cell.is_empty()).map_or(0, |at| at + 1);
-            let length = filled.max(span.len().min(record.count - first));
+            let cells = &self.parsed.cells[record.first..record.first + count];
+            let (start, end) = (cells[from.min(to)].start, cells[from.max(to).min(count - 1)].end);
             // A quote never closed ends the text: closed when its cell is no longer the last.
             let closing = self.closing(end);
-            if !closing.is_empty() {
-                let was = record.count - 1;
-                let now = if was == from {
-                    to
-                } else if from < to {
-                    was - 1
+            let insert = if from < to {
+                let moved = &self.text[cells[from].start..cells[from].end];
+                // The cells after it, up to where it goes or the row's end, as they are.
+                let passed = if from < count - 1 {
+                    format!("{}{closing}{delimiter}", &self.text[cells[from + 1].start..end])
                 } else {
-                    was + 1
+                    String::new()
                 };
-                if now - first != length - 1 {
-                    span[now - first] += &closing;
+                // Past the row's end only a value is written, after the cells it is short of.
+                let past = if to >= count && !moved.is_empty() { to - count + 1 } else { 0 };
+                passed + &delimiter.repeat(past) + moved
+            } else if from < count {
+                let moved = &self.text[cells[from].start..cells[from].end];
+                format!("{moved}{closing}{delimiter}{}", &self.text[start..cells[from - 1].end])
+            } else {
+                // A cell the row doesn't have comes in empty, in the place of an empty last one if it has one.
+                let last = cells[count - 1];
+                if last.end > last.start {
+                    format!("{delimiter}{}", &self.text[start..end])
+                } else if count - 1 == to {
+                    String::new()
+                } else {
+                    format!("{delimiter}{}", &self.text[start..end - 1])
                 }
-            }
-            edits.push((start, end, span[..length].join(&delimiter)));
+            };
+            edits.push((start, end, insert));
         }
         self.apply_changed(edits)
     }
@@ -1100,9 +1149,16 @@ impl TableDocument {
         self.doc().remove_column(column)
     }
 
+    /// Whether column `from` can be moved to `to`. Not when so many short rows would be
+    /// written out for their values that the text is past the table's 8 MiB:
+    /// `move_column` then changes nothing, and the app says why.
+    pub fn column_move_fits(&self, from: u32, to: u32) -> bool {
+        self.doc().column_move_fits(from, to)
+    }
+
     /// Column `from` moved so it is column `to`, each cell's text verbatim, or `None`
-    /// when that changes nothing. A row is written out past its end only for a value
-    /// that lands there.
+    /// when that changes nothing (or doesn't fit, see `column_move_fits`). A row is
+    /// written out past its end only for a value that lands there.
     pub fn move_column(&self, from: u32, to: u32) -> Option<TableChange> {
         self.doc().move_column(from, to)
     }

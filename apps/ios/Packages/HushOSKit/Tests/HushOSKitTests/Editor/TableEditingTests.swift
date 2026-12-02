@@ -43,7 +43,9 @@ private struct TextPart: Decodable { let text: String; let repeatCount: Int?
 private struct FitsCase: Decodable {
     let name: String; let text: [TextPart]; let delimiter: String; let quote: String; let maxColumns: UInt32; let fits: Bool
 }
+private struct MoveCase: Decodable { let name: String; let text: [TextPart]; let args: [UInt32]; let fits: Bool; let bytes: Int? }
 private struct Cases: Decodable {
+    let columnMoves: [MoveCase]
     let open: [OpenCase]; let edits: [EditCase]; let saves: [SaveCase]; let formulas: [FormulaCase]; let fits: [FitsCase]
 }
 
@@ -207,6 +209,18 @@ private func dialect(_ delimiter: String, _ quote: String) -> TableDialect {
     #expect(speed(590) > speed(560) && speed(560) > 0)
     #expect(speed(50) < 0)
     #expect(speed(5000) == speed(600) && speed(-5000) == speed(44))
+}
+
+/* A column move past 8 MiB is refused: the app asks first, and one asked for all the same changes nothing. */
+@Test func everyColumnMoveFitsAsTheFixtureSays() {
+    #expect(cases.columnMoves.contains { !$0.fits } && cases.columnMoves.contains { $0.fits })
+    for c in cases.columnMoves {
+        let text = c.text.map { String(repeating: $0.text, count: $0.repeatCount ?? 1) }.joined()
+        let doc = TableDocument(text: text, dialect: dialect(",", "\""))
+        #expect(doc.columnMoveFits(from: c.args[0], to: c.args[1]) == c.fits, "\(c.name)")
+        #expect((doc.moveColumn(from: c.args[0], to: c.args[1]) != nil) == c.fits, "\(c.name)")
+        #expect(doc.text().utf8.count == c.bytes ?? text.utf8.count, "\(c.name)")
+    }
 }
 
 /* Whether a text, as it is after an edit, still shows as a table: rows, width and size, counted without indexing it. */

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import {
     columnName,
     decodedAsIs,
@@ -85,6 +85,13 @@ const cases = JSON.parse(
         quote: string;
         maxColumns: number;
         fits: boolean;
+    }[];
+    columnMoves: {
+        name: string;
+        text: { text: string; repeat?: number }[];
+        args: [number, number];
+        fits: boolean;
+        bytes: number | null;
     }[];
     moves: { characters: string[]; length: number; changes: number; digest: string };
 };
@@ -311,6 +318,39 @@ describe('moves', () => {
         ...row,
         ...Array<string>(columns - row.length).fill(''),
     ];
+
+    // Refused by arithmetic, or the tab has frozen: no cell index is made, and no text to write, by a
+    // move that doesn't fit. (A check made after them would give the same answer, too late.)
+    test.each(cases.columnMoves.map((c) => [c.name, c] as const))('%s', (_, c) => {
+        const text = c.text.map((part) => part.text.repeat(part.repeat ?? 1)).join('');
+        const doc = new TableDoc(text, dialectOf());
+        const [from, to] = c.args;
+        let indexed = 0;
+        const Real = globalThis.Int32Array;
+        globalThis.Int32Array = new Proxy(Real, {
+            construct(target, args) {
+                indexed++;
+                return Reflect.construct(target, args) as Int32Array;
+            },
+        });
+        const written = [vi.spyOn(String.prototype, 'repeat'), vi.spyOn(Array.prototype, 'join')];
+        let made: ReturnType<TableDoc['moveColumn']>;
+        let fits: boolean;
+        let pieces: number;
+        try {
+            fits = doc.columnMoveFits(from, to);
+            made = doc.moveColumn(from, to);
+            pieces = written.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
+        } finally {
+            globalThis.Int32Array = Real;
+            for (const spy of written) spy.mockRestore();
+        }
+        expect(fits).toBe(c.fits);
+        expect(made && new TextEncoder().encode(made.doc.text).length).toBe(c.bytes);
+        expect(doc.text === text).toBe(true);
+        expect(indexed > 0).toBe(c.fits);
+        expect(pieces > 0).toBe(c.fits);
+    });
 
     test('read back as the table with one row or column moved, as the core writes them', () => {
         let [hash, made] = [0x811c9dc5, 0];

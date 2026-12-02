@@ -181,6 +181,25 @@ class TableEditingTest {
         assertEquals(speed(48f), speed(-5000f), 0f)
     }
 
+    /* A column move past 8 MiB is refused: the app asks first, and one asked for all the same changes nothing. */
+    @Test fun everyColumnMoveFitsAsTheFixtureSays() {
+        val list = cases.getJSONArray("columnMoves")
+        val verdicts = mutableSetOf<Boolean>()
+        for (i in 0 until list.length()) {
+            val case = list.getJSONObject(i)
+            val name = case.getString("name")
+            val parts = case.getJSONArray("text")
+            val text = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).getString("text").repeat(parts.getJSONObject(it).optInt("repeat", 1)) }
+            val (from, to) = case.getJSONArray("args").let { it.getInt(0).toUInt() to it.getInt(1).toUInt() }
+            val doc = TableDocument(text, TableDialect(",", "\"", LineEnding.LF, LineEnding.LF, true))
+            val fits = case.getBoolean("fits").also { verdicts += it }
+            assertEquals(name, fits, doc.columnMoveFits(from, to))
+            assertEquals(name, fits, doc.moveColumn(from, to) != null)
+            assertEquals(name, if (fits) case.getInt("bytes") else text.toByteArray().size, doc.text().toByteArray().size)
+        }
+        assertEquals(setOf(true, false), verdicts)
+    }
+
     /* Whether a text, as it is after an edit, still shows as a table: rows, width and size, counted without indexing it. */
     @Test fun everyTextFitsAsTheFixtureSays() {
         val list = cases.getJSONArray("fits")

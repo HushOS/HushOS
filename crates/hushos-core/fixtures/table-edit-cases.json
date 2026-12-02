@@ -1,5 +1,5 @@
 {
-    "_about": "Table editing (docs/editing-design.md section 1, Tables: CSV and TSV): hand-written outcomes every client is held to. Bytes are parts, each utf8 text or hex, repeated `repeat` times. `open`: what a file opens as (table null: not a table), within `withinMs` where given: a file that must fall back to Text without being indexed (where a client can count memory, as the core's tests do, it holds no more than a few copies of the file). `cells`: values by row, in the dialect given (comma and double quote unless said). `edits`: one edit of a text, the change in UTF-16 units and the text after. `saves`: bytes opened, edited and saved. `moves`: every text of `characters` up to `length` long, every row moved to every place and then every column: how many changes, and the FNV-1a digest of every text after (as each twin's test writes it), so the twins agree on far more texts than the cases name. `fits`: whether a text (parts of text, repeated) shows as a table at most `maxColumns` wide (100,000 rows and 8 MiB of UTF-8 for all).",
+    "_about": "Table editing (docs/editing-design.md section 1, Tables: CSV and TSV): hand-written outcomes every client is held to. Bytes are parts, each utf8 text or hex, repeated `repeat` times. `open`: what a file opens as (table null: not a table), within `withinMs` where given: a file that must fall back to Text without being indexed (where a client can count memory, as the core's tests do, it holds no more than a few copies of the file). `cells`: values by row, in the dialect given (comma and double quote unless said). `edits`: one edit of a text, the change in UTF-16 units and the text after. `saves`: bytes opened, edited and saved. `columnMoves`: whether a column move fits (the text after at most 8 MiB of UTF-8, worked out before any of it is made) and the bytes of the text after; one that doesn't changes nothing. `moves`: every text of `characters` up to `length` long, every row moved to every place and then every column: how many changes, and the FNV-1a digest of every text after (as each twin's test writes it), so the twins agree on far more texts than the cases name. `fits`: whether a text (parts of text, repeated) shows as a table at most `maxColumns` wide (100,000 rows and 8 MiB of UTF-8 for all).",
     "open": [
         {
             "name": "Excel semicolons with a byte order mark and CRLF",
@@ -2133,6 +2133,138 @@
             "quote": "\"",
             "maxColumns": 1000,
             "fits": false
+        }
+    ],
+    "columnMoves": [
+        {
+            "name": "one wide row and 99,999 short ones: 200 KB that would be 100 million cells",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 99999
+                }
+            ],
+            "args": [0, 999],
+            "fits": false,
+            "bytes": null
+        },
+        {
+            "name": "the same the other way writes one empty cell a row",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 99999
+                }
+            ],
+            "args": [999, 0],
+            "fits": true,
+            "bytes": 300998
+        },
+        {
+            "name": "empty cells landing past short rows add nothing",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": ",b\n",
+                    "repeat": 99998
+                }
+            ],
+            "args": [0, 999],
+            "fits": true,
+            "bytes": 300995
+        },
+        {
+            "name": "to exactly 8 MiB",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 8379
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "x",
+                    "repeat": 224
+                },
+                {
+                    "text": "é\n"
+                }
+            ],
+            "args": [0, 999],
+            "fits": true,
+            "bytes": 8388608
+        },
+        {
+            "name": "one byte past it, counted in UTF-8 and not in UTF-16",
+            "text": [
+                {
+                    "text": "a"
+                },
+                {
+                    "text": ",",
+                    "repeat": 999
+                },
+                {
+                    "text": "\n"
+                },
+                {
+                    "text": "a\n",
+                    "repeat": 8379
+                },
+                {
+                    "text": ","
+                },
+                {
+                    "text": "x",
+                    "repeat": 225
+                },
+                {
+                    "text": "é\n"
+                }
+            ],
+            "args": [0, 999],
+            "fits": false,
+            "bytes": null
         }
     ],
     "moves": {
