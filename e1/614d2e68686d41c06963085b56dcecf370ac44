@@ -1,0 +1,103 @@
+DESIGN.md
+  s_566b8e0c4467a4::t_d763b20439a63c 799
+apps/android/AGENTS.md
+  s_566b8e0c4467a4::t_19dd2c93e66678 1098,1120-1121,1192-1197
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  s_566b8e0c4467a4::t_c0616f550d8c5b 378
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyLines.kt
+  s_566b8e0c4467a4::t_c5008211c0bb36 22,30
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_c60e24772e04af::t_86beb3168afe83 275-289,2072,2079-2120,2479-2489,2491,2497-2517
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_566b8e0c4467a4::t_724856208fe47c 99,105-107,324,326-329,335-340,347-348,350-358,360-366,369-370,376-378,382,387-401,404,415-416,419,421,424,427-429,433-434,438-443,453,455,458,468-469,473,477-478,482,485-487,503-505
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_566b8e0c4467a4::t_620ac9997697dd 158-159,255-256,261,1967-1976,1979-1984,2774-2777,3744-3778,3780-3781,3784-3791,3793-3813,3815,3818-3824,3826-3862,3864-3867,3869-3871
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/TrashPlace.kt
+  s_c60e24772e04af::t_4e2a51ea748415 1-227
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_c60e24772e04af::t_21b17c4ee64cdc 1362-1435,1877
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_566b8e0c4467a4::t_7e0d0f9f9da536 164,758,793-798,811,814-825
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/FilesChangesTest.kt
+  s_566b8e0c4467a4::t_acc291adf58fe5 446
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyTrashTest.kt
+  s_566b8e0c4467a4::t_376bd8dac0accf 1-227
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/TrashPlaceTest.kt
+  s_566b8e0c4467a4::t_4cca66e9291f34 1-157
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyTrashModelTest.kt
+  s_566b8e0c4467a4::t_49c7d6b58d9e64 1-167
+apps/ios/AGENTS.md
+  s_566b8e0c4467a4::t_0dd14b775e483e 931-932,1005,1007-1011
+apps/ios/App/Drive/DriveStore.swift
+  s_566b8e0c4467a4::t_9ef76385b91934 45-65,71-73,1337-1346,1348-1364,1366-1369,1371-1373,1377-1407,1410-1411,1417,2011-2012,2018,2174-2176,2178-2189,2193-2201,2204-2205,2207-2208,2210-2247,2249-2277,2279-2280,2284-2286,2288-2305,2307-2308,2311-2318
+apps/ios/App/Drive/RecentsView.swift
+  s_566b8e0c4467a4::t_7d32a4919a870f 272-276,279-280,287,289-293,301,303-306,311-314,316-327,331,333-336,338-342,345,348-351,362,364-365,369-376,378-379,382-383,387,389-390,392,395,399-403,406-549,910,913-915,923,925-926,931-932,941-942,990,998,1000-1001
+apps/ios/App/Families/Families.swift
+  s_566b8e0c4467a4::t_f8bab7b2b67420 117,119,548
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/TrashBatch.swift
+  s_566b8e0c4467a4::t_fe6d5e9e9c2d9d 217-218,225
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/TrashPlace.swift
+  s_c60e24772e04af::t_0887dedac22597 1-253
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_c60e24772e04af::t_b3116339ae4182 594-599,601-603,609,618-631,633-642
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_c60e24772e04af::t_3fd92d100e745d 1112-1154
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_566b8e0c4467a4::t_b29f01c3e45150 521
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/TrashBatchTests.swift
+  s_566b8e0c4467a4::t_ee8a6279da46fa 238
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/TrashPlaceTests.swift
+  s_566b8e0c4467a4::t_f6cc19c45902be 1-141
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_566b8e0c4467a4::t_4a61f32f031ae5 1340-1343,1696-1710,1736-1749
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyTrashTests.swift
+  s_566b8e0c4467a4::t_7b31eef3150da9 1-233
+apps/web/src/components/drive/trash-view.tsx
+  s_566b8e0c4467a4::t_d0c63d2a35dda3 1,51,53-62,65-75,83-85,94,122,128,151-152,169,172-173,175,177-178,198-204,220-221,253-270,275-276,282,285-289,291-292,295,301-306,310-311,316,319,330,337-338,343,357,361,365,368-369,371-373,379,390,392-398,402,404,413,417,425-428,435,437-442,445-447,449-451,453-464,476,479-480,510,520,528-529,533,567-568,570-574,578,581,584,589-591,595,604,623-636,713,727,732,740,773,803-810,877
+apps/web/src/lib/drive/drive.ts
+  s_566b8e0c4467a4::t_3a51f958ea1ae4 28-29,212-213,215,218,265,272-273
+apps/web/src/lib/drive/trash-batch.ts
+  s_566b8e0c4467a4::t_094d81a3638552 127,164,208,279
+apps/web/src/lib/drive/trash-place.test.ts
+  s_566b8e0c4467a4::t_e9352289c1d920 1-2,4,8-10,12-196,198-267,275-280,282-286,295-297,299-303,307-312,316-335,339-341,344-345,348,356-358,365-378
+apps/web/src/lib/drive/trash-place.ts
+  s_566b8e0c4467a4::t_18324d1f241028 1-6,9-12,14-42,45-201,212-221,223-227,231-235,237,240-241,248,255,257-258,262-263,266-267,270,277,282,292-296,298-359
+apps/web/src/lib/drive/trash.ts
+  s_566b8e0c4467a4::t_f5963c6b899cc9 1-14,40-74
+apps/web/src/lib/families/families.ts
+  s_566b8e0c4467a4::t_2490d09d88f178 260-262
+apps/web/src/lib/families/trash-place.test.ts
+  s_566b8e0c4467a4::t_9d684997f5a409 1-109
+apps/web/src/lib/families/trash-place.ts
+  s_566b8e0c4467a4::t_2da309cd42df09 2,4-6,8-9,13-15,17,22-24,26-31,37,39,41-45,53-55,57-82,84-91
+apps/web/src/routes/_authenticated/app/_drive/trash.tsx
+  s_566b8e0c4467a4::t_04600f72632602 4,10,16,26-30,33,43-48,51,91,95,104-122
+docs/families-shared-pool.md
+  s_566b8e0c4467a4::t_567ffa92692523 255
+docs/folder-capabilities.md
+  s_566b8e0c4467a4::t_0c3182abc12a50 45,49-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e1614d2e68686d41c06963085b56dcecf370ac44",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
