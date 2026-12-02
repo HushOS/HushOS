@@ -1053,10 +1053,11 @@ export type TextInk = (op: Extract<EditOp, { op: 'text' }>) => Area | null;
  * the same place hides nothing more, and a redaction under another is asked about for itself. A text whose
  * letters can't be told touches, and is covered by nothing.
  *
- * And while a redaction covers any of a text, it asks unless every text the saved version shows is still
- * shown as it was (`showsLess`): the one taken away, changed or covered may say what is hidden here, and
- * the history would show it. By place and looks alone, never by what the words say: two that read the same
- * needn't be the same letters.
+ * And while a redaction covers any of a text, it asks unless everything the saved version was made of is
+ * still there, unchanged and in the same order, and nothing added touches a text it shows (`changesTexts`):
+ * another label may say what is hidden here, and the history would show it. By place and looks alone, never
+ * by what the words say: two that read the same needn't be the same letters. What is under a label counts
+ * as much as the label: its own colour on what is left can't be read.
  *
  * Every list is read once and each mark compared as it lies on the source, so a list as long as an edit
  * holds costs a few comparisons a mark and redaction (`work` counts them, for the test that says so).
@@ -1126,7 +1127,7 @@ export function hidesMore(
             hidesText = true;
         }
     }
-    return hidesText && showsLess({ saved, there, looked }, { here, marks }, textInk, work);
+    return hidesText && changesTexts({ saved, there }, { now, here, marks }, textInk, work);
 }
 
 /*
@@ -1142,61 +1143,57 @@ type Laid = {
 };
 
 /*
- * Whether any text the saved version shows is no longer shown as it was. It shows one whose letters its
- * last crop left any of, unless one redaction lies over all of those. It is as it was where a mark looks
- * exactly so, no crop took more of it, the picture is no smaller, and nothing new touches it, over or under
- * it, nor was anything brought over it. (A redaction put over it has asked already.)
+ * Whether `now` is more than the saved list with something added that leaves every text it shows alone: an
+ * operation of it gone, changed or in another order, a crop, turn, flip or resize put in before one of them
+ * (whatever follows is then elsewhere), or an addition that touches such a text, over or under it, crops
+ * any of it away or makes the picture smaller. The saved version shows a text whose letters its last crop
+ * left any of, unless one redaction lies over all of those.
  */
-function showsLess(
-    {
-        saved,
-        there,
-        looked,
-    }: { saved: readonly EditOp[]; there: Way; looked: Map<string, number[]> },
-    { here, marks }: { here: Way; marks: readonly Laid[] },
+function changesTexts(
+    { saved, there }: { saved: readonly EditOp[]; there: Way },
+    { now, here, marks }: { now: readonly EditOp[]; here: Way; marks: readonly Laid[] },
     textInk: TextInk,
     work: { steps: number },
 ) {
+    let kept = 0;
+    let last = 0;
+    const added = new Set<number>();
+    now.forEach((op, index) => {
+        if (kept < saved.length && sameOp(saved[kept]!, op)) {
+            kept++;
+            last = index;
+        } else added.add(index);
+    });
+    if (kept < saved.length) return true;
+    for (const index of added) if (index < last && isGeometry(now[index]!)) return true;
     const smaller =
         here.pixel.x > there.pixel.x * (1 + 1e-9) || here.pixel.y > there.pixel.y * (1 + 1e-9);
-    // The last place now of the marks that looked as the one last at `was` did.
-    const still = new Map<number, number>();
-    for (const { was, index } of marks) if (was !== undefined) still.set(was, index);
-    const known = saved.flatMap((op, over) =>
+    const drawn = marks.filter(({ index }) => added.has(index));
+    const covers = saved.flatMap((op, over) =>
         op.op === 'redact'
             ? [{ over, area: areaOnSource(op, there.at[over]!.toSource, 0).area }]
             : [],
     );
-    // Of texts that look the same the last lies over the others, and is the one seen.
-    for (const places of looked.values()) {
-        const index = places.at(-1)!;
-        const op = saved[index]!;
-        if (op.op !== 'text') continue;
+    return saved.some((op, index) => {
+        if (op.op !== 'text') return false;
         const letters = lettersOnSource(op, there.at[index]!.toSource, textInk(op));
         const seen = letters ? shared(letters.area, there.seen) : there.seen;
-        if (seen.left >= seen.right || seen.top >= seen.bottom) continue;
-        const at = still.get(index);
+        if (seen.left >= seen.right || seen.top >= seen.bottom) return false;
         const changed =
             smaller ||
             !holds(here.seen, seen) ||
-            at === undefined ||
-            marks.some((mark) => {
+            drawn.some((mark) => {
                 work.steps++;
-                const fresh = mark.was === undefined;
-                const touches =
-                    mark.op.op === 'redact'
-                        ? fresh && mark.index < at
-                        : fresh || (mark.index > at && mark.was! < index);
-                return touches && (!mark.reach || !letters || meets(mark.reach, letters));
+                return !mark.reach || !letters || meets(mark.reach, letters);
             });
-        if (!changed) continue;
-        const hidden = known.some(({ over, area }) => {
-            work.steps++;
-            return over > index && holds(area, seen);
-        });
-        if (!hidden) return true;
-    }
-    return false;
+        return (
+            changed &&
+            !covers.some(({ over, area }) => {
+                work.steps++;
+                return over > index && holds(area, seen);
+            })
+        );
+    });
 }
 
 /* What two rectangles share; none of it where the left is past the right, or the top the bottom. */

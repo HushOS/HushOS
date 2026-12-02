@@ -175,40 +175,58 @@ fn text_fits(text: &str) -> bool {
     (1..=IMAGE_EDIT_MAX_TEXT).contains(&characters) && lines <= IMAGE_EDIT_MAX_LINES
 }
 
-/// What was typed or pasted, as a text holds it: every kind of line break one LF, a tab a space, other
-/// control characters gone, cut at IMAGE_EDIT_MAX_TEXT characters; a break past the last line allowed
-/// is a space. Nothing is trimmed: a client keeps no text that is blank.
+/// What a text holds once a field that held `before` holds `typed`: what was put in, wherever that is, as
+/// a text holds it, and what is round it as it was. Every kind of line break is one LF, a tab a space,
+/// other control characters gone. IMAGE_EDIT_MAX_TEXT characters are the most, and IMAGE_EDIT_MAX_LINES
+/// lines: of what is put in, only as much as there is room for is taken (a break with no line left for it
+/// is a space), and the rest never looked at. Nothing is trimmed: a client keeps no text that is blank.
 ///
 /// ```
-/// assert_eq!(hushos_core::image_edit_text("one\r\ntwo\tthree\u{7}".into()), "one\ntwo three");
+/// use hushos_core::image_edit_text;
+/// assert_eq!(image_edit_text("".into(), "one\r\ntwo\tthree\u{7}".into()), "one\ntwo three");
+/// let full = "x".repeat(499);
+/// assert_eq!(image_edit_text(full.clone(), format!("new {full}")), format!("n{full}"));
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn image_edit_text(typed: String) -> String {
-    let mut lines = 1;
+pub fn image_edit_text(before: String, typed: String) -> String {
+    let alike = |a: &mut dyn Iterator<Item = char>, b: &mut dyn Iterator<Item = char>| {
+        a.zip(b).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum::<usize>()
+    };
+    let start = alike(&mut before.chars(), &mut typed.chars());
+    let (was, rest) = (&before[start..], &typed[start..]);
+    let end = alike(&mut was.chars().rev(), &mut rest.chars().rev());
+    let (head, tail) = (&before[..start], &was[was.len() - end..]);
+    let put_in = &rest[..rest.len() - end];
+
+    let around = head.chars().chain(tail.chars()).count() as u32;
+    let mut room = IMAGE_EDIT_MAX_TEXT.saturating_sub(around);
+    let breaks = head.chars().chain(tail.chars()).filter(|&character| character == '\n').count() as u32;
+    let mut lines = IMAGE_EDIT_MAX_LINES.saturating_sub(1 + breaks);
     let mut after_return = false;
-    let mut out = String::with_capacity(typed.len());
-    for character in typed.chars() {
+    let mut out = String::from(head);
+    for character in put_in.chars() {
+        if room == 0 {
+            break;
+        }
         let second_half = after_return && character == '\n';
         after_return = character == '\r';
         if second_half {
             continue;
         }
         let kept = match character {
-            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
-                lines += 1;
-                if lines > IMAGE_EDIT_MAX_LINES {
-                    ' '
-                } else {
-                    '\n'
-                }
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' if lines > 0 => {
+                lines -= 1;
+                '\n'
             }
-            '\t' => ' ',
-            other if other.is_control() => continue,
-            other => other,
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' | '\t' => ' ',
+            character if character.is_control() => continue,
+            character => character,
         };
         out.push(kept);
+        room -= 1;
     }
-    out.chars().take(IMAGE_EDIT_MAX_TEXT as usize).collect()
+    out.push_str(tail);
+    out
 }
 
 fn colour_fits(colour: u32) -> bool {

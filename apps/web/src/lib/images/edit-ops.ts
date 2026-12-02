@@ -217,24 +217,51 @@ function textFits(text: string) {
 }
 
 /*
- * What was typed or pasted, as a text holds it: every kind of line break one LF, a tab a space, other
- * control characters gone, cut at EDIT_MAX_TEXT characters; a break past the last line allowed is a
- * space. Nothing is trimmed: a text that is blank is kept by nobody.
+ * What a text holds once a field that held `before` holds `typed`: what was put in, wherever that is, as a
+ * text holds it, and what is round it as it was. Every kind of line break is one LF, a tab a space, other
+ * control characters gone. EDIT_MAX_TEXT characters are the most, and EDIT_MAX_LINES lines: of what is put
+ * in, only as much as there is room for is taken (a break with no line left for it is a space), and the rest
+ * never looked at. Nothing is trimmed: a text that is blank is kept by nobody.
  */
-export function heldText(typed: string) {
-    let lines = 1;
-    let characters = 0;
-    let out = '';
-    for (const character of typed.replaceAll('\r\n', '\n')) {
-        if (characters === EDIT_MAX_TEXT) break;
+export function heldText(before: string, typed: string) {
+    const shortest = Math.min(before.length, typed.length);
+    let start = 0;
+    while (start < shortest && before[start] === typed[start]) start++;
+    // Never half of a character: two emoji begin with the same unit.
+    if (isHigh(before, start - 1)) start--;
+    let end = 0;
+    while (end < shortest - start && before.at(-1 - end) === typed.at(-1 - end)) end++;
+    if (end > 0 && isLow(before, before.length - end)) end--;
+    const [head, tail] = [before.slice(0, start), before.slice(before.length - end)];
+
+    const around = head + tail;
+    let room = EDIT_MAX_TEXT - characterCount(around);
+    let lines = EDIT_MAX_LINES - around.split('\n').length;
+    let out = head;
+    let afterReturn = false;
+    for (const character of characters(typed, start, typed.length - end)) {
+        if (room <= 0) break;
         const code = character.codePointAt(0)!;
-        if (BREAKS.has(code)) out += ++lines > EDIT_MAX_LINES ? ' ' : '\n';
+        const secondHalf = afterReturn && code === 0x0a;
+        afterReturn = code === 0x0d;
+        if (secondHalf) continue;
+        if (BREAKS.has(code)) out += lines-- > 0 ? '\n' : ' ';
         else if (code === 0x09) out += ' ';
         else if (isControl(code)) continue;
         else out += character;
-        characters++;
+        room--;
     }
-    return out;
+    return out + tail;
+}
+const isHigh = (text: string, at: number) => (text.charCodeAt(at) & 0xfc00) === 0xd800;
+const isLow = (text: string, at: number) => (text.charCodeAt(at) & 0xfc00) === 0xdc00;
+/* The characters of a part of `text`, one at a time: a paste may be megabytes, of which 500 are kept. */
+function* characters(text: string, from: number, to: number) {
+    for (let at = from; at < to;) {
+        const character = String.fromCodePoint(text.codePointAt(at)!);
+        yield character;
+        at += character.length;
+    }
 }
 /* LF, VT, FF, CR, NEL, and the line and paragraph separators. */
 const BREAKS = new Set([0x0a, 0x0b, 0x0c, 0x0d, 0x85, 0x2028, 0x2029]);

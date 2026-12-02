@@ -646,6 +646,13 @@ def main():
     cases.append(
         case("a redaction of a chosen colour on a grey image with a profile of its own", "grey-linear.png", own[:1], Image.new("RGB", (96, 64), (188, 188, 188)), step=20, solid=plum_box)
     )
+    # And a plain grey, which such an image could hold, but not by the same number: 128 there is sRGB's 188.
+    cases.append(
+        case(
+            "a mid-grey redaction on a grey image with a profile of its own", "grey-linear.png", [{**own[0], "colour": 0x808080}],
+            Image.new("RGB", (96, 64), (188, 188, 188)), step=20, solid=[{**plum_box[0], "rgb": [128, 128, 128]}],
+        )
+    )
 
     sizes = [
         (96, 64, [], {"width": 96, "height": 64}),

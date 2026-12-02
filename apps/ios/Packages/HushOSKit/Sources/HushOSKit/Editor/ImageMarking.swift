@@ -158,8 +158,49 @@ import Observation
         return .finished(then: new)
     }
 
+    /*
+     * What the crops, turns, flips and resizes make of the picture: its size, and the way from each mark's image to it, asked of
+     * the core once a list and mark. Every call hands a list over whole, long strokes and all, and a drag draws at every frame.
+     */
+    private struct Geometry {
+        let list: [ImageEditOp]
+        var size: (width: UInt32, height: UInt32)?
+        var maps: [Int: MarkMap] = [:]
+    }
+    @ObservationIgnored private var geometry = Geometry(list: [])
+    /* How often the core was asked for one of them. */
+    @ObservationIgnored private(set) var geometryAsked = 0
+
+    private func known() {
+        // The same array is the same at once: only a changed list is compared.
+        if geometry.list != list.operations { geometry = Geometry(list: list.operations) }
+    }
+
+    /* A mark (or what stands for one) with only what is played round it: all its place on the picture goes by. */
+    private func alone(_ mark: ImageEditOp, at index: Int) -> (list: [ImageEditOp], at: Int) {
+        let before = list.operations.prefix(index).filter { !ImageMarks.isMark($0) }
+        let after = list.operations.dropFirst(index + 1).filter { !ImageMarks.isMark($0) }
+        return (before + [mark] + after, before.count)
+    }
+
     public var size: (width: UInt32, height: UInt32) {
-        imageEditSize(width: width, height: height, operations: list.operations).map { ($0.width, $0.height) } ?? (width, height)
+        known()
+        if let size = geometry.size { return size }
+        geometryAsked += 1
+        let size = imageEditSize(width: width, height: height, operations: list.operations.filter { !ImageMarks.isMark($0) }).map { ($0.width, $0.height) } ?? (width, height)
+        geometry.size = size
+        return size
+    }
+
+    /* How the image the mark at `index` is drawn on lies on the finished picture, one just drawn or typed at the end included. */
+    public func map(of index: Int) -> MarkMap? {
+        known()
+        if let map = geometry.maps[index] { return map }
+        geometryAsked += 1
+        let (list, at) = alone(.redact(left: 0, top: 0, width: 1, height: 1, colour: 0), at: index)
+        let map = imageMarkMap(width: width, height: height, operations: list, index: UInt32(at))
+        geometry.maps[index] = map
+        return map
     }
 
     /* The selected mark, or nothing. */
@@ -226,7 +267,8 @@ import Observation
     public func shape(of index: Int, unit: Double, handles: Bool) -> MarkShape? {
         let shown = shown
         guard shown.indices.contains(index) else { return nil }
-        return imageMarkShape(width: width, height: height, operations: shown, index: UInt32(index), textWidth: ImageMarks.textWidth(shown[index]),
+        let (list, at) = alone(shown[index], at: index)
+        return imageMarkShape(width: width, height: height, operations: list, index: UInt32(at), textWidth: ImageMarks.textWidth(shown[index]),
                               near: handles ? near(unit) : MarkReach(slop: 0, reach: 0, arm: 0))
     }
 
@@ -423,7 +465,8 @@ import Observation
     public var angle: Double? {
         let shown = shown
         guard let selected, shown.indices.contains(selected) else { return nil }
-        return imageMarkAngle(width: width, height: height, operations: shown, index: UInt32(selected)).map { Double($0) / 10 }
+        let (list, at) = alone(shown[selected], at: selected)
+        return imageMarkAngle(width: width, height: height, operations: list, index: UInt32(at)).map { Double($0) / 10 }
     }
 
     // MARK: Typing
@@ -444,13 +487,16 @@ import Observation
         type(list.operations[index], at: index, existing: true)
     }
 
-    /* What the field holds now, as a text holds it (every line break one LF, no other control characters, 500 characters). */
-    public func typed(_ text: String) {
-        guard var now = typing, case .text(let x, let y, let before, let colour, let size, let angle, let mirrored) = now.operation else { return }
-        // Full: one more letter in the middle isn't taken, rather than the last one lost for it.
-        if before.unicodeScalars.count >= ImageEditing.maxText, text.unicodeScalars.count > before.unicodeScalars.count { return }
-        now.operation = .text(x: x, y: y, text: imageEditText(typed: text), colour: colour, size: size, angle: angle, mirrored: mirrored)
-        typing = now
+    /*
+     * What the field holds now, and what the text holds of it: as a text holds it (every line break one LF, no other control
+     * characters), and of what was put in only as much as there is room for, never the end of what was there.
+     */
+    @discardableResult public func typed(_ text: String) -> String {
+        guard var now = typing, case .text(let x, let y, let before, let colour, let size, let angle, let mirrored) = now.operation else { return text }
+        let held = imageEditText(before: before, typed: text)
+        now.operation = .text(x: x, y: y, text: held, colour: colour, size: size, angle: angle, mirrored: mirrored)
+        if held != before { typing = now }
+        return held
     }
 
     public var typedText: String {
@@ -496,9 +542,8 @@ import Observation
             let index = Int(grab.index)
             if selected != index { selected = index }
             // Only the mark and what is played over it go to the core with every move of the finger.
-            let before = list.operations[..<index].filter { !ImageMarks.isMark($0) }
-            let after = list.operations[(index + 1)...].filter { !ImageMarks.isMark($0) }
-            press = .grab(index: index, handle: grab.handle, from: at, list: before + [list.operations[index]] + after, at: before.count,
+            let (reduced, place) = alone(list.operations[index], at: index)
+            press = .grab(index: index, handle: grab.handle, from: at, list: reduced, at: place,
                           width: ImageMarks.textWidth(list.operations[index]))
         } else if let tool, onPicture(at) {
             // A new mark starts on the picture; the handles of one at its edge are outside it.
@@ -637,11 +682,12 @@ import Observation
         if case .finished = press { return }
         if press != nil { cancelled() }
         if live == nil { began = list.operations }
-        guard let shape = imageMarkShape(width: width, height: height, operations: list.operations, index: UInt32(selected),
+        let (reduced, place) = alone(mark, at: selected)
+        guard let shape = imageMarkShape(width: width, height: height, operations: reduced, index: UInt32(place),
                                          textWidth: ImageMarks.textWidth(mark), near: MarkReach(slop: 0, reach: 0, arm: 0)) else { return }
         let x = shape.outline.map(\.x).reduce(0, +) / Double(shape.outline.count), y = shape.outline.map(\.y).reduce(0, +) / Double(shape.outline.count)
         let angle = degrees * .pi / 180
-        let made = imageMarkDragged(width: width, height: height, operations: list.operations, index: UInt32(selected), handle: .rotate,
+        let made = imageMarkDragged(width: width, height: height, operations: reduced, index: UInt32(place), handle: .rotate,
                                     from: EditSpot(x: x, y: y - 1_000), to: EditSpot(x: x + sin(angle) * 1_000, y: y - cos(angle) * 1_000),
                                     textWidth: ImageMarks.textWidth(mark), unit: unit, stepped: false)
         if let made { live = Placed(index: selected, operation: made) }

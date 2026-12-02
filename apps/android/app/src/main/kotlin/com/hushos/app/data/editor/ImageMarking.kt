@@ -8,6 +8,7 @@ import com.hushos.core.EditSpot
 import com.hushos.core.ImageEditOp
 import com.hushos.core.MarkHandle
 import com.hushos.core.MarkKind
+import com.hushos.core.MarkMap
 import com.hushos.core.MarkOrder
 import com.hushos.core.MarkOutline
 import com.hushos.core.MarkReach
@@ -18,6 +19,7 @@ import com.hushos.core.imageEditText
 import com.hushos.core.imageMarkAngle
 import com.hushos.core.imageMarkCopied
 import com.hushos.core.imageMarkDragged
+import com.hushos.core.imageMarkMap
 import com.hushos.core.imageMarkNudged
 import com.hushos.core.imageMarkOutlines
 import com.hushos.core.imageMarkPress
@@ -200,7 +202,42 @@ class ImageMarking(val width: Int, val height: Int, private val textWidth: (Imag
         return Drawn.Finished(if (over) (previewed.size until shown.size).toList() else emptyList())
     }
 
-    val size: Pair<Int, Int> get() = imageEditSize(width.toUInt(), height.toUInt(), list.operations)?.let { it.width.toInt() to it.height.toInt() } ?: (width to height)
+    /*
+     * What the crops, turns, flips and resizes make of the picture: its size, and the way from each mark's image to it, asked of
+     * the core once a list and mark. Every call hands a list over whole, long strokes and all, and a drag draws at every frame.
+     */
+    private class Geometry(val list: List<ImageEditOp>) {
+        var size: Pair<Int, Int>? = null
+        val maps = mutableMapOf<Int, MarkMap?>()
+    }
+
+    private var known = Geometry(emptyList())
+    private fun geometry(): Geometry {
+        val now = list.operations
+        if (known.list !== now) known = Geometry(now)
+        return known
+    }
+
+    /* How often the core was asked for one of them. */
+    internal var geometryAsked = 0; private set
+
+    /* A mark (or what stands for one) with only what is played round it: all its place on the picture goes by. */
+    private fun alone(mark: ImageEditOp, index: Int): Pair<List<ImageEditOp>, Int> {
+        val before = list.operations.take(index).filterNot { it.isMark }
+        return before + mark + list.operations.drop(index + 1).filterNot { it.isMark } to before.size
+    }
+
+    val size: Pair<Int, Int> get() = geometry().run {
+        size ?: (imageEditSize(width.toUInt(), height.toUInt(), list.filterNot { it.isMark })?.let { it.width.toInt() to it.height.toInt() } ?: (this@ImageMarking.width to this@ImageMarking.height))
+            .also { size = it; geometryAsked++ }
+    }
+
+    /* How the image the mark at `index` is drawn on lies on the finished picture, one just drawn or typed at the end included. */
+    fun map(index: Int): MarkMap? = geometry().maps.getOrPut(index) {
+        geometryAsked++
+        val (reduced, at) = alone(ImageEditOp.Redact(0u, 0u, 1u, 1u, 0u), index)
+        imageMarkMap(width.toUInt(), height.toUInt(), reduced, at.toUInt())
+    }
 
     val mark: ImageEditOp? get() = selected?.let { list.operations.getOrNull(it) }?.takeIf { it.isMark }
 
@@ -243,9 +280,9 @@ class ImageMarking(val width: Int, val height: Int, private val textWidth: (Imag
 
     /* Where a mark is on the finished picture, for its outline, its handles and its place for TalkBack. */
     fun shape(index: Int, unit: Double, handles: Boolean): MarkShape? {
-        val shown = shown
         val op = shown.getOrNull(index) ?: return null
-        return imageMarkShape(width.toUInt(), height.toUInt(), shown, index.toUInt(), widthOf(op), if (handles) near(unit) else MarkReach(0.0, 0.0, 0.0))
+        val (reduced, at) = alone(op, index)
+        return imageMarkShape(width.toUInt(), height.toUInt(), reduced, at.toUInt(), widthOf(op), if (handles) near(unit) else MarkReach(0.0, 0.0, 0.0))
     }
 
     private var outlined: Pair<List<ImageEditOp>, List<MarkOutline>>? = null
@@ -420,7 +457,8 @@ class ImageMarking(val width: Int, val height: Int, private val textWidth: (Imag
     }
 
     /* How far the selected mark is turned, in degrees as it is seen; null for what isn't turned. */
-    val angle: Double? get() = selected?.takeIf { it in shown.indices }?.let { imageMarkAngle(width.toUInt(), height.toUInt(), shown, it.toUInt()) }?.let { it.toDouble() / 10 }
+    val angle: Double? get() = selected?.let { index -> shown.getOrNull(index)?.let { alone(it, index) } }
+        ?.let { (reduced, at) -> imageMarkAngle(width.toUInt(), height.toUInt(), reduced, at.toUInt()) }?.let { it.toDouble() / 10 }
 
     // Typing.
 
@@ -439,16 +477,14 @@ class ImageMarking(val width: Int, val height: Int, private val textWidth: (Imag
         (list.operations.getOrNull(index) as? ImageEditOp.Text)?.let { type(it, index, existing = true) }
     }
 
-    /* What the field holds now, as a text holds it (every line break one LF, no other control characters, 500 characters). */
+    /*
+     * What the field holds now, as a text holds it (every line break one LF, no other control characters), and of what was put in
+     * only as much as there is room for, never the end of what was there.
+     */
     fun typed(text: String) {
         val now = typing ?: return
-        val before = now.operation.text
-        // Full: one more letter in the middle isn't taken, rather than the last one lost for it.
-        if (characters(before) >= ImageEditing.MAX_TEXT && characters(text) > characters(before)) return
-        typing = now.copy(operation = now.operation.copy(text = imageEditText(text)))
+        typing = now.copy(operation = now.operation.copy(text = imageEditText(now.operation.text, text)))
     }
-
-    private fun characters(text: String) = text.codePointCount(0, text.length)
 
     /* The text being typed, taken into the list as it is (nothing while it is blank), and selected. */
     fun finishTyping() {
@@ -484,10 +520,9 @@ class ImageMarking(val width: Int, val height: Int, private val textWidth: (Imag
                 val index = grab.index.toInt()
                 selected = index
                 // Only the mark and what is played over it go to the core with every move of the finger.
-                val before = list.operations.take(index).filter { !it.isMark }
-                val after = list.operations.drop(index + 1).filter { !it.isMark }
                 val op = list.operations[index]
-                press = Press.Grab(index, grab.handle, at, before + op + after, before.size, widthOf(op))
+                val (reduced, place) = alone(op, index)
+                press = Press.Grab(index, grab.handle, at, reduced, place, widthOf(op))
             }
             // A new mark starts on the picture; the handles of one at its edge are outside it.
             chosen != null && onPicture(at) -> {
@@ -629,11 +664,12 @@ class ImageMarking(val width: Int, val height: Int, private val textWidth: (Imag
         if (list.held != null || typing != null || press == Press.Finished) return
         if (press != null) cancelled()
         if (live == null) began = list.operations
-        val shape = imageMarkShape(width.toUInt(), height.toUInt(), list.operations, at.toUInt(), widthOf(op), MarkReach(0.0, 0.0, 0.0)) ?: return
+        val (reduced, place) = alone(op, at)
+        val shape = imageMarkShape(width.toUInt(), height.toUInt(), reduced, place.toUInt(), widthOf(op), MarkReach(0.0, 0.0, 0.0)) ?: return
         val x = shape.outline.sumOf { it.x } / shape.outline.size
         val y = shape.outline.sumOf { it.y } / shape.outline.size
         val angle = Math.toRadians(degrees)
-        imageMarkDragged(width.toUInt(), height.toUInt(), list.operations, at.toUInt(), MarkHandle.ROTATE, EditSpot(x, y - 1_000), 
+        imageMarkDragged(width.toUInt(), height.toUInt(), reduced, place.toUInt(), MarkHandle.ROTATE, EditSpot(x, y - 1_000),
             EditSpot(x + sin(angle) * 1_000, y - cos(angle) * 1_000), widthOf(op), unit, false)?.let { live = Placed(at, it) }
     }
 

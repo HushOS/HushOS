@@ -105,9 +105,7 @@ import {
     type MarkOrder,
 } from '@/lib/images/edit-marks';
 import {
-    characterCount,
     EDIT_MAX_OPERATIONS,
-    EDIT_MAX_TEXT,
     editedName,
     editSize,
     heldText,
@@ -715,11 +713,10 @@ export function ImageEditor({
         (text: string) => {
             const was = typingNow.current;
             if (!was || closed()) return;
-            // Full: one more letter in the middle is not taken, rather than the last one lost for it.
-            const full = characterCount(was.op.text) >= EDIT_MAX_TEXT;
-            if (full && characterCount(text) > characterCount(was.op.text))
-                return setTyping({ ...was });
-            const next = { ...was, op: { ...was.op, text: heldText(text) } };
+            const held = heldText(was.op.text, text);
+            // None of it taken: the field goes back to what it held.
+            if (held === was.op.text) return setTyping({ ...was });
+            const next = { ...was, op: { ...was.op, text: held } };
             typingNow.current = next;
             setTyping(next);
             setStatus(null);
@@ -1041,6 +1038,12 @@ export function ImageEditor({
     };
     // Whatever changes the list by a key or a button takes a drag still held into it first: what the drag
     // has hold of is a place in the list as it was.
+    const settledMark = () => {
+        settle();
+        const index = selectedNow.current;
+        const op = index === null ? undefined : historyNow.current.ops[index];
+        return isMark(op) ? op : null;
+    };
     const remove = () => {
         settle();
         const index = selectedNow.current;
@@ -1304,6 +1307,7 @@ export function ImageEditor({
                     }}
                     onColour={(colour, last) => {
                         setLook({ colour });
+                        const mark = settledMark();
                         if (mark) replace({ ...mark, colour }, `look ${keyRun.current}`);
                         // What is picked next is another change.
                         if (last) keyRun.current++;
@@ -1320,6 +1324,7 @@ export function ImageEditor({
                         }}
                         onSize={(value) => {
                             setLook({ times: value / sizes[1] });
+                            const mark = settledMark();
                             if (!mark || mark.op === 'redact') return;
                             replace(
                                 mark.op === 'text'

@@ -1,5 +1,5 @@
 import { drawText, measuredInk, textFont } from './edit-draw';
-import { isMark, mapped, mapScale, markMaps, upright, type MarkMap } from './edit-marks';
+import { isMark, mapped, mapScale, markMaps, upright, type MarkMap, type Spot } from './edit-marks';
 import {
     arrowWings,
     colourHex,
@@ -117,7 +117,7 @@ export function screenPainter(bitmap: ImageBitmap, source: Size) {
 
     const paint = (
         context: CanvasRenderingContext2D,
-        density: number,
+        scale: Spot,
         ops: readonly EditOp[],
         maps: readonly MarkMap[],
         from: number,
@@ -132,25 +132,25 @@ export function screenPainter(bitmap: ImageBitmap, source: Size) {
                 // narrow one would look whole after a resize that leaves little of it in the file.
                 const a = mapped(map, op.left, op.top);
                 const b = mapped(map, op.left + op.width, op.top + op.height);
-                const left = Math.min(a.x, b.x) * density;
-                const top = Math.min(a.y, b.y) * density;
+                const left = Math.min(a.x, b.x) * scale.x;
+                const top = Math.min(a.y, b.y) * scale.y;
                 context.fillStyle = colourHex(op.colour);
                 context.fillRect(
                     left,
                     top,
-                    Math.max(a.x, b.x) * density - left,
-                    Math.max(a.y, b.y) * density - top,
+                    Math.max(a.x, b.x) * scale.x - left,
+                    Math.max(a.y, b.y) * scale.y - top,
                 );
                 continue;
             }
             context.save();
             context.setTransform(
-                map.a * density,
-                map.b * density,
-                map.c * density,
-                map.d * density,
-                map.e * density,
-                map.f * density,
+                map.a * scale.x,
+                map.b * scale.y,
+                map.c * scale.x,
+                map.d * scale.y,
+                map.e * scale.x,
+                map.f * scale.y,
             );
             drawAnnotation(context, op);
             context.restore();
@@ -166,17 +166,19 @@ export function screenPainter(bitmap: ImageBitmap, source: Size) {
             const density = Math.min(1, bitmap.width / source.width / mapScale(map));
             const width = Math.max(1, Math.round(end.width * density));
             const height = Math.max(1, Math.round(end.height * density));
+            // The canvas's own scale, whole pixels as it is: the photo's and every mark's.
+            const scale = { x: width / end.width, y: height / end.height };
             const background = (context: CanvasRenderingContext2D) => {
                 context.clearRect(0, 0, width, height);
                 context.save();
                 context.imageSmoothingQuality = 'high';
                 context.setTransform(
-                    (map.a * width) / end.width,
-                    (map.b * height) / end.height,
-                    (map.c * width) / end.width,
-                    (map.d * height) / end.height,
-                    (map.e * width) / end.width,
-                    (map.f * height) / end.height,
+                    map.a * scale.x,
+                    map.b * scale.y,
+                    map.c * scale.x,
+                    map.d * scale.y,
+                    map.e * scale.x,
+                    map.f * scale.y,
                 );
                 context.drawImage(bitmap, 0, 0, source.width, source.height);
                 context.restore();
@@ -187,7 +189,7 @@ export function screenPainter(bitmap: ImageBitmap, source: Size) {
             if (changing === null) {
                 kept = null;
                 background(context);
-                paint(context, density, ops, maps, 0, ops.length);
+                paint(context, scale, ops, maps, 0, ops.length);
                 return;
             }
             // Under the mark: the marks before it and every crop, turn, flip and resize, wherever it is.
@@ -204,12 +206,12 @@ export function screenPainter(bitmap: ImageBitmap, source: Size) {
                 canvas.height = height;
                 const own = canvas.getContext('2d')!;
                 background(own);
-                paint(own, density, ops, maps, 0, changing);
+                paint(own, scale, ops, maps, 0, changing);
                 kept = { canvas, under };
             }
             context.clearRect(0, 0, width, height);
             context.drawImage(kept.canvas, 0, 0);
-            paint(context, density, ops, maps, changing, ops.length);
+            paint(context, scale, ops, maps, changing, ops.length);
         },
     };
 }

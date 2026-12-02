@@ -228,10 +228,10 @@ fn a_turn_by_keys_and_a_new_order_are_what_the_table_says() {
 
 #[test]
 fn what_is_typed_is_held_as_the_table_says() {
-    for row in rows("texts", 10) {
-        let typed = row["typed"].as_str().unwrap();
+    for row in rows("texts", 20) {
+        let (before, typed) = (row["before"].as_str().unwrap_or(""), row["typed"].as_str().unwrap());
         let out = row["out"].as_str().unwrap();
-        assert_eq!(image_edit_text(typed.into()), out, "{typed:?}");
+        assert_eq!(image_edit_text(before.into(), typed.into()), out, "{typed:?}");
         // What it makes is always a text the rules take.
         let text =
             ImageEditOp::Text { x: 0, y: 0, text: out.into(), colour: 0, size: 9, angle: 0, mirrored: false };
@@ -315,7 +315,7 @@ fn inks(row: &Value, list: &str) -> Vec<Option<TextInk>> {
 
 #[test]
 fn a_save_that_hides_more_than_the_last_one_is_told_from_one_that_does_not() {
-    for row in rows("hides", 88) {
+    for row in rows("hides", 98) {
         let (width, height) = size(&row);
         let (saved, now) = (operations(&row["saved"]), operations(&row["now"]));
         assert_eq!(
@@ -335,8 +335,18 @@ enum Seen {
     Mark(String, i32, i32, [(i32, i32); 2]),
 }
 
-/// For each pixel of the source: what is in plain sight there at the end, and all that a redaction lies over.
-fn played(width: u32, height: u32, list: &[ImageEditOp]) -> Vec<(Option<Seen>, Vec<Seen>)> {
+/// One pixel of the source as a list leaves it.
+struct Pixel {
+    /// What is in plain sight there at the end.
+    seen: Option<Seen>,
+    /// Whether a letter there can be told from what is under it.
+    read: bool,
+    /// All that a redaction lies over.
+    hidden: Vec<Seen>,
+}
+
+/// The list played out. `dark`: the photo is as black as the letters, and so is a redaction; a box is white.
+fn played(width: u32, height: u32, list: &[ImageEditOp], dark: bool) -> Vec<Pixel> {
     let mut out = Vec::new();
     for y in 0..height {
         for x in 0..width {
@@ -345,6 +355,7 @@ fn played(width: u32, height: u32, list: &[ImageEditOp]) -> Vec<(Option<Seen>, V
             let mut axes = [(1, 0), (0, 1)];
             let mut layers = vec![Some(Seen::Photo)];
             let mut hidden = Vec::new();
+            let mut read = false;
             let mut kept = true;
             for op in list {
                 let covers = |left: i32, top: i32, wide: i32, tall: i32| {
@@ -386,8 +397,11 @@ fn played(width: u32, height: u32, list: &[ImageEditOp]) -> Vec<(Option<Seen>, V
                                 (x * axes[0].0 + y * axes[0].1, x * axes[1].0 + y * axes[1].1)
                             };
                             // Two spellings of one word look the same: what is read is the letters.
-                            let read = text.replace("e\u{301}", "\u{e9}").replace('\u{feff}', "");
-                            layers.push(Some(Seen::Mark(read, u, v, runs.map(on))));
+                            let said = text.replace("e\u{301}", "\u{e9}").replace('\u{feff}', "");
+                            let white =
+                                matches!(layers.last(), Some(Some(Seen::Mark(under, ..))) if under == "box");
+                            read = !dark || white;
+                            layers.push(Some(Seen::Mark(said, u, v, runs.map(on))));
                         }
                     }
                     // A stroke of two over a box of one is all of three by three.
@@ -400,7 +414,8 @@ fn played(width: u32, height: u32, list: &[ImageEditOp]) -> Vec<(Option<Seen>, V
                 }
             }
             let seen = if kept { layers.last().unwrap().clone() } else { None };
-            out.push((seen, hidden));
+            let read = read && matches!(&seen, Some(Seen::Mark(words, ..)) if words != "box");
+            out.push(Pixel { seen, read, hidden });
         }
     }
     out
@@ -412,7 +427,8 @@ fn played(width: u32, height: u32, list: &[ImageEditOp]) -> Vec<(Option<Seen>, V
 /// - more copies of one thing lie under redactions at a pixel than did (one was moved there, from anywhere); or
 /// - a letter that could be read anywhere in the saved version can be read nowhere, and lies under a redaction
 ///   somewhere, however either is spelt; or
-/// - any letter in plain sight at a pixel of the saved version isn't now, while some text lies under a redaction.
+/// - any letter that could be read at a pixel of the saved version can't be there now, while some text lies under a
+///   redaction: gone, covered, or its own colour on what is under it.
 ///   (The first run of this had only the first, so words moved onto their own hidden twin passed:
 ///   at the place they left they were merely gone, and at the place they went to they were hidden before.)
 #[test]
@@ -462,20 +478,26 @@ fn nothing_in_plain_sight_is_hidden_without_asking() {
     };
     let ink = TextInk { left: 0.0, top: 0.0, right: 2.0, bottom: 1.0 };
     let (mut asked, mut quiet) = (0, 0);
-    for lists in [
-        lists(&all, 3),
-        lists(&[all[0].clone(), all[2].clone(), all[3].clone(), all[6].clone(), all[9].clone()], 4),
+    let white = ImageEditOp::Box { left: 4, top: 2, width: 1, height: 1, colour: 0, stroke: 2, angle: 0 };
+    for (dark, lists) in [
+        (false, lists(&all, 3)),
+        (false, lists(&[all[0].clone(), all[2].clone(), all[3].clone(), all[6].clone(), all[9].clone()], 4)),
         // The same letters under other keys, on the first and beside it, and what can take one out of sight.
-        lists(
-            &[
-                all[0].clone(),
-                spelt("e\u{301}b", 1, 1, 0),
-                spelt("\u{feff}\u{e9}b", 1, 3, 0),
-                all[7].clone(),
-                ImageEditOp::Crop { left: 0, top: 0, width: 6, height: 3 },
-            ],
-            4,
+        (
+            false,
+            lists(
+                &[
+                    all[0].clone(),
+                    spelt("e\u{301}b", 1, 1, 0),
+                    spelt("\u{feff}\u{e9}b", 1, 3, 0),
+                    all[7].clone(),
+                    ImageEditOp::Crop { left: 0, top: 0, width: 6, height: 3 },
+                ],
+                4,
+            ),
         ),
+        // Letters of the photo's own colour: what is under a label is all it is read by.
+        (true, lists(&[all[0].clone(), all[7].clone(), white, text(4, 2, 0), text(4, 1, 0)], 4)),
     ] {
         let letter = |one: &Seen| match one {
             Seen::Mark(words, u, _, _) if words != "box" => Some((words.clone(), *u)),
@@ -485,11 +507,10 @@ fn nothing_in_plain_sight_is_hidden_without_asking() {
         let pictures: Vec<_> = lists
             .iter()
             .map(|list| {
-                let picture = played(width, height, list);
+                let picture = played(width, height, list, dark);
                 let read: HashSet<_> =
-                    picture.iter().filter_map(|(seen, _)| letter(seen.as_ref()?)).collect();
-                let under: HashSet<_> =
-                    picture.iter().flat_map(|(_, hidden)| hidden).filter_map(letter).collect();
+                    picture.iter().filter(|at| at.read).filter_map(|at| letter(at.seen.as_ref()?)).collect();
+                let under: HashSet<_> = picture.iter().flat_map(|at| &at.hidden).filter_map(letter).collect();
                 (picture, read, under)
             })
             .collect();
@@ -500,18 +521,20 @@ fn nothing_in_plain_sight_is_hidden_without_asking() {
                 continue;
             }
             for (saved, (before, could, _)) in lists.iter().zip(&pictures) {
-                let gone = before.iter().zip(after).any(|((was, _), (is, hidden))| {
-                    was.as_ref().is_some_and(|was| is.as_ref() != Some(was) && hidden.contains(was))
+                let pixels = || before.iter().zip(after);
+                let gone = pixels().any(|(was, is)| {
+                    was.seen
+                        .as_ref()
+                        .is_some_and(|seen| is.seen.as_ref() != Some(seen) && is.hidden.contains(seen))
                 });
                 let copies = |hidden: &[Seen], of: &Seen| hidden.iter().filter(|one| *one == of).count();
-                let more = before.iter().zip(after).any(|((_, had), (_, has))| {
-                    has.iter().any(|one| *one != Seen::Photo && copies(has, one) > copies(had, one))
+                let more = pixels().any(|(had, has)| {
+                    let grown = |one: &&Seen| copies(&has.hidden, one) > copies(&had.hidden, one);
+                    has.hidden.iter().any(|one| *one != Seen::Photo && grown(&one))
                 });
                 let lost = under.iter().any(|one| could.contains(one) && !can.contains(one));
                 let changed = !under.is_empty()
-                    && before.iter().zip(after).any(|((was, _), (is, _))| {
-                        was.as_ref().is_some_and(|was| letter(was).is_some() && is.as_ref() != Some(was))
-                    });
+                    && pixels().any(|(was, is)| was.read && !(is.read && is.seen == was.seen));
                 let inks = [Some(ink); 4];
                 let asks = hides_more(width, height, (saved, &inks), (now, &inks), &mut 0);
                 assert!(

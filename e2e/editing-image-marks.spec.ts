@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import Vips from 'wasm-vips';
 import { earlierVersions } from './editing';
 import {
@@ -98,7 +98,7 @@ test.beforeAll(async ({ browser }) => {
     vips = await Vips();
     page = await browser.newPage();
     await registerAccount(page);
-    const files = ['text', 'move', 'look', 'keys', 'order', 'undo', 'long', 'small'].map(
+    const files = ['text', 'move', 'look', 'keys', 'order', 'undo', 'long', 'small', 'held'].map(
         (name) => ({
             name: `${name}.png`,
             mimeType: 'image/png',
@@ -425,6 +425,57 @@ test('a size, a colour and a turn are each undone alone, and a key in the middle
     await expect.poll(names).toEqual([]);
     await page.keyboard.press('ControlOrMeta+Shift+z');
     await expect.poll(names).toEqual(['Highlight, yellow']);
+    await discard();
+});
+
+test('a colour and a size picked while a finger holds the mark keep where it has it, and Undo takes each back alone', async () => {
+    await edit('held.png');
+    await tool('Box');
+    await drag(page, [0.2, 0.2], [0.4, 0.4]);
+    const place = () => mark('Box, red').getAttribute('style');
+    const before = await place();
+    await page.mouse.move(...(await at([0.2, 0.3])));
+    await page.mouse.down();
+    await page.mouse.move(...(await at([0.5, 0.6])), { steps: 4 });
+    // Another finger: the mouse is down on the box throughout.
+    const press = (button: Locator) => button.evaluate((element: HTMLElement) => element.click());
+    await press(page.getByRole('button', { name: 'Colour', exact: true }));
+    await press(page.getByRole('button', { name: 'Blue', exact: true }));
+    await page.mouse.up();
+    await page.keyboard.press('Escape');
+    await expect.poll(names).toEqual(['Box, blue']);
+    const moved = await mark('Box, blue').getAttribute('style');
+    expect(moved).not.toBe(before);
+    await stage(page).press('ControlOrMeta+z');
+    await expect.poll(names).toEqual(['Box, red']);
+    expect(await place()).toBe(moved);
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect.poll(place).toBe(before);
+    await discard();
+});
+
+test('a paste into a label with little room takes what fits, and never the end of what was there', async () => {
+    await edit('held.png');
+    await tool('Text');
+    await page.mouse.click(...(await at([0.1, 0.5])));
+    const field = page.getByRole('textbox', { name: 'Text', exact: true });
+    const there = `${'x'.repeat(498)}z`;
+    await field.fill(there);
+    const paste = (text: string) =>
+        field.evaluate((element: HTMLTextAreaElement, put) => {
+            element.setSelectionRange(0, 0);
+            document.execCommand('insertText', false, put);
+        }, text);
+    const caret = () => field.evaluate((element: HTMLTextAreaElement) => element.selectionStart);
+    await paste('0123456789');
+    await expect(field).toHaveValue(`0${there}`);
+    // After what was taken, where the next letter goes.
+    expect(await caret()).toBe(1);
+    // Full: nothing more, and the field shows none of it.
+    await paste('no');
+    await expect(field).toHaveValue(`0${there}`);
+    expect(await caret()).toBe(0);
+    await page.keyboard.press('Escape');
     await discard();
 });
 
