@@ -1,0 +1,111 @@
+apps/android/AGENTS.md
+  s_c60e24772e04af::t_cc72045271cf08 412,416
+apps/android/app/src/androidTest/kotlin/com/hushos/app/ImageEditDeviceTest.kt
+  s_c60e24772e04af::t_64b61e55b08a25 99-100,124-125,341-360
+apps/android/app/src/androidTest/kotlin/com/hushos/app/ImageGestureDeviceTest.kt
+  s_c60e24772e04af::t_63108e97ceecca 1-78
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageEditing.kt
+  s_90f2a43de762c7::t_c7a7558bbb144a 241-243
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageMarking.kt
+  s_c60e24772e04af::t_bc4ae889462784 12,22,76-78,80-87,242-253,495-496
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageRender.kt
+  s_7a2a564c7675b2::t_8db601f50cb1e1 212,326-333
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageStage.kt
+  s_7a2a564c7675b2::t_576ccfbedd65f6 156,171-214,282-285
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageEditingTest.kt
+  s_90f2a43de762c7::t_399b298865e8fe 104,107,109,111-112,114
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageMarkingTest.kt
+  s_c60e24772e04af::t_5934151c12994a 332-393
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_20bd18b860ee0b 277
+apps/ios/App/Viewers/ImageStage.swift
+  s_90f2a43de762c7::t_fa992107dace5f 49-53,208-211,251-252
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_14c9498dfff117::t_5479e94877007c 284-287,577-578
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageMarking.swift
+  s_6e39f3e5a9b227::t_7f8068b123101a 230-247,515-516
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageMarks.swift
+  s_6e39f3e5a9b227::t_0e140ec64235ae 267-269,272-277
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageEditingTests.swift
+  s_90f2a43de762c7::t_e0ae9a4bbaa79c 490,496,498-500
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageMarkingTests.swift
+  s_c60e24772e04af::t_420b0818d7a582 274-322,390-412
+apps/web/src/lib/images/edit-history.ts
+  s_c60e24772e04af::t_bf21bb445dcd4f 2,67-70,72,76-86
+apps/web/src/lib/images/edit-marks.test.ts
+  s_c60e24772e04af::t_cb3d238c247734 79,192-193,390-405
+apps/web/src/lib/images/edit-marks.ts
+  s_c60e24772e04af::t_c928fc33fece47 1049-1056,1087-1094,1096-1158,1162-1163,1249,1251-1263,1268,1271-1281
+apps/web/src/lib/images/edit-screen.ts
+  s_c60e24772e04af::t_9da4287ef01a08 131-132,135-136,141-142
+apps/web/src/lib/images/engine.ts
+  s_c60e24772e04af::t_e4642159c24d08 903-906,908-920
+crates/hushos-core/src/lib.rs
+  s_90f2a43de762c7::t_6a3581ccb9fd9a 83,85
+crates/hushos-core/src/tools/image_edit/tests.rs
+  s_c60e24772e04af::t_35b8c2ed8e706b 111
+crates/hushos-core/src/tools/image_marks.rs
+  s_90f2a43de762c7::t_77ee2ac0f59650 492-504,532,598-602,611,613,616,664-701,1170-1178,1186-1187,1195-1196,1198,1205-1206,1228-1231,1233-1273,1278,1325-1361,1365,1456-1461
+crates/hushos-core/src/tools/image_marks/tests.rs
+  s_90f2a43de762c7::t_136f884b541cd9 4-5,135-155,308,313,318,322,332,375-376,407-413,430-431,435,460-487,490-497,500,536
+docs/editing-design.md
+  s_c60e24772e04af::t_e15b6f6bfed7b3 275,281-282
+e2e/editing-image-marks.spec.ts
+  s_c60e24772e04af::t_09ff22f7894902 18,101-107,352-358,464-528
+e2e/fixtures/images/edit/edit.json
+  s_c60e24772e04af::t_cab5d596b0289d 6812-6895,7049-7117
+e2e/fixtures/images/edit/make.py
+  s_c60e24772e04af::t_e6a779217a47ac 429-452,480-481,630-634,646-648
+e2e/fixtures/images/edit/marks.json
+  s_c60e24772e04af::t_6b35f95f8bd430 205-261
+e2e/fixtures/images/edit/marks.py
+  s_c60e24772e04af::t_e1545a9c46e856 396,414,448-459,471-474
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7893d61488686b76300e04796ce2a70dcadbb227",
+  "prompts": {},
+  "sessions": {
+    "s_14c9498dfff117": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3e8fe916-bb4b-4c19-839f-9d79a2b9c995",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_6e39f3e5a9b227": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "21933cf1-d340-4c81-aa40-168a61e83416",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_7a2a564c7675b2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "84730de8-080d-4058-9aaf-b78c40f68506",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_90f2a43de762c7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23787-24e2-7731-8998-7f7000a40089",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
