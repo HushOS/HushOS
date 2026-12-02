@@ -1,0 +1,61 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_c60e24772e04af::t_fc84765254cedc 253-255
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_c60e24772e04af::t_a97cf3e4dd9340 815-819
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyCopyVersionsTest.kt
+  s_c60e24772e04af::t_366285f999e5d7 53-54,75-77,79,81-82,220-222,246-247,249-251
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_c60e24772e04af::t_3bd89363ec579a 170-173
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_c60e24772e04af::t_d246bcbc9a818a 102,109-111,116-117,124,140-142,144-145,155,160-162,169
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Contacts.swift
+  s_c60e24772e04af::t_bb44c8b5d7af8c 319-321
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageEditingTests.swift
+  s_c60e24772e04af::t_b0d024cccd5767 786-795
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_c60e24772e04af::t_e139a27d3a9c21 1800-1802,1807-1809
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWriteTests.swift
+  s_c60e24772e04af::t_b7f05a8e3d80b7 1305-1308
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/VersionGrantTests.swift
+  s_c60e24772e04af::t_08cad679d58791 64-68,118-119,125-128,140,156
+apps/web/src/lib/images/animation.ts
+  s_c60e24772e04af::t_a3da0ae6b8ebb1 76-91,93-96,101-102,104-105
+apps/web/src/lib/images/clean-copy.test.ts
+  s_c60e24772e04af::t_fc0b17228097b4 44-46,66,212,471-485
+apps/web/src/lib/images/edit-save.test.ts
+  s_c60e24772e04af::t_bba065743cdf09 182-186,203,390-405
+apps/web/src/lib/images/edit-save.ts
+  s_c60e24772e04af::t_4f195ca6a5a37e 122-126,128-130
+apps/web/src/lib/images/motion.test.ts
+  s_c60e24772e04af::t_89a6b4b7093c8d 80-99
+docs/editing-design.md
+  s_c60e24772e04af::t_374dc669caebd0 302,304
+e2e/fixtures/images/edit/make.py
+  s_c60e24772e04af::t_b36a9e3b5cd37a 31
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/VersionGrantRoutesTest.kt
+  s_7d962ec3619721::t_b493cc11a0c4ba 25-26,33,61-69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "517ec51b5f816fa46980729322f723e2c5765125",
+  "prompts": {},
+  "sessions": {
+    "s_7d962ec3619721": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad0088410735ef7ae",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
