@@ -295,11 +295,14 @@ pub fn image_has_location(bytes: Vec<u8>) -> bool {
 pub(crate) fn location_in(bytes: &[u8]) -> bool {
     // The EXIF block whole, however large (a PNG's or WebP's isn't held to a JPEG segment), as long
     // as it starts as TIFF does; its directories are walked within it.
-    crate::tools::image_convert::exif_block(bytes).is_some_and(|tiff| {
-        tiff.len() >= 8 && (tiff.starts_with(b"II*\0") || tiff.starts_with(b"MM\0*")) && tiff_has_gps(&tiff)
-    }) || xmp_location(bytes)
-        || jpeg_iptc_location(bytes)
-        || png_unread_metadata(bytes)
+    crate::tools::image_convert::exif_block(bytes)
+        .is_some_and(|tiff| crate::tools::image_convert::is_tiff(&tiff) && tiff_has_gps(&tiff))
+        || location_beside_exif(bytes)
+}
+
+/// The places besides EXIF a location may be in: XMP, a JPEG's IPTC, a PNG's text this doesn't read.
+pub(crate) fn location_beside_exif(bytes: &[u8]) -> bool {
+    xmp_location(bytes) || jpeg_iptc_location(bytes) || png_unread_metadata(bytes)
 }
 
 /// An XMP packet: its x:xmpmeta wrapper's namespace, or RDF's, by URI (prefixes are only aliases).

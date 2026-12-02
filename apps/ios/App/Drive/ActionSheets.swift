@@ -541,6 +541,8 @@ struct InfoSheet: View {
     @State private var step: ContactStep?
     /* The same for a family's member: the family's check, as its page opens it. */
     @State private var familyCheck: DriveStore.FamilyMemberCheck?
+    /* Its photo's details, over Info. Beside the list, Info follows the selection: another item or version starts without them. */
+    @State private var photo = false
 
     private func dismiss() {
         if let close { close() } else { dismissSheet() }
@@ -617,12 +619,20 @@ struct InfoSheet: View {
                         sentence("Tags", value: tags.map(\.name).joined(separator: ", "), chevron: false).alpineRow()
                     }
                 }
+                if !item.isFolder, item.node.currentVersion != nil, PhotoDetails.offered(name: item.name, mime: item.metadata.mime) {
+                    // Nothing of the file is read before this is opened.
+                    Section {
+                        Button { photo = true } label: { link(PhotoDetails.title, value: Text(verbatim: "")) }.alpineRow()
+                    }
+                }
             }
             .listStyle(.insetGrouped)
             .alpineGrouped()
             .navigationTitle("Info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .navigationDestination(isPresented: $photo) { PhotoDetailsView(item: item) }
+            .onChange(of: "\(item.node.workspaceId)/\(item.id)/\(item.node.currentVersion?.id ?? "")") { _, _ in photo = false }
             .contactSteps($step) { Task { await store.refreshSigners() } }
             .sheet(item: $familyCheck) { check in
                 MemberCheckSheet(check: check.check, summary: check.summary, me: check.me, organizer: check.organizer,

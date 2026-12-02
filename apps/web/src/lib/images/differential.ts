@@ -8,6 +8,7 @@ import { heifExtras } from './heif';
 import { heifWith } from './heif.testkit';
 import { editExif } from './details';
 import { hasLocation } from './location';
+import { readPhotoInfo } from './photo-info';
 
 /*
  * The web's HEIF reader (heif.ts) against the core's (`image_exif` in
@@ -23,7 +24,8 @@ import { hasLocation } from './location';
  * (location.ts) against the core's `image_has_location` (the `image_location` verdict), on the
  * editor's fixtures (e2e/fixtures/images/edit and its location/ folder) and edits of them.
  * `--target details` the EXIF an edit keeps: the web's `editExif` (details.ts) against the core's
- * `image_edit_exif` (the `image_details` verdict), on the details/ folder's photos and blocks.
+ * `image_edit_exif`, and what Info says of the same photo (photo-info.ts against `photo_info`; both the
+ * `image_details` verdict), on the details/ and info/ folders' photos and blocks.
  *
  * Inputs: the phone photo's HEIC and built files (collections whose Exif describes another
  * picture, extents past the end), the cargo-fuzz corpus (crates/hushos-core/fuzz/corpus/heif_exif,
@@ -71,14 +73,18 @@ const invert = args.includes('--invert');
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 
 /* The web's verdict: the same JSON as the core's `heif_exif` (`image_location`, `image_details`) verdict. */
-function web(bytes: Uint8Array) {
+async function web(bytes: Uint8Array) {
     if (asked === 'location') {
         const found = hasLocation(bytes);
         return { ok: true, out: { location: invert ? !found : found } };
     }
     if (asked === 'details') {
         const kept = editExif(bytes, 40, 30);
-        return { ok: true, out: { exif: kept && hex(invert ? kept.reverse() : kept) } };
+        const info = await readPhotoInfo({
+            size: bytes.length,
+            read: async (offset, length) => bytes.slice(offset, offset + length),
+        });
+        return { ok: true, out: { exif: kept && hex(invert ? kept.reverse() : kept), info } };
     }
     const block = heifExtras(bytes).exif;
     let tiff = block && block.length >= 6 ? block.subarray(6) : null;
@@ -173,12 +179,13 @@ const imageFiles = (dir: string) =>
     readdirSync(dir)
         .filter((name) => /\.(jpg|png|webp|heic)$/.test(name))
         .map((name) => new Uint8Array(readFileSync(join(dir, name))));
-/* The table's blocks (details.json), each as a JPEG's EXIF: small, so an edit lands in a directory. */
+/* The tables' blocks (details.json, info.json), each as a JPEG's EXIF: small, so an edit lands in a directory. */
 function detailBlocks() {
-    const table = JSON.parse(readFileSync(join(editFixtures, 'details/details.json'), 'utf8')) as {
-        blocks: { tiff: string; png?: boolean }[];
-    };
-    return table.blocks
+    type Table = { blocks: { tiff: string; png?: boolean }[] };
+    const blocks = ['details/details.json', '../info/info.json'].flatMap(
+        (name) => (JSON.parse(readFileSync(join(editFixtures, name), 'utf8')) as Table).blocks,
+    );
+    return blocks
         .filter((row) => !row.png)
         .map((row) => {
             const tiff = Buffer.from(row.tiff, 'hex');
@@ -191,7 +198,9 @@ const seeds = {
     location: () => [...imageFiles(editFixtures), ...imageFiles(join(editFixtures, 'location'))],
     details: () => [
         ...imageFiles(join(editFixtures, 'details')),
+        ...imageFiles(join(editFixtures, '../info')),
         new Uint8Array(readFileSync(join(editFixtures, 'photo.heic'))),
+        new Uint8Array(readFileSync(fixture)),
         ...detailBlocks(),
     ],
     heif: () => [
@@ -224,7 +233,7 @@ async function compare(bytes: Uint8Array) {
     const name = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
     try {
         theirs = await rust(bytes);
-        ours = web(bytes);
+        ours = await web(bytes);
     } catch (error) {
         mkdirSync(artifacts, { recursive: true });
         writeFileSync(join(artifacts, `${name}.heic`), bytes);

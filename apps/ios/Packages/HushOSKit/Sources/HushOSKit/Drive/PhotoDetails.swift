@@ -1,0 +1,111 @@
+import Foundation
+import HushOSCore
+
+/*
+ * Photo details in Info (docs/editing-design.md, "As built: photo details in Info"): what a JPEG, PNG, WebP or HEIC says of
+ * itself, read by the core (photo_info) by range, from the copy this phone keeps when there is one. Nothing is read before
+ * the row that opens them is pressed, and nothing of it is kept: the screen holds the answer, and it goes with the screen.
+ */
+public enum PhotoDetails {
+    public static let title = "Photo details"
+    public static let none = "No photo details."
+    public static let noOther = "No other photo details."
+    public static let unreadPlace = "This photo may hold a location HushOS can’t read"
+    public static let failed = "Photo details couldn’t be read."
+    public static let openInMaps = "Open in Maps"
+    public static let copyLocation = "Copy location"
+    public static let copiedLocation = "Location copied"
+
+    private static let types: Set<String> = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]
+    private static let extensions: Set<String> = ["jpg", "jpeg", "jpe", "png", "webp", "heic", "heif"]
+
+    /* Whether Info offers them: a kind the core reads, by its type or else its name (the web's editableImage). */
+    public static func offered(name: String, mime: String?) -> Bool {
+        let mime = mime?.lowercased()
+        if let mime, types.contains(mime) { return true }
+        if let mime, mime.hasPrefix("image/"), mime != "image/jpg" { return false }
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return false }
+        return extensions.contains(name[name.index(after: dot)...].lowercased())
+    }
+
+    public struct Row: Equatable, Identifiable, Sendable {
+        public let label: String
+        public let value: String
+        public var id: String { label }
+    }
+
+    /* Only what the photo has, in the web's order. */
+    public static func rows(_ info: PhotoInfo, locale: Locale = .current) -> [Row] {
+        let size = info.width.flatMap { width in info.height.map { "\(width) × \($0)" } }
+        return [("Taken", info.taken.flatMap { taken($0, offset: info.takenOffset, locale: locale) }), ("Camera", info.camera), ("Lens", info.lens),
+                ("Exposure", info.exposure), ("Dimensions", size), ("Software", info.software), ("Author", info.author),
+                ("Copyright", info.copyright), ("Caption", info.caption)]
+            .compactMap { label, value in value.map { Row(label: label, value: $0) } }
+    }
+
+    /* What stands under the rows when the photo says nothing of itself: every image has a size. */
+    public static func empty(_ info: PhotoInfo, rows: [Row]) -> String? {
+        guard info.place == .none, rows.allSatisfy({ $0.label == "Dimensions" }) else { return nil }
+        return rows.isEmpty ? none : noOther
+    }
+
+    /*
+     * "30 Nov 2026, 16:20 (UTC+01:00)": the photo's own local time, never this phone's, with its offset when it has one. The
+     * day as every date in the app, the time as the phone's own clock.
+     */
+    static func taken(_ written: String, offset: String?, locale: Locale) -> String? {
+        let utc = TimeZone(secondsFromGMT: 0)!
+        guard let at = try? Date(written, strategy: .iso8601.year().month().day().dateSeparator(.dash).dateTimeSeparator(.standard).time(includingFractionalSeconds: false)) else { return nil }
+        var day = Date.FormatStyle.dateTime.day().month(.abbreviated).year().locale(Locale(identifier: "en_GB"))
+        day.timeZone = utc
+        var time = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale)
+        time.timeZone = utc
+        return "\(at.formatted(day)), \(at.formatted(time))" + (offset.map { " (UTC\($0))" } ?? "")
+    }
+
+    /*
+     * Apple Maps at a place, with a pin. Nil outside the earth: built from the core's checked numbers, never from text out of
+     * the file. Nothing is asked of Maps before this is opened.
+     */
+    public static func mapsAddress(latitudeE6: Int32, longitudeE6: Int32) -> URL? {
+        guard photoMapAddress(latitudeE6: latitudeE6, longitudeE6: longitudeE6) != nil else { return nil }
+        let at = photoCoordinates(latitudeE6: latitudeE6, longitudeE6: longitudeE6).replacingOccurrences(of: " ", with: "")
+        return URL(string: "https://maps.apple.com/?ll=\(at)&q=\(at)")
+    }
+}
+
+extension Vault {
+    /*
+     * What `item`'s current version says of itself. The task cancelled (the screen closed, the session ended) stops the read
+     * and lets go of what it fetched.
+     */
+    public func photoInfo(of item: Opened) async throws -> PhotoInfo {
+        let control = RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil)
+        defer { control.finish() }
+        // A family folder's file is read only through the family's ledger (openVersion asks it), never from a copy kept before.
+        if !isFamilyWorkspace(item.node.workspaceId), let url = Offline.localCopy(of: item), let copy = try? KeptCopy(url: url) {
+            return try await Self.reading(control) { try photoInfoLocal(source: copy, control: control) }
+        }
+        let refusals = SessionRefusals()
+        let reader = try await toolReader(item, control: control, refusals: refusals)
+        do {
+            return try await Self.reading(control) { try HushOSCore.photoInfo(reader: reader) }
+        } catch {
+            if let refused = refusals.refused { throw refused }
+            throw error
+        }
+    }
+
+    /* On a thread of its own: the core's reads wait on the network or the disk, never on the cooperative pool. */
+    static func reading(_ control: RunControl, _ read: @escaping @Sendable () throws -> PhotoInfo) async throws -> PhotoInfo {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<PhotoInfo, Error>) in
+                let thread = Thread { done.resume(with: Result { try read() }) }
+                thread.stackSize = 8 << 20
+                thread.start()
+            }
+        } onCancel: {
+            control.cancel()
+        }
+    }
+}

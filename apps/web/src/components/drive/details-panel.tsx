@@ -2,7 +2,7 @@ import { contentSize, tagsOf, type DriveNode } from '@hushos/drive/client';
 import { integrityIssues, type IntegrityIssue } from '@hushos/drive/trust';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDownIcon, DownloadIcon, PackageIcon, XIcon } from 'lucide-react';
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { CopyValue } from '@/components/shared/copy-value';
 import { AccessCell, useAccessIndex } from '@/components/drive/sharing/access';
 import {
@@ -13,6 +13,7 @@ import {
     useSignerNames,
 } from '@/components/drive/sharing/unverified-mark';
 import { useFamilyArea } from '@/components/drive/family-area';
+import { Fact } from '@/components/drive/fact';
 import { FileMark } from '@/components/drive/file-mark';
 import { TagStamps } from '@/components/drive/tags/tag-stamp';
 import { Button } from '@/components/ui/button';
@@ -35,6 +36,7 @@ import {
     formatWhen,
     type driveClient,
 } from '@/lib/drive/drive';
+import { editableImage } from '@/lib/images/editable';
 import { extensionOf } from '@/lib/viewers/previews';
 import { saveSealedCopy } from '@/lib/drive/sealed-copy';
 import { useSharpImage } from '@/lib/viewers/sharp-image';
@@ -52,6 +54,10 @@ import { useThumbnail } from '@/lib/viewers/thumbnails';
  * The same content is a panel docked beside the list on a wide screen and a
  * dialog on a narrow one (see info-dialog.tsx).
  */
+
+const PhotoDetails = lazy(() =>
+    import('@/components/drive/photo-details').then((m) => ({ default: m.PhotoDetails })),
+);
 
 type Keys = Awaited<ReturnType<typeof driveClient.exportKeys>>;
 
@@ -121,16 +127,6 @@ function typeOf(node: DriveNode) {
     return extension ? `${extension.toUpperCase()} file` : 'File';
 }
 
-/* An everyday fact: the label on the left, the value beside it. */
-function Fact({ label, children }: { label: string; children: ReactNode }) {
-    return (
-        <>
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className="min-w-0 tabular-nums wrap-anywhere">{children}</dd>
-        </>
-    );
-}
-
 const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /*
@@ -185,13 +181,31 @@ function Technical({
     );
 }
 
-/* A closed section for what most people never need. */
-function Fold({ title, name, children }: { title: string; name: string; children: ReactNode }) {
+/* A closed section for what most people never need, or not each time they open Info. */
+function Fold({
+    title,
+    name,
+    experts = true,
+    onToggle,
+    children,
+}: {
+    title: string;
+    name: string;
+    experts?: boolean;
+    onToggle?: (open: boolean) => void;
+    children: ReactNode;
+}) {
     return (
-        <details data-info={name} className="group border-b border-rule last:border-b-0">
+        <details
+            data-info={name}
+            onToggle={(event) => onToggle?.(event.currentTarget.open)}
+            className="group border-b border-rule last:border-b-0"
+        >
             <summary className="flex h-11 cursor-pointer list-none items-center gap-2 px-3 text-sm font-semibold select-none [&::-webkit-details-marker]:hidden">
                 <span className="flex-1">{title}</span>
-                <span className="text-xs font-normal text-muted-foreground">For experts</span>
+                {experts && (
+                    <span className="text-xs font-normal text-muted-foreground">For experts</span>
+                )}
                 <ChevronDownIcon
                     aria-hidden="true"
                     className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
@@ -199,6 +213,23 @@ function Fold({ title, name, children }: { title: string; name: string; children
             </summary>
             <div className="flex flex-col gap-3 border-t border-rule p-3">{children}</div>
         </details>
+    );
+}
+
+/*
+ * Photo details: the one section that reads the file, so nothing of it is fetched before it is opened.
+ * Keyed by version where it is used: another item starts closed.
+ */
+function PhotoFold({ node }: { node: DriveNode }) {
+    const [open, setOpen] = useState(false);
+    return (
+        <Fold title="Photo details" name="photo" experts={false} onToggle={setOpen}>
+            {open && (
+                <Suspense fallback={null}>
+                    <PhotoDetails node={node} />
+                </Suspense>
+            )}
+        </Fold>
     );
 }
 
@@ -518,6 +549,7 @@ export function ItemDetails({
                 </p>
             ))}
             <div className="rounded-xl border border-rule">
+                {editableImage(node) && <PhotoFold key={version?.id} node={node} />}
                 <Fold title="Keep your own copy" name="own-copy">
                     <OwnCopy key={node.id} node={node} />
                 </Fold>

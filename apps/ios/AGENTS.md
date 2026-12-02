@@ -357,6 +357,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 ### Info beside the list
 
 - Info (`DriveStore.infoBeside`, HushOSKit's `InfoFollow`) follows the vault's rows, never the lists' caches.
+- Photo details (HushOSKit's `PhotoDetails`, `Vault.photoInfo`; `PhotoDetailsView`), one row in Info: read by the core by range only once opened, cancelled when the screen goes, held in the screen's state alone. A family folder's file is never read from a kept copy there.
 - `Vault.standing(of:)` walks the item's folders in its own workspace and says one of:
     - live;
     - held: trashed, or a trashed folder above it;

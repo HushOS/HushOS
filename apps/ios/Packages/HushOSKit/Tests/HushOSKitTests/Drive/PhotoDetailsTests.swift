@@ -1,0 +1,105 @@
+import Foundation
+import HushOSCore
+import Testing
+@testable import HushOSKit
+
+/*
+ * Photo details in Info: what the screen says of a photo the core read, the photo's own time never shifted to this phone's,
+ * and Apple Maps opened only at the checked numbers. What the core says of each photo is its own test's (photo_info.rs
+ * against info.json).
+ */
+@Suite struct PhotoDetailsTests {
+    private static let info = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../../../../../../e2e/fixtures/images/info/info.json").standardizedFileURL
+
+    private func info(taken: String? = nil, offset: String? = nil, width: UInt32? = 96, place: PhotoPlace = .none) -> PhotoInfo {
+        PhotoInfo(taken: taken, takenOffset: offset, camera: nil, lens: nil, exposure: nil, width: width, height: 64, software: nil, author: nil,
+                  copyright: nil, caption: nil, place: place)
+    }
+
+    @Test func thePhotosOwnTimeIsNeverShifted() {
+        let zone = NSTimeZone.default
+        defer { NSTimeZone.default = zone }
+        NSTimeZone.default = TimeZone(identifier: "Asia/Tokyo")!
+        let gb = Locale(identifier: "en_GB")
+        #expect(PhotoDetails.rows(info(taken: "2026-11-30T16:20:05", offset: "+01:00"), locale: gb).first
+            == .init(label: "Taken", value: "30 Nov 2026, 16:20 (UTC+01:00)"))
+        #expect(PhotoDetails.rows(info(taken: "2026-11-30T23:59:59"), locale: gb).first?.value == "30 Nov 2026, 23:59")
+        #expect(PhotoDetails.rows(info(taken: "soon"), locale: gb).map(\.label) == ["Dimensions"])
+    }
+
+    @Test func aPhotoThatSaysNothingSaysSo() {
+        let bare = info()
+        #expect(PhotoDetails.empty(bare, rows: PhotoDetails.rows(bare)) == PhotoDetails.noOther)
+        let nothing = info(width: nil)
+        #expect(PhotoDetails.empty(nothing, rows: PhotoDetails.rows(nothing)) == PhotoDetails.none)
+        // A place it can't read is something said: never "No photo details".
+        let unread = info(place: .unread)
+        #expect(PhotoDetails.empty(unread, rows: PhotoDetails.rows(unread)) == nil)
+    }
+
+    @Test func itIsOfferedForTheKindsTheWebOffersItFor() throws {
+        struct Table: Decodable {
+            struct Kind: Decodable { let name: String; let mime: String?; let photo: Bool }
+            let kinds: [Kind]
+        }
+        let kinds = try JSONDecoder().decode(Table.self, from: Data(contentsOf: Self.info)).kinds
+        #expect(!kinds.isEmpty)
+        for kind in kinds { #expect(PhotoDetails.offered(name: kind.name, mime: kind.mime) == kind.photo, "\(kind)") }
+    }
+
+    @Test func appleMapsOpensAtTheCheckedNumbers() {
+        #expect(PhotoDetails.mapsAddress(latitudeE6: 51_507_361, longitudeE6: -127_500)?.absoluteString
+            == "https://maps.apple.com/?ll=51.507361,-0.127500&q=51.507361,-0.127500")
+        #expect(PhotoDetails.mapsAddress(latitudeE6: 90_000_001, longitudeE6: 0) == nil)
+    }
+
+    /* The core's own read, past the file's address: it stops where it next asks, instead of reading on for nobody. */
+    @Test(.timeLimit(.minutes(1))) func aReadInTheCoreStopsWhenItIsLetGoOf() async throws {
+        let control = RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil)
+        let began = AsyncStream<Void>.makeStream()
+        let bare = info()
+        let reading = Task {
+            try await Vault.reading(control) {
+                began.continuation.yield()
+                for _ in 0..<2_000 {
+                    try control.progress()
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+                return bare
+            }
+        }
+        for await _ in began.stream { break }
+        reading.cancel()
+        let answer = await reading.result
+        #expect(throws: (any Error).self) { try answer.get() }
+    }
+}
+
+extension OnFakeDrive {
+    @Suite(.timeLimit(.minutes(1))) struct PhotoDetailsReadTests {
+        /* Info closed or the session ended with the read on its way: it ends at once, with nothing. */
+        @Test func aReadLetGoOfEndsWithNothing() async throws {
+            let server = try FakeDrive()
+            let vault = try await CompressWalkTests().readyVault(server)
+            _ = try await vault.listChildren(of: server.a)
+            let file = try await vault.resolve(server.f)
+            let asked = AsyncStream<Void>.makeStream()
+            let gate = DispatchSemaphore(value: 0)
+            server.intercept = { @Sendable method, parts, _ in
+                guard method == "GET", parts.last == "url" else { return nil }
+                asked.continuation.yield()
+                _ = gate.wait(timeout: .now() + 20)
+                return (500, ["message": "too late"])
+            }
+            let reading = Task { try await vault.photoInfo(of: file) }
+            for await _ in asked.stream { break }
+            let began = ContinuousClock.now
+            reading.cancel()
+            let answer = await reading.result
+            gate.signal()
+            #expect(throws: (any Error).self) { try answer.get() }
+            #expect(ContinuousClock.now - began < .seconds(10))
+        }
+    }
+}

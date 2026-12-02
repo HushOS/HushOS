@@ -259,13 +259,12 @@ export function pngUnreadMetadata(bytes: Uint8Array) {
     return false;
 }
 
+/* The places besides EXIF a location may be in: XMP, a JPEG's IPTC, a PNG's text this doesn't read. */
+export const locationBesideExif = (bytes: Uint8Array) =>
+    xmpLocation(bytes) || jpegIptcLocation(bytes) || pngUnreadMetadata(bytes);
+
 export function hasLocation(bytes: Uint8Array) {
     // The EXIF block whole, however large: its directories are walked within it.
     const tiff = exifBlock(bytes);
-    return (
-        (tiff !== null && tiffHasGps(tiff)) ||
-        xmpLocation(bytes) ||
-        jpegIptcLocation(bytes) ||
-        pngUnreadMetadata(bytes)
-    );
+    return (tiff !== null && tiffHasGps(tiff)) || locationBesideExif(bytes);
 }

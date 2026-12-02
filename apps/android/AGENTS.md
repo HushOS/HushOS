@@ -132,6 +132,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 - Info is the navigator's Supporting destination (`rememberSupportingPaneScaffoldNavigator<String>`, the item id; saved across configuration changes).
     - Beside the list while the directive has two partitions: expanded, or book posture, where the panes split at the hinge.
     - Otherwise `Main` draws `InfoSheet`.
+    - Photo details (`data/drive/PhotoDetails.kt`, `Vault.photoInfo`; `ui/drive/PhotoDetailsSheet.kt`), one row in Info, take its place once pressed: read by the core by range only then, the `RunControl` cancelled when they go or the session changes, held in the composition alone. The manifest's `queries` name `geo:`, so Open in Maps can say when no app takes it.
 - `ItemActions` hands Info to `LocalInfo` instead of drawing it. `Main`'s own sheets provide no `LocalInfo`.
 - Share and Tags from Info are `Main`'s `infoSheet`, so they survive a fold too.
 - Info closes only on a removal the server confirmed (`infoLookup`):

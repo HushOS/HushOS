@@ -310,7 +310,12 @@ pub(crate) fn exif_block(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
 /// A TIFF structure HushOS carries: within one APP1 segment, starting as TIFF does, with room for
 /// its header's first-directory offset (the web reads no shorter one).
 fn exif_fits(tiff: &[u8]) -> bool {
-    (8..=EXIF_MAX).contains(&tiff.len()) && (tiff.starts_with(b"II*\0") || tiff.starts_with(b"MM\0*"))
+    tiff.len() <= EXIF_MAX && is_tiff(tiff)
+}
+
+/// A block that starts as TIFF does, with its first directory's offset.
+pub(crate) fn is_tiff(block: &[u8]) -> bool {
+    block.len() >= 8 && (block.starts_with(b"II*\0") || block.starts_with(b"MM\0*"))
 }
 
 /// HEIF's Exif TIFF as `image_exif` reads it, before its orientation is set upright: the fuzz
@@ -415,7 +420,7 @@ fn jpeg_exif(bytes: &[u8]) -> Option<&[u8]> {
     None
 }
 
-fn png_chunks(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
+pub(crate) fn png_chunks(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
     let mut out = Vec::new();
     let mut at = 8;
     while at + 12 <= bytes.len() && out.len() < 4096 {
@@ -550,6 +555,27 @@ pub fn image_exif_resize(tiff: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
 /// HEIF's `Exif` item for the primary image: the one whose `cdsc` reference in `iref` names the
 /// item `pitm` names, so another picture's camera or place in a collection never comes along.
 fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {
+    let extents = heif_metadata(bytes, bytes.len() as u64)?.exif?;
+    let mut payload = Vec::new();
+    for (start, end) in extents {
+        payload.extend_from_slice(bytes.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)?);
+    }
+    let skip = read_be(&payload, 0, 4, payload.len())? as usize;
+    payload.get(4usize.checked_add(skip)?..).map(<[u8]>::to_vec)
+}
+
+/// Where a HEIF keeps its metadata: the spans of the file that hold the primary image's `Exif` item
+/// and every `mime` item (XMP), each in order.
+pub(crate) struct HeifMetadata {
+    pub exif: Option<Vec<(u64, u64)>>,
+    pub mime: Vec<Vec<(u64, u64)>>,
+    /// A `mime` item whose place couldn't be worked out, or past the bound.
+    pub lost: bool,
+}
+
+/// `bytes`: the file, or its part up to the end of `meta` (photo_info.rs reads no more at first);
+/// `size`: the whole file's, which every span lies within.
+pub(crate) fn heif_metadata(bytes: &[u8], size: u64) -> Option<HeifMetadata> {
     let top = heif_boxes(bytes, 0, bytes.len())?;
     let meta = top.iter().find(|b| &b.0 == b"meta")?;
     let inner = heif_boxes(bytes, meta.1 + 4, meta.2)?;
@@ -558,48 +584,61 @@ fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {
     let primary = read_be(bytes, pitm.1 + 4, if *bytes.get(pitm.1)? == 0 { 2 } else { 4 }, pitm.2)?;
     let iinf = get(b"iinf")?;
     let iloc = get(b"iloc")?;
-    let iref = get(b"iref")?;
+    let idat = get(b"idat");
     let version = *bytes.get(iinf.1)?;
-    let entries = heif_boxes(bytes, iinf.1 + 4 + if version == 0 { 2 } else { 4 }, iinf.2)?;
+    let entries_start = iinf.1 + 4 + if version == 0 { 2 } else { 4 };
+    if entries_start > iinf.2 {
+        return None;
+    }
+    let entries = heif_boxes(bytes, entries_start, iinf.2);
     let mut exif_items = Vec::new();
-    for infe in entries.iter().filter(|b| &b.0 == b"infe") {
-        let version = *bytes.get(infe.1)?;
+    let mut mime_items = Vec::new();
+    for &(_, start, end) in entries.iter().flatten().filter(|b| &b.0 == b"infe") {
+        // A full box: one that doesn't hold its fields names no item.
+        let version = read_be(bytes, start, 4, end).map_or(0, |fields| fields >> 24);
         if version < 2 {
             continue;
         }
         let width = if version == 2 { 2 } else { 4 };
-        let item = read_be(bytes, infe.1 + 4, width, infe.2)?;
-        let kind = bytes.get(infe.1 + 4 + width + 2..infe.1 + 4 + width + 6)?;
-        if kind == b"Exif" {
-            exif_items.push(item);
+        let item = read_be(bytes, start + 4, width, end);
+        let kind = read_be(bytes, start + 4 + width + 2, 4, end).map(|kind| (kind as u32).to_be_bytes());
+        match (item, kind.as_ref()) {
+            (Some(item), Some(b"Exif")) => exif_items.push(item),
+            (Some(item), Some(b"mime")) => mime_items.push(item),
+            _ => {}
         }
     }
-    // iref: a full box of references, each `from` item to `count` items, ids 16-bit (version 0) or 32.
-    let id_width = if *bytes.get(iref.1)? == 0 { 2 } else { 4 };
-    let id =
+    let spans = |id| heif_spans(bytes, iloc, idat, id, size);
+    let mime: Vec<_> = mime_items.iter().map(|&id| spans(id)).collect();
+    let exif = get(b"iref").and_then(|iref| {
+        // A full box of references, each `from` item to `count` items, ids 16-bit (version 0) or 32.
+        let id_width = if *bytes.get(iref.1)? == 0 { 2 } else { 4 };
         heif_boxes(bytes, iref.1 + 4, iref.2)?.into_iter().filter(|r| &r.0 == b"cdsc").find_map(|r| {
             let from = read_be(bytes, r.1, id_width, r.2)?;
             let count = read_be(bytes, r.1 + id_width, 2, r.2)? as usize;
             let describes_primary = (0..count)
                 .any(|i| read_be(bytes, r.1 + id_width + 2 + i * id_width, id_width, r.2) == Some(primary));
             (exif_items.contains(&from) && describes_primary).then_some(from)
-        })?;
-    let payload = heif_item(bytes, iloc, get(b"idat"), id)?;
-    let skip = read_be(&payload, 0, 4, payload.len())? as usize;
-    payload.get(4usize.checked_add(skip)?..).map(<[u8]>::to_vec)
+        })
+    });
+    Some(HeifMetadata {
+        exif: exif.and_then(spans),
+        lost: mime.iter().any(Option::is_none),
+        mime: mime.into_iter().flatten().collect(),
+    })
 }
 
-/// The largest `Exif` item read, as the web reads (heif.ts): carrying one on as it is
+/// The largest item read, as the web reads (heif.ts): carrying an `Exif` on as it is
 /// (`image_exif`) still takes only what fits a JPEG segment.
-const HEIF_EXIF_MAX: usize = 1024 * 1024;
+const HEIF_ITEM_MAX: u64 = 1024 * 1024;
 
 /// The most extents `iloc` may list across all its items: a table of zero-width fields could
 /// otherwise make millions of steps out of a few bytes.
 const HEIF_EXTENTS_MAX: u64 = 4096;
 
-type HeifBox = ([u8; 4], usize, usize);
+pub(crate) type HeifBox = ([u8; 4], usize, usize);
 
-fn heif_boxes(bytes: &[u8], start: usize, end: usize) -> Option<Vec<HeifBox>> {
+pub(crate) fn heif_boxes(bytes: &[u8], start: usize, end: usize) -> Option<Vec<HeifBox>> {
     let mut out = Vec::new();
     let mut at = start;
     while at < end {
@@ -623,7 +662,7 @@ fn heif_boxes(bytes: &[u8], start: usize, end: usize) -> Option<Vec<HeifBox>> {
     Some(out)
 }
 
-fn read_be(bytes: &[u8], at: usize, width: usize, end: usize) -> Option<u64> {
+pub(crate) fn read_be(bytes: &[u8], at: usize, width: usize, end: usize) -> Option<u64> {
     if width == 0 {
         return Some(0);
     }
@@ -633,7 +672,14 @@ fn read_be(bytes: &[u8], at: usize, width: usize, end: usize) -> Option<u64> {
     Some(bytes[at..at + width].iter().fold(0u64, |value, &byte| value << 8 | u64::from(byte)))
 }
 
-fn heif_item(bytes: &[u8], iloc: HeifBox, idat: Option<HeifBox>, id: u64) -> Option<Vec<u8>> {
+/// The spans of the file an item's data is in, from `iloc`: in the file itself, or in `idat`.
+fn heif_spans(
+    bytes: &[u8],
+    iloc: HeifBox,
+    idat: Option<HeifBox>,
+    id: u64,
+    size: u64,
+) -> Option<Vec<(u64, u64)>> {
     let version = *bytes.get(iloc.1)?;
     if version > 2 {
         return None;
@@ -692,18 +738,20 @@ fn heif_item(bytes: &[u8], iloc: HeifBox, idat: Option<HeifBox>, id: u64) -> Opt
             return None;
         }
         let (origin, limit) = match (method, idat) {
-            (0, _) => (0, bytes.len()),
-            (1, Some(idat)) => (idat.1, idat.2),
+            (0, _) => (0, size),
+            (1, Some(idat)) => (idat.1 as u64, idat.2 as u64),
             _ => return None,
         };
         let mut out = Vec::new();
+        let mut total = 0u64;
         for (offset, length) in parts {
-            let start = origin.checked_add(usize::try_from(offset).ok()?)?;
-            let stop = start.checked_add(usize::try_from(length).ok()?)?;
-            if stop > limit || out.len() + (stop - start) > HEIF_EXIF_MAX {
+            let start = offset.checked_add(origin)?;
+            let stop = start.checked_add(length)?;
+            total = total.checked_add(length)?;
+            if stop > limit || total > HEIF_ITEM_MAX {
                 return None;
             }
-            out.extend_from_slice(&bytes[start..stop]);
+            out.push((start, stop));
         }
         return Some(out);
     }

@@ -42,7 +42,9 @@ const IFD = 13;
  */
 type Kept = readonly [tag: number, kind: 'text' | 'whole' | 'ratio' | 'byte', size: number];
 
-const COPYRIGHT = 0x8298;
+export const COPYRIGHT = 0x8298;
+export const LATITUDE = 0x02;
+export const LONGITUDE = 0x04;
 const EXIF_POINTER = 0x8769;
 const GPS_POINTER = 0x8825;
 
@@ -64,6 +66,9 @@ const IMAGE: readonly Kept[] = [
     [0x013b, 'text', 1024], // Artist
     [COPYRIGHT, 'text', 1024],
 ];
+
+/* How the source's pixels are stored: read, never kept. */
+const ORIENTATION: readonly Kept[] = [[0x0112, 'whole', 1]];
 
 const CAMERA: readonly Kept[] = [
     [0x829a, 'ratio', 1], // ExposureTime
@@ -112,9 +117,9 @@ const CAMERA: readonly Kept[] = [
 const PLACE: readonly Kept[] = [
     [0x00, 'byte', 4], // GPSVersionID
     [0x01, 'text', 8], // GPSLatitudeRef
-    [0x02, 'ratio', 3], // GPSLatitude
+    [LATITUDE, 'ratio', 3],
     [0x03, 'text', 8], // GPSLongitudeRef
-    [0x04, 'ratio', 3], // GPSLongitude
+    [LONGITUDE, 'ratio', 3],
     [0x05, 'byte', 1], // GPSAltitudeRef
     [0x06, 'ratio', 1], // GPSAltitude
     [0x07, 'ratio', 3], // GPSTimeStamp
@@ -150,7 +155,7 @@ const NUMBERS = { byte: [BYTE], whole: [SHORT, LONG], ratio: [RATIONAL, SRATIONA
 type NumberType = (typeof NUMBERS)[keyof typeof NUMBERS][number];
 
 /* A listed tag's value, checked against the list; `type` is TIFF's. */
-type Value =
+export type Value =
     /*
      * Without its closing NUL; a copyright's two parts are parted by one. UTF8 only for one that isn't
      * all ASCII, from a field of that type: written as ASCII, a reader would take its bytes for Latin-1.
@@ -163,9 +168,17 @@ type Value =
 
 /*
  * What a photo says of itself: the listed tags of IFD0 (`image`), the Exif directory (`camera`) and
- * the GPS one (`place`), each in tag order.
+ * the GPS one (`place`), each in tag order, and how its pixels are stored (`orientation`, 1 to 8; 1
+ * when it doesn't say), which an edit never keeps: its pixels are upright.
  */
-type PhotoDetails = { image: Value[]; camera: Value[]; place: Value[] };
+export type PhotoDetails = {
+    image: Value[];
+    camera: Value[];
+    place: Value[];
+    orientation: number;
+    /* Its GPS directory has a latitude or a longitude that isn't as the list has it, so isn't in `place`. */
+    placeUnread: boolean;
+};
 
 const NOWHERE: Directory = { start: 0, end: 0, entries: [] };
 
@@ -295,12 +308,12 @@ class Block {
 const overlap = (a: Directory, b: Directory) => a.start < b.end && b.start < a.end;
 
 /*
- * A block's listed tags (`source` as `exifBlock` finds it), or null when it has none of them or can't
+ * A block's listed tags (`source` as `exifBlock` finds it; there may be none), or null when it can't
  * be read safely: a directory outside it, with more than 512 entries or overlapping another (a
  * cycle), or a block past 1 MiB. A value that isn't as the list has it (its type, its count, its
  * place in the block) is left out alone.
  */
-function readDetails(source: Uint8Array | null): PhotoDetails | null {
+export function readDetails(source: Uint8Array | null): PhotoDetails | null {
     if (!source || source.length > SOURCE_MAX) return null;
     try {
         const block = new Block(source);
@@ -312,9 +325,18 @@ function readDetails(source: Uint8Array | null): PhotoDetails | null {
         const image = block.keep(first, IMAGE);
         const camera = block.keep(exif, CAMERA);
         let place = block.keep(gps, PLACE);
+        const placeUnread = gps.entries.some(
+            ({ tag }) =>
+                (tag === LATITUDE || tag === LONGITUDE) &&
+                !place.some((value) => value.tag === tag),
+        );
+        const [stored] = block.keep(first, ORIENTATION);
+        const turned =
+            stored && 'numbers' in stored && stored.type === SHORT ? stored.numbers[0]! : 1;
         // A version alone says nothing of a place.
         if (place.every((value) => value.tag === 0)) place = [];
-        return image.length || camera.length || place.length ? { image, camera, place } : null;
+        const orientation = turned >= 1 && turned <= 8 ? turned : 1;
+        return { image, camera, place, orientation, placeUnread };
     } catch (error) {
         if (error instanceof Unreadable) return null;
         throw error;
@@ -361,7 +383,9 @@ const byTag = (a: Value, b: Value) => a.tag - b.tag;
  */
 export function keptExif(source: Uint8Array | null, width: number, height: number) {
     const details = readDetails(source);
-    return details && rebuilt(details, width, height);
+    if (!details) return null;
+    const { image, camera, place } = details;
+    return image.length || camera.length || place.length ? rebuilt(details, width, height) : null;
 }
 
 /* The same from the image's own bytes (the core's `image_edit_exif`). */
