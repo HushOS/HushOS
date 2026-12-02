@@ -1,0 +1,42 @@
+packages/drive/src/mirror.test.ts
+  s_6e39f3e5a9b227::t_cda1fa39b878f0 2,14-16,56-57,68,90-92,101,103,105-117,120,123-153
+  s_6e39f3e5a9b227::t_588cd6cdcb26ca 76,78-89
+packages/drive/src/client.ts
+  s_6e39f3e5a9b227::t_9e5f9cd321db8f 676-683,729-738,740,742-748,750-755,763-766,790,801,811,852-853,865,882,900-901
+  s_6e39f3e5a9b227::t_588cd6cdcb26ca 791-792,806
+  s_6e39f3e5a9b227::t_cda1fa39b878f0 851,854-858,2469
+packages/drive/src/client.test.ts
+  s_6e39f3e5a9b227::t_9e5f9cd321db8f 1063,1066-1067
+  s_6e39f3e5a9b227::t_588cd6cdcb26ca 1097-1124
+packages/drive/src/catalogue.ts
+  s_6e39f3e5a9b227::t_9e5f9cd321db8f 469-471,473,480-493
+packages/drive/src/client.catalogue.test.ts
+  s_6e39f3e5a9b227::t_1fae7bd4751ca8 460-471,473,477-481,484-490,496-498
+  s_6e39f3e5a9b227::t_9e5f9cd321db8f 491-495
+  s_6e39f3e5a9b227::t_c558419b58609b 87
+  s_6e39f3e5a9b227::t_cda1fa39b878f0 1-2,6,176,178,190-209,407,417-418,499-555,558,561-565,581
+packages/drive/src/mirror.ts
+  s_6e39f3e5a9b227::t_588cd6cdcb26ca 87-94,97
+  s_6e39f3e5a9b227::t_9e5f9cd321db8f 1,28-33,40,43-46,48-58,71,74-86,96,117-118,121,123,128-129,131-132,135-137,139,145,147-153,155,157,159-161,170,184,191-192,199,203-204,210-213,215-216,220-226
+  s_6e39f3e5a9b227::t_cda1fa39b878f0 25,27,67-70
+docs/client-design.md
+  s_6e39f3e5a9b227::t_c720c899743103 46,52,136
+docs/drive-design.md
+  s_6e39f3e5a9b227::t_927e12652bd8bf 365-366
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bfe8ca66d638f0a70fc7a8bd752d468098130fe0",
+  "prompts": {},
+  "sessions": {
+    "s_6e39f3e5a9b227": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "21933cf1-d340-4c81-aa40-168a61e83416",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
