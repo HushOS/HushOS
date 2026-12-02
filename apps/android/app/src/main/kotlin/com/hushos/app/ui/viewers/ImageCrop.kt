@@ -2,6 +2,7 @@ package com.hushos.app.ui.viewers
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -10,10 +11,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,12 +36,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -71,8 +77,13 @@ import kotlinx.coroutines.delay
 internal fun CropStage(edit: ImageEdit, crop: ImageCropping, modifier: Modifier) {
     val alpine = Alpine.colors
     val image = edit.shown
-    // A keyboard's Shift, as the window knows it: from its key alone, with the finger still, and gone with the window's focus.
+    /*
+     * A keyboard's Shift, from its key alone with the finger still: the window hears keys only while something in it has the
+     * focus, so the picture has it while the box is free (nothing else then wants them). Gone with the window's focus.
+     */
     val window = LocalWindowInfo.current
+    val keys = remember { FocusRequester() }
+    val free = crop.now.pick == CropPick.FREE
     LaunchedEffect(crop, window) { snapshotFlow { window.isWindowFocused && window.keyboardModifiers.isShiftPressed }.collect(crop::shift) }
     val focus = LocalFocusManager.current
     BoxWithConstraints(modifier.padding(AlpineSpace.S4), contentAlignment = Alignment.Center) {
@@ -89,9 +100,16 @@ internal fun CropStage(edit: ImageEdit, crop: ImageCropping, modifier: Modifier)
             val (right, bottom) = left + width.toDouble() to top + height.toDouble()
             listOf(left to top, right to top, right to bottom, left to bottom).map { (x, y) -> fit.toScreen(x, y) }
         }
-        val gestures = Modifier.pointerInput(crop, fit) {
+        LaunchedEffect(crop, free) { if (free) keys.requestFocus() }
+        val gestures = Modifier.pointerInput(crop) {
+            // A finger says it too, whoever has the focus.
+            awaitPointerEventScope { while (true) crop.shift(awaitPointerEvent(PointerEventPass.Initial).keyboardModifiers.isShiftPressed) }
+        }.pointerInput(crop, fit) {
             detectDragGestures(
-                onDragStart = { at ->
+                orientationLock = null,
+                // Where the finger came down, not where it had got to by the first frame after: a quick one would miss its corner.
+                onDragStart = { down, _, _ ->
+                    val at = down.position
                     val corners = corners()
                     val nearest = corners.indices.minBy { (corners[it] - at).getDistance() }
                     val handle = when {
@@ -103,7 +121,7 @@ internal fun CropStage(edit: ImageEdit, crop: ImageCropping, modifier: Modifier)
                     handle?.let { crop.grab(it, from.x, from.y) }
                 },
                 // The keyboard not before: the picture moves down as it goes, and would from under the finger.
-                onDragEnd = { crop.release(); focus.clearFocus() },
+                onDragEnd = { crop.release(); if (crop.now.pick == CropPick.CUSTOM) focus.clearFocus() },
                 onDragCancel = crop::release,
                 onDrag = { change, _ ->
                     change.consume()
@@ -112,7 +130,7 @@ internal fun CropStage(edit: ImageEdit, crop: ImageCropping, modifier: Modifier)
                 },
             )
         }
-        Canvas(Modifier.fillMaxSize().then(gestures).semantics { contentDescription = edit.target.name }) {
+        Canvas(Modifier.fillMaxSize().focusRequester(keys).focusable().then(gestures).semantics { contentDescription = edit.target.name }) {
             drawImage(image, dstOffset = IntOffset(fit.left.roundToInt(), fit.top.roundToInt()),
                 dstSize = IntSize(fit.width.roundToInt().coerceAtLeast(1), fit.height.roundToInt().coerceAtLeast(1)))
             val corners = corners()
@@ -124,6 +142,10 @@ internal fun CropStage(edit: ImageEdit, crop: ImageCropping, modifier: Modifier)
             drawRect(shade, Offset(br.x, tl.y), Size(fit.left + fit.width - br.x, br.y - tl.y))
             drawRect(Color.White, tl, Size(br.x - tl.x, br.y - tl.y), style = Stroke(2.dp.toPx()))
             for (corner in corners) drawCircle(Color.White, 8.dp.toPx(), corner)
+        }
+        // A corner at the picture's side is where the system's Back begins: there the finger is the box's.
+        Box(Modifier.fillMaxSize()) {
+            for (at in corners()) Box(Modifier.offset { IntOffset((at.x - reach).roundToInt(), (at.y - reach).roundToInt()) }.size(56.dp).systemGestureExclusion())
         }
     }
 }
