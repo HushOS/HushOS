@@ -184,9 +184,12 @@ class TableEditingTest {
         assertEquals(speed(48f), speed(-5000f), 0f)
     }
 
-    /* A column move past 8 MiB, as text or as the file a save would write, is refused: the app asks first. */
-    @Test fun everyColumnMoveFitsAsTheFixtureSays() {
-        val list = cases.getJSONArray("columnMoves")
+    /* A move past 8 MiB, as text or as the file a save would write, is refused: the app asks first. */
+    @Test fun everyColumnMoveFitsAsTheFixtureSays() = everyMoveFits("columnMoves", TableDocument::columnMoveFits, TableDocument::moveColumn)
+    @Test fun everyRowMoveFitsAsTheFixtureSays() = everyMoveFits("rowMoves", TableDocument::rowMoveFits, TableDocument::moveRow)
+
+    private fun everyMoveFits(section: String, asked: (TableDocument, UInt, UInt, TextFormat) -> Boolean, made: (TableDocument, UInt, UInt) -> TableChange?) {
+        val list = cases.getJSONArray(section)
         val verdicts = mutableSetOf<Boolean>()
         for (i in 0 until list.length()) {
             val case = list.getJSONObject(i)
@@ -202,9 +205,9 @@ class TableEditingTest {
             val dialect = TableDialect(",", "\"", ending("recordBreak"), ending("cellBreak"), file.getBoolean("breaksKept"))
             val doc = TableDocument(text, dialect)
             val fits = case.getBoolean("fits").also { verdicts += it }
-            assertEquals(name, fits, doc.columnMoveFits(from, to, format))
+            assertEquals(name, fits, asked(doc, from, to, format))
             if (!fits) continue
-            assertNotNull(name, doc.moveColumn(from, to))
+            assertNotNull(name, made(doc, from, to))
             assertEquals(name, case.getInt("bytes"), doc.text().toByteArray().size)
             assertEquals(name, case.getInt("saved"), tableEncode(format, dialect, doc.text()).size)
         }

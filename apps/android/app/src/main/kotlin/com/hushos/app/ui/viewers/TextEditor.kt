@@ -375,8 +375,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         recheckTable()
     }
 
-    /* A column can't be moved where it was asked to (the table would be too large): said, and the text is as it was. */
-    fun columnRefused() {
+    /* A row or a column can't be moved where it was asked to (the table would be too large): said, and the text is as it was. */
+    fun moveRefused() {
         failure = TableEditing.MOVE_TOO_LARGE
     }
 
@@ -1109,7 +1109,7 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                             val doc = edit.tableDoc
                             val format = edit.format
                             if (tableShown && doc != null && format != null) TableGrid(doc, edit.tableRevision, editable = edit.offer == null && !edit.saving, format = format,
-                                cellEdit = edit.cellEdit, onCellEdit = { edit.cellEdit = it }, onEdit = edit::tableEdit, onRefused = edit::columnRefused)
+                                cellEdit = edit.cellEdit, onCellEdit = { edit.cellEdit = it }, onEdit = edit::tableEdit, onRefused = edit::moveRefused)
                         }
                     }
                 }

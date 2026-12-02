@@ -161,6 +161,7 @@ const FIXTURES: Record<string, (origin: string) => string | Uint8Array> = {
     'dragged.csv': () => ORDER,
     'keyed.csv': () => ORDER,
     'resized.csv': () => ORDER,
+    'columns.csv': () => ORDER,
     'wide.csv': () =>
         [1, 2]
             .map((at) => `${Array.from({ length: 30 }, (_, c) => `${at}.${c + 1}`).join(',')}\n`)
@@ -169,6 +170,9 @@ const FIXTURES: Record<string, (origin: string) => string | Uint8Array> = {
     'ragged.csv': () => `a${','.repeat(999)}\n${'a\n'.repeat(99_999)}`,
     // The same shape in UTF-16: what a save writes is twice its characters.
     'ragged16.csv': () => utf16le(`a${','.repeat(999)}\n${'a\n'.repeat(60_000)}`),
+    // 8 MiB, the most the editor opens, with one LF among its CRLFs: a byte more once a save writes that as CRLF too.
+    'full.csv': () =>
+        `${Array.from({ length: 8191 }, (_, at) => `${String(at + 1).padStart(4, '0')},${'x'.repeat(1017)}\r\n`).join('')}8192,${'x'.repeat(1018)}\n`,
     'touched.csv': () => ORDER,
     'far.csv': () => Array.from({ length: 200 }, (_, at) => `${at + 1},x\n`).join(''),
     'halfway.csv': () => 'a,b\nc,d\ne,f\n',

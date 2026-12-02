@@ -307,7 +307,7 @@ export function TableGrid({
     pendingRef: PendingCell;
     /* The open cell editor's value changed (typed, kept or dropped). */
     onPending: () => void;
-    /* A column of `text` can't be moved where it was asked to (columnMoveFits): nothing of it was changed. */
+    /* A row or column of `text` can't be moved where it was asked to (rowMoveFits, columnMoveFits): nothing of it was changed. */
     onRefused: (text: Text) => void;
 }) {
     const table = useMemo(() => (text ? shownTable(text, dialect) : null), [text, dialect]);
@@ -401,10 +401,11 @@ export function TableGrid({
                     </button>
                 ),
         };
+        const keyed = keys.split(' ');
         const data = Array.from(
             { length: Math.max(table.columns, 1) },
             (_, column): Column<number> => ({
-                key: keys.split(' ')[column]!,
+                key: keyed[column]!,
                 name: columnName(column),
                 headerCellClass: readOnly ? undefined : 'p-0!',
                 renderHeaderCell: ({ tabIndex }) =>
@@ -529,9 +530,11 @@ export function TableGrid({
     const move = (axis: Axis, from: number, to: number, other: number | null = null) => {
         const doc = current();
         if (!doc) return;
-        // Said where the editor says what a save couldn't do; the keyboard stays with the column.
-        if (axis === 'column' && view && !doc.columnMoveFits(from, to, { format, dialect }))
-            return onRefused(view.state.doc);
+        // Said where the editor says what a save couldn't do; the keyboard stays with the row or column.
+        const file = { format, dialect };
+        const fits =
+            axis === 'row' ? doc.rowMoveFits(from, to, file) : doc.columnMoveFits(from, to, file);
+        if (view && !fits) return onRefused(view.state.doc);
         const keyed = reshaping(axis, doc.columns, (list) =>
             list.splice(to, 0, ...list.splice(from, 1)),
         );

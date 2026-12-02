@@ -18,10 +18,10 @@ struct TableGridView: View {
     /* Moved on by every change: the rows on screen read the table again. */
     let revision: Int
     let editable: Bool
-    /* How the session writes the file: what a column move is held to (columnMoveFits). */
+    /* How the session writes the file: what a move is held to (rowMoveFits, columnMoveFits). */
     let format: TextFormat
     let edit: (TableEditAction) -> Void
-    /* A column can't be moved where it was asked to: the table would be too large, and the text is as it was. */
+    /* A row or a column can't be moved where it was asked to: the table would be too large, and the text is as it was. */
     let refused: () -> Void
 
     @State private var chosen: TableCellAt?
@@ -240,7 +240,10 @@ struct TableGridView: View {
 
     private func move(_ axis: TableAxis, from: Int, to: Int) { move(axis, from: from, to: to, beside: nil) }
     private func move(_ axis: TableAxis, from: Int, to: Int, beside: Int?) {
-        if axis == .column, !doc.columnMoveFits(from: UInt32(from), to: UInt32(to), format: format) { return refused() }
+        let fits = axis == .row
+            ? doc.rowMoveFits(from: UInt32(from), to: UInt32(to), format: format)
+            : doc.columnMoveFits(from: UInt32(from), to: UInt32(to), format: format)
+        guard fits else { return refused() }
         edit(axis == .row ? .moveRow(from: from, to: to) : .moveColumn(from: from, to: to))
         choose(axis, to, beside: beside)
     }

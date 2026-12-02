@@ -146,7 +146,8 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, format: Text
         choose(axis, at, beside)
     }
     fun move(axis: Axis, from: Int, to: Int, beside: Int? = null) {
-        if (axis == Axis.COLUMN && !doc.columnMoveFits(from.toUInt(), to.toUInt(), format)) return onRefused()
+        val fits = if (axis == Axis.ROW) doc.rowMoveFits(from.toUInt(), to.toUInt(), format) else doc.columnMoveFits(from.toUInt(), to.toUInt(), format)
+        if (!fits) return onRefused()
         onEdit { if (axis == Axis.ROW) it.moveRow(from.toUInt(), to.toUInt()) else it.moveColumn(from.toUInt(), to.toUInt()) }
         choose(axis, to, beside)
     }

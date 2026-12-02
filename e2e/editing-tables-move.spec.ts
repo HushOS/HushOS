@@ -35,9 +35,11 @@ test.beforeAll(async ({ browser }) => {
         'dragged.csv',
         'keyed.csv',
         'resized.csv',
+        'columns.csv',
         'wide.csv',
         'ragged.csv',
         'ragged16.csv',
+        'full.csv',
         'touched.csv',
         'far.csv',
         'halfway.csv',
@@ -47,13 +49,6 @@ test.beforeAll(async ({ browser }) => {
 test.afterAll(async () => {
     await page.context().close();
 });
-
-const KEYED_SHOWN = [
-    ['name', 'id', 'city'],
-    ['Bob ↵ B', '2', 'Rome'],
-    ['Ann "A"', '1', 'Oslo'],
-    ['Cid', '3', 'Paris'],
-];
 
 test('the + between two rows or two columns adds one there, each in one step of Undo', async () => {
     await openEditor(page, 'inserted.csv');
@@ -223,7 +218,7 @@ test('a column is still resized by its edge, and keeps its width where it goes',
 });
 
 test('columns added before and after a look at the Text tab are two to the grid', async () => {
-    await openEditor(page, 'keyed.csv');
+    await openEditor(page, 'columns.csv');
     const width = async (column: number) => (await box(cell(page, 0, column))).width;
     await menu(page, letterOf(page, 1), 'Insert column right');
     await expect(cell(page, 0, 4)).toHaveText('D');
@@ -232,7 +227,7 @@ test('columns added before and after a look at the Text tab are two to the grid'
     await tab(page, 'Table').click();
     await menu(page, letterOf(page, 3), 'Insert column right');
     await expect(cell(page, 0, 5)).toHaveText('E');
-    expect(await shown(page, 4, 5)).toEqual(KEYED_SHOWN.map(([a, b, c]) => [a, '', b, '', c]));
+    expect(await shown(page, 4, 5)).toEqual(ORDER_SHOWN.map(([a, b, c]) => [a, '', b, '', c]));
     // One resized: the other keeps its width, and each its own cells.
     const before = await width(4);
     const letter = await box(cell(page, 0, 2));
@@ -306,9 +301,7 @@ test('a column move that would write out too much is refused, and says so', asyn
     await expect(line(page)).toBeVisible();
     await page.mouse.up();
     const alert = dialog(page).getByRole('alert');
-    await expect(alert).toHaveText(
-        'This column can’t be moved there. The table would be too large.',
-    );
+    await expect(alert).toHaveText('This can’t be moved there. The table would be too large.');
     // On a phone's width too, where the header has no room for it beside Save and Close.
     const size = page.viewportSize()!;
     await page.setViewportSize({ width: 390, height: size.height });
@@ -333,6 +326,30 @@ test('a column move that would write out too much is refused, and says so', asyn
     await expect(cell(page, 2, 1)).toHaveText('a');
     await expect(saves).toBeDisabled();
     await close(page);
+});
+
+test('a move is refused where the file it saves is one the editor won’t open again', async () => {
+    await openEditor(page, 'full.csv');
+    const alert = dialog(page).getByRole('alert');
+    const refusal = 'This can’t be moved there. The table would be too large.';
+    const saves = dialog(page).getByRole('button', { name: 'Save', exact: true });
+    await menu(page, numberOf(page, 1), 'Move row down');
+    await expect(alert).toHaveText(refusal);
+    await expect(cell(page, 1, 1)).toHaveText('0001');
+    await expect(saves).toBeDisabled();
+    // A byte of it gone is room for the one the save adds.
+    await typeInto(page, 2, 1, '002');
+    await expect(alert).toHaveCount(0);
+    await menu(page, numberOf(page, 1), 'Move row down');
+    await expect(cell(page, 1, 1)).toHaveText('002');
+    await expect(cell(page, 2, 1)).toHaveText('0001');
+    await expect(alert).toHaveCount(0);
+    // Back at its full size, it has none for a column either.
+    await typeInto(page, 1, 1, '0002');
+    await menu(page, letterOf(page, 1), 'Move column right');
+    await expect(alert).toHaveText(refusal);
+    await expect(cell(page, 2, 1)).toHaveText('0001');
+    await close(page, { discard: true });
 });
 
 test('a row drops where the mouse was let go, over the grid as it is scrolled then', async () => {
@@ -402,7 +419,7 @@ test('a move refused keeps the cell being typed into, and is still said', async 
     await send('touchEnd');
     // 6 MB of text, and 12 MB as the UTF-16 file a save would write, which wouldn't open again.
     await expect(dialog(page).getByRole('alert')).toHaveText(
-        'This column can’t be moved there. The table would be too large.',
+        'This can’t be moved there. The table would be too large.',
     );
     await grid(page).evaluate((element) => {
         element.scrollLeft = 0;

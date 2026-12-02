@@ -126,9 +126,8 @@ export type TableFile = { format: TextFormat; dialect: TableDialect };
 
 /* What the grid says of a formula-looking cell. */
 export const FORMULA_WORDS = 'Other spreadsheet apps may run this as a formula.';
-/* What the editor says of a column move that would take the table past them (columnMoveFits). */
-export const MOVE_TOO_LARGE_WORDS =
-    'This column can’t be moved there. The table would be too large.';
+/* What the editor says of a row's or a column's move that would take the table past them (rowMoveFits, columnMoveFits). */
+export const MOVE_TOO_LARGE_WORDS = 'This can’t be moved there. The table would be too large.';
 /* What the editor says when a table is past its limits. */
 export const TOO_LARGE_WORDS = 'This table is too large to show as a table. Edit it as text.';
 
@@ -755,6 +754,31 @@ export class TableDoc {
     }
 
     /*
+     * What a move of rows adds: the quote never closed of the last row moved past, and the `""` a
+     * blank row is written as where it ends a text with no final newline.
+     */
+    private rowMoveAdds(from: number, to: number) {
+        const { starts, ends, nexts } = this.parsed;
+        const last = Math.max(from, to);
+        // The row that is the last of these after the move.
+        const bottom = from < to ? from : from - 1;
+        const blank = nexts[last] === ends[last] && starts[bottom] === ends[bottom];
+        return { closing: this.closing(ends[last]!), kept: blank ? this.emptyCell : '' };
+    }
+
+    /*
+     * Whether row `from` can be moved to `to`: not when the file a save then writes in the session's
+     * encoding and line breaks is one the editor wouldn't open again. A move adds three characters at
+     * most, but a file whose breaks were mixed is written with one kind from its first edit on.
+     */
+    rowMoveFits(from: number, to: number, file: TableFile) {
+        const rows = this.rows;
+        if (from === to || from < 0 || to < 0 || from >= rows || to >= rows) return true;
+        const { closing, kept } = this.rowMoveAdds(from, to);
+        return this.fits(closing.length + kept.length, file);
+    }
+
+    /*
      * Row `from` moved so it is row `to`, its text verbatim: the rows between shift by one, every
      * other row keeps its bytes. With no final newline none is added, whichever row is last after it;
      * a blank row made the last one is written as `""`, where a blank line would be no row at all.
@@ -765,18 +789,14 @@ export class TableDoc {
         if (from === to || from < 0 || to < 0 || from >= rows || to >= rows) return null;
         const { starts, ends, nexts } = this.parsed;
         const [first, last] = [Math.min(from, to), Math.max(from, to)];
-        const body = (a: number, b: number) =>
-            this.text.slice(starts[a], ends[b]) + this.closing(ends[b]!);
-        const moved = body(from, from);
-        const others = from < to ? body(from + 1, to) : body(to, from - 1);
-        const ended = nexts[last]! > ends[last]!;
-        // The row that is the last of these after the move, blank at the end of a text with no final newline.
-        const bottom = from < to ? from : from - 1;
-        const kept = !ended && starts[bottom] === ends[bottom] ? this.emptyCell : '';
-        const insert =
-            (from < to ? `${others}\n${moved}` : `${moved}\n${others}`) +
-            kept +
-            (ended ? '\n' : '');
+        const { closing, kept } = this.rowMoveAdds(from, to);
+        const moved = this.text.slice(starts[from], ends[from]);
+        const others =
+            from < to
+                ? this.text.slice(starts[from + 1], ends[to])
+                : this.text.slice(starts[to], ends[from - 1]);
+        const [above, below] = from < to ? [others, moved] : [moved, others];
+        const insert = `${above}${closing}\n${below}${kept}${nexts[last]! > ends[last]! ? '\n' : ''}`;
         return this.changed([[starts[first]!, nexts[last]!, insert]]);
     }
 
@@ -828,8 +848,17 @@ export class TableDoc {
         // Delimiters and quotes: one byte each.
         let growth = 0;
         for (let row = 0; row < this.rows; row++) growth += this.columnMoveGrowth(row, from, to);
+        return this.fits(growth, file);
+    }
+
+    /*
+     * Whether this text, `growth` ASCII characters longer, is within both limits. One no longer is as
+     * large as it was, but not its file where a save writes every break as CRLF, the LF ones too.
+     */
+    private fits(growth: number, file?: TableFile) {
+        const rewritten = file && !file.dialect.breaksKept && file.format.lineEnding === 'crlf';
+        if (growth === 0 && !rewritten) return true;
         // UTF-8 takes at most three bytes per UTF-16 unit: counted only when it could go either way.
-        if (growth === 0) return true;
         const units = this.text.length;
         const bytes =
             units * 3 + growth <= TABLE_MAX_BYTES && !file ? units * 3 : utf8Length(this.text);

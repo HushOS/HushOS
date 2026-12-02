@@ -884,6 +884,34 @@ impl Doc {
     }
 
     /*
+     * What a move of rows adds: the quote never closed of the last row moved past, and the `""` a
+     * blank row is written as where it ends a text with no final newline.
+     */
+    fn row_move_adds(&self, from: usize, to: usize) -> (String, String) {
+        let records = &self.parsed.records;
+        let last = records[from.max(to)];
+        // The row that is the last of these after the move.
+        let bottom = records[if from < to { from } else { from - 1 }];
+        let blank = last.next == last.end && bottom.start == bottom.end;
+        (self.closing(last.end), if blank { self.empty_cell() } else { String::new() })
+    }
+
+    /*
+     * Whether row `from` can be moved to `to`: not when the file a save then writes is one the editor
+     * wouldn't open again. A move adds three characters at most, but a file whose breaks were mixed
+     * is written with one kind from its first edit on.
+     */
+    fn row_move_fits(&self, from: u32, to: u32, file: Written) -> bool {
+        let (from, to) = (from as usize, to as usize);
+        let rows = self.parsed.records.len();
+        if from == to || from >= rows || to >= rows {
+            return true;
+        }
+        let (closing, kept) = self.row_move_adds(from, to);
+        self.fits((closing.len() + kept.len()) as u64, Some(file))
+    }
+
+    /*
      * Row `from` moved so it is row `to`, its text verbatim: the rows between shift by one, every
      * other row keeps its bytes. With no final newline none is added, whichever row is last after it;
      * a blank row made the last one is written as `""`, where a blank line would be no row at all.
@@ -895,20 +923,13 @@ impl Doc {
             return None;
         }
         let (first, last) = (records[from.min(to)], records[from.max(to)]);
-        let body = |a: usize, b: usize| {
-            self.text[records[a].start..records[b].end].to_owned() + &self.closing(records[b].end)
-        };
-        let moved = body(from, from);
-        let others = if from < to { body(from + 1, to) } else { body(to, from - 1) };
-        let ended = last.next > last.end;
-        // The row that is the last of these after the move, blank at the end of a text with no final newline.
-        let bottom = records[if from < to { from } else { from - 1 }];
-        let mut insert = if from < to { format!("{others}\n{moved}") } else { format!("{moved}\n{others}") };
-        if ended {
-            insert.push('\n');
-        } else if bottom.start == bottom.end {
-            insert += &self.empty_cell();
-        }
+        let (closing, kept) = self.row_move_adds(from, to);
+        let rows = |a: usize, b: usize| &self.text[records[a].start..records[b].end];
+        let moved = rows(from, from);
+        let (above, below) =
+            if from < to { (rows(from + 1, to), moved) } else { (moved, rows(to, from - 1)) };
+        let end = if last.next > last.end { "\n" } else { "" };
+        let insert = format!("{above}{closing}\n{below}{kept}{end}");
         self.apply_changed(vec![(first.start, last.next, insert)])
     }
 
@@ -974,7 +995,18 @@ impl Doc {
         }
         let growth: u64 =
             self.parsed.records.iter().map(|record| self.column_move_growth(record, from, to) as u64).sum();
-        if growth == 0 {
+        self.fits(growth, file)
+    }
+
+    /*
+     * Whether this text, `growth` ASCII characters longer, is within both limits. One no longer is as
+     * large as it was, but not its file where a save writes every break as CRLF, the LF ones too.
+     */
+    fn fits(&self, growth: u64, file: Option<Written>) -> bool {
+        let rewritten = file
+            .as_ref()
+            .is_some_and(|file| !file.dialect.breaks_kept && file.format.line_ending == LineEnding::Crlf);
+        if growth == 0 && !rewritten {
             return true;
         }
         self.text.len() as u64 + growth <= TABLE_MAX_BYTES
@@ -1162,6 +1194,13 @@ impl TableDocument {
 
     pub fn remove_row(&self, row: u32) -> Option<TableChange> {
         self.doc().remove_row(row)
+    }
+
+    /// Whether row `from` can be moved to `to`. Not when the file a save writes in the
+    /// session's `format` (and this table's line breaks) is one the editor wouldn't open
+    /// again. The app asks before it moves one, and says why not.
+    pub fn row_move_fits(&self, from: u32, to: u32, format: TextFormat) -> bool {
+        self.doc().row_move_fits(from, to, Written { format, dialect: &self.dialect })
     }
 
     /// Row `from` moved so it is row `to`, its text verbatim, or `None` when that

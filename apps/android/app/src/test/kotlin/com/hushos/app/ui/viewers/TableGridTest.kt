@@ -39,8 +39,8 @@ import java.time.Duration
 @Config(qualifiers = "w412dp-h900dp-mdpi")
 class TableGridTest {
     private class Grid(text: String, direction: LayoutDirection = LayoutDirection.Ltr,
-                       private val format: TextFormat = TextFormat(TextEncoding.UTF8, LineEnding.LF, false)) {
-        val doc = TableDocument(text, TableDialect(",", "\"", LineEnding.LF, LineEnding.LF, true))
+                       private val format: TextFormat = TextFormat(TextEncoding.UTF8, LineEnding.LF, false), breaksKept: Boolean = true) {
+        val doc = TableDocument(text, TableDialect(",", "\"", format.lineEnding, format.lineEnding, breaksKept))
         val opened = mutableListOf<CellEdit?>()
         var refused = 0
         private var revision by mutableIntStateOf(0)
@@ -168,6 +168,19 @@ class TableGridTest {
             wider.touch(MotionEvent.ACTION_UP, columnX(1) + 40f, 24f)
             assertEquals("$encoding", refused, wider.refused)
             assertEquals("$encoding", refused == 1, wider.doc.text() == half)
+        }
+    }
+
+    /* A row's too: in a file of mixed line breaks each is written as CRLF from the first edit on, here past 8 MiB or not. */
+    @Test fun aRowMoveThatWouldBeTooLargeIsRefusedAndChangesNothing() {
+        for ((last, refused) in listOf(1_022 to 0, 1_023 to 1)) {
+            // 8 MiB as saved with every break a CRLF, or a byte more.
+            val text = "a\n" + "b".repeat(1_019) + "\n" + ("c".repeat(1_022) + "\n").repeat(8_190) + "d".repeat(last) + "\n"
+            val grid = Grid(text, format = TextFormat(TextEncoding.UTF8, LineEnding.CRLF, true), breaksKept = false)
+            grid.drag(20f, rowY(0), 20f, rowY(1) + 15f)
+            grid.touch(MotionEvent.ACTION_UP, 20f, rowY(1) + 15f)
+            assertEquals("$last", refused, grid.refused)
+            assertEquals("$last", refused == 1, grid.doc.text() == text)
         }
     }
 }

@@ -321,6 +321,36 @@ fn every_move_reads_back_as_the_table_moved_and_is_the_webs() {
     assert_eq!(format!("{hash:08x}"), moves["digest"].as_str().unwrap());
 }
 
+/* A move as the fixture gives it: its name, the text, the session's format, the table's dialect, from and to. */
+type Move = (String, String, TextFormat, TableDialect, u32, u32);
+
+fn move_of(case: &Value) -> Move {
+    let file = &case["file"];
+    let ending = |name: &str| match file[name].as_str().unwrap() {
+        "crlf" => LineEnding::Crlf,
+        _ => LineEnding::Lf,
+    };
+    let format = TextFormat {
+        encoding: match file["encoding"].as_str().unwrap() {
+            "utf-8" => TextEncoding::Utf8,
+            "utf-8-bom" => TextEncoding::Utf8Bom,
+            "utf-16le" => TextEncoding::Utf16Le,
+            "utf-16be" => TextEncoding::Utf16Be,
+            other => panic!("{other}"),
+        },
+        line_ending: ending("lineEnding"),
+        mixed: false,
+    };
+    let dialect = TableDialect {
+        record_break: ending("recordBreak"),
+        cell_break: ending("cellBreak"),
+        breaks_kept: file["breaksKept"].as_bool().unwrap(),
+        ..dialect(case)
+    };
+    let place = |at: usize| case["args"][at].as_u64().unwrap() as u32;
+    (case["name"].as_str().unwrap().into(), text_of(&case["text"]), format, dialect, place(0), place(1))
+}
+
 /// A column move whose values land past short rows can write out far more than the file
 /// has. It is refused by arithmetic: a move that doesn't fit holds nothing of the text
 /// or the cells it would have made.
@@ -330,46 +360,49 @@ fn a_column_move_past_the_limit_is_refused_before_anything_is_made() {
     let list = cases["columnMoves"].as_array().expect("columnMoves");
     assert!(list.iter().any(|case| case["fits"] == false) && list.iter().any(|case| case["fits"] == true));
     for case in list {
-        let name = &case["name"];
-        let text = text_of(&case["text"]);
-        let file = &case["file"];
-        let ending = |name: &str| match file[name].as_str().unwrap() {
-            "crlf" => LineEnding::Crlf,
-            _ => LineEnding::Lf,
-        };
-        let format = TextFormat {
-            encoding: match file["encoding"].as_str().unwrap() {
-                "utf-8" => TextEncoding::Utf8,
-                "utf-8-bom" => TextEncoding::Utf8Bom,
-                "utf-16le" => TextEncoding::Utf16Le,
-                "utf-16be" => TextEncoding::Utf16Be,
-                other => panic!("{other}"),
-            },
-            line_ending: ending("lineEnding"),
-            mixed: false,
-        };
-        let dialect = TableDialect {
-            record_break: ending("recordBreak"),
-            cell_break: ending("cellBreak"),
-            breaks_kept: file["breaksKept"].as_bool().unwrap(),
-            ..dialect(case)
-        };
+        let (name, text, format, dialect, from, to) = move_of(case);
         let doc = TableDocument::new(text.clone(), dialect.clone());
-        let (from, to) = (case["args"][0].as_u64().unwrap() as u32, case["args"][1].as_u64().unwrap() as u32);
         let fits = case["fits"].as_bool().unwrap();
-        // As an app asks it: a move that fits is made, one that doesn't is never asked for.
-        let (change, peak) = counting::peak_during(|| {
-            doc.column_move_fits(from, to, format).then(|| doc.move_column(from, to))
-        });
-        assert_eq!(change.is_some_and(|change| change.is_some()), fits, "{name}");
+        let (verdict, peak) = counting::peak_during(|| doc.column_move_fits(from, to, format));
+        assert_eq!(verdict, fits, "{name}");
+        assert!(peak < 1024, "{name}: {peak} bytes held to say whether it fits");
+        // Past the text's own limit the move is refused by itself too, asked for without the check.
+        if !case["textFits"].as_bool().unwrap() {
+            let (change, peak) = counting::peak_during(|| doc.move_column(from, to));
+            assert!(change.is_none(), "{name}");
+            assert!(peak < 1024, "{name}: {peak} bytes held for a move that isn't made");
+        }
         if fits {
+            assert!(doc.move_column(from, to).is_some(), "{name}");
             assert_eq!(doc.text().len() as u64, case["bytes"].as_u64().unwrap(), "{name}");
             // Worked out, and as the encoder writes it.
             let saved = table_encode(format, dialect, doc.text()).len() as u64;
             assert_eq!(saved, case["saved"].as_u64().unwrap(), "{name}");
         } else {
-            assert!(peak < 1024, "{name}: {peak} bytes held for a move that isn't made");
             assert!(doc.text() == text, "{name}");
+        }
+    }
+}
+
+/// A row move adds next to nothing to the text, but a save after it can write a file the
+/// editor wouldn't open again: each verdict is held to what the encoder writes.
+#[test]
+fn a_row_move_fits_as_the_file_it_saves_does() {
+    let cases = cases();
+    let list = cases["rowMoves"].as_array().expect("rowMoves");
+    assert!(list.iter().any(|case| case["fits"] == false) && list.iter().any(|case| case["fits"] == true));
+    for case in list {
+        let (name, text, format, dialect, from, to) = move_of(case);
+        let doc = TableDocument::new(text, dialect.clone());
+        let fits = case["fits"].as_bool().unwrap();
+        assert_eq!(doc.row_move_fits(from, to, format), fits, "{name}");
+        assert!(doc.move_row(from, to).is_some(), "{name}");
+        let saved = table_encode(format, dialect, doc.text()).len() as u64;
+        if fits {
+            assert_eq!(doc.text().len() as u64, case["bytes"].as_u64().unwrap(), "{name}");
+            assert_eq!(saved, case["saved"].as_u64().unwrap(), "{name}");
+        } else {
+            assert!(saved > TABLE_MAX_BYTES, "{name}: {saved}");
         }
     }
 }

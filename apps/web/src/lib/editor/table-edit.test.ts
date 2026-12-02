@@ -14,7 +14,7 @@ import {
     type TableChange,
     type TableDialect,
 } from '@/lib/editor/table-edit';
-import { openText, type TextFormat } from '@/lib/editor/text-edit';
+import { openText, TEXT_EDIT_LIMIT, type TextFormat } from '@/lib/editor/text-edit';
 
 /*
  * The table editor's model, held to the core's (crates/hushos-core/fixtures/table-edit-cases.json,
@@ -86,18 +86,29 @@ const cases = JSON.parse(
         maxColumns: number;
         fits: boolean;
     }[];
-    columnMoves: {
-        name: string;
-        text: { text: string; repeat?: number }[];
-        args: [number, number];
-        file: Pick<TextFormat, 'encoding' | 'lineEnding'> &
-            Pick<TableDialect, 'recordBreak' | 'cellBreak' | 'breaksKept'>;
-        fits: boolean;
-        bytes: number | null;
-        saved: number | null;
-    }[];
+    columnMoves: MoveCase[];
+    rowMoves: MoveCase[];
     moves: { characters: string[]; length: number; changes: number; digest: string };
 };
+
+type MoveCase = {
+    name: string;
+    text: { text: string; repeat?: number }[];
+    args: [number, number];
+    file: Pick<TextFormat, 'encoding' | 'lineEnding'> &
+        Pick<TableDialect, 'recordBreak' | 'cellBreak' | 'breaksKept'>;
+    fits: boolean;
+    textFits: boolean;
+    bytes: number | null;
+    saved: number | null;
+};
+
+const utf8 = (text: string) => new TextEncoder().encode(text).length;
+const textOf = (c: MoveCase) => c.text.map((part) => part.text.repeat(part.repeat ?? 1)).join('');
+const fileOf = ({ file: { encoding, lineEnding, ...breaks } }: MoveCase) => ({
+    format: { encoding, lineEnding, mixed: false },
+    dialect: { ...dialectOf(), ...breaks },
+});
 
 function bytesOf(parts: Part[]) {
     const pieces = parts.map((part) => {
@@ -325,14 +336,10 @@ describe('moves', () => {
     // Refused by arithmetic, or the tab has frozen: no cell index is made, and no text to write, by a
     // move that doesn't fit. (A check made after them would give the same answer, too late.)
     test.each(cases.columnMoves.map((c) => [c.name, c] as const))('%s', (_, c) => {
-        const text = c.text.map((part) => part.text.repeat(part.repeat ?? 1)).join('');
+        const text = textOf(c);
         const doc = new TableDoc(text, dialectOf());
         const [from, to] = c.args;
-        const { encoding, lineEnding, ...breaks } = c.file;
-        const file = {
-            format: { encoding, lineEnding, mixed: false },
-            dialect: { ...dialectOf(), ...breaks },
-        };
+        const file = fileOf(c);
         let indexed = 0;
         const Real = globalThis.Int32Array;
         globalThis.Int32Array = new Proxy(Real, {
@@ -347,21 +354,31 @@ describe('moves', () => {
         let pieces: number;
         try {
             fits = doc.columnMoveFits(from, to, file);
-            made = fits ? doc.moveColumn(from, to) : null;
+            // Past the text's own limit a move asked for all the same is refused as cheaply.
+            made = fits || !c.textFits ? doc.moveColumn(from, to) : null;
             pieces = written.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
         } finally {
             globalThis.Int32Array = Real;
             for (const spy of written) spy.mockRestore();
         }
         expect(fits).toBe(c.fits);
-        expect(made && new TextEncoder().encode(made.doc.text).length).toBe(c.bytes);
+        expect(made && utf8(made.doc.text)).toBe(c.bytes);
         expect(doc.text === text).toBe(true);
-        // Past the text's own limit a move asked for all the same is refused as cheaply.
-        if (!doc.columnMoveFits(from, to)) expect(doc.moveColumn(from, to)).toBeNull();
         expect(indexed > 0).toBe(c.fits);
         expect(pieces > 0).toBe(c.fits);
         // Worked out, and as the encoder writes it.
         expect(made && encodeTable(file.format, file.dialect, made.doc.text).length).toBe(c.saved);
+    });
+
+    test.each(cases.rowMoves.map((c) => [c.name, c] as const))('a row: %s', (_, c) => {
+        const doc = new TableDoc(textOf(c), dialectOf());
+        const file = fileOf(c);
+        expect(doc.rowMoveFits(...c.args, file)).toBe(c.fits);
+        const after = doc.moveRow(...c.args)!.doc.text;
+        const saved = encodeTable(file.format, file.dialect, after).length;
+        if (c.fits) expect([utf8(after), saved]).toEqual([c.bytes, c.saved]);
+        // One refused is one the editor wouldn't open again.
+        else expect(saved).toBeGreaterThan(TEXT_EDIT_LIMIT);
     });
 
     test('read back as the table with one row or column moved, as the core writes them', () => {

@@ -20,8 +20,8 @@ import kotlin.math.roundToInt
 object TableEditing {
     /* What the editor says of a table past 100,000 rows or 8 MiB, in the web's words. */
     const val TOO_LARGE = "This table is too large to show as a table. Edit it as text."
-    /* What the editor says of a column move that would take the table past that, in the web's words. */
-    const val MOVE_TOO_LARGE = "This column can’t be moved there. The table would be too large."
+    /* What the editor says of a row's or a column's move that would take the table past that, in the web's words. */
+    const val MOVE_TOO_LARGE = "This can’t be moved there. The table would be too large."
     /* What a formula-looking cell says, in the web's words. */
     const val FORMULA = "Other spreadsheet apps may run this as a formula."
     /*
