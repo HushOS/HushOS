@@ -333,7 +333,9 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
     val ids = state.trash.map { it.item.id }.toSet()
     // Rows restored or deleted, here or elsewhere, leave the selection.
     LaunchedEffect(ids) { picked = picked intersect ids }
-    val chosen = state.trash.filter { it.item.id in picked }
+    // Restore and Delete forever, as each row's place allows them (FolderCapabilities.restore, docs/folder-capabilities.md).
+    fun may(entry: com.hushos.app.data.vault.TrashItem) = com.hushos.app.ui.drive.capabilitiesOf(model, state, entry.item).restore
+    val chosen = state.trash.filter { it.item.id in picked && may(it) }
     BackHandler(enabled = picked.isNotEmpty()) { picked = emptySet() }
     LaunchedEffect(Unit) { model.refreshTrash() }
     // A partial restore's banner lasts while Trash is open: leaving clears it, a rotation or a theme change doesn't.
@@ -346,11 +348,11 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             actions = {
                 val busy = state.trashWorking.isNotEmpty()
                 if (picked.size < state.trash.size) IconButton(enabled = !busy, onClick = { picked = ids }) { Icon(Icons.Outlined.Checklist, "Select all") }
-                IconButton(enabled = !busy, onClick = { model.restoreMany(chosen); picked = emptySet() }) { Icon(Icons.Outlined.Restore, "Restore") }
-                IconButton(enabled = !busy, onClick = { confirmMany = true }) { Icon(Icons.Outlined.DeleteForever, "Delete forever") }
+                IconButton(enabled = !busy && chosen.isNotEmpty(), onClick = { model.restoreMany(chosen); picked = emptySet() }) { Icon(Icons.Outlined.Restore, "Restore") }
+                IconButton(enabled = !busy && chosen.isNotEmpty(), onClick = { confirmMany = true }) { Icon(Icons.Outlined.DeleteForever, "Delete forever") }
             },
         ) else DestinationBar("Trash", onBack = onBack) {
-            if (!state.emptyingTrash && state.trash.isNotEmpty()) TextButton(onClick = { confirmEmpty = true }) { Text("Empty Trash") }
+            if (!state.emptyingTrash && state.trash.any(::may)) TextButton(onClick = { confirmEmpty = true }) { Text("Empty Trash") }
         }
     }) { padding ->
         Column(Modifier.padding(padding)) {
@@ -403,12 +405,14 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             Column(Modifier.padding(bottom = AlpineSpace.S4)) {
                 ItemHeader(model, state, entry.item, subtitle = trashLine(entry))
                 HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S1), color = alpine.divider)
-                TrashSheetRow(
-                    if (entry.parentTrashed) "Restore to Files" else "Restore",
-                    if (entry.parentTrashed) "Its folder “${entry.wasIn ?: "its folder"}” is in the Trash too." else entry.wasIn?.let { "Back to $it" },
-                    Icons.Outlined.Restore,
-                ) { model.restore(entry); selected = null }
-                TrashSheetRow("Delete forever", null, Icons.Outlined.DeleteForever, danger = true) { deleting = entry; selected = null }
+                if (may(entry)) {
+                    TrashSheetRow(
+                        if (entry.parentTrashed) "Restore to Files" else "Restore",
+                        if (entry.parentTrashed) "Its folder “${entry.wasIn ?: "its folder"}” is in the Trash too." else entry.wasIn?.let { "Back to $it" },
+                        Icons.Outlined.Restore,
+                    ) { model.restore(entry); selected = null }
+                    TrashSheetRow("Delete forever", null, Icons.Outlined.DeleteForever, danger = true) { deleting = entry; selected = null }
+                }
             }
         }
     }

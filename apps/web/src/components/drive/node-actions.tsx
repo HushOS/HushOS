@@ -111,7 +111,7 @@ export type NodeActions = {
     onRename: ((node: DriveNode) => void) | null;
     onMove: ((nodes: DriveNode[]) => void) | null;
     onCopy: ((nodes: DriveNode[]) => void) | null;
-    /* Versions and Info are absent where an item is listed away from its folder's page (a family folder's item on Home). */
+    /* Versions are absent where its place offers none (a viewer's share); Info is everywhere it is passed. */
     onVersions: ((node: DriveNode) => void) | null;
     onInfo: ((node: DriveNode) => void) | null;
     /* Absent where tags are not changed from here: shared items, a read-only family folder (docs/folder-capabilities.md). */
@@ -511,7 +511,7 @@ export function NodeSelectionBar({
     onRename: ((node: DriveNode) => void) | null;
     onTags: (() => void) | null;
     onTrash: (() => void) | null;
-    /* Absent where an item is listed away from its folder's page (a family folder's item on Home). */
+    /* Absent where its place offers none (a viewer's share). */
     onVersions: ((node: DriveNode) => void) | null;
     onInfo: (() => void) | null;
     onSelectAll: () => void;

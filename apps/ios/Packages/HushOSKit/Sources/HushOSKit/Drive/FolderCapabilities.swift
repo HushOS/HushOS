@@ -64,6 +64,11 @@ public struct FolderCapabilities: Sendable, Equatable {
     public let saveCopy: Bool
     /* Report. */
     public let report: Bool
+    /*
+     * Restore and Delete forever, from the Trash: only where this device may write. What an editor trashed in someone
+     * else's folder is in its owner's Trash, never this person's.
+     */
+    public let restore: Bool
 
     /* Select, for the selection bar: offered while anything it holds may be copied or changed. */
     public var select: Bool { copy || change }
@@ -84,6 +89,7 @@ public struct FolderCapabilities: Sendable, Equatable {
             share = true
             saveCopy = false
             report = false
+            restore = true
         case .family(let access):
             versions = true
             // Copy stays within the place it is in; a family folder takes a paste only while this device may write there.
@@ -102,9 +108,11 @@ public struct FolderCapabilities: Sendable, Equatable {
             share = false
             saveCopy = false
             report = false
+            // Putting back or deleting forever is a write like any other: only where this device may (a key change holds up neither).
+            restore = access.writes
         case .unknown:
             (versions, copy, keepOffline, change, upload, newFolder) = (false, false, false, false, false, false)
-            (editTools, tags, share, saveCopy, report) = (false, false, false, false, false)
+            (editTools, tags, share, saveCopy, report, restore) = (false, false, false, false, false, false)
         case .shared(let editor, let toolsBeside):
             // Earlier versions are an editor's to see; tools need an editor's share on a folder above.
             versions = editor
@@ -118,6 +126,7 @@ public struct FolderCapabilities: Sendable, Equatable {
             share = false
             saveCopy = true
             report = true
+            restore = false
         }
     }
 
@@ -139,16 +148,18 @@ public struct FolderCapabilities: Sendable, Equatable {
     }
 
     private init(open: Bool, info: Bool, versions: Bool, copy: Bool, keepOffline: Bool, change: Bool, upload: Bool, newFolder: Bool,
-                 editTools: Bool, tags: Bool, share: Bool, saveCopy: Bool, report: Bool) {
+                 editTools: Bool, tags: Bool, share: Bool, saveCopy: Bool, report: Bool, restore: Bool) {
         (self.open, self.info, self.versions, self.copy, self.keepOffline, self.change) = (open, info, versions, copy, keepOffline, change)
         (self.upload, self.newFolder, self.editTools, self.tags, self.share, self.saveCopy, self.report) = (upload, newFolder, editTools, tags, share, saveCopy, report)
+        self.restore = restore
     }
 
     private func meet(_ other: FolderCapabilities) -> FolderCapabilities {
         FolderCapabilities(open: open && other.open, info: info && other.info, versions: versions && other.versions, copy: copy && other.copy,
                            keepOffline: keepOffline && other.keepOffline, change: change && other.change, upload: upload && other.upload,
                            newFolder: newFolder && other.newFolder, editTools: editTools && other.editTools, tags: tags && other.tags,
-                           share: share && other.share, saveCopy: saveCopy && other.saveCopy, report: report && other.report)
+                           share: share && other.share, saveCopy: saveCopy && other.saveCopy, report: report && other.report,
+                           restore: restore && other.restore)
     }
 }
 
@@ -164,5 +175,26 @@ extension FamilyAccess {
         if keyEpoch < target { return .waiting }
         if let parentKeyEpoch, parentKeyEpoch < target { return .waiting }
         return .writable
+    }
+}
+
+/*
+ * What a list outside the folder screen offers for an item (docs/folder-capabilities.md, Lists): Home, search, the Trash and
+ * Shared with me each give a row its own place's capabilities. `top`: the row is the top of a share received (Shared with
+ * me), with nothing of its owner's above it here: Move and Copy have no folder of that share to go to, and Move to Trash
+ * would take it out of its owner's drive for everyone it is shared with, into the owner's Trash; all three are done inside
+ * the shared folder. Rename and Colour (`item.change`) stay an editor's.
+ */
+public struct ListCapabilities: Sendable, Equatable {
+    public let item: FolderCapabilities
+    public let move: Bool
+    public let copy: Bool
+    public let trash: Bool
+
+    public init(_ place: FolderPlace, top: Bool = false) {
+        item = FolderCapabilities(place)
+        move = item.change && !top
+        copy = item.copy && !top
+        trash = item.change && !top
     }
 }

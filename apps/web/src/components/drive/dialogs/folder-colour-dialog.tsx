@@ -20,7 +20,7 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
-import { clientFor, driveError, invalidateFolders } from '@/lib/drive/drive';
+import { driveError, invalidateFolders, writableClientFor } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -91,7 +91,7 @@ function ColourForm({
         const parents = new Set<string | null>();
         try {
             for (const node of changing) {
-                const result = await clientFor(node.workspaceId).recolour(node, value);
+                const result = await writableClientFor(node.workspaceId).recolour(node, value);
                 done.set(node.id, result);
                 parents.add(result.parentId);
             }

@@ -11,7 +11,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { clientFor, driveError, invalidateFolders } from '@/lib/drive/drive';
+import { driveError, invalidateFolders, writableClientFor } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
 
 export function RenameDialog({
@@ -72,7 +72,7 @@ function RenameForm({
         setPending(true);
         setError('');
         try {
-            const renamed = await clientFor(node.workspaceId).rename(node, name);
+            const renamed = await writableClientFor(node.workspaceId).rename(node, name);
             await invalidateFolders(queryClient, renamed.parentId);
             cue('success');
             onOpenChange(false);

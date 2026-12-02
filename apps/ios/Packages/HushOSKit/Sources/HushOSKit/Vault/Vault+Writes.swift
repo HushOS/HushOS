@@ -115,12 +115,29 @@ extension Vault {
     }
 
     public func rename(_ nodeId: String, to name: String) async throws -> Opened {
-        return try await writing {
-            let item = try await resolve(nodeId)
-            // Everything but the name as it was, attributes this app doesn't know included.
-            return try await reseal(item, NodeMetadata(name: name, mime: item.metadata.mime, size: item.metadata.size,
-                                                       modified: item.metadata.modified, attributes: item.metadata.attributes))
-        }
+        return try await writing { try await renamed(try await resolve(nodeId), to: name) }
+    }
+
+    /*
+     * Exactly the row `ref` names, in its own workspace (a share's top, a family's item): never the own drive's row that
+     * carries the same id, which an id-only lookup prefers. Refused when this vault doesn't hold that row.
+     */
+    public func rename(_ ref: NodeRef, to name: String) async throws -> Opened {
+        return try await writing { try await renamed(try await exactRow(ref), to: name) }
+    }
+
+    /* The row `ref` names as this vault holds it; one not held is listed by id only if that finds this very row. */
+    func exactRow(_ ref: NodeRef) async throws -> Opened {
+        if let item = trustedRow(ref) { return item }
+        let found = try await resolve(ref.nodeId)
+        guard found.ref == ref else { throw DriveAPIError.notFound("This item isn’t open here any more. Open it again, then try again.") }
+        return found
+    }
+
+    private func renamed(_ item: Opened, to name: String) async throws -> Opened {
+        // Everything but the name as it was, attributes this app doesn't know included.
+        try await reseal(item, NodeMetadata(name: name, mime: item.metadata.mime, size: item.metadata.size,
+                                            modified: item.metadata.modified, attributes: item.metadata.attributes))
     }
 
     /*
@@ -128,18 +145,24 @@ extension Vault {
      * plain folder colour: sealed again as a rename seals it, the name and every other attribute carried over.
      */
     public func recolour(_ nodeId: String, to colour: String?) async throws -> Opened {
-        return try await writing {
-            let item = try await resolve(nodeId)
-            guard item.isFolder else { throw DriveAPIError.server(400, "Only a folder has a colour.") }
-            let attributes: [String: String]
-            do {
-                attributes = try withFolderColour(attributes: item.metadata.attributes, colour: colour)
-            } catch {
-                throw DriveAPIError.server(400, "Choose a colour.")
-            }
-            return try await reseal(item, NodeMetadata(name: item.metadata.name, mime: item.metadata.mime, size: item.metadata.size,
-                                                       modified: item.metadata.modified, attributes: attributes))
+        return try await writing { try await recoloured(try await resolve(nodeId), to: colour) }
+    }
+
+    /* As `rename(_ ref:)`: exactly the row `ref` names, never the own drive's of the same id. */
+    public func recolour(_ ref: NodeRef, to colour: String?) async throws -> Opened {
+        return try await writing { try await recoloured(try await exactRow(ref), to: colour) }
+    }
+
+    private func recoloured(_ item: Opened, to colour: String?) async throws -> Opened {
+        guard item.isFolder else { throw DriveAPIError.server(400, "Only a folder has a colour.") }
+        let attributes: [String: String]
+        do {
+            attributes = try withFolderColour(attributes: item.metadata.attributes, colour: colour)
+        } catch {
+            throw DriveAPIError.server(400, "Choose a colour.")
         }
+        return try await reseal(item, NodeMetadata(name: item.metadata.name, mime: item.metadata.mime, size: item.metadata.size,
+                                                   modified: item.metadata.modified, attributes: attributes))
     }
 
     /* A node's record sealed again in place as `metadata`: the path a rename and a colour share. */
@@ -618,8 +641,13 @@ extension Vault {
      * record, and the node its key. A family folder takes it only while this device may write there.
      */
     public func restoreVersion(_ version: VersionListView, of nodeId: String) async throws -> Opened {
+        return try await restoreVersion(version, of: try await resolve(nodeId).ref)
+    }
+
+    /* As `rename(_ ref:)`: exactly the file `ref` names, never the own drive's of the same id. */
+    public func restoreVersion(_ version: VersionListView, of ref: NodeRef) async throws -> Opened {
         return try await writing {
-            let item = try await resolve(nodeId)
+            let item = try await exactRow(ref)
             _ = try familyTarget(item.node.workspaceId)
             guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
             try sendingIntoFamily(item.node.workspaceId)

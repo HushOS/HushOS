@@ -38,6 +38,7 @@ import Testing
         ("saveCopy", { $0.saveCopy },                            [false, false,  false,   false,  true,  true,         true, false]),
         ("report", { $0.report },                                [false, false,  false,   false,  true,  true,         true, false]),
         ("select", { $0.select },                                [true, true,    false,   true,   true,  true,         true, false]),
+        ("restore", { $0.restore },                              [true, true,    false,   true,   false, false,        false, false]),
     ]
 
     @Test(arguments: Array(table.indices))
@@ -143,5 +144,34 @@ import Testing
         let withAViewersFile = try #require(FolderCapabilities.all([.mine, .shared(editor: false, toolsBeside: false)]))
         #expect(!withAViewersFile.change && !withAViewersFile.share && withAViewersFile.copy)
         #expect(FolderCapabilities.all([.mine, .mine]) == FolderCapabilities(.mine))
+    }
+
+    // MARK: Lists outside the folder screen
+
+    /*
+     * Shared with me lists the top of each share received: a viewer's changes nothing; an editor's is renamed and coloured
+     * (and its versions handled) but never moved, copied or trashed from there, where nothing of the share is above it.
+     */
+    @Test func theTopOfAShareReceivedIsNeverMovedCopiedOrTrashedFromTheList() {
+        let viewer = ListCapabilities(.shared(editor: false, toolsBeside: false), top: true)
+        #expect(!viewer.item.change && !viewer.item.versions && !viewer.move && !viewer.copy && !viewer.trash)
+        #expect(viewer.item.saveCopy && viewer.item.report && viewer.item.info)
+        let editor = ListCapabilities(.shared(editor: true, toolsBeside: false), top: true)
+        #expect(editor.item.change && editor.item.versions)
+        #expect(!editor.move && !editor.copy && !editor.trash)
+        // Inside the shared folder (not its top) an editor's item moves, copies and goes to the Trash as the table says.
+        let inside = ListCapabilities(.shared(editor: true, toolsBeside: true))
+        #expect(inside.move && inside.copy && inside.trash)
+    }
+
+    /* A family file shown on Home or in search: what its folder offers, and nothing that changes it where this device may only read. */
+    @Test func aFamilyFileInAListOffersWhatItsFolderDoes() {
+        let writable = ListCapabilities(.family(.writable))
+        #expect(writable.item.change && writable.item.tags && writable.item.versions && writable.move && writable.trash && writable.item.editTools)
+        let readOnly = ListCapabilities(.family(.readOnly))
+        #expect(!readOnly.item.change && !readOnly.item.tags && !readOnly.move && !readOnly.trash && !readOnly.copy && !readOnly.item.editTools)
+        #expect(readOnly.item.versions && readOnly.item.info)
+        // A trashed one is put back only where this device may write there.
+        #expect(writable.item.restore && !readOnly.item.restore)
     }
 }

@@ -26,7 +26,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
@@ -57,6 +61,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,11 +96,15 @@ import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.drive.BrowseScreen
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
+import com.hushos.app.ui.drive.ItemActions
 import com.hushos.app.ui.drive.ItemHeader
+import com.hushos.app.ui.drive.ItemSheet
+import com.hushos.app.ui.drive.ListCapabilities
 import com.hushos.app.ui.drive.Mark
 import com.hushos.app.ui.drive.SendCopy
 import com.hushos.app.ui.drive.SheetRow
 import com.hushos.app.ui.drive.mimeOf
+import com.hushos.app.ui.drive.FolderPlace
 import com.hushos.app.ui.drive.thumbnailKey
 import com.hushos.app.ui.drive.whenText
 import com.hushos.app.ui.openWith
@@ -138,6 +148,8 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
     var stopping by retain { mutableStateOf<Outgoing?>(null) }
     var sharing by retain { mutableStateOf<Opened?>(null) }
     var sending by retain { mutableStateOf<Opened?>(null) }
+    // A received item's Rename, Colour, Versions or Info, opened from its sheet.
+    var acting by retain { mutableStateOf<Pair<Opened, ItemSheet>?>(null) }
     var reload by remember { mutableStateOf(0) }
     suspend fun loadMine() { val rows = model.sharedByMe(); mineFailed = rows == null; if (rows != null) mine = rows }
     // Read again when what this account shares changed (a restore, a change from another device, a share stopped) while it is open.
@@ -278,24 +290,41 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         val root = mount.root
         val from = first(mount.share.granterName, mount.share.granterEmail)
         Sheet(onDismissRequest = { received = null }) {
-            Column(Modifier.fillMaxWidth().padding(bottom = AlpineSpace.S4)) {
+            // An editor's sheet holds up to ten rows: it scrolls, as the item sheet does.
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S4)) {
                 if (root != null) ItemHeader(model, state, root, subtitle = "From $from · ${if (mount.share.role == "editor") "can edit" else "can view"}")
                 HorizontalDivider(color = alpine.divider)
                 if (root != null) {
+                    // What the table gives the top of a share, by the role it came with (ListCapabilities, `top`): a viewer's
+                    // changes nothing; an editor's is renamed, coloured and has its versions, but is moved, copied or trashed
+                    // only inside the shared folder.
+                    // From the mount's own role, as checked when it was mounted: known on a cold start, before one's own drive is.
+                    val can = ListCapabilities.of(FolderPlace.Shared(editor = mount.share.role == "editor", besideIt = false), top = true)
                     SheetRow("Open", Icons.Outlined.FolderOpen) { received = null; open(root) }
-                    if (!root.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { received = null; sending = root }
+                    if (can.item.open && !root.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { received = null; sending = root }
                     // On this phone, as for this drive's own: a shared folder is kept current through its share.
-                    val kept = if (root.isFolder) state.keptFolders.any { it.id == root.id } else state.offline.any { it.id == root.id }
-                    if (kept) SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
-                        received = null; model.setKeptDownloaded(root, false); model.notify("Removed “${root.name}” from this phone. It’s still in HushOS.")
-                    } else SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { received = null; model.setKeptDownloaded(root, true) }
-                    SheetRow("Save a copy to my files", Icons.Outlined.LibraryAdd) { received = null; model.saveCopy(listOf(root)) }
-                    HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4), color = alpine.divider)
-                    SheetRow("Report", Icons.Outlined.Flag) { received = null; reporting = mount }
+                    if (can.item.keepOffline) {
+                        val kept = if (root.isFolder) state.keptFolders.any { it.id == root.id } else state.offline.any { it.id == root.id }
+                        if (kept) SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
+                            received = null; model.setKeptDownloaded(root, false); model.notify("Removed “${root.name}” from this phone. It’s still in HushOS.")
+                        } else SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { received = null; model.setKeptDownloaded(root, true) }
+                    }
+                    if (can.item.saveCopy) SheetRow("Save a copy to my files", Icons.Outlined.LibraryAdd) { received = null; model.saveCopy(listOf(root)) }
+                    if (can.item.change) {
+                        SheetRow("Rename", Icons.Outlined.Edit) { received = null; acting = root to ItemSheet.RENAME }
+                        if (root.isFolder) SheetRow("Colour", Icons.Outlined.Palette) { received = null; acting = root to ItemSheet.COLOUR }
+                    }
+                    if (can.item.versions && !root.isFolder) SheetRow("Versions", Icons.Outlined.History) { received = null; acting = root to ItemSheet.VERSIONS }
+                    if (can.item.info) SheetRow("Info", Icons.Outlined.Info) { received = null; acting = root to ItemSheet.INFO }
+                    if (can.item.report) {
+                        HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4), color = alpine.divider)
+                        SheetRow("Report", Icons.Outlined.Flag) { received = null; reporting = mount }
+                    }
                 }
             }
         }
     }
+    acting?.let { (item, sheet) -> ItemActions(model, state, item, open = sheet) { acting = null } }
     reporting?.let { mount ->
         mount.root?.let { item ->
             ReportSheet(item, model.reportsGoTo(state), dismiss = { reporting = null }, from = first(mount.share.granterName, mount.share.granterEmail)) { category, reason, email ->

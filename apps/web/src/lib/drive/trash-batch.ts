@@ -31,6 +31,12 @@ export type TrashParts = {
     ancestorsOf: (node: DriveNode) => { id: string }[];
     /* Waits before a request is sent again (purgeBatch); a timer unless tests say otherwise. */
     pause?: (ms: number) => Promise<void>;
+    /*
+     * Why nothing in a workspace may be changed on this device now (a family folder it may no
+     * longer write, or whose family is no longer accepted here), or null: asked again right
+     * before each request, so a batch, or its Undo, sent after that changed sends nothing there.
+     */
+    refuse?: (workspaceId: string) => string | null;
 };
 
 /* How long a delete waits before it asks once more after the workspace was busy (409). */
@@ -65,6 +71,7 @@ async function sendEach<T extends Item>(
     nodes: DriveNode[],
     send: (workspaceId: string, nodeIds: string[]) => Promise<{ results: T[] }>,
     onLanded: (landed: Answer<T>[]) => void,
+    refuse: TrashParts['refuse'],
 ) {
     const answers: Answer<T>[] = nodes.map((node) => ({ node, item: null, error: null }));
     const byWorkspace = new Map<string, number[]>();
@@ -73,6 +80,12 @@ async function sendEach<T extends Item>(
     for (const [workspaceId, indexes] of byWorkspace)
         for (let start = 0; start < indexes.length; start += MAX_TRASH_BATCH) {
             const chunk = indexes.slice(start, start + MAX_TRASH_BATCH).map((i) => answers[i]!);
+            const refused = refuse?.(workspaceId);
+            if (refused) {
+                for (const answer of chunk) answer.error = new Error(refused);
+                onLanded(chunk);
+                continue;
+            }
             try {
                 const { results } = await send(
                     workspaceId,
@@ -158,10 +171,15 @@ export async function trashBatch(
                 .filter(({ item }) => item?.status === 'trashed' || item?.status === 'covered')
                 .map(({ node }) => node.id),
         );
-    const answers = await sendEach(roots, parts.trash, (landed) => {
-        const ids = wentWith(went(landed));
-        if (ids.length) onMoved?.(ids);
-    });
+    const answers = await sendEach(
+        roots,
+        parts.trash,
+        (landed) => {
+            const ids = wentWith(went(landed));
+            if (ids.length) onMoved?.(ids);
+        },
+        parts.refuse,
+    );
     const moved = answers.flatMap(({ node, item }) =>
         item?.status === 'trashed'
             ? [{ ...node, trashedAt: item.trashedAt, changeSeq: item.changeSeq }]
@@ -211,7 +229,10 @@ export async function restoreBatch(
     const depth = new Map(nodes.map((node) => [node.id, inside(node)]));
     const ordered = [...nodes].sort((a, b) => depth.get(a.id)! - depth.get(b.id)!);
     const latest = new Map(
-        (await sendEach(ordered, parts.restore, tell)).map((answer) => [answer.node.id, answer]),
+        (await sendEach(ordered, parts.restore, tell, parts.refuse)).map((answer) => [
+            answer.node.id,
+            answer,
+        ]),
     );
     for (;;) {
         const waited = [...latest.values()].filter(
@@ -222,6 +243,7 @@ export async function restoreBatch(
             waited.map(({ node }) => node),
             parts.restore,
             tell,
+            parts.refuse,
         );
         for (const answer of again) latest.set(answer.node.id, answer);
         if (!again.some(({ item }) => item?.status === 'restored')) break;
@@ -281,7 +303,7 @@ export async function purgeBatch(
         if (ids.length) onGone?.(ids);
     };
     const latest = new Map(
-        (await sendEach(roots, send, tell)).map((answer) => [answer.node.id, answer]),
+        (await sendEach(roots, send, tell, parts.refuse)).map((answer) => [answer.node.id, answer]),
     );
     // What a request had no time for is sent again, for as long as that gets further.
     for (;;) {
@@ -293,6 +315,7 @@ export async function purgeBatch(
             waited.map(({ node }) => node),
             send,
             tell,
+            parts.refuse,
         );
         for (const answer of again) latest.set(answer.node.id, answer);
         if (!again.some(({ item }) => item?.status === 'purged')) break;

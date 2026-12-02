@@ -195,13 +195,18 @@ struct SharedView: View {
                 }
             }
             .contextMenu {
+                // What the table gives the top of a share, by the role it came with (ListCapabilities, `top`): a viewer's
+                // changes nothing; an editor's is renamed, coloured and has its versions, but is moved, copied or
+                // trashed only inside the shared folder.
+                // From the mount's own role, as checked when it was mounted: known on a cold start, before one's own drive is.
+                let can = ListCapabilities(.shared(editor: mount.share.role == "editor", toolsBeside: false), top: true)
                 if root.isFolder {
                     NavigationLink(value: root) { Label("Open", systemImage: "folder") }
-                } else {
+                } else if can.item.open {
                     Button("Open", systemImage: "eye") { Opener.open(root, store: store) { viewing = $0 } }
                     Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(root) }
                 }
-                if root.isFolder {
+                if root.isFolder && can.item.keepOffline {
                     if Offline.isFolderKept(root.id) {
                         Button("Remove from this phone", systemImage: "iphone.slash") {
                             store.removeKeptFolder(root.id)
@@ -211,10 +216,23 @@ struct SharedView: View {
                         Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.keepFolder(root) } }
                     }
                 }
-                Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(root) } }
-                Button("Info", systemImage: "info.circle") { action = .info(root) }
-                Divider()
-                Button("Report", systemImage: "flag") { action = .report(root) }
+                if can.item.saveCopy {
+                    Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(root) } }
+                }
+                if can.item.change {
+                    Section {
+                        Button("Rename", systemImage: "pencil") { Rename.ask(root, store: store) }
+                        if root.isFolder { Button("Colour", systemImage: "paintpalette") { action = .colour([root]) } }
+                    }
+                }
+                Section {
+                    if !root.isFolder && can.item.versions { Button("Versions", systemImage: "clock.arrow.circlepath") { action = .versions(root) } }
+                    if can.item.info { Button("Info", systemImage: "info.circle") { action = .info(root) } }
+                }
+                if can.item.report {
+                    Divider()
+                    Button("Report", systemImage: "flag") { action = .report(root) }
+                }
             }
             .itemRow(item: root)
         } else if let trust = mount.trust {
