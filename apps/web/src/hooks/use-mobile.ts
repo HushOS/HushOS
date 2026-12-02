@@ -4,7 +4,7 @@ const MOBILE_BREAKPOINT = 768;
 const DESKTOP_BREAKPOINT = 1024;
 
 /* Whether `query` matches; false on the server and the first client render, which hydrate alike. */
-function useMediaQuery(query: string) {
+export function useMediaQuery(query: string) {
     return useSyncExternalStore(
         (onChange) => {
             const media = window.matchMedia(query);

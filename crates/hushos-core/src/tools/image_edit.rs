@@ -13,39 +13,48 @@
 pub const IMAGE_EDIT_MAX_OPERATIONS: u32 = 1_000;
 pub const IMAGE_EDIT_MAX_POINTS: u32 = 10_000;
 pub const IMAGE_EDIT_MAX_TEXT: u32 = 500;
+/// The most lines a text may have.
+pub const IMAGE_EDIT_MAX_LINES: u32 = 50;
+/// From one line of a text to the next, in percent of its size, whatever the font's own spacing.
+pub const IMAGE_EDIT_LINE_PERCENT: u32 = 120;
+/// A whole turn in the unit angles are kept in, tenths of a degree: 0 to 3,599, clockwise.
+pub const IMAGE_EDIT_TURN: u32 = 3_600;
 /// A stroke's width and a text's size, in pixels of the image they are drawn on.
 pub const IMAGE_EDIT_MAX_STROKE: u32 = 2_048;
 pub const IMAGE_EDIT_MAX_TEXT_SIZE: u32 = 4_096;
 /// A highlighter's opacity over what is under it, in percent (one stroke never doubles over itself).
 pub const IMAGE_EDIT_HIGHLIGHT_PERCENT: u32 = 40;
 
-/// The annotation colours, and the two a redaction may be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum EditColour {
-    Red,
-    Yellow,
-    Blue,
-    Black,
-    White,
+/// The largest colour: sRGB red, green and blue in 24 bits, 0xRRGGBB. Every colour is opaque (a
+/// highlighter's 40 % is drawn, never part of its colour), a redaction's most of all.
+pub const IMAGE_EDIT_MAX_COLOUR: u32 = 0xFF_FFFF;
+
+/// A colour offered beside the colour picker, by its name and 0xRRGGBB.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ImageEditPreset {
+    pub name: String,
+    pub colour: u32,
 }
 
-/// The colour's sRGB value, as every client draws it.
+/// The colours offered as swatches, in the order they are shown; any other comes from the picker.
 ///
 /// ```
-/// use hushos_core::{image_edit_rgb, EditColour};
-/// assert_eq!(image_edit_rgb(EditColour::Red), vec![229, 57, 53]);
+/// let first = &hushos_core::image_edit_presets()[0];
+/// assert_eq!((first.name.as_str(), first.colour), ("Red", 0xE53935));
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn image_edit_rgb(colour: EditColour) -> Vec<u8> {
-    match colour {
-        EditColour::Red => vec![229, 57, 53],
-        EditColour::Yellow => vec![255, 214, 10],
-        EditColour::Blue => vec![0, 113, 227],
-        EditColour::Black => vec![0, 0, 0],
-        EditColour::White => vec![255, 255, 255],
-    }
+pub fn image_edit_presets() -> Vec<ImageEditPreset> {
+    PRESETS.iter().map(|&(name, colour)| ImageEditPreset { name: name.into(), colour }).collect()
 }
+
+pub(crate) const PRESETS: [(&str, u32); 5] = [
+    ("Red", 0xE5_3935),
+    ("Yellow", 0xFF_D60A),
+    ("Blue", 0x00_71E3),
+    ("Black", 0x00_0000),
+    ("White", 0xFF_FFFF),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -77,46 +86,55 @@ pub enum ImageEditOp {
         width: u32,
         height: u32,
     },
-    /// A solid box, black or white, over everything under it: nothing of it survives.
+    /// A solid, opaque box of one colour over everything under it: nothing of it survives.
     Redact {
         left: u32,
         top: u32,
         width: u32,
         height: u32,
-        colour: EditColour,
+        colour: u32,
     },
     /// A line from (x1, y1) to (x2, y2) with an open head at (x2, y2): two wings of the same stroke,
-    /// each max(12, 4 x stroke) long at 28 degrees from the shaft.
+    /// each 4 x stroke long at 28 degrees from the shaft. It is turned by its ends.
     Arrow {
         x1: i32,
         y1: i32,
         x2: i32,
         y2: i32,
-        colour: EditColour,
+        colour: u32,
         stroke: u32,
     },
-    /// A rectangle's outline, its stroke centred on the rectangle's edges.
+    /// A rectangle's outline, its stroke centred on the rectangle's edges, then turned by `angle`
+    /// (tenths of a degree, clockwise) about the rectangle's centre.
     Box {
         left: i32,
         top: i32,
         width: u32,
         height: u32,
-        colour: EditColour,
+        colour: u32,
         stroke: u32,
+        angle: u32,
     },
-    /// A line through the points, round caps and joins, at IMAGE_EDIT_HIGHLIGHT_PERCENT over the image.
+    /// A line through the points, round caps and joins, at IMAGE_EDIT_HIGHLIGHT_PERCENT over the image,
+    /// turned by `angle` about the middle of the rectangle its points span.
     Highlight {
         points: Vec<EditPoint>,
-        colour: EditColour,
+        colour: u32,
         stroke: u32,
+        angle: u32,
     },
-    /// Text whose em box's top-left is (x, y), `size` pixels tall, in the system's bold sans-serif.
+    /// Text whose first em box's top-left is (x, y), `size` pixels tall, in the system's bold
+    /// sans-serif; its lines (split at LF) start below one another, IMAGE_EDIT_LINE_PERCENT of `size`
+    /// apart. Turned by `angle` about (x, y); `mirrored` (about the same point, before the turn) is what
+    /// a flip recorded over it made of it, once it is brought in front of that flip.
     Text {
         x: i32,
         y: i32,
         text: String,
-        colour: EditColour,
+        colour: u32,
         size: u32,
+        angle: u32,
+        mirrored: bool,
     },
 }
 
@@ -138,10 +156,71 @@ fn stroke_fits(stroke: u32) -> bool {
     (1..=IMAGE_EDIT_MAX_STROKE).contains(&stroke)
 }
 
+fn angle_fits(angle: u32) -> bool {
+    angle < IMAGE_EDIT_TURN
+}
+
+/// At most IMAGE_EDIT_MAX_TEXT characters in IMAGE_EDIT_MAX_LINES lines, at least one of them, and no
+/// control character but the line feed between its lines.
+fn text_fits(text: &str) -> bool {
+    let mut characters = 0;
+    let mut lines = 1;
+    for character in text.chars() {
+        characters += 1;
+        lines += u32::from(character == '\n');
+        if character.is_control() && character != '\n' {
+            return false;
+        }
+    }
+    (1..=IMAGE_EDIT_MAX_TEXT).contains(&characters) && lines <= IMAGE_EDIT_MAX_LINES
+}
+
+/// What was typed or pasted, as a text holds it: every kind of line break one LF, a tab a space, other
+/// control characters gone, cut at IMAGE_EDIT_MAX_TEXT characters; a break past the last line allowed
+/// is a space. Nothing is trimmed: a client keeps no text that is blank.
+///
+/// ```
+/// assert_eq!(hushos_core::image_edit_text("one\r\ntwo\tthree\u{7}".into()), "one\ntwo three");
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn image_edit_text(typed: String) -> String {
+    let mut lines = 1;
+    let mut after_return = false;
+    let mut out = String::with_capacity(typed.len());
+    for character in typed.chars() {
+        let second_half = after_return && character == '\n';
+        after_return = character == '\r';
+        if second_half {
+            continue;
+        }
+        let kept = match character {
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
+                lines += 1;
+                if lines > IMAGE_EDIT_MAX_LINES {
+                    ' '
+                } else {
+                    '\n'
+                }
+            }
+            '\t' => ' ',
+            other if other.is_control() => continue,
+            other => other,
+        };
+        out.push(kept);
+    }
+    out.chars().take(IMAGE_EDIT_MAX_TEXT as usize).collect()
+}
+
+fn colour_fits(colour: u32) -> bool {
+    colour <= IMAGE_EDIT_MAX_COLOUR
+}
+
 /// The size `operations` leave an upright `width` by `height` image at, or none when the list is
 /// refused: a crop or a redaction not inside the image as it is then, an empty one, a resize that
 /// would enlarge either side, a turn that isn't one to three quarters, an annotation with no
-/// stroke, no text or no points, or past the bounds above. A client saves nothing it refuses.
+/// stroke, no text or no points, a colour past 24 bits, an angle of a whole turn or more, a text with a
+/// control character but LF, or past the bounds above. A client saves
+/// nothing it refuses.
 ///
 /// ```
 /// use hushos_core::{image_edit_size, ImageEditOp};
@@ -152,11 +231,16 @@ fn stroke_fits(stroke: u32) -> bool {
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn image_edit_size(width: u32, height: u32, operations: Vec<ImageEditOp>) -> Option<ImageEditSize> {
+    size_after(width, height, &operations)
+}
+
+/// `image_edit_size`, over a borrowed list.
+pub(crate) fn size_after(width: u32, height: u32, operations: &[ImageEditOp]) -> Option<ImageEditSize> {
     if width == 0 || height == 0 || operations.len() > IMAGE_EDIT_MAX_OPERATIONS as usize {
         return None;
     }
     let mut size = (width, height);
-    for operation in &operations {
+    for operation in operations {
         match *operation {
             ImageEditOp::Crop { left, top, width, height } => {
                 if !inside(left, top, width, height, size) {
@@ -179,31 +263,40 @@ pub fn image_edit_size(width: u32, height: u32, operations: Vec<ImageEditOp>) ->
                 }
                 size = (width, height);
             }
-            ImageEditOp::Redact { left, top, width, height, .. } => {
-                if !inside(left, top, width, height, size) {
+            ImageEditOp::Redact { left, top, width, height, colour } => {
+                if !inside(left, top, width, height, size) || !colour_fits(colour) {
                     return None;
                 }
             }
-            ImageEditOp::Arrow { stroke, .. } => {
-                if !stroke_fits(stroke) {
+            ImageEditOp::Arrow { stroke, colour, .. } => {
+                if !stroke_fits(stroke) || !colour_fits(colour) {
                     return None;
                 }
             }
-            ImageEditOp::Box { width, height, stroke, .. } => {
-                if !stroke_fits(stroke) || width == 0 || height == 0 {
-                    return None;
-                }
-            }
-            ImageEditOp::Highlight { ref points, stroke, .. } => {
-                if !stroke_fits(stroke) || points.is_empty() || points.len() > IMAGE_EDIT_MAX_POINTS as usize
+            ImageEditOp::Box { width, height, stroke, colour, angle, .. } => {
+                if !stroke_fits(stroke)
+                    || !angle_fits(angle)
+                    || !colour_fits(colour)
+                    || width == 0
+                    || height == 0
                 {
                     return None;
                 }
             }
-            ImageEditOp::Text { ref text, size: text_size, .. } => {
-                let characters = text.chars().count();
-                if characters == 0
-                    || characters > IMAGE_EDIT_MAX_TEXT as usize
+            ImageEditOp::Highlight { ref points, stroke, colour, angle } => {
+                if !stroke_fits(stroke)
+                    || !angle_fits(angle)
+                    || !colour_fits(colour)
+                    || points.is_empty()
+                    || points.len() > IMAGE_EDIT_MAX_POINTS as usize
+                {
+                    return None;
+                }
+            }
+            ImageEditOp::Text { ref text, size: text_size, colour, angle, .. } => {
+                if !text_fits(text)
+                    || !colour_fits(colour)
+                    || !angle_fits(angle)
                     || !(1..=IMAGE_EDIT_MAX_TEXT_SIZE).contains(&text_size)
                 {
                     return None;
@@ -212,19 +305,6 @@ pub fn image_edit_size(width: u32, height: u32, operations: Vec<ImageEditOp>) ->
         }
     }
     Some(ImageEditSize { width: size.0, height: size.1 })
-}
-
-/// Whether the edit holds a redaction: it then saves beside its source by default, never as a new
-/// version that leaves the unredacted one in its history.
-///
-/// ```
-/// use hushos_core::{image_edit_redacts, ImageEditOp, EditColour};
-/// let box_ = ImageEditOp::Redact { left: 0, top: 0, width: 4, height: 4, colour: EditColour::Black };
-/// assert!(image_edit_redacts(vec![ImageEditOp::Rotate { turns: 1 }, box_]));
-/// ```
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn image_edit_redacts(operations: Vec<ImageEditOp>) -> bool {
-    operations.iter().any(|operation| matches!(operation, ImageEditOp::Redact { .. }))
 }
 
 /// Why an edited image is saved beside its source rather than as a new version of it.
@@ -488,4 +568,4 @@ pub(crate) fn tiff_has_gps(tiff: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

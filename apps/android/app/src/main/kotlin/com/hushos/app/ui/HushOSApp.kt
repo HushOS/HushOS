@@ -203,10 +203,6 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         },
         confirmButton = { TextButton(onClick = model::clearSignedOut) { Text("Sign in") } },
     )
-    state.editing?.let { id -> model.textEdit?.takeIf { it.item.id == id }?.let { edit -> TextEditorScreen(edit, close = model::closeEditor, marks = { row -> EditorMarks(model, state, row, edit.contentUnknown) }) } }
-    state.editingImage?.let { id -> model.imageEdit?.takeIf { it.item.id == id }?.let { edit ->
-        com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, marks = { row -> EditorMarks(model, state, row) })
-    } }
     state.archive?.let { item -> model.archiveBrowse?.takeIf { it.id == item.id }?.let { browse -> ArchiveScreen(model, browse, close = model::closeArchive) } }
     state.viewing?.let { viewing -> com.hushos.app.ui.viewers.ImageViewer(model, state, viewing, close = model::closeViewer) }
     state.reading?.let { reading ->
@@ -218,6 +214,11 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
             openElsewhere(context, reading.uri, reading.mime, model, reading.name)
         })
     }
+    // The editors after the viewers: a rebuilt activity shows its dialogs in this order, and an editor is opened over a viewer.
+    state.editing?.let { id -> model.textEdit?.takeIf { it.item.id == id }?.let { edit -> TextEditorScreen(edit, close = model::closeEditor, marks = { row -> EditorMarks(model, state, row, edit.contentUnknown) }) } }
+    state.editingImage?.let { id -> model.imageEdit?.takeIf { it.item.id == id }?.let { edit ->
+        com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, marks = { row -> EditorMarks(model, state, row) })
+    } }
     // What happened and what to do, in plain words. The exception's own text went to the log (DriveViewModel.io).
     state.error?.let { problem ->
         AlertDialog(

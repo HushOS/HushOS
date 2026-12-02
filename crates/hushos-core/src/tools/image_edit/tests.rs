@@ -7,20 +7,9 @@ use serde_json::Value;
 
 use super::*;
 
-fn table() -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/fixtures/images/edit/edit.json");
+pub(crate) fn table(name: &str) -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/fixtures/images/edit").join(name);
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
-}
-
-fn colour(name: &Value) -> EditColour {
-    match name.as_str().unwrap() {
-        "red" => EditColour::Red,
-        "yellow" => EditColour::Yellow,
-        "blue" => EditColour::Blue,
-        "black" => EditColour::Black,
-        "white" => EditColour::White,
-        other => panic!("no colour {other}"),
-    }
 }
 
 fn u(op: &Value, key: &str) -> u32 {
@@ -48,14 +37,14 @@ pub(crate) fn operation(op: &Value) -> ImageEditOp {
             top: u(op, "top"),
             width: u(op, "width"),
             height: u(op, "height"),
-            colour: colour(&op["colour"]),
+            colour: u(op, "colour"),
         },
         "arrow" => ImageEditOp::Arrow {
             x1: i(op, "x1"),
             y1: i(op, "y1"),
             x2: i(op, "x2"),
             y2: i(op, "y2"),
-            colour: colour(&op["colour"]),
+            colour: u(op, "colour"),
             stroke: u(op, "stroke"),
         },
         "box" => ImageEditOp::Box {
@@ -63,8 +52,9 @@ pub(crate) fn operation(op: &Value) -> ImageEditOp {
             top: i(op, "top"),
             width: u(op, "width"),
             height: u(op, "height"),
-            colour: colour(&op["colour"]),
+            colour: u(op, "colour"),
             stroke: u(op, "stroke"),
+            angle: u(op, "angle"),
         },
         "highlight" => ImageEditOp::Highlight {
             points: op["points"]
@@ -73,27 +63,30 @@ pub(crate) fn operation(op: &Value) -> ImageEditOp {
                 .iter()
                 .map(|p| EditPoint { x: p[0].as_i64().unwrap() as i32, y: p[1].as_i64().unwrap() as i32 })
                 .collect(),
-            colour: colour(&op["colour"]),
+            colour: u(op, "colour"),
             stroke: u(op, "stroke"),
+            angle: u(op, "angle"),
         },
         "text" => ImageEditOp::Text {
             x: i(op, "x"),
             y: i(op, "y"),
             text: op["text"].as_str().unwrap().into(),
-            colour: colour(&op["colour"]),
+            colour: u(op, "colour"),
             size: u(op, "size"),
+            angle: u(op, "angle"),
+            mirrored: op["mirrored"].as_bool().unwrap(),
         },
         other => panic!("no operation {other}"),
     }
 }
 
-fn operations(list: &Value) -> Vec<ImageEditOp> {
+pub(crate) fn operations(list: &Value) -> Vec<ImageEditOp> {
     list.as_array().unwrap().iter().map(operation).collect()
 }
 
 #[test]
 fn sizes_match_the_shared_table() {
-    let table = table();
+    let table = table("edit.json");
     let rows = table["sizes"].as_array().unwrap();
     assert!(rows.len() >= 15);
     for row in rows {
@@ -107,7 +100,7 @@ fn sizes_match_the_shared_table() {
 
 #[test]
 fn every_pixel_case_is_a_list_the_rules_take_at_its_size() {
-    let table = table();
+    let table = table("edit.json");
     for case in table["pixels"].as_array().unwrap() {
         let ops = operations(&case["ops"]);
         // The sources' upright sizes, as make.py made them.
@@ -115,6 +108,7 @@ fn every_pixel_case_is_a_list_the_rules_take_at_its_size() {
             "grid.png" => (96, 64),
             "../convert/quadrants.jpg" => (48, 64),
             "clear.png" => (32, 32),
+            "grey.png" | "grey-linear.png" | "cmyk.jpg" => (96, 64),
             other => panic!("no source {other}"),
         };
         let size = image_edit_size(width, height, ops).unwrap_or_else(|| panic!("{}", case["name"]));
@@ -129,7 +123,7 @@ fn every_pixel_case_is_a_list_the_rules_take_at_its_size() {
 
 #[test]
 fn names_match_the_shared_table() {
-    let table = table();
+    let table = table("edit.json");
     let rows = table["names"].as_array().unwrap();
     assert!(rows.len() >= 8);
     for row in rows {
@@ -146,28 +140,18 @@ fn names_match_the_shared_table() {
 
 #[test]
 fn the_palette_is_the_tables() {
-    let table = table();
-    let colours = table["palette"]["colours"].as_object().unwrap();
-    for (name, rgb) in colours {
-        let expected: Vec<u8> = rgb.as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u8).collect();
-        assert_eq!(image_edit_rgb(colour(&Value::String(name.clone()))), expected, "{name}");
-    }
+    let table = table("edit.json");
+    let colours: Vec<(String, u32)> = table["palette"]["colours"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|preset| (preset["name"].as_str().unwrap().to_owned(), u(preset, "colour")))
+        .collect();
+    let offered: Vec<_> =
+        image_edit_presets().into_iter().map(|preset| (preset.name, preset.colour)).collect();
+    assert_eq!(offered, colours);
     let alpha = table["palette"]["highlightAlpha"].as_f64().unwrap();
     assert_eq!((alpha * 100.0).round() as u32, IMAGE_EDIT_HIGHLIGHT_PERCENT);
-}
-
-#[test]
-fn a_redaction_anywhere_in_the_list_counts() {
-    let black = ImageEditOp::Redact { left: 0, top: 0, width: 1, height: 1, colour: EditColour::Black };
-    assert!(image_edit_redacts(vec![
-        ImageEditOp::Rotate { turns: 1 },
-        black,
-        ImageEditOp::Flip { horizontal: true }
-    ]));
-    let drawn =
-        ImageEditOp::Box { left: 0, top: 0, width: 4, height: 4, colour: EditColour::Black, stroke: 4 };
-    // A black box outline is an annotation, not a redaction: it hides nothing.
-    assert!(!image_edit_redacts(vec![drawn]));
 }
 
 #[test]
@@ -177,14 +161,23 @@ fn bounds_are_refused_past_their_limits() {
     let most = vec![ImageEditOp::Flip { horizontal: true }; IMAGE_EDIT_MAX_OPERATIONS as usize];
     assert!(image_edit_size(10, 10, most).is_some());
     let points = vec![EditPoint { x: 1, y: 1 }; IMAGE_EDIT_MAX_POINTS as usize + 1];
-    let line = ImageEditOp::Highlight { points, colour: EditColour::Yellow, stroke: 4 };
+    let line = ImageEditOp::Highlight { points, colour: 0xFF_D60A, stroke: 4, angle: 0 };
     assert!(image_edit_size(10, 10, vec![line]).is_none());
     let long = "x".repeat(IMAGE_EDIT_MAX_TEXT as usize + 1);
-    let text = ImageEditOp::Text { x: 0, y: 0, text: long, colour: EditColour::Red, size: 12 };
+    let text =
+        ImageEditOp::Text { x: 0, y: 0, text: long, colour: 0xE5_3935, size: 12, angle: 0, mirrored: false };
     assert!(image_edit_size(10, 10, vec![text]).is_none());
     // Counted in characters, not bytes: 500 "é" fit.
     let accents = "é".repeat(IMAGE_EDIT_MAX_TEXT as usize);
-    let text = ImageEditOp::Text { x: 0, y: 0, text: accents, colour: EditColour::Red, size: 12 };
+    let text = ImageEditOp::Text {
+        x: 0,
+        y: 0,
+        text: accents,
+        colour: 0xE5_3935,
+        size: 12,
+        angle: 0,
+        mirrored: false,
+    };
     assert!(image_edit_size(10, 10, vec![text]).is_some());
     // A crop near u32's end does not wrap around into the image.
     let wrap = ImageEditOp::Crop { left: u32::MAX, top: 0, width: 2, height: 1 };
@@ -229,7 +222,7 @@ fn a_gps_pointer_to_an_empty_or_missing_directory_is_no_location() {
 
 #[test]
 fn a_location_outside_exif_is_found_as_the_table_says() {
-    let table = table();
+    let table = table("edit.json");
     let rows = table["locations"].as_array().unwrap();
     assert!(rows.len() >= 15);
     for row in rows {
