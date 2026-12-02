@@ -1,0 +1,41 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/PhotoDetailsTests.swift
+  s_c60e24772e04af::t_62c6dd57945200 153,156-160,168-170
+apps/web/src/components/drive/photo-details.test.tsx
+  s_c60e24772e04af::t_2ed3595b55361f 173-200
+apps/web/src/lib/drive/space-registry.ts
+  s_c60e24772e04af::t_df8c52729ecc25 108-109,116
+apps/web/src/lib/images/heif.ts
+  s_c60e24772e04af::t_9b54afc16b6a8e 142-144,147-153,284-296,327,333-334
+apps/web/src/lib/images/photo-info.test.ts
+  s_c60e24772e04af::t_19d8dcdbe8f72f 7-18,43,102-150
+apps/web/src/lib/images/photo-info.ts
+  s_c60e24772e04af::t_2408a36768ee62 562,592,612-621,631,781,788-790,793-794,796-823,826-857,859-869
+crates/hushos-core/src/tools/image_details.rs
+  s_c60e24772e04af::t_cc9421d9e30747 438
+crates/hushos-core/src/tools/photo_info.rs
+  s_c60e24772e04af::t_f6045b72dfacd0 12,869,873-940,943-949,952-959,1328-1329,1332-1338
+crates/hushos-core/src/tools/photo_info/tests.rs
+  s_c60e24772e04af::t_b04a5e21be67fd 95-149
+docs/editing-design.md
+  s_c60e24772e04af::t_a4bbf0420548fb 342,350,353,355
+e2e/fixtures/images/info/info.json
+  s_c60e24772e04af::t_15e268a40b7192 1406-1537,2101-2181,4327-4796
+e2e/fixtures/images/info/make_info.py
+  s_c60e24772e04af::t_91c81d4dc37aa6 577-598,687,693-707,877-889,892
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "75fc40060508df9ed1ea2e868c7751038863d186",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
