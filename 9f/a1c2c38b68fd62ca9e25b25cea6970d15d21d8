@@ -1,0 +1,83 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_566b8e0c4467a4::t_0aed2ec3b968bf 38-40,253-255,397-399
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageEditing.kt
+  s_566b8e0c4467a4::t_e86b62f27b6907 368-369,447-448,524-527,546-548,553-560,568
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ImageClean.kt
+  s_c60e24772e04af::t_5142a6643b8f10 84-86,378
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_c60e24772e04af::t_75e070dba512fd 338-339,750-754,925
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/VersionGrantRoutesTest.kt
+  s_c60e24772e04af::t_e3910e424d57f7 56-63
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImageCleanTest.kt
+  s_c60e24772e04af::t_df8c808cbfe041 51-54,104,111,291-309
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_c60e24772e04af::t_06d66351d38dea 72,243,992-994
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_566b8e0c4467a4::t_b77a3374147cee 20-24,170-174,374-377
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_c60e24772e04af::t_ab616fc8e53c37 115,127-129,138-139,141-144,150-152,159,530-531,581,648-649,750-752,756,763-764,766,769-771
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageClean.swift
+  s_c60e24772e04af::t_29542e156de5e4 86-89,91,208-211,355
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageEditingTests.swift
+  s_c60e24772e04af::t_39262ded2df29f 644-648,784-785
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageCleanTests.swift
+  s_566b8e0c4467a4::t_f001a956a96fef 29-32,81,88,325-342
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/VersionGrantTests.swift
+  s_566b8e0c4467a4::t_3af3e86698a606 63-78,128-131
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_c60e24772e04af::t_b71e0cffd58dea 199-200,371-372,749-754,811,1373-1376,1380,1383
+apps/web/src/lib/api/drive-responses.test.ts
+  s_c60e24772e04af::t_8c6aaa4a2ace40 1377
+apps/web/src/lib/api/drive.server.ts
+  s_c60e24772e04af::t_b6bee1773c1899 636-652
+apps/web/src/lib/api/grant-version-body.test.ts
+  s_c60e24772e04af::t_68e62c06db537a 83-105
+apps/web/src/lib/drive/drive-api.ts
+  s_c60e24772e04af::t_fea02a168f7b64 191-196
+apps/web/src/lib/images/animation.ts
+  s_566b8e0c4467a4::t_6818c6f16cfcb2 5-8,18-20,23-24,36-37,73-75,77-79,82-83
+apps/web/src/lib/images/clean-copy.test.ts
+  s_c60e24772e04af::t_f567bb14f9186f 44-45,64-68,153-161,214,473-482
+apps/web/src/lib/images/clean-copy.ts
+  s_c60e24772e04af::t_86fbc916cbbbd1 40-41,283-284,288,291
+apps/web/src/lib/images/edit-save.test.ts
+  s_c60e24772e04af::t_05098c19c1e264 179-187,189-190,198-203,214,375-411
+apps/web/src/lib/images/edit-save.ts
+  s_c60e24772e04af::t_45f907a5a1cde7 69-74,80-84,90,95,98-99,109,113-129
+apps/web/src/lib/images/motion.test.ts
+  s_c60e24772e04af::t_c33bed204e5725 74-79
+docs/editing-design.md
+  s_c60e24772e04af::t_016d70364bedd9 130,301-304
+e2e/editing-images.spec.ts
+  s_c60e24772e04af::t_4bb2b18bc186bf 354,358
+e2e/fixtures/images/edit/edit.json
+  s_c60e24772e04af::t_4716973dfdb759 6345-6348
+e2e/fixtures/images/edit/make.py
+  s_c60e24772e04af::t_9297afd98c3368 362-369,374-380
+packages/drive/src/api.ts
+  s_c60e24772e04af::t_dfc80af3d8611b 625-628
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9fa1c2c38b68fd62ca9e25b25cea6970d15d21d8",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
