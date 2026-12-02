@@ -1,0 +1,329 @@
+{
+    "about": "What a client must come to, whatever happens on the way. Written by hand: the outcomes are stated, never recorded from a run. crates/hushos-client/tests/scenarios.rs and packages/drive/src/feed-scenarios.test.ts both run every one. A device is one process (a tab, an app, an extension); all of a scenario's devices share one mirror on disk. `server` lists what happens there, in order. `sync` brings a device up to date: `failAfter` answers that many pages and then fails, `during` happens once `after` pages were answered. `live` is everything the device then lists outside the trash, the top folder left out. `startsOver` is whether that sync asked for the workspace from the start. `restart` is the process ending: what it had in memory is gone. `page` is the most changes the server sends at once.",
+    "scenarios": [
+        {
+            "name": "what was inside a folder deleted forever leaves with it",
+            "why": "The server names only the folder, and what was inside minutes later. The phones listed the files again meanwhile, and a launch downloaded everything.",
+            "page": 500,
+            "steps": [
+                {
+                    "server": [
+                        "folder taxes root",
+                        "folder receipts taxes",
+                        "file scan receipts",
+                        "file notes root"
+                    ]
+                },
+                { "sync": "a", "live": ["notes", "receipts", "scan", "taxes"] },
+                { "server": ["trash taxes"] },
+                { "sync": "a", "live": ["notes"] },
+                { "server": ["purge taxes"] },
+                { "sync": "a", "live": ["notes"], "startsOver": false },
+                { "restart": "a" },
+                { "sync": "a", "live": ["notes"], "startsOver": false },
+                { "server": ["sweep"] },
+                { "sync": "a", "live": ["notes"], "startsOver": false },
+                { "restart": "a" },
+                { "sync": "a", "live": ["notes"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "a folder moved out before the rest was deleted forever keeps what is inside",
+            "why": "The move comes after the deletion when the folder changed again since, and what is inside it never comes again.",
+            "page": 1,
+            "steps": [
+                {
+                    "server": [
+                        "folder old root",
+                        "folder keep old",
+                        "folder deep keep",
+                        "file letter deep"
+                    ]
+                },
+                { "sync": "a", "live": ["deep", "keep", "letter", "old"] },
+                { "server": ["move keep root", "purge old", "rename keep"] },
+                { "sync": "a", "live": ["deep", "keep", "letter"], "startsOver": false },
+                { "restart": "a" },
+                { "sync": "a", "live": ["deep", "keep", "letter"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "a folder moved out keeps what is inside when the sync breaks off before its move comes",
+            "why": "Dropping the contents with the deleted folder loses them: the folder comes back empty.",
+            "page": 1,
+            "steps": [
+                {
+                    "server": [
+                        "folder old root",
+                        "folder keep old",
+                        "folder deep keep",
+                        "file letter deep"
+                    ]
+                },
+                { "sync": "a", "live": ["deep", "keep", "letter", "old"] },
+                { "server": ["move keep root", "purge old", "rename keep"] },
+                { "sync": "a", "failAfter": 1 },
+                { "sync": "a", "live": ["deep", "keep", "letter"] },
+                { "restart": "a" },
+                { "sync": "a", "live": ["deep", "keep", "letter"] }
+            ]
+        },
+        {
+            "name": "a folder trashed by itself goes with the one above it",
+            "why": "A climb that stopped at the trashed folder never reached the deleted one.",
+            "page": 500,
+            "steps": [
+                {
+                    "server": [
+                        "folder work root",
+                        "folder drafts work",
+                        "file one drafts",
+                        "file two work"
+                    ]
+                },
+                { "sync": "a", "live": ["drafts", "one", "two", "work"] },
+                { "server": ["trash drafts", "purge work"] },
+                { "sync": "a", "live": [], "startsOver": false },
+                { "restart": "a" },
+                { "sync": "a", "live": [], "startsOver": false }
+            ]
+        },
+        {
+            "name": "a restored folder brings back what is inside it",
+            "why": "Trashing marks only the folder, so nothing inside it comes again.",
+            "page": 500,
+            "steps": [
+                { "server": ["folder photos root", "folder trip photos", "file beach trip"] },
+                { "sync": "a", "live": ["beach", "photos", "trip"] },
+                { "server": ["trash photos"] },
+                { "sync": "a", "live": [] },
+                { "server": ["restore photos"] },
+                { "sync": "a", "live": ["beach", "photos", "trip"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "a file moved into a folder that is then deleted forever leaves",
+            "why": "An older row of it, where it was before, answered for it.",
+            "page": 500,
+            "steps": [
+                { "server": ["folder bin root", "file draft root"] },
+                { "sync": "a", "live": ["bin", "draft"] },
+                { "server": ["move draft bin", "purge bin"] },
+                { "sync": "a", "live": [], "startsOver": false },
+                { "server": ["sweep"] },
+                { "sync": "a", "live": [], "startsOver": false }
+            ]
+        },
+        {
+            "name": "a device that starts while a deleted folder is still being emptied starts once",
+            "why": "It gets the contents and, for their folder, only a deletion. That isn't a page it missed.",
+            "page": 2,
+            "steps": [
+                {
+                    "server": [
+                        "folder old root",
+                        "folder inner old",
+                        "file scrap inner",
+                        "file kept root",
+                        "purge old"
+                    ]
+                },
+                { "sync": "a", "live": ["kept"] },
+                { "sync": "a", "live": ["kept"], "startsOver": false },
+                { "restart": "a" },
+                { "sync": "a", "live": ["kept"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "what is inside a folder can come before the folder",
+            "why": "The feed holds each item once, at its latest change, so a folder renamed since it was filled comes last.",
+            "page": 1,
+            "steps": [
+                { "sync": "a", "live": [] },
+                {
+                    "server": [
+                        "folder plans root",
+                        "folder year plans",
+                        "file budget year",
+                        "rename year",
+                        "rename plans"
+                    ]
+                },
+                { "sync": "a", "live": ["budget", "plans", "year"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "what is inside a folder can come in a sync of its own",
+            "why": "The folder was on the page that never came. The next sync brings the folder and not what is in it.",
+            "page": 1,
+            "steps": [
+                { "sync": "a", "live": [] },
+                { "server": ["folder plans root", "file budget plans", "rename plans"] },
+                { "sync": "a", "failAfter": 1 },
+                { "sync": "a", "live": ["budget", "plans"] },
+                { "restart": "a" },
+                { "sync": "a", "live": ["budget", "plans"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "what arrived before a sync broke off is there after the next",
+            "why": "The iPhone's next sync started past it, and it stayed hidden until the app was opened again.",
+            "page": 1,
+            "steps": [
+                { "server": ["file one root"] },
+                { "sync": "a", "live": ["one"] },
+                { "server": ["file two root", "file three root", "purge one"] },
+                { "sync": "a", "failAfter": 2 },
+                { "sync": "a", "live": ["three", "two"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "two folders that change places halfway through a sync come out right",
+            "why": "Between the pages each is inside the other, and a climb that trusts that never ends.",
+            "page": 1,
+            "steps": [
+                { "server": ["folder a-box root", "folder b-box a-box", "file pin b-box"] },
+                { "sync": "a", "live": ["a-box", "b-box", "pin"] },
+                { "server": ["move b-box root", "move a-box b-box", "rename b-box"] },
+                { "sync": "a", "failAfter": 1 },
+                { "sync": "a", "live": ["a-box", "b-box", "pin"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "an item that moves between two pages of a sync is where it was moved to",
+            "why": "It is passed over where it was and comes again at the end.",
+            "page": 1,
+            "steps": [
+                { "server": ["folder from root", "folder to root", "file card from"] },
+                {
+                    "sync": "a",
+                    "during": { "after": 2, "server": ["move card to", "purge from"] },
+                    "live": ["card", "to"]
+                }
+            ]
+        },
+        {
+            "name": "a change another device pulled first still reaches this one",
+            "why": "The mirror's cursor says what reached the disk, not what this process has.",
+            "page": 500,
+            "steps": [
+                { "server": ["file one root"] },
+                { "sync": "a", "live": ["one"] },
+                { "sync": "b", "live": ["one"] },
+                { "server": ["file two root", "purge one"] },
+                { "sync": "b", "live": ["two"] },
+                { "sync": "a", "live": ["two"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "a page that comes late never puts back what another device saw deleted",
+            "why": "Both write the same rows, and the slower one holds the older answer.",
+            "page": 1,
+            "steps": [
+                { "server": ["file one root", "file two root"] },
+                { "sync": "a", "live": ["one", "two"] },
+                { "server": ["rename one", "rename two"] },
+                {
+                    "sync": "a",
+                    "during": { "after": 1, "server": ["purge one"], "sync": "b" },
+                    "live": ["two"]
+                },
+                { "restart": "a" },
+                { "sync": "a", "live": ["two"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "a mirror cleared in the middle of a sync is whole again after it",
+            "why": "Writing on from the old cursor would leave the mirror claiming rows it lost.",
+            "page": 1,
+            "steps": [
+                { "server": ["folder docs root", "file one docs", "file two docs"] },
+                { "sync": "a", "live": ["docs", "one", "two"] },
+                { "server": ["file three docs", "file four docs"] },
+                {
+                    "sync": "a",
+                    "during": { "after": 1, "clear": true },
+                    "live": ["docs", "four", "one", "three", "two"]
+                },
+                { "restart": "a" },
+                {
+                    "sync": "a",
+                    "live": ["docs", "four", "one", "three", "two"],
+                    "startsOver": false
+                }
+            ]
+        },
+        {
+            "name": "a device that slept past the tombstones starts over",
+            "why": "The server no longer names what was deleted while it slept.",
+            "page": 1,
+            "steps": [
+                { "server": ["file one root", "file two root", "file three root"] },
+                { "sync": "a", "live": ["one", "three", "two"] },
+                { "server": ["purge one", "rename two", "expire"] },
+                { "sync": "a", "live": ["three", "two"], "startsOver": true },
+                { "sync": "a", "live": ["three", "two"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "a device that slept while another kept the mirror current doesn't start over",
+            "why": "The rows on disk already say what is left.",
+            "page": 500,
+            "steps": [
+                { "server": ["file one root", "file two root"] },
+                { "sync": "a", "live": ["one", "two"] },
+                { "sync": "b", "live": ["one", "two"] },
+                { "server": ["purge one", "file three root"] },
+                { "sync": "b", "live": ["three", "two"] },
+                { "server": ["expire"] },
+                { "sync": "a", "live": ["three", "two"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "a deletion the server forgets halfway through a sync is not missed",
+            "why": "The first page was asked for in time and the second was not. Only the second says so.",
+            "page": 1,
+            "steps": [
+                { "server": ["file one root", "file two root", "file three root"] },
+                { "sync": "a", "live": ["one", "three", "two"] },
+                { "server": ["rename two", "purge one", "rename three"] },
+                {
+                    "sync": "a",
+                    "during": { "after": 1, "server": ["expire"] },
+                    "live": ["three", "two"]
+                }
+            ]
+        },
+        {
+            "name": "a device that fills after the newest deletion was forgotten starts once",
+            "why": "The server left it on a cursor below the deletion it had dropped, and told it to start over every time.",
+            "page": 1,
+            "steps": [
+                { "server": ["file one root", "file two root", "purge two", "expire"] },
+                { "sync": "a", "live": ["one"] },
+                { "sync": "a", "live": ["one"], "startsOver": false },
+                { "server": ["file three root"] },
+                { "sync": "a", "live": ["one", "three"], "startsOver": false }
+            ]
+        },
+        {
+            "name": "a first sync is never started over by its own later pages",
+            "why": "They lie below the tombstones the server has dropped, and it says so on each of them.",
+            "page": 1,
+            "steps": [
+                {
+                    "server": [
+                        "file one root",
+                        "file two root",
+                        "file three root",
+                        "purge two",
+                        "file four root",
+                        "expire"
+                    ]
+                },
+                { "sync": "a", "live": ["four", "one", "three"] },
+                { "sync": "a", "live": ["four", "one", "three"], "startsOver": false }
+            ]
+        }
+    ]
+}
