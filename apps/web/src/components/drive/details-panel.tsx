@@ -2,7 +2,7 @@ import { contentSize, tagsOf, type DriveNode } from '@hushos/drive/client';
 import { integrityIssues, type IntegrityIssue } from '@hushos/drive/trust';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDownIcon, DownloadIcon, PackageIcon, XIcon } from 'lucide-react';
-import { Fragment, lazy, Suspense, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { CopyValue } from '@/components/shared/copy-value';
 import { AccessCell, useAccessIndex } from '@/components/drive/sharing/access';
 import {
@@ -16,6 +16,7 @@ import { useFamilyArea } from '@/components/drive/family-area';
 import { Fact } from '@/components/drive/fact';
 import { FamilyAccess } from '@/components/drive/family-access';
 import { FileMark } from '@/components/drive/file-mark';
+import { PhotoDetails } from '@/components/drive/photo-details';
 import { TagStamps } from '@/components/drive/tags/tag-stamp';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
@@ -55,10 +56,6 @@ import { useThumbnail } from '@/lib/viewers/thumbnails';
  * The same content is a panel docked beside the list on a wide screen and a
  * dialog on a narrow one (see info-dialog.tsx).
  */
-
-const PhotoDetails = lazy(() =>
-    import('@/components/drive/photo-details').then((m) => ({ default: m.PhotoDetails })),
-);
 
 type Keys = Awaited<ReturnType<typeof driveClient.exportKeys>>;
 
@@ -218,18 +215,15 @@ function Fold({
 }
 
 /*
- * Photo details: the one section that reads the file, so nothing of it is fetched before it is opened.
+ * Photo details: the one section that reads the file, so nothing of it is fetched before it is opened. Its
+ * code comes with Info's: fetched with the section, it would say that a photo was looked into.
  * Keyed by version where it is used: another item starts closed.
  */
 function PhotoFold({ node }: { node: DriveNode }) {
     const [open, setOpen] = useState(false);
     return (
         <Fold title="Photo details" name="photo" experts={false} onToggle={setOpen}>
-            {open && (
-                <Suspense fallback={null}>
-                    <PhotoDetails node={node} />
-                </Suspense>
-            )}
+            {open && <PhotoDetails node={node} />}
         </Fold>
     );
 }

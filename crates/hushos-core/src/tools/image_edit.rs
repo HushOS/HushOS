@@ -335,7 +335,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Whether there is an XMP packet in `bytes`.
-pub(crate) fn is_xmp(bytes: &[u8]) -> bool {
+fn is_xmp(bytes: &[u8]) -> bool {
     XMP_MARKS.iter().any(|mark| contains(bytes, mark))
 }
 
@@ -348,7 +348,7 @@ fn property(bytes: &[u8], local: &[u8]) -> bool {
 /// An XMP packet anywhere in the file (JPEG's APP1, a PNG's iTXt, a WebP's "XMP " chunk, a HEIF
 /// item: wherever it is, it is in the file as text), and a place property of one of the place
 /// namespaces, whatever prefix the packet bound it to.
-pub(crate) fn xmp_location(bytes: &[u8]) -> bool {
+fn xmp_location(bytes: &[u8]) -> bool {
     is_xmp(bytes)
         && XMP_PLACES.iter().any(|(namespace, names)| {
             contains(bytes, namespace) && names.iter().any(|name| property(bytes, name))

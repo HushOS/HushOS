@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, test, vi } from 'vitest';
 import type { CryptoRequests, CryptoResults } from '@hushos/crypto';
@@ -6,10 +6,12 @@ import { chunkCount, contentLength } from '@hushos/crypto/drive';
 import type { DriveApi } from '@hushos/drive/api';
 import type { DriveNode, Rpc } from '@hushos/drive/client';
 import { createDownloadManager } from '@hushos/drive/downloads';
+import { createSpaceRegistry, FOLDER_GONE } from '@/lib/drive/space-registry';
 
 /*
  * Photo details over the download engine's real reader, its chunks from a stand-in crypto worker and
- * store: what the store sees of a photo read and let go of, and a file whose reader can't even open.
+ * store: what the store sees of a photo read and let go of, a file whose reader can't even open, and one
+ * whose family folder this person loses before it is read or after.
  */
 
 const engine = vi.hoisted(() => ({
@@ -20,8 +22,12 @@ vi.mock('@/lib/drive/transfers/downloads', () => ({
         openReader: (...args: never[]) => engine.downloads!.openReader(...args),
     },
 }));
+const client = () => ({ close: () => {}, knows: () => false });
+const spaces = createSpaceRegistry(client);
 vi.mock('@/lib/drive/drive', () => ({
     driveError: (error: unknown) => (error instanceof Error ? error.message : 'Please try again.'),
+    holdSpace: (workspaceId: string) => spaces.hold(workspaceId),
+    onSpacesChanged: (watcher: () => void) => spaces.subscribe(watcher),
 }));
 const { PhotoDetails } = await import('./photo-details');
 
@@ -57,7 +63,7 @@ function photo(size: number): DriveNode {
 }
 
 /* The engine, and the chunks the store was asked for: the photo's own, and the padding after them. */
-function drive(size: number, holdPadding: Promise<void>) {
+function drive(size: number, holdPadding: Promise<void>, holdPhoto?: Promise<void>) {
     const { start, end } = png(size);
     const total = chunkCount(contentLength(3, size, THUMBNAIL));
     const asked = new Set<number>();
@@ -75,6 +81,7 @@ function drive(size: number, holdPadding: Promise<void>) {
         const { index } = input as CryptoRequests['driveDownloadChunk'];
         asked.add(index);
         const from = index * CHUNK;
+        await holdPhoto;
         if (from >= size) await holdPadding;
         const plaintext = new Uint8Array(Math.max(0, Math.min(CHUNK, size - from)));
         if (index === 0) plaintext.set(start);
@@ -146,4 +153,54 @@ test('a photo that can’t be opened says so, with Try again, and the rest of In
     await waitFor(() => expect(opened).toBe(2));
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByText('The rest')).toBeTruthy();
+});
+
+/*
+ * A family's photo is its members' to see: whoever is taken out of it, or whose family this device stops
+ * accepting, is shown nothing of one that was being read, nor goes on being shown one that was.
+ */
+const ended = {
+    'the family is gone from here': () => spaces.prune('g', []),
+    'the folder was opened anew': () => {
+        spaces.forget('ws');
+        family();
+    },
+    'its family isn’t accepted': () => {
+        accepted = false;
+        spaces.changed();
+    },
+};
+let accepted = true;
+function family() {
+    accepted = true;
+    spaces.register('ws', {
+        groupId: 'g',
+        client: client(),
+        refuseWrite: () => null,
+        searchable: () => accepted,
+    });
+}
+test.each(Object.entries(ended))('%s: nothing of a photo is shown', async (_, end) => {
+    const hold = Promise.withResolvers<void>();
+    family();
+    const { asked } = drive(1000, Promise.resolve(), hold.promise);
+    const reading = render(<PhotoDetails node={photo(1000)} />);
+    await waitFor(() => expect(asked.size).toBeGreaterThan(0));
+    act(end);
+    hold.resolve();
+    expect((await screen.findByRole('alert')).textContent).toContain(FOLDER_GONE);
+    // Whatever the read still had to say has been said.
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(screen.queryByText('40 × 30')).toBeNull();
+    reading.unmount();
+
+    family();
+    drive(1000, Promise.resolve());
+    render(<PhotoDetails node={photo(1000)} />);
+    expect(await screen.findByText('40 × 30')).toBeTruthy();
+    act(() => spaces.changed());
+    expect(screen.getByText('40 × 30')).toBeTruthy();
+    act(end);
+    expect(screen.queryByText('40 × 30')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain(FOLDER_GONE);
 });

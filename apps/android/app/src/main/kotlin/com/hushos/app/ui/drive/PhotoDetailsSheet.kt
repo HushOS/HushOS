@@ -1,7 +1,6 @@
 package com.hushos.app.ui.drive
 
 import android.content.ActivityNotFoundException
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -34,6 +33,7 @@ import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,10 +49,13 @@ import androidx.compose.ui.unit.dp
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.PhotoDetails
 import com.hushos.app.data.drive.photoInfo
+import com.hushos.app.data.drive.photoMark
+import com.hushos.app.data.drive.photoRefusal
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.EmptyState
+import com.hushos.app.ui.sensitiveClip
 import com.hushos.core.PhotoInfo
 import com.hushos.core.PhotoPlace
 import com.hushos.core.RunControl
@@ -65,8 +68,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /*
- * Photo details, opened from Info's one row and shown in Info's place (PhotoDetails): read when opened, stopped when it goes
- * or the session ends, and kept nowhere. The place is text until Open in Maps is pressed; nothing reaches a map before that.
+ * Photo details, opened from Info's one row and shown in Info's place (PhotoDetails): read when opened, stopped when it goes,
+ * the session ends or its family folder is let go of, and kept nowhere. The place is text until Open in Maps is pressed; nothing reaches a map before that.
  */
 @Composable
 internal fun PhotoDetailsBody(model: DriveViewModel, item: Opened, back: () -> Unit) {
@@ -75,11 +78,20 @@ internal fun PhotoDetailsBody(model: DriveViewModel, item: Opened, back: () -> U
     val vault = model.currentVault
     var read by remember(vault, attempt) { mutableStateOf<Result<PhotoInfo>?>(null) }
     val control = remember(vault, attempt) { RunControl(toolWatchdogMillis(), null) }
+    val mark = remember(control) { vault?.photoMark(item) }
     DisposableEffect(control) { onDispose { control.cancel() } }
+    // Any vault of the session recording a proof or a forget, as the viewer hears it: what is shown goes, what is read stops.
+    val revocations = model.familyRevocations()?.collectAsState()
+    LaunchedEffect(control, revocations?.value) {
+        val refused = mark?.let { vault?.photoRefusal(it) } ?: return@LaunchedEffect
+        control.cancel()
+        read = Result.failure(refused)
+    }
     LaunchedEffect(control) {
         val asked = vault ?: return@LaunchedEffect
+        val under = mark ?: return@LaunchedEffect
         val answer = try {
-            Result.success(withContext(Dispatchers.IO) { asked.photoInfo(item, control) })
+            Result.success(withContext(Dispatchers.IO) { asked.photoInfo(item, control, under) })
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -88,7 +100,8 @@ internal fun PhotoDetailsBody(model: DriveViewModel, item: Opened, back: () -> U
         // The session it was read in is gone: nothing of it is shown.
         if (model.currentVault !== asked) return@LaunchedEffect
         if (answer.exceptionOrNull() is NotAuthenticated) model.refreshAccount()
-        read = answer
+        // Again here, on the thread the notices come on: one may have come between the read's own check and now.
+        read = asked.photoRefusal(under)?.let { Result.failure(it) } ?: answer
     }
     BackHandler(onBack = back)
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S6)) {
@@ -117,16 +130,17 @@ private fun Details(model: DriveViewModel, info: PhotoInfo) {
     when (val place = info.place) {
         is PhotoPlace.None -> {}
         is PhotoPlace.Unread -> Fact("Location", PhotoDetails.UNREAD_PLACE)
-        is PhotoPlace.At -> Place(model, "Location", place.latitudeE6, place.longitudeE6)
+        is PhotoPlace.At -> Place(model, "Location", place.latitudeE6, place.longitudeE6, info.offMap)
     }
-    info.destination?.let { Place(model, "Destination", it.latitudeE6, it.longitudeE6) }
+    info.destination?.let { Place(model, "Destination", it.latitudeE6, it.longitudeE6, info.offMap) }
     PhotoDetails.empty(info, rows)?.let { words ->
         Text(words, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted, modifier = Modifier.padding(AlpineSpace.S4))
     }
 }
 
+/* `offMap`: the numbers aren't a map's (PhotoInfo), so none is opened at them. */
 @Composable
-private fun Place(model: DriveViewModel, label: String, latitudeE6: Int, longitudeE6: Int) {
+private fun Place(model: DriveViewModel, label: String, latitudeE6: Int, longitudeE6: Int, offMap: Boolean) {
     val context = LocalContext.current
     val text = photoCoordinates(latitudeE6, longitudeE6)
     val taken = label == "Location"
@@ -136,10 +150,10 @@ private fun Place(model: DriveViewModel, label: String, latitudeE6: Int, longitu
             SelectionContainer { Text(text, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted) }
         }
         PlaceButton(if (taken) PhotoDetails.COPY_LOCATION else PhotoDetails.COPY_DESTINATION, Icons.Outlined.ContentCopy) {
-            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, text))
+            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(sensitiveClip(label, text))
             model.notify(if (taken) PhotoDetails.COPIED_LOCATION else PhotoDetails.COPIED_DESTINATION)
         }
-        photoMapAddress(latitudeE6, longitudeE6)?.let { address ->
+        photoMapAddress(latitudeE6, longitudeE6)?.takeUnless { offMap }?.let { address ->
             val open = if (taken) PhotoDetails.OPEN_IN_MAPS else PhotoDetails.OPEN_DESTINATION_IN_MAPS
             PlaceButton(open, Icons.Outlined.Map) { if (!openMap(context, address)) model.notify(PhotoDetails.NO_MAPS) }
         }

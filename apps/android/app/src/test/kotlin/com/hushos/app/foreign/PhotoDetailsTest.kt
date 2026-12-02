@@ -12,8 +12,14 @@ import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.PhotoDetails
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.photoInfo
+import com.hushos.app.data.drive.photoMark
+import com.hushos.app.data.drive.photoRefusal
+import com.hushos.app.data.families.FamilyFailure
+import com.hushos.app.data.families.FamilyState
+import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.forgetWorkspaces
 import com.hushos.app.ui.drive.openMap
 import com.hushos.core.PhotoInfo
 import com.hushos.core.PhotoPlace
@@ -112,9 +118,43 @@ class PhotoDetailsTest {
         assertTrue(read!!.isFailure)
     }
 
+    /*
+     * A family's photo is its members' to see: one being read as its folder is let go of here, or as a folder it was shared
+     * from is proven a family's, is never shown, and one already read is refused from then on.
+     */
+    @Test
+    fun aPhotoOfAFamilyFolderGoesWithTheFolder() {
+        val family = FamilyFixture(server)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val photoId = server.file(family.rootId, "camera.jpg", File(images, "edit/details/camera.jpg").readBytes())
+        val phone = family.phone()
+        val accept = { assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted) }
+        fun endsWith(item: Opened, end: () -> Unit) {
+            val mark = phone.vault.photoMark(item)
+            assertEquals(192u, phone.vault.photoInfo(item, control(), mark).width)
+            assertNull(phone.vault.photoRefusal(mark))
+            var ended = false
+            server.beforeAnswer = { _, path ->
+                if (path.contains("store/") && !ended) {
+                    ended = true
+                    end()
+                }
+            }
+            val read = runCatching { phone.vault.photoInfo(item, control()) }
+            server.beforeAnswer = null
+            assertTrue(ended)
+            assertEquals(FamilyWords.OPEN_AGAIN, (read.exceptionOrNull() as? FamilyFailure)?.message)
+            assertEquals(FamilyWords.OPEN_AGAIN, phone.vault.photoRefusal(mark)?.message)
+        }
+        server.shareWithMe(photoId)
+        server.pinGrace()
+        endsWith(phone.vault.mountShares().single().root!!) { accept() }
+        endsWith(phone.vault.listChildren(family.rootId).single { it.id == photoId }) { phone.vault.forgetWorkspaces(listOf(family.workspaceId)) }
+    }
+
     @Test
     fun saysWhenAPhotoSaysNothing() {
-        val bare = PhotoInfo(null, null, null, null, null, 96u, 64u, null, null, null, null, PhotoPlace.None, null)
+        val bare = PhotoInfo(null, null, null, null, null, 96u, 64u, null, null, null, null, PhotoPlace.None, null, false)
         assertEquals(PhotoDetails.NO_OTHER, PhotoDetails.empty(bare, PhotoDetails.rows(bare, clock)))
         val nothing = bare.copy(width = null)
         assertEquals(PhotoDetails.NONE, PhotoDetails.empty(nothing, PhotoDetails.rows(nothing, clock)))

@@ -180,6 +180,10 @@ export type PhotoDetails = {
     orientation: number;
     /* Something in it may name a place that isn't in `place` (`Block.placeUnread`). */
     placeUnread: boolean;
+    /* The JPEG in IFD1: empty when it isn't in the block whole. */
+    thumbnail: Uint8Array | null;
+    /* Its GPS directory names a datum that isn't WGS 84, or that can't be read. */
+    otherDatum: boolean;
 };
 
 const NOWHERE: Directory = { start: 0, end: 0, entries: [] };
@@ -256,32 +260,78 @@ class Block {
         });
     }
 
+    /* Where the directory after `from` is; 0, TIFF's "none", for a block that ends before it says. */
+    private next({ end }: Directory) {
+        return end + 4 > this.bytes.length ? 0 : this.u32(end);
+    }
+
+    /* IFD1, the thumbnail's; null where it is none, or can't be read. */
+    private second(first: Directory) {
+        const start = this.next(first);
+        if (start === 0) return null;
+        try {
+            return this.directory(start);
+        } catch (error) {
+            if (error instanceof Unreadable) return null;
+            throw error;
+        }
+    }
+
+    /* The JPEG IFD1 points at (JPEGInterchangeFormat and its length): empty when it isn't in the block whole. */
+    thumbnail(first: Directory): Uint8Array | null {
+        const entries = this.second(first)?.entries ?? [];
+        const at = entries.find((entry) => entry.tag === 0x0201);
+        const size = entries.find((entry) => entry.tag === 0x0202);
+        if (!at) return null;
+        const value = (entry: Entry | undefined) =>
+            entry?.type === LONG && entry.count === 1 ? this.u32(entry.at) : null;
+        const [start, length] = [value(at), value(size)];
+        if (start === null || length === null || start + length > this.bytes.length)
+            return new Uint8Array(0);
+        return this.bytes.slice(start, start + length);
+    }
+
+    /*
+     * Whether the GPS directory names a datum its coordinates are in that isn't a map's, WGS 84: not where it
+     * says none, as most don't, and not for the ways that one is written.
+     */
+    otherDatum(gps: Directory) {
+        const entry = gps.entries.find((each) => each.tag === 0x12);
+        if (!entry) return false;
+        const at =
+            entry.type === ASCII && entry.count <= 64 ? this.value(entry, entry.count) : null;
+        if (at === null) return true;
+        const [text = ''] = String.fromCharCode(...this.bytes.subarray(at, at + entry.count)).split(
+            '\0',
+        );
+        const name = text
+            .replace(/[ \-_.]/g, '')
+            .replace(/[a-z]/g, (letter) => letter.toUpperCase());
+        return !['', 'WGS84', 'WGS1984', 'WORLDGEODETICSYSTEM1984', 'EPSG:4326'].includes(name);
+    }
+
     /*
      * Whether a place may be somewhere in the block besides `place`, the GPS directory's values as the
      * list has them: a latitude or longitude that isn't, the area's name, a tag of that directory not
-     * known, a second directory for the first one's, a whole XMP, IPTC or Photoshop block in a tag, or
+     * known, a second directory for the first one's, a whole XMP, IPTC or Photoshop block in a tag,
+     * directories of further pictures, or
      * the maker's note of a Panasonic, which holds the place its travel mode was told. Any other maker's
      * note is taken to hold none: every camera writes one, and nothing would be without a warning.
      */
     placeUnread(first: Directory, exif: Directory, gps: Directory, place: readonly Value[]) {
-        const other = (entry: Entry) => [0x02bc, 0x83bb, 0x8649, GPS_POINTER].includes(entry.tag);
+        const other = (entry: Entry) =>
+            [0x014a, 0x02bc, 0x83bb, 0x8649, GPS_POINTER].includes(entry.tag);
         const twice = (tag: number) =>
             first.entries.filter((entry) => entry.tag === tag).length > 1;
-        // IFD1, the thumbnail's, and whatever it links to; a block that ends before the link has none.
-        const next = ({ end }: Directory) => (end + 4 > this.bytes.length ? 0 : this.u32(end));
+        // IFD1, the thumbnail's, and whatever it links to.
         const thumbnail = () => {
-            const start = next(first);
-            if (start === 0) return false;
-            try {
-                const second = this.directory(start);
-                return (
-                    next(second) !== 0 ||
-                    second.entries.some((entry) => other(entry) || entry.tag === EXIF_POINTER)
-                );
-            } catch (error) {
-                if (error instanceof Unreadable) return true;
-                throw error;
-            }
+            if (this.next(first) === 0) return false;
+            const second = this.second(first);
+            return (
+                !second ||
+                this.next(second) !== 0 ||
+                second.entries.some((entry) => other(entry) || entry.tag === EXIF_POINTER)
+            );
         };
         const note = (entry: Entry) => {
             const at = entry.tag === 0x927c ? this.u32(entry.at) : this.bytes.length;
@@ -380,7 +430,9 @@ export function readDetails(source: Uint8Array | null): PhotoDetails | null {
         // A version alone says nothing of a place.
         if (place.every((value) => value.tag === 0)) place = [];
         const orientation = turned >= 1 && turned <= 8 ? turned : 1;
-        return { image, camera, place, orientation, placeUnread };
+        const thumbnail = block.thumbnail(first);
+        const otherDatum = block.otherDatum(gps);
+        return { image, camera, place, orientation, placeUnread, thumbnail, otherDatum };
     } catch (error) {
         if (error instanceof Unreadable) return null;
         throw error;

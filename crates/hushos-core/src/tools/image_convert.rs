@@ -5,6 +5,7 @@
 //! to e2e/fixtures/images/convert/convert.json.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use crate::tools::images_pdf::images_pdf_max_pixels;
 
@@ -614,15 +615,25 @@ pub(crate) fn heif_metadata(bytes: &[u8], from: u64, size: u64) -> Option<HeifMe
             whole = false;
             continue;
         };
-        let spans =
-            matches!(&kind, b"Exif" | b"mime").then(|| heif_spans(bytes, iloc, idat, id, (from, size)));
         // Its name, its type and how it is packed, each to its NUL.
         let mut words = bytes[start + 4 + width + 6..end].split(|&byte| byte == 0).skip(1);
         let is_xmp =
             words.next() == Some(b"application/rdf+xml") && words.next().is_none_or(<[u8]>::is_empty);
         ids.push(id);
-        items.push(HeifItem { kind, spans: spans.flatten(), is_xmp });
+        items.push(HeifItem { kind, spans: None, is_xmp });
     }
+    // Where those two kinds are, all of them in one reading of the table.
+    let mut wanted: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (index, (&id, item)) in ids.iter().zip(&items).enumerate() {
+        if matches!(&item.kind, b"Exif" | b"mime") {
+            wanted.entry(id).or_default().push(index);
+        }
+    }
+    heif_spans(bytes, iloc, idat, (from, size), |id, spans| {
+        for index in wanted.remove(&id).unwrap_or_default() {
+            items[index].spans.clone_from(&spans);
+        }
+    });
     let exif = get(b"iref").and_then(|iref| {
         // A full box of references, each `from` item to `count` items, ids 16-bit (version 0) or 32.
         let id_width = if *bytes.get(iref.1)? == 0 { 2 } else { 4 };
@@ -682,15 +693,16 @@ pub(crate) fn read_be(bytes: &[u8], at: usize, width: usize, end: usize) -> Opti
     Some(bytes[at..at + width].iter().fold(0u64, |value, &byte| value << 8 | u64::from(byte)))
 }
 
-/// The spans of the file an item's data is in, from `iloc`: in the file itself, or in `idat`. `from`: where
+/// Every item `iloc` places, in its order, until the table can't be read further: its id and the spans of the
+/// file its data is in, in the file itself or in `idat`; none when they can't be worked out. `from`: where
 /// `bytes` is in the file, `size` bytes long.
 fn heif_spans(
     bytes: &[u8],
     iloc: HeifBox,
     idat: Option<HeifBox>,
-    id: u64,
     (from, size): (u64, u64),
-) -> Option<Vec<(u64, u64)>> {
+    mut each: impl FnMut(u64, Option<Vec<(u64, u64)>>),
+) -> Option<()> {
     let version = *bytes.get(iloc.1)?;
     if version > 2 {
         return None;
@@ -730,43 +742,33 @@ fn heif_spans(
         if extents_seen > HEIF_EXTENTS_MAX {
             return None;
         }
-        let wanted = item == id;
-        let mut parts = Vec::new();
+        let place = match (method, idat) {
+            (0, _) if reference == 0 => Some((0, size)),
+            (1, Some(idat)) if reference == 0 => Some((from + idat.1 as u64, from + idat.2 as u64)),
+            // In another file, or made of another item.
+            _ => None,
+        };
+        let mut spans = place.map(|_| Vec::new());
+        let mut total = 0u64;
         for _ in 0..extents {
             at += index_size;
             let offset = read_be(bytes, at, offset_size, end)?;
             let length = read_be(bytes, at + offset_size, length_size, end)?;
             at += offset_size + length_size;
-            // Another item's extents are stepped over, never kept.
-            if wanted {
-                parts.push((base.checked_add(offset)?, length));
+            total = total.saturating_add(length);
+            let span = place.and_then(|(origin, limit)| {
+                let start = base.checked_add(offset)?.checked_add(origin)?;
+                let stop = start.checked_add(length)?;
+                (stop <= limit && total <= HEIF_ITEM_MAX).then_some((start, stop))
+            });
+            match (span, &mut spans) {
+                (Some(span), Some(spans)) => spans.push(span),
+                _ => spans = None,
             }
         }
-        if item != id {
-            continue;
-        }
-        if reference != 0 || method > 1 {
-            return None;
-        }
-        let (origin, limit) = match (method, idat) {
-            (0, _) => (0, size),
-            (1, Some(idat)) => (from + idat.1 as u64, from + idat.2 as u64),
-            _ => return None,
-        };
-        let mut out = Vec::new();
-        let mut total = 0u64;
-        for (offset, length) in parts {
-            let start = offset.checked_add(origin)?;
-            let stop = start.checked_add(length)?;
-            total = total.checked_add(length)?;
-            if stop > limit || total > HEIF_ITEM_MAX {
-                return None;
-            }
-            out.push((start, stop));
-        }
-        return Some(out);
+        each(item, spans);
     }
-    None
+    Some(())
 }
 
 #[cfg(test)]

@@ -98,7 +98,7 @@ function walk(bytes: Uint8Array): HeifExtras {
 
     let icc: Uint8Array | null = null;
     let wide = false;
-    for (const colr of primaryProperties(bytes, view, find('iprp'), primary, 'colr')) {
+    for (const colr of primaryProperties(bytes, view, find('iprp'), primary, ['colr'])) {
         if (colr.start + 4 > colr.end) continue;
         const kind = String.fromCharCode(...bytes.subarray(colr.start, colr.start + 4));
         if ((kind === 'prof' || kind === 'rICC') && !icc) {
@@ -115,8 +115,11 @@ function walk(bytes: Uint8Array): HeifExtras {
     return { icc, wide, exif: exifBlock(bytes) };
 }
 
-/* The primary image's stored size (`ispe`), and whether it is turned a quarter to be shown (`irot`). */
-export function heifSize(bytes: Uint8Array) {
+/*
+ * The primary image's size as it is shown: its `ispe`, then its crop (`clap`) and its quarter turns (`irot`)
+ * in the order `ipma` has them.
+ */
+export function heifSize(bytes: Uint8Array): { width: number; height: number } | null {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const meta = boxes(bytes, view, 0, bytes.length)?.find((box) => box.type === 'meta');
     if (!meta || meta.start + 4 > meta.end) return null;
@@ -128,23 +131,34 @@ export function heifSize(bytes: Uint8Array) {
         bytes[pitm.start] === 0 ? 2 : 4,
     );
     if (primary === null) return null;
-    const [ispe] = primaryProperties(bytes, view, iprp, primary, 'ispe');
-    const [irot] = primaryProperties(bytes, view, iprp, primary, 'irot');
+    const properties = primaryProperties(bytes, view, iprp, primary, ['ispe', 'clap', 'irot']);
+    const ispe = properties.find((property) => property.type === 'ispe');
     if (!ispe || ispe.start + 12 > ispe.end) return null;
-    return {
-        width: view.getUint32(ispe.start + 4),
-        height: view.getUint32(ispe.start + 8),
-        turned: irot !== undefined && irot.start < irot.end && (bytes[irot.start]! & 1) === 1,
-    };
+    let width = view.getUint32(ispe.start + 4);
+    let height = view.getUint32(ispe.start + 8);
+    for (const { type, start, end } of properties) {
+        if (type === 'irot' && start < end && (bytes[start]! & 1) === 1)
+            [width, height] = [height, width];
+        if (type !== 'clap' || start + 16 > end) continue;
+        // A width and a height, each a fraction, within what there is; to the nearest pixel.
+        const side = (at: number, most: number) => {
+            const [n, d] = [view.getUint32(at), view.getUint32(at + 4)];
+            const side = d > 0 ? Math.floor((2 * n + d) / (2 * d)) : 0;
+            return side >= 1 && side <= most ? side : null;
+        };
+        const [across, down] = [side(start, width), side(start + 8, height)];
+        if (across !== null && down !== null) [width, height] = [across, down];
+    }
+    return { width, height };
 }
 
-/* The `type` properties the item `primary` is associated with, in `ipma`'s order. */
+/* The properties of `types` the item `primary` is associated with, in `ipma`'s order. */
 function primaryProperties(
     bytes: Uint8Array,
     view: DataView,
     iprp: Box | undefined,
     primary: number,
-    type: string,
+    types: readonly string[],
 ): Box[] {
     if (!iprp) return [];
     const parts = boxes(bytes, view, iprp.start, iprp.end);
@@ -168,7 +182,7 @@ function primaryProperties(
             if (association === null) return found;
             if (item !== primary) continue;
             const property = properties[(association & (wideIndex ? 0x7fff : 0x7f)) - 1];
-            if (property?.type === type) found.push(property);
+            if (property && types.includes(property.type)) found.push(property);
         }
     }
     return found;
@@ -241,13 +255,14 @@ export function heifMetadata(
         items.push({
             id,
             type,
-            spans:
-                type === 'Exif' || type === 'mime'
-                    ? itemSpans(bytes, view, iloc, idat, id, from, size)
-                    : null,
+            spans: null,
             isXmp: kind === 'application/rdf+xml' && !encoding,
         });
     }
+    // Where those two kinds are, all of them in one reading of the table.
+    const placed = itemSpans(bytes, view, iloc, idat, from, size);
+    for (const item of items)
+        if (item.type === 'Exif' || item.type === 'mime') item.spans = placed.get(item.id) ?? null;
     const exif = items.filter((item) => item.type === 'Exif');
     const id = describing(bytes, view, inner, new Set(exif.map((item) => item.id)), primary);
     return { items, exif: exif.find((item) => item.id === id) ?? null, whole };
@@ -352,69 +367,62 @@ function describing(
 }
 
 /*
- * The spans of the file an item's data is in, at most BLOCK_MAX of them together; null when they can't be
- * told. `from`: where `bytes` is in the file, `size` bytes long.
+ * Every item `iloc` places, by its id (the first entry of one), until the table can't be read further: the
+ * spans of the file its data is in, in the file itself or in `idat`, at most BLOCK_MAX of them together;
+ * null when they can't be told. `from`: where `bytes` is in the file, `size` bytes long.
  */
 function itemSpans(
     bytes: Uint8Array,
     view: DataView,
     iloc: Box,
     idat: Box | undefined,
-    id: number,
     from: number,
     size: number,
-): Span[] | null {
-    if (iloc.start + 4 > iloc.end) return null;
+): Map<number, Span[] | null> {
+    const out = new Map<number, Span[] | null>();
     const version = bytes[iloc.start]!;
-    if (version > 2) return null;
+    if (iloc.start + 4 > iloc.end || version > 2) return out;
     const fields = new Fields(view, iloc.start + 4, iloc.end);
     const sizes1 = fields.uint(1);
     const sizes2 = fields.uint(1);
-    if (sizes1 === null || sizes2 === null) return null;
+    if (sizes1 === null || sizes2 === null) return out;
     const offsetSize = sizes1 >> 4;
     const lengthSize = sizes1 & 15;
     const baseSize = sizes2 >> 4;
     const indexSize = version === 0 ? 0 : sizes2 & 15;
     const valid = (size: number) => size === 0 || size === 4 || size === 8;
-    if (![offsetSize, lengthSize, baseSize, indexSize].every(valid)) return null;
+    if (![offsetSize, lengthSize, baseSize, indexSize].every(valid)) return out;
     const items = fields.uint(version < 2 ? 2 : 4);
-    if (items === null || items > ITEMS_MAX) return null;
+    if (items === null || items > ITEMS_MAX) return out;
     let extentsSeen = 0;
     for (let item = 0; item < items; item++) {
-        const itemId = fields.uint(version < 2 ? 2 : 4);
+        const id = fields.uint(version < 2 ? 2 : 4);
         const method = version === 0 ? 0 : (fields.uint(2) ?? -1) & 15;
         const reference = fields.uint(2);
         const base = fields.uint(baseSize);
         const extents = fields.uint(2);
-        if (itemId === null || reference === null || base === null || extents === null) return null;
+        if (id === null || reference === null || base === null || extents === null) return out;
         extentsSeen += extents;
-        if (extentsSeen > EXTENTS_MAX) return null;
-        const wanted = itemId === id;
-        const parts: [number, number][] = [];
+        if (extentsSeen > EXTENTS_MAX) return out;
+        // In the file (0) or in `idat` (1); a reference to another file or item is not followed.
+        const here = reference === 0 && (method === 0 || (method === 1 && idat !== undefined));
+        const [origin, limit] =
+            method === 1 && idat ? [from + idat.start, from + idat.end] : [0, size];
+        let spans: Span[] | null = here ? [] : null;
+        let total = 0;
         for (let extent = 0; extent < extents; extent++) {
-            if (fields.uint(indexSize) === null) return null;
+            if (fields.uint(indexSize) === null) return out;
             const offset = fields.uint(offsetSize);
             const length = fields.uint(lengthSize);
-            if (offset === null || length === null) return null;
-            // Another item's extents are stepped over, never kept.
-            if (wanted) parts.push([base + offset, length]);
-        }
-        if (itemId !== id) continue;
-        // In the file (0) or in `idat` (1); a reference to another file or item is not followed.
-        if (reference !== 0 || (method !== 0 && method !== 1)) return null;
-        const [origin, limit] =
-            method === 0 ? [0, size] : idat ? [from + idat.start, from + idat.end] : [0, 0];
-        let total = 0;
-        const out: Span[] = [];
-        for (const [offset, length] of parts) {
-            const start = origin + offset;
+            if (offset === null || length === null) return out;
+            const start = origin + base + offset;
             total += length;
-            if (start < origin || start + length > limit || total > BLOCK_MAX) return null;
-            out.push([start, start + length]);
+            if (start + length > limit || total > BLOCK_MAX) spans = null;
+            spans?.push([start, start + length]);
         }
-        return out;
+        if (!out.has(id)) out.set(id, spans);
     }
-    return null;
+    return out;
 }
 
 /* Whether an ICC profile's description (`desc`, v2 text or v4 multi-localised) names Display P3. */

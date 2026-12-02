@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import os
 
 /*
  * Photo details in Info (docs/editing-design.md, "As built: photo details in Info"): what a JPEG, PNG, WebP or HEIC says of
@@ -77,13 +78,57 @@ public enum PhotoDetails {
     }
 }
 
+/*
+ * What one photo's details are read and shown under, taken before they are, as an open archive is held (ArchiveSessions): its
+ * session, and its family's folder or a share's. The folder let go of, or proven a family's, stops the read and is told
+ * through `ArchiveSessions.familyClosed` by `identity`: the screen that holds this drops what it shows.
+ */
+public final class PhotoHold: Sendable {
+    public let identity = UUID()
+    let control = RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil)
+    private let scope: ArchiveSessions.Scope
+    /* Its folder went, as `familyClosed` tells. */
+    private let closed = OSAllocatedUnfairLock(initialState: false)
+
+    public init(_ item: Opened, vault: Vault) async throws {
+        let born = ArchiveSessions.generation
+        let workspace = item.node.workspaceId
+        let family = await vault.isFamilyWorkspace(workspace)
+        scope = ArchiveSessions.Scope(gate: vault.copyGate(familyWorkspace: family ? workspace : nil), workspace: workspace.lowercased(),
+                                      node: item.id.lowercased(), family: family)
+        guard ArchiveSessions.track(archive: identity, born: born, close: { [control, closed] in
+            closed.withLock { $0 = true }
+            control.cancel()
+        }) else { throw CancellationError() }
+        if let refused = ArchiveSessions.admit(archive: identity, scope) { throw Self.said(refused) }
+    }
+
+    deinit { ArchiveSessions.untrack(archive: identity) }
+
+    /* Throws once what was read under it may not be shown: the family's words, or a cancel where the session ended. */
+    public func stands() throws {
+        if let refused = ArchiveSessions.refusal(scope) { throw Self.said(refused) }
+        if closed.withLock({ $0 }) { throw FamilyFailure(message: FamilyWords.openAgain) }
+    }
+
+    private static func said(_ refused: ArchiveFailure) -> Error {
+        refused == .closed ? CancellationError() : FamilyFailure(message: refused.message)
+    }
+}
+
 extension Vault {
     /*
-     * What `item`'s current version says of itself. The task cancelled (the screen closed, the session ended) stops the read
-     * and lets go of what it fetched.
+     * What `item`'s current version says of itself, read under `hold` and refused when that no longer stands, however the read
+     * itself ended. The task cancelled (the screen closed, the session ended) stops the read and lets go of what it fetched.
      */
-    public func photoInfo(of item: Opened) async throws -> PhotoInfo {
-        let control = RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil)
+    public func photoInfo(of item: Opened, under hold: PhotoHold) async throws -> PhotoInfo {
+        let read: Result<PhotoInfo, Error>
+        do { read = .success(try await readPhotoInfo(of: item, control: hold.control)) } catch { read = .failure(error) }
+        try hold.stands()
+        return try read.get()
+    }
+
+    private func readPhotoInfo(of item: Opened, control: RunControl) async throws -> PhotoInfo {
         defer { control.finish() }
         // A family folder's file is read only through the family's ledger (openVersion asks it), never from a copy kept before.
         if !isFamilyWorkspace(item.node.workspaceId), let url = Offline.localCopy(of: item), let copy = try? KeptCopy(url: url) {

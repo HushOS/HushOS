@@ -15,7 +15,7 @@ import Testing
     private func info(taken: String? = nil, offset: String? = nil, width: UInt32? = 96, place: PhotoPlace = .none,
                       destination: PhotoPoint? = nil) -> PhotoInfo {
         PhotoInfo(taken: taken, takenOffset: offset, camera: nil, lens: nil, exposure: nil, width: width, height: 64, software: nil, author: nil,
-                  copyright: nil, caption: nil, place: place, destination: destination)
+                  copyright: nil, caption: nil, place: place, destination: destination, offMap: false)
     }
 
     @Test func thePhotosOwnTimeIsNeverShifted() {
@@ -95,7 +95,8 @@ extension OnFakeDrive {
                 _ = gate.wait(timeout: .now() + 20)
                 return (500, ["message": "too late"])
             }
-            let reading = Task { try await vault.photoInfo(of: file) }
+            let hold = try await PhotoHold(file, vault: vault)
+            let reading = Task { try await vault.photoInfo(of: file, under: hold) }
             for await _ in asked.stream { break }
             let began = ContinuousClock.now
             reading.cancel()
@@ -103,6 +104,62 @@ extension OnFakeDrive {
             gate.signal()
             #expect(throws: (any Error).self) { try answer.get() }
             #expect(ContinuousClock.now - began < .seconds(10))
+        }
+
+        /*
+         * A family's photo is its members' to see: read as its folder is let go of here, it is never shown, and one on screen
+         * is told of it. Fails if a read outlives the membership it was asked under.
+         */
+        @Test func aFamilysPhotoGoesWithItsFolder() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let camera = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .appendingPathComponent("../../../../../../../e2e/fixtures/images/edit/details/camera.jpg").standardizedFileURL
+            let id = try ThumbnailOfTests.photo(family, server, thumbnail: Data(repeating: 9, count: 400), bytes: Data(contentsOf: camera))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let vault = phone.vault
+            _ = try await vault.children(of: family.rootId)
+            let row = try #require(await vault.item(id))
+            let shown = try await PhotoHold(row, vault: vault)
+            #expect(try await vault.photoInfo(of: row, under: shown).width == 192)
+            try shown.stands()
+
+            let heard = AsyncStream<Void>.makeStream()
+            let listening = NotificationCenter.default.addObserver(forName: ArchiveSessions.familyClosed, object: nil, queue: nil) { note in
+                if note.userInfo?["archive"] as? UUID == shown.identity { heard.continuation.yield() }
+            }
+            defer { NotificationCenter.default.removeObserver(listening) }
+            let version = try #require(row.node.currentVersion?.id)
+            server.lock.withLock { server.holds = { $0.url?.path.contains(version) == true } }
+            let hold = try await PhotoHold(row, vault: vault)
+            let reading = Task { try await vault.photoInfo(of: row, under: hold) }
+            #expect(await server.arrived())
+            _ = await vault.forgetWorkspaces([family.workspaceId])
+            server.heldRelease.signal()
+            let answer = await reading.result
+            #expect(throws: FamilyFailure(message: FamilyWords.openAgain)) { try answer.get() }
+            for await _ in heard.stream { break }
+            #expect(throws: FamilyFailure(message: FamilyWords.openAgain)) { try shown.stands() }
+        }
+
+        /* Opened as a share's, its folder then proven a family's: what the share's key opened isn't shown. */
+        @Test func aSharedPhotoGoesOnceItsFolderIsProvenAFamilys() async throws {
+            let server = try FakeDrive()
+            let vault = try await CompressWalkTests().readyVault(server)
+            _ = try await vault.listChildren(of: server.a)
+            let file = try await vault.resolve(server.f)
+            let hold = try await PhotoHold(file, vault: vault)
+            try hold.stands()
+            let workspace = server.workspace
+            server.intercept = { @Sendable method, parts, _ in
+                guard method == "GET", parts.last == "url" else { return nil }
+                ArchiveSessions.proveFamilies([workspace])
+                return (500, ["message": "too late"])
+            }
+            await #expect(throws: FamilyFailure(message: FamilyWords.openAgain)) { try await vault.photoInfo(of: file, under: hold) }
+            await #expect(throws: FamilyFailure(message: FamilyWords.openAgain)) { try await PhotoHold(file, vault: vault) }
         }
     }
 }

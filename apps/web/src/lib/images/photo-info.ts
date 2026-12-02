@@ -9,7 +9,7 @@ import {
     type Value,
 } from './details';
 import { heifBoxesKnown, heifMetadata, heifSize } from './heif';
-import { IPTC_PLACES, isXmp, xmpLocation } from './location';
+import { IPTC_PLACES } from './location';
 
 /*
  * Photo details in Info (docs/editing-design.md, "As built: photo details in Info"): when, where and
@@ -20,7 +20,7 @@ import { IPTC_PLACES, isXmp, xmpLocation } from './location';
  * Read by range: the container is walked by its own lengths, and only its metadata kept. A photo is
  * said to name no place only when all of it was walked and all of it is known (`Walk.clean`), which
  * takes a JPEG without one to its last byte; anything else may name one. EXIF itself is read by
- * `readDetails`, as an edit reads it, and XMP's places are location.ts's.
+ * `readDetails`, as an edit reads it.
  */
 
 /* What one read asks for at least: a camera's metadata is inside the first. */
@@ -33,6 +33,8 @@ const PACKET_MAX = 8 * 1024 * 1024;
 const READ_MAX = 32 * 1024 * 1024;
 /* The most segments, chunks or boxes walked. */
 const STEPS_MAX = 4096;
+/* The most names read of one XMP packet. */
+const XMP_NAMES_MAX = 10_000;
 /* The largest HEIF `meta` box read. */
 const META_MAX = 4 * 1024 * 1024;
 
@@ -69,6 +71,11 @@ export type PhotoInfo = {
     place: PhotoPlace;
     /* Where the camera was going, or what it was pointed at, when the photo recorded it. */
     destination: PhotoPoint | null;
+    /*
+     * Its coordinates are in a datum (GPSMapDatum) that isn't WGS 84, a map's: the same numbers are another
+     * place there, so no map is opened at them.
+     */
+    offMap: boolean;
 };
 
 export type PhotoReader = {
@@ -199,8 +206,22 @@ function joined(...parts: readonly Uint8Array[]) {
 /* What the walk found. */
 type Found = { header: Uint8Array; details: PhotoDetails | null; clean: boolean };
 
-async function look(reader: PhotoReader): Promise<Found> {
-    const walk = new Walk(new Window(reader));
+/*
+ * Whether a whole JPEG inside a photo, its thumbnail, is known to name no place: it may have EXIF and XMP of
+ * its own. Its place wouldn't be the photo's, so it is never shown.
+ */
+async function thumbnailNamesNoPlace(jpeg: Uint8Array) {
+    if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff) return false;
+    const read = (offset: number, length: number) =>
+        Promise.resolve(jpeg.subarray(offset, offset + length));
+    const { clean, details } = await look({ size: jpeg.length, read }, true);
+    const has = (tag: number) => valueOf(details?.place ?? [], tag) !== undefined;
+    return clean && ![LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE].some(has);
+}
+
+/* `inner`: a picture inside another, a thumbnail, which isn't looked into for one of its own. */
+async function look(reader: PhotoReader, inner = false): Promise<Found> {
+    const walk = new Walk(new Window(reader), inner);
     const head = (await walk.window.get(0, Math.min(reader.size, 16))) ?? NOTHING;
     // Whether the walk got to the end of the file, everything in its place.
     let ended = false;
@@ -228,7 +249,10 @@ class Walk implements Found {
      * too large, in pieces that don't fit, unreadable or not known goes through `unknown`.
      */
     clean = true;
-    constructor(readonly window: Window) {}
+    constructor(
+        readonly window: Window,
+        private readonly inner: boolean,
+    ) {}
 
     /* There is something here that isn't read, so it may name a place. */
     unknown() {
@@ -243,7 +267,7 @@ class Walk implements Found {
     }
 
     /* An EXIF block: the picture's `own`, or another one beside it, whose place isn't this picture's. */
-    private exif(tiff: Uint8Array, own: boolean) {
+    private async exif(tiff: Uint8Array, own: boolean) {
         const details = readDetails(isTiff(tiff) ? tiff : null);
         if (own) {
             this.hasExif = true;
@@ -255,19 +279,26 @@ class Walk implements Found {
             ([north, east]) =>
                 (has(north) || has(east)) && (!own || !coordinates(details.place, north, east)),
         );
-        if (unread || details.placeUnread) this.unknown();
+        // The JPEG beside a camera's block, in nearly every photo: walked like any other.
+        const { thumbnail } = details;
+        const bare = !thumbnail || (!this.inner && (await thumbnailNamesNoPlace(thumbnail)));
+        if (unread || details.placeUnread || !bare) this.unknown();
     }
 
     private xmp(packet: Uint8Array) {
         if (!xmpNamesNoPlace(packet)) this.unknown();
     }
 
+    /* The picture's own EXIF was read, and says where. */
+    private get placed() {
+        return (
+            this.details !== null && coordinates(this.details.place, LATITUDE, LONGITUDE) !== null
+        );
+    }
+
     /* Whether reading on can't change what is said of the place. */
     private get decided() {
-        return (
-            !this.clean ||
-            (this.details !== null && coordinates(this.details.place, LATITUDE, LONGITUDE) !== null)
-        );
+        return !this.clean || this.placed;
     }
 
     /*
@@ -323,10 +354,12 @@ class Walk implements Found {
         // Tables, what is to come of the picture, and a comment: text without a place of its own.
         if (marker === 0xc4 || marker === 0xcc || marker === 0xfe) return;
         if (marker >= 0xdb && marker <= 0xdf) return;
-        if (marker === 0xe0 && named('JFIF\0', 'JFXX\0')) return;
+        if (marker === 0xe0 && named('JFIF\0')) return;
+        // A thumbnail of plain pixels, with a palette or without; 0x10 is a whole JPEG.
+        if (marker === 0xe0 && named('JFXX\0\x11', 'JFXX\0\x13')) return;
         if (marker === 0xe1 && named('Exif\0\0')) {
             const body = await this.item(at + 6, length - 6);
-            if (body) this.exif(body, first && !this.hasExif);
+            if (body) await this.exif(body, first && !this.hasExif);
         } else if (marker === 0xe1 && named(XMP)) {
             const body = await this.item(at + XMP.length, length - XMP.length);
             if (body) this.xmp(body);
@@ -335,7 +368,7 @@ class Walk implements Found {
             if (body) this.extend(body.subarray(XMP_EXTENSION.length));
         } else if (marker === 0xed && named('Photoshop 3.0\0')) {
             const body = await this.item(at + 14, length - 14);
-            if (body && !photoshopNamesNoPlace(body)) this.unknown();
+            if (body && !(await photoshopNamesNoPlace(body, this.inner))) this.unknown();
         } else if (!(
             (marker === 0xe2 && named('ICC_PROFILE\0', 'MPF\0', 'urn:iso:std:iso:ts:21496:-1\0')) ||
             (marker === 0xec && named('Ducky')) ||
@@ -369,12 +402,14 @@ class Walk implements Found {
     }
 
     /*
-     * Every chunk, by its length: what it says may be after its pixels, which many encoders write in
-     * chunks of a few KiB, so such a file is read whole and one of a single chunk isn't.
+     * Every chunk, by its length, until its place is known: what it says may be after its pixels, which many
+     * encoders write in chunks of a few KiB, so such a file without a place is read whole and one of a
+     * single chunk isn't.
      */
     async png(): Promise<boolean> {
         let at = 8;
         for (let step = 0; step < STEPS_MAX; step++) {
+            if (this.header.length > 0 && this.placed) return false;
             const head = await this.window.get(at, 8);
             if (!head) return false;
             const length = be32(head, 0);
@@ -389,7 +424,7 @@ class Walk implements Found {
                 this.header = joined(latin(PNG), chunk);
             } else if (kind === 'eXIf') {
                 const tiff = await this.item(at + 8, length);
-                if (tiff) this.exif(tiff, !this.hasExif);
+                if (tiff) await this.exif(tiff, !this.hasExif);
             } else if (kind === 'tEXt' || kind === 'zTXt' || kind === 'iTXt')
                 await this.pngText(kind, at + 8, length);
             else if (!PNG_PLAIN.has(kind)) this.unknown();
@@ -439,7 +474,7 @@ class Walk implements Found {
             if (kind === 'EXIF') {
                 const body = await this.item(at + 8, length);
                 const tiff = body && startsWith(body, 'Exif\0\0') ? body.subarray(6) : body;
-                if (tiff) this.exif(tiff, !this.hasExif);
+                if (tiff) await this.exif(tiff, !this.hasExif);
             } else if (kind === 'XMP ') {
                 const packet = await this.item(at + 8, length);
                 if (packet) this.xmp(packet);
@@ -507,7 +542,7 @@ class Walk implements Found {
             } else {
                 // Where the block starts, past what is before it.
                 const skip = body.length < 4 ? body.length : 4 + be32(body, 0);
-                this.exif(body.subarray(Math.min(skip, body.length)), item === found.exif);
+                await this.exif(body.subarray(Math.min(skip, body.length)), item === found.exif);
             }
         }
     }
@@ -570,51 +605,163 @@ const PNG_WORDS = new Set([
     'date:timestamp',
 ]);
 
-/* A HEIF's items that are pictures, or put together of them. */
-const HEIF_PICTURES = new Set([
-    'hvc1',
-    'hev1',
-    'av01',
-    'avc1',
-    'vvc1',
-    'jpeg',
-    'grid',
-    'iovl',
-    'iden',
-]);
+/*
+ * A HEIF's items that are nothing but a picture's pixels, its thumbnails and gain maps among them, or put
+ * together of them. Not `jpeg`: a whole file, with whatever it has in it.
+ */
+const HEIF_PICTURES = new Set(['hvc1', 'hev1', 'av01', 'avc1', 'vvc1', 'grid', 'iovl', 'iden']);
 
 /*
- * The namespaces XMP is written with that hold no place but the properties `xmpLocation` looks for, each
- * with those below it: another may call a place anything.
+ * The properties XMP may hold and still name no place, by their namespace, each matched exactly: what
+ * iPhones, Pixels, Samsungs, Lightroom and Photoshop write in an ordinary photo. A place may be in any
+ * other, and is in some of these namespaces' own (`dc:coverage`, `photoshop:City`, `exif:GPSLatitude`), as
+ * it often is in keywords (`dc:subject`, `lr:hierarchicalSubject`). What a Google camera keeps for itself
+ * (`hdrp_makernote`, `shot_log_data`) is taken as any maker's note is. e2e/fixtures/images/info/make_info.py
+ * holds the same list, the core's and this one to it.
  */
-const XMP_KNOWN = [
-    'adobe:ns:meta/',
-    'http://www.w3.org/1999/02/22-rdf-syntax-ns#',
-    'http://purl.org/dc/elements/1.1/',
-    'http://ns.adobe.com/xap/1.0/',
-    'http://ns.adobe.com/xmp/note/',
-    'http://ns.adobe.com/tiff/1.0/',
-    'http://ns.adobe.com/exif/1.0/',
-    'http://cipa.jp/exif/1.0/',
-    'http://ns.adobe.com/photoshop/1.0/',
-    'http://ns.adobe.com/camera-raw-settings/1.0/',
-    'http://ns.adobe.com/lightroom/1.0/',
-    'http://ns.adobe.com/pdf/1.3/',
-    'http://ns.adobe.com/hdr-gain-map/1.0/',
-    'http://ns.adobe.com/HDRGainMap/1.0/',
-    'http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/',
-    'http://iptc.org/std/Iptc4xmpExt/2008-02-29/',
-    'http://ns.useplus.org/ldf/xmp/1.0/',
-    'http://ns.google.com/photos/1.0/',
-    'http://ns.google.com/photos/dd/1.0/',
-    'http://ns.apple.com/',
-    'http://www.metadataworkinggroup.com/schemas/regions/',
-    'http://ns.microsoft.com/photo/1.',
-];
+const XMP_KNOWN = new Map(
+    (
+        [
+            [
+                'http://www.w3.org/1999/02/22-rdf-syntax-ns#',
+                `RDF Description Bag Seq Alt li about parseType resource value type ID nodeID`,
+            ],
+            ['adobe:ns:meta/', `xmpmeta xmptk`],
+            ['http://www.w3.org/XML/1998/namespace', `lang`],
+            ['http://purl.org/dc/elements/1.1/', `format creator rights title description`],
+            [
+                'http://ns.adobe.com/xap/1.0/',
+                `CreateDate ModifyDate MetadataDate CreatorTool Rating Label`,
+            ],
+            ['http://ns.adobe.com/xap/1.0/rights/', `Marked WebStatement UsageTerms Owner`],
+            [
+                'http://ns.adobe.com/xap/1.0/mm/',
+                `DocumentID InstanceID OriginalDocumentID PreservedFileName DerivedFrom History`,
+            ],
+            [
+                'http://ns.adobe.com/xap/1.0/sType/ResourceRef#',
+                `instanceID documentID originalDocumentID`,
+            ],
+            [
+                'http://ns.adobe.com/xap/1.0/sType/ResourceEvent#',
+                `action instanceID when softwareAgent changed parameters`,
+            ],
+            ['http://ns.adobe.com/xap/1.0/sType/Dimensions#', `w h unit`],
+            ['http://ns.adobe.com/xmp/sType/Area#', `x y w h d unit`],
+            ['http://ns.adobe.com/xmp/note/', `HasExtendedXMP`],
+            [
+                'http://ns.adobe.com/photoshop/1.0/',
+                `DateCreated ColorMode ICCProfile LegacyIPTCDigest SidecarForExtension DocumentAncestors
+        Credit Source AuthorsPosition CaptionWriter Headline Instructions`,
+            ],
+            [
+                'http://ns.adobe.com/tiff/1.0/',
+                `Make Model Orientation XResolution YResolution ResolutionUnit ImageWidth ImageLength
+        BitsPerSample Compression PhotometricInterpretation SamplesPerPixel PlanarConfiguration
+        YCbCrSubSampling YCbCrPositioning Software DateTime Artist Copyright ImageDescription
+        NativeDigest`,
+            ],
+            [
+                'http://ns.adobe.com/exif/1.0/',
+                `ExifVersion FlashpixVersion ColorSpace ComponentsConfiguration CompressedBitsPerPixel
+        PixelXDimension PixelYDimension UserComment DateTimeOriginal DateTimeDigitized
+        ExposureTime FNumber ExposureProgram ISOSpeedRatings ShutterSpeedValue ApertureValue
+        BrightnessValue ExposureBiasValue MaxApertureValue SubjectDistance MeteringMode
+        LightSource Flash Fired Return Mode Function RedEyeMode FocalLength
+        FocalPlaneXResolution FocalPlaneYResolution FocalPlaneResolutionUnit ExposureIndex
+        SensingMethod FileSource SceneType CustomRendered ExposureMode WhiteBalance
+        DigitalZoomRatio FocalLengthIn35mmFilm SceneCaptureType GainControl Contrast Saturation
+        Sharpness SubjectDistanceRange ImageUniqueID NativeDigest`,
+            ],
+            [
+                'http://cipa.jp/exif/1.0/',
+                `PhotographicSensitivity SensitivityType StandardOutputSensitivity
+        RecommendedExposureIndex CameraOwnerName BodySerialNumber LensSpecification LensMake
+        LensModel LensSerialNumber OffsetTime OffsetTimeOriginal OffsetTimeDigitized`,
+            ],
+            [
+                'http://ns.adobe.com/exif/1.0/aux/',
+                `SerialNumber LensInfo Lens LensID LensSerialNumber ImageNumber ApproximateFocusDistance
+        FlashCompensation Firmware OwnerName DistortionCorrectionAlreadyApplied
+        LateralChromaticAberrationCorrectionAlreadyApplied VignetteCorrectionAlreadyApplied`,
+            ],
+            [
+                'http://ns.adobe.com/hdr-gain-map/1.0/',
+                `Version BaseRenditionIsHDR GainMapMin GainMapMax Gamma OffsetSDR OffsetHDR
+        HDRCapacityMin HDRCapacityMax`,
+            ],
+            [
+                'http://iptc.org/std/Iptc4xmpExt/2008-02-29/',
+                `DigitalSourceType DigitalSourceFileType`,
+            ],
+            [
+                'http://ns.google.com/photos/1.0/camera/',
+                `MotionPhoto MotionPhotoVersion MotionPhotoPresentationTimestampUs MicroVideo
+        MicroVideoVersion MicroVideoOffset MicroVideoPresentationTimestampUs SpecialTypeID
+        hdrp_makernote HdrPlusMakernote shot_log_data`,
+            ],
+            ['http://ns.google.com/photos/1.0/container/', `Directory Item`],
+            [
+                'http://ns.google.com/photos/1.0/container/item/',
+                `Mime Semantic Length Padding Label`,
+            ],
+            ['http://ns.apple.com/HDRGainMap/1.0/', `HDRGainMapVersion HDRGainMapHeadroom`],
+            [
+                'http://ns.apple.com/pixeldatainfo/1.0/',
+                `AuxiliaryImageType NativeFormat StoredFormat`,
+            ],
+            [
+                'http://ns.apple.com/faceinfo/1.0/',
+                `AngleInfoRoll AngleInfoYaw ConfidenceLevel FaceID Timestamp`,
+            ],
+            [
+                'http://www.metadataworkinggroup.com/schemas/regions/',
+                `Regions RegionList AppliedToDimensions Area Type Name FocusUsage Extensions`,
+            ],
+            [
+                'http://ns.adobe.com/camera-raw-settings/1.0/',
+                `Version ProcessVersion WhiteBalance Temperature Tint Exposure2012 Contrast2012
+        Highlights2012 Shadows2012 Whites2012 Blacks2012 Texture Clarity2012 Dehaze Vibrance
+        Saturation IncrementalTemperature IncrementalTint ParametricShadows ParametricDarks
+        ParametricLights ParametricHighlights ParametricShadowSplit ParametricMidtoneSplit
+        ParametricHighlightSplit Sharpness SharpenRadius SharpenDetail SharpenEdgeMasking
+        LuminanceSmoothing LuminanceNoiseReductionDetail LuminanceNoiseReductionContrast
+        ColorNoiseReduction ColorNoiseReductionDetail ColorNoiseReductionSmoothness
+        SplitToningShadowHue SplitToningShadowSaturation SplitToningHighlightHue
+        SplitToningHighlightSaturation SplitToningBalance ColorGradeMidtoneHue
+        ColorGradeMidtoneSat ColorGradeShadowLum ColorGradeMidtoneLum ColorGradeHighlightLum
+        ColorGradeBlending ColorGradeGlobalHue ColorGradeGlobalSat ColorGradeGlobalLum
+        AutoLateralCA LensProfileEnable LensProfileSetup LensProfileName LensProfileFilename
+        LensProfileDigest LensProfileDistortionScale LensProfileVignettingScale
+        LensManualDistortionAmount VignetteAmount VignetteMidpoint DefringePurpleAmount
+        DefringePurpleHueLo DefringePurpleHueHi DefringeGreenAmount DefringeGreenHueLo
+        DefringeGreenHueHi PerspectiveUpright PerspectiveVertical PerspectiveHorizontal
+        PerspectiveRotate PerspectiveAspect PerspectiveScale PerspectiveX PerspectiveY
+        GrainAmount GrainSize GrainFrequency PostCropVignetteAmount PostCropVignetteMidpoint
+        PostCropVignetteFeather PostCropVignetteRoundness PostCropVignetteStyle
+        PostCropVignetteHighlightContrast ShadowTint RedHue RedSaturation GreenHue
+        GreenSaturation BlueHue BlueSaturation OverrideLookVignette ToneCurveName2012
+        ToneCurvePV2012 ToneCurvePV2012Red ToneCurvePV2012Green ToneCurvePV2012Blue
+        CameraProfile CameraProfileDigest HasSettings CropTop CropLeft CropBottom CropRight
+        CropAngle CropConstrainToWarp HasCrop AlreadyApplied RawFileName Look Name Amount UUID
+        SupportsAmount SupportsMonochrome SupportsOutputReferred Copyright Group Parameters
+        ConvertToGrayscale LookTable HDREditMode CurveRefineSaturation HueAdjustmentRed
+        HueAdjustmentOrange HueAdjustmentYellow HueAdjustmentGreen HueAdjustmentAqua
+        HueAdjustmentBlue HueAdjustmentPurple HueAdjustmentMagenta SaturationAdjustmentRed
+        SaturationAdjustmentOrange SaturationAdjustmentYellow SaturationAdjustmentGreen
+        SaturationAdjustmentAqua SaturationAdjustmentBlue SaturationAdjustmentPurple
+        SaturationAdjustmentMagenta LuminanceAdjustmentRed LuminanceAdjustmentOrange
+        LuminanceAdjustmentYellow LuminanceAdjustmentGreen LuminanceAdjustmentAqua
+        LuminanceAdjustmentBlue LuminanceAdjustmentPurple LuminanceAdjustmentMagenta`,
+            ],
+        ] as const
+    ).map(([space, names]) => [space as string, new Set(names.split(/\s+/))]),
+);
+const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-/* An XMP packet that can be read, says nothing of a place and is written with nothing unknown. */
+/* An XMP packet that can be read and has nothing in it but properties that name no place. */
 function xmpNamesNoPlace(packet: Uint8Array) {
     let text: string;
     try {
@@ -622,22 +769,75 @@ function xmpNamesNoPlace(packet: Uint8Array) {
     } catch {
         return false;
     }
-    // Every namespace it declares: `xmlns:name="address"`.
-    const declared = text
-        .split('xmlns')
-        .slice(1)
-        .every((after) => {
-            const found = /^[^=<>"']*=[ \t\r\n]*(["'])(.*?)\1/s.exec(after);
-            return found !== null && XMP_KNOWN.some((known) => found[2]!.startsWith(known));
-        });
-    return isXmp(packet) && declared && !text.includes('<!') && !xmpLocation(packet);
+    const names = xmpNames(text);
+    return (
+        !!names?.some(([space, name]) => space === RDF && name === 'RDF') &&
+        names.every(([space, name]) => XMP_KNOWN.get(space)?.has(name))
+    );
+}
+
+/* One attribute at the start of what is left of a tag: its name and its quoted value. */
+const ATTRIBUTE = /([^=]*)=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')[ \t\r\n]*/y;
+
+/*
+ * Every element and attribute of a packet, each with its namespace. Null for anything XMP isn't written
+ * with that could make one read as another: a declaration, a name without a namespace or with one that
+ * isn't declared in or above its tag, or declared as two.
+ */
+function xmpNames(text: string): [space: string, name: string][] | null {
+    const spaces = new Map([['xml', 'http://www.w3.org/XML/1998/namespace']]);
+    const out: [string, string][] = [];
+    const past = (end: string, from: number) => {
+        const at = text.indexOf(end, from);
+        return at < 0 ? text.length + 1 : at + end.length;
+    };
+    for (let at = text.indexOf('<'); at >= 0; at = text.indexOf('<', at)) {
+        at += 1;
+        if (text[at] === '?' || text[at] === '/') {
+            at = text[at] === '?' ? past('?>', at + 1) : past('>', at + 1);
+            if (at > text.length) return null;
+            continue;
+        }
+        const start = at;
+        while (at < text.length && !' \t\r\n/>'.includes(text[at]!)) at++;
+        if (at === text.length) return null;
+        const names = [text.slice(start, at)];
+        while (' \t\r\n'.includes(text[at] ?? '>')) at++;
+        while (text[at] !== '/' && text[at] !== '>') {
+            ATTRIBUTE.lastIndex = at;
+            const found = ATTRIBUTE.exec(text);
+            if (!found) return null;
+            at = ATTRIBUTE.lastIndex;
+            const name = found[1]!.replace(/[ \t\r\n]+$/, '');
+            const value = found[2] ?? found[3]!;
+            if (!name.startsWith('xmlns:')) {
+                names.push(name);
+                continue;
+            }
+            const prefix = name.slice('xmlns:'.length);
+            if ((spaces.get(prefix) ?? value) !== value) return null;
+            spaces.set(prefix, value);
+        }
+        if (text[at] === '/') at++;
+        if (text[at] !== '>') return null;
+        at += 1;
+        if (out.length > XMP_NAMES_MAX) return null;
+        for (const name of names) {
+            const colon = name.indexOf(':');
+            const space = colon < 0 ? undefined : spaces.get(name.slice(0, colon));
+            if (space === undefined) return null;
+            out.push([space, name.slice(colon + 1)]);
+        }
+    }
+    return out;
 }
 
 /*
  * Photoshop's image resources ("8BIM", an id, a padded name, a size, padded data), read to their end: IPTC
- * without a place, and no EXIF or XMP of their own.
+ * without a place, no EXIF or XMP of their own, and a thumbnail (28 bytes, then the picture) that has none
+ * either. `inner`: they are a thumbnail's already.
  */
-function photoshopNamesNoPlace(resources: Uint8Array) {
+async function photoshopNamesNoPlace(resources: Uint8Array, inner: boolean) {
     let at = 0;
     while (ascii(resources, at, 4) === '8BIM') {
         if (at + 7 > resources.length) return false;
@@ -648,7 +848,17 @@ function photoshopNamesNoPlace(resources: Uint8Array) {
         const size = be32(resources, data - 4);
         if (data + size > resources.length) return false;
         if (id >= 0x0422 && id <= 0x0424) return false;
-        if (id === 0x0404 && !iptcNamesNoPlace(resources.subarray(data, data + size))) return false;
+        const body = resources.subarray(data, data + size);
+        if (id === 0x0404 && !iptcNamesNoPlace(body)) return false;
+        if (id === 0x0409 || id === 0x040c) {
+            // Its kind, 0 for pixels or 1 for a JPEG, and how many bytes of one there are.
+            const kind = body.length < 4 ? 2 : be32(body, 0);
+            if (kind > 1 || (kind === 1 && (inner || body.length < 28))) return false;
+            const length = kind === 1 ? be32(body, 20) : 0;
+            if (kind === 1 && body.length < 28 + length) return false;
+            if (kind === 1 && !(await thumbnailNamesNoPlace(body.subarray(28, 28 + length))))
+                return false;
+        }
         at = data + size + (size & 1);
     }
     return resources.subarray(at).every((byte) => byte === 0);
@@ -671,10 +881,10 @@ function iptcNamesNoPlace(records: Uint8Array) {
 
 function described({ header, details, clean }: Found): PhotoInfo {
     const { image, camera, place } = details ?? { image: [], camera: [], place: [] };
-    const heif = ascii(header, 4, 4) === 'meta';
+    const heif = header[0] !== 0xff && ascii(header, 4, 4) === 'meta';
     const stored = storedSize(header, heif);
-    // A HEIF's own rotation is what is shown, whatever its EXIF says.
-    const sideways = heif ? stored?.turned : (details?.orientation ?? 1) >= 5;
+    // A HEIF's own crop and rotation are what is shown, whatever its EXIF says.
+    const sideways = !heif && (details?.orientation ?? 1) >= 5;
     const size =
         stored && sideways ? { width: stored.height, height: stored.width } : (stored ?? null);
     const taken = [
@@ -700,6 +910,7 @@ function described({ header, details, clean }: Found): PhotoInfo {
         caption: text(image, 0x010e),
         place: coordinates(place, LATITUDE, LONGITUDE) ?? (clean ? null : 'unread'),
         destination: coordinates(place, TO_LATITUDE, TO_LONGITUDE),
+        offMap: details?.otherDatum ?? false,
     };
 }
 
@@ -890,13 +1101,13 @@ function coordinates(tags: readonly Value[], north: number, east: number): Photo
     return latitudeE6 === null || longitudeE6 === null ? null : { latitudeE6, longitudeE6 };
 }
 
-/* An image's stored size from its header, and whether a HEIF turns it a quarter to show it. */
+/* An image's size from its header: as stored, or for a HEIF as shown. */
 function storedSize(file: Uint8Array, heif: boolean) {
     const size = heif ? heifSize(file) : flatSize(file);
     return size && size.width > 0 && size.height > 0 ? size : null;
 }
 
-function flatSize(file: Uint8Array): { width: number; height: number; turned?: boolean } | null {
+function flatSize(file: Uint8Array): { width: number; height: number } | null {
     if (ascii(file, 0, 8) === PNG)
         return file.length >= 28 && ascii(file, 12, 4) === 'IHDR' && be32(file, 8) >= 8
             ? { width: be32(file, 16), height: be32(file, 20) }

@@ -2,7 +2,6 @@ import { join } from 'node:path';
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import {
     addContact,
-    appModule,
     grip,
     newContext,
     newPage,
@@ -58,6 +57,10 @@ test.beforeAll(async ({ browser }) => {
     test.setTimeout(180_000);
     context = await newContext(browser);
     page = await context.newPage();
+    // The preload after an unlock (lib/viewers/preload.ts) never gets its turn: what Info needs is there without it.
+    await page.addInitScript(() => {
+        window.requestIdleCallback = () => 0;
+    });
     context.on('request', (request) => asked.push(request.url()));
     await registerAccount(page);
     await page
@@ -92,15 +95,9 @@ test('nothing is fetched for it until it is opened, then it says what the photo 
         await page.waitForTimeout(2_000);
         expect(fetched()).toBe(before);
     }).toPass({ timeout: 60_000 });
-    // Its code came with the viewers', whatever is in the drive: opening it asks for none, which would
-    // say that a photo was looked into.
-    await expect(page.locator('html[data-viewers-preloaded="true"]')).toHaveCount(1, {
-        timeout: 120_000,
-    });
-    expect(
-        asked.some((address) => appModule('photo-details').test(new URL(address).pathname)),
-    ).toBe(true);
-
+    // Its code came with Info's: opening the section asks for none, which would say that a photo was looked
+    // into, though no viewer's was fetched yet.
+    await expect(page.locator('html[data-viewers-preloaded]')).toHaveCount(0);
     known = hosts();
     const scripts = await scriptsDuring(page, async () => {
         await summary(panel()).click();
@@ -135,6 +132,10 @@ test('Open in Maps is a plain link to the point, and no map hears of it before i
         expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
             '51.507361, -0.127500',
         );
+    // Said without the coordinates: the toast outlives the section, and a lock.
+    const toast = page.locator('[data-slot=toast]').filter({ hasText: 'Location copied' });
+    await expect(toast).toBeVisible();
+    await expect(toast).not.toContainText('51.5');
     await link.hover();
     await expect(page.getByText('Open in Maps (openstreetmap.org)')).toBeVisible();
     // The app and the store, as before the section was opened, and nobody else.

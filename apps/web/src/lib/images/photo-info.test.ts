@@ -47,7 +47,9 @@ function reading(bytes: Uint8Array) {
 /* As the table has it: what the photo doesn't say left out. */
 async function said(bytes: Uint8Array) {
     const info = await readPhotoInfo(reading(bytes).reader);
-    return Object.fromEntries(Object.entries(info).filter(([, value]) => value !== null));
+    return Object.fromEntries(
+        Object.entries(info).filter(([, value]) => value !== null && value !== false),
+    );
 }
 
 describe('what Info says of a photo (the core holds the same: photo_info.rs)', () => {
@@ -73,7 +75,9 @@ describe('what Info says of a photo (the core holds the same: photo_info.rs)', (
         const { reader, reads } = reading(bytes);
         const said = await readPhotoInfo(reader);
         expect(
-            Object.fromEntries(Object.entries(said).filter(([, value]) => value !== null)),
+            Object.fromEntries(
+                Object.entries(said).filter(([, value]) => value !== null && value !== false),
+            ),
         ).toEqual(info);
         if (plan) expect(reads).toEqual(plan);
         else

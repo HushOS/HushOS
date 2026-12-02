@@ -6,7 +6,8 @@ import { Fact } from '@/components/drive/fact';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { driveError } from '@/lib/drive/drive';
+import { driveError, holdSpace, onSpacesChanged } from '@/lib/drive/drive';
+import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { downloads } from '@/lib/drive/transfers/downloads';
 import {
     coordinatesText,
@@ -20,8 +21,8 @@ import { cue } from '@/lib/platform/sounds';
 /*
  * What a photo says of itself (docs/editing-design.md, "As built: photo details in Info"): when, where
  * and with what it was taken, only what it has. The parts of the file it reads come with the section's
- * opening (its code came with the viewers': lib/viewers/preload.ts); the reading stops when the section
- * closes or the item changes, and nothing read is kept past that.
+ * opening (its code is there with Info's); the reading stops when the section closes or the item changes,
+ * or its family folder isn't this person's to see any more, and nothing read is kept past that.
  */
 
 /* As every date in the app (drive.ts), but in the photo's own local time, never this device's, and always with its year. */
@@ -52,13 +53,27 @@ export function PhotoDetails({ node }: { node: DriveNode }) {
     useEffect(() => {
         let active = true;
         let close = () => {};
+        const stands = holdSpace(file.workspaceId);
+        const end = () => {
+            active = false;
+            close();
+        };
+        const check = () => {
+            if (!active || stands()) return;
+            end();
+            setRead({ failed: FOLDER_GONE });
+        };
+        const unwatch = onSpacesChanged(check);
+        check();
         void (async () => {
+            if (!active) return;
             try {
                 // A tool's reader: padding asked for with the file's end comes whole though the reader is closed
                 // first, so what was read never shows the store where the file ends.
                 const reader = downloads.openReader(file, 1, { tool: true });
                 close = () => void reader.close();
                 const info = await readPhotoInfo(reader);
+                check();
                 if (active) setRead({ info });
             } catch (error) {
                 if (active) setRead({ failed: driveError(error) });
@@ -66,8 +81,8 @@ export function PhotoDetails({ node }: { node: DriveNode }) {
             close();
         })();
         return () => {
-            active = false;
-            close();
+            unwatch();
+            end();
         };
     }, [file, attempt]);
 
@@ -93,7 +108,7 @@ export function PhotoDetails({ node }: { node: DriveNode }) {
 }
 
 function Rows({ info }: { info: PhotoInfo }) {
-    const { place, destination } = info;
+    const { place, destination, offMap } = info;
     const rows = Object.entries({
         Taken: info.taken && takenText(info.taken, info.takenOffset),
         Camera: info.camera,
@@ -121,13 +136,13 @@ function Rows({ info }: { info: PhotoInfo }) {
                             {place === 'unread' ? (
                                 'This photo may hold a location HushOS can’t read'
                             ) : (
-                                <Place place={place} what="location" />
+                                <Place place={place} what="location" offMap={offMap} />
                             )}
                         </Fact>
                     )}
                     {destination && (
                         <Fact label="Destination">
-                            <Place place={destination} what="destination" />
+                            <Place place={destination} what="destination" offMap={offMap} />
                         </Fact>
                     )}
                 </dl>
@@ -144,18 +159,27 @@ function Rows({ info }: { info: PhotoInfo }) {
 /*
  * The coordinates, with Copy and Open in Maps. Nothing is asked of a map until that link is pressed: it
  * is a plain one, so its address can be seen first, and the map learns the point and nothing of HushOS.
+ * `offMap`: the numbers aren't a map's, so there is none to open.
  */
-function Place({ place, what }: { place: PhotoPoint; what: 'location' | 'destination' }) {
+function Place({
+    place,
+    what,
+    offMap,
+}: {
+    place: PhotoPoint;
+    what: 'location' | 'destination';
+    offMap: boolean;
+}) {
     const text = coordinatesText(place);
-    const address = mapAddress(place);
+    const address = offMap ? null : mapAddress(place);
     async function copy() {
         try {
             await navigator.clipboard.writeText(text);
             cue('success', { volume: 0.4 });
+            // Never the coordinates: a toast outlives the section, and a lock.
             toast.add({
                 type: 'success',
                 title: what === 'location' ? 'Location copied' : 'Destination copied',
-                description: text,
             });
         } catch {
             cue('error');

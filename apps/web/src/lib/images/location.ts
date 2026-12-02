@@ -164,7 +164,7 @@ function contains(haystack: Uint8Array, needle: Uint8Array) {
 }
 
 /* Whether there is an XMP packet in `bytes` (the core's `is_xmp`). */
-export const isXmp = (bytes: Uint8Array) => XMP_MARKS.some((mark) => contains(bytes, mark));
+const isXmp = (bytes: Uint8Array) => XMP_MARKS.some((mark) => contains(bytes, mark));
 
 /* A local name as XMP writes a property: after a prefix (`ps:City`) or as a default-namespace element (`<City`). */
 const property = (bytes: Uint8Array, local: string) =>
@@ -174,7 +174,7 @@ const property = (bytes: Uint8Array, local: string) =>
  * An XMP packet anywhere in the file, and a place property of one of the place namespaces,
  * whatever prefix the packet bound it to (the core's `xmp_location`).
  */
-export function xmpLocation(bytes: Uint8Array) {
+function xmpLocation(bytes: Uint8Array) {
     return (
         isXmp(bytes) &&
         XMP_PLACES.some(

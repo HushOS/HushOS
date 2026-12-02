@@ -7,7 +7,7 @@
 //! Read by range: the container is walked by its own lengths, and only its metadata kept. A photo is
 //! said to name no place only when all of it was walked and all of it is known (`Walk::clean`), which
 //! takes a JPEG without one to its last byte; anything else may name one. EXIF itself is read by
-//! image_details.rs's `read`, as an edit reads it, and XMP's places are image_edit.rs's.
+//! image_details.rs's `read`, as an edit reads it.
 
 use std::sync::Arc;
 
@@ -17,7 +17,7 @@ use crate::tools::image_convert::{heif_boxes, heif_metadata, png_chunks, read_be
 use crate::tools::image_details::{
     read, Details, Tags, Value, COPYRIGHT, LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE,
 };
-use crate::tools::image_edit::{is_xmp, xmp_location, IPTC_PLACES};
+use crate::tools::image_edit::IPTC_PLACES;
 use crate::tools::tools::{RunControl, VersionReader};
 
 /// What one read asks for at least: a camera's metadata is inside the first.
@@ -30,6 +30,8 @@ const PACKET_MAX: usize = 8 * 1024 * 1024;
 const READ_MAX: u64 = 32 * 1024 * 1024;
 /// The most segments, chunks or boxes walked.
 const STEPS_MAX: usize = 4096;
+/// The most names read of one XMP packet.
+const XMP_NAMES_MAX: usize = 10_000;
 /// The largest HEIF `meta` box read.
 const META_MAX: u64 = 4 * 1024 * 1024;
 
@@ -77,13 +79,16 @@ pub struct PhotoInfo {
     pub place: PhotoPlace,
     /// Where the camera was going, or what it was pointed at, when the photo recorded it.
     pub destination: Option<PhotoPoint>,
+    /// Its coordinates are in a datum (GPSMapDatum) that isn't WGS 84, a map's: the same numbers are another
+    /// place there, so no map is opened at them.
+    pub off_map: bool,
 }
 
 /// A photo's details, read through `reader` by range. Fails as a read fails (offline, the run ended);
 /// a file that isn't a photo, or whose metadata can't be read, has none, and may name a place.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn photo_info(reader: Arc<VersionReader>) -> CoreResult<PhotoInfo> {
-    Ok(described(look(&|offset, length| reader.read_at(offset, length), reader.size())?))
+    Ok(described(look(&|offset, length| reader.read_at(offset, length), reader.size(), false)?))
 }
 
 /// The same of a copy this phone keeps, under `control`: no key and no network.
@@ -93,7 +98,7 @@ pub fn photo_info_local(source: Arc<dyn LocalSource>, control: Arc<RunControl>) 
         control.check()?;
         source.read_at(offset, length).map_err(|error| crate::primitives::error::input(error.to_string()))
     };
-    Ok(described(look(&read, source.size())?))
+    Ok(described(look(&read, source.size(), false)?))
 }
 
 /// A place's coordinates as text, latitude first: "51.507361, -0.127500".
@@ -204,6 +209,8 @@ impl Window<'_> {
 /// A photo's container walked from its start, for what it says of itself.
 struct Walk<'a> {
     window: Window<'a>,
+    /// A picture inside another (a thumbnail), which isn't looked into for one of its own.
+    inner: bool,
     /// The little of the file that says how large the picture is.
     header: Vec<u8>,
     /// The picture's own EXIF was found, and what it says when it can be read.
@@ -217,6 +224,20 @@ struct Walk<'a> {
     clean: bool,
 }
 
+/// Whether a whole JPEG inside a photo, its thumbnail, is known to name no place: it may have EXIF and XMP of
+/// its own. Its place wouldn't be the photo's, so it is never shown.
+fn thumbnail_names_no_place(jpeg: &[u8]) -> bool {
+    let read = |offset: u64, length: u64| Ok(jpeg[offset as usize..(offset + length) as usize].to_vec());
+    let has = |found: &Found, tag| {
+        found.details.as_ref().is_some_and(|details| number(&details.place, tag).is_some())
+    };
+    jpeg.starts_with(&[0xFF, 0xD8, 0xFF])
+        && look(&read, jpeg.len() as u64, true).is_ok_and(|found| {
+            found.clean
+                && ![LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE].iter().any(|&tag| has(&found, tag))
+        })
+}
+
 /// What the walk found.
 struct Found {
     header: Vec<u8>,
@@ -224,10 +245,17 @@ struct Found {
     clean: bool,
 }
 
-fn look(read: Read, size: u64) -> CoreResult<Found> {
+fn look(read: Read, size: u64, inner: bool) -> CoreResult<Found> {
     let window = Window { read, size, start: 0, bytes: Vec::new(), spent: 0 };
-    let mut walk =
-        Walk { window, header: Vec::new(), has_exif: false, details: None, extended: None, clean: true };
+    let mut walk = Walk {
+        window,
+        inner,
+        header: Vec::new(),
+        has_exif: false,
+        details: None,
+        extended: None,
+        clean: true,
+    };
     let head = walk.window.get(0, size.min(16))?.unwrap_or_default().to_vec();
     // Whether the walk got to the end of the file, everything in its place.
     let ended = if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -272,7 +300,10 @@ impl Walk<'_> {
         let unread = [(LATITUDE, LONGITUDE), (TO_LATITUDE, TO_LONGITUDE)].into_iter().any(|(north, east)| {
             (has(north) || has(east)) && (!own || coordinates(&details.place, north, east).is_none())
         });
-        if unread || details.place_unread {
+        // The JPEG beside a camera's block, in nearly every photo: walked like any other.
+        let thumbnail = details.thumbnail.as_ref();
+        let bare = thumbnail.is_none_or(|jpeg| !self.inner && thumbnail_names_no_place(jpeg));
+        if unread || details.place_unread || !bare {
             self.unknown();
         }
         if own {
@@ -287,10 +318,14 @@ impl Walk<'_> {
         }
     }
 
+    /// The picture's own EXIF was read, and says where.
+    fn placed(&self) -> bool {
+        self.details.as_ref().is_some_and(|all| coordinates(&all.place, LATITUDE, LONGITUDE).is_some())
+    }
+
     /// Whether reading on can't change what is said of the place.
     fn decided(&self) -> bool {
-        let there = |details: &Details| coordinates(&details.place, LATITUDE, LONGITUDE).is_some();
-        !self.clean || self.details.as_ref().is_some_and(there)
+        !self.clean || self.placed()
     }
 
     /// Every segment before the scan and, only where nothing so far could name a place, all after it: the
@@ -348,7 +383,9 @@ impl Walk<'_> {
             }
             // Tables, what is to come of the picture, and a comment: text without a place of its own.
             0xC4 | 0xCC | 0xDB..=0xDF | 0xFE => {}
-            0xE0 if named(&[b"JFIF\0", b"JFXX\0"]) => {}
+            0xE0 if named(&[b"JFIF\0"]) => {}
+            // A thumbnail of plain pixels, with a palette or without; 0x10 is a whole JPEG.
+            0xE0 if named(&[b"JFXX\0\x11", b"JFXX\0\x13"]) => {}
             0xE1 if named(&[b"Exif\0\0"]) => {
                 if let Some(body) = self.item(at + 6, length - 6)? {
                     self.exif(&body, first && !self.has_exif);
@@ -369,7 +406,11 @@ impl Walk<'_> {
             0xEC if named(&[b"Ducky"]) => {}
             0xED if named(&[b"Adobe_CM\0"]) => {}
             0xED if named(&[b"Photoshop 3.0\0"]) => {
-                if !self.item(at + 14, length - 14)?.is_some_and(|body| photoshop_names_no_place(&body)) {
+                let inner = self.inner;
+                if !self
+                    .item(at + 14, length - 14)?
+                    .is_some_and(|body| photoshop_names_no_place(&body, inner))
+                {
                     self.unknown();
                 }
             }
@@ -407,11 +448,15 @@ impl Walk<'_> {
         }
     }
 
-    /// Every chunk, by its length: what it says may be after its pixels, which many encoders write in
-    /// chunks of a few KiB, so such a file is read whole and one of a single chunk isn't.
+    /// Every chunk, by its length, until its place is known: what it says may be after its pixels, which many
+    /// encoders write in chunks of a few KiB, so such a file without a place is read whole and one of a
+    /// single chunk isn't.
     fn png(&mut self) -> CoreResult<bool> {
         let mut at = 8;
         for _ in 0..STEPS_MAX {
+            if !self.header.is_empty() && self.placed() {
+                return Ok(false);
+            }
             let Some(head) = self.window.get(at, 8)? else { return Ok(false) };
             let length = u64::from(u32::from_be_bytes([head[0], head[1], head[2], head[3]]));
             let kind = [head[4], head[5], head[6], head[7]];
@@ -622,16 +667,16 @@ const PNG_WORDS: [&[u8]; 13] = [
     b"date:timestamp",
 ];
 
-/// A HEIF's items that are pictures, or put together of them.
-const HEIF_PICTURES: [&[u8; 4]; 9] =
-    [b"hvc1", b"hev1", b"av01", b"avc1", b"vvc1", b"jpeg", b"grid", b"iovl", b"iden"];
+/// A HEIF's items that are nothing but a picture's pixels, its thumbnails and gain maps among them, or put
+/// together of them. Not `jpeg`: a whole file, with whatever it has in it.
+const HEIF_PICTURES: [&[u8; 4]; 8] = [b"hvc1", b"hev1", b"av01", b"avc1", b"vvc1", b"grid", b"iovl", b"iden"];
 
 /// A HEIF's boxes in `meta`, and the properties of its pictures, that hold no words.
 const HEIF_PLAIN: [&[u8; 4]; 10] =
     [b"hdlr", b"pitm", b"iinf", b"iloc", b"iref", b"iprp", b"idat", b"dinf", b"grpl", b"free"];
-const HEIF_PROPERTIES: [&[u8; 4]; 21] = [
-    b"hvcC", b"av1C", b"avcC", b"vvcC", b"jpgC", b"ispe", b"pixi", b"colr", b"irot", b"imir", b"clap",
-    b"pasp", b"auxC", b"clli", b"mdcv", b"amve", b"cclv", b"rloc", b"lsel", b"a1lx", b"a1op",
+const HEIF_PROPERTIES: [&[u8; 4]; 20] = [
+    b"hvcC", b"av1C", b"avcC", b"vvcC", b"ispe", b"pixi", b"colr", b"irot", b"imir", b"clap", b"pasp",
+    b"auxC", b"clli", b"mdcv", b"amve", b"cclv", b"rloc", b"lsel", b"a1lx", b"a1op",
 ];
 
 fn heif_boxes_known(meta: &[u8]) -> bool {
@@ -652,51 +697,231 @@ fn heif_boxes_known(meta: &[u8]) -> bool {
     })
 }
 
-/// The namespaces XMP is written with that hold no place but the properties `xmp_location` looks for,
-/// each with those below it: another may call a place anything.
-const XMP_KNOWN: [&str; 22] = [
-    "adobe:ns:meta/",
-    "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
-    "http://purl.org/dc/elements/1.1/",
-    "http://ns.adobe.com/xap/1.0/",
-    "http://ns.adobe.com/xmp/note/",
-    "http://ns.adobe.com/tiff/1.0/",
-    "http://ns.adobe.com/exif/1.0/",
-    "http://cipa.jp/exif/1.0/",
-    "http://ns.adobe.com/photoshop/1.0/",
-    "http://ns.adobe.com/camera-raw-settings/1.0/",
-    "http://ns.adobe.com/lightroom/1.0/",
-    "http://ns.adobe.com/pdf/1.3/",
-    "http://ns.adobe.com/hdr-gain-map/1.0/",
-    "http://ns.adobe.com/HDRGainMap/1.0/",
-    "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/",
-    "http://iptc.org/std/Iptc4xmpExt/2008-02-29/",
-    "http://ns.useplus.org/ldf/xmp/1.0/",
-    "http://ns.google.com/photos/1.0/",
-    "http://ns.google.com/photos/dd/1.0/",
-    "http://ns.apple.com/",
-    "http://www.metadataworkinggroup.com/schemas/regions/",
-    "http://ns.microsoft.com/photo/1.",
+/// The properties XMP may hold and still name no place, by their namespace, each matched exactly: what
+/// iPhones, Pixels, Samsungs, Lightroom and Photoshop write in an ordinary photo. A place may be in any
+/// other, and is in some of these namespaces' own (`dc:coverage`, `photoshop:City`, `exif:GPSLatitude`), as
+/// it often is in keywords (`dc:subject`, `lr:hierarchicalSubject`). What a Google camera keeps for itself
+/// (`hdrp_makernote`, `shot_log_data`) is taken as any maker's note is. e2e/fixtures/images/info/make_info.py
+/// holds the same list, the web's and this one to it.
+const XMP_KNOWN: [(&str, &str); 27] = [
+    (
+        "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+        "RDF Description Bag Seq Alt li about parseType resource value type ID nodeID",
+    ),
+    (
+        "adobe:ns:meta/",
+        "xmpmeta xmptk",
+    ),
+    (
+        "http://www.w3.org/XML/1998/namespace",
+        "lang",
+    ),
+    (
+        "http://purl.org/dc/elements/1.1/",
+        "format creator rights title description",
+    ),
+    (
+        "http://ns.adobe.com/xap/1.0/",
+        "CreateDate ModifyDate MetadataDate CreatorTool Rating Label",
+    ),
+    (
+        "http://ns.adobe.com/xap/1.0/rights/",
+        "Marked WebStatement UsageTerms Owner",
+    ),
+    (
+        "http://ns.adobe.com/xap/1.0/mm/",
+        "DocumentID InstanceID OriginalDocumentID PreservedFileName DerivedFrom History",
+    ),
+    (
+        "http://ns.adobe.com/xap/1.0/sType/ResourceRef#",
+        "instanceID documentID originalDocumentID",
+    ),
+    (
+        "http://ns.adobe.com/xap/1.0/sType/ResourceEvent#",
+        "action instanceID when softwareAgent changed parameters",
+    ),
+    (
+        "http://ns.adobe.com/xap/1.0/sType/Dimensions#",
+        "w h unit",
+    ),
+    (
+        "http://ns.adobe.com/xmp/sType/Area#",
+        "x y w h d unit",
+    ),
+    (
+        "http://ns.adobe.com/xmp/note/",
+        "HasExtendedXMP",
+    ),
+    (
+        "http://ns.adobe.com/photoshop/1.0/",
+        "DateCreated ColorMode ICCProfile LegacyIPTCDigest SidecarForExtension DocumentAncestors Credit \
+         Source AuthorsPosition CaptionWriter Headline Instructions",
+    ),
+    (
+        "http://ns.adobe.com/tiff/1.0/",
+        "Make Model Orientation XResolution YResolution ResolutionUnit ImageWidth ImageLength BitsPerSample \
+         Compression PhotometricInterpretation SamplesPerPixel PlanarConfiguration YCbCrSubSampling \
+         YCbCrPositioning Software DateTime Artist Copyright ImageDescription NativeDigest",
+    ),
+    (
+        "http://ns.adobe.com/exif/1.0/",
+        "ExifVersion FlashpixVersion ColorSpace ComponentsConfiguration CompressedBitsPerPixel \
+         PixelXDimension PixelYDimension UserComment DateTimeOriginal DateTimeDigitized ExposureTime FNumber \
+         ExposureProgram ISOSpeedRatings ShutterSpeedValue ApertureValue BrightnessValue ExposureBiasValue \
+         MaxApertureValue SubjectDistance MeteringMode LightSource Flash Fired Return Mode Function \
+         RedEyeMode FocalLength FocalPlaneXResolution FocalPlaneYResolution FocalPlaneResolutionUnit \
+         ExposureIndex SensingMethod FileSource SceneType CustomRendered ExposureMode WhiteBalance \
+         DigitalZoomRatio FocalLengthIn35mmFilm SceneCaptureType GainControl Contrast Saturation Sharpness \
+         SubjectDistanceRange ImageUniqueID NativeDigest",
+    ),
+    (
+        "http://cipa.jp/exif/1.0/",
+        "PhotographicSensitivity SensitivityType StandardOutputSensitivity RecommendedExposureIndex \
+         CameraOwnerName BodySerialNumber LensSpecification LensMake LensModel LensSerialNumber OffsetTime \
+         OffsetTimeOriginal OffsetTimeDigitized",
+    ),
+    (
+        "http://ns.adobe.com/exif/1.0/aux/",
+        "SerialNumber LensInfo Lens LensID LensSerialNumber ImageNumber ApproximateFocusDistance \
+         FlashCompensation Firmware OwnerName DistortionCorrectionAlreadyApplied \
+         LateralChromaticAberrationCorrectionAlreadyApplied VignetteCorrectionAlreadyApplied",
+    ),
+    (
+        "http://ns.adobe.com/hdr-gain-map/1.0/",
+        "Version BaseRenditionIsHDR GainMapMin GainMapMax Gamma OffsetSDR OffsetHDR HDRCapacityMin \
+         HDRCapacityMax",
+    ),
+    (
+        "http://iptc.org/std/Iptc4xmpExt/2008-02-29/",
+        "DigitalSourceType DigitalSourceFileType",
+    ),
+    (
+        "http://ns.google.com/photos/1.0/camera/",
+        "MotionPhoto MotionPhotoVersion MotionPhotoPresentationTimestampUs MicroVideo MicroVideoVersion \
+         MicroVideoOffset MicroVideoPresentationTimestampUs SpecialTypeID hdrp_makernote HdrPlusMakernote \
+         shot_log_data",
+    ),
+    (
+        "http://ns.google.com/photos/1.0/container/",
+        "Directory Item",
+    ),
+    (
+        "http://ns.google.com/photos/1.0/container/item/",
+        "Mime Semantic Length Padding Label",
+    ),
+    (
+        "http://ns.apple.com/HDRGainMap/1.0/",
+        "HDRGainMapVersion HDRGainMapHeadroom",
+    ),
+    (
+        "http://ns.apple.com/pixeldatainfo/1.0/",
+        "AuxiliaryImageType NativeFormat StoredFormat",
+    ),
+    (
+        "http://ns.apple.com/faceinfo/1.0/",
+        "AngleInfoRoll AngleInfoYaw ConfidenceLevel FaceID Timestamp",
+    ),
+    (
+        "http://www.metadataworkinggroup.com/schemas/regions/",
+        "Regions RegionList AppliedToDimensions Area Type Name FocusUsage Extensions",
+    ),
+    (
+        "http://ns.adobe.com/camera-raw-settings/1.0/",
+        "Version ProcessVersion WhiteBalance Temperature Tint Exposure2012 Contrast2012 Highlights2012 \
+         Shadows2012 Whites2012 Blacks2012 Texture Clarity2012 Dehaze Vibrance Saturation \
+         IncrementalTemperature IncrementalTint ParametricShadows ParametricDarks ParametricLights \
+         ParametricHighlights ParametricShadowSplit ParametricMidtoneSplit ParametricHighlightSplit Sharpness \
+         SharpenRadius SharpenDetail SharpenEdgeMasking LuminanceSmoothing LuminanceNoiseReductionDetail \
+         LuminanceNoiseReductionContrast ColorNoiseReduction ColorNoiseReductionDetail \
+         ColorNoiseReductionSmoothness SplitToningShadowHue SplitToningShadowSaturation \
+         SplitToningHighlightHue SplitToningHighlightSaturation SplitToningBalance ColorGradeMidtoneHue \
+         ColorGradeMidtoneSat ColorGradeShadowLum ColorGradeMidtoneLum ColorGradeHighlightLum \
+         ColorGradeBlending ColorGradeGlobalHue ColorGradeGlobalSat ColorGradeGlobalLum AutoLateralCA \
+         LensProfileEnable LensProfileSetup LensProfileName LensProfileFilename LensProfileDigest \
+         LensProfileDistortionScale LensProfileVignettingScale LensManualDistortionAmount VignetteAmount \
+         VignetteMidpoint DefringePurpleAmount DefringePurpleHueLo DefringePurpleHueHi DefringeGreenAmount \
+         DefringeGreenHueLo DefringeGreenHueHi PerspectiveUpright PerspectiveVertical PerspectiveHorizontal \
+         PerspectiveRotate PerspectiveAspect PerspectiveScale PerspectiveX PerspectiveY GrainAmount GrainSize \
+         GrainFrequency PostCropVignetteAmount PostCropVignetteMidpoint PostCropVignetteFeather \
+         PostCropVignetteRoundness PostCropVignetteStyle PostCropVignetteHighlightContrast ShadowTint RedHue \
+         RedSaturation GreenHue GreenSaturation BlueHue BlueSaturation OverrideLookVignette ToneCurveName2012 \
+         ToneCurvePV2012 ToneCurvePV2012Red ToneCurvePV2012Green ToneCurvePV2012Blue CameraProfile \
+         CameraProfileDigest HasSettings CropTop CropLeft CropBottom CropRight CropAngle CropConstrainToWarp \
+         HasCrop AlreadyApplied RawFileName Look Name Amount UUID SupportsAmount SupportsMonochrome \
+         SupportsOutputReferred Copyright Group Parameters ConvertToGrayscale LookTable HDREditMode \
+         CurveRefineSaturation HueAdjustmentRed HueAdjustmentOrange HueAdjustmentYellow HueAdjustmentGreen \
+         HueAdjustmentAqua HueAdjustmentBlue HueAdjustmentPurple HueAdjustmentMagenta SaturationAdjustmentRed \
+         SaturationAdjustmentOrange SaturationAdjustmentYellow SaturationAdjustmentGreen \
+         SaturationAdjustmentAqua SaturationAdjustmentBlue SaturationAdjustmentPurple \
+         SaturationAdjustmentMagenta LuminanceAdjustmentRed LuminanceAdjustmentOrange \
+         LuminanceAdjustmentYellow LuminanceAdjustmentGreen LuminanceAdjustmentAqua LuminanceAdjustmentBlue \
+         LuminanceAdjustmentPurple LuminanceAdjustmentMagenta",
+    ),
 ];
 
-/// An XMP packet that can be read, says nothing of a place and is written with nothing unknown.
+/// An XMP packet that can be read and has nothing in it but properties that name no place.
 fn xmp_names_no_place(packet: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(packet) else { return false };
-    let known = |address: &str| XMP_KNOWN.iter().any(|known| address.starts_with(known));
-    // Every namespace it declares: `xmlns:name="address"`.
-    let declared = text.split("xmlns").skip(1).all(|after| {
-        let Some((name, value)) = after.split_once('=') else { return false };
-        let value = value.trim_start_matches([' ', '\t', '\r', '\n']);
-        let quote = value.chars().next().filter(|quote| matches!(quote, '"' | '\''));
-        let address = quote.and_then(|quote| value[1..].split_once(quote));
-        !name.contains(['<', '>', '"', '\'']) && address.is_some_and(|(address, _)| known(address))
-    });
-    is_xmp(packet) && declared && !text.contains("<!") && !xmp_location(packet)
+    let rdf = (XMP_KNOWN[0].0, "RDF");
+    let known = |(space, name): &(&str, &str)| {
+        XMP_KNOWN.iter().any(|(known, names)| known == space && names.split(' ').any(|each| each == *name))
+    };
+    let names = std::str::from_utf8(packet).ok().and_then(xmp_names);
+    names.is_some_and(|names| names.contains(&rdf) && names.iter().all(known))
+}
+
+/// Every element and attribute of a packet, each with its namespace. None for anything XMP isn't written
+/// with that could make one read as another: a declaration, a name without a namespace or with one that
+/// isn't declared in or above its tag, or declared as two.
+fn xmp_names(text: &str) -> Option<Vec<(&str, &str)>> {
+    const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+    let mut spaces = vec![("xml", "http://www.w3.org/XML/1998/namespace")];
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at + 1..];
+        if let Some(after) = rest.strip_prefix('?') {
+            rest = &after[after.find("?>")? + 2..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix('/') {
+            rest = &after[after.find('>')? + 1..];
+            continue;
+        }
+        let end = rest.find([' ', '\t', '\r', '\n', '/', '>'])?;
+        let mut names = vec![&rest[..end]];
+        rest = rest[end..].trim_start_matches(SPACE);
+        while !rest.starts_with(['/', '>']) {
+            let (name, value) = rest.split_once('=')?;
+            let value = value.trim_start_matches(SPACE);
+            let quote = value.chars().next().filter(|quote| matches!(quote, '"' | '\''))?;
+            let (value, after) = value[1..].split_once(quote)?;
+            let name = name.trim_end_matches(SPACE);
+            match name.strip_prefix("xmlns:") {
+                Some(prefix) => match spaces.iter().find(|(known, _)| *known == prefix) {
+                    Some((_, space)) if *space != value => return None,
+                    Some(_) => {}
+                    None => spaces.push((prefix, value)),
+                },
+                None => names.push(name),
+            }
+            rest = after.trim_start_matches(SPACE);
+        }
+        rest = rest.strip_prefix('/').unwrap_or(rest).strip_prefix('>')?;
+        if out.len() > XMP_NAMES_MAX {
+            return None;
+        }
+        for name in names {
+            let (prefix, local) = name.split_once(':')?;
+            out.push((spaces.iter().find(|(known, _)| *known == prefix)?.1, local));
+        }
+    }
+    Some(out)
 }
 
 /// Photoshop's image resources ("8BIM", an id, a padded name, a size, padded data), read to their end: IPTC
-/// without a place, and no EXIF or XMP of their own.
-fn photoshop_names_no_place(resources: &[u8]) -> bool {
+/// without a place, no EXIF or XMP of their own, and a thumbnail (28 bytes, then the picture) that has none
+/// either. `inner`: they are a thumbnail's already.
+fn photoshop_names_no_place(resources: &[u8], inner: bool) -> bool {
     let mut rest = resources;
     while let Some(after) = rest.strip_prefix(b"8BIM") {
         let Some(name) = after.get(2).map(|&length| 1 + usize::from(length)) else { return false };
@@ -708,6 +933,17 @@ fn photoshop_names_no_place(resources: &[u8]) -> bool {
         let says = match [after[0], after[1]] {
             [0x04, 0x04] => !iptc_names_no_place(body),
             [0x04, 0x22..=0x24] => true,
+            // Its kind, 0 for pixels or 1 for a JPEG, and how many bytes of one there are.
+            [0x04, 0x09 | 0x0C] => {
+                match (read_be(body, 0, 4, body.len()), read_be(body, 20, 4, body.len())) {
+                    (Some(0), _) => false,
+                    (Some(1), Some(length)) => {
+                        let jpeg = body.get(28..).and_then(|all| all.get(..length as usize));
+                        inner || !jpeg.is_some_and(thumbnail_names_no_place)
+                    }
+                    _ => true,
+                }
+            }
             _ => false,
         };
         if says {
@@ -739,21 +975,16 @@ fn iptc_names_no_place(records: &[u8]) -> bool {
 #[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn info_of(bytes: &[u8]) -> PhotoInfo {
     let read = |offset: u64, length: u64| Ok(bytes[offset as usize..(offset + length) as usize].to_vec());
-    described(look(&read, bytes.len() as u64).expect("memory never fails"))
+    described(look(&read, bytes.len() as u64, false).expect("memory never fails"))
 }
 
 fn described(found: Found) -> PhotoInfo {
-    let heif = found.header.get(4..8) == Some(b"meta");
     let details = found.details.unwrap_or_default();
-    let size = stored_size(&found.header).map(|(width, height, turned)| {
-        // A HEIF's own rotation is what is shown, whatever its EXIF says.
-        let sideways = if heif { turned } else { details.orientation >= 5 };
-        if sideways {
-            (height, width)
-        } else {
-            (width, height)
-        }
-    });
+    // A HEIF's own crop and rotation are what is shown, whatever its EXIF says.
+    let heif = !found.header.starts_with(&[0xFF, 0xD8]) && found.header.get(4..8) == Some(b"meta");
+    let sideways = !heif && details.orientation >= 5;
+    let size = stored_size(&found.header)
+        .map(|(width, height)| if sideways { (height, width) } else { (width, height) });
     let image = |tag| text(&details.image, tag);
     let taken = [(0x9003, 0x9011), (0x9004, 0x9012)].into_iter().find_map(|(date, offset)| {
         Some((local_time(words(&details.camera, date)?)?, words(&details.camera, offset).and_then(zone)))
@@ -780,6 +1011,7 @@ fn described(found: Found) -> PhotoInfo {
         caption: image(0x010E),
         place,
         destination,
+        off_map: details.other_datum,
     }
 }
 
@@ -976,29 +1208,24 @@ fn coordinates(tags: &Tags, north: u16, east: u16) -> Option<(i32, i32)> {
     Some((side(north, *b"NS", 90.0)?, side(east, *b"EW", 180.0)?))
 }
 
-/// An image's stored size from its header, and whether a HEIF turns it a quarter to show it.
-fn stored_size(file: &[u8]) -> Option<(u32, u32, bool)> {
+/// An image's size from its header: as stored, or for a HEIF as shown.
+fn stored_size(file: &[u8]) -> Option<(u32, u32)> {
     let be16 = |at: usize| file.get(at..at + 2).map(|b| u32::from(u16::from_be_bytes([b[0], b[1]])));
     let be32 = |at: usize| file.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
-    let (width, height, turned) = if file.starts_with(b"\x89PNG") {
+    let (width, height) = if file.starts_with(b"\x89PNG") {
         let (kind, body) = png_chunks(file).into_iter().next()?;
         if kind != b"IHDR" || body.len() < 8 {
             return None;
         }
-        (be32(16)?, be32(20)?, false)
+        (be32(16)?, be32(20)?)
     } else if file.starts_with(b"RIFF") {
-        let (width, height) = webp_size(file)?;
-        (width, height, false)
+        webp_size(file)?
     } else if file.starts_with(&[0xFF, 0xD8]) {
-        let mut at = 2;
-        while !is_frame(*file.get(at + 1)?) {
-            at += 2 + be16(at + 2)? as usize;
-        }
-        (be16(at + 7)?, be16(at + 5)?, false)
+        (be16(9)?, be16(7)?)
     } else {
         heif_size(file)?
     };
-    (width > 0 && height > 0).then_some((width, height, turned))
+    (width > 0 && height > 0).then_some((width, height))
 }
 
 fn webp_size(file: &[u8]) -> Option<(u32, u32)> {
@@ -1018,8 +1245,9 @@ fn webp_size(file: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// The primary image's `ispe` (its size) and `irot` (its quarter turns), by `ipma`.
-fn heif_size(file: &[u8]) -> Option<(u32, u32, bool)> {
+/// The primary image's size as it is shown: its `ispe`, then its crop (`clap`) and its quarter turns (`irot`) in
+/// the order `ipma` has them.
+fn heif_size(file: &[u8]) -> Option<(u32, u32)> {
     let top = heif_boxes(file, 0, file.len())?;
     let meta = top.iter().find(|b| &b.0 == b"meta")?;
     let find = |all: &[([u8; 4], usize, usize)], kind: &[u8; 4]| all.iter().find(|b| &b.0 == kind).copied();
@@ -1050,13 +1278,27 @@ fn heif_size(file: &[u8]) -> Option<(u32, u32, bool)> {
             }
         }
     }
-    let property = |kind: &[u8; 4]| found.iter().find(|property| &property.0 == kind);
-    let (_, start, end) = property(b"ispe")?;
-    let side = |at| read_be(file, at, 4, *end).map(|side| side as u32);
-    let size = side(start + 4).zip(side(start + 8));
-    let turned = property(b"irot")
-        .is_some_and(|(_, start, end)| read_be(file, *start, 1, *end).is_some_and(|turns| turns & 1 == 1));
-    size.map(|(width, height)| (width, height, turned))
+    let field = |(_, start, end): &HeifBox, at: usize, width| read_be(file, start + at, width, *end);
+    let stored = found.iter().find(|property| &property.0 == b"ispe")?;
+    let mut size = (field(stored, 4, 4)?, field(stored, 8, 4)?);
+    for property in found {
+        match &property.0 {
+            // A width and a height, each a fraction, within what there is; to the nearest pixel.
+            b"clap" => {
+                let side = |at, most: u64| {
+                    let (n, d) = (field(property, at, 4)?, field(property, at + 4, 4)?);
+                    let side = (d > 0).then(|| (2 * n + d) / (2 * d))?;
+                    (1..=most).contains(&side).then_some(side)
+                };
+                if let (Some(width), Some(height)) = (side(0, size.0), side(8, size.1)) {
+                    size = (width, height);
+                }
+            }
+            b"irot" if field(property, 0, 1).is_some_and(|turns| turns & 1 == 1) => size = (size.1, size.0),
+            _ => {}
+        }
+    }
+    Some((size.0 as u32, size.1 as u32))
 }
 
 #[cfg(test)]

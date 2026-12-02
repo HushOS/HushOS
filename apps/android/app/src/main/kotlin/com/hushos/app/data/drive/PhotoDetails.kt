@@ -8,7 +8,11 @@ import com.hushos.app.data.transfers.FileLocalSource
 import com.hushos.app.data.transfers.toolReader
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.ViewerMark
+import com.hushos.app.data.vault.familyWordsSince
 import com.hushos.app.data.vault.keptAdmits
+import com.hushos.app.data.vault.viewerMark
+import com.hushos.app.data.vault.viewerStands
 import com.hushos.core.PhotoInfo
 import com.hushos.core.PhotoPlace
 import com.hushos.core.RunControl
@@ -85,11 +89,25 @@ object PhotoDetails {
     }
 }
 
+/* What a photo's details are read under, taken before they are: a family's are shown no longer than its folder stands. */
+fun Vault.photoMark(item: Opened): ViewerMark = viewerMark(item.node.workspaceId.takeIf { it.isNotEmpty() }, item.id)
+
+/* Why what was read under `mark` may not be shown now, in the family's words; null while it may. */
+fun Vault.photoRefusal(mark: ViewerMark): FamilyFailure? =
+    if (viewerStands(mark)) null else FamilyFailure(mark.workspace?.let { familyWordsSince(it, mark.epoch) } ?: FamilyWords.OPEN_AGAIN)
+
 /*
  * What `item`'s current version says of itself, under `control`: cancelled (the sheet closed, the session ended), the read
- * stops and lets go of what it fetched. Blocking: never on the main thread.
+ * stops and lets go of what it fetched. Refused when its folder went meanwhile (`photoRefusal`), however the read itself
+ * ended. Blocking: never on the main thread.
  */
-fun Vault.photoInfo(item: Opened, control: RunControl): PhotoInfo {
+fun Vault.photoInfo(item: Opened, control: RunControl, mark: ViewerMark = photoMark(item)): PhotoInfo {
+    val read = runCatching { readPhotoInfo(item, control) }
+    photoRefusal(mark)?.let { throw it }
+    return read.getOrThrow()
+}
+
+private fun Vault.readPhotoInfo(item: Opened, control: RunControl): PhotoInfo {
     try {
         Offline.localCopy(context, item)?.let { kept ->
             // As an archive's kept copy (openArchive): held to every revocation this session holds.

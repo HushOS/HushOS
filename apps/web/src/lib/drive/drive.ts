@@ -124,7 +124,8 @@ export const forgetSpace = spaces.forget;
 export const pruneSpaces = spaces.prune;
 /* Every family folder registered here, for search and Recent across them (lib/drive/everywhere.ts). */
 export const spaceEntries = spaces.entries;
-/* Told when a family folder's client is registered or forgotten. */
+/* Whether what was read of a workspace since may be shown now; told when the answer may have changed. */
+export const holdSpace = spaces.hold;
 export const onSpacesChanged = spaces.subscribe;
 
 /* Shown while a key change walks a family folder: adding to a folder it has not reached waits. */
@@ -520,9 +521,7 @@ export function recheckAllIntegrity() {
     return recheckAcross(driveClient, spaces.entries());
 }
 /* Which family folders search may read changed (a sync accepted, forked, or lost a key). */
-export function familyFoldersChanged() {
-    bumpCatalogues();
-}
+export const familyFoldersChanged = spaces.changed;
 /* Families whose folders are being opened for search and Recent (lib/families/spaces.ts openForSearch). */
 const familiesOpening = new Set<string>();
 export function familyFoldersOpening(groupId: string, opening: boolean) {

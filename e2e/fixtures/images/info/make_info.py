@@ -125,6 +125,33 @@ def blocks():
     ):
         tiff = d.directory("<", 8, upright, next_ifd=26) + d.directory("<", 26, [entry])
         rows.append({"name": name, "tiff": (b"II*\0" + struct.pack("<I", 8) + tiff).hex(), "info": said})
+    small = b"\xff\xd8" + FRAME + SCAN + b"\x12\xff\xd9"
+    holding = lambda tiff: b"\xff\xd8" + segment(0xE1, b"Exif\0\0" + tiff) + small[2:]
+    placed = holding(d.block("<", [], None, place(*here)))
+
+    def with_thumbnail(picture, longer=0):
+        at = 26 + 2 + 12 * 3 + 4
+        second = [(0x0103, SHORT, (6,)), (0x0201, LONG, (at,)), (0x0202, LONG, (len(picture) + longer,))]
+        return b"II*\0" + struct.pack("<I", 8) + d.directory("<", 8, upright, next_ifd=26) + d.directory("<", 26, second) + picture
+
+    for name, picture, longer, said in (
+        ("a thumbnail", small, 0, {}), ("a thumbnail with a place of its own", placed, 0, unread),
+        ("a thumbnail with a destination of its own", holding(d.block("<", [], None, to(*here))), 0, unread),
+        ("a thumbnail in a thumbnail", holding(with_thumbnail(small)), 0, unread),
+        ("Photoshop's thumbnail in a thumbnail", b"\xff\xd8" + segment(0xED, b"Photoshop 3.0\0" + resource_thumbnail(small)) + small[2:], 0, unread), ("a thumbnail cut off", small[:-2], 0, unread),
+        ("a thumbnail past the block", small, 1, unread), ("something after a thumbnail", small + b"more", 0, unread), ("zeros after one", small + bytes(3), 0, {}),
+    ):
+        rows.append({"name": name, "tiff": with_thumbnail(picture, longer).hex(), "info": said})
+    row("pictures in directories of their own", [(0x014A, LONG, (8,))], said=unread)
+
+    # The datum coordinates are in: a map's, or another, where the same numbers are another place.
+    for name, datum, off in (
+        ("WGS-84", b"WGS-84\0", False), ("WGS84 in another spelling", b"wgs 1984 \0", False), ("WGS 84 in full", b"World Geodetic System 1984\0", False),
+        ("no datum's name", b"\0\0", False), ("spaces for a datum", b"      \0", False), ("Tokyo's datum", b"TOKYO\0", True), ("JGD2000", b"JGD2000\0", True),
+        ("NAD27", b"NAD27\0", True), ("a datum that isn't text", None, True),
+    ):
+        entry = (0x12, ASCII, datum) if datum else (0x12, SHORT, (84,))
+        row(f"coordinates in {name}", gps=place(*here, b"N\0", b"W\0") + [entry], said={"place": LONDON} | ({"offMap": True} if off else {}))
     cut = b"II*\0" + struct.pack("<I", 8) + d.directory("<", 8, upright, next_ifd=9999)
     rows.append({"name": "a link past the block", "tiff": cut.hex(), "info": unread})
     rows.append({"name": "a directory past the block", "tiff": (b"II*\0" + struct.pack("<I", 9999)).hex(), "info": unread})
@@ -263,6 +290,159 @@ def xmp(said="", **spaces):
     return f'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF{spaces}><rdf:Description{said}/></rdf:RDF></x:xmpmeta>'.encode()
 
 
+# Every property an XMP packet may hold and still name no place, by its namespace: the two readers' own lists.
+NAMES = {
+    RDF: "RDF Description Bag Seq Alt li about parseType resource value type ID nodeID",
+    "adobe:ns:meta/": "xmpmeta xmptk",
+    "http://www.w3.org/XML/1998/namespace": "lang",
+    DC: "format creator rights title description",
+    "http://ns.adobe.com/xap/1.0/": "CreateDate ModifyDate MetadataDate CreatorTool Rating Label",
+    "http://ns.adobe.com/xap/1.0/rights/": "Marked WebStatement UsageTerms Owner",
+    "http://ns.adobe.com/xap/1.0/mm/": "DocumentID InstanceID OriginalDocumentID PreservedFileName DerivedFrom History",
+    "http://ns.adobe.com/xap/1.0/sType/ResourceRef#": "instanceID documentID originalDocumentID",
+    "http://ns.adobe.com/xap/1.0/sType/ResourceEvent#": "action instanceID when softwareAgent changed parameters",
+    "http://ns.adobe.com/xap/1.0/sType/Dimensions#": "w h unit",
+    "http://ns.adobe.com/xmp/sType/Area#": "x y w h d unit",
+    "http://ns.adobe.com/xmp/note/": "HasExtendedXMP",
+    "http://ns.adobe.com/photoshop/1.0/": "DateCreated ColorMode ICCProfile LegacyIPTCDigest SidecarForExtension DocumentAncestors "
+    "Credit Source AuthorsPosition CaptionWriter Headline Instructions",
+    "http://ns.adobe.com/tiff/1.0/": "Make Model Orientation XResolution YResolution ResolutionUnit ImageWidth ImageLength BitsPerSample "
+    "Compression PhotometricInterpretation SamplesPerPixel PlanarConfiguration YCbCrSubSampling YCbCrPositioning Software DateTime Artist "
+    "Copyright ImageDescription NativeDigest",
+    "http://ns.adobe.com/exif/1.0/": "ExifVersion FlashpixVersion ColorSpace ComponentsConfiguration CompressedBitsPerPixel PixelXDimension "
+    "PixelYDimension UserComment DateTimeOriginal DateTimeDigitized ExposureTime FNumber ExposureProgram ISOSpeedRatings ShutterSpeedValue "
+    "ApertureValue BrightnessValue ExposureBiasValue MaxApertureValue SubjectDistance MeteringMode LightSource Flash Fired Return Mode "
+    "Function RedEyeMode FocalLength FocalPlaneXResolution FocalPlaneYResolution FocalPlaneResolutionUnit ExposureIndex SensingMethod "
+    "FileSource SceneType CustomRendered ExposureMode WhiteBalance DigitalZoomRatio FocalLengthIn35mmFilm SceneCaptureType GainControl "
+    "Contrast Saturation Sharpness SubjectDistanceRange ImageUniqueID NativeDigest",
+    "http://cipa.jp/exif/1.0/": "PhotographicSensitivity SensitivityType StandardOutputSensitivity RecommendedExposureIndex CameraOwnerName "
+    "BodySerialNumber LensSpecification LensMake LensModel LensSerialNumber OffsetTime OffsetTimeOriginal OffsetTimeDigitized",
+    "http://ns.adobe.com/exif/1.0/aux/": "SerialNumber LensInfo Lens LensID LensSerialNumber ImageNumber ApproximateFocusDistance "
+    "FlashCompensation Firmware OwnerName DistortionCorrectionAlreadyApplied LateralChromaticAberrationCorrectionAlreadyApplied "
+    "VignetteCorrectionAlreadyApplied",
+    "http://ns.adobe.com/hdr-gain-map/1.0/": "Version BaseRenditionIsHDR GainMapMin GainMapMax Gamma OffsetSDR OffsetHDR HDRCapacityMin HDRCapacityMax",
+    "http://iptc.org/std/Iptc4xmpExt/2008-02-29/": "DigitalSourceType DigitalSourceFileType",
+    # Google's camera: what it keeps for itself (as a maker's note) and what follows the picture.
+    "http://ns.google.com/photos/1.0/camera/": "MotionPhoto MotionPhotoVersion MotionPhotoPresentationTimestampUs MicroVideo MicroVideoVersion "
+    "MicroVideoOffset MicroVideoPresentationTimestampUs SpecialTypeID hdrp_makernote HdrPlusMakernote shot_log_data",
+    "http://ns.google.com/photos/1.0/container/": "Directory Item",
+    "http://ns.google.com/photos/1.0/container/item/": "Mime Semantic Length Padding Label",
+    "http://ns.apple.com/HDRGainMap/1.0/": "HDRGainMapVersion HDRGainMapHeadroom",
+    "http://ns.apple.com/pixeldatainfo/1.0/": "AuxiliaryImageType NativeFormat StoredFormat",
+    "http://ns.apple.com/faceinfo/1.0/": "AngleInfoRoll AngleInfoYaw ConfidenceLevel FaceID Timestamp",
+    "http://www.metadataworkinggroup.com/schemas/regions/": "Regions RegionList AppliedToDimensions Area Type Name FocusUsage Extensions",
+}
+# The develop settings Lightroom and Photoshop write with an export.
+COLOURS = "Red Orange Yellow Green Aqua Blue Purple Magenta".split()
+NAMES["http://ns.adobe.com/camera-raw-settings/1.0/"] = " ".join(
+    "Version ProcessVersion WhiteBalance Temperature Tint Exposure2012 Contrast2012 Highlights2012 Shadows2012 Whites2012 Blacks2012 Texture "
+    "Clarity2012 Dehaze Vibrance Saturation IncrementalTemperature IncrementalTint ParametricShadows ParametricDarks ParametricLights "
+    "ParametricHighlights ParametricShadowSplit ParametricMidtoneSplit ParametricHighlightSplit Sharpness SharpenRadius SharpenDetail "
+    "SharpenEdgeMasking LuminanceSmoothing LuminanceNoiseReductionDetail LuminanceNoiseReductionContrast ColorNoiseReduction "
+    "ColorNoiseReductionDetail ColorNoiseReductionSmoothness SplitToningShadowHue SplitToningShadowSaturation SplitToningHighlightHue "
+    "SplitToningHighlightSaturation SplitToningBalance ColorGradeMidtoneHue ColorGradeMidtoneSat ColorGradeShadowLum ColorGradeMidtoneLum "
+    "ColorGradeHighlightLum ColorGradeBlending ColorGradeGlobalHue ColorGradeGlobalSat ColorGradeGlobalLum AutoLateralCA LensProfileEnable "
+    "LensProfileSetup LensProfileName LensProfileFilename LensProfileDigest LensProfileDistortionScale LensProfileVignettingScale "
+    "LensManualDistortionAmount VignetteAmount VignetteMidpoint DefringePurpleAmount DefringePurpleHueLo DefringePurpleHueHi DefringeGreenAmount "
+    "DefringeGreenHueLo DefringeGreenHueHi PerspectiveUpright PerspectiveVertical PerspectiveHorizontal PerspectiveRotate PerspectiveAspect "
+    "PerspectiveScale PerspectiveX PerspectiveY GrainAmount GrainSize GrainFrequency PostCropVignetteAmount PostCropVignetteMidpoint "
+    "PostCropVignetteFeather PostCropVignetteRoundness PostCropVignetteStyle PostCropVignetteHighlightContrast ShadowTint RedHue RedSaturation "
+    "GreenHue GreenSaturation BlueHue BlueSaturation OverrideLookVignette ToneCurveName2012 ToneCurvePV2012 ToneCurvePV2012Red "
+    "ToneCurvePV2012Green ToneCurvePV2012Blue CameraProfile CameraProfileDigest HasSettings CropTop CropLeft CropBottom CropRight CropAngle "
+    "CropConstrainToWarp HasCrop AlreadyApplied RawFileName Look Name Amount UUID SupportsAmount SupportsMonochrome SupportsOutputReferred "
+    "Copyright Group Parameters ConvertToGrayscale LookTable HDREditMode CurveRefineSaturation".split()
+    + [kind + colour for kind in ("HueAdjustment", "SaturationAdjustment", "LuminanceAdjustment") for colour in COLOURS]
+)
+
+
+def tags(**spaces):
+    return "".join(f' xmlns:{name}="{address}"' for name, address in spaces.items())
+
+
+def packet_of(toolkit, spaces, body, about=' rdf:about=""'):
+    return (
+        '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
+        f'<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="{toolkit}">\n <rdf:RDF xmlns:rdf="{RDF}">\n'
+        f"  <rdf:Description{about}{tags(**spaces)}{body}\n </rdf:RDF>\n</x:xmpmeta>\n" + " " * 40 + '\n<?xpacket end="w"?>'
+    ).encode()
+
+
+AD, GOOGLE = "http://ns.adobe.com/", "http://ns.google.com/photos/1.0/"
+CONTAINER = {"Container": GOOGLE + "container/", "Item": GOOGLE + "container/item/", "hdrgm": AD + "hdr-gain-map/1.0/"}
+ITEMS = (
+    "\n <Container:Directory><rdf:Seq>"
+    '<rdf:li rdf:parseType="Resource"><Container:Item Item:Semantic="Primary" Item:Mime="image/jpeg"/></rdf:li>'
+    '<rdf:li rdf:parseType="Resource"><Container:Item Item:Semantic="GainMap" Item:Mime="image/jpeg" Item:Length="40960"/></rdf:li>'
+    "</rdf:Seq></Container:Directory></rdf:Description>"
+)
+GAIN = (
+    ' hdrgm:Version="1.0" hdrgm:GainMapMin="0.0" hdrgm:GainMapMax="3.5" hdrgm:Gamma="1.0" hdrgm:OffsetSDR="0.015625" '
+    'hdrgm:OffsetHDR="0.015625" hdrgm:HDRCapacityMin="0.0" hdrgm:HDRCapacityMax="3.5" hdrgm:BaseRenditionIsHDR="False"/>'
+)
+DATES = ' xmp:CreateDate="2026-11-30T16:20:05.120" xmp:ModifyDate="2026-11-30T18:02:11+01:00" xmp:MetadataDate="2026-11-30T18:02:11+01:00"'
+# The packets an ordinary photo carries, as each writes them (written here by hand from their layout, not copied from a file).
+ORDINARY = {
+    "an iPhone's": packet_of(
+        "XMP Core 6.0.0", {"xmp": AD + "xap/1.0/", "photoshop": AD + "photoshop/1.0/"},
+        ">\n<xmp:CreateDate>2026-11-30T16:20:05</xmp:CreateDate>\n<xmp:CreatorTool>26.1</xmp:CreatorTool>\n"
+        "<xmp:ModifyDate>2026-11-30T16:20:05</xmp:ModifyDate>\n<photoshop:DateCreated>2026-11-30T16:20:05</photoshop:DateCreated></rdf:Description>",
+    ),
+    "an iPhone's gain map's": packet_of(
+        "XMP Core 6.0.0", {"HDRGainMap": "http://ns.apple.com/HDRGainMap/1.0/", "apdi": "http://ns.apple.com/pixeldatainfo/1.0/"},
+        "><HDRGainMap:HDRGainMapVersion>131072</HDRGainMap:HDRGainMapVersion><apdi:NativeFormat>1278226488</apdi:NativeFormat>"
+        "<apdi:AuxiliaryImageType>urn:com:apple:photo:2020:aux:hdrgainmap</apdi:AuxiliaryImageType></rdf:Description>",
+    ),
+    "a Pixel's": packet_of(
+        "Adobe XMP Core 5.1.0-jc003", {"xmpNote": AD + "xmp/note/", "GCamera": GOOGLE + "camera/", **CONTAINER},
+        ' xmpNote:HasExtendedXMP="0123456789ABCDEF0123456789ABCDEF" GCamera:hdrp_makernote="SERSUAQ=" GCamera:shot_log_data="SA==" hdrgm:Version="1.0">' + ITEMS,
+    ),
+    "a Pixel's gain map's": packet_of("Adobe XMP Core 5.1.0-jc003", {"hdrgm": AD + "hdr-gain-map/1.0/"}, GAIN),
+    "a Samsung's": packet_of("Adobe XMP Core 5.1.0-jc003", {"xmp": AD + "xap/1.0/", **CONTAINER}, ' xmp:CreatorTool="S928BXXU3AXH7" hdrgm:Version="1.0">' + ITEMS),
+    "Lightroom's": packet_of(
+        "Adobe XMP Core 7.0-c000 1.000000, 0000/00/00-00:00:00        ",
+        {
+            "xmp": AD + "xap/1.0/", "aux": AD + "exif/1.0/aux/", "exifEX": "http://cipa.jp/exif/1.0/", "photoshop": AD + "photoshop/1.0/",
+            "xmpMM": AD + "xap/1.0/mm/", "stEvt": AD + "xap/1.0/sType/ResourceEvent#", "stRef": AD + "xap/1.0/sType/ResourceRef#",
+            "dc": DC, "crs": AD + "camera-raw-settings/1.0/", "xmpRights": AD + "xap/1.0/rights/",
+        },
+        DATES + ' xmp:CreatorTool="Adobe Lightroom Classic 14.0 (Macintosh)" xmp:Rating="4" aux:SerialNumber="1" aux:LensInfo="24/1 70/1 28/10 28/10" '
+        'aux:Lens="RF24-70mm F2.8 L IS USM" aux:LensID="61182" aux:ImageNumber="0" aux:FlashCompensation="0/1" exifEX:LensModel="RF24-70mm F2.8 L IS USM" '
+        'photoshop:DateCreated="2026-11-30T16:20:05.120" xmpMM:DocumentID="xmp.did:1" xmpMM:OriginalDocumentID="1" xmpMM:InstanceID="xmp.iid:1" '
+        'dc:format="image/jpeg" crs:Version="17.0" crs:ProcessVersion="15.4" crs:WhiteBalance="As Shot" crs:Temperature="5350" crs:Exposure2012="+0.35" '
+        'crs:HueAdjustmentRed="0" crs:HasSettings="True" crs:AlreadyApplied="True" crs:RawFileName="IMG_0001.CR3" xmpRights:Marked="True">'
+        '\n<xmpMM:History><rdf:Seq><rdf:li stEvt:action="saved" stEvt:instanceID="xmp.iid:1" stEvt:when="2026-11-30T18:02:11+01:00" '
+        'stEvt:softwareAgent="Adobe Lightroom Classic 14.0 (Macintosh)" stEvt:changed="/metadata"/></rdf:Seq></xmpMM:History>'
+        '\n<xmpMM:DerivedFrom stRef:documentID="1" stRef:originalDocumentID="1"/>'
+        "\n<dc:creator><rdf:Seq><rdf:li>Jamie Doe</rdf:li></rdf:Seq></dc:creator>"
+        '\n<dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Jamie Doe</rdf:li></rdf:Alt></dc:rights>'
+        "\n<crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012></rdf:Description>",
+    ),
+    "Photoshop's": packet_of(
+        "Adobe XMP Core 9.1-c002 79.f354efc, 2023/11/09-12:05:53        ",
+        {
+            "xmp": AD + "xap/1.0/", "dc": DC, "photoshop": AD + "photoshop/1.0/", "xmpMM": AD + "xap/1.0/mm/",
+            "stEvt": AD + "xap/1.0/sType/ResourceEvent#", "stRef": AD + "xap/1.0/sType/ResourceRef#", "tiff": AD + "tiff/1.0/", "exif": AD + "exif/1.0/",
+        },
+        DATES + ' xmp:CreatorTool="Adobe Photoshop 26.0 (Macintosh)" dc:format="image/jpeg" photoshop:ColorMode="3" photoshop:ICCProfile="Display P3" '
+        'photoshop:LegacyIPTCDigest="CDCFFA7DA8C7BE09057076AEAF05C34E" xmpMM:InstanceID="xmp.iid:2" xmpMM:DocumentID="adobe:docid:photoshop:1" '
+        'xmpMM:OriginalDocumentID="xmp.did:1" tiff:Orientation="1" tiff:XResolution="720000/10000" tiff:ResolutionUnit="2" exif:ColorSpace="65535" '
+        'exif:PixelXDimension="40" exif:PixelYDimension="30">'
+        '\n<xmpMM:History><rdf:Seq><rdf:li stEvt:action="converted" stEvt:parameters="from image/png to image/jpeg"/>'
+        '<rdf:li stEvt:action="saved" stEvt:instanceID="xmp.iid:2" stEvt:when="2026-11-30T18:02:11+01:00" stEvt:softwareAgent="Adobe Photoshop 26.0 (Macintosh)" stEvt:changed="/"/>'
+        '</rdf:Seq></xmpMM:History>\n<xmpMM:DerivedFrom stRef:instanceID="xmp.iid:1" stRef:documentID="xmp.did:1" stRef:originalDocumentID="xmp.did:1"/>'
+        "\n<photoshop:DocumentAncestors><rdf:Bag><rdf:li>0</rdf:li></rdf:Bag></photoshop:DocumentAncestors></rdf:Description>",
+    ),
+}
+
+
+def every_name():
+    """One packet with every property on the list."""
+    spaces = {f"n{i}": address for i, address in enumerate(NAMES) if address not in (RDF, "adobe:ns:meta/", "http://www.w3.org/XML/1998/namespace")}
+    said = [f"<n{i}:{name}/>" for i, (address, names) in enumerate(NAMES.items()) if f"n{i}" in spaces for name in names.split()]
+    said += [f"<rdf:{name}/>" for name in NAMES[RDF].split()]
+    return packet_of("x", spaces, ">" + "".join(said) + "</rdf:Description>")
+
+
 XMP_PLAIN = xmp(' dc:format="image/jpeg"', dc=DC)
 XMP_GPS = xmp(' exif:GPSLatitude="51,30.44N"', exif="http://ns.adobe.com/exif/1.0/")
 
@@ -275,6 +455,15 @@ FRAME = segment(0xC0, struct.pack(">BHHB", 8, 30, 40, 1) + b"\1\x11\0")
 SCAN = segment(0xDA, b"\1\1\0\0\x3f\0")
 PNG_HEAD = b"\x89PNG\r\n\x1a\n" + d.png_chunk(b"IHDR", struct.pack(">IIBBBBB", 40, 30, 8, 2, 0, 0, 0))
 IEND = d.png_chunk(b"IEND", b"")
+
+
+def resource(number, body):
+    """One of Photoshop's image resources."""
+    return b"8BIM" + struct.pack(">HHI", number, 0, len(body)) + body + b"\0" * (len(body) & 1)
+
+
+def resource_thumbnail(body, kind=1, number=0x040C):
+    return resource(number, struct.pack(">IIIIIIHH", kind, 1, 1, 4, 4, len(body), 24, 1) + body)
 
 
 def riff(*chunks):
@@ -290,7 +479,7 @@ def part(kind, body, length=None):
 CANVAS = part(b"VP8X", b"\x08\0\0\0" + struct.pack("<I", 39)[:3] + struct.pack("<I", 29)[:3])
 
 
-def heif(items=(), boxes=b"", properties=b"", own=2, listed=None):
+def heif(items=(), boxes=b"", properties=b"", own=2, listed=None, associated=(1, 2)):
     """
     One 40 by 30 image, shown on its side, and `items` from 2 on: (kind, what follows it, its parts), each
     part in the file in the order of its number, (number, bytes). Item `own` is said to describe the image.
@@ -316,7 +505,7 @@ def heif(items=(), boxes=b"", properties=b"", own=2, listed=None):
             + box(
                 b"iprp",
                 box(b"ipco", box(b"ispe", struct.pack(">III", 0, 40, 30)) + box(b"irot", b"\1") + properties)
-                + box(b"ipma", struct.pack(">IIHBBB", 0, 1, 1, 2, 1, 2)),
+                + box(b"ipma", struct.pack(">IIHB", 0, 1, 1, len(associated)) + bytes(associated)),
             )
             + box(b"iloc", struct.pack(">IHH", 0, 0x4400, 1 + len(items)) + iloc),
         )
@@ -345,7 +534,6 @@ def walks():
     packet = lambda body: segment(0xE1, b"http://ns.adobe.com/xap/1.0/\0" + body)
     pixels = b"\x12\xff\0\x34\xff\xd0\x56\xff\xff"
     jpeg = lambda *parts, frame=FRAME: b"\xff\xd8" + b"".join(parts) + frame + SCAN + pixels + b"\xff\xd9"
-    resource = lambda number, body: b"8BIM" + struct.pack(">HHI", number, 0, len(body)) + body + b"\0" * (len(body) & 1)
     photoshop = lambda *all: segment(0xED, b"Photoshop 3.0\0" + b"".join(all))
     iptc = lambda dataset, body: struct.pack(">BBBH", 0x1C, 2, dataset, len(body)) + body
     plain = [
@@ -366,6 +554,8 @@ def walks():
     row("cut before them", b"\xff\xd8" + FRAME, unread)
     for marker, body in ((0xE4, b"SEC\0"), (0xEB, b"JP\0\1\0\0\0\1jumb"), (0xE1, b"PIC\0"), (0xE2, b"FPXR\0"), (0xED, b"Photoshop 4.0\0"), (0xF0, b"")):
         row(f"a segment it doesn't know: {marker:X}, {body.split(bytes(1))[0].decode()}", jpeg(segment(marker, body)), unread)
+    for kind, body, said in ((0x10, jpeg(), unread), (0x11, bytes(2 + 768 + 4), shown), (0x13, b"\1\1\0\0\0", shown)):
+        row(f"a JFXX thumbnail of kind {kind:02X}", jpeg(segment(0xE0, b"JFXX\0" + bytes([kind]) + body)), said)
     row("a second EXIF block with a place", jpeg(exif(nowhere), exif(there)), unread | {"camera": "Apple"})
     row("EXIF that isn't any", jpeg(segment(0xE1, b"Exif\0\0not a block")), unread)
     row("a segment past the end", b"\xff\xd8" + FRAME + b"\xff\xe1\xff\xff", unread)
@@ -373,6 +563,20 @@ def walks():
     # XMP, the same in every kind of file.
     row("XMP with coordinates", jpeg(packet(XMP_GPS)), unread)
     row("XMP with a destination", jpeg(packet(xmp(' e:GPSDestLatitude="51,30.44N"', e="http://ns.adobe.com/exif/1.0/"))), unread)
+    for name, body in ORDINARY.items():
+        row(f"XMP as an ordinary photo has it, {name}", jpeg(packet(body)))
+    row("XMP with every property that names no place", jpeg(packet(every_name())))
+    row("a place in Dublin Core", jpeg(packet(xmp(' dc:coverage="Nice"', dc=DC))), unread)
+    row("Dublin Core's keywords, which are often places", jpeg(packet(xmp(' dc:subject="Nice"', dc=DC))), unread)
+    row("a place in Google's depth photos", jpeg(packet(xmp(' EarthPose:Latitude="51.5"', EarthPose="http://ns.google.com/photos/dd/1.0/earthpose/"))), unread)
+    row("a property of another namespace it knows", jpeg(packet(xmp(' dc:CreateDate="2026"', dc=DC))), unread)
+    row("a namespace below one it knows", jpeg(packet(xmp(' a:Make="x"', a="http://ns.adobe.com/tiff/1.0/here/"))), unread)
+    row("a property whose namespace isn't declared", jpeg(packet(xmp(' dc:format="image/jpeg"'))), unread)
+    inside = b'<rdf:Description xmlns:dc="http://example.com/"><dc:title xmlns:dc="' + DC.encode() + b'"/><dc:format/></rdf:Description>'
+    row("a name declared anew inside its own", jpeg(packet(xmp().replace(b"<rdf:Description/>", inside))), unread)
+    row("a name declared twice", jpeg(packet(xmp(' dc:format="x"', dc=DC).replace(b"<rdf:Description", b'<rdf:Description xmlns:dc="http://ns.adobe.com/tiff/1.0/"'))), unread)
+    row("a property without a namespace", jpeg(packet(xmp(' Place="Nice"'))), unread)
+    row("XMP that breaks off in a tag", jpeg(packet(XMP_PLAIN[:-14])), unread)
     row("XMP in a namespace it doesn't know", jpeg(packet(xmp(' drone:Lat="51.5"', drone="http://www.dji.com/drone-dji/1.0/"))), unread)
     row("XMP with a namespace in single quotes", jpeg(packet(XMP_PLAIN.replace(b'"http://purl.org/dc/elements/1.1/"', b"'http://example.com/'"))), unread)
     row("XMP in UTF-16", jpeg(packet(XMP_PLAIN.decode().encode("utf-16"))), unread)
@@ -399,6 +603,14 @@ def walks():
     row("IPTC with more than is read", jpeg(photoshop(resource(0x0404, b"\x1c\2\5\x80\4\0\0\0\1a"))), unread)
     row("IPTC that breaks off", jpeg(photoshop(resource(0x0404, iptc(5, b"Title")[:-1]))), unread)
     row("a resource that goes on in the next segment", jpeg(photoshop(resource(0x0404, iptc(5, b"Title"))[:-3]), photoshop(b"tle")), unread)
+    thumbnail = resource_thumbnail
+    row("Photoshop's thumbnail", jpeg(photoshop(thumbnail(jpeg()))))
+    row("Photoshop's thumbnail, as pixels", jpeg(photoshop(thumbnail(bytes(4), 0))))
+    row("Photoshop's thumbnail, with a place", jpeg(photoshop(thumbnail(jpeg(exif(there))))), unread)
+    row("Photoshop's older thumbnail", jpeg(photoshop(thumbnail(jpeg(), number=0x0409))))
+    row("Photoshop's older thumbnail, with a place", jpeg(photoshop(thumbnail(jpeg(exif(there)), number=0x0409))), unread)
+    row("Photoshop's thumbnail, of a kind there isn't", jpeg(photoshop(thumbnail(bytes(4), 2))), unread)
+    row("Photoshop's thumbnail, cut", jpeg(photoshop(thumbnail(jpeg()[:-2]))), unread)
     row("Photoshop's own EXIF", jpeg(photoshop(resource(0x0422, there))), unread)
 
     # PNG.
@@ -445,10 +657,21 @@ def walks():
     row("a HEIF's item of another type", heif([(b"mime", b"text/plain\0", [(0, XMP_PLAIN)])]), unread)
     row("another picture's EXIF, with a place", heif([(b"Exif", b"", [(0, packed(nowhere))]), (b"Exif", b"", [(1, packed(there))])]), unread | {"camera": "Apple"})
     row("EXIF that describes no picture, with a place", heif([(b"Exif", b"", [(0, packed(there))])], own=1), unread)
+    row("a HEIF with a whole JPEG among its items", heif([(b"jpeg", b"", [(0, jpeg(exif(there)))])]), unread)
     row("a HEIF item it doesn't know", heif([(b"uri ", b"", [(0, b"here")])]), unread)
     row("a HEIF with EXIF that isn't any", heif([(b"Exif", b"", [(0, b"\0\0\0\6Exif")])]), unread)
     row("a HEIF with a video", heif(boxes=box(b"moov", b"")), unread)
     row("a HEIF with words among its properties", heif(properties=box(b"udes", b"\0\0\0\0en\0Nice\0")), unread)
+    clap = lambda *all: box(b"clap", struct.pack(">IIIIiIiI", *all, 0, 1, 0, 1))
+    for name, crop, said in (
+        ("cropped", (36, 1, 20, 1), {"width": 20, "height": 36}), ("cropped by half a pixel", (71, 2, 41, 2), {"width": 21, "height": 36}),
+        ("cropped to more than it has", (41, 1, 20, 1), shown), ("cropped to nothing", (0, 1, 20, 1), shown), ("cropped over nothing", (36, 0, 20, 1), shown),
+    ):
+        row(f"a HEIF {name}", heif(properties=clap(*crop), associated=(1, 3, 2)), said)
+    row("a HEIF turned, then cropped", heif(properties=clap(20, 1, 36, 1), associated=(1, 2, 3)), {"width": 20, "height": 36})
+    many = [(b"Exif", b"", [(i, packed(nowhere))]) for i in range(300)]
+    row("a HEIF of three hundred pictures", heif(many), shown | {"camera": "Apple"})
+    row("a HEIF of three hundred pictures, one with a place", heif([*many, (b"Exif", b"", [(300, packed(there))])]), unread | {"camera": "Apple"})
     row("a HEIF that lists more than it names", heif(listed=3), unread)
     row("a HEIF that breaks off", heif([(b"Exif", b"", [(0, packed(nowhere))])])[:-1], unread)
     row("a HEIF that says nothing of where its items are", heif().replace(b"iloc", b"free"), {"width": 30, "height": 40, "place": "unread"})
@@ -537,6 +760,11 @@ def plans():
     png("a PNG with its pixels in one chunk", [len(PNG_HEAD)], 20 * M, last, said)
     for each, count in ((8 * K, 400), (900 * K, 25)):
         png(f"a PNG with its pixels in chunks of {each // K} KiB", [len(PNG_HEAD) + i * (12 + each) for i in range(count)], each, last, said)
+    # What it says of its place is before them: the rest is never asked for.
+    starts = [len(PNG_HEAD) + len(last) - 12 + i * (12 + 8 * K) for i in range(400)]
+    size = starts[-1] + 12 + 8 * K + 12
+    pieces = [(0, PNG_HEAD + last[:-12]), *((at, pixels(8 * K)) for at in starts), (size - 12, IEND)]
+    row("a PNG that names its place before its pixels", size, pieces, [[0, WINDOW]], said)
     # An end among the pixels, where a walk that begins in the middle of them would take it for the file's.
     starts = [len(PNG_HEAD) + i * (12 + 100 * K) for i in range(20)]
     named = d.png_chunk(b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0" + XMP_GPS)

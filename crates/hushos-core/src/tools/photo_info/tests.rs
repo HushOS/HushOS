@@ -36,7 +36,7 @@ fn written(info: PhotoInfo) -> Json {
         "taken": info.taken, "takenOffset": info.taken_offset, "camera": info.camera, "lens": info.lens,
         "exposure": info.exposure, "width": info.width, "height": info.height, "software": info.software,
         "author": info.author, "copyright": info.copyright, "caption": info.caption, "place": place,
-        "destination": info.destination.map(|to| json!({ "latitudeE6": to.latitude_e6, "longitudeE6": to.longitude_e6 })),
+        "offMap": info.off_map.then_some(true), "destination": info.destination.map(|to| json!({ "latitudeE6": to.latitude_e6, "longitudeE6": to.longitude_e6 })),
     });
     all.as_object_mut().unwrap().retain(|_, value| !value.is_null());
     all
@@ -81,7 +81,7 @@ fn reads_a_large_photo_only_where_it_says_something() {
             reads.borrow_mut().push((offset, length));
             Ok(bytes[offset as usize..(offset + length) as usize].to_vec())
         };
-        let found = look(&read, bytes.len() as u64).unwrap();
+        let found = look(&read, bytes.len() as u64, false).unwrap();
         assert_eq!(written(described(found)), row["info"], "{name}");
         let reads = reads.into_inner();
         if row["reads"].is_null() {

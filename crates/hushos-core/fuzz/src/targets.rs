@@ -2334,7 +2334,7 @@ fn photo_info(data: &[u8]) -> Value {
         "taken": info.taken, "takenOffset": info.taken_offset, "camera": info.camera, "lens": info.lens,
         "exposure": info.exposure, "width": info.width, "height": info.height, "software": info.software,
         "author": info.author, "copyright": info.copyright, "caption": info.caption, "place": place,
-        "destination": destination,
+        "destination": destination, "offMap": info.off_map,
     })
 }
 
