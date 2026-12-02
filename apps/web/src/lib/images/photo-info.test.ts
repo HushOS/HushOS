@@ -4,7 +4,18 @@ import { join } from 'node:path';
 import type { DriveNode } from '@hushos/drive/client';
 import { describe, expect, it } from 'vitest';
 import { editableImage } from './editable';
-import { coordinatesText, mapAddress, readPhotoInfo, type PhotoInfo } from './photo-info';
+import { HEIF_PLAIN, HEIF_PROPERTIES } from './heif';
+import {
+    coordinatesText,
+    HEIF_PICTURES,
+    mapAddress,
+    PNG_PLAIN,
+    PNG_WORDS,
+    readPhotoInfo,
+    XMP_KNOWN,
+    XmpReader,
+    type PhotoInfo,
+} from './photo-info';
 
 /*
  * Photo details in Info against info.json, written by hand in make_info.py from the tags it puts into
@@ -29,6 +40,7 @@ const table = JSON.parse(readFileSync(join(IMAGES, 'info/info.json'), 'utf8')) a
     }[];
     kinds: { name: string; mime: string | null; photo: boolean }[];
     addresses: (Point & { text?: string; map: string | null })[];
+    lists: Record<string, unknown>;
 };
 
 /* A file in memory, saying what was read of it. */
@@ -84,6 +96,55 @@ describe('what Info says of a photo (the core holds the same: photo_info.rs)', (
             expect(reads.reduce((sum, [, length]) => sum + length, 0)).toBeLessThanOrEqual(
                 32 * 1024 * 1024,
             );
+    });
+});
+
+/* A PNG whose XMP has one tag with `said` in it `count` times, and nothing else that isn't known. */
+function oneTag(count: number, said: (at: number) => string) {
+    const chunk = (kind: string, body: Buffer) => {
+        const size = Buffer.alloc(4);
+        size.writeUInt32BE(body.length);
+        return Buffer.concat([size, Buffer.from(kind), body, Buffer.alloc(4)]);
+    };
+    const tag = `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xml:lang=""${Array.from({ length: count }, (_, at) => said(at)).join('')}/>`;
+    const png = [
+        Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'),
+        chunk('IHDR', Buffer.from([0, 0, 0, 40, 0, 0, 0, 30, 8, 2, 0, 0, 0])),
+        chunk('iTXt', Buffer.from(`XML:com.adobe.xmp\0\0\0\0\0${tag}`)),
+        chunk('IEND', Buffer.alloc(0)),
+    ];
+    return { tag, file: new Uint8Array(Buffer.concat(png)) };
+}
+
+describe('a declaration and an attribute cost the XMP reader the same, and one tag may have so many', () => {
+    it.each([
+        ['declarations', (at: number) => ` xmlns:n${at}='${at}'`],
+        ['attributes', () => ` xml:lang=''`],
+    ])('%s', async (_, kind) => {
+        // The tag, its declaration and its language come first.
+        expect((await said(oneTag(10_000 - 3, kind).file)).place).toBeUndefined();
+        expect((await said(oneTag(10_000 - 2, kind).file)).place).toBe('unread');
+
+        // A tag of eight times as many: it stops among them, instead of reading the tag and then counting.
+        const { tag } = oneTag(80_000, kind);
+        const reader = new XmpReader(tag);
+        expect(reader.names()).toBeNull();
+        expect(reader.read).toBe(10_001);
+        expect(reader.at).toBeLessThanOrEqual(oneTag(10_000, kind).tag.length);
+    });
+});
+
+describe('the lists both readers go by', () => {
+    it('are the ones written in make_info.py: neither knows a kind the other doesn’t', () => {
+        const all = {
+            xmp: Object.fromEntries([...XMP_KNOWN].map(([space, names]) => [space, [...names]])),
+            pngChunks: [...PNG_PLAIN],
+            pngWords: [...PNG_WORDS],
+            heifItems: [...HEIF_PICTURES],
+            heifBoxes: HEIF_PLAIN,
+            heifProperties: HEIF_PROPERTIES,
+        };
+        expect(all).toEqual(table.lists);
     });
 });
 

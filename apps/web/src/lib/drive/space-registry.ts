@@ -105,14 +105,15 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         /*
          * For what reads a file and shows what it found: whether what was read since may be shown now. Not
          * once its family folder was forgotten here, whatever was opened in its place, nor while its
-         * family isn't accepted. Always for this account's own Drive and shares.
+         * family isn't accepted, nor what a share opened once its folder is a family's here. Always for
+         * this account's own Drive, and for a share until then.
          */
         hold: (workspaceId: string) => {
             const held = entries.get(workspaceId);
             return () => {
                 if (gone.has(workspaceId)) return false;
-                if (!held) return true;
                 const entry = entries.get(workspaceId);
+                if (!held) return !entry;
                 return entry?.client === held.client && !unaccepted(entry);
             };
         },

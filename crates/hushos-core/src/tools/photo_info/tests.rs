@@ -92,6 +92,61 @@ fn reads_a_large_photo_only_where_it_says_something() {
     }
 }
 
+/// A PNG whose XMP has one tag with `said` in it, each `count` long, and nothing else that isn't known.
+fn one_tag(count: usize, said: fn(usize) -> String) -> Vec<u8> {
+    let said: String = (0..count).map(said).collect();
+    let packet = format!(
+        "XML:com.adobe.xmp\0\0\0\0\0<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xml:lang=\"\"{said}/>"
+    );
+    let chunk = |kind: &[u8; 4], body: &[u8]| {
+        [&u32::try_from(body.len()).unwrap().to_be_bytes(), kind.as_slice(), body, &[0; 4]].concat()
+    };
+    let header = [0, 0, 0, 40, 0, 0, 0, 30, 8, 2, 0, 0, 0];
+    let png = [chunk(b"IHDR", &header), chunk(b"iTXt", packet.as_bytes()), chunk(b"IEND", b"")].concat();
+    [b"\x89PNG\r\n\x1a\n".as_slice(), &png].concat()
+}
+
+/// A declaration, an attribute and an element each cost the reader the same, however a file spends them.
+#[test]
+fn xmp_is_read_for_so_many_names_and_no_more() {
+    let kinds: [fn(usize) -> String; 2] = [|at| format!(" xmlns:n{at}='{at}'"), |_| " xml:lang=''".into()];
+    for kind in kinds {
+        // The tag, its declaration and its language come first.
+        assert_eq!(info_of(&one_tag(XMP_NAMES_MAX - 3, kind)).place, PhotoPlace::None);
+        assert_eq!(info_of(&one_tag(XMP_NAMES_MAX - 2, kind)).place, PhotoPlace::Unread);
+
+        // A tag of eight times as many: it stops among them, instead of reading the tag and then counting.
+        let said: String = (0..8 * XMP_NAMES_MAX).map(kind).collect();
+        let tag = format!("<rdf:RDF{said}/>");
+        let mut reader = XmpReader::new(&tag);
+        assert!(reader.names().is_none());
+        assert_eq!(reader.read, XMP_NAMES_MAX + 1);
+        let most: usize = (0..XMP_NAMES_MAX).map(|at| kind(at).len()).sum();
+        assert!(tag.len() - reader.rest.len() <= "<rdf:RDF".len() + most + 1);
+    }
+}
+
+/// The lists both readers go by, held to the one written in make_info.py: neither knows a kind the other doesn't.
+#[test]
+fn knows_what_the_web_knows_and_nothing_more() {
+    let all: Json = serde_json::from_slice(&std::fs::read(folder().join("info/info.json")).unwrap()).unwrap();
+    let words = |kinds: &[&[u8; 4]]| {
+        json!(kinds.iter().map(|kind| String::from_utf8_lossy(*kind)).collect::<Vec<_>>())
+    };
+    let xmp: serde_json::Map<_, _> = XMP_KNOWN
+        .iter()
+        .map(|(space, names)| (space.to_string(), json!(names.split(' ').collect::<Vec<_>>())))
+        .collect();
+    assert_eq!(xmp.len(), XMP_KNOWN.len());
+    assert_eq!(
+        json!({
+            "xmp": xmp, "pngChunks": words(&PNG_PLAIN), "heifItems": words(&HEIF_PICTURES),
+            "pngWords": PNG_WORDS.map(String::from_utf8_lossy), "heifBoxes": words(&HEIF_PLAIN), "heifProperties": words(&HEIF_PROPERTIES),
+        }),
+        all["lists"]
+    );
+}
+
 #[test]
 fn opens_a_map_only_on_the_earth() {
     for row in table("addresses") {

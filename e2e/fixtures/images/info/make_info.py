@@ -574,6 +574,28 @@ def walks():
     row("a property whose namespace isn't declared", jpeg(packet(xmp(' dc:format="image/jpeg"'))), unread)
     inside = b'<rdf:Description xmlns:dc="http://example.com/"><dc:title xmlns:dc="' + DC.encode() + b'"/><dc:format/></rdf:Description>'
     row("a name declared anew inside its own", jpeg(packet(xmp().replace(b"<rdf:Description/>", inside))), unread)
+    # An element without a prefix is in the namespace declared for it in its own element or the nearest around it; an attribute without one is in none.
+    within = lambda body: xmp().replace(b"<rdf:Description/>", b"<rdf:Description>" + body + b"</rdf:Description>")
+    dc = b' xmlns="' + DC.encode() + b'"'
+    other = b' xmlns="http://example.com/"'
+    for name, body, said in (
+        ("elements in a namespace without a prefix", b"<format" + dc + b">image/jpeg</format><title" + dc + b"><rdf:Alt/></title>", shown),
+        ("a namespace without a prefix, inside another", b"<title" + dc + b"><Alt xmlns='" + RDF.encode() + b"'><li/></Alt></title><format" + dc + b"/>", shown),
+        ("an element under the one its namespace is declared in", b"<rdf:li" + dc + b"><rdf:li><format/></rdf:li></rdf:li>", shown),
+        ("a place in a namespace without a prefix", b"<coverage" + dc + b">Nice</coverage>", unread),
+        ("an attribute without a prefix", b"<rdf:li" + dc + b' format="image/jpeg"/>', unread),
+        ("an attribute without a prefix, named as its element", b"<format" + dc + b' format="image/jpeg"/>', unread),
+        ("an element after the one its namespace is declared in", b"<format" + dc + b"/><title/>", unread),
+        ("an element after one closed with its namespace", b"<format" + dc + b"></format><title/>", unread),
+        ("an element whose namespace another was declared over", b"<rdf:li" + dc + b"><rdf:li" + other + b"><title/></rdf:li></rdf:li>", unread),
+        ("an element whose namespace was taken back", b"<rdf:li" + dc + b'><rdf:li xmlns=""><title/></rdf:li></rdf:li>', unread),
+        ("more elements closed than opened", b"</rdf:li></rdf:li></rdf:li></rdf:li>", unread),
+        ("an element never closed", b"<rdf:li>", unread),
+        ("an attribute that runs over the elements after it", b"<rdf:li xmlns:q><dc:coverage>Nice</dc:coverage =''/>", unread),
+        ("an attribute named in two words", b"<rdf:li xmlns:q r=''/>", unread),
+    ):
+        row(f"XMP: {name}", jpeg(packet(within(body))), said)
+    row("XMP: an element closed before any was opened", jpeg(packet(b"</rdf:li>" + XMP_PLAIN + b'<rdf:li xmlns:rdf="' + RDF.encode() + b'">')), unread)
     row("a name declared twice", jpeg(packet(xmp(' dc:format="x"', dc=DC).replace(b"<rdf:Description", b'<rdf:Description xmlns:dc="http://ns.adobe.com/tiff/1.0/"'))), unread)
     row("a property without a namespace", jpeg(packet(xmp(' Place="Nice"'))), unread)
     row("XMP that breaks off in a tag", jpeg(packet(XMP_PLAIN[:-14])), unread)
@@ -662,12 +684,27 @@ def walks():
     row("a HEIF with EXIF that isn't any", heif([(b"Exif", b"", [(0, b"\0\0\0\6Exif")])]), unread)
     row("a HEIF with a video", heif(boxes=box(b"moov", b"")), unread)
     row("a HEIF with words among its properties", heif(properties=box(b"udes", b"\0\0\0\0en\0Nice\0")), unread)
-    clap = lambda *all: box(b"clap", struct.pack(">IIIIiIiI", *all, 0, 1, 0, 1))
+    clap = lambda *all, off=(0, 1, 0, 1): box(b"clap", struct.pack(">IIIIiIiI", *all, *off))
     for name, crop, said in (
         ("cropped", (36, 1, 20, 1), {"width": 20, "height": 36}), ("cropped by half a pixel", (71, 2, 41, 2), {"width": 21, "height": 36}),
         ("cropped to more than it has", (41, 1, 20, 1), shown), ("cropped to nothing", (0, 1, 20, 1), shown), ("cropped over nothing", (36, 0, 20, 1), shown),
     ):
         row(f"a HEIF {name}", heif(properties=clap(*crop), associated=(1, 3, 2)), said)
+    # A crop only counts whole, with numbers, and inside the picture: a 30 by 20 one may move 5 either way across and down.
+    cropped, uncropped = {"width": 20, "height": 30}, {"width": 30, "height": 40}
+    for name, crop, said in (
+        ("cropped at its right edge and its top", clap(30, 1, 20, 1, off=(5, 1, -5, 1)), cropped),
+        ("cropped at its left edge, in halves", clap(60, 2, 20, 1, off=(-10, 2, 0, 7)), cropped),
+        ("cropped past its right edge", clap(30, 1, 20, 1, off=(11, 2, 0, 1)), uncropped),
+        ("cropped past its bottom", clap(30, 1, 20, 1, off=(0, 1, 6, 1)), uncropped),
+        ("cropped past its left edge, as far as numbers go", clap(30, 1, 20, 1, off=(-(2**31), 1, 0, 1)), uncropped),
+        ("cropped from no place across", clap(30, 1, 20, 1, off=(0, 0, 0, 1)), uncropped),
+        ("cropped from no place down", clap(30, 1, 20, 1, off=(0, 1, 0, 0)), uncropped),
+        ("whose crop ends after its size", box(b"clap", struct.pack(">IIII", 30, 1, 20, 1)), uncropped),
+        ("whose crop is a byte short", box(b"clap", struct.pack(">IIIIiIiI", 30, 1, 20, 1, 0, 1, 0, 256)[:-1]), uncropped),
+    ):
+        row(f"a HEIF {name}", heif(properties=crop, associated=(1, 3, 2)), said)
+    row("a HEIF with a JPEG's tables for a property", heif(properties=box(b"jpgC", b"\xff\xd8")), {"width": 30, "height": 40, "place": "unread"})
     row("a HEIF turned, then cropped", heif(properties=clap(20, 1, 36, 1), associated=(1, 2, 3)), {"width": 20, "height": 36})
     many = [(b"Exif", b"", [(i, packed(nowhere))]) for i in range(300)]
     row("a HEIF of three hundred pictures", heif(many), shown | {"camera": "Apple"})
@@ -837,7 +874,20 @@ def addresses():
     ]
 
 
+def lists():
+    """What each reader takes to name no place, the same in both: neither may know a kind the other doesn't."""
+    return {
+        "xmp": {address: names.split() for address, names in NAMES.items()},
+        "pngChunks": "IHDR PLTE IDAT tRNS cHRM gAMA iCCP sBIT sRGB cICP mDCV cLLI bKGD hIST pHYs sPLT tIME oFFs sTER acTL fcTL fdAT iDOT orNT vpAg caNv".split(),
+        "pngWords": ["Title", "Author", "Description", "Copyright", "Creation Time", "Software", "Disclaimer", "Warning", "Source", "Comment",
+                     "date:create", "date:modify", "date:timestamp"],
+        "heifItems": "hvc1 hev1 av01 avc1 vvc1 grid iovl iden".split(),
+        "heifBoxes": "hdlr pitm iinf iloc iref iprp idat dinf grpl free".split(),
+        "heifProperties": "hvcC av1C avcC vvcC ispe pixi colr irot imir clap pasp auxC clli mdcv amve cclv rloc lsel a1lx a1op".split(),
+    }
+
+
 if __name__ == "__main__":
     with open(os.path.join(HERE, "info.json"), "w") as file:
-        json.dump({"files": files(), "blocks": blocks(), "walks": walks(), "plans": plans(), "kinds": kinds(), "addresses": addresses()}, file, indent=1, ensure_ascii=False)
+        json.dump({"files": files(), "blocks": blocks(), "walks": walks(), "plans": plans(), "kinds": kinds(), "addresses": addresses(), "lists": lists()}, file, indent=1, ensure_ascii=False)
         file.write("\n")

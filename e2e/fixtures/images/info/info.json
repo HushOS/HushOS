@@ -1404,6 +1404,138 @@
             }
         },
         {
+            "name": "XMP: elements in a namespace without a prefix",
+            "file": "ffd8ffe10143687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c666f726d617420786d6c6e733d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f223e696d6167652f6a7065673c2f666f726d61743e3c7469746c6520786d6c6e733d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f223e3c7264663a416c742f3e3c2f7469746c653e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30
+            }
+        },
+        {
+            "name": "XMP: a namespace without a prefix, inside another",
+            "file": "ffd8ffe1016b687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c7469746c6520786d6c6e733d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f223e3c416c7420786d6c6e733d27687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323273e3c6c692f3e3c2f416c743e3c2f7469746c653e3c666f726d617420786d6c6e733d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f222f3e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30
+            }
+        },
+        {
+            "name": "XMP: an element under the one its namespace is declared in",
+            "file": "ffd8ffe10111687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c7264663a6c6920786d6c6e733d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f223e3c7264663a6c693e3c666f726d61742f3e3c2f7264663a6c693e3c2f7264663a6c693e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30
+            }
+        },
+        {
+            "name": "XMP: a place in a namespace without a prefix",
+            "file": "ffd8ffe100ff687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c636f76657261676520786d6c6e733d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f223e4e6963653c2f636f7665726167653e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
+            "name": "XMP: an attribute without a prefix",
+            "file": "ffd8ffe10103687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c7264663a6c6920786d6c6e733d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f2220666f726d61743d22696d6167652f6a706567222f3e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
+            "name": "XMP: an attribute without a prefix, named as its element",
+            "file": "ffd8ffe10103687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c666f726d617420786d6c6e733d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f2220666f726d61743d22696d6167652f6a706567222f3e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
+            "name": "XMP: an element after the one its namespace is declared in",
+            "file": "ffd8ffe100f7687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c666f726d617420786d6c6e733d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f222f3e3c7469746c652f3e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
+            "name": "XMP: an element after one closed with its namespace",
+            "file": "ffd8ffe100ff687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c666f726d617420786d6c6e733d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f223e3c2f666f726d61743e3c7469746c652f3e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
+            "name": "XMP: an element whose namespace another was declared over",
+            "file": "ffd8ffe1012c687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c7264663a6c6920786d6c6e733d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f223e3c7264663a6c6920786d6c6e733d22687474703a2f2f6578616d706c652e636f6d2f223e3c7469746c652f3e3c2f7264663a6c693e3c2f7264663a6c693e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
+            "name": "XMP: an element whose namespace was taken back",
+            "file": "ffd8ffe10119687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c7264663a6c6920786d6c6e733d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f223e3c7264663a6c6920786d6c6e733d22223e3c7469746c652f3e3c2f7264663a6c693e3c2f7264663a6c693e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
+            "name": "XMP: more elements closed than opened",
+            "file": "ffd8ffe100e1687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c2f7264663a6c693e3c2f7264663a6c693e3c2f7264663a6c693e3c2f7264663a6c693e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
+            "name": "XMP: an element never closed",
+            "file": "ffd8ffe100c5687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c7264663a6c693e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
+            "name": "XMP: an attribute that runs over the elements after it",
+            "file": "ffd8ffe100f1687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c7264663a6c6920786d6c6e733a713e3c64633a636f7665726167653e4e6963653c2f64633a636f766572616765203d27272f3e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
+            "name": "XMP: an attribute named in two words",
+            "file": "ffd8ffe100d3687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e3e3c7264663a6c6920786d6c6e733a7120723d27272f3e3c2f7264663a4465736372697074696f6e3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
+            "name": "XMP: an element closed before any was opened",
+            "file": "ffd8ffe10138687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c2f7264663a6c693e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e73232220786d6c6e733a64633d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f223e3c7264663a4465736372697074696f6e2064633a666f726d61743d22696d6167652f6a706567222f3e3c2f7264663a5244463e3c2f783a786d706d6574613e3c7264663a6c6920786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
             "name": "a name declared twice",
             "file": "ffd8ffe1010f687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e73232220786d6c6e733a64633d22687474703a2f2f7075726c2e6f72672f64632f656c656d656e74732f312e312f223e3c7264663a4465736372697074696f6e20786d6c6e733a64633d22687474703a2f2f6e732e61646f62652e636f6d2f746966662f312e302f222064633a666f726d61743d2278222f3e3c2f7264663a5244463e3c2f783a786d706d6574613effc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9",
             "info": {
@@ -1964,6 +2096,87 @@
             "info": {
                 "width": 30,
                 "height": 40
+            }
+        },
+        {
+            "name": "a HEIF cropped at its right edge and its top",
+            "file": "000000186674797068656963000000006d69663168656963000000e06d657461000000000000000e7069746d0000000000010000002369696e6600000000000100000015696e6665020000000001000068766331000000001a69726566000000000000000e636473630002000100010000006b697072700000004d6970636f000000146973706500000000000000280000001e0000000969726f740100000028636c61700000001e0000000100000014000000010000000500000001fffffffb000000010000001669706d6100000000000000010001030103020000001e696c6f6300000000440000010001000000010000010000000000000000086d646174",
+            "info": {
+                "width": 20,
+                "height": 30
+            }
+        },
+        {
+            "name": "a HEIF cropped at its left edge, in halves",
+            "file": "000000186674797068656963000000006d69663168656963000000e06d657461000000000000000e7069746d0000000000010000002369696e6600000000000100000015696e6665020000000001000068766331000000001a69726566000000000000000e636473630002000100010000006b697072700000004d6970636f000000146973706500000000000000280000001e0000000969726f740100000028636c61700000003c000000020000001400000001fffffff60000000200000000000000070000001669706d6100000000000000010001030103020000001e696c6f6300000000440000010001000000010000010000000000000000086d646174",
+            "info": {
+                "width": 20,
+                "height": 30
+            }
+        },
+        {
+            "name": "a HEIF cropped past its right edge",
+            "file": "000000186674797068656963000000006d69663168656963000000e06d657461000000000000000e7069746d0000000000010000002369696e6600000000000100000015696e6665020000000001000068766331000000001a69726566000000000000000e636473630002000100010000006b697072700000004d6970636f000000146973706500000000000000280000001e0000000969726f740100000028636c61700000001e0000000100000014000000010000000b0000000200000000000000010000001669706d6100000000000000010001030103020000001e696c6f6300000000440000010001000000010000010000000000000000086d646174",
+            "info": {
+                "width": 30,
+                "height": 40
+            }
+        },
+        {
+            "name": "a HEIF cropped past its bottom",
+            "file": "000000186674797068656963000000006d69663168656963000000e06d657461000000000000000e7069746d0000000000010000002369696e6600000000000100000015696e6665020000000001000068766331000000001a69726566000000000000000e636473630002000100010000006b697072700000004d6970636f000000146973706500000000000000280000001e0000000969726f740100000028636c61700000001e000000010000001400000001000000000000000100000006000000010000001669706d6100000000000000010001030103020000001e696c6f6300000000440000010001000000010000010000000000000000086d646174",
+            "info": {
+                "width": 30,
+                "height": 40
+            }
+        },
+        {
+            "name": "a HEIF cropped past its left edge, as far as numbers go",
+            "file": "000000186674797068656963000000006d69663168656963000000e06d657461000000000000000e7069746d0000000000010000002369696e6600000000000100000015696e6665020000000001000068766331000000001a69726566000000000000000e636473630002000100010000006b697072700000004d6970636f000000146973706500000000000000280000001e0000000969726f740100000028636c61700000001e000000010000001400000001800000000000000100000000000000010000001669706d6100000000000000010001030103020000001e696c6f6300000000440000010001000000010000010000000000000000086d646174",
+            "info": {
+                "width": 30,
+                "height": 40
+            }
+        },
+        {
+            "name": "a HEIF cropped from no place across",
+            "file": "000000186674797068656963000000006d69663168656963000000e06d657461000000000000000e7069746d0000000000010000002369696e6600000000000100000015696e6665020000000001000068766331000000001a69726566000000000000000e636473630002000100010000006b697072700000004d6970636f000000146973706500000000000000280000001e0000000969726f740100000028636c61700000001e000000010000001400000001000000000000000000000000000000010000001669706d6100000000000000010001030103020000001e696c6f6300000000440000010001000000010000010000000000000000086d646174",
+            "info": {
+                "width": 30,
+                "height": 40
+            }
+        },
+        {
+            "name": "a HEIF cropped from no place down",
+            "file": "000000186674797068656963000000006d69663168656963000000e06d657461000000000000000e7069746d0000000000010000002369696e6600000000000100000015696e6665020000000001000068766331000000001a69726566000000000000000e636473630002000100010000006b697072700000004d6970636f000000146973706500000000000000280000001e0000000969726f740100000028636c61700000001e000000010000001400000001000000000000000100000000000000000000001669706d6100000000000000010001030103020000001e696c6f6300000000440000010001000000010000010000000000000000086d646174",
+            "info": {
+                "width": 30,
+                "height": 40
+            }
+        },
+        {
+            "name": "a HEIF whose crop ends after its size",
+            "file": "000000186674797068656963000000006d69663168656963000000d06d657461000000000000000e7069746d0000000000010000002369696e6600000000000100000015696e6665020000000001000068766331000000001a69726566000000000000000e636473630002000100010000005b697072700000003d6970636f000000146973706500000000000000280000001e0000000969726f740100000018636c61700000001e0000000100000014000000010000001669706d6100000000000000010001030103020000001e696c6f630000000044000001000100000001000000f000000000000000086d646174",
+            "info": {
+                "width": 30,
+                "height": 40
+            }
+        },
+        {
+            "name": "a HEIF whose crop is a byte short",
+            "file": "000000186674797068656963000000006d69663168656963000000df6d657461000000000000000e7069746d0000000000010000002369696e6600000000000100000015696e6665020000000001000068766331000000001a69726566000000000000000e636473630002000100010000006a697072700000004c6970636f000000146973706500000000000000280000001e0000000969726f740100000027636c61700000001e0000000100000014000000010000000000000001000000000000010000001669706d6100000000000000010001030103020000001e696c6f630000000044000001000100000001000000ff00000000000000086d646174",
+            "info": {
+                "width": 30,
+                "height": 40
+            }
+        },
+        {
+            "name": "a HEIF with a JPEG's tables for a property",
+            "file": "000000186674797068656963000000006d69663168656963000000c16d657461000000000000000e7069746d0000000000010000002369696e6600000000000100000015696e6665020000000001000068766331000000001a69726566000000000000000e636473630002000100010000004c697072700000002f6970636f000000146973706500000000000000280000001e0000000969726f74010000000a6a706743ffd80000001569706d61000000000000000100010201020000001e696c6f630000000044000001000100000001000000e100000000000000086d646174",
+            "info": {
+                "width": 30,
+                "height": 40,
+                "place": "unread"
             }
         },
         {
@@ -4111,5 +4324,474 @@
             "geo": null,
             "map": null
         }
-    ]
+    ],
+    "lists": {
+        "xmp": {
+            "http://www.w3.org/1999/02/22-rdf-syntax-ns#": [
+                "RDF",
+                "Description",
+                "Bag",
+                "Seq",
+                "Alt",
+                "li",
+                "about",
+                "parseType",
+                "resource",
+                "value",
+                "type",
+                "ID",
+                "nodeID"
+            ],
+            "adobe:ns:meta/": ["xmpmeta", "xmptk"],
+            "http://www.w3.org/XML/1998/namespace": ["lang"],
+            "http://purl.org/dc/elements/1.1/": [
+                "format",
+                "creator",
+                "rights",
+                "title",
+                "description"
+            ],
+            "http://ns.adobe.com/xap/1.0/": [
+                "CreateDate",
+                "ModifyDate",
+                "MetadataDate",
+                "CreatorTool",
+                "Rating",
+                "Label"
+            ],
+            "http://ns.adobe.com/xap/1.0/rights/": [
+                "Marked",
+                "WebStatement",
+                "UsageTerms",
+                "Owner"
+            ],
+            "http://ns.adobe.com/xap/1.0/mm/": [
+                "DocumentID",
+                "InstanceID",
+                "OriginalDocumentID",
+                "PreservedFileName",
+                "DerivedFrom",
+                "History"
+            ],
+            "http://ns.adobe.com/xap/1.0/sType/ResourceRef#": [
+                "instanceID",
+                "documentID",
+                "originalDocumentID"
+            ],
+            "http://ns.adobe.com/xap/1.0/sType/ResourceEvent#": [
+                "action",
+                "instanceID",
+                "when",
+                "softwareAgent",
+                "changed",
+                "parameters"
+            ],
+            "http://ns.adobe.com/xap/1.0/sType/Dimensions#": ["w", "h", "unit"],
+            "http://ns.adobe.com/xmp/sType/Area#": ["x", "y", "w", "h", "d", "unit"],
+            "http://ns.adobe.com/xmp/note/": ["HasExtendedXMP"],
+            "http://ns.adobe.com/photoshop/1.0/": [
+                "DateCreated",
+                "ColorMode",
+                "ICCProfile",
+                "LegacyIPTCDigest",
+                "SidecarForExtension",
+                "DocumentAncestors",
+                "Credit",
+                "Source",
+                "AuthorsPosition",
+                "CaptionWriter",
+                "Headline",
+                "Instructions"
+            ],
+            "http://ns.adobe.com/tiff/1.0/": [
+                "Make",
+                "Model",
+                "Orientation",
+                "XResolution",
+                "YResolution",
+                "ResolutionUnit",
+                "ImageWidth",
+                "ImageLength",
+                "BitsPerSample",
+                "Compression",
+                "PhotometricInterpretation",
+                "SamplesPerPixel",
+                "PlanarConfiguration",
+                "YCbCrSubSampling",
+                "YCbCrPositioning",
+                "Software",
+                "DateTime",
+                "Artist",
+                "Copyright",
+                "ImageDescription",
+                "NativeDigest"
+            ],
+            "http://ns.adobe.com/exif/1.0/": [
+                "ExifVersion",
+                "FlashpixVersion",
+                "ColorSpace",
+                "ComponentsConfiguration",
+                "CompressedBitsPerPixel",
+                "PixelXDimension",
+                "PixelYDimension",
+                "UserComment",
+                "DateTimeOriginal",
+                "DateTimeDigitized",
+                "ExposureTime",
+                "FNumber",
+                "ExposureProgram",
+                "ISOSpeedRatings",
+                "ShutterSpeedValue",
+                "ApertureValue",
+                "BrightnessValue",
+                "ExposureBiasValue",
+                "MaxApertureValue",
+                "SubjectDistance",
+                "MeteringMode",
+                "LightSource",
+                "Flash",
+                "Fired",
+                "Return",
+                "Mode",
+                "Function",
+                "RedEyeMode",
+                "FocalLength",
+                "FocalPlaneXResolution",
+                "FocalPlaneYResolution",
+                "FocalPlaneResolutionUnit",
+                "ExposureIndex",
+                "SensingMethod",
+                "FileSource",
+                "SceneType",
+                "CustomRendered",
+                "ExposureMode",
+                "WhiteBalance",
+                "DigitalZoomRatio",
+                "FocalLengthIn35mmFilm",
+                "SceneCaptureType",
+                "GainControl",
+                "Contrast",
+                "Saturation",
+                "Sharpness",
+                "SubjectDistanceRange",
+                "ImageUniqueID",
+                "NativeDigest"
+            ],
+            "http://cipa.jp/exif/1.0/": [
+                "PhotographicSensitivity",
+                "SensitivityType",
+                "StandardOutputSensitivity",
+                "RecommendedExposureIndex",
+                "CameraOwnerName",
+                "BodySerialNumber",
+                "LensSpecification",
+                "LensMake",
+                "LensModel",
+                "LensSerialNumber",
+                "OffsetTime",
+                "OffsetTimeOriginal",
+                "OffsetTimeDigitized"
+            ],
+            "http://ns.adobe.com/exif/1.0/aux/": [
+                "SerialNumber",
+                "LensInfo",
+                "Lens",
+                "LensID",
+                "LensSerialNumber",
+                "ImageNumber",
+                "ApproximateFocusDistance",
+                "FlashCompensation",
+                "Firmware",
+                "OwnerName",
+                "DistortionCorrectionAlreadyApplied",
+                "LateralChromaticAberrationCorrectionAlreadyApplied",
+                "VignetteCorrectionAlreadyApplied"
+            ],
+            "http://ns.adobe.com/hdr-gain-map/1.0/": [
+                "Version",
+                "BaseRenditionIsHDR",
+                "GainMapMin",
+                "GainMapMax",
+                "Gamma",
+                "OffsetSDR",
+                "OffsetHDR",
+                "HDRCapacityMin",
+                "HDRCapacityMax"
+            ],
+            "http://iptc.org/std/Iptc4xmpExt/2008-02-29/": [
+                "DigitalSourceType",
+                "DigitalSourceFileType"
+            ],
+            "http://ns.google.com/photos/1.0/camera/": [
+                "MotionPhoto",
+                "MotionPhotoVersion",
+                "MotionPhotoPresentationTimestampUs",
+                "MicroVideo",
+                "MicroVideoVersion",
+                "MicroVideoOffset",
+                "MicroVideoPresentationTimestampUs",
+                "SpecialTypeID",
+                "hdrp_makernote",
+                "HdrPlusMakernote",
+                "shot_log_data"
+            ],
+            "http://ns.google.com/photos/1.0/container/": ["Directory", "Item"],
+            "http://ns.google.com/photos/1.0/container/item/": [
+                "Mime",
+                "Semantic",
+                "Length",
+                "Padding",
+                "Label"
+            ],
+            "http://ns.apple.com/HDRGainMap/1.0/": ["HDRGainMapVersion", "HDRGainMapHeadroom"],
+            "http://ns.apple.com/pixeldatainfo/1.0/": [
+                "AuxiliaryImageType",
+                "NativeFormat",
+                "StoredFormat"
+            ],
+            "http://ns.apple.com/faceinfo/1.0/": [
+                "AngleInfoRoll",
+                "AngleInfoYaw",
+                "ConfidenceLevel",
+                "FaceID",
+                "Timestamp"
+            ],
+            "http://www.metadataworkinggroup.com/schemas/regions/": [
+                "Regions",
+                "RegionList",
+                "AppliedToDimensions",
+                "Area",
+                "Type",
+                "Name",
+                "FocusUsage",
+                "Extensions"
+            ],
+            "http://ns.adobe.com/camera-raw-settings/1.0/": [
+                "Version",
+                "ProcessVersion",
+                "WhiteBalance",
+                "Temperature",
+                "Tint",
+                "Exposure2012",
+                "Contrast2012",
+                "Highlights2012",
+                "Shadows2012",
+                "Whites2012",
+                "Blacks2012",
+                "Texture",
+                "Clarity2012",
+                "Dehaze",
+                "Vibrance",
+                "Saturation",
+                "IncrementalTemperature",
+                "IncrementalTint",
+                "ParametricShadows",
+                "ParametricDarks",
+                "ParametricLights",
+                "ParametricHighlights",
+                "ParametricShadowSplit",
+                "ParametricMidtoneSplit",
+                "ParametricHighlightSplit",
+                "Sharpness",
+                "SharpenRadius",
+                "SharpenDetail",
+                "SharpenEdgeMasking",
+                "LuminanceSmoothing",
+                "LuminanceNoiseReductionDetail",
+                "LuminanceNoiseReductionContrast",
+                "ColorNoiseReduction",
+                "ColorNoiseReductionDetail",
+                "ColorNoiseReductionSmoothness",
+                "SplitToningShadowHue",
+                "SplitToningShadowSaturation",
+                "SplitToningHighlightHue",
+                "SplitToningHighlightSaturation",
+                "SplitToningBalance",
+                "ColorGradeMidtoneHue",
+                "ColorGradeMidtoneSat",
+                "ColorGradeShadowLum",
+                "ColorGradeMidtoneLum",
+                "ColorGradeHighlightLum",
+                "ColorGradeBlending",
+                "ColorGradeGlobalHue",
+                "ColorGradeGlobalSat",
+                "ColorGradeGlobalLum",
+                "AutoLateralCA",
+                "LensProfileEnable",
+                "LensProfileSetup",
+                "LensProfileName",
+                "LensProfileFilename",
+                "LensProfileDigest",
+                "LensProfileDistortionScale",
+                "LensProfileVignettingScale",
+                "LensManualDistortionAmount",
+                "VignetteAmount",
+                "VignetteMidpoint",
+                "DefringePurpleAmount",
+                "DefringePurpleHueLo",
+                "DefringePurpleHueHi",
+                "DefringeGreenAmount",
+                "DefringeGreenHueLo",
+                "DefringeGreenHueHi",
+                "PerspectiveUpright",
+                "PerspectiveVertical",
+                "PerspectiveHorizontal",
+                "PerspectiveRotate",
+                "PerspectiveAspect",
+                "PerspectiveScale",
+                "PerspectiveX",
+                "PerspectiveY",
+                "GrainAmount",
+                "GrainSize",
+                "GrainFrequency",
+                "PostCropVignetteAmount",
+                "PostCropVignetteMidpoint",
+                "PostCropVignetteFeather",
+                "PostCropVignetteRoundness",
+                "PostCropVignetteStyle",
+                "PostCropVignetteHighlightContrast",
+                "ShadowTint",
+                "RedHue",
+                "RedSaturation",
+                "GreenHue",
+                "GreenSaturation",
+                "BlueHue",
+                "BlueSaturation",
+                "OverrideLookVignette",
+                "ToneCurveName2012",
+                "ToneCurvePV2012",
+                "ToneCurvePV2012Red",
+                "ToneCurvePV2012Green",
+                "ToneCurvePV2012Blue",
+                "CameraProfile",
+                "CameraProfileDigest",
+                "HasSettings",
+                "CropTop",
+                "CropLeft",
+                "CropBottom",
+                "CropRight",
+                "CropAngle",
+                "CropConstrainToWarp",
+                "HasCrop",
+                "AlreadyApplied",
+                "RawFileName",
+                "Look",
+                "Name",
+                "Amount",
+                "UUID",
+                "SupportsAmount",
+                "SupportsMonochrome",
+                "SupportsOutputReferred",
+                "Copyright",
+                "Group",
+                "Parameters",
+                "ConvertToGrayscale",
+                "LookTable",
+                "HDREditMode",
+                "CurveRefineSaturation",
+                "HueAdjustmentRed",
+                "HueAdjustmentOrange",
+                "HueAdjustmentYellow",
+                "HueAdjustmentGreen",
+                "HueAdjustmentAqua",
+                "HueAdjustmentBlue",
+                "HueAdjustmentPurple",
+                "HueAdjustmentMagenta",
+                "SaturationAdjustmentRed",
+                "SaturationAdjustmentOrange",
+                "SaturationAdjustmentYellow",
+                "SaturationAdjustmentGreen",
+                "SaturationAdjustmentAqua",
+                "SaturationAdjustmentBlue",
+                "SaturationAdjustmentPurple",
+                "SaturationAdjustmentMagenta",
+                "LuminanceAdjustmentRed",
+                "LuminanceAdjustmentOrange",
+                "LuminanceAdjustmentYellow",
+                "LuminanceAdjustmentGreen",
+                "LuminanceAdjustmentAqua",
+                "LuminanceAdjustmentBlue",
+                "LuminanceAdjustmentPurple",
+                "LuminanceAdjustmentMagenta"
+            ]
+        },
+        "pngChunks": [
+            "IHDR",
+            "PLTE",
+            "IDAT",
+            "tRNS",
+            "cHRM",
+            "gAMA",
+            "iCCP",
+            "sBIT",
+            "sRGB",
+            "cICP",
+            "mDCV",
+            "cLLI",
+            "bKGD",
+            "hIST",
+            "pHYs",
+            "sPLT",
+            "tIME",
+            "oFFs",
+            "sTER",
+            "acTL",
+            "fcTL",
+            "fdAT",
+            "iDOT",
+            "orNT",
+            "vpAg",
+            "caNv"
+        ],
+        "pngWords": [
+            "Title",
+            "Author",
+            "Description",
+            "Copyright",
+            "Creation Time",
+            "Software",
+            "Disclaimer",
+            "Warning",
+            "Source",
+            "Comment",
+            "date:create",
+            "date:modify",
+            "date:timestamp"
+        ],
+        "heifItems": ["hvc1", "hev1", "av01", "avc1", "vvc1", "grid", "iovl", "iden"],
+        "heifBoxes": [
+            "hdlr",
+            "pitm",
+            "iinf",
+            "iloc",
+            "iref",
+            "iprp",
+            "idat",
+            "dinf",
+            "grpl",
+            "free"
+        ],
+        "heifProperties": [
+            "hvcC",
+            "av1C",
+            "avcC",
+            "vvcC",
+            "ispe",
+            "pixi",
+            "colr",
+            "irot",
+            "imir",
+            "clap",
+            "pasp",
+            "auxC",
+            "clli",
+            "mdcv",
+            "amve",
+            "cclv",
+            "rloc",
+            "lsel",
+            "a1lx",
+            "a1op"
+        ]
+    }
 }

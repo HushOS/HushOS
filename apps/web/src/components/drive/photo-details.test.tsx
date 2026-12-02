@@ -170,6 +170,34 @@ const ended = {
         spaces.changed();
     },
 };
+/* What a share opened is shown under the share: its folder turning out to be a family's ends that. */
+test('a shared photo goes once its folder is registered as a family’s', async () => {
+    spaces.prune('g', []);
+    const node = { ...photo(1000), workspaceId: 'ws-shared' };
+    const register = () =>
+        spaces.register('ws-shared', { groupId: 'g2', client: client(), refuseWrite: () => null });
+    drive(1000, Promise.resolve());
+    const shown = render(<PhotoDetails node={node} />);
+    expect(await screen.findByText('40 × 30')).toBeTruthy();
+    act(register);
+    expect(screen.queryByText('40 × 30')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain(FOLDER_GONE);
+    shown.unmount();
+
+    const hold = Promise.withResolvers<void>();
+    const other = { ...photo(1000), workspaceId: 'ws-other' };
+    const { asked } = drive(1000, Promise.resolve(), hold.promise);
+    render(<PhotoDetails node={other} />);
+    await waitFor(() => expect(asked.size).toBeGreaterThan(0));
+    act(() =>
+        spaces.register('ws-other', { groupId: 'g2', client: client(), refuseWrite: () => null }),
+    );
+    hold.resolve();
+    expect((await screen.findByRole('alert')).textContent).toContain(FOLDER_GONE);
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(screen.queryByText('40 × 30')).toBeNull();
+});
+
 let accepted = true;
 function family() {
     accepted = true;

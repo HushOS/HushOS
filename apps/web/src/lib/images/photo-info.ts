@@ -559,7 +559,7 @@ const XMP = 'http://ns.adobe.com/xap/1.0/\0';
 const XMP_EXTENSION = 'http://ns.adobe.com/xmp/extension/\0';
 
 /* A PNG's chunks that hold its picture, its colours or a date. */
-const PNG_PLAIN = new Set([
+export const PNG_PLAIN = new Set([
     'IHDR',
     'PLTE',
     'IDAT',
@@ -589,7 +589,7 @@ const PNG_PLAIN = new Set([
 ]);
 
 /* The keywords PNG gives text, and the dates ImageMagick adds: words of their own, without a place. */
-const PNG_WORDS = new Set([
+export const PNG_WORDS = new Set([
     'Title',
     'Author',
     'Description',
@@ -609,7 +609,16 @@ const PNG_WORDS = new Set([
  * A HEIF's items that are nothing but a picture's pixels, its thumbnails and gain maps among them, or put
  * together of them. Not `jpeg`: a whole file, with whatever it has in it.
  */
-const HEIF_PICTURES = new Set(['hvc1', 'hev1', 'av01', 'avc1', 'vvc1', 'grid', 'iovl', 'iden']);
+export const HEIF_PICTURES = new Set([
+    'hvc1',
+    'hev1',
+    'av01',
+    'avc1',
+    'vvc1',
+    'grid',
+    'iovl',
+    'iden',
+]);
 
 /*
  * The properties XMP may hold and still name no place, by their namespace, each matched exactly: what
@@ -619,7 +628,7 @@ const HEIF_PICTURES = new Set(['hvc1', 'hev1', 'av01', 'avc1', 'vvc1', 'grid', '
  * (`hdrp_makernote`, `shot_log_data`) is taken as any maker's note is. e2e/fixtures/images/info/make_info.py
  * holds the same list, the core's and this one to it.
  */
-const XMP_KNOWN = new Map(
+export const XMP_KNOWN = new Map(
     (
         [
             [
@@ -769,67 +778,96 @@ function xmpNamesNoPlace(packet: Uint8Array) {
     } catch {
         return false;
     }
-    const names = xmpNames(text);
+    const names = new XmpReader(text).names();
     return (
         !!names?.some(([space, name]) => space === RDF && name === 'RDF') &&
         names.every(([space, name]) => XMP_KNOWN.get(space)?.has(name))
     );
 }
 
-/* One attribute at the start of what is left of a tag: its name and its quoted value. */
-const ATTRIBUTE = /([^=]*)=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')[ \t\r\n]*/y;
+const NAME = /[^=<>/"' \t\r\n]+/y;
+/* What gives an attribute its value, and the space after it. */
+const VALUE = /[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')[ \t\r\n]*/y;
 
 /*
- * Every element and attribute of a packet, each with its namespace. Null for anything XMP isn't written
- * with that could make one read as another: a declaration, a name without a namespace or with one that
- * isn't declared in or above its tag, or declared as two.
+ * Reads a packet's names, and how far it got: each one it meets, a declaration too, is counted as it is read,
+ * and it goes no further than XMP_NAMES_MAX of them.
  */
-function xmpNames(text: string): [space: string, name: string][] | null {
-    const spaces = new Map([['xml', 'http://www.w3.org/XML/1998/namespace']]);
-    const out: [string, string][] = [];
-    const past = (end: string, from: number) => {
-        const at = text.indexOf(end, from);
-        return at < 0 ? text.length + 1 : at + end.length;
-    };
-    for (let at = text.indexOf('<'); at >= 0; at = text.indexOf('<', at)) {
-        at += 1;
-        if (text[at] === '?' || text[at] === '/') {
-            at = text[at] === '?' ? past('?>', at + 1) : past('>', at + 1);
-            if (at > text.length) return null;
-            continue;
-        }
-        const start = at;
-        while (at < text.length && !' \t\r\n/>'.includes(text[at]!)) at++;
-        if (at === text.length) return null;
-        const names = [text.slice(start, at)];
-        while (' \t\r\n'.includes(text[at] ?? '>')) at++;
-        while (text[at] !== '/' && text[at] !== '>') {
-            ATTRIBUTE.lastIndex = at;
-            const found = ATTRIBUTE.exec(text);
-            if (!found) return null;
-            at = ATTRIBUTE.lastIndex;
-            const name = found[1]!.replace(/[ \t\r\n]+$/, '');
-            const value = found[2] ?? found[3]!;
-            if (!name.startsWith('xmlns:')) {
-                names.push(name);
+export class XmpReader {
+    at = 0;
+    read = 0;
+
+    constructor(private readonly text: string) {}
+
+    /*
+     * Every element and attribute of the packet, each with its namespace. Null for anything XMP isn't written
+     * with that could make one read as another: a declaration of its own words, an attribute without a
+     * namespace, a prefix that isn't declared in or above its tag, or is declared as two, or elements that
+     * don't close; and for more names than are read.
+     */
+    names(): [space: string, name: string][] | null {
+        const { text } = this;
+        const spaces = new Map([['xml', 'http://www.w3.org/XML/1998/namespace']]);
+        // The namespace of an element without a prefix, in each element that is open; first, outside them all.
+        const open = [''];
+        const out: [string, string][] = [];
+        for (this.at = text.indexOf('<'); this.at >= 0; this.at = text.indexOf('<', this.at)) {
+            this.at += 1;
+            const next = text[this.at];
+            if (next === '?' || next === '/') {
+                const end = next === '?' ? '?>' : '>';
+                const at = text.indexOf(end, this.at + 1);
+                if (at < 0) return null;
+                this.at = at + end.length;
+                if (next === '/') open.pop();
+                if (open.length === 0) return null;
                 continue;
             }
-            const prefix = name.slice('xmlns:'.length);
-            if ((spaces.get(prefix) ?? value) !== value) return null;
-            spaces.set(prefix, value);
+            const element = this.name();
+            if (element === null) return null;
+            let around = open.at(-1)!;
+            const attributes: string[] = [];
+            while (' \t\r\n'.includes(text[this.at] ?? '>')) this.at++;
+            while (text[this.at] !== '/' && text[this.at] !== '>') {
+                const name = this.name();
+                VALUE.lastIndex = this.at;
+                const given = name === null ? null : VALUE.exec(text);
+                if (name === null || !given) return null;
+                this.at = VALUE.lastIndex;
+                const value = given[1] ?? given[2]!;
+                if (name === 'xmlns') around = value;
+                else if (name.startsWith('xmlns:')) {
+                    const prefix = name.slice('xmlns:'.length);
+                    if ((spaces.get(prefix) ?? value) !== value) return null;
+                    spaces.set(prefix, value);
+                } else attributes.push(name);
+            }
+            const closed = text[this.at] === '/';
+            if (closed) this.at++;
+            if (text[this.at] !== '>') return null;
+            this.at += 1;
+            if (!closed) open.push(around);
+            if (!element.includes(':')) out.push([around, element]);
+            else attributes.push(element);
+            for (const name of attributes) {
+                const colon = name.indexOf(':');
+                const space = colon < 0 ? undefined : spaces.get(name.slice(0, colon));
+                if (space === undefined) return null;
+                out.push([space, name.slice(colon + 1)]);
+            }
         }
-        if (text[at] === '/') at++;
-        if (text[at] !== '>') return null;
-        at += 1;
-        if (out.length > XMP_NAMES_MAX) return null;
-        for (const name of names) {
-            const colon = name.indexOf(':');
-            const space = colon < 0 ? undefined : spaces.get(name.slice(0, colon));
-            if (space === undefined) return null;
-            out.push([space, name.slice(colon + 1)]);
-        }
+        return open.length === 1 ? out : null;
     }
-    return out;
+
+    /* What is next as a name, counted. */
+    private name() {
+        this.read += 1;
+        if (this.read > XMP_NAMES_MAX) return null;
+        NAME.lastIndex = this.at;
+        const name = NAME.exec(this.text)?.[0] ?? null;
+        this.at += name?.length ?? 0;
+        return name;
+    }
 }
 
 /*

@@ -9,6 +9,7 @@
 //! takes a JPEG without one to its last byte; anything else may name one. EXIF itself is read by
 //! image_details.rs's `read`, as an edit reads it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::primitives::error::CoreResult;
@@ -865,57 +866,98 @@ fn xmp_names_no_place(packet: &[u8]) -> bool {
     let known = |(space, name): &(&str, &str)| {
         XMP_KNOWN.iter().any(|(known, names)| known == space && names.split(' ').any(|each| each == *name))
     };
-    let names = std::str::from_utf8(packet).ok().and_then(xmp_names);
+    let names = std::str::from_utf8(packet).ok().and_then(|text| XmpReader::new(text).names());
     names.is_some_and(|names| names.contains(&rdf) && names.iter().all(known))
 }
 
-/// Every element and attribute of a packet, each with its namespace. None for anything XMP isn't written
-/// with that could make one read as another: a declaration, a name without a namespace or with one that
-/// isn't declared in or above its tag, or declared as two.
-fn xmp_names(text: &str) -> Option<Vec<(&str, &str)>> {
-    const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
-    let mut spaces = vec![("xml", "http://www.w3.org/XML/1998/namespace")];
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find('<') {
-        rest = &rest[at + 1..];
-        if let Some(after) = rest.strip_prefix('?') {
-            rest = &after[after.find("?>")? + 2..];
-            continue;
-        }
-        if let Some(after) = rest.strip_prefix('/') {
-            rest = &after[after.find('>')? + 1..];
-            continue;
-        }
-        let end = rest.find([' ', '\t', '\r', '\n', '/', '>'])?;
-        let mut names = vec![&rest[..end]];
-        rest = rest[end..].trim_start_matches(SPACE);
-        while !rest.starts_with(['/', '>']) {
-            let (name, value) = rest.split_once('=')?;
-            let value = value.trim_start_matches(SPACE);
-            let quote = value.chars().next().filter(|quote| matches!(quote, '"' | '\''))?;
-            let (value, after) = value[1..].split_once(quote)?;
-            let name = name.trim_end_matches(SPACE);
-            match name.strip_prefix("xmlns:") {
-                Some(prefix) => match spaces.iter().find(|(known, _)| *known == prefix) {
-                    Some((_, space)) if *space != value => return None,
-                    Some(_) => {}
-                    None => spaces.push((prefix, value)),
-                },
-                None => names.push(name),
+/// Reads a packet's names, and how far it got: each one it meets, a declaration too, is counted as it is read,
+/// and it goes no further than XMP_NAMES_MAX of them.
+struct XmpReader<'a> {
+    rest: &'a str,
+    read: usize,
+}
+
+impl<'a> XmpReader<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { rest: text, read: 0 }
+    }
+
+    /// Every element and attribute of the packet, each with its namespace. None for anything XMP isn't written
+    /// with that could make one read as another: a declaration of its own words, an attribute without a
+    /// namespace, a prefix that isn't declared in or above its tag, or is declared as two, or elements that
+    /// don't close; and for more names than are read.
+    fn names(&mut self) -> Option<Vec<(&'a str, &'a str)>> {
+        let mut spaces = HashMap::from([("xml", "http://www.w3.org/XML/1998/namespace")]);
+        // The namespace of an element without a prefix, in each element that is open; first, outside them all.
+        let mut open = vec![""];
+        let mut out = Vec::new();
+        while let Some(at) = self.rest.find('<') {
+            self.rest = &self.rest[at + 1..];
+            if let Some(after) = self.rest.strip_prefix('?') {
+                self.rest = &after[after.find("?>")? + 2..];
+                continue;
             }
-            rest = after.trim_start_matches(SPACE);
+            if let Some(after) = self.rest.strip_prefix('/') {
+                self.rest = &after[after.find('>')? + 1..];
+                open.pop();
+                open.last()?;
+                continue;
+            }
+            let element = self.name()?;
+            let mut around = *open.last()?;
+            let mut attributes = Vec::new();
+            self.space();
+            while !self.rest.starts_with(['/', '>']) {
+                let name = self.name()?;
+                self.space();
+                self.rest = self.rest.strip_prefix('=')?;
+                self.space();
+                let quote = self.rest.chars().next().filter(|quote| matches!(quote, '"' | '\''))?;
+                let (value, after) = self.rest[1..].split_once(quote)?;
+                self.rest = after;
+                self.space();
+                if name == "xmlns" {
+                    around = value;
+                } else if let Some(prefix) = name.strip_prefix("xmlns:") {
+                    if *spaces.entry(prefix).or_insert(value) != value {
+                        return None;
+                    }
+                } else {
+                    attributes.push(name);
+                }
+            }
+            let closed = self.rest.strip_prefix('/');
+            self.rest = closed.unwrap_or(self.rest).strip_prefix('>')?;
+            if closed.is_none() {
+                open.push(around);
+            }
+            out.push(match element.split_once(':') {
+                Some((prefix, local)) => (*spaces.get(prefix)?, local),
+                None => (around, element),
+            });
+            for name in attributes {
+                let (prefix, local) = name.split_once(':')?;
+                out.push((*spaces.get(prefix)?, local));
+            }
         }
-        rest = rest.strip_prefix('/').unwrap_or(rest).strip_prefix('>')?;
-        if out.len() > XMP_NAMES_MAX {
+        (open.len() == 1).then_some(out)
+    }
+
+    /// What is next as a name, counted.
+    fn name(&mut self) -> Option<&'a str> {
+        self.read += 1;
+        if self.read > XMP_NAMES_MAX {
             return None;
         }
-        for name in names {
-            let (prefix, local) = name.split_once(':')?;
-            out.push((spaces.iter().find(|(known, _)| *known == prefix)?.1, local));
-        }
+        let end = self.rest.find(['=', '<', '>', '/', '"', '\'', ' ', '\t', '\r', '\n'])?;
+        let (name, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        (!name.is_empty()).then_some(name)
     }
-    Some(out)
+
+    fn space(&mut self) {
+        self.rest = self.rest.trim_start_matches([' ', '\t', '\r', '\n']);
+    }
 }
 
 /// Photoshop's image resources ("8BIM", an id, a padded name, a size, padded data), read to their end: IPTC
@@ -1283,12 +1325,17 @@ fn heif_size(file: &[u8]) -> Option<(u32, u32)> {
     let mut size = (field(stored, 4, 4)?, field(stored, 8, 4)?);
     for property in found {
         match &property.0 {
-            // A width and a height, each a fraction, within what there is; to the nearest pixel.
+            // Four fractions, its width and height and where its middle is, all there and the whole of it inside
+            // the picture; to the nearest pixel.
             b"clap" => {
                 let side = |at, most: u64| {
-                    let (n, d) = (field(property, at, 4)?, field(property, at + 4, 4)?);
-                    let side = (d > 0).then(|| (2 * n + d) / (2 * d))?;
-                    (1..=most).contains(&side).then_some(side)
+                    let part = |at| field(property, at, 4).map(i128::from);
+                    let (n, d) = (part(at)?, part(at + 4)?);
+                    // How far its middle is from the picture's, either way.
+                    let (off, by) = (i128::from(part(at + 16)? as u32 as i32), part(at + 20)?);
+                    let inside = d > 0 && by > 0 && 2 * off.abs() * d <= by * (i128::from(most) * d - n);
+                    let side = inside.then(|| (2 * n + d) / (2 * d)).filter(|&side| side >= 1)?;
+                    u64::try_from(side).ok()
                 };
                 if let (Some(width), Some(height)) = (side(0, size.0), side(8, size.1)) {
                     size = (width, height);

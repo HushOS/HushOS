@@ -435,7 +435,7 @@ impl Block<'_> {
     fn other_datum(&self, gps: &Directory) -> bool {
         gps.entries.iter().find(|entry| entry.tag == 0x12).is_some_and(|entry| {
             let count = entry.count as usize;
-            let text = Some(entry).filter(|_| entry.kind == ASCII && count <= 64);
+            let text = (entry.kind == ASCII && count <= 64).then_some(entry);
             let name: Option<Vec<u8>> = text.and_then(|entry| self.value(entry, count)).map(|at| {
                 let name = self.bytes[at..at + count].iter().take_while(|&&byte| byte != 0);
                 name.filter(|byte| !matches!(byte, b' ' | b'-' | b'_' | b'.'))

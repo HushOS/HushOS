@@ -139,12 +139,18 @@ export function heifSize(bytes: Uint8Array): { width: number; height: number } |
     for (const { type, start, end } of properties) {
         if (type === 'irot' && start < end && (bytes[start]! & 1) === 1)
             [width, height] = [height, width];
-        if (type !== 'clap' || start + 16 > end) continue;
-        // A width and a height, each a fraction, within what there is; to the nearest pixel.
+        if (type !== 'clap' || start + 32 > end) continue;
+        // Four fractions, its width and height and where its middle is, all there and the whole of it inside
+        // the picture; to the nearest pixel.
         const side = (at: number, most: number) => {
             const [n, d] = [view.getUint32(at), view.getUint32(at + 4)];
-            const side = d > 0 ? Math.floor((2 * n + d) / (2 * d)) : 0;
-            return side >= 1 && side <= most ? side : null;
+            // How far its middle is from the picture's, either way.
+            const [off, by] = [Math.abs(view.getInt32(at + 16)), view.getUint32(at + 20)];
+            const inside =
+                d > 0 &&
+                by > 0 &&
+                2n * BigInt(off) * BigInt(d) <= BigInt(by) * (BigInt(most) * BigInt(d) - BigInt(n));
+            return (inside && Math.floor((2 * n + d) / (2 * d))) || null;
         };
         const [across, down] = [side(start, width), side(start + 8, height)];
         if (across !== null && down !== null) [width, height] = [across, down];
@@ -275,13 +281,23 @@ const latin1 = (bytes: Uint8Array) => {
 };
 
 /* A HEIF's boxes in `meta`, and the properties of its pictures, that hold no words. */
-const PLAIN = ['hdlr', 'pitm', 'iinf', 'iloc', 'iref', 'iprp', 'idat', 'dinf', 'grpl', 'free'];
-const PROPERTIES = [
+export const HEIF_PLAIN = [
+    'hdlr',
+    'pitm',
+    'iinf',
+    'iloc',
+    'iref',
+    'iprp',
+    'idat',
+    'dinf',
+    'grpl',
+    'free',
+];
+export const HEIF_PROPERTIES = [
     'hvcC',
     'av1C',
     'avcC',
     'vvcC',
-    'jpgC',
     'ispe',
     'pixi',
     'colr',
@@ -308,13 +324,14 @@ export function heifBoxesKnown(meta: Uint8Array) {
         return found?.every((box) => known.includes(box.type)) ? found : null;
     };
     const outer = boxes(meta, view, 0, meta.length)?.[0];
-    const inner = outer && all(outer.start + 4, outer.end, PLAIN);
+    const inner = outer && all(outer.start + 4, outer.end, HEIF_PLAIN);
     return (
         inner?.every((iprp) => {
             if (iprp.type !== 'iprp') return true;
             const parts = all(iprp.start, iprp.end, ['ipco', 'ipma']);
             return !!parts?.every(
-                (part) => part.type !== 'ipco' || all(part.start, part.end, PROPERTIES) !== null,
+                (part) =>
+                    part.type !== 'ipco' || all(part.start, part.end, HEIF_PROPERTIES) !== null,
             );
         }) ?? false
     );

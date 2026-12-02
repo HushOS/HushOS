@@ -150,8 +150,14 @@ extension OnFakeDrive {
             let vault = try await CompressWalkTests().readyVault(server)
             _ = try await vault.listChildren(of: server.a)
             let file = try await vault.resolve(server.f)
+            let shown = try await PhotoHold(file, vault: vault)
             let hold = try await PhotoHold(file, vault: vault)
             try hold.stands()
+            let heard = AsyncStream<Void>.makeStream()
+            let listening = NotificationCenter.default.addObserver(forName: ArchiveSessions.familyClosed, object: nil, queue: nil) { note in
+                if note.userInfo?["archive"] as? UUID == shown.identity { heard.continuation.yield() }
+            }
+            defer { NotificationCenter.default.removeObserver(listening) }
             let workspace = server.workspace
             server.intercept = { @Sendable method, parts, _ in
                 guard method == "GET", parts.last == "url" else { return nil }
@@ -159,6 +165,9 @@ extension OnFakeDrive {
                 return (500, ["message": "too late"])
             }
             await #expect(throws: FamilyFailure(message: FamilyWords.openAgain)) { try await vault.photoInfo(of: file, under: hold) }
+            // One on screen since before is told, and no longer stands; a new one isn't given under the share.
+            for await _ in heard.stream { break }
+            #expect(throws: FamilyFailure(message: FamilyWords.openAgain)) { try shown.stands() }
             await #expect(throws: FamilyFailure(message: FamilyWords.openAgain)) { try await PhotoHold(file, vault: vault) }
         }
     }
