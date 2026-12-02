@@ -1,0 +1,93 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/PhotoDetails.kt
+  s_566b8e0c4467a4::t_4f41e87dc0d42e 3-4,35-37,68,73-80
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/PhotoDetailsSheet.kt
+  s_566b8e0c4467a4::t_aa512527ef8ea1 114-115,120,122,129,131-132,135,138-140,142-144
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/ImageEditSaveTest.kt
+  s_566b8e0c4467a4::t_ba3ab35b61e199 1,13,37
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/PhotoDetailsTest.kt
+  s_566b8e0c4467a4::t_f230af70ebc5f1 8,20,38,117,124-136
+apps/ios/App/Drive/PhotoDetailsView.swift
+  s_566b8e0c4467a4::t_743f72ddc1b7de 80,82,91-92,96,102,104,107
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/PhotoDetails.swift
+  s_566b8e0c4467a4::t_d501de4c8fda3f 18-20,51
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/PhotoDetailsTests.swift
+  s_c60e24772e04af::t_9f6df51668e3a1 15-16,18,40-41
+apps/web/src/components/drive/photo-details.test.tsx
+  s_c60e24772e04af::t_22829844f8e1e2 1-149
+apps/web/src/components/drive/photo-details.tsx
+  s_566b8e0c4467a4::t_5f9621801f9fb9 10,16,22-24,54-67,70,96,109,112,124,128-132,148,155-159,180,197-201
+apps/web/src/content/security.mdx
+  s_c60e24772e04af::t_3ebf676acfdbb2 417,674
+apps/web/src/lib/images/details.ts
+  s_c60e24772e04af::t_b1210eee510963 48-49,140,142,181,259-304,376
+apps/web/src/lib/images/differential.ts
+  s_c60e24772e04af::t_81b5b0dce6a1cb 194-196,199-205,207-211,218
+apps/web/src/lib/images/heif.ts
+  s_c60e24772e04af::t_2707b09482fdab 180-190,192-196,200,202,215-224,227-249,251-293,295-305,310,354-357,364,405-406
+apps/web/src/lib/images/location.ts
+  s_c60e24772e04af::t_e8135d14b04dbe 102,140-149,166-168,177,179,188,275
+apps/web/src/lib/images/photo-info.test.ts
+  s_566b8e0c4467a4::t_7781fcf84d7348 22,66-69
+apps/web/src/lib/images/photo-info.ts
+  s_c60e24772e04af::t_119c4fb6e50668 1-12,20-23,28,30-31,36,40-42,44-47,70-71,81,84,88,95,110-111,142-146,148-155,158-172,174,187,189-196,199-212,215-243,245-250,252-307,309,312-346,348-358,360-385,387-396,398,401-453,456-480,483-511,516-585,587-588,590-640,642-665,667,672,674-675,701-702,864,888-889
+apps/web/src/lib/viewers/preload.ts
+  s_c60e24772e04af::t_0721b0c4a30772 46-47
+apps/web/src/routes/_authenticated/app/_drive/shared.tsx
+  s_c60e24772e04af::t_da61916d1e334b 238
+crates/hushos-core/fuzz/src/targets.rs
+  s_c60e24772e04af::t_61f63ca73585b4 2323-2326,2330,2332,2337
+crates/hushos-core/src/lib.rs
+  s_c60e24772e04af::t_48afb63911a5d5 93
+crates/hushos-core/src/tools/image_convert.rs
+  s_c60e24772e04af::t_9863de2f932e8a 558-559,568,570-573,576-587,603-607,613-624,634-635,638,685-686,692,753
+crates/hushos-core/src/tools/image_details.rs
+  s_c60e24772e04af::t_a5786b5fd7c3c1 49-50,139-141,234,238-249,405-441,467
+crates/hushos-core/src/tools/image_edit.rs
+  s_c60e24772e04af::t_0c2360bea94401 304,315-318,337-341,351-352,360,481
+crates/hushos-core/src/tools/photo_info.rs
+  s_c60e24772e04af::t_825bd41d3c0390 7-10,16-18,20,25,27-28,33,40,45,49-56,78-79,83,86,96,163-170,172-199,204-234,236,238,240,242-260,262-276,278-280,282-286,290-294,296-333,336,339-347,349-377,379-396,399-406,409-436,438-445,447-451,453-462,464-537,540-542,544-555,557-564,567-587,590-730,732,742,745-748,750,761,763-764,766-767,782,958,976
+crates/hushos-core/src/tools/photo_info/tests.rs
+  s_c60e24772e04af::t_fd712f3c43c5da 39,63-69,84-85
+docs/editing-design.md
+  s_c60e24772e04af::t_ad3be6b74195a1 327-332,334-337
+e2e/fixtures/images/info/info.json
+  s_c60e24772e04af::t_372facbb03d530 425-538,750-1324,1327-1328,1330-1332,1336-1337,1339-1341,1345-1346,1348-1351,1355-1356,1358-1360,1364-1365,1367-1369,1373-1378,1381-1382,1384-1386,1390-1391,1393-1398,1402-1403,1405-1410,1414-1420,1423-1424,1426-1427,1431-1432,1434-1436,1440-1441,1443-1445,1449-1450,1452-1455,1459-1460,1462-1464,1468-1469,1471-1473,1477-1478,1480-1482,1486-1487,1489-1491,1495-1501,1504-1505,1507-1509,1513-1514,1516-1518,1522-1523,1525-1527,1531-1536,1569,1605,2216-2267,2271,2273-2288,2318,2322-2720,2722,2728-2739,2765-2786,2796-2820,2841-2887,2894,2899,2911,2943,3004-3038,3051-3053
+e2e/fixtures/images/info/make_info.py
+  s_c60e24772e04af::t_3a2ded3a0a1851 13-14,16-17,102-131,256-327,333-468,500,502-503,507-508,510-524,526-529,531-542,544-545,548-549,551,553,555,558-560,563-565,611
+e2e/photo-info.spec.ts
+  s_c60e24772e04af::t_2e5d6be0b69f1b 3-14,21-22,59,95-99,101-102,105-109,125-127,130-132,134-137,186-218,247-275
+apps/android/AGENTS.md
+  s_c368f87361d33c::t_4fb4fec2a06d92 416
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bd6fcab346a1b72b5c585095db8353269289f197",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c368f87361d33c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a692054e38c834d90",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
