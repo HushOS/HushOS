@@ -305,6 +305,123 @@ describe('change feeds', () => {
 });
 
 /*
+ * The newest change in a workspace can be a deletion, and its tombstone is dropped after its
+ * window. A device that reads the whole feed after that ends on the newest change still there,
+ * which is below the dropped one: told to start over on every sync, it did, for ever.
+ */
+describe('a feed whose newest change was a deletion the server has dropped', () => {
+    /* Deletes a folder for good, as the last thing that happens, and drops its tombstone. */
+    async function deleteAndForget() {
+        const last = await folder(rootId, rootEpoch);
+        await drive.trashNode({ workspaceId: owner.workspaceId, nodeId: last.id });
+        await drive.purgeNode({ workspaceId: owner.workspaceId, nodeId: last.id });
+        await db
+            .update(driveNodes)
+            .set({ purgedAt: sql`now() - interval '91 days'` })
+            .where(eq(driveNodes.id, last.id));
+        expect(await drive.deleteExpiredTombstones(90)).toBe(1);
+    }
+    const workspaceId = () => owner.workspaceId;
+
+    test('tells a device that just read all of it to carry on, and an older one to start over', async () => {
+        const kept = await folder(rootId, rootEpoch);
+        await deleteAndForget();
+        // One change a page, so that the last page isn't also the first.
+        const first = await drive.listChanges({ workspaceId: workspaceId(), since: 0, limit: 1 });
+        expect(first.hasMore).toBe(true);
+        const last = await drive.listChanges({
+            workspaceId: workspaceId(),
+            since: first.nextCursor,
+            limit: 1,
+        });
+        expect(last.changes.map((c) => c.changeSeq)).toEqual([kept.changeSeq]);
+        expect(last.hasMore).toBe(false);
+
+        const next = await drive.listChanges({
+            workspaceId: workspaceId(),
+            since: last.nextCursor,
+        });
+        expect(next).toMatchObject({ changes: [], resync: false, nextCursor: last.nextCursor });
+        // What comes after is not skipped.
+        const added = await folder(rootId, rootEpoch);
+        const after = await drive.listChanges({
+            workspaceId: workspaceId(),
+            since: next.nextCursor,
+        });
+        expect(after.changes.map((c) => c.changeSeq)).toEqual([added.changeSeq]);
+
+        // One that stood at the newest change before the deletion may still hold the folder.
+        const behind = await drive.listChanges({
+            workspaceId: workspaceId(),
+            since: kept.changeSeq!,
+        });
+        expect(behind.resync).toBe(true);
+    });
+
+    test('tells a share’s reader the same when its last page was just full', async () => {
+        const project = await folder(rootId, rootEpoch);
+        const shareId = await shareWithGuest(project);
+        await folder(project.id, project.keyEpoch);
+        await deleteAndForget();
+        const read = async (cursor?: string) => {
+            const page = await drive.listShareChanges({
+                shareId,
+                granteeUserId: guest.userId,
+                cursor,
+                limit: 2,
+            });
+            if (page.status !== 'ok') throw new Error(page.status);
+            return page;
+        };
+        const all = await read();
+        expect(all.changes.length).toBe(2);
+        expect(all.hasMore).toBe(false);
+        expect(await read(all.cursor)).toMatchObject({ changes: [], resync: false });
+    });
+
+    test.each(['workspace', 'share'] as const)(
+        'a deletion dropped while a page of the %s feed is read still reaches the device',
+        async (feed) => {
+            const project = await folder(rootId, rootEpoch);
+            const shareId = await shareWithGuest(project);
+            const last = await folder(project.id, project.keyEpoch);
+            const since = last.changeSeq!;
+            const start = await cursorNow(shareId);
+            await drive.trashNode({ workspaceId: workspaceId(), nodeId: last.id });
+            await drive.purgeNode({ workspaceId: workspaceId(), nodeId: last.id });
+
+            // The page is read up to the nodes, and waits there until the tombstone is gone.
+            let page: Promise<{ changes: { kind: string }[]; resync: boolean }>;
+            await db.transaction(async (tx) => {
+                await tx.execute(sql`lock table drive_nodes in access exclusive mode`);
+                page =
+                    feed === 'workspace'
+                        ? drive.listChanges({ workspaceId: workspaceId(), since })
+                        : feedOf(shareId, start);
+                await expect
+                    .poll(
+                        async () =>
+                            (
+                                await tx.execute<{ pid: number }>(sql`
+                                    select pid from pg_locks
+                                    where relation = 'drive_nodes'::regclass and not granted
+                                `)
+                            ).rows.length,
+                    )
+                    .toBeGreaterThan(0);
+                await tx.execute(sql`delete from drive_nodes where id = ${last.id}`);
+                await tx.execute(sql`
+                    update workspaces set tombstones_dropped_through = change_seq
+                    where id = ${workspaceId()}
+                `);
+            });
+            const { changes, resync } = await page!;
+            expect(resync || changes.some((change) => change.kind === 'tombstone')).toBe(true);
+        },
+    );
+});
+
+/*
  * A batch of folders (POST /drive/folders, up to 64) used to take one change
  * number for all of them. The feed pages on that number and its cursor is the
  * last one served, so a page ending inside a batch had the next page skip the
