@@ -4814,6 +4814,9 @@ export async function authorizeLinkVersions(tokenHash: Buffer, versionIds: strin
 /* Change feeds                                                               */
 /* ------------------------------------------------------------------------- */
 
+/* Every read of a page of a feed sees the same moment. It locks nothing and never has to retry. */
+const FEED_SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
+
 export type Change =
     | { kind: 'node'; changeSeq: number; node: NodeRow & { currentVersion: VersionRow | null } }
     | { kind: 'tombstone'; changeSeq: number; nodeId: string; parentId: string | null }
@@ -4821,56 +4824,67 @@ export type Change =
 
 /*
  * Nodes changed since a cursor, in order, tombstones included; the cursor is
- * the last sequence examined. A node without a sequence is invisible here. The
- * page ends after any row, which is sound only because no two rows of a
- * workspace share a sequence (every write takes one per node it changes, and
- * drive_nodes_change_idx is unique): a page ending between two that did would
- * have the next one, asking for what follows, skip the other.
+ * the last sequence examined. On the last page that is the workspace's own: the
+ * newest change of all can be a deletion whose tombstone has been dropped, and
+ * a device left below it would be told to start over at every sync. A node
+ * without a sequence is invisible here. The page ends after any row, which is
+ * sound only because no two rows of a workspace share a sequence (every write
+ * takes one per node it changes, and drive_nodes_change_idx is unique): a page
+ * ending between two that did would have the next one, asking for what follows,
+ * skip the other.
+ *
+ * All of it is read from one snapshot (FEED_SNAPSHOT). A tombstone dropped
+ * between reading the workspace and its nodes would be in neither: not on the
+ * page, and not what `resync` was judged by.
  */
 export async function listChanges(input: { workspaceId: string; since: number; limit?: number }) {
     const limit = Math.min(input.limit ?? 200, 500);
-    // A cursor older than the newest dropped tombstone may have missed a deletion:
-    // the client must start over. A cursor of zero is starting over already.
-    const [workspace] = await db
-        .select({ dropped: workspaces.tombstonesDroppedThrough })
-        .from(workspaces)
-        .where(eq(workspaces.id, input.workspaceId));
-    const resync = input.since > 0 && input.since < (workspace?.dropped ?? 0);
-    const ids = await db
-        .select({ id: driveNodes.id, changeSeq: driveNodes.changeSeq })
-        .from(driveNodes)
-        .where(
-            and(
-                eq(driveNodes.workspaceId, input.workspaceId),
-                sql`${driveNodes.changeSeq} > ${input.since}`,
-            ),
-        )
-        .orderBy(asc(driveNodes.changeSeq))
-        .limit(limit + 1);
-    const page = ids.slice(0, limit);
-    const nodes = await db.transaction((tx) =>
-        selectNodes(
+    return db.transaction(async (tx) => {
+        // A cursor older than the newest dropped tombstone may have missed a deletion:
+        // the client must start over. A cursor of zero is starting over already.
+        const [workspace] = await tx
+            .select({
+                changeSeq: workspaces.changeSeq,
+                dropped: workspaces.tombstonesDroppedThrough,
+            })
+            .from(workspaces)
+            .where(eq(workspaces.id, input.workspaceId));
+        const ids = await tx
+            .select({ id: driveNodes.id, changeSeq: driveNodes.changeSeq })
+            .from(driveNodes)
+            .where(
+                and(
+                    eq(driveNodes.workspaceId, input.workspaceId),
+                    sql`${driveNodes.changeSeq} > ${input.since}`,
+                ),
+            )
+            .orderBy(asc(driveNodes.changeSeq))
+            .limit(limit + 1);
+        const page = ids.slice(0, limit);
+        const nodes = await selectNodes(
             tx,
             page.map((row) => row.id),
-        ),
-    );
-    const changes: Change[] = page.map((row) => {
-        const node = nodes.find((n) => n.id === row.id)!;
-        return node.keyEnvelope
-            ? { kind: 'node', changeSeq: row.changeSeq!, node }
-            : {
-                  kind: 'tombstone',
-                  changeSeq: row.changeSeq!,
-                  nodeId: node.id,
-                  parentId: node.parentId,
-              };
-    });
-    return {
-        changes,
-        nextCursor: page.at(-1)?.changeSeq ?? input.since,
-        hasMore: ids.length > limit,
-        resync,
-    };
+        );
+        const changes: Change[] = page.map((row) => {
+            const node = nodes.find((n) => n.id === row.id)!;
+            return node.keyEnvelope
+                ? { kind: 'node', changeSeq: row.changeSeq!, node }
+                : {
+                      kind: 'tombstone',
+                      changeSeq: row.changeSeq!,
+                      nodeId: node.id,
+                      parentId: node.parentId,
+                  };
+        });
+        const hasMore = ids.length > limit;
+        const examined = page.at(-1)?.changeSeq ?? input.since;
+        return {
+            changes,
+            nextCursor: hasMore ? examined : Math.max(examined, workspace?.changeSeq ?? 0),
+            hasMore,
+            resync: input.since > 0 && input.since < (workspace?.dropped ?? 0),
+        };
+    }, FEED_SNAPSHOT);
 }
 
 /* A change as a grantee sees it: in order, but without the owner's sequence numbers. */
@@ -4925,7 +4939,7 @@ export async function listShareChanges(input: {
     }
     const limit = Math.min(input.limit ?? 200, 500);
     const scanned = await db.transaction(async (tx) => {
-        // Read before the scan: every change at or below it has committed (see nextChangeSeq).
+        // Every change at or below its sequence is in this snapshot (see nextChangeSeq).
         const [workspace] = await tx
             .select({
                 changeSeq: workspaces.changeSeq,
@@ -4981,8 +4995,6 @@ export async function listShareChanges(input: {
                 break;
             }
         }
-        // Everything up to the sequence read first has been seen once the scan ran dry.
-        if (exhausted) position = Math.max(position, workspace?.changeSeq ?? 0);
         const [more] = exhausted
             ? []
             : await tx
@@ -4995,6 +5007,9 @@ export async function listShareChanges(input: {
                       ),
                   )
                   .limit(1);
+        // Everything up to the sequence read first has been seen once nothing is left, also when
+        // the page filled on the last change of all (see listChanges).
+        if (!more) position = Math.max(position, workspace?.changeSeq ?? 0);
         const nodeIds = kept.flatMap((entry) =>
             entry.change.kind === 'node' && 'nodeId' in entry.change ? [entry.change.nodeId] : [],
         );
@@ -5027,7 +5042,7 @@ export async function listShareChanges(input: {
             hasMore: more !== undefined,
             resync: since > 0 && since < (workspace?.dropped ?? 0),
         };
-    });
+    }, FEED_SNAPSHOT);
     return {
         status: 'ok' as const,
         changes: scanned.changes,
