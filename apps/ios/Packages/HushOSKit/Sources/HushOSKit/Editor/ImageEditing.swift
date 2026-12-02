@@ -498,17 +498,21 @@ extension ImageEditing {
     /* Someone else's share or a family folder, or sharing this phone doesn't know: who can open it isn't listed. */
     public static let peopleWhoCanOpen = "People who can open this folder"
 
+    /* Whether the file a save writes may be shared, for its question, and who to name in the confirmation. */
+    public struct Audience: Equatable, Sendable {
+        public let shared: Bool
+        public let who: String?
+        /* Someone else's place, a family folder, or an answer that can't be had or isn't whole: possibly shared, never private. */
+        public static let unknown = Audience(shared: true, who: peopleWhoCanOpen)
+    }
+
     /*
-     * Whether the file may be shared, for the location question, and who to name in the confirmation. Only a
-     * complete answer says private: the sharing index loaded (`indexLoaded`), and every folder from the file up to
-     * the drive's top known (`parent` answers `.some(nil)` at the top, `nil` for a folder this phone hasn't loaded),
-     * none of them shared. Someone else's place, a family folder, an index not loaded or a folder not known is
-     * possibly shared: "People who can open this folder".
+     * The audience of a file of the own drive, from the server's answers (Vault.sharingNow): what is shared, and each
+     * folder above the file with its own parent. Only folders that lead to the drive's top one, none of them shared, say
+     * private; a folder the answer doesn't have is possibly shared.
      */
-    public static func whoCanOpen(file: String, parentOf fileParent: String?, ownPlace: Bool, indexLoaded: Bool,
-                                  entry: (String) -> SharingIndex.Entry?, parent: (String) -> String??,
-                                  firstName: (ShareView.Grantee) -> String) -> (shared: Bool, who: String?) {
-        guard ownPlace, indexLoaded else { return (true, peopleWhoCanOpen) }
+    static func audience(of file: String, in fileParent: String?, folders: [String: String?], entry: (String) -> SharingIndex.Entry?,
+                         firstName: (ShareView.Grantee) -> String) -> Audience {
         var people: [String] = []
         var links = false
         func look(_ id: String) {
@@ -522,11 +526,11 @@ extension ImageEditing {
         while let id = cursor {
             look(id)
             steps += 1
-            guard steps < 256, let above = parent(id) else { return (true, peopleWhoCanOpen) }
+            guard steps < 256, let above = folders[id] else { return .unknown }
             cursor = above
         }
         let named = who(people: people, links: links)
-        return (named != nil, named)
+        return Audience(shared: named != nil, who: named)
     }
 
     /*

@@ -1,16 +1,11 @@
 import { tagsOf, type DriveNode, type Tag, type TagRegistry } from '@hushos/drive/client';
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { CheckIcon, FileUpIcon, FolderPlusIcon } from 'lucide-react';
 import { useMemo, useRef, useState, type MouseEvent } from 'react';
-import {
-    AccessCell,
-    FamilyAccess,
-    ownAudienceNow,
-    useAccessIndex,
-} from '@/components/drive/sharing/access';
+import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sharing/access';
 import { AddMenu } from '@/components/drive/add-menu';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
 import { DetailsPanel } from '@/components/drive/details-panel';
@@ -91,7 +86,6 @@ const inFamily = (node: DriveNode) => groupOfSpace(node.workspaceId) !== null;
 
 export function HomeView() {
     const { rootId } = useDrive();
-    const queryClient = useQueryClient();
     const navigate = useNavigate();
     const router = useRouter();
     const catalogue = useCatalogueState();
@@ -603,7 +597,6 @@ export function HomeView() {
                     <AccessCell access={access.get(node.id)} inherited={inherited(node)} />
                 )}
                 editable={(node) => list.capsOf([node]).edit}
-                whoCanOpen={(node) => ownAudienceNow(queryClient, node, rootId)}
             />
         </div>
     );

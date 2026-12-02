@@ -3,7 +3,6 @@ import {
     AccessCell,
     AccessMarker,
     accessSentence,
-    audienceNow,
     useAccessIndex,
     type Access,
 } from '@/components/drive/sharing/access';
@@ -2130,17 +2129,6 @@ export function FolderView({ folderId }: { folderId: string }) {
                                   access={access.get(node.id)}
                                   inherited={inheritedFrom !== null}
                               />
-                          )
-                }
-                // Someone else's folder or a family's: others can open it, whom this list can't name.
-                whoCanOpen={(node) =>
-                    shared || area
-                        ? { kind: 'others' }
-                        : audienceNow(
-                              queryClient,
-                              [node, ...crumbs],
-                              // The path from the top: whole once its first crumb is the top folder.
-                              crumbs.length > 0 && crumbs[0]!.parentId === null,
                           )
                 }
             />

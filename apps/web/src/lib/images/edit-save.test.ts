@@ -458,15 +458,30 @@ describe('Replace and delete against what the server does', () => {
 });
 
 describe('after someone else saved first', () => {
+    const removing = { removeDetails: true, locationLeft: true };
+
     test('Save on top of a Replace and delete asks its confirmation again, never saves a plain version', () => {
-        expect(saveOnTop({ mode: 'replace', mark: 'redacted' }, 'theirs')).toEqual({
-            confirm: true,
-            how: { mode: 'replace', mark: 'redacted', onTopOf: 'theirs' },
-        });
-        expect(saveOnTop({ mode: 'version' }, 'theirs')).toEqual({
-            confirm: false,
-            how: { mode: 'version', onTopOf: 'theirs' },
-        });
+        for (const whoCanOpen of [own, sam, null]) {
+            const now = ask({ ...removing, whoCanOpen });
+            expect(saveOnTop({ mode: 'replace', mark: 'redacted' }, now)).toEqual({
+                do: 'confirm',
+                reason: 'redacted',
+            });
+            expect(saveOnTop({ mode: 'replace', mark: 'no-location' }, now)).toEqual({
+                do: 'confirm',
+                reason: 'location',
+            });
+        }
+    });
+
+    test('Save on top of a plain version asks about a photo shared while the choices were up', () => {
+        const alone = ask({ ...removing, whoCanOpen: own });
+        expect(saveOnTop({ mode: 'version' }, alone)).toEqual({ do: 'save' });
+        for (const whoCanOpen of [sam, null])
+            expect(saveOnTop({ mode: 'version' }, ask({ ...removing, whoCanOpen }))).toEqual({
+                do: 'ask',
+                reason: 'location',
+            });
     });
 
     test('Save as a copy of a redacted edit keeps its mark in the copy’s name', () => {

@@ -1,4 +1,3 @@
-import { ownAudienceNow } from '@/components/drive/sharing/access';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DriveNode, ShareMount } from '@hushos/drive/client';
@@ -449,7 +448,7 @@ type Stop =
 
 function ByMe() {
     const queryClient = useQueryClient();
-    const { rootId, workspaceId } = useDrive();
+    const { workspaceId } = useDrive();
     // Fetched again each time the page opens: an item trashed a moment ago leaves the list,
     // without waiting for the feed's next poll.
     const mine = useQuery({ ...mySharingQueryOptions, refetchOnMount: 'always' });
@@ -629,7 +628,6 @@ function ByMe() {
                 onDownload={(node) => downloadNodes([node])}
                 // What this person shared is theirs to change.
                 editable={(node) => node.workspaceId === workspaceId}
-                whoCanOpen={(node) => ownAudienceNow(queryClient, node, rootId)}
             />
             <ShareDialog
                 node={sharing}

@@ -708,27 +708,26 @@ final class VersionDeleteProtocol: URLProtocol {
     }
 
     /*
-     * Not knowing who can open a photo is not knowing it is private: an index that never loaded, or a folder above the
-     * file this phone hasn't loaded, is possibly shared (the location question is asked, and the confirmation names
-     * "People who can open this folder"); someone else's place too. Only a complete walk to the top with no sharing
-     * says private. Fails if an empty or partial index reads as private.
+     * Who can open a file of the own drive, from the server's answers. Fails if a folder the answer doesn't have reads as
+     * the drive's top one: a located photo under a shared folder would then keep the original with nobody asked.
      */
-    @Test func unknownSharingIsNeverPrivate() {
+    @Test func onlyFoldersThatLeadToTheTopSayPrivate() {
         let sam = SharingIndex.Entry(people: [ShareView.Grantee(id: "u-sam", name: "Sam Ortiz", email: "sam@example.org")], roles: ["u-sam": "viewer"], links: 0)
         let tree: [String: String?] = ["photos": "trip", "trip": "root", "root": nil]
-        func who(loaded: Bool = true, own: Bool = true, entries: [String: SharingIndex.Entry] = [:], known: [String: String?] = tree) -> (Bool, String?) {
-            let answer = ImageEditing.whoCanOpen(file: "f", parentOf: "photos", ownPlace: own, indexLoaded: loaded, entry: { entries[$0] },
-                                                 parent: { known[$0] }, firstName: { String($0.name.split(separator: " ").first ?? "") })
-            return (answer.shared, answer.who)
+        func who(_ entries: [String: SharingIndex.Entry] = [:], folders: [String: String?] = tree) -> ImageEditing.Audience {
+            ImageEditing.audience(of: "f", in: "photos", folders: folders, entry: { entries[$0] },
+                                  firstName: { String($0.name.split(separator: " ").first ?? "") })
         }
-        #expect(who() == (false, nil))
-        #expect(who(entries: ["trip": sam]) == (true, "Sam"))
-        #expect(who(loaded: false) == (true, ImageEditing.peopleWhoCanOpen))
-        #expect(who(own: false) == (true, ImageEditing.peopleWhoCanOpen))
-        #expect(who(known: ["photos": "trip"]) == (true, ImageEditing.peopleWhoCanOpen))
+        #expect(who() == .init(shared: false, who: nil))
+        #expect(who(["trip": sam]) == .init(shared: true, who: "Sam"))
+        #expect(who(["f": .init(links: 1)]) == .init(shared: true, who: "Anyone with the link"))
+        #expect(who(folders: ["photos": "trip"]) == .unknown)
+        #expect(who(folders: [:]) == .unknown)
+        // In a ring: never walked for ever, never private.
+        #expect(who(folders: ["photos": "trip", "trip": "photos"]) == .unknown)
         // Possibly shared asks the location question at the first save.
-        let unknown = who(loaded: false)
-        #expect(ImageSaveState(heic: false, hasLocation: true).plan(ImageEdit(removeDetails: true), shared: unknown.0) == .ask(.location))
+        let unknown = ImageEditing.Audience.unknown
+        #expect(ImageSaveState(heic: false, hasLocation: true).plan(ImageEdit(removeDetails: true), shared: unknown.shared) == .ask(.location))
     }
 
     /*

@@ -1,9 +1,15 @@
 package com.hushos.app.ui.sharing
 
+import com.hushos.app.data.drive.LinkView
+import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.editor.ImageEditing
+import com.hushos.app.data.trust.OwnedShare
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.Vault
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.receivedVia
+import java.time.Instant
 
 /*
  * Who this account has given an item to: people by first name with whether they can edit, and
@@ -106,4 +112,36 @@ fun whoCanOpenSentence(model: DriveViewModel, state: DriveState, item: Opened): 
     if (item.node.workspaceId != own) return "Shared with you"
     val who = access[item.id]?.takeIf { it.shared } ?: sharedAbove(model, access, item)?.second ?: return "Only you"
     return names(listOf("You") + who.people.map { it.first } + if (who.links > 0) listOf("anyone with the link") else emptyList())
+}
+
+/*
+ * Who can open each of one's own shared items, from GET /shares/mine: an item with nobody on it and no link still open
+ * isn't in it.
+ */
+internal fun accessOf(shares: List<Pair<OwnedShare, NodeView>>, links: List<Pair<LinkView, NodeView>>, now: Instant): Map<String, Access> {
+    fun name(share: OwnedShare) = share.granteeName.trim().split(' ').firstOrNull { it.isNotEmpty() } ?: share.granteeEmail.substringBefore('@')
+    val people = shares.groupBy({ it.second.id }, { it.first })
+    val open = links.filter { (link, _) -> link.expiresAt?.let { runCatching { Instant.parse(it).isAfter(now) }.getOrDefault(true) } ?: true }
+        .groupingBy { it.second.id }.eachCount()
+    return (people.keys + open.keys).associateWith { id ->
+        val rows = people[id].orEmpty()
+        Access(rows.map { name(it) to (it.role == "editor") }.distinctBy { it.first }, open[id] ?: 0, rows.associate { name(it) to it.granteeId })
+    }
+}
+
+/*
+ * Who can open a file of the own drive as its server says now, for a save that can't rest on what this phone last heard
+ * (another device may have shared it, or moved a folder above it into a shared one): its folders and what is shared, both
+ * asked afresh. Folders that don't lead to the drive's top one, or a file of another drive, are possibly shared, naming
+ * "People who can open this folder" (ImageEditing.ownAudience).
+ */
+fun Vault.sharingNow(file: Opened): ImageEditing.Sharing {
+    val parent = file.node.parentId
+    if (parent == null || !workspaceId.equals(file.node.workspaceId, ignoreCase = true)) return ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER)
+    val listing = api.children(parent, file.node.workspaceId, null)
+    val (shares, links) = api.sharedByMe()
+    val access = accessOf(shares, links, Instant.now())
+    return ImageEditing.ownAudience(file.id, parent, (listing.ancestors + listing.folder).associate { it.id to it.parentId }) { id ->
+        access[id]?.let { shared -> shared.people.map { it.first } to (shared.links > 0) }
+    }
 }

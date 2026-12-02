@@ -41,20 +41,17 @@ struct ImageEditorScreen: View {
         }
     }
 
-    /* Why a save stopped for the stale choices, and what Save on top does again. */
-    private enum Mode: Equatable {
-        case version
-        case replace(ImageEditing.Reason)
-    }
-
     private struct Stale: Identifiable, Equatable {
         let currentVersionId: String?
-        let mode: Mode
+        let attempt: ImageDecisions.Attempt
         var id: String { currentVersionId ?? "gone" }
     }
 
     private static let space = "image-editor-canvas"
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var width
+    private var crowded: Bool { typeSize > .large && width == .compact }
     @State private var phase = Phase.loading
     @State private var attempt = 0
     /* The source's bytes, in memory only (never a file, never a cache), and what was opened from them. */
@@ -64,7 +61,7 @@ struct ImageEditorScreen: View {
      * The operations, what Undo took back and Remove location and camera details (ImageEditList): frozen while a question
      * about them is open or their save is on its way, so the save renders exactly the edit the question described.
      */
-    @State private var list = ImageEditList()
+    private var list: ImageEditList { get { decisions.list } nonmutating set { decisions.list = newValue } }
     private var operations: [ImageEditOp] { list.operations }
     private var undone: [ImageEditOp] { list.undone }
     /* "Saved. An earlier version couldn’t be deleted…" is up, and whether a close waits on its OK. */
@@ -75,7 +72,9 @@ struct ImageEditorScreen: View {
      * The session's saves: the edit as last opened or saved (anything else is a change), whether a location is left to ask
      * about, and whether a HEIC is still written to (ImageSaveState).
      */
-    @State private var saveState = ImageSaveState(heic: false, hasLocation: false)
+    private var saveState: ImageSaveState { get { decisions.state } nonmutating set { decisions.state = newValue } }
+    /* Both of them, and the one way from the edit to a save: who can open the file is asked first (ImageDecisions). */
+    @State private var decisions = ImageDecisions()
     /* Moved on by every recorded change: what the store keeps for a rebuild is written again. */
     @State private var revision = 0
     /* The source's bytes held where the store's parked work can keep them across a rebuild. */
@@ -127,12 +126,11 @@ struct ImageEditorScreen: View {
     @State private var saving = false
     @State private var status: String?
     @State private var failure: String?
-    @State private var asking: ImageEditing.Reason?
+    private var busy: Bool { saving || decisions.asking }
+    @State private var asking: ImageDecisions.Question?
     @State private var choosingSave = false
-    @State private var confirming: ImageEditing.Reason?
+    @State private var confirming: ImageDecisions.Question?
     @State private var confirmingShown = false
-    /* Who could already have the file being replaced, as asked for this confirmation. */
-    @State private var confirmWho: String?
     @State private var confirmAnswer: CheckedContinuation<Bool, Never>?
     @State private var stale: Stale?
     @State private var choosingStale = false
@@ -180,6 +178,7 @@ struct ImageEditorScreen: View {
         .onDisappear {
             // A save on its way belongs to this screen's session: it stops with it, nothing published.
             session.close()
+            decisions.letGo()
             work?.cancel()
             rendering?.cancel()
             answer(false)
@@ -195,34 +194,31 @@ struct ImageEditorScreen: View {
             store.holdForEditor(nil)
             store.editorClosed()
         }
-        .confirmationDialog(asking.map(ImageEditing.askTitle) ?? "", isPresented: $choosingSave, titleVisibility: .visible,
-                            presenting: asking) { reason in
-            Button(ImageEditing.saveNewFile) { asking = nil; begin { await saveNewFile(mark: ImageEditing.mark(reason)) } }
-            Button(ImageEditing.replaceAndDelete, role: .destructive) { asking = nil; begin { await replace(reason) } }
+        .confirmationDialog(asking.map { ImageEditing.askTitle($0.reason) } ?? "", isPresented: $choosingSave, titleVisibility: .visible,
+                            presenting: asking) { question in
+            Button(ImageEditing.saveNewFile) { asking = nil; begin { await saveNewFile(mark: ImageEditing.mark(question.reason)) } }
+            Button(ImageEditing.replaceAndDelete, role: .destructive) { asking = nil; begin { await replace(question) } }
             Button(EditorWords.cancel, role: .cancel) { asking = nil; list.answered() }
-        } message: { reason in
-            Text(ImageEditing.askText(reason))
+        } message: { question in
+            Text(ImageEditing.askText(question.reason))
         }
         .alert(ImageEditing.confirmTitle, isPresented: $confirmingShown, presenting: confirming) { _ in
             Button(EditorWords.cancel, role: .cancel) { answer(false) }
             Button(ImageEditing.confirmButton, role: .destructive) { answer(true) }
-        } message: { reason in
-            Text(ImageEditing.confirmText(reason, who: confirmWho))
+        } message: { question in
+            Text(ImageEditing.confirmText(question.reason, who: question.who))
         }
         .confirmationDialog(stale?.currentVersionId == nil ? EditorWords.goneTitle : EditorWords.staleTitle,
                             isPresented: $choosingStale, titleVisibility: .visible, presenting: stale) { choice in
             if let current = choice.currentVersionId {
                 Button(EditorWords.onTop) {
                     stale = nil
-                    switch choice.mode {
-                    case .version: begin { await saveVersion(onTopOf: current) }
-                    case .replace(let reason): begin { await replace(reason, onTopOf: current) }
-                    }
+                    saveOnTop(of: current, after: choice.attempt)
                 }
-                Button(EditorWords.copy) { stale = nil; begin { await saveNewFile(mark: copyMark(choice.mode)) } }
+                Button(EditorWords.copy) { stale = nil; begin { await saveNewFile(mark: copyMark(choice.attempt)) } }
                 Button(EditorWords.theirs, role: .destructive) { choosingStale = false; confirmTheirs = true }
             } else {
-                Button(EditorWords.copy) { stale = nil; begin { await saveNewFile(mark: copyMark(choice.mode)) } }
+                Button(EditorWords.copy) { stale = nil; begin { await saveNewFile(mark: copyMark(choice.attempt)) } }
             }
             Button(EditorWords.cancel, role: .cancel) { stale = nil; list.answered() }
         } message: { choice in
@@ -272,7 +268,8 @@ struct ImageEditorScreen: View {
     private var header: some View {
         let row = marked ?? shown
         return VStack(spacing: 1) {
-            Text(row.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
+            // Its end too: "IMG_0001.heic" and "IMG_0002.heic" start alike.
+            Text(row.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1).truncationMode(.middle)
             if let provenance = store.provenance(of: row) {
                 UnverifiedMark(provenance: provenance).frame(minHeight: 16)
             } else if let saved = store.savedCopy(of: row) {
@@ -282,7 +279,11 @@ struct ImageEditorScreen: View {
                 Text("Added by \(seen.shown) · Not verified").font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1).truncationMode(.middle)
             }
         }
-        .padding(.horizontal, Alpine.Space.s2)
+        // Beside larger buttons on a phone: a name asking for more than the room left is dropped, not shortened.
+        .frame(width: crowded ? 72 : nil)
+        .padding(.horizontal, crowded ? 0 : Alpine.Space.s2)
+        .dynamicTypeSize(...DynamicTypeSize.large)
+        .accessibilityShowsLargeContentViewer { Text(row.name) }
     }
 
     /* The header's exact row, as the family verdicts know it. */
@@ -310,15 +311,12 @@ struct ImageEditorScreen: View {
                     .accessibilityLabel(ImageWords.redo)
                     .disabled(undone.isEmpty || saving || cropping || list.frozen)
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                ImageMore(removeDetails: removeDetails, heic: heic).disabled(saving || list.frozen)
-            }
             ToolbarItem(placement: .confirmationAction) {
                 Button { save() } label: {
-                    if saving { ProgressView() } else { HeaderWord(text: EditorWords.save) }
+                    if busy { ProgressView() } else { HeaderWord(text: EditorWords.save) }
                 }
-                .disabled(!edited || saving || cropping)
-                .accessibilityLabel(saving ? EditorWords.saving : EditorWords.save)
+                .disabled(!edited || busy || cropping)
+                .accessibilityLabel(busy ? EditorWords.saving : EditorWords.save)
             }
             ToolbarItemGroup(placement: .bottomBar) { cropping ? AnyView(cropBar) : AnyView(toolBar.disabled(list.frozen)) }
         }
@@ -364,6 +362,7 @@ struct ImageEditorScreen: View {
             }
             .accessibilityLabel(ImageWords.colour)
             .disabled(tool == nil)
+            ImageMore(removeDetails: removeDetails, heic: heic).disabled(saving)
         }
     }
 
@@ -845,44 +844,39 @@ struct ImageEditorScreen: View {
     // MARK: Saving
 
     /*
-     * Who can open the file a save is about to write (the one opened, or a copy made since), as the server says now, for the
-     * save's question and its confirmation (ImageEditing.whoCanOpen): its own sharing and its folders' up to the top. No
-     * answer, a folder above not known here, someone else's place or a family folder is possibly shared, never private.
+     * Who can open the file a save is about to write (the one opened, or a copy made since), as the server says now
+     * (Vault.sharingNow). No answer, someone else's place or a family folder is possibly shared, never private.
      */
-    private func sharing(of file: Opened) async -> (shared: Bool, who: String?) {
-        let ownPlace = !store.isFamily(file) && store.isOwn(file)
-        let index = ownPlace ? try? await store.vault.sharingIndex() : nil
-        return ImageEditing.whoCanOpen(file: file.id, parentOf: file.node.parentId, ownPlace: ownPlace,
-                                       indexLoaded: index != nil, entry: { index?.entries[$0] },
-                                       parent: { id in store.known(id).map { $0.node.parentId } }, firstName: DriveStore.firstName)
+    private func whoCanOpen(_ file: Opened) async -> ImageEditing.Audience {
+        guard !store.isFamily(file) else { return .unknown }
+        return (try? await store.vault.sharingNow(of: file, firstName: DriveStore.firstName)) ?? .unknown
     }
 
     private func save() {
-        guard phase == .editing, !saving, !list.frozen, edited, let target else { return }
-        // The edit this save (and any question it asks) is about, frozen until it is answered.
-        let frozen = list.ask()
-        guard saveState.needsAudience(frozen) else { return go(saveState.plan(frozen, shared: false)) }
-        guard let token = session.take(store.vault) else { return settled() }
-        begin {
-            let shared = await sharing(of: target).shared
-            guard stillOn(token) else { return }
-            go(saveState.plan(frozen, shared: shared))
-        }
+        guard phase == .editing, !saving, let target, let token = session.take(store.vault) else { return }
+        decisions.save(who: { await whoCanOpen(target) }, go: { step in if stillOn(token) { go(step) } })
     }
 
-    private func go(_ plan: ImageEditing.Plan) {
-        switch plan {
-        case .version: begin { await saveVersion() }
+    /* Save on top of `theirs`, after `attempt` met it: asked about again, with the edit the stale choices held. */
+    private func saveOnTop(of theirs: String, after attempt: ImageDecisions.Attempt) {
+        guard let target, let token = session.take(store.vault) else { return settled() }
+        decisions.saveOnTop(of: theirs, after: attempt, who: { await whoCanOpen(target) }, go: { step in if stillOn(token) { go(step) } })
+    }
+
+    private func go(_ step: ImageDecisions.Step) {
+        switch step {
+        case .version(let theirs): begin { await saveVersion(onTopOf: theirs) }
         case .newFile(let mark): begin { await saveNewFile(mark: mark) }
-        case .ask(let reason):
-            asking = reason
+        case .ask(let question):
+            asking = question
             choosingSave = true
+        case .confirm(let question): begin { await replace(question) }
         }
     }
 
     /* Save as a copy after a stale answer: the plan's marked name for a redaction or a location, the file's own otherwise. */
-    private func copyMark(_ mode: Mode) -> EditedMark {
-        if case .replace(let reason) = mode { return ImageEditing.mark(reason) }
+    private func copyMark(_ attempt: ImageDecisions.Attempt) -> EditedMark {
+        if case .replace(let reason) = attempt { return ImageEditing.mark(reason) }
         return .none
     }
 
@@ -991,29 +985,27 @@ struct ImageEditorScreen: View {
     }
 
     /* Replace and delete: the confirmation first, then a new version, then every earlier version deleted. */
-    private func replace(_ reason: ImageEditing.Reason, onTopOf: String? = nil) async {
+    private func replace(_ question: ImageDecisions.Question) async {
         guard let (token, bytes, edit, file) = starting() else { return }
         defer { settled() }
         let vault = token.owner
         do {
             let (folder, listed) = try await vault.editTarget(file, at: destination)
             guard stillOn(token) else { return }
-            guard let listed else { return showStale(nil, .replace(reason)) }
-            let from = onTopOf ?? startedFrom
+            guard let listed else { return showStale(nil, .replace(question.reason)) }
+            let from = question.onTopOf ?? startedFrom
             let (using, send) = saveSession.save(from: from, at: Date())
             let name = file.name
-            confirmWho = await sharing(of: listed).who
-            guard stillOn(token) else { return }
             // Through the vault, as the Versions screen deletes (its family guard before every request), each deletion
             // only while this save's version is current.
             let (saved, purge) = try await ImageSave.replace(
                 { try await ImageSave.rendered(bytes, edit, name: name) },
                 of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault), session: send,
-                confirm: { @MainActor in await confirm(reason) }, history: .vault(vault, file: listed),
+                confirm: { @MainActor in await confirm(question) }, history: .vault(vault, file: listed),
                 stillOn: { @MainActor in stillOn(token) })
             guard stillOn(token) else { return }
             switch saved {
-            case .stale(let current): showStale(current, .replace(reason))
+            case .stale(let current): showStale(current, .replace(question.reason))
             case .saved(let landed, let versionId):
                 landedVersion(landed, versionId: versionId, session: using, edit: edit, asked: true)
                 status = purge == .deleted ? ImageEditing.savedPurged
@@ -1044,17 +1036,17 @@ struct ImageEditorScreen: View {
         revision += 1
     }
 
-    private func showStale(_ current: String?, _ mode: Mode) {
-        stale = Stale(currentVersionId: current, mode: mode)
+    private func showStale(_ current: String?, _ attempt: ImageDecisions.Attempt) {
+        stale = Stale(currentVersionId: current, attempt: attempt)
         choosingStale = true
     }
 
     /* "Delete the original for good?", answered by its buttons (or no, if the screen goes). */
-    private func confirm(_ reason: ImageEditing.Reason) async -> Bool {
+    private func confirm(_ question: ImageDecisions.Question) async -> Bool {
         answer(false)
         return await withCheckedContinuation { continuation in
             confirmAnswer = continuation
-            confirming = reason
+            confirming = question
             confirmingShown = true
         }
     }
@@ -1077,13 +1069,14 @@ struct ImageEditorScreen: View {
 
     // MARK: Closing
 
+    /* A save on its way is waited for; one still asking who can open the file is let go of (`closeStep`). */
     private func requestClose() {
         if saving { closing = true } else { closeStep() }
     }
 
     /* A close: an unfinished purge acknowledged first (OK, then on), unsaved changes asked about, else closed. */
     private func closeStep() {
-        switch saveState.close(list.edit) {
+        switch decisions.close() {
         case .acknowledgePurge:
             closeAfterNotice = true
             purgeNotice = true
@@ -1094,6 +1087,7 @@ struct ImageEditorScreen: View {
 
     private func close() {
         ending = true
+        decisions.letGo()
         store.imageWork.release(key: item.ref)
         session.close()
         work?.cancel()
@@ -1104,6 +1098,7 @@ struct ImageEditorScreen: View {
 
     private func end() {
         ending = true
+        decisions.letGo()
         store.imageWork.release(key: item.ref)
         session.close()
         work?.cancel()
@@ -1177,8 +1172,9 @@ struct ImageEditorScreen: View {
 }
 
 /*
- * The editor's overflow, beside Save: Remove location and camera details, its check the one place that shows it is on,
- * and, for a HEIC, what Save makes, which the line after the save says again by name.
+ * The editor's overflow, last in the tool bar (beside Save it would leave the file's name no room): Remove location and
+ * camera details, its check the one place that shows it is on, and, for a HEIC, what Save makes, which the line after
+ * the save says again by name.
  */
 private struct ImageMore: View {
     @Binding var removeDetails: Bool

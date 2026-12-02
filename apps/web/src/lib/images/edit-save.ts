@@ -168,17 +168,19 @@ export type StaleAttempt =
     | { mode: 'replace'; mark: 'redacted' | 'no-location' };
 
 /*
- * Save on top after `attempt` was refused stale: the same save, now from `theirs`. A plain version
- * just goes; Replace and delete the original asks its confirmation again first, since what it
- * deletes is now their version's history too, never a plain version that leaves the original in it.
+ * Save on top after `attempt` was refused stale: `plan` is what the same edit gets now, with who can
+ * open the file asked again, since it may have been shared while the choices were up. A plain version
+ * asks what that plan asks, else just goes. Replace and delete the original asks its confirmation
+ * again, since what it deletes is now their version's history too, never a plain version that leaves
+ * the original in it.
  */
-export function saveOnTop(attempt: StaleAttempt, theirs: string | undefined) {
+export function saveOnTop(
+    attempt: StaleAttempt,
+    plan: SavePlan,
+): { do: 'save' } | { do: 'ask' | 'confirm'; reason: Exclude<SaveQuestion, null> } {
     if (attempt.mode === 'replace')
-        return {
-            confirm: true,
-            how: { mode: 'replace' as const, mark: attempt.mark, onTopOf: theirs },
-        };
-    return { confirm: false, how: { mode: 'version' as const, onTopOf: theirs } };
+        return { do: 'confirm', reason: attempt.mark === 'no-location' ? 'location' : 'redacted' };
+    return plan.ask ? { do: 'ask', reason: plan.ask } : { do: 'save' };
 }
 
 /* Save as a copy after a stale save: a redacted or location-free edit's copy keeps its mark in its name. */

@@ -205,8 +205,7 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
     )
     state.editing?.let { id -> model.textEdit?.takeIf { it.item.id == id }?.let { edit -> TextEditorScreen(edit, close = model::closeEditor, marks = { row -> EditorMarks(model, state, row, edit.contentUnknown) }) } }
     state.editingImage?.let { id -> model.imageEdit?.takeIf { it.item.id == id }?.let { edit ->
-        com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor,
-            sharing = { row -> com.hushos.app.ui.viewers.imageSharing(model, row) }, marks = { row -> EditorMarks(model, state, row) })
+        com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, marks = { row -> EditorMarks(model, state, row) })
     } }
     state.archive?.let { item -> model.archiveBrowse?.takeIf { it.id == item.id }?.let { browse -> ArchiveScreen(model, browse, close = model::closeArchive) } }
     state.viewing?.let { viewing -> com.hushos.app.ui.viewers.ImageViewer(model, state, viewing, close = model::closeViewer) }

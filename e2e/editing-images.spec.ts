@@ -6,10 +6,13 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import Vips from 'wasm-vips';
 import {
     appModule,
+    dragOnto,
     e2eDatabase,
     grip,
+    newFolder,
     newLink,
     newPersistentContext,
+    openFolder,
     registerAccount,
     rightClick,
     sha256,
@@ -441,6 +444,86 @@ test('only the copy shared: removing its location asks about the copy, and so do
     expect(await earlierVersions(page, save1)).toBe(0);
     expect(read(await download(page, save1)).has('exif-data')).toBe(false);
     expect(await earlierVersions(page, 'camera.webp')).toBe(0);
+});
+
+/*
+ * Who can open the photo is asked when it is saved, every time, and only its answer lets a save go: a
+ * close while it is asked lets go of it, and Save on top asks again, about where the photo is by then.
+ */
+test('the question before a save holds through a close, and is asked again by Save on top', async () => {
+    const asked = page.getByRole('alertdialog');
+    await page.keyboard.press('Escape');
+    for (const name of ['Trip', 'Everyone']) {
+        await newFolder(page);
+        await page.getByPlaceholder('Reports/2026').fill(name);
+        await page.keyboard.press('Enter');
+        await expect(row(page, name)).toBeVisible();
+        await expect(page.locator('[data-slot=dialog-content]')).toHaveCount(0);
+    }
+    await link(page, 'Everyone');
+    const other = await page.context().newPage();
+    await other.goto('/app/drive');
+    await expect(row(other, 'Trip')).toBeVisible({ timeout: 60_000 });
+    await openFolder(page, 'Trip');
+    await page
+        .locator('input[type=file]')
+        .first()
+        .setInputFiles({
+            name: 'boats.jpg',
+            mimeType: 'image/jpeg',
+            buffer: readFileSync(join(EDIT, 'details/camera.jpg')),
+        });
+    await expect(row(page, 'boats.jpg')).toBeVisible({ timeout: 60_000 });
+    // This tab hears of nothing from here on but what it asks for itself.
+    await page.route('**/api/drive/**/changes*', (route) => route.abort());
+
+    await openEditor(page, 'boats.jpg');
+    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+    await removeDetails(page, false, true);
+    const held = Promise.withResolvers<void>();
+    const waiting = page.waitForRequest('**/api/drive/shares/mine');
+    await page.route('**/api/drive/shares/mine', async (route) => {
+        await held.promise;
+        await route.continue();
+    });
+    await save(page).click();
+    await waiting;
+    await dialog(page).getByRole('button', { name: 'Close preview' }).click();
+    await expect(asked).toContainText('Discard your changes?');
+    const answered = page.waitForResponse('**/api/drive/shares/mine');
+    held.resolve();
+    await answered;
+    await page.unroute('**/api/drive/shares/mine');
+    // Only this person can open the photo, so that answer would have saved it, behind the question.
+    await asked.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(save(page)).toBeEnabled();
+    await expect(status(page)).not.toContainText('Saved');
+
+    // Someone saves it first; and while the choices are up, its folder goes into one a link opens.
+    await openFolder(other, 'Trip');
+    await openEditor(other, 'boats.jpg');
+    await expect(stage(other)).toBeVisible({ timeout: 60_000 });
+    await dialog(other).getByRole('button', { name: 'Flip vertically' }).click();
+    await save(other).click();
+    await expect(status(other)).toContainText('Saved', { timeout: 60_000 });
+    await closeEditor(other);
+    await save(page).click();
+    await expect(asked).toContainText('This file changed', { timeout: 60_000 });
+    await other.goto('/app/drive');
+    await dragOnto(other, row(other, 'Trip'), row(other, 'Everyone'), 'Move to “Everyone”');
+    await expect(row(other, 'Trip')).toHaveCount(0);
+    await asked.getByRole('button', { name: 'Save on top' }).click();
+    await expect(asked).toContainText('Save without the location', { timeout: 60_000 });
+    // Nothing of it landed: one version before theirs, whose place is still the file's.
+    await asked.getByRole('button', { name: 'Cancel' }).click();
+    await expect(save(page)).toBeEnabled();
+    await other.close();
+    await page.unroute('**/api/drive/**/changes*');
+    await dialog(page).getByRole('button', { name: 'Close preview' }).click();
+    await asked.getByRole('button', { name: 'Discard changes' }).click();
+    await expect(page.locator('[data-slot=dialog-content]')).toHaveCount(0);
+    expect(await earlierVersions(page, 'boats.jpg')).toBe(1);
+    await page.goto('/app/drive');
 });
 
 test('a redaction saves a new file by default, and the original stays as it was', async () => {

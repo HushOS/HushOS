@@ -278,6 +278,9 @@ class FakeDrive : AutoCloseable {
             .apply { thrown.drop(1).forEach(::addSuppressed) }
     }
 
+    /* The account's own items a link opens, as another of its devices made one: `shares/mine` lists them. */
+    val linked: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     // Seeding: records another client wrote, signed by the workspace's owner.
 
     fun folder(parentId: String, name: String, attributes: Map<String, String> = emptyMap()): String = synchronized(lock) {
@@ -641,7 +644,9 @@ class FakeDrive : AutoCloseable {
 
     private fun ok(json: JSONObject) = 200 to json
     private fun conflict(message: String) = 409 to JSONObject().put("message", message).put("code", "conflict")
-    private fun listing(folder: Node) = JSONObject().put("folder", folder.json()).put("ancestors", JSONArray())
+    /* The folders above are the server's to say to the account that owns them; a share's reader sees none above its root. */
+    private fun listing(folder: Node) = JSONObject().put("folder", folder.json())
+        .put("ancestors", JSONArray(if (folder.workspaceId == workspace) above(folder).reversed().map { it.json() } else emptyList<JSONObject>()))
         .put("children", JSONArray(children(folder.id).filter { it.trashedAt == null }.map { it.json() })).put("nextCursor", JSONObject.NULL)
     private fun objectUrl(objectId: String) = "$origin/store/objects/$objectId"
     private fun versionById(id: String): Pair<Node, Version>? = nodes.values.firstNotNullOfOrNull { n -> n.version?.takeIf { it.id == id }?.let { n to it } }
@@ -995,6 +1000,10 @@ class FakeDrive : AutoCloseable {
                 if (send in loseRotationAnswers) return 500 to JSONObject().put("message", "The connection dropped")
                 ok(JSONObject().put("results", results))
             }
+            get && at("drive", "shares", "mine") -> ok(JSONObject().put("shares", JSONArray()).put("links", JSONArray(linked.map { id ->
+                JSONObject().put("id", "link-$id").put("keyEpoch", 1).put("secretEnvelope", JSONObject.NULL).put("hasPassword", false).put("expiresAt", JSONObject.NULL)
+                    .put("useCount", 0).put("lastUsedAt", JSONObject.NULL).put("createdAt", "2026-10-01T00:00:00Z").put("node", node(id).json())
+            })))
             get && at("drive", "shares") -> ok(JSONObject().put("shares", JSONArray(shares.map { share ->
                 JSONObject().put("id", share.id).put("workspaceId", node(share.node).workspaceId).put("role", "editor").put("createdAt", "2026-10-01T00:00:00Z")
                     .put("keyEpoch", share.keyEpoch).put("shareEnvelope", share.envelope)

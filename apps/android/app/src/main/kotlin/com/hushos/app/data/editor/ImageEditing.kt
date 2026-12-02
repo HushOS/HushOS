@@ -309,31 +309,23 @@ object ImageEditing {
 
     /*
      * Who could open a file in this account's own drive: the people and links on it and on every folder above it, walked
-     * up by `parentOf` to the drive's root. A walk that doesn't reach the root (a folder above not held here, or past 256
-     * steps) can't say a share above it isn't there: possibly shared, naming "People who can open this folder", never
-     * private. `shares`: an item's people and whether it has a link, or null when it has neither.
+     * up by `folders` (each one's parent, as the server says now) to the drive's top one. A walk that doesn't reach it (a
+     * folder the answer doesn't have, or past 256 steps) can't say a share above it isn't there: possibly shared, naming
+     * "People who can open this folder", never private. `shares`: an item's people and whether it has a link.
      */
-    fun ownAudience(itemId: String, rootId: String, parentOf: (String) -> String?, held: (String) -> Boolean,
-                    shares: (String) -> Pair<List<String>, Boolean>?): Sharing {
+    fun ownAudience(itemId: String, parentId: String, folders: Map<String, String?>, shares: (String) -> Pair<List<String>, Boolean>?): Sharing {
         val people = mutableListOf<String>()
         var link = false
-        var at = itemId
-        var reached = false
+        var at: String? = itemId
         for (step in 0 until 256) {
-            shares(at)?.let { (names, linked) ->
+            val id = at ?: return who(people, link)?.let { Sharing(true, it) } ?: Sharing.NOT_SHARED
+            shares(id)?.let { (names, linked) ->
                 people += names
                 if (linked) link = true
             }
-            if (at.equals(rootId, ignoreCase = true)) {
-                reached = true
-                break
-            }
-            val parent = parentOf(at) ?: break
-            if (!held(parent)) break
-            at = parent
+            at = if (id == itemId) parentId else if (id in folders) folders[id] else break
         }
-        if (!reached) return Sharing(true, PEOPLE_OF_FOLDER)
-        return who(people, link)?.let { Sharing(true, it) } ?: Sharing.NOT_SHARED
+        return Sharing(true, PEOPLE_OF_FOLDER)
     }
 
     /*

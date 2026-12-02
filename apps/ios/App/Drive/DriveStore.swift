@@ -992,7 +992,7 @@ final class DriveStore {
         }
     }
 
-    static func firstName(_ grantee: ShareView.Grantee) -> String {
+    nonisolated static func firstName(_ grantee: ShareView.Grantee) -> String {
         (grantee.name.isEmpty ? grantee.email : grantee.name).split(separator: " ").first.map(String.init) ?? grantee.email
     }
 

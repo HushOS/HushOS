@@ -39,19 +39,32 @@ export function mergeAccess(
     return { kind: 'known', people: [...people.values()], links };
 }
 
+type SharingClient = {
+    workspace: { workspaceId: string } | undefined;
+    sharingNow(file: FileAt): Promise<{
+        above: readonly { id: string; parentId: string | null }[];
+        mine: Parameters<typeof accessIndex>[0];
+    }>;
+};
+type FileAt = { id: string; workspaceId: string; parentId: string | null };
+
 /*
- * Who can open a file as a list knows it, or null when the list can't tell: the sharing index not
- * loaded (still on its way, or failed), or the folders above the file not all known. Null is never
- * "only you": the image editor then treats the file as possibly shared and asks.
+ * Who can open the file a save is about to write, as the server says now: itself, its folders and what
+ * is shared, all asked for this save, never what a list last heard (another device may have shared it,
+ * or moved a folder above it into a shared one). Someone else's share and a family folder are always
+ * others'. Null when it can't be told: no answer, or folders that don't lead to the drive's top one.
+ * Null is never "only you": the image editor then asks.
  */
-export function audience(known: {
-    /* The sharing index answered. */
-    ready: boolean;
-    /* Every folder from the file up to the top is in `entries`' chain. */
-    complete: boolean;
-    /* What the index holds for the file and each folder above it. */
-    entries: readonly ({ people: { id: string; name: string }[]; links: number } | undefined)[];
-}): WhoCanOpen | null {
-    if (!known.ready || !known.complete) return null;
-    return mergeAccess(known.entries);
+export async function audienceNow(client: SharingClient, file: FileAt): Promise<WhoCanOpen | null> {
+    if (!client.workspace) return null;
+    if (file.workspaceId !== client.workspace.workspaceId) return { kind: 'others' };
+    const { above, mine } = await client.sharingNow(file);
+    let parent = file.parentId;
+    for (const folder of above) {
+        if (folder.id !== parent) return null;
+        parent = folder.parentId;
+    }
+    if (parent !== null) return null;
+    const index = accessIndex(mine);
+    return mergeAccess([file, ...above].map(({ id }) => index.get(id)));
 }

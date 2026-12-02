@@ -601,29 +601,24 @@ class ImageEditingTest {
     }
 
     /*
-     * Who could open a file in the own drive, walked up to the drive's root: a walk that stops short (a folder above not
-     * held here, or deeper than 256) is possibly shared and names "People who can open this folder"; only a walk that
-     * reaches the root with nothing shared on the way is private. Fails if a missing parent reads as the top (the first
-     * save of a located photo under a shared folder this phone hasn't loaded would then keep the original silently).
+     * Who could open a file in the own drive, walked up to the drive's top folder: a walk that stops short (a folder the
+     * server's answer doesn't have, or deeper than 256) is possibly shared and names "People who can open this folder";
+     * only a walk that reaches the top with nothing shared on the way is private. Fails if a missing folder reads as the
+     * top (a located photo under a shared folder would then keep the original silently).
      */
     @Test fun aWalkThatStopsShortOfTheRootIsPossiblyShared() {
-        val parents = mapOf("photo" to "trip", "trip" to "2026", "2026" to "root")
+        val folders = mapOf("trip" to "2026", "2026" to "root", "root" to null)
         val shares = mapOf("2026" to (listOf("Sam") to false))
-        val all = { id: String -> parents[id] }
-        // Every folder held: Sam, through 2026.
-        assertEquals(ImageEditing.Sharing(true, "Sam"),
-            ImageEditing.ownAudience("photo", "root", all, held = { true }) { shares[it] })
-        // Nothing shared up to the root: private.
-        assertEquals(ImageEditing.Sharing.NOT_SHARED, ImageEditing.ownAudience("photo", "root", all, held = { true }) { null })
-        // 2026 not held here: whatever is shared there or above can't be seen, so possibly shared.
-        assertEquals(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER),
-            ImageEditing.ownAudience("photo", "root", all, held = { it != "2026" }) { shares[it] })
-        // A parent the phone has no row for at all.
-        assertEquals(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER),
-            ImageEditing.ownAudience("photo", "root", { id -> if (id == "photo") "gone" else null }, held = { false }) { null })
-        // Deeper than the walk goes.
-        assertEquals(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER),
-            ImageEditing.ownAudience("f0", "root", { id -> "f" + (id.drop(1).toInt() + 1) }, held = { true }) { null })
+        assertEquals(ImageEditing.Sharing(true, "Sam"), ImageEditing.ownAudience("photo", "trip", folders) { shares[it] })
+        assertEquals(ImageEditing.Sharing(true, "anyone with the link"),
+            ImageEditing.ownAudience("photo", "trip", folders) { if (it == "photo") emptyList<String>() to true else null })
+        // Nothing shared up to the top: private.
+        assertEquals(ImageEditing.Sharing.NOT_SHARED, ImageEditing.ownAudience("photo", "trip", folders) { null })
+        val unknown = ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER)
+        assertEquals(unknown, ImageEditing.ownAudience("photo", "trip", folders - "2026") { null })
+        assertEquals(unknown, ImageEditing.ownAudience("photo", "gone", folders) { null })
+        // Deeper than the walk goes, or in a ring.
+        assertEquals(unknown, ImageEditing.ownAudience("photo", "trip", mapOf("trip" to "2026", "2026" to "trip")) { null })
     }
 
     /*
