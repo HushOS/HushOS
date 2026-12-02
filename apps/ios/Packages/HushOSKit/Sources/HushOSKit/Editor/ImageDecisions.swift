@@ -29,7 +29,8 @@ import Observation
             self.versions = versions
         }
     }
-    public typealias Ask = @MainActor () async -> Now
+    /* `versions`: whether the list is needed. Throws when its session is refused: nothing is left to decide. */
+    public typealias Ask = @MainActor (_ versions: Bool) async throws -> Now
 
     /* What a save that met someone else's newer version was, for Save on top. */
     public enum Attempt: Equatable, Sendable {
@@ -80,11 +81,14 @@ import Observation
         // Nothing an edit can take away is taken away: nothing to ask, and nobody is waited for.
         if attempt == nil || attempt == .version, !state.removes(edit) { return go(step(Now(audience: .unknown, versions: nil))) }
         asking = true
+        // A HEIC's JPEG leaves nothing behind it but the HEIC, which its name speaks of.
+        let heic = state.writingHeic
         task = Task {
-            let now = await ask()
+            let now = try? await ask(!heic)
             guard !Task.isCancelled else { return }
+            guard let now else { return letGo() }
             asking = false
-            go(step(now))
+            go(step(heic ? Now(audience: now.audience, versions: over.map { [$0] }) : now))
         }
     }
 
@@ -104,6 +108,24 @@ import Observation
 }
 
 extension Vault {
+    /*
+     * What the server says now of the file a save is about to write (the one opened, or a copy made since). No answer, someone
+     * else's place or a family folder is possibly shared, and no list of versions is one that may show anything. Only a refusal
+     * of the session is thrown: the save has none to go on under.
+     */
+    public func asked(of file: Opened, family: Bool, versions: Bool,
+                      firstName: @escaping @Sendable (ShareView.Grantee) -> String) async throws -> ImageDecisions.Now {
+        func answer<T>(_ ask: () async throws -> T) async throws -> T? {
+            do { return try await ask() } catch {
+                if endsSession(error) { throw error }
+                return nil
+            }
+        }
+        let audience = family ? nil : try await answer { try await sharingNow(of: file, firstName: firstName) }
+        let listed = versions ? try await answer { try await api.versions(of: file.id, workspaceId: file.node.workspaceId) } : nil
+        return ImageDecisions.Now(audience: audience ?? .unknown, versions: listed?.map(\.id))
+    }
+
     /*
      * Who can open a file of the own drive as its server says now: its folders and what is shared, both asked for this,
      * never what this phone last heard (another device may have shared it, or moved a folder above it into a shared one).

@@ -853,30 +853,27 @@ struct ImageEditorScreen: View {
 
     // MARK: Saving
 
-    /*
-     * Who can open the file a save is about to write (the one opened, or a copy made since), as the server says now
-     * (Vault.sharingNow). No answer, someone else's place or a family folder is possibly shared, never private.
-     */
-    private func whoCanOpen(_ file: Opened, _ vault: Vault) async -> ImageEditing.Audience {
-        guard !store.isFamily(file) else { return .unknown }
-        return (try? await vault.sharingNow(of: file, firstName: DriveStore.firstName)) ?? .unknown
-    }
-
-    private func now(_ file: Opened, _ vault: Vault) async -> ImageDecisions.Now {
-        async let audience = whoCanOpen(file, vault)
-        let versions = try? await vault.api.versions(of: file.id, workspaceId: file.node.workspaceId)
-        return await ImageDecisions.Now(audience: audience, versions: versions?.map(\.id))
+    /* What the server says of the file now (Vault.asked). A refusal of the session that asked ends that session, never one since. */
+    private func ask(_ file: Opened, _ token: EditSession<Vault>.Token) -> ImageDecisions.Ask {
+        { versions in
+            do {
+                return try await token.owner.asked(of: file, family: store.isFamily(file), versions: versions, firstName: DriveStore.firstName)
+            } catch {
+                if stillOn(token) { _ = sessionRefused(error) }
+                throw error
+            }
+        }
     }
 
     private func save() {
         guard phase == .editing, !saving, let target, let token = session.take(store.vault) else { return }
-        decisions.save(over: startedFrom, ask: { await now(target, token.owner) }, go: { step in if stillOn(token) { go(step) } })
+        decisions.save(over: startedFrom, ask: ask(target, token), go: { step in if stillOn(token) { go(step) } })
     }
 
     /* Save on top of `theirs`, after `attempt` met it: asked about again, with the edit the stale choices held. */
     private func saveOnTop(of theirs: String, after attempt: ImageDecisions.Attempt) {
         guard let target, let token = session.take(store.vault) else { return settled() }
-        decisions.saveOnTop(of: theirs, after: attempt, ask: { await now(target, token.owner) }, go: { step in if stillOn(token) { go(step) } })
+        decisions.saveOnTop(of: theirs, after: attempt, ask: ask(target, token), go: { step in if stillOn(token) { go(step) } })
     }
 
     private func go(_ step: ImageDecisions.Step) {

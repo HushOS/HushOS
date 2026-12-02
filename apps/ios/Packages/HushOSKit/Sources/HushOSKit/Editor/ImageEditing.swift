@@ -586,51 +586,18 @@ public struct ImageShown: Equatable, Sendable {
 }
 
 /*
- * The versions of the file written that this session knows, by id: the one it opened (`from`) and every one it saved since
- * (docs/editing-design.md, "As built: the photo's details", the table; the web's `Known`, Android's).
- */
-struct ImageKnown: Equatable, Sendable {
-    let from: String?
-    var versions: [String: ImageShown] = [:]
-
-    init(_ versionId: String?, _ shown: ImageShown) {
-        from = versionId
-        saved(versionId, shown)
-    }
-
-    mutating func saved(_ versionId: String?, _ shown: ImageShown) {
-        if let versionId { versions[versionId] = shown }
-    }
-
-    /*
-     * What a save over the version `over` would leave in the history: what every version there shows together, from the
-     * file's list as the server has it now, newest first. Those older than the one opened were there before and aren't this
-     * edit's. Any other this session doesn't know is someone else's, whatever version is current: one saved and then set
-     * aside by a restore too. No list, or one without the version the save goes over, says nothing.
-     */
-    func behind(_ listed: [String]?, over: String?) -> ImageShown {
-        guard let listed, let over, listed.contains(over) else { return .unread }
-        let left = listed.firstIndex { $0 == from }.map { listed[...$0] } ?? listed[...]
-        let shown = left.map { versions[$0] ?? .unread }
-        let alike = shown.dropFirst().reduce(shown[0].operations) { all, one in
-            Array(zip(all, one.operations).prefix { $0 == $1 }.map(\.0))
-        }
-        return ImageShown(operations: alike, location: shown.contains(where: \.location))
-    }
-}
-
-/*
  * One editing session's saves and the question each asks first (docs/editing-design.md, "Redaction"; the web's
  * edit-save.ts `savePlan`). History is no hiding place: an earlier version stays for everyone who can open the file. So a
  * redaction that a version behind the save doesn't have asks, and a shared photo's location asks of a save that removes it
- * while a version behind it may still show it (ImageKnown.behind). While the editor still writes to a HEIC, a save is a new JPEG
+ * while a version behind it may still show it (`behind`). While the editor still writes to a HEIC, a save is a new JPEG
  * beside it; once it writes to that JPEG, the same rules apply.
  */
 public struct ImageSaveState: Equatable, Sendable {
     /* The edit as last saved in this session (the image as opened before the first save). */
     public private(set) var saved = ImageEdit()
     private let hasLocation: Bool
-    private var known: ImageKnown
+    /* What the versions of the file written that this session knows show, by id: the one it opened and every one it saved since. */
+    private var known: [String: ImageShown]
     /* The file written is the HEIC opened: a save makes a new JPEG beside it. */
     public private(set) var writingHeic: Bool
     /* The file written has a video beside its picture, which a save without its details would lose: a new file never has. */
@@ -641,15 +608,26 @@ public struct ImageSaveState: Equatable, Sendable {
         writingHeic = heic
         self.motion = motion
         self.hasLocation = hasLocation
-        known = ImageKnown(versionId, ImageShown(operations: [], location: hasLocation))
+        known = [:]
+        if let versionId { known[versionId] = ImageShown(operations: [], location: hasLocation) }
     }
 
     /* Changes to save or lose: the edit isn't the one last saved. */
     public func changed(_ edit: ImageEdit) -> Bool { edit != saved }
 
-    /* Behind a save over `over`, where the server lists `versions` now. A new JPEG beside a HEIC leaves the HEIC: its name says what that shows. */
-    func behind(_ versions: [String]?, over: String?) -> ImageShown {
-        writingHeic ? known.from.flatMap { known.versions[$0] } ?? .unread : known.behind(versions, over: over)
+    /*
+     * What a save over the version `over` would leave in the history: what every version there shows together, from the file's
+     * list as the server has it now (docs/editing-design.md, "As built: the photo's details", the table; the web's `behind`,
+     * Android's). Any of them this session doesn't know may show anything, whatever version is current and however old it is.
+     * No list, or one without the version the save goes over, says nothing.
+     */
+    func behind(_ listed: [String]?, over: String?) -> ImageShown {
+        guard let listed, let over, listed.contains(over) else { return .unread }
+        let shown = listed.map { known[$0] ?? .unread }
+        let alike = shown.dropFirst().reduce(shown[0].operations) { all, one in
+            Array(zip(all, one.operations).prefix { $0 == $1 }.map(\.0))
+        }
+        return ImageShown(operations: alike, location: shown.contains(where: \.location))
     }
 
     /* Whether `edit` takes away anything a version behind it could show: only then is the server asked what is there. */
@@ -679,17 +657,15 @@ public struct ImageSaveState: Equatable, Sendable {
     /* A save of `edit` landed as `versionId` (nil when it can't be told: never known then), and the editor writes its result from here. */
     public mutating func landed(_ edit: ImageEdit, as versionId: String?, _ how: Landed) {
         saved = edit
-        let shown = ImageShown(operations: edit.operations, location: hasLocation && !edit.removeDetails)
         switch how {
-        case .version: known.saved(versionId, shown)
+        case .version: break
         case .newFile:
-            known = ImageKnown(versionId, shown)
+            known = [:]
             writingHeic = false
             motion = false
-        case .replaced(let purge):
-            known.saved(versionId, shown)
-            owesPurgeNotice = purge == .notAll || purge == .unsupported
+        case .replaced(let purge): owesPurgeNotice = purge == .notAll || purge == .unsupported
         }
+        if let versionId { known[versionId] = ImageShown(operations: edit.operations, location: hasLocation && !edit.removeDetails) }
     }
 
     /*

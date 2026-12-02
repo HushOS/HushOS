@@ -389,8 +389,8 @@ class FakeDrive : AutoCloseable {
         if (bumped) bump(node)
     }
 
-    /* The version before the newest made current again by another device, as Versions restores one: the newest stays in the history. */
-    fun restoreBefore(id: String) = synchronized(lock) { node(id).let { it.version = it.versions[1]; bump(it) } }
+    /* The version `back` from the newest made current again by another device, as Versions restores one: the newer stay in the history. */
+    fun restore(id: String, back: Int) = synchronized(lock) { node(id).let { it.version = it.versions[back]; bump(it) } }
 
     /* Another workspace this server holds (a family folder): its key and whose records it holds. */
     fun seedWorkspace(ws: String, key: ByteArray, owner: Person) = synchronized(lock) { workspaceKeys[ws] = key; owners[ws] = owner }

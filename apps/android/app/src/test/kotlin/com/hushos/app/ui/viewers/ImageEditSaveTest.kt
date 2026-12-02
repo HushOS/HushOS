@@ -212,12 +212,30 @@ class ImageEditSaveTest {
         eventually("the save over their version never asked: ${edit.status}") { edit.question != null }
         assertEquals(theirs, server.node(copy).version!!.id)
         edit.answer(ImageEditing.Answer.CANCEL)
-        server.restoreBefore(copy)
+        server.restore(copy, 1)
         val mine = server.node(copy).version!!.id
         edit.save()
         eventually("the save over the restored version never asked: ${edit.status}") { edit.question != null }
         assertNull(edit.question!!.onTopOf)
         assertEquals(mine, server.node(copy).version!!.id)
+    }
+
+    /*
+     * The photo as opened has no location, and the version before it has one, which another device restores: nothing is newer
+     * than the one opened, and the save goes on top of the older. Fails if versions from before the opening aren't looked at.
+     */
+    @Test
+    fun anOlderVersionRestoredIsAskedAbout() {
+        val bare = File("../../../e2e/fixtures/images/edit/grey.jpg").readBytes()
+        server.newVersion(photo.id, bare)
+        photo = vault.listChildren(trip).single()
+        server.linked.add(photo.id)
+        val edit = editing()
+        server.restore(photo.id, 1)
+        val restored = version()
+        edit.save()
+        eventually("the save never asked about the older version: ${edit.status} ${edit.stale}") { edit.question != null }
+        assertEquals(restored, version())
     }
 
     /* No answer is said as an incomplete one is: the confirmation never reads like a file only this person can open. */
@@ -231,19 +249,36 @@ class ImageEditSaveTest {
         assertEquals(0, refused)
     }
 
+    /* Signed out, to every request for `path`. */
+    private fun gone(path: String) {
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "GET" && segments.joinToString("/").endsWith(path)) 401 to org.json.JSONObject().put("message", "Sign in") else null
+        }
+    }
+
+    private val listed get() = synchronized(server.requests) { server.requests.count { it.endsWith("/versions") } }
+
     /* The session that asked was refused: it is told once, nothing is asked or saved. Asked under a session gone by then: nobody is. */
     @Test
     fun aRefusalEndsOnlyTheSessionThatAsked() {
-        val gone = { method: String, segments: List<String>, _: Map<String, String>, _: org.json.JSONObject ->
-            if (method == "GET" && segments.takeLast(2) == listOf("shares", "mine")) 401 to org.json.JSONObject().put("message", "Sign in") else null
-        }
         val before = version()
-        server.extraRoutes = gone
+        gone("shares/mine")
         val edit = editing()
         edit.save()
         eventually("the refusal was never said") { refused == 1 && !edit.busy }
         assertNull(edit.question)
+        // Said before anything else is asked under it, so nothing in between can lose it.
+        ended()
+        assertEquals(0, listed)
 
+        gone("/versions")
+        val second = editing()
+        second.save()
+        eventually("the refusal of the versions was never said") { refused == 2 && !second.busy }
+        assertEquals(1, listed)
+        assertNull(second.question)
+
+        gone("shares/mine")
         val late = editing()
         val answer = Held()
         late.save()
@@ -252,7 +287,7 @@ class ImageEditSaveTest {
         current = Vault(RuntimeEnvironment.getApplication(), vault.api)
         answer.letGo()
         ended()
-        assertEquals(1, refused)
+        assertEquals(2, refused)
         assertNull(late.question)
         assertEquals(before, version())
     }

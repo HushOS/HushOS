@@ -842,21 +842,18 @@ export function ImageEditor({
             const told = await deciding.current.ask(() =>
                 Promise.all([
                     audienceNow(driveClient, file).catch(() => null),
-                    // A new file leaves nothing behind it: its name says what the photo opened has.
-                    heic
-                        ? (known.current.versions.get(known.current.from ?? '') ?? UNREAD)
+                    // A HEIC's JPEG leaves nothing behind it but the HEIC, which its name speaks of.
+                    heic && startedFrom
+                        ? [{ id: startedFrom }]
                         : clientFor(file.workspaceId)
                               .versionsNow(file)
-                              .catch(() => null)
-                              .then((listed) =>
-                                  behind(known.current, listed, onTopOf ?? startedFrom),
-                              ),
+                              .catch(() => null),
                 ]),
             );
             if (told === undefined) return;
             if (!live(taken)) return endSaving(false);
-            const [who, left] = told ?? [null, UNREAD];
-            const decided = plan(left, who);
+            const [who, listed] = told ?? [null, null];
+            const decided = plan(behind(known.current, listed, onTopOf ?? startedFrom), who);
             const next = nextStep(decided, retry?.attempt ?? null);
             if (next.do === 'save') return go(decided);
             endSaving(false);

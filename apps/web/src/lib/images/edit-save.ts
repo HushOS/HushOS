@@ -33,26 +33,18 @@ export const UNREAD: Shown = { ops: [], location: true };
  * The versions of the file being written that this session knows (docs/editing-design.md, "As built: the
  * photo's details", the table): the one it was opened at, or a copy's first, and each it saved since.
  */
-export type Known = { from: string | null; versions: ReadonlyMap<string, Shown> };
+export type Known = ReadonlyMap<string, Shown>;
 
-export const knownOpened = (versionId: string | null, shown: Shown): Known => ({
-    from: versionId,
-    versions: new Map(versionId ? [[versionId, shown]] : []),
-});
+export const knownOpened = (versionId: string | null, shown: Shown): Known =>
+    new Map(versionId ? [[versionId, shown]] : []);
 
 /* `edit` saved as `versionId` of the same file, of a photo that had a location or not. */
-export function knownSaved(
+export const knownSaved = (
     known: Known,
     versionId: string | null,
     edit: Edit,
     location: boolean,
-): Known {
-    if (!versionId) return known;
-    return {
-        from: known.from,
-        versions: new Map([...known.versions, [versionId, shownBy(edit, location)]]),
-    };
-}
+): Known => new Map([...known, ...knownOpened(versionId, shownBy(edit, location))]);
 
 export const shownBy = (edit: Edit, location: boolean): Shown => ({
     ops: edit.ops,
@@ -61,10 +53,9 @@ export const shownBy = (edit: Edit, location: boolean): Shown => ({
 
 /*
  * What a save over the version `over` would leave in the history: what every version there shows
- * together, from the file's list as the server has it now, newest first. Those older than the one
- * opened were there before and aren't this edit's. Any other this session doesn't know is someone
- * else's, whatever version is current: one saved and then set aside by a restore too. No list, or one
- * without the version the save goes over, says nothing.
+ * together, from the file's list as the server has it now. Any of them this session doesn't know may
+ * show anything, whatever version is current and however old it is. No list, or one without the
+ * version the save goes over, says nothing.
  */
 export function behind(
     known: Known,
@@ -72,10 +63,8 @@ export function behind(
     over: string | null,
 ): Shown {
     if (!listed?.some((version) => version.id === over)) return UNREAD;
-    const opened = listed.findIndex((version) => version.id === known.from);
-    const left = opened < 0 ? listed : listed.slice(0, opened + 1);
-    return left
-        .map((version) => known.versions.get(version.id) ?? UNREAD)
+    return listed
+        .map((version) => known.get(version.id) ?? UNREAD)
         .reduce((all, one) => ({
             ops: all.ops.slice(0, shared(all.ops, one.ops)),
             location: all.location || one.location,

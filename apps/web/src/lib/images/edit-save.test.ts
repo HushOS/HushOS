@@ -118,10 +118,10 @@ describe('the question a save asks first', () => {
  * details"), against a file whose history knows what each version really shows: every order of five
  * steps, a step being a change to the edit, the file shared, another device saving a version with a
  * location and nothing redacted, the same and then restoring the one before it (so the current version
- * is the same again), or Save answered one way or another, on top of theirs when it comes back stale.
- * The phones run the same walk. What must never happen: a save nobody was asked about leaves an earlier
- * version, added since the opening, with what the edit removes: the location where others can open the
- * file, the redaction at all.
+ * is the same again), restoring the oldest there is (from before the opening), or Save answered one way or another, on top of
+ * theirs when it comes back stale. The phones run the same walk. What must never happen: a save nobody
+ * was asked about leaves an earlier version with what the edit removes: the location where others can
+ * open the file, the redaction at all.
  */
 describe('no save leaves behind what its edit removes with nobody asked', () => {
     const steps = [
@@ -131,19 +131,27 @@ describe('no save leaves behind what its edit removes with nobody asked', () => 
         'share',
         'theirs',
         'theirs, restored',
+        'an older one restored',
         'new file',
         'replace',
         'replace, not all deleted',
         'cancel',
     ] as const;
     type Step = (typeof steps)[number];
-    const saves = new Set<Step>(steps.slice(6));
+    const saves = new Set<Step>(steps.slice(7));
 
     /* What a walk left behind with nobody asked, or null; `asked` counts its questions. */
-    function walk(path: readonly Step[], location: boolean, seen: { asked: number }) {
+    function walk(
+        path: readonly Step[],
+        { location, older }: { location: boolean; older: boolean },
+        seen: { asked: number },
+    ) {
         let ids = 0;
-        // Newest first, as the server lists them.
-        let history = [{ id: `v${++ids}`, ...shown(location) }];
+        // Newest first, as the server lists them; `older` from before the opening, with a location.
+        let history = [
+            { id: `v${++ids}`, ...shown(location) },
+            ...(older ? [{ id: 'older', ...shown(true) }] : []),
+        ];
         let current = history[0]!.id;
         let known = knownOpened(current, shown(location));
         let startedFrom = current;
@@ -154,7 +162,8 @@ describe('no save leaves behind what its edit removes with nobody asked', () => 
             else if (step === 'redact') edit = { ...edit, ops: [...edit.ops, { ...redact }] };
             else if (step === 'undo') edit = { ...edit, ops: edit.ops.slice(0, -1) };
             else if (step === 'share') shared = true;
-            else if (step === 'theirs' || step === 'theirs, restored') {
+            else if (step === 'an older one restored') current = history.at(-1)!.id;
+            else if (step.startsWith('theirs')) {
                 history.unshift({ id: `v${++ids}`, ...shown(true) });
                 if (step === 'theirs') current = history[0]!.id;
             }
@@ -203,14 +212,18 @@ describe('no save leaves behind what its edit removes with nobody asked', () => 
         return null;
     }
 
-    test.each([true, false])('the photo opened has a location: %s', (location) => {
+    test.each([
+        { location: true, older: false },
+        { location: false, older: false },
+        { location: false, older: true },
+    ])('the photo opened has a location: $location, and an older version: $older', (opening) => {
         const seen = { asked: 0 };
         const paths = (length: number): Step[][] =>
             length === 0
                 ? [[]]
                 : paths(length - 1).flatMap((path) => steps.map((step) => [...path, step]));
         const left = paths(5).flatMap((path) => {
-            const what = walk(path, location, seen);
+            const what = walk(path, opening, seen);
             return what ? [`${what}: ${path.join(', ')}`] : [];
         });
         expect(left.slice(0, 5)).toEqual([]);
@@ -238,10 +251,9 @@ describe('no save leaves behind what its edit removes with nobody asked', () => 
         expect(asks(kept, ['kept', 'mine'], 'kept')).toBe('location');
     });
 
-    test('a version this session doesn’t know, newer than the one opened, may show anything', () => {
+    test('a version this session doesn’t know may show anything, however old it is', () => {
         expect(asks(copied, ['theirs', 'mine'])).toBe('redacted');
-        // Set aside by a restore, before the opening or since: the current version is the same again.
-        expect(asks(copied, ['mine', 'before', 'older'])).toBeNull();
+        expect(asks(copied, ['mine', 'older'])).toBe('redacted');
         // No list, or one that can't be of this file as it stands.
         expect(asks(copied, null)).toBe('redacted');
         expect(asks(copied, [])).toBe('redacted');

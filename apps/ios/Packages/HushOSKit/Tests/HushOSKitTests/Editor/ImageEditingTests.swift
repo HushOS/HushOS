@@ -597,13 +597,14 @@ extension ImageSaveState {
     private static let redactB = ImageEditOp.redact(left: 20, top: 20, width: 10, height: 10, colour: .white)
     private static let box = ImageEditOp.box(left: 5, top: 5, width: 30, height: 20, colour: .red, stroke: 2)
 
-    private enum Step: CaseIterable { case details, redact, undo, share, theirs, theirsRestored, newFile, replace, replacePartly, cancel }
+    private enum Step: CaseIterable { case details, redact, undo, share, theirs, theirsRestored, olderRestored, newFile, replace, replacePartly, cancel }
 
     /* What a walk left behind with nobody asked, or nil. */
-    private static func walk(_ path: [Step], hasLocation: Bool) -> String? {
+    private static func walk(_ path: [Step], hasLocation: Bool, older: Bool) -> String? {
         struct Old { let id: String; let location: Bool; let operations: [ImageEditOp] }
-        // Newest first, as the server lists them.
+        // Newest first, as the server lists them; `older` from before the opening, with a location.
         var history = [Old(id: "opened", location: hasLocation, operations: [])]
+        if older { history.append(Old(id: "older", location: true, operations: [])) }
         var current = "opened", startedFrom = "opened"
         var state = ImageSaveState.on(hasLocation: hasLocation)
         var edit = ImageEdit()
@@ -618,6 +619,7 @@ extension ImageSaveState {
                 redactions += 1
             case .undo: _ = edit.operations.popLast()
             case .share: shared = true
+            case .olderRestored: current = history.last!.id
             case .theirs, .theirsRestored:
                 history.insert(Old(id: id(), location: true, operations: []), at: 0)
                 if step == .theirs { current = history[0].id }
@@ -656,10 +658,10 @@ extension ImageSaveState {
      * Fails if a save nobody was asked about leaves an earlier version with what the edit removes: the location where others
      * can open the file, a redaction at all.
      */
-    @Test(arguments: [true, false]) func noSaveLeavesBehindWhatItsEditRemovesWithNobodyAsked(hasLocation: Bool) {
+    @Test(arguments: [(true, false), (false, false), (false, true)]) func noSaveLeavesBehindWhatItsEditRemovesWithNobodyAsked(hasLocation: Bool, older: Bool) {
         var paths: [[Step]] = [[]]
         for _ in 0..<5 { paths = paths.flatMap { path in Step.allCases.map { path + [$0] } } }
-        let left = paths.lazy.compactMap { path in Self.walk(path, hasLocation: hasLocation).map { "\($0): \(path)" } }.prefix(5)
+        let left = paths.lazy.compactMap { path in Self.walk(path, hasLocation: hasLocation, older: older).map { "\($0): \(path)" } }.prefix(5)
         #expect(Array(left) == [])
     }
 
@@ -690,17 +692,15 @@ extension ImageSaveState {
     }
 
     /*
-     * A version newer than the one opened that this session didn't save may show anything, whichever is current: one set
-     * aside by a restore too. Those from before the opening aren't this edit's. No list, or one without the version the save
-     * goes over, says nothing.
+     * A version this session neither opened nor saved may show anything, whichever is current and however old it is. No list,
+     * or one without the version the save goes over, says nothing.
      */
     @Test func aVersionThisSessionDoesNotKnowIsAskedAbout() {
         let edit = ImageEdit([Self.redactA], removeDetails: true)
         var state = ImageSaveState.on()
         state.landed(edit, as: "mine", .newFile)
         #expect(state.plan(edit, shared: true, over: ["mine"]) == .version)
-        #expect(state.plan(edit, shared: true, over: ["mine", "before", "older"]) == .version)
-        for versions in [["theirs", "mine"], [], nil, ["theirs"]] as [[String]?] {
+        for versions in [["theirs", "mine"], ["mine", "older"], [], nil, ["theirs"]] as [[String]?] {
             #expect(state.plan(edit, shared: true, behind: state.behind(versions, over: "mine")) == .ask(.redaction))
         }
         // Landed, but the save's version can't be told: not known either.

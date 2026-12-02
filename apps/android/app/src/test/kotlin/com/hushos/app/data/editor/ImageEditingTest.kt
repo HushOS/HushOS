@@ -80,18 +80,19 @@ class ImageEditingTest {
 
     /* What a save over `over` asks, where the server lists `versions` (newest first). */
     private fun ImageEditing.SaveRecord.asks(edit: PictureEdit, versions: List<String>?, over: String? = versions?.firstOrNull(), shared: Boolean = true) =
-        ask(edit, behind(ImageEditing.Kind.JPEG, versions, over), shared)
+        ask(edit, behind(versions, over), shared)
 
-    private enum class Step { DETAILS, REDACT, UNDO, SHARE, THEIRS, THEIRS_RESTORED, NEW_FILE, REPLACE, REPLACE_PARTLY, CANCEL }
+    private enum class Step { DETAILS, REDACT, UNDO, SHARE, THEIRS, THEIRS_RESTORED, OLDER_RESTORED, NEW_FILE, REPLACE, REPLACE_PARTLY, CANCEL }
 
     private class Old(val id: String, val location: Boolean, val operations: List<ImageEditOp>)
 
     /* What a walk left behind with nobody asked, or null. */
-    private fun walk(path: List<Step>, location: Boolean): String? {
+    private fun walk(path: List<Step>, location: Boolean, older: Boolean): String? {
         var ids = 0
         fun id() = "v${ids++}"
-        // Newest first, as the server lists them.
+        // Newest first, as the server lists them; `older` from before the opening, with a location.
         val history = mutableListOf(Old(id(), location, emptyList()))
+        if (older) history += Old("older", true, emptyList())
         var current = history[0].id
         var startedFrom = current
         var record = ImageEditing.SaveRecord(current, location)
@@ -104,6 +105,7 @@ class ImageEditingTest {
                 Step.REDACT -> edit = edit.copy(operations = edit.operations + ImageEditOp.Redact(redactions++, 0u, 4u, 4u, EditColour.BLACK))
                 Step.UNDO -> edit = edit.copy(operations = edit.operations.dropLast(1))
                 Step.SHARE -> shared = true
+                Step.OLDER_RESTORED -> current = history.last().id
                 Step.THEIRS, Step.THEIRS_RESTORED -> {
                     history.add(0, Old(id(), true, emptyList()))
                     if (step == Step.THEIRS) current = history[0].id
@@ -144,8 +146,8 @@ class ImageEditingTest {
     @Test fun noSaveLeavesBehindWhatItsEditRemovesWithNobodyAsked() {
         fun paths(length: Int): List<List<Step>> = if (length == 0) listOf(emptyList()) else paths(length - 1).flatMap { path -> Step.entries.map { path + it } }
         val all = paths(5)
-        for (location in listOf(true, false)) {
-            val left = all.mapNotNull { path -> walk(path, location)?.let { "$it: $path" } }
+        for ((location, older) in listOf(true to false, false to false, false to true)) {
+            val left = all.mapNotNull { path -> walk(path, location, older)?.let { "$it: $path" } }
             assertEquals(emptyList<String>(), left.take(5))
         }
     }
@@ -173,20 +175,18 @@ class ImageEditingTest {
         assertEquals(EditedMark.NO_LOCATION, opened.asks(alone, listOf("opened")))
         for ((shared, mark) in listOf(true to EditedMark.NO_LOCATION, false to EditedMark.NONE))
             assertEquals(ImageEditing.SaveMode.NewFile(mark),
-                ImageEditing.mode(ImageEditing.Kind.HEIC, alone, opened.behind(ImageEditing.Kind.HEIC, null, "opened"), shared))
+                ImageEditing.mode(ImageEditing.Kind.HEIC, alone, opened.behind(listOf("opened"), "opened"), shared))
     }
 
     /*
-     * A version newer than the one opened that this session didn't save may show anything, whichever is current: one set
-     * aside by a restore too. Those from before the opening aren't this edit's. No list, or one without the version the save
-     * goes over, says nothing.
+     * A version this session neither opened nor saved may show anything, whichever is current and however old it is. No list,
+     * or one without the version the save goes over, says nothing.
      */
     @Test fun aVersionThisSessionDoesNotKnowIsAskedAbout() {
         val edit = PictureEdit(listOf(redact), removeDetails = true)
         val mine = ImageEditing.SaveRecord("opened", hasLocation = true).after(edit, "mine", newFile = true)
         assertNull(mine.asks(edit, listOf("mine")))
-        assertNull(mine.asks(edit, listOf("mine", "before", "older")))
-        for (versions in listOf(listOf("theirs", "mine"), emptyList(), null, listOf("theirs")))
+        for (versions in listOf(listOf("theirs", "mine"), listOf("mine", "older"), emptyList(), null, listOf("theirs")))
             assertEquals("$versions", EditedMark.REDACTED, mine.asks(edit, versions, over = "mine"))
         // Landed, but the save's version can't be told: not known either.
         assertEquals(EditedMark.REDACTED, mine.after(edit, null, newFile = false).asks(edit, listOf("landed", "mine")))

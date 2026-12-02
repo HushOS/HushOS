@@ -46,7 +46,7 @@ extension OnFakeDrive {
 
         /* What the server says now: who can open the file as it lists it, and `versions`. */
         private func now(_ vault: Vault, _ file: Opened, versions: [String] = ["opened"]) -> ImageDecisions.Ask {
-            { .init(audience: (try? await vault.sharingNow(of: file, firstName: { $0.name })) ?? .unknown, versions: versions) }
+            { _ in .init(audience: try await vault.asked(of: file, family: false, versions: false, firstName: { $0.name }).audience, versions: versions) }
         }
 
         private func editor() -> ImageDecisions {
@@ -126,7 +126,7 @@ extension OnFakeDrive {
             #expect(steps == [.version(onTopOf: nil), .ask(.init(reason: .location, who: "Anyone with the link", onTopOf: "theirs"))])
             #expect(editor.list.asking == Self.removing)
             // Replace and delete was confirmed before the stale answer: its confirmation again, whoever can open it.
-            editor.saveOnTop(of: "theirs", after: .replace(.redaction), ask: { .init(audience: .init(shared: false, who: nil), versions: nil) }) { steps.append($0) }
+            editor.saveOnTop(of: "theirs", after: .replace(.redaction), ask: { _ in .init(audience: .init(shared: false, who: nil), versions: nil) }) { steps.append($0) }
             try await until { steps.count == 3 }
             #expect(steps.last == .confirm(.init(reason: .redaction, who: nil, onTopOf: "theirs")))
         }
@@ -152,6 +152,46 @@ extension OnFakeDrive {
             try await until { steps.count == 3 }
             let who = "Anyone with the link"
             #expect(steps == [.version(onTopOf: nil), .ask(.init(reason: .location, who: who, onTopOf: "theirs")), .ask(.init(reason: .location, who: who, onTopOf: nil))])
+        }
+
+        /* A refusal of the session, to either question: thrown, so it is ended, and the edit is let go of with nothing decided. */
+        @Test(arguments: ["mine", "versions"]) func aRefusedSessionDecidesNothing(_ path: String) async throws {
+            let server = try FakeDrive()
+            let (vault, file) = try await ready(server)
+            server.intercept = { @Sendable _, parts, _ in parts.last == path ? (401, ["message": "Sign in"]) : nil }
+            let editor = editor()
+            var steps: [ImageDecisions.Step] = []
+            var refused: [Error] = []
+            editor.save(over: "opened", ask: { versions in
+                do { return try await vault.asked(of: file, family: false, versions: versions, firstName: { $0.name }) } catch {
+                    refused.append(error)
+                    throw error
+                }
+            }) { steps.append($0) }
+            try await until { !editor.asking }
+            #expect(refused.count == 1 && refused.allSatisfy { endsSession($0, current: server.session) })
+            #expect(steps.isEmpty && !editor.list.frozen)
+        }
+
+        /* A HEIC's first save makes a new JPEG beside it: who can open it is asked for the name, its versions never. */
+        @Test func aHeicsVersionsAreNeverAskedFor() async throws {
+            let editor = ImageDecisions()
+            editor.state = .on(heic: true)
+            editor.list.remove(true)
+            var asked: [Bool] = []
+            var steps: [ImageDecisions.Step] = []
+            editor.save(over: "opened", ask: { versions in
+                asked.append(versions)
+                return .init(audience: .unknown, versions: nil)
+            }) { steps.append($0) }
+            try await until { !steps.isEmpty }
+            #expect(asked == [false] && steps == [.newFile(.noLocation)])
+            // The same photo without a location: nothing for the name to say.
+            editor.list.answered()
+            editor.state = .on(heic: true, hasLocation: false)
+            editor.save(over: "opened", ask: { _ in .init(audience: .unknown, versions: nil) }) { steps.append($0) }
+            try await until { steps.count == 2 }
+            #expect(steps.last == .newFile(.none))
         }
 
         /* No answer is possibly shared: asked, never a plain version. */

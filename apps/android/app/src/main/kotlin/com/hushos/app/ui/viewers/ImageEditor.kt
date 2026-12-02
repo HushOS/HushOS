@@ -649,27 +649,28 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         failure = null
         asking = scope.launch {
             val file = target
-            val failed = mutableListOf<Exception>()
-            suspend fun <T> now(ask: suspend () -> T): T? = try {
+            val over = onTopOf ?: startedFrom
+            suspend fun <T> now(otherwise: T, ask: suspend () -> T): T = try {
                 ask()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                failed += error
-                null
+                // A refusal of the session that asked: that session's alone to end (`refused`), never the one in use by now.
+                if (session.live(token) && sessionRefused(error)) {
+                    letGo()
+                    throw CancellationException("The session ended")
+                }
+                otherwise
             }
-            val who = now { sharing(token.owner, file) } ?: ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER)
-            val versions = now { withContext(Dispatchers.IO) { token.owner.api.versions(file.id, file.node.workspaceId) }.map { it.id } }
-            // A refusal of the session that asked: that session's alone to end (`refused`), never the one in use by now.
-            if (session.live(token) && failed.any(::sessionRefused)) {
-                letGo()
-                return@launch
-            }
+            val who = now(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER)) { sharing(token.owner, file) }
+            // A HEIC's JPEG leaves nothing behind it but the HEIC, which its name speaks of.
+            val versions = if (kind == ImageEditing.Kind.HEIC) listOfNotNull(over)
+                else now(null) { withContext(Dispatchers.IO) { token.owner.api.versions(file.id, file.node.workspaceId) }.map { it.id } }
             // Let go of meanwhile, whether or not `sharing` noticed: its answer does nothing.
             ensureActive()
             if (!session.live(token)) return@launch
             deciding = false
-            when (val mode = ImageEditing.mode(kind, edit, record.behind(kind, versions, onTopOf ?: startedFrom), who.shared)) {
+            when (val mode = ImageEditing.mode(kind, edit, record.behind(versions, over), who.shared)) {
                 // Held until answered: nothing changes the edit under the question.
                 is ImageEditing.SaveMode.Ask -> question = Question(mode, who, edit, onTopOf)
                 else -> {
