@@ -43,6 +43,8 @@ export function preloadViewers() {
                     import('@/components/drive/viewers/archive-view').then((m) =>
                         m.preloadArchive(),
                     ),
+                // A photo's details in Info: fetched with its section, it would say a photo was looked into.
+                () => import('@/components/drive/photo-details'),
                 () => import('@/lib/viewers/highlight').then((m) => m.preloadGrammars()),
                 () => import('@/lib/viewers/thumbnails').then((m) => m.preloadThumbnailer()),
             ];

@@ -36,6 +36,7 @@ fn written(info: PhotoInfo) -> Json {
         "taken": info.taken, "takenOffset": info.taken_offset, "camera": info.camera, "lens": info.lens,
         "exposure": info.exposure, "width": info.width, "height": info.height, "software": info.software,
         "author": info.author, "copyright": info.copyright, "caption": info.caption, "place": place,
+        "destination": info.destination.map(|to| json!({ "latitudeE6": to.latitude_e6, "longitudeE6": to.longitude_e6 })),
     });
     all.as_object_mut().unwrap().retain(|_, value| !value.is_null());
     all
@@ -60,6 +61,13 @@ fn reads_or_refuses_every_block_of_the_table() {
 }
 
 #[test]
+fn names_no_place_only_where_every_part_is_known() {
+    for row in table("walks") {
+        assert_eq!(written(info_of(&unhex(&row["file"]))), row["info"], "{}", row["name"]);
+    }
+}
+
+#[test]
 fn reads_a_large_photo_only_where_it_says_something() {
     for row in table("plans") {
         let name = &row["name"];
@@ -73,8 +81,8 @@ fn reads_a_large_photo_only_where_it_says_something() {
             reads.borrow_mut().push((offset, length));
             Ok(bytes[offset as usize..(offset + length) as usize].to_vec())
         };
-        let skim = skim(&read, bytes.len() as u64).unwrap();
-        assert_eq!(written(described(&skim)), row["info"], "{name}");
+        let found = look(&read, bytes.len() as u64).unwrap();
+        assert_eq!(written(described(found)), row["info"], "{name}");
         let reads = reads.into_inner();
         if row["reads"].is_null() {
             assert!(reads.iter().map(|read| read.1).sum::<u64>() <= READ_MAX, "{name}");

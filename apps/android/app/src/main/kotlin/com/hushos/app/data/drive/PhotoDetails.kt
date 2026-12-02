@@ -1,5 +1,7 @@
 package com.hushos.app.data.drive
 
+import android.content.Context
+import android.text.format.DateFormat
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.transfers.FileLocalSource
@@ -30,6 +32,9 @@ object PhotoDetails {
     const val OPEN_IN_MAPS = "Open in Maps"
     const val COPY_LOCATION = "Copy location"
     const val COPIED_LOCATION = "Location copied"
+    const val OPEN_DESTINATION_IN_MAPS = "Open destination in Maps"
+    const val COPY_DESTINATION = "Copy destination"
+    const val COPIED_DESTINATION = "Destination copied"
     const val FAILED = "Photo details couldn’t be read."
     const val NO_MAPS = "No app on this phone opens maps"
 
@@ -60,9 +65,17 @@ object PhotoDetails {
 
     /* What stands under the rows when the photo says nothing of itself: every image has a size. */
     fun empty(info: PhotoInfo, rows: List<Pair<String, String>>): String? = when {
-        info.place != PhotoPlace.None || rows.any { it.first != "Dimensions" } -> null
+        info.place != PhotoPlace.None || info.destination != null || rows.any { it.first != "Dimensions" } -> null
         rows.isEmpty() -> NONE
         else -> NO_OTHER
+    }
+
+    /* A time of day as this phone's clock writes it, 12 or 24 hours as it is set to, whatever its language would. */
+    fun clock(context: Context): (LocalDateTime) -> String {
+        val hours = if (DateFormat.is24HourFormat(context)) "Hm" else "hm"
+        val locale = context.resources.configuration.locales[0]
+        val format = DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, hours), locale)
+        return { format.format(it) }
     }
 
     /* "30 Nov 2026, 16:20 (UTC+01:00)": the photo's own local time, never this phone's, with its offset when it has one. */

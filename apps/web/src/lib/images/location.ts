@@ -99,7 +99,7 @@ export function exifBlock(bytes: Uint8Array): Uint8Array | null {
 }
 
 /* IFD0's GPS pointer (0x8825), and a directory there with at least one entry (the core's `tiff_has_gps`). */
-export function tiffHasGps(tiff: Uint8Array) {
+function tiffHasGps(tiff: Uint8Array) {
     const little = tiff[0] === 0x49 && tiff[1] === 0x49;
     const u16 = (at: number) =>
         at >= 0 && at + 2 <= tiff.length
@@ -137,7 +137,16 @@ const XMP_MARKS = [
  * names: GPS coordinates (EXIF's), a city, state or country (Photoshop's), a location (IPTC's).
  */
 const XMP_PLACES = [
-    ['http://ns.adobe.com/exif/1.0/', ['GPSLatitude', 'GPSLongitude', 'GPSAreaInformation']],
+    [
+        'http://ns.adobe.com/exif/1.0/',
+        [
+            'GPSLatitude',
+            'GPSLongitude',
+            'GPSDestLatitude',
+            'GPSDestLongitude',
+            'GPSAreaInformation',
+        ],
+    ],
     ['http://ns.adobe.com/photoshop/1.0/', ['City', 'State', 'Country']],
     ['http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/', ['Location', 'CountryCode']],
     ['http://iptc.org/std/Iptc4xmpExt/2008-02-29/', ['LocationCreated', 'LocationShown']],
@@ -154,6 +163,9 @@ function contains(haystack: Uint8Array, needle: Uint8Array) {
     return false;
 }
 
+/* Whether there is an XMP packet in `bytes` (the core's `is_xmp`). */
+export const isXmp = (bytes: Uint8Array) => XMP_MARKS.some((mark) => contains(bytes, mark));
+
 /* A local name as XMP writes a property: after a prefix (`ps:City`) or as a default-namespace element (`<City`). */
 const property = (bytes: Uint8Array, local: string) =>
     contains(bytes, bytesOf(`:${local}`)) || contains(bytes, bytesOf(`<${local}`));
@@ -162,9 +174,9 @@ const property = (bytes: Uint8Array, local: string) =>
  * An XMP packet anywhere in the file, and a place property of one of the place namespaces,
  * whatever prefix the packet bound it to (the core's `xmp_location`).
  */
-function xmpLocation(bytes: Uint8Array) {
+export function xmpLocation(bytes: Uint8Array) {
     return (
-        XMP_MARKS.some((mark) => contains(bytes, mark)) &&
+        isXmp(bytes) &&
         XMP_PLACES.some(
             ([namespace, names]) =>
                 contains(bytes, bytesOf(namespace)) && names.some((name) => property(bytes, name)),
@@ -173,7 +185,7 @@ function xmpLocation(bytes: Uint8Array) {
 }
 
 /* IPTC datasets of record 2 that name a place: content location (26, 27), city (90), sub-location (92), state (95), country (100, 101). */
-const IPTC_PLACES = new Set([26, 27, 90, 92, 95, 100, 101]);
+export const IPTC_PLACES = new Set([26, 27, 90, 92, 95, 100, 101]);
 
 export function iptcPlace(records: Uint8Array) {
     let at = 0;
@@ -260,7 +272,7 @@ export function pngUnreadMetadata(bytes: Uint8Array) {
 }
 
 /* The places besides EXIF a location may be in: XMP, a JPEG's IPTC, a PNG's text this doesn't read. */
-export const locationBesideExif = (bytes: Uint8Array) =>
+const locationBesideExif = (bytes: Uint8Array) =>
     xmpLocation(bytes) || jpegIptcLocation(bytes) || pngUnreadMetadata(bytes);
 
 export function hasLocation(bytes: Uint8Array) {

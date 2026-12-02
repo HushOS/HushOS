@@ -77,8 +77,9 @@ struct PhotoDetailsView: View {
                         Text("Location").foregroundStyle(Alpine.ink)
                     }
                     .alpineRow()
-                case .at(let latitude, let longitude): place(latitude, longitude).alpineRow()
+                case .at(let latitude, let longitude): place("Location", latitude, longitude).alpineRow()
                 }
+                if let to = info.destination { place("Destination", to.latitudeE6, to.longitudeE6).alpineRow() }
             } footer: {
                 if let empty { Text(empty) }
             }
@@ -87,22 +88,23 @@ struct PhotoDetailsView: View {
         .alpineGrouped()
     }
 
-    private func place(_ latitude: Int32, _ longitude: Int32) -> some View {
+    private func place(_ label: String, _ latitude: Int32, _ longitude: Int32) -> some View {
+        let taken = label == "Location"
         let text = photoCoordinates(latitudeE6: latitude, longitudeE6: longitude)
         return HStack(spacing: Alpine.Space.s1) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Location").foregroundStyle(Alpine.ink)
+                Text(label).foregroundStyle(Alpine.ink)
                 Text(text).foregroundStyle(Alpine.inkMuted).textSelection(.enabled)
             }
             Spacer(minLength: 0)
             Button {
                 UIPasteboard.general.string = text
-                store.notify(PhotoDetails.copiedLocation)
+                store.notify(taken ? PhotoDetails.copiedLocation : PhotoDetails.copiedDestination)
             } label: { Image(systemName: "doc.on.doc").frame(width: 44, height: 44) }
-                .accessibilityLabel(PhotoDetails.copyLocation)
+                .accessibilityLabel(taken ? PhotoDetails.copyLocation : PhotoDetails.copyDestination)
             if let address = PhotoDetails.mapsAddress(latitudeE6: latitude, longitudeE6: longitude) {
                 Button { openURL(address) } label: { Image(systemName: "map").frame(width: 44, height: 44) }
-                    .accessibilityLabel(PhotoDetails.openInMaps)
+                    .accessibilityLabel(taken ? PhotoDetails.openInMaps : PhotoDetails.openDestinationInMaps)
             }
         }
         .buttonStyle(.borderless)

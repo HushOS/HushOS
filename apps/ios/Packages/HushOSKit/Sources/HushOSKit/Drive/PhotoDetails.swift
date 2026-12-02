@@ -15,6 +15,9 @@ public enum PhotoDetails {
     public static let openInMaps = "Open in Maps"
     public static let copyLocation = "Copy location"
     public static let copiedLocation = "Location copied"
+    public static let openDestinationInMaps = "Open destination in Maps"
+    public static let copyDestination = "Copy destination"
+    public static let copiedDestination = "Destination copied"
 
     private static let types: Set<String> = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]
     private static let extensions: Set<String> = ["jpg", "jpeg", "jpe", "png", "webp", "heic", "heif"]
@@ -45,7 +48,7 @@ public enum PhotoDetails {
 
     /* What stands under the rows when the photo says nothing of itself: every image has a size. */
     public static func empty(_ info: PhotoInfo, rows: [Row]) -> String? {
-        guard info.place == .none, rows.allSatisfy({ $0.label == "Dimensions" }) else { return nil }
+        guard info.place == .none, info.destination == nil, rows.allSatisfy({ $0.label == "Dimensions" }) else { return nil }
         return rows.isEmpty ? none : noOther
     }
 

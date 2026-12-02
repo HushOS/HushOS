@@ -191,17 +191,31 @@ function detailBlocks() {
             const tiff = Buffer.from(row.tiff, 'hex');
             const head = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0, 0]);
             head.writeUInt16BE(tiff.length + 8, 4);
-            return new Uint8Array(Buffer.concat([head, Buffer.from('Exif\0\0'), tiff]));
+            return new Uint8Array(
+                Buffer.concat([head, Buffer.from('Exif\0\0'), tiff, Buffer.of(0xff, 0xd9)]),
+            );
         });
 }
+/* info.json's small files of each kind, made of every part that is known and some that aren't. */
+const walks = () =>
+    (
+        JSON.parse(readFileSync(join(editFixtures, '../info/info.json'), 'utf8')) as {
+            walks: { file: string }[];
+        }
+    ).walks.map((row) => new Uint8Array(Buffer.from(row.file, 'hex')));
 const seeds = {
-    location: () => [...imageFiles(editFixtures), ...imageFiles(join(editFixtures, 'location'))],
+    location: () => [
+        ...imageFiles(editFixtures),
+        ...imageFiles(join(editFixtures, 'location')),
+        ...walks(),
+    ],
     details: () => [
         ...imageFiles(join(editFixtures, 'details')),
         ...imageFiles(join(editFixtures, '../info')),
         new Uint8Array(readFileSync(join(editFixtures, 'photo.heic'))),
         new Uint8Array(readFileSync(fixture)),
         ...detailBlocks(),
+        ...walks(),
     ],
     heif: () => [
         new Uint8Array(readFileSync(fixture)),

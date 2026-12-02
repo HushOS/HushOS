@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
+import android.provider.Settings
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.drive.DriveApi
@@ -16,6 +17,7 @@ import com.hushos.app.data.vault.Vault
 import com.hushos.app.ui.drive.openMap
 import com.hushos.core.PhotoInfo
 import com.hushos.core.PhotoPlace
+import com.hushos.core.PhotoPoint
 import com.hushos.core.RunControl
 import com.hushos.core.photoMapAddress
 import com.hushos.core.toolWatchdogMillis
@@ -33,6 +35,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
+import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
@@ -111,13 +114,26 @@ class PhotoDetailsTest {
 
     @Test
     fun saysWhenAPhotoSaysNothing() {
-        val bare = PhotoInfo(null, null, null, null, null, 96u, 64u, null, null, null, null, PhotoPlace.None)
+        val bare = PhotoInfo(null, null, null, null, null, 96u, 64u, null, null, null, null, PhotoPlace.None, null)
         assertEquals(PhotoDetails.NO_OTHER, PhotoDetails.empty(bare, PhotoDetails.rows(bare, clock)))
         val nothing = bare.copy(width = null)
         assertEquals(PhotoDetails.NONE, PhotoDetails.empty(nothing, PhotoDetails.rows(nothing, clock)))
         // A place it can't read is something said: never "No photo details".
         val unread = bare.copy(place = PhotoPlace.Unread)
         assertNull(PhotoDetails.empty(unread, PhotoDetails.rows(unread, clock)))
+        val going = bare.copy(destination = PhotoPoint(51_507_361, -127_500))
+        assertNull(PhotoDetails.empty(going, PhotoDetails.rows(going, clock)))
+    }
+
+    /* The phone's own clock setting, over what its language would write. */
+    @Test
+    @Config(qualifiers = "en-rUS")
+    fun theTimeFollowsThePhonesTwelveOrTwentyFourHours() {
+        val taken = LocalDateTime.of(2026, 11, 30, 16, 20)
+        Settings.System.putString(context.contentResolver, Settings.System.TIME_12_24, "24")
+        assertEquals("16:20", PhotoDetails.clock(context)(taken))
+        Settings.System.putString(context.contentResolver, Settings.System.TIME_12_24, "12")
+        assertTrue(PhotoDetails.clock(context)(taken), PhotoDetails.clock(context)(taken).matches(Regex("4:20\\s[AaPp][Mm]")))
     }
 
     @Test

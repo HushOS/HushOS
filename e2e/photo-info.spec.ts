@@ -1,13 +1,25 @@
 import { join } from 'node:path';
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
-import { appModule, grip, newContext, registerAccount, rightClick } from './helpers';
+import {
+    addContact,
+    appModule,
+    grip,
+    newContext,
+    newPage,
+    PASSWORD,
+    registerAccount,
+    rightClick,
+    scriptsDuring,
+    shareWith,
+} from './helpers';
 
 /*
  * Photo details in Info (docs/editing-design.md, "As built: photo details in Info"): a folded section
  * that fetches nothing until it is opened and then shows what the photo says of itself, a place it
  * can't read said so rather than left out; Open in Maps is a plain link whose address is the point and
  * nothing else, and no map host hears anything before it is pressed; the viewer opens the same Info
- * from its menu; a photo saved without its details has none.
+ * from its menu, a photo shared with someone too; an account locked while a photo is read shows nothing of
+ * it; a photo saved without its details has none.
  */
 
 test.describe.configure({ mode: 'serial' });
@@ -44,7 +56,7 @@ const fetched = () => asked.filter((address) => /\/ws\/[\w-]+\/[\w-]+\?/.test(ad
 
 test.beforeAll(async ({ browser }) => {
     test.setTimeout(180_000);
-    context = await newContext(browser, { permissions: ['clipboard-read', 'clipboard-write'] });
+    context = await newContext(browser);
     page = await context.newPage();
     context.on('request', (request) => asked.push(request.url()));
     await registerAccount(page);
@@ -80,13 +92,21 @@ test('nothing is fetched for it until it is opened, then it says what the photo 
         await page.waitForTimeout(2_000);
         expect(fetched()).toBe(before);
     }).toPass({ timeout: 60_000 });
+    // Its code came with the viewers', whatever is in the drive: opening it asks for none, which would
+    // say that a photo was looked into.
+    await expect(page.locator('html[data-viewers-preloaded="true"]')).toHaveCount(1, {
+        timeout: 120_000,
+    });
     expect(
-        asked.filter((address) => appModule('photo-details').test(new URL(address).pathname)),
-    ).toEqual([]);
+        asked.some((address) => appModule('photo-details').test(new URL(address).pathname)),
+    ).toBe(true);
 
     known = hosts();
-    await summary(panel()).click();
-    await expect(section(panel())).toContainText('Camera');
+    const scripts = await scriptsDuring(page, async () => {
+        await summary(panel()).click();
+        await expect(section(panel())).toContainText('Camera');
+    });
+    expect([...scripts]).toEqual([]);
     expect(fetched()).toBeGreaterThan(before);
     expect(await rows(panel())).toEqual({
         Taken: expect.stringMatching(/^30 Nov 2026, (16:20|4:20\sPM) \(UTC\+01:00\)$/),
@@ -102,11 +122,19 @@ test('nothing is fetched for it until it is opened, then it says what the photo 
     });
 });
 
-test('Open in Maps is a plain link to the point, and no map hears of it before it is pressed', async () => {
+test('Open in Maps is a plain link to the point, and no map hears of it before it is pressed', async ({
+    browserName,
+}) => {
     const link = section(panel()).getByRole('link', { name: 'Open in Maps' });
     await expect(link).toHaveAttribute('href', MAP);
+    // WebKit can't grant clipboard permissions: what was copied is read back where it can be.
+    const reads = browserName !== 'webkit';
+    if (reads) await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await section(panel()).getByRole('button', { name: 'Copy location' }).click();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('51.507361, -0.127500');
+    if (reads)
+        expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+            '51.507361, -0.127500',
+        );
     await link.hover();
     await expect(page.getByText('Open in Maps (openstreetmap.org)')).toBeVisible();
     // The app and the store, as before the section was opened, and nobody else.
@@ -155,6 +183,39 @@ test('a read that fails says why, and Try again reads it', async () => {
     await expect(section(panel())).toContainText('HushCanaryCam', { timeout: 60_000 });
 });
 
+test('an account locked while a photo is being read shows nothing of it, then or after the unlock', async () => {
+    await openInfo('camera.jpg');
+    const held = Promise.withResolvers<void>();
+    const asking = page.waitForRequest('**/api/drive/versions/*/url*');
+    await page.route('**/api/drive/versions/*/url*', async (route) => {
+        await held.promise;
+        await route.continue().catch(() => {});
+    });
+    const failures: string[] = [];
+    page.on('pageerror', (error) => failures.push(error.message));
+    await summary(panel()).click();
+    await asking;
+    await expect(section(panel())).toContainText('Reading photo details');
+    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page.getByRole('menuitem', { name: 'Lock on this browser' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Lock', exact: true }).click();
+    await expect(
+        page.getByRole('heading', { level: 1, name: 'HushOS is locked here' }),
+    ).toBeVisible();
+    // The answer comes now: to nobody.
+    held.resolve();
+    await page.unroute('**/api/drive/versions/*/url*');
+    const before = fetched();
+    await page.waitForTimeout(1_000);
+    expect(fetched()).toBe(before);
+    expect(await page.locator('html').textContent()).not.toContain('HushCanaryCam');
+    await page.locator('input[autocomplete=current-password]').fill(PASSWORD);
+    await page.locator('input[autocomplete=current-password]').press('Enter');
+    await expect(row('camera.jpg')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('HushCanaryCam')).toHaveCount(0);
+    expect(failures).toEqual([]);
+});
+
 test('the viewer’s menu opens the same Info over it, and a photo saved without its details has none', async () => {
     await page.keyboard.press('Escape');
     await rightClick(row('camera.jpg'), grip);
@@ -182,4 +243,33 @@ test('the viewer’s menu opens the same Info over it, and a photo saved without
     await summary(panel()).click();
     await expect(section(panel())).toContainText('No other photo details.', { timeout: 60_000 });
     expect(await rows(panel())).toEqual({ Dimensions: '192 × 128' });
+});
+
+test('a photo opened from Shared with me has Info in its viewer too', async ({ browser }) => {
+    test.setTimeout(180_000);
+    const guest = await newPage(browser);
+    const { email } = await registerAccount(guest);
+    await page.goto('/app/contacts');
+    await addContact(page, email);
+    await page.goto('/app/drive');
+    await rightClick(row('xmp-gps.jpg'), grip);
+    await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+    await shareWith(page, /E2E Tester/);
+    await expect(page.locator('[data-slot=dialog-content]')).toContainText('Can view', {
+        timeout: 60_000,
+    });
+    await guest.goto('/app/shared');
+    await guest
+        .locator('[data-shared="xmp-gps.jpg"]')
+        .getByRole('button', { name: 'xmp-gps.jpg', exact: true })
+        .click({ timeout: 60_000 });
+    const viewer = guest.getByRole('dialog', { name: 'xmp-gps.jpg' });
+    await viewer.getByRole('button', { name: 'More', exact: true }).click();
+    await guest.getByRole('menuitem', { name: /^Info/ }).click();
+    const info = guest.getByRole('dialog').filter({ has: guest.locator('[data-info="photo"]') });
+    await summary(info).click();
+    await expect(section(info)).toContainText('This photo may hold a location', {
+        timeout: 60_000,
+    });
+    await guest.context().close();
 });

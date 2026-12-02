@@ -177,17 +177,29 @@ function primaryProperties(
 /* A part of the file, from its first byte to past its last. */
 export type Span = readonly [start: number, end: number];
 
+export type HeifItem = {
+    type: string;
+    /*
+     * For an `Exif` or a `mime` item, the spans of the file it is in, in order: null when they can't be
+     * worked out, or are past the bound.
+     */
+    spans: Span[] | null;
+    /* A `mime` item that is an XMP packet as it is, not packed. */
+    isXmp: boolean;
+};
+
 /*
- * Where a HEIF keeps its metadata: the spans that hold the primary image's `Exif` item (the one whose
- * `cdsc` reference in `iref` names the primary item, so in a collection another picture's camera or
- * place never comes along) and every `mime` item (XMP), from `iloc`, in the file or in `idat`.
- * `bytes`: the file, or its part up to the end of `meta` (photo-info.ts reads no more at first);
- * `size`: the whole file's. `lost`: a `mime` item whose place couldn't be worked out, or past the bound.
+ * What a HEIF lists: every item, and the primary image's `Exif` (the one whose `cdsc` reference in `iref`
+ * names the primary item, so in a collection another picture's camera or place never comes along).
+ * `bytes`: the file, or its `meta` box alone (photo-info.ts reads no more at first), `from` there in the
+ * file; `size`: the whole file's, which every span lies within. `whole`: the list was read to its end,
+ * every entry of it.
  */
 export function heifMetadata(
     bytes: Uint8Array,
+    from: number,
     size: number,
-): { exif: Span[] | null; mime: Span[][]; lost: boolean } | null {
+): { items: HeifItem[]; exif: HeifItem | null; whole: boolean } | null {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const meta = boxes(bytes, view, 0, bytes.length)?.find((box) => box.type === 'meta');
     if (!meta || meta.start + 4 > meta.end) return null;
@@ -200,35 +212,102 @@ export function heifMetadata(
     const primary = new Fields(view, pitm.start + 4, pitm.end).uint(
         bytes[pitm.start] === 0 ? 2 : 4,
     );
-    const entriesStart = iinf.start + 4 + (bytes[iinf.start] === 0 ? 2 : 4);
-    if (primary === null || entriesStart > iinf.end) return null;
-    const exifItems = new Set<number>();
-    const mimeItems: number[] = [];
-    for (const infe of boxes(bytes, view, entriesStart, iinf.end) ?? []) {
-        if (infe.type !== 'infe' || infe.start + 4 > infe.end) continue;
-        const version = bytes[infe.start]!;
-        if (version < 2) continue;
+    const counted = new Fields(view, iinf.start + 4, iinf.end);
+    const listed = counted.uint(bytes[iinf.start] === 0 ? 2 : 4);
+    if (primary === null || listed === null) return null;
+    const idat = find('idat');
+    const entries = boxes(bytes, view, counted.at, iinf.end);
+    let whole = entries?.length === listed;
+    const items: (HeifItem & { id: number })[] = [];
+    for (const infe of entries ?? []) {
+        // A full box: one that doesn't hold its fields names no item.
+        const version = infe.start + 4 > infe.end ? 0 : bytes[infe.start]!;
         const fields = new Fields(view, infe.start + 4, infe.end);
         const id = fields.uint(version === 2 ? 2 : 4);
-        if (id === null || fields.uint(2) === null || fields.at + 4 > infe.end) continue;
-        const type = String.fromCharCode(...bytes.subarray(fields.at, fields.at + 4));
-        if (type === 'Exif') exifItems.add(id);
-        else if (type === 'mime') mimeItems.push(id);
+        if (
+            infe.type !== 'infe' ||
+            version < 2 ||
+            id === null ||
+            fields.uint(2) === null ||
+            fields.at + 4 > infe.end
+        ) {
+            whole = false;
+            continue;
+        }
+        const rest = bytes.subarray(fields.at, infe.end);
+        const type = latin1(rest.subarray(0, 4));
+        // Its name, its type and how it is packed, each to its NUL.
+        const [, kind, encoding] = latin1(rest.subarray(4)).split('\0');
+        items.push({
+            id,
+            type,
+            spans:
+                type === 'Exif' || type === 'mime'
+                    ? itemSpans(bytes, view, iloc, idat, id, from, size)
+                    : null,
+            isXmp: kind === 'application/rdf+xml' && !encoding,
+        });
     }
-    const idat = find('idat');
-    const spans = (id: number) => itemSpans(bytes, view, iloc, idat, id, size);
-    const exifId = describing(bytes, view, inner, exifItems, primary);
-    const mime = mimeItems.map(spans);
-    return {
-        exif: exifId === null ? null : spans(exifId),
-        mime: mime.filter((item) => item !== null),
-        lost: mime.includes(null),
+    const exif = items.filter((item) => item.type === 'Exif');
+    const id = describing(bytes, view, inner, new Set(exif.map((item) => item.id)), primary);
+    return { items, exif: exif.find((item) => item.id === id) ?? null, whole };
+}
+
+const latin1 = (bytes: Uint8Array) => {
+    let text = '';
+    for (const byte of bytes) text += String.fromCharCode(byte);
+    return text;
+};
+
+/* A HEIF's boxes in `meta`, and the properties of its pictures, that hold no words. */
+const PLAIN = ['hdlr', 'pitm', 'iinf', 'iloc', 'iref', 'iprp', 'idat', 'dinf', 'grpl', 'free'];
+const PROPERTIES = [
+    'hvcC',
+    'av1C',
+    'avcC',
+    'vvcC',
+    'jpgC',
+    'ispe',
+    'pixi',
+    'colr',
+    'irot',
+    'imir',
+    'clap',
+    'pasp',
+    'auxC',
+    'clli',
+    'mdcv',
+    'amve',
+    'cclv',
+    'rloc',
+    'lsel',
+    'a1lx',
+    'a1op',
+];
+
+/* Whether everything in `meta` (the box whole) is of a kind that says nothing in words. */
+export function heifBoxesKnown(meta: Uint8Array) {
+    const view = new DataView(meta.buffer, meta.byteOffset, meta.byteLength);
+    const all = (start: number, end: number, known: readonly string[]) => {
+        const found = boxes(meta, view, start, end);
+        return found?.every((box) => known.includes(box.type)) ? found : null;
     };
+    const outer = boxes(meta, view, 0, meta.length)?.[0];
+    const inner = outer && all(outer.start + 4, outer.end, PLAIN);
+    return (
+        inner?.every((iprp) => {
+            if (iprp.type !== 'iprp') return true;
+            const parts = all(iprp.start, iprp.end, ['ipco', 'ipma']);
+            return !!parts?.every(
+                (part) => part.type !== 'ipco' || all(part.start, part.end, PROPERTIES) !== null,
+            );
+        }) ?? false
+    );
 }
 
 /* The primary image's `Exif` item, as libvips's exif-data. */
 function exifBlock(bytes: Uint8Array): Uint8Array | null {
-    const spans = heifMetadata(bytes, bytes.length)?.exif;
+    const spans = heifMetadata(bytes, 0, bytes.length)?.exif?.spans;
     if (!spans) return null;
     const payload = new Uint8Array(spans.reduce((sum, [start, end]) => sum + end - start, 0));
     let written = 0;
@@ -272,13 +351,17 @@ function describing(
     return null;
 }
 
-/* The spans of the file an item's data is in, at most BLOCK_MAX of them together; null when they can't be told. */
+/*
+ * The spans of the file an item's data is in, at most BLOCK_MAX of them together; null when they can't be
+ * told. `from`: where `bytes` is in the file, `size` bytes long.
+ */
 function itemSpans(
     bytes: Uint8Array,
     view: DataView,
     iloc: Box,
     idat: Box | undefined,
     id: number,
+    from: number,
     size: number,
 ): Span[] | null {
     if (iloc.start + 4 > iloc.end) return null;
@@ -319,7 +402,8 @@ function itemSpans(
         if (itemId !== id) continue;
         // In the file (0) or in `idat` (1); a reference to another file or item is not followed.
         if (reference !== 0 || (method !== 0 && method !== 1)) return null;
-        const [origin, limit] = method === 0 ? [0, size] : idat ? [idat.start, idat.end] : [0, 0];
+        const [origin, limit] =
+            method === 0 ? [0, size] : idat ? [from + idat.start, from + idat.end] : [0, 0];
         let total = 0;
         const out: Span[] = [];
         for (const [offset, length] of parts) {

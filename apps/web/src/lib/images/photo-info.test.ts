@@ -19,6 +19,7 @@ type Point = { latitudeE6: number; longitudeE6: number };
 const table = JSON.parse(readFileSync(join(IMAGES, 'info/info.json'), 'utf8')) as {
     files: { file: string; info: Said }[];
     blocks: { name: string; tiff: string; info: Said }[];
+    walks: { name: string; file: string; info: Said }[];
     plans: {
         name: string;
         size: number;
@@ -60,6 +61,10 @@ describe('what Info says of a photo (the core holds the same: photo_info.rs)', (
         head.writeUInt16BE(block.length + 8, 4);
         const jpeg = Buffer.concat([head, Buffer.from('Exif\0\0'), block, Buffer.of(0xff, 0xd9)]);
         expect(await said(new Uint8Array(jpeg))).toEqual(info);
+    });
+
+    it.each(table.walks)('$name', async ({ file, info }) => {
+        expect(await said(new Uint8Array(Buffer.from(file, 'hex')))).toEqual(info);
     });
 
     it.each(table.plans)('read by range: $name', async ({ size, pieces, reads: plan, info }) => {

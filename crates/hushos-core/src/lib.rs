@@ -90,7 +90,7 @@ pub use tools::pdf_tools::{
     PDF_TOOLS_MAX_FILES, PDF_TOOLS_MAX_INPUT_BYTES, PDF_TOOLS_MAX_OUTPUT_BYTES, PDF_TOOLS_MAX_PAGES,
 };
 pub use tools::photo_info::{
-    photo_coordinates, photo_info, photo_info_local, photo_map_address, PhotoInfo, PhotoPlace,
+    photo_coordinates, photo_info, photo_info_local, photo_map_address, PhotoInfo, PhotoPlace, PhotoPoint,
 };
 pub use tools::table_edit::{
     table_encode, table_fits, table_formula, table_kind, table_max_rows, table_open, TableCell, TableChange,

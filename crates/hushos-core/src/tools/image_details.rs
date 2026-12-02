@@ -46,6 +46,8 @@ const fn kept(tag: u16, kind: Kind, size: u32) -> Kept {
 pub(crate) const COPYRIGHT: u16 = 0x8298;
 pub(crate) const LATITUDE: u16 = 0x02;
 pub(crate) const LONGITUDE: u16 = 0x04;
+pub(crate) const TO_LATITUDE: u16 = 0x14;
+pub(crate) const TO_LONGITUDE: u16 = 0x16;
 const EXIF_POINTER: u16 = 0x8769;
 const GPS_POINTER: u16 = 0x8825;
 
@@ -134,9 +136,9 @@ const PLACE: [Kept; 30] = [
     kept(0x11, Kind::Ratio, 1), // GPSImgDirection
     kept(0x12, Kind::Text, 64), // GPSMapDatum
     kept(0x13, Kind::Text, 8),  // GPSDestLatitudeRef
-    kept(0x14, Kind::Ratio, 3), // GPSDestLatitude
-    kept(0x15, Kind::Text, 8),  // GPSDestLongitudeRef
-    kept(0x16, Kind::Ratio, 3), // GPSDestLongitude
+    kept(TO_LATITUDE, Kind::Ratio, 3),
+    kept(0x15, Kind::Text, 8), // GPSDestLongitudeRef
+    kept(TO_LONGITUDE, Kind::Ratio, 3),
     kept(0x17, Kind::Text, 8),  // GPSDestBearingRef
     kept(0x18, Kind::Ratio, 1), // GPSDestBearing
     kept(0x19, Kind::Text, 8),  // GPSDestDistanceRef
@@ -229,8 +231,20 @@ pub(crate) struct Details {
     pub camera: Tags,
     pub place: Tags,
     pub orientation: u16,
-    /// Its GPS directory has a latitude or a longitude that isn't as the list has it, so isn't in `place`.
+    /// Something in it may name a place that isn't in `place` (`Block::place_unread`).
     pub place_unread: bool,
+}
+
+impl Default for Details {
+    fn default() -> Self {
+        Details {
+            image: Vec::new(),
+            camera: Vec::new(),
+            place: Vec::new(),
+            orientation: 1,
+            place_unread: false,
+        }
+    }
 }
 
 impl Details {
@@ -388,6 +402,43 @@ impl<'a> Block<'a> {
     }
 }
 
+impl Block<'_> {
+    /// Whether a place may be somewhere in the block besides `place`, the GPS directory's values as the
+    /// list has them: a latitude or longitude that isn't, the area's name, a tag of that directory not
+    /// known, a second directory for the first one's, a whole XMP, IPTC or Photoshop block in a tag, or
+    /// the maker's note of a Panasonic, which holds the place its travel mode was told. Any other maker's
+    /// note is taken to hold none: every camera writes one, and nothing would be without a warning.
+    fn place_unread(&self, [first, exif, gps]: [&Directory; 3], place: &Tags) -> bool {
+        let others = |tag: u16| matches!(tag, 0x02BC | 0x83BB | 0x8649 | GPS_POINTER);
+        let twice = |tag: u16| first.entries.iter().filter(|entry| entry.tag == tag).count() > 1;
+        // IFD1, the thumbnail's, and whatever it links to; a block that ends before the link has none.
+        let next = |from: &Directory| self.u32(from.end).unwrap_or(0);
+        let thumbnail = match next(first) {
+            0 => false,
+            start => self.directory(start).is_none_or(|second| {
+                next(&second) != 0 || second.entries.iter().any(|e| others(e.tag) || e.tag == EXIF_POINTER)
+            }),
+        };
+        let note = |entry: &Entry| {
+            let at = self.u32(entry.at).map_or(0, |at| at as usize);
+            entry.tag == 0x927C && self.bytes.get(at..).is_some_and(|note| note.starts_with(b"Panasonic"))
+        };
+        thumbnail
+            || twice(GPS_POINTER)
+            || twice(EXIF_POINTER)
+            || first.entries.iter().any(|entry| others(entry.tag) && entry.tag != GPS_POINTER)
+            || exif.entries.iter().any(|entry| others(entry.tag) || note(entry))
+            || gps.entries.iter().any(|entry| match entry.tag {
+                LATITUDE | LONGITUDE | TO_LATITUDE | TO_LONGITUDE => {
+                    !place.iter().any(|(tag, _)| *tag == entry.tag)
+                }
+                // How the place was found, "GPS" or "CELLID", is no place; the area's name is.
+                0x1C => true,
+                tag => tag > 0x1F,
+            })
+    }
+}
+
 fn overlap(a: &Directory, b: &Directory) -> bool {
     a.start < b.end && b.start < a.end
 }
@@ -413,9 +464,7 @@ pub(crate) fn read(tiff: &[u8]) -> Option<Details> {
         camera: block.keep(&exif, &CAMERA),
         place: block.keep(&gps, &PLACE),
     };
-    details.place_unread = gps.entries.iter().any(|entry| {
-        matches!(entry.tag, LATITUDE | LONGITUDE) && !details.place.iter().any(|(tag, _)| *tag == entry.tag)
-    });
+    details.place_unread = block.place_unread([&first, &exif, &gps], &details.place);
     // A version alone says nothing of a place.
     if details.place.iter().all(|(tag, _)| *tag == 0) {
         details.place.clear();

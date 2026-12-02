@@ -63,8 +63,6 @@ import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 
 /*
  * Photo details, opened from Info's one row and shown in Info's place (PhotoDetails): read when opened, stopped when it goes
@@ -113,33 +111,37 @@ internal fun PhotoDetailsBody(model: DriveViewModel, item: Opened, back: () -> U
 
 @Composable
 private fun Details(model: DriveViewModel, info: PhotoInfo) {
-    val rows = remember(info) { PhotoDetails.rows(info) { DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(it) } }
+    val context = LocalContext.current
+    val rows = remember(info) { PhotoDetails.rows(info, PhotoDetails.clock(context)) }
     SelectionContainer { Column { for ((label, value) in rows) Fact(label, value) } }
     when (val place = info.place) {
         is PhotoPlace.None -> {}
         is PhotoPlace.Unread -> Fact("Location", PhotoDetails.UNREAD_PLACE)
-        is PhotoPlace.At -> Place(model, place)
+        is PhotoPlace.At -> Place(model, "Location", place.latitudeE6, place.longitudeE6)
     }
+    info.destination?.let { Place(model, "Destination", it.latitudeE6, it.longitudeE6) }
     PhotoDetails.empty(info, rows)?.let { words ->
         Text(words, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted, modifier = Modifier.padding(AlpineSpace.S4))
     }
 }
 
 @Composable
-private fun Place(model: DriveViewModel, place: PhotoPlace.At) {
+private fun Place(model: DriveViewModel, label: String, latitudeE6: Int, longitudeE6: Int) {
     val context = LocalContext.current
-    val text = photoCoordinates(place.latitudeE6, place.longitudeE6)
+    val text = photoCoordinates(latitudeE6, longitudeE6)
+    val taken = label == "Location"
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = AlpineSpace.S4, end = AlpineSpace.S1), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(vertical = AlpineSpace.S2)) {
-            Text("Location", style = MaterialTheme.typography.bodyLarge)
+            Text(label, style = MaterialTheme.typography.bodyLarge)
             SelectionContainer { Text(text, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted) }
         }
-        PlaceButton(PhotoDetails.COPY_LOCATION, Icons.Outlined.ContentCopy) {
-            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Location", text))
-            model.notify(PhotoDetails.COPIED_LOCATION)
+        PlaceButton(if (taken) PhotoDetails.COPY_LOCATION else PhotoDetails.COPY_DESTINATION, Icons.Outlined.ContentCopy) {
+            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, text))
+            model.notify(if (taken) PhotoDetails.COPIED_LOCATION else PhotoDetails.COPIED_DESTINATION)
         }
-        photoMapAddress(place.latitudeE6, place.longitudeE6)?.let { address ->
-            PlaceButton(PhotoDetails.OPEN_IN_MAPS, Icons.Outlined.Map) { if (!openMap(context, address)) model.notify(PhotoDetails.NO_MAPS) }
+        photoMapAddress(latitudeE6, longitudeE6)?.let { address ->
+            val open = if (taken) PhotoDetails.OPEN_IN_MAPS else PhotoDetails.OPEN_DESTINATION_IN_MAPS
+            PlaceButton(open, Icons.Outlined.Map) { if (!openMap(context, address)) model.notify(PhotoDetails.NO_MAPS) }
         }
     }
 }

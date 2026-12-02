@@ -45,6 +45,8 @@ type Kept = readonly [tag: number, kind: 'text' | 'whole' | 'ratio' | 'byte', si
 export const COPYRIGHT = 0x8298;
 export const LATITUDE = 0x02;
 export const LONGITUDE = 0x04;
+export const TO_LATITUDE = 0x14;
+export const TO_LONGITUDE = 0x16;
 const EXIF_POINTER = 0x8769;
 const GPS_POINTER = 0x8825;
 
@@ -135,9 +137,9 @@ const PLACE: readonly Kept[] = [
     [0x11, 'ratio', 1], // GPSImgDirection
     [0x12, 'text', 64], // GPSMapDatum
     [0x13, 'text', 8], // GPSDestLatitudeRef
-    [0x14, 'ratio', 3], // GPSDestLatitude
+    [TO_LATITUDE, 'ratio', 3],
     [0x15, 'text', 8], // GPSDestLongitudeRef
-    [0x16, 'ratio', 3], // GPSDestLongitude
+    [TO_LONGITUDE, 'ratio', 3],
     [0x17, 'text', 8], // GPSDestBearingRef
     [0x18, 'ratio', 1], // GPSDestBearing
     [0x19, 'text', 8], // GPSDestDistanceRef
@@ -176,7 +178,7 @@ export type PhotoDetails = {
     camera: Value[];
     place: Value[];
     orientation: number;
-    /* Its GPS directory has a latitude or a longitude that isn't as the list has it, so isn't in `place`. */
+    /* Something in it may name a place that isn't in `place` (`Block.placeUnread`). */
     placeUnread: boolean;
 };
 
@@ -254,6 +256,52 @@ class Block {
         });
     }
 
+    /*
+     * Whether a place may be somewhere in the block besides `place`, the GPS directory's values as the
+     * list has them: a latitude or longitude that isn't, the area's name, a tag of that directory not
+     * known, a second directory for the first one's, a whole XMP, IPTC or Photoshop block in a tag, or
+     * the maker's note of a Panasonic, which holds the place its travel mode was told. Any other maker's
+     * note is taken to hold none: every camera writes one, and nothing would be without a warning.
+     */
+    placeUnread(first: Directory, exif: Directory, gps: Directory, place: readonly Value[]) {
+        const other = (entry: Entry) => [0x02bc, 0x83bb, 0x8649, GPS_POINTER].includes(entry.tag);
+        const twice = (tag: number) =>
+            first.entries.filter((entry) => entry.tag === tag).length > 1;
+        // IFD1, the thumbnail's, and whatever it links to; a block that ends before the link has none.
+        const next = ({ end }: Directory) => (end + 4 > this.bytes.length ? 0 : this.u32(end));
+        const thumbnail = () => {
+            const start = next(first);
+            if (start === 0) return false;
+            try {
+                const second = this.directory(start);
+                return (
+                    next(second) !== 0 ||
+                    second.entries.some((entry) => other(entry) || entry.tag === EXIF_POINTER)
+                );
+            } catch (error) {
+                if (error instanceof Unreadable) return true;
+                throw error;
+            }
+        };
+        const note = (entry: Entry) => {
+            const at = entry.tag === 0x927c ? this.u32(entry.at) : this.bytes.length;
+            return String.fromCharCode(...this.bytes.subarray(at, at + 9)) === 'Panasonic';
+        };
+        return (
+            thumbnail() ||
+            twice(GPS_POINTER) ||
+            twice(EXIF_POINTER) ||
+            first.entries.some((entry) => other(entry) && entry.tag !== GPS_POINTER) ||
+            exif.entries.some((entry) => other(entry) || note(entry)) ||
+            gps.entries.some(({ tag }) =>
+                [LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE].includes(tag)
+                    ? !place.some((value) => value.tag === tag)
+                    : // How the place was found, "GPS" or "CELLID", is no place; the area's name is.
+                      tag === 0x1c || tag > 0x1f,
+            )
+        );
+    }
+
     private numbers(entry: Entry, kind: 'whole' | 'ratio' | 'byte', size: number): Value | null {
         const types: readonly NumberType[] = NUMBERS[kind];
         const type = types.find((each) => each === entry.type);
@@ -325,11 +373,7 @@ export function readDetails(source: Uint8Array | null): PhotoDetails | null {
         const image = block.keep(first, IMAGE);
         const camera = block.keep(exif, CAMERA);
         let place = block.keep(gps, PLACE);
-        const placeUnread = gps.entries.some(
-            ({ tag }) =>
-                (tag === LATITUDE || tag === LONGITUDE) &&
-                !place.some((value) => value.tag === tag),
-        );
+        const placeUnread = block.placeUnread(first, exif, gps, place);
         const [stored] = block.keep(first, ORIENTATION);
         const turned =
             stored && 'numbers' in stored && stored.type === SHORT ? stored.numbers[0]! : 1;

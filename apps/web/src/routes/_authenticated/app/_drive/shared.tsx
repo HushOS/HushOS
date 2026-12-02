@@ -235,6 +235,7 @@ function WithMe() {
                 current={previewing}
                 onChange={setPreviewing}
                 onDownload={(node) => downloadNodes([node])}
+                onInfo={list.openInfo}
             />
             {list.dialogs}
         </>

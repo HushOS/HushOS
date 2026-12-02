@@ -2320,21 +2320,21 @@ fn photo_info(data: &[u8]) -> Value {
             "a text that can turn what follows it: {text:?}"
         );
     }
+    let point = |latitude_e6, longitude_e6| {
+        assert!(hushos_core::photo_map_address(latitude_e6, longitude_e6).is_some(), "a place off the earth");
+        json!({ "latitudeE6": latitude_e6, "longitudeE6": longitude_e6 })
+    };
     let place = match info.place {
         hushos_core::PhotoPlace::None => Value::Null,
         hushos_core::PhotoPlace::Unread => json!("unread"),
-        hushos_core::PhotoPlace::At { latitude_e6, longitude_e6 } => {
-            assert!(
-                hushos_core::photo_map_address(latitude_e6, longitude_e6).is_some(),
-                "a place off the earth"
-            );
-            json!({ "latitudeE6": latitude_e6, "longitudeE6": longitude_e6 })
-        }
+        hushos_core::PhotoPlace::At { latitude_e6, longitude_e6 } => point(latitude_e6, longitude_e6),
     };
+    let destination = info.destination.map(|to| point(to.latitude_e6, to.longitude_e6));
     json!({
         "taken": info.taken, "takenOffset": info.taken_offset, "camera": info.camera, "lens": info.lens,
         "exposure": info.exposure, "width": info.width, "height": info.height, "software": info.software,
         "author": info.author, "copyright": info.copyright, "caption": info.caption, "place": place,
+        "destination": destination,
     })
 }
 

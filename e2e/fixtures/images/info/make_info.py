@@ -10,9 +10,11 @@ make_details.py's), never read back through a client. info.json:
 
 - `files`: an image and what Info says of it. What it says nothing of is left out.
 - `blocks`: a TIFF structure (hex) as a small JPEG's EXIF, and what is said.
+- `walks`: a small file (hex) made of parts that are known to name no place, or with one that may, and what is
+  said: nothing of a place only where every part is known and they reach the end of the file.
 - `plans`: a large file, as its `size` and the few `pieces` of it that aren't zeros ([where, hex]), what
-  is said of it, and the `reads` ([where, how much]) that takes: never the whole of a photo. No `reads` for a file
-  made to cost more than any photo, which is let go of at 32 MiB.
+  is said of it, and the `reads` ([where, how much]) that takes: the whole of a photo only where nothing less can
+  tell that it names no place. No `reads` for a file made to cost more than any photo, let go of at 32 MiB.
 - `kinds`: which files are offered the section, by type or else by name.
 - `addresses`: a place in millionths of a degree, its coordinates as text, and the addresses a map
   opens at (null: not on the earth, so none is built).
@@ -96,6 +98,36 @@ def blocks():
     ]
     for name, gps, said in seconds:
         row(name, gps=gps, said={"place": said} if said else {})
+
+    # A place that isn't where it was taken: where it was going, or an area's name.
+    unread = {"place": "unread"}
+    to = lambda north, east: [(tag + 0x12, kind, value) for tag, kind, value in place(north, east, b"N\0", b"W\0")]
+    clock = (0x07, RATIONAL, (15, 1, 20, 1, 5, 1))
+    south = {"latitudeE6": -51507361, "longitudeE6": -127500}
+    row("only where it was going", gps=to(*here), said={"destination": LONDON})
+    row("where it was taken, and going", gps=place(*here, b"S\0", b"W\0") + to(*here), said={"place": south, "destination": LONDON})
+    row("a destination that can't be read", gps=to((51, 0, 30, 1, 26, 1), here[1]), said=unread)
+    row("a destination's latitude alone", gps=to(*here)[:2], said=unread)
+    row("the way it was pointing", gps=[clock, (0x10, ASCII, b"T\0"), (0x11, RATIONAL, (90, 1)), (0x17, ASCII, b"T\0"), (0x18, RATIONAL, (90, 1))])
+    row("how a place was found, and none", gps=[(0x1B, d.UNDEFINED, b"ASCII\0\0\0GPS")])
+    row("an area's name alone", gps=[clock, (0x1C, d.UNDEFINED, b"ASCII\0\0\0Harbour")], said=unread)
+    row("a tag the GPS directory doesn't have", gps=[clock, (0x20, ASCII, b"Harbour\0")], said=unread)
+
+    # A place some other way than EXIF's own.
+    row("a whole XMP packet in a tag", [(0x02BC, d.BYTE, tuple(b"<x:xmpmeta/>"))], said=unread)
+    row("a whole IPTC block in a tag", [(0x83BB, d.UNDEFINED, b"\x1c\2\x5a\0\4Nice")], said=unread)
+    row("a camera maker's own note", camera=[(0x927C, d.UNDEFINED, b"Apple iOS\0\0\1MM")])
+    row("a Panasonic's, which names the place it was told", camera=[(0x927C, d.UNDEFINED, b"Panasonic\0\0\0")], said=unread)
+    upright = [(0x0112, SHORT, (1,))]
+    for name, entry, said in (
+        ("a thumbnail's directory", (0x0103, SHORT, (6,)), {}),
+        ("a place in the thumbnail's directory", (0x8825, LONG, (8,)), unread),
+    ):
+        tiff = d.directory("<", 8, upright, next_ifd=26) + d.directory("<", 26, [entry])
+        rows.append({"name": name, "tiff": (b"II*\0" + struct.pack("<I", 8) + tiff).hex(), "info": said})
+    cut = b"II*\0" + struct.pack("<I", 8) + d.directory("<", 8, upright, next_ifd=9999)
+    rows.append({"name": "a link past the block", "tiff": cut.hex(), "info": unread})
+    rows.append({"name": "a directory past the block", "tiff": (b"II*\0" + struct.pack("<I", 9999)).hex(), "info": unread})
 
     # When.
     def when(name, value, said=None, offset=None, tag=0x9003):
@@ -221,9 +253,217 @@ def files():
 K, M = 1024, 1024 * 1024
 WINDOW = 256 * K
 
+RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+DC = "http://purl.org/dc/elements/1.1/"
+
+
+def xmp(said="", **spaces):
+    """A packet that says `said`, its properties in `spaces`."""
+    spaces = "".join(f' xmlns:{name}="{address}"' for name, address in {"rdf": RDF, **spaces}.items())
+    return f'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF{spaces}><rdf:Description{said}/></rdf:RDF></x:xmpmeta>'.encode()
+
+
+XMP_PLAIN = xmp(' dc:format="image/jpeg"', dc=DC)
+XMP_GPS = xmp(' exif:GPSLatitude="51,30.44N"', exif="http://ns.adobe.com/exif/1.0/")
+
+
+def segment(marker, body):
+    return bytes([0xFF, marker]) + struct.pack(">H", 2 + len(body)) + body
+
+
+FRAME = segment(0xC0, struct.pack(">BHHB", 8, 30, 40, 1) + b"\1\x11\0")
+SCAN = segment(0xDA, b"\1\1\0\0\x3f\0")
+PNG_HEAD = b"\x89PNG\r\n\x1a\n" + d.png_chunk(b"IHDR", struct.pack(">IIBBBBB", 40, 30, 8, 2, 0, 0, 0))
+IEND = d.png_chunk(b"IEND", b"")
+
+
+def riff(*chunks):
+    body = b"WEBP" + b"".join(chunks)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def part(kind, body, length=None):
+    length = len(body) if length is None else length
+    return kind + struct.pack("<I", length) + body + b"\0" * (len(body) & 1)
+
+
+CANVAS = part(b"VP8X", b"\x08\0\0\0" + struct.pack("<I", 39)[:3] + struct.pack("<I", 29)[:3])
+
+
+def heif(items=(), boxes=b"", properties=b"", own=2, listed=None):
+    """
+    One 40 by 30 image, shown on its side, and `items` from 2 on: (kind, what follows it, its parts), each
+    part in the file in the order of its number, (number, bytes). Item `own` is said to describe the image.
+    """
+    ftyp = box(b"ftyp", b"heic\0\0\0\0mif1heic")
+    infe = lambda item, kind, words: box(b"infe", struct.pack(">IHH", 2 << 24, item, 0) + kind + b"\0" + words)
+    entries = infe(1, b"hvc1", b"") + b"".join(infe(i, kind, words) for i, (kind, words, _) in enumerate(items, 2))
+
+    def laid(start):
+        at, where = start, {}
+        for number, item, index, body in sorted((n, i, p, b) for i, (_, _, parts) in enumerate(items) for p, (n, b) in enumerate(parts)):
+            where[item, index] = (at, len(body))
+            at += len(body)
+        iloc = struct.pack(">HHH", 1, 0, 1) + struct.pack(">II", start, 0)
+        for i, (_, _, parts) in enumerate(items):
+            iloc += struct.pack(">HHH", i + 2, 0, len(parts)) + b"".join(struct.pack(">II", *where[i, p]) for p in range(len(parts)))
+        return box(
+            b"meta",
+            bytes(4)
+            + box(b"pitm", struct.pack(">IH", 0, 1))
+            + box(b"iinf", struct.pack(">IH", 0, listed or 1 + len(items)) + entries)
+            + box(b"iref", bytes(4) + box(b"cdsc", struct.pack(">HHH", own, 1, 1)))
+            + box(
+                b"iprp",
+                box(b"ipco", box(b"ispe", struct.pack(">III", 0, 40, 30)) + box(b"irot", b"\1") + properties)
+                + box(b"ipma", struct.pack(">IIHBBB", 0, 1, 1, 2, 1, 2)),
+            )
+            + box(b"iloc", struct.pack(">IHH", 0, 0x4400, 1 + len(items)) + iloc),
+        )
+
+    start = len(ftyp) + len(laid(0)) + len(boxes) + 8
+    media = b"".join(body for _, body in sorted((n, b) for _, _, parts in items for n, b in parts))
+    return ftyp + laid(start) + boxes + box(b"mdat", media)
+
 
 def box(kind, body):
     return struct.pack(">I", 8 + len(body)) + kind + body
+
+
+def walks():
+    rows = []
+    shown, unread = {"width": 40, "height": 30}, {"width": 40, "height": 30, "place": "unread"}
+
+    def row(name, data, said=shown):
+        rows.append({"name": name, "file": data.hex(), "info": said})
+
+    there = d.block("<", [], None, place((51, 1, 30, 1, 2650, 100), (0, 1, 7, 1, 3900, 100), east=b"W\0"))
+    nowhere = d.block("<", [(0x010F, ASCII, b"Apple\0")])
+
+    # JPEG.
+    exif = lambda tiff: segment(0xE1, b"Exif\0\0" + tiff)
+    packet = lambda body: segment(0xE1, b"http://ns.adobe.com/xap/1.0/\0" + body)
+    pixels = b"\x12\xff\0\x34\xff\xd0\x56\xff\xff"
+    jpeg = lambda *parts, frame=FRAME: b"\xff\xd8" + b"".join(parts) + frame + SCAN + pixels + b"\xff\xd9"
+    resource = lambda number, body: b"8BIM" + struct.pack(">HHI", number, 0, len(body)) + body + b"\0" * (len(body) & 1)
+    photoshop = lambda *all: segment(0xED, b"Photoshop 3.0\0" + b"".join(all))
+    iptc = lambda dataset, body: struct.pack(">BBBH", 0x1C, 2, dataset, len(body)) + body
+    plain = [
+        segment(0xE0, b"JFIF\0\1\1\0\0\1\0\1\0\0"), packet(XMP_PLAIN), segment(0xE2, b"ICC_PROFILE\0\1\1profile"), segment(0xE2, b"MPF\0MM"),
+        segment(0xE2, b"urn:iso:std:iso:ts:21496:-1\0"), segment(0xEC, b"Ducky\0\1\0\4\0\0\0\x3c"), segment(0xEE, b"Adobe\0\x64\0\0\0\0\1"),
+        photoshop(resource(0x03ED, b"\0\x48"), resource(0x0404, iptc(5, b"Title") + iptc(120, b"Caption") + b"\0")),
+        segment(0xFE, b"Made with a camera"), segment(0xDB, bytes(65)), segment(0xC4, bytes(17)), segment(0xDD, b"\0\4"),
+    ]
+    row("a JPEG of parts that say nothing of a place", jpeg(*plain))
+    row("a JPEG without any", jpeg())
+    row("zeros after its end", jpeg() + bytes(99))
+    row("a picture after it, with its own XMP", jpeg() + jpeg(packet(XMP_PLAIN)))
+    row("a picture after it, with its own camera", jpeg() + jpeg(exif(nowhere)))
+    row("a picture after it, with a place", jpeg() + jpeg(exif(there)), unread)
+    row("a video after it", jpeg() + box(b"ftyp", b"mp42"), unread)
+    row("a few bytes after it", jpeg() + b"\0\0SEFT", unread)
+    row("cut in its pixels", jpeg()[:-2], unread)
+    row("cut before them", b"\xff\xd8" + FRAME, unread)
+    for marker, body in ((0xE4, b"SEC\0"), (0xEB, b"JP\0\1\0\0\0\1jumb"), (0xE1, b"PIC\0"), (0xE2, b"FPXR\0"), (0xED, b"Photoshop 4.0\0"), (0xF0, b"")):
+        row(f"a segment it doesn't know: {marker:X}, {body.split(bytes(1))[0].decode()}", jpeg(segment(marker, body)), unread)
+    row("a second EXIF block with a place", jpeg(exif(nowhere), exif(there)), unread | {"camera": "Apple"})
+    row("EXIF that isn't any", jpeg(segment(0xE1, b"Exif\0\0not a block")), unread)
+    row("a segment past the end", b"\xff\xd8" + FRAME + b"\xff\xe1\xff\xff", unread)
+
+    # XMP, the same in every kind of file.
+    row("XMP with coordinates", jpeg(packet(XMP_GPS)), unread)
+    row("XMP with a destination", jpeg(packet(xmp(' e:GPSDestLatitude="51,30.44N"', e="http://ns.adobe.com/exif/1.0/"))), unread)
+    row("XMP in a namespace it doesn't know", jpeg(packet(xmp(' drone:Lat="51.5"', drone="http://www.dji.com/drone-dji/1.0/"))), unread)
+    row("XMP with a namespace in single quotes", jpeg(packet(XMP_PLAIN.replace(b'"http://purl.org/dc/elements/1.1/"', b"'http://example.com/'"))), unread)
+    row("XMP in UTF-16", jpeg(packet(XMP_PLAIN.decode().encode("utf-16"))), unread)
+    row("XMP that isn't any", jpeg(packet(b"hello")), unread)
+    row("XMP that defines its own words", jpeg(packet(b'<!DOCTYPE x [<!ENTITY n "GPSLatitude">]>' + XMP_PLAIN)), unread)
+    whose = b"0123456789ABCDEF0123456789ABCDEF"
+
+    def extended(body, *cuts, all=None, order=None):
+        parts = [body[start:end] for start, end in zip((0, *cuts), (*cuts, len(body)))]
+        ats = (0, *cuts)
+        head = lambda at: b"http://ns.adobe.com/xmp/extension/\0" + whose + struct.pack(">II", all or len(body), at)
+        return [segment(0xE1, head(ats[i]) + parts[i]) for i in order or range(len(parts))]
+
+    middle = XMP_GPS.index(b"GPSLat") + 3
+    row("XMP in two segments", jpeg(packet(XMP_PLAIN), *extended(XMP_PLAIN, 90)))
+    row("XMP in two segments, a place across them", jpeg(*extended(XMP_GPS, middle)), unread)
+    row("XMP whose end isn't there", jpeg(*extended(XMP_PLAIN, 90, all=len(XMP_PLAIN) + 1)), unread)
+    row("XMP whose segments don't follow", jpeg(*extended(XMP_PLAIN, 90, order=(1, 0))), unread)
+
+    # IPTC and what else Photoshop writes.
+    row("IPTC with a city", jpeg(photoshop(resource(0x0404, iptc(90, b"Nice")))), unread)
+    row("IPTC with more than is read", jpeg(photoshop(resource(0x0404, b"\x1c\2\5\x80\4\0\0\0\1a"))), unread)
+    row("IPTC that breaks off", jpeg(photoshop(resource(0x0404, iptc(5, b"Title")[:-1]))), unread)
+    row("a resource that goes on in the next segment", jpeg(photoshop(resource(0x0404, iptc(5, b"Title"))[:-3]), photoshop(b"tle")), unread)
+    row("Photoshop's own EXIF", jpeg(photoshop(resource(0x0422, there))), unread)
+
+    # PNG.
+    chunk = d.png_chunk
+    idat = chunk(b"IDAT", b"pixels")
+    png = lambda *parts: PNG_HEAD + b"".join(parts) + IEND
+    kept = [chunk(kind, b"\0") for kind in (b"sRGB", b"gAMA", b"cHRM", b"iCCP", b"pHYs", b"tIME", b"bKGD", b"tRNS", b"iDOT", b"acTL", b"fcTL")]
+    words = [chunk(b"tEXt", b"Comment\0Hello"), chunk(b"zTXt", b"Title\0\0packed"), chunk(b"iTXt", b"Author\0\0\0en\0\0Jamie"), chunk(b"tEXt", b"date:create\0now")]
+    spoken = lambda packed, body: chunk(b"iTXt", b"XML:com.adobe.xmp\0" + bytes([packed]) + b"\0en\0word\0" + body)
+    row("a PNG of parts that say nothing of a place", png(*kept, *words, spoken(0, XMP_PLAIN), idat, idat, chunk(b"fdAT", b"more")))
+    row("a PNG with XMP after its pixels", png(idat, idat, spoken(0, XMP_GPS)), unread)
+    row("a PNG with packed XMP", png(spoken(1, b"packed"), idat), unread)
+    row("a PNG with XMP as plain text", png(chunk(b"tEXt", b"XML:com.adobe.xmp\0" + XMP_PLAIN), idat))
+    row("a PNG with a chunk it doesn't know", png(chunk(b"caBX", b"claims"), idat), unread)
+    row("a PNG with text under a word it doesn't know", png(chunk(b"tEXt", b"exif:GPSLatitude\0" + b"51/1"), idat), unread)
+    row("a PNG with text under no word", png(chunk(b"tEXt", b"x" * 200), idat), unread)
+    row("a PNG with a second EXIF block, with a place", png(chunk(b"eXIf", nowhere), idat, chunk(b"eXIf", there)), unread | {"camera": "Apple"})
+    row("a PNG with something after its end", png(idat) + b"more", unread)
+    row("a PNG without its end", PNG_HEAD + idat, unread)
+
+    # WebP.
+    vp8 = part(b"VP8 ", bytes(9) + b"\1")
+    frame = part(b"ANMF", bytes(16) + part(b"ALPH", b"\0") + vp8)
+    row("a WebP of parts that say nothing of a place", riff(CANVAS, part(b"ICCP", b"profile"), part(b"ANIM", bytes(6)), frame, frame, part(b"EXIF", nowhere), part(b"XMP ", XMP_PLAIN)), shown | {"camera": "Apple"})
+    row("a WebP with XMP with a place", riff(CANVAS, vp8, part(b"XMP ", XMP_GPS)), unread)
+    row("a WebP with a chunk it doesn't know", riff(CANVAS, vp8, part(b"C2PA", b"claims")), unread)
+    row("a WebP with one in a frame", riff(CANVAS, part(b"ANMF", bytes(16) + vp8 + part(b"NOTE", b"here"))), unread)
+    row("a WebP with a second EXIF block, with a place", riff(CANVAS, vp8, part(b"EXIF", nowhere), part(b"EXIF", there)), unread | {"camera": "Apple"})
+    row("a WebP with something after its end", riff(CANVAS, vp8) + b"more", unread)
+    row("a WebP that breaks off", riff(CANVAS, vp8)[:-4], unread)
+
+    # HEIF: a picture's size is as it is shown, on its side.
+    shown, unread = {"width": 30, "height": 40}, {"width": 30, "height": 40, "place": "unread"}
+    packed = lambda tiff: struct.pack(">I", 6) + b"Exif\0\0" + tiff
+    rdf = b"application/rdf+xml\0"
+    here = {"place": LONDON}
+    row("a HEIF without any", heif(), shown)
+    row("a HEIF with EXIF and XMP that name no place", heif([(b"Exif", b"", [(0, packed(nowhere))]), (b"mime", rdf, [(1, XMP_PLAIN)])]), shown | {"camera": "Apple"})
+    row("a HEIF with a place", heif([(b"Exif", b"", [(0, packed(there))])]), shown | here)
+    row("a HEIF's EXIF in parts, back to front", heif([(b"Exif", b"", [(1, packed(there)[:20]), (0, packed(there)[20:])])]), shown | here)
+    row("a HEIF's XMP in parts, a place across them", heif([(b"mime", rdf, [(1, XMP_GPS[:middle]), (0, XMP_GPS[middle:])])]), unread)
+    row("a HEIF's XMP in parts", heif([(b"mime", rdf, [(1, XMP_PLAIN[:90]), (0, XMP_PLAIN[90:])])]), shown)
+    row("a HEIF's XMP, packed", heif([(b"mime", rdf + b"deflate\0", [(0, XMP_PLAIN)])]), unread)
+    row("a HEIF's item of another type", heif([(b"mime", b"text/plain\0", [(0, XMP_PLAIN)])]), unread)
+    row("another picture's EXIF, with a place", heif([(b"Exif", b"", [(0, packed(nowhere))]), (b"Exif", b"", [(1, packed(there))])]), unread | {"camera": "Apple"})
+    row("EXIF that describes no picture, with a place", heif([(b"Exif", b"", [(0, packed(there))])], own=1), unread)
+    row("a HEIF item it doesn't know", heif([(b"uri ", b"", [(0, b"here")])]), unread)
+    row("a HEIF with EXIF that isn't any", heif([(b"Exif", b"", [(0, b"\0\0\0\6Exif")])]), unread)
+    row("a HEIF with a video", heif(boxes=box(b"moov", b"")), unread)
+    row("a HEIF with words among its properties", heif(properties=box(b"udes", b"\0\0\0\0en\0Nice\0")), unread)
+    row("a HEIF that lists more than it names", heif(listed=3), unread)
+    row("a HEIF that breaks off", heif([(b"Exif", b"", [(0, packed(nowhere))])])[:-1], unread)
+    row("something after a HEIF's boxes", heif() + b"more", unread)
+    row("free space after them", heif() + box(b"free", bytes(9)), shown)
+    return rows
+
+
+def reads(size, steps):
+    """What a walk asks for: each step's bytes, from a window of 256 KiB that moves when it doesn't hold them."""
+    start = end = 0
+    out = []
+    for at, length in steps:
+        if at < start or at + length > end:
+            wanted = min(max(length, WINDOW), size - at)
+            out.append([at, wanted])
+            start, end = at, at + wanted
+    return out
 
 
 def heif_meta(offset, length):
@@ -257,61 +497,72 @@ def plans():
     said = CAMERA | {"width": 40, "height": 30}
     unread = {"width": 40, "height": 30, "place": "unread"}
 
-    # JPEG: everything is before the scan.
-    segment = lambda marker, body: bytes([0xFF, marker]) + struct.pack(">H", 2 + len(body)) + body
+    # JPEG: what it says is before the scan, and where that names a place nothing after it is read.
     app1 = segment(0xE1, b"Exif\0\0" + exif)
-    frame = segment(0xC0, struct.pack(">BHHB", 8, 30, 40, 1) + b"\1\x11\0")
-    scan = segment(0xDA, b"\1\1\0\0\x3f\0")
-    row("a JPEG of 20 MiB", 20 * M, [(0, b"\xff\xd8" + app1 + frame + scan)], [[0, WINDOW]], said)
-    profile = b"\xff\xe2\xff\xff"  # 65,537 bytes of a colour profile, all but these zeros
+    row("a JPEG of 20 MiB", 20 * M, [(0, b"\xff\xd8" + app1 + FRAME + SCAN)], [[0, WINDOW]], said)
+    profile = b"\xff\xe2\xff\xff"  # 65,537 bytes, all but these zeros
     start = 2 + len(app1)
     pieces = [(0, b"\xff\xd8" + app1), *((start + i * 65537, profile) for i in range(4))]
     far = start + 4 * 65537
-    row("a JPEG whose size is past a large profile", 20 * M, [*pieces, (far, frame + scan)], [[0, WINDOW], [far, WINDOW]], said)
-    app1s = b"\xff\xe1\xff\xff"  # 65,537 bytes of EXIF that isn't
+    row("a JPEG whose size is past large segments", 20 * M, [*pieces, (far, FRAME + SCAN)], [[0, WINDOW], [far, WINDOW]], said)
+    app1s = b"\xff\xe1\xff\xff"
     pieces = [(0, b"\xff\xd8"), *((2 + i * 65537, app1s) for i in range(600))]
-    row("a JPEG of nothing but EXIF", 45 * M, pieces, None, {"place": "unread"})
+    row("a JPEG of nothing but segments", 45 * M, pieces, None, {"place": "unread"})
 
-    # PNG: what it says may be after the pixels.
-    head = b"\x89PNG\r\n\x1a\n" + d.png_chunk(b"IHDR", struct.pack(">IIBBBBB", 40, 30, 8, 2, 0, 0, 0))
+    # One that names none is walked to its last byte, the end of each window read again with what follows it.
+    bare = segment(0xE1, b"Exif\0\0" + d.block("<", [(0x010F, ASCII, b"Apple\0")]))
+    head = b"\xff\xd8" + bare + FRAME + SCAN
+    size = M + 100
+    walk = [[0, WINDOW], *([i * (WINDOW - 1), WINDOW] for i in range(1, 4)), [4 * (WINDOW - 1), size - 4 * (WINDOW - 1)]]
+    apple = {"camera": "Apple", "width": 40, "height": 30}
+    row("a JPEG that names no place", size, [(0, head), (size - 2, b"\xff\xd9")], walk, apple)
+    end = size - len(app1) - 6
+    walk = [*walk[:4], [end + 14, size - end - 14]]
+    row("a JPEG with EXIF in a picture after it", size, [(0, head), (end, b"\xff\xd9\xff\xd8" + app1 + b"\xff\xd9")], walk, apple | {"place": "unread"})
+    row("a JPEG with more pixels than are read", 40 * M, [(0, head), (40 * M - 2, b"\xff\xd9")], None, apple | {"place": "unread"})
+
+    # PNG: what it says may be after the pixels, which are stepped over by their chunks' lengths.
     pixels = lambda length: struct.pack(">I", length) + b"IDAT"
-    last = d.png_chunk(b"eXIf", exif) + d.png_chunk(b"IEND", b"")
-    after = len(head) + 12 + 20 * M
-    row("a PNG with its pixels in one chunk", after + len(last), [(0, head + pixels(20 * M)), (after, last)], [[0, WINDOW], [after, len(last)]], said)
-    for each, count in ((8 * K, 2560), (900 * K, 25)):
-        starts = [len(head) + i * (12 + each) for i in range(count)]
-        after = len(head) + count * (12 + each)
+    last = d.png_chunk(b"eXIf", exif) + IEND
+
+    def png(name, starts, each, last, said, pieces=()):
+        after = starts[-1] + 12 + each
         size = after + len(last)
-        tail = WINDOW + each
-        pieces = [(0, head), *((at, pixels(each)) for at in starts if at == starts[0] or at > size - tail - each), (after, last)]
-        row(f"a PNG with its pixels in chunks of {each // K} KiB", size, pieces, [[0, WINDOW], [size - tail, tail]], said)
-    after = len(head) + 12 + 8 * K
-    words = struct.pack(">I", 2 * M) + b"iTXt"
+        steps = [(0, 16), (8, 8), *((at, 8) for at in starts), (after, 8)]
+        row(name, size, [(0, PNG_HEAD), *((at, pixels(each)) for at in starts), *pieces, (after, last)], reads(size, steps), said)
+
+    png("a PNG with its pixels in one chunk", [len(PNG_HEAD)], 20 * M, last, said)
+    for each, count in ((8 * K, 400), (900 * K, 25)):
+        png(f"a PNG with its pixels in chunks of {each // K} KiB", [len(PNG_HEAD) + i * (12 + each) for i in range(count)], each, last, said)
+    # An end among the pixels, where a walk that begins in the middle of them would take it for the file's.
+    starts = [len(PNG_HEAD) + i * (12 + 100 * K) for i in range(20)]
+    named = d.png_chunk(b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0" + XMP_GPS)
+    early = starts[-1] + 12 + 100 * K + len(named) + 12 - WINDOW - 100 * K + 50
+    png("a PNG with an end among its pixels", starts, 100 * K, named + IEND, unread, [(early, d.png_chunk(b"IDAT", b"") + IEND)])
+    after = len(PNG_HEAD) + 12 + 8 * K
     size = after + 12 + 2 * M + 12
-    pieces = [(0, head + pixels(8 * K)), (after, words), (size - 12, d.png_chunk(b"IEND", b""))]
-    tail = WINDOW + 8 * K
-    row("a PNG with more text than is read", size, pieces, [[0, WINDOW], [size - tail, tail]], unread)
+    pieces = [(0, PNG_HEAD + pixels(8 * K)), (after, struct.pack(">I", 2 * M) + b"iTXtXML:com.adobe.xmp\0"), (size - 12, IEND)]
+    row("a PNG with more XMP than is read", size, pieces, [[0, WINDOW], [size - 12, 12]], unread)
 
     # WebP: EXIF is after the pixels.
-    part = lambda kind, body: kind + struct.pack("<I", len(body)) + body + b"\0" * (len(body) & 1)
-    canvas = part(b"VP8X", b"\x08\0\0\0" + struct.pack("<I", 39)[:3] + struct.pack("<I", 29)[:3])
-    head = b"RIFF\0\0\0\0WEBP" + canvas + b"VP8 " + struct.pack("<I", 20 * M)
-    after = len(head) + 20 * M
+    head = lambda rest: b"RIFF" + struct.pack("<I", 4 + len(CANVAS) + 8 + 20 * M + rest) + b"WEBP" + CANVAS + b"VP8 " + struct.pack("<I", 20 * M)
+    after = len(head(0)) + 20 * M
     last = part(b"EXIF", exif)
-    row("a WebP of 20 MiB", after + len(last), [(0, head), (after, last)], [[0, WINDOW], [after, len(last)]], said)
+    row("a WebP of 20 MiB", after + len(last), [(0, head(len(last))), (after, last)], [[0, WINDOW], [after, len(last)]], said)
     large = b"XMP " + struct.pack("<I", 2 * M)
-    row("a WebP with more XMP than is read", after + 8 + 2 * M, [(0, head), (after, large)], [[0, WINDOW], [after, WINDOW]], unread)
+    row("a WebP with more XMP than is read", after + 8 + 2 * M, [(0, head(8 + 2 * M)), (after, large)], [[0, WINDOW], [after, WINDOW]], unread)
 
-    # HEIF: `meta` says where its EXIF is.
+    # HEIF: `meta` says where its EXIF is, read after the boxes.
     kind = box(b"ftyp", b"heic\0\0\0\0mif1heic")
     item = struct.pack(">I", 6) + b"Exif\0\0" + exif
-    turned = CAMERA | {"width": 30, "height": 40}
-    for at, reads, info in ((10 * M, [[0, WINDOW], [10 * M, WINDOW]], turned), (65 * M, [[0, WINDOW]], unread | {"width": 30, "height": 40})):
-        meta = heif_meta(at, len(item))
+    turned = {"width": 30, "height": 40}
+    for at, length, read, info in ((10 * M, len(item), [[10 * M, WINDOW]], CAMERA | turned), (65 * M, len(item), [[65 * M, WINDOW]], CAMERA | turned), (10 * M, M + 1, [], turned | {"place": "unread"})):
+        meta = heif_meta(at, length)
         size = 70 * M
         media = struct.pack(">I", size - len(kind) - len(meta)) + b"mdat"
-        row(f"a HEIF with its EXIF at {at // M} MiB", size, [(0, kind + meta + media), (at, item)], reads, info)
-    row("a file that isn't a photo", 20 * M, [(0, b"%PDF-1.7")], [[0, WINDOW]], {})
+        name = f"a HEIF with its EXIF at {at // M} MiB" if length < M else "a HEIF with more EXIF than is read"
+        row(name, size, [(0, kind + meta + media), (at, item)], [[0, WINDOW], *read], info)
+    row("a file that isn't a photo", 20 * M, [(0, b"%PDF-1.7")], [[0, WINDOW]], {"place": "unread"})
     return rows
 
 
@@ -357,5 +608,5 @@ def addresses():
 
 if __name__ == "__main__":
     with open(os.path.join(HERE, "info.json"), "w") as file:
-        json.dump({"files": files(), "blocks": blocks(), "plans": plans(), "kinds": kinds(), "addresses": addresses()}, file, indent=1, ensure_ascii=False)
+        json.dump({"files": files(), "blocks": blocks(), "walks": walks(), "plans": plans(), "kinds": kinds(), "addresses": addresses()}, file, indent=1, ensure_ascii=False)
         file.write("\n")

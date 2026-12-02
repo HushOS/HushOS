@@ -7,20 +7,21 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { driveError } from '@/lib/drive/drive';
+import { downloads } from '@/lib/drive/transfers/downloads';
 import {
     coordinatesText,
     mapAddress,
     readPhotoInfo,
     type PhotoInfo,
+    type PhotoPoint,
 } from '@/lib/images/photo-info';
 import { cue } from '@/lib/platform/sounds';
-import { openReader } from '@/lib/viewers/previews';
 
 /*
  * What a photo says of itself (docs/editing-design.md, "As built: photo details in Info"): when, where
- * and with what it was taken, only what it has. Its chunk and the parts of the file it reads come with
- * the section's first opening; the reading stops when the section closes or the item changes, and
- * nothing read is kept past that.
+ * and with what it was taken, only what it has. The parts of the file it reads come with the section's
+ * opening (its code came with the viewers': lib/viewers/preload.ts); the reading stops when the section
+ * closes or the item changes, and nothing read is kept past that.
  */
 
 /* As every date in the app (drive.ts), but in the photo's own local time, never this device's, and always with its year. */
@@ -50,14 +51,23 @@ export function PhotoDetails({ node }: { node: DriveNode }) {
     const [file] = useState(node);
     useEffect(() => {
         let active = true;
-        const reader = openReader(file, true);
-        readPhotoInfo(reader)
-            .then((info) => active && setRead({ info }))
-            .catch((error: unknown) => active && setRead({ failed: driveError(error) }))
-            .finally(() => void reader.close());
+        let close = () => {};
+        void (async () => {
+            try {
+                // A tool's reader: padding asked for with the file's end comes whole though the reader is closed
+                // first, so what was read never shows the store where the file ends.
+                const reader = downloads.openReader(file, 1, { tool: true });
+                close = () => void reader.close();
+                const info = await readPhotoInfo(reader);
+                if (active) setRead({ info });
+            } catch (error) {
+                if (active) setRead({ failed: driveError(error) });
+            }
+            close();
+        })();
         return () => {
             active = false;
-            void reader.close();
+            close();
         };
     }, [file, attempt]);
 
@@ -83,7 +93,7 @@ export function PhotoDetails({ node }: { node: DriveNode }) {
 }
 
 function Rows({ info }: { info: PhotoInfo }) {
-    const { place } = info;
+    const { place, destination } = info;
     const rows = Object.entries({
         Taken: info.taken && takenText(info.taken, info.takenOffset),
         Camera: info.camera,
@@ -96,10 +106,10 @@ function Rows({ info }: { info: PhotoInfo }) {
         Caption: info.caption,
     }).filter(([, value]) => value);
     // Every image has a size: a photo that says only that says nothing of itself.
-    const bare = !place && rows.every(([label]) => label === 'Dimensions');
+    const bare = !place && !destination && rows.every(([label]) => label === 'Dimensions');
     return (
         <>
-            {(rows.length > 0 || place) && (
+            {(rows.length > 0 || !bare) && (
                 <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-sm">
                     {rows.map(([label, value]) => (
                         <Fact key={label} label={label}>
@@ -111,8 +121,13 @@ function Rows({ info }: { info: PhotoInfo }) {
                             {place === 'unread' ? (
                                 'This photo may hold a location HushOS can’t read'
                             ) : (
-                                <Place place={place} />
+                                <Place place={place} what="location" />
                             )}
+                        </Fact>
+                    )}
+                    {destination && (
+                        <Fact label="Destination">
+                            <Place place={destination} what="destination" />
                         </Fact>
                     )}
                 </dl>
@@ -130,14 +145,18 @@ function Rows({ info }: { info: PhotoInfo }) {
  * The coordinates, with Copy and Open in Maps. Nothing is asked of a map until that link is pressed: it
  * is a plain one, so its address can be seen first, and the map learns the point and nothing of HushOS.
  */
-function Place({ place }: { place: Exclude<PhotoInfo['place'], 'unread' | null> }) {
+function Place({ place, what }: { place: PhotoPoint; what: 'location' | 'destination' }) {
     const text = coordinatesText(place);
     const address = mapAddress(place);
     async function copy() {
         try {
             await navigator.clipboard.writeText(text);
             cue('success', { volume: 0.4 });
-            toast.add({ type: 'success', title: 'Location copied', description: text });
+            toast.add({
+                type: 'success',
+                title: what === 'location' ? 'Location copied' : 'Destination copied',
+                description: text,
+            });
         } catch {
             cue('error');
             toast.add({
@@ -158,7 +177,7 @@ function Place({ place }: { place: Exclude<PhotoInfo['place'], 'unread' | null> 
             <span className="-my-1.5 -ml-2 flex">
                 <Tooltip>
                     <TooltipTrigger
-                        render={<button type="button" aria-label="Copy location" />}
+                        render={<button type="button" aria-label={`Copy ${what}`} />}
                         onClick={() => void copy()}
                         className={button}
                     >
@@ -175,7 +194,11 @@ function Place({ place }: { place: Exclude<PhotoInfo['place'], 'unread' | null> 
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     referrerPolicy="no-referrer"
-                                    aria-label="Open in Maps"
+                                    aria-label={
+                                        what === 'location'
+                                            ? 'Open in Maps'
+                                            : 'Open destination in Maps'
+                                    }
                                 />
                             }
                             className={button}

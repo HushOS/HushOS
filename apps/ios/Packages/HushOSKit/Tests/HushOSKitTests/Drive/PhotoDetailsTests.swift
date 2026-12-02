@@ -12,9 +12,10 @@ import Testing
     private static let info = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("../../../../../../../e2e/fixtures/images/info/info.json").standardizedFileURL
 
-    private func info(taken: String? = nil, offset: String? = nil, width: UInt32? = 96, place: PhotoPlace = .none) -> PhotoInfo {
+    private func info(taken: String? = nil, offset: String? = nil, width: UInt32? = 96, place: PhotoPlace = .none,
+                      destination: PhotoPoint? = nil) -> PhotoInfo {
         PhotoInfo(taken: taken, takenOffset: offset, camera: nil, lens: nil, exposure: nil, width: width, height: 64, software: nil, author: nil,
-                  copyright: nil, caption: nil, place: place)
+                  copyright: nil, caption: nil, place: place, destination: destination)
     }
 
     @Test func thePhotosOwnTimeIsNeverShifted() {
@@ -36,6 +37,8 @@ import Testing
         // A place it can't read is something said: never "No photo details".
         let unread = info(place: .unread)
         #expect(PhotoDetails.empty(unread, rows: PhotoDetails.rows(unread)) == nil)
+        let going = info(destination: PhotoPoint(latitudeE6: 51_507_361, longitudeE6: -127_500))
+        #expect(PhotoDetails.empty(going, rows: PhotoDetails.rows(going)) == nil)
     }
 
     @Test func itIsOfferedForTheKindsTheWebOffersItFor() throws {

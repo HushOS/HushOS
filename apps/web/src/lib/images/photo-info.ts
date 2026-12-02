@@ -1,6 +1,15 @@
-import { COPYRIGHT, LATITUDE, LONGITUDE, readDetails, type Value } from './details';
-import { heifMetadata, heifSize } from './heif';
-import { exifBlock, locationBesideExif, tiffHasGps } from './location';
+import {
+    COPYRIGHT,
+    LATITUDE,
+    LONGITUDE,
+    readDetails,
+    TO_LATITUDE,
+    TO_LONGITUDE,
+    type PhotoDetails,
+    type Value,
+} from './details';
+import { heifBoxesKnown, heifMetadata, heifSize } from './heif';
+import { IPTC_PLACES, isXmp, xmpLocation } from './location';
 
 /*
  * Photo details in Info (docs/editing-design.md, "As built: photo details in Info"): when, where and
@@ -8,31 +17,34 @@ import { exifBlock, locationBesideExif, tiffHasGps } from './location';
  * the same values by e2e/fixtures/images/info/info.json and fuzzed against it (differential.ts
  * --target details).
  *
- * Read by range, never the whole of a large photo: the container is walked by its own lengths and
- * only its metadata kept, as a small stand-in of the file (`Skim`) that the readers an edit uses take
- * as they take the file: `exifBlock` and `readDetails` for EXIF, location.ts for a place anywhere
- * else. Nothing here parses EXIF itself.
+ * Read by range: the container is walked by its own lengths, and only its metadata kept. A photo is
+ * said to name no place only when all of it was walked and all of it is known (`Walk.clean`), which
+ * takes a JPEG without one to its last byte; anything else may name one. EXIF itself is read by
+ * `readDetails`, as an edit reads it, and XMP's places are location.ts's.
  */
 
 /* What one read asks for at least: a camera's metadata is inside the first. */
 const WINDOW = 256 * 1024;
-/* The largest single piece of metadata read, and the most of them all together. */
+/* The largest single piece of metadata read. */
 const ITEM_MAX = 1024 * 1024;
-const SKIM_MAX = 8 * 1024 * 1024;
+/* The largest XMP packet put together of a JPEG's segments, and the most of a HEIF's items read. */
+const PACKET_MAX = 8 * 1024 * 1024;
 /* The most read of one file, whatever it claims: past it there may be more that isn't read. */
 const READ_MAX = 32 * 1024 * 1024;
 /* The most segments, chunks or boxes walked. */
 const STEPS_MAX = 4096;
-/* The largest HEIF `meta` box read, and the furthest into a HEIF its metadata may lie. */
+/* The largest HEIF `meta` box read. */
 const META_MAX = 4 * 1024 * 1024;
-const REACH_MAX = 64 * 1024 * 1024;
 
 /*
- * Where a photo says it was taken: nowhere; a point, in millionths of a degree, north and east
- * positive, within the earth; or perhaps somewhere HushOS doesn't read (XMP, IPTC, a PNG's packed
- * text, a GPS directory that isn't as EXIF has it, or metadata past what is read).
+ * Where a photo says it was taken: nowhere, all of it walked and all of it known; a point; or perhaps
+ * somewhere HushOS doesn't read (XMP, IPTC, a PNG's packed text, a GPS directory that isn't as EXIF
+ * has it, or anything that was skipped, can't be read or isn't known).
  */
-export type PhotoPlace = { latitudeE6: number; longitudeE6: number } | 'unread' | null;
+export type PhotoPlace = PhotoPoint | 'unread' | null;
+
+/* In millionths of a degree, north and east positive, within the earth. */
+export type PhotoPoint = { latitudeE6: number; longitudeE6: number };
 
 /*
  * What a photo says of itself, each only when it does (null otherwise). Texts are one line, without
@@ -55,6 +67,8 @@ export type PhotoInfo = {
     copyright: string | null;
     caption: string | null;
     place: PhotoPlace;
+    /* Where the camera was going, or what it was pointed at, when the photo recorded it. */
+    destination: PhotoPoint | null;
 };
 
 export type PhotoReader = {
@@ -64,27 +78,21 @@ export type PhotoReader = {
 
 /*
  * A photo's details, read through `reader` by range. Rejects as a read does (offline, closed); a file
- * that isn't a photo, or whose metadata can't be read, has none.
+ * that isn't a photo, or whose metadata can't be read, has none, and may name a place.
  */
 export async function readPhotoInfo(reader: PhotoReader): Promise<PhotoInfo> {
-    return described(await skim(reader));
+    return described(await look(reader));
 }
 
 /* A place's coordinates as text, latitude first: "51.507361, -0.127500". */
-export const coordinatesText = (place: { latitudeE6: number; longitudeE6: number }) =>
+export const coordinatesText = (place: PhotoPoint) =>
     `${degrees(place.latitudeE6)}, ${degrees(place.longitudeE6)}`;
 
 /*
  * OpenStreetMap at a place, with a pin. Null outside the earth: built from the checked numbers, never
  * from text out of the file.
  */
-export function mapAddress({
-    latitudeE6,
-    longitudeE6,
-}: {
-    latitudeE6: number;
-    longitudeE6: number;
-}) {
+export function mapAddress({ latitudeE6, longitudeE6 }: PhotoPoint) {
     const inside = (e6: number, most: number) => Number.isInteger(e6) && Math.abs(e6) <= most;
     if (!inside(latitudeE6, 90_000_000) || !inside(longitudeE6, 180_000_000)) return null;
     const [latitude, longitude] = [degrees(latitudeE6), degrees(longitudeE6)];
@@ -98,6 +106,8 @@ function degrees(e6: number) {
 }
 
 /* Reading by range */
+
+const NOTHING = new Uint8Array(0);
 
 /* The file a window at a time: what is asked for, and what is likely asked for next with it. */
 class Window {
@@ -129,38 +139,39 @@ class Window {
         const piece = this.bytes.subarray(at - this.start, end - this.start);
         return piece.length === length ? piece : null;
     }
-}
-
-/*
- * A photo's metadata as a small file of its kind, without its pixels. `lost`: there is metadata that
- * could name a place and wasn't read (too large, or not found again).
- */
-type Skim = { file: Uint8Array; lost: boolean };
-
-class Pieces {
-    lost = false;
-    private readonly all: Uint8Array[];
-    private length: number;
-    constructor(head: Uint8Array) {
-        this.all = [head];
-        this.length = head.length;
+    /* What is at hand from `at` on, two bytes of it at least but at the file's end. */
+    private async run(at: number): Promise<Uint8Array> {
+        const least = Math.min(2, this.size - at);
+        if (least <= 0 || !(await this.get(at, least))) return NOTHING;
+        return this.bytes.subarray(at - this.start);
     }
-    /* A piece kept (copied out of its window), unless there is too much already. */
-    keep(piece: Uint8Array) {
-        if (this.length + piece.length > SKIM_MAX) this.lost = true;
-        else {
-            this.all.push(piece.slice());
-            this.length += piece.length;
+    /* Where the first byte after `at` that isn't a zero is: nothing says anything in between. */
+    async pastZeros(at: number): Promise<number> {
+        for (;;) {
+            const run = await this.run(at);
+            if (run.length === 0) return this.size;
+            const found = run.findIndex((byte) => byte !== 0);
+            if (found >= 0) return at + found;
+            at += run.length;
         }
     }
-    done(): Skim {
-        const file = new Uint8Array(this.length);
-        let at = 0;
-        for (const piece of this.all) {
-            file.set(piece, at);
-            at += piece.length;
+    /* Where a JPEG's scan, its pixels begun at `at`, ends: the next marker that isn't part of it. */
+    async pastScan(at: number): Promise<number> {
+        while (at + 1 < this.size) {
+            const run = await this.run(at);
+            if (run.length < 2) return this.size;
+            for (
+                let i = run.indexOf(0xff);
+                i >= 0 && i + 1 < run.length;
+                i = run.indexOf(0xff, i + 1)
+            ) {
+                const next = run[i + 1]!;
+                if (next !== 0 && (next < 0xd0 || next > 0xd7)) return at + i;
+            }
+            // The last byte again, with what follows it.
+            at += run.length - 1;
         }
-        return { file, lost: this.lost };
+        return this.size;
     }
 }
 
@@ -173,213 +184,495 @@ const le32 = (b: Uint8Array, at: number) =>
     (b[at]! | (b[at + 1]! << 8) | (b[at + 2]! << 16) | (b[at + 3]! << 24)) >>> 0;
 
 const PNG = '\x89PNG\r\n\x1a\n';
+const startsWith = (bytes: Uint8Array, text: string) => ascii(bytes, 0, text.length) === text;
 
-async function skim(reader: PhotoReader): Promise<Skim> {
-    const window = new Window(reader);
-    const { file, lost } = await walked(window);
-    return { file, lost: lost || window.over };
+function joined(...parts: readonly Uint8Array[]) {
+    const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+    let at = 0;
+    for (const part of parts) {
+        out.set(part, at);
+        at += part.length;
+    }
+    return out;
 }
 
-async function walked(window: Window): Promise<Skim> {
-    const head = (await window.get(0, Math.min(window.size, 16))) ?? new Uint8Array(0);
-    if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return skimJpeg(window);
-    if (ascii(head, 0, 8) === PNG) return skimPng(window);
-    if (ascii(head, 0, 4) === 'RIFF' && ascii(head, 8, 4) === 'WEBP') return skimWebp(window);
-    if (ascii(head, 4, 4) === 'ftyp') return skimHeif(window);
-    return { file: new Uint8Array(0), lost: false };
+/* What the walk found. */
+type Found = { header: Uint8Array; details: PhotoDetails | null; clean: boolean };
+
+async function look(reader: PhotoReader): Promise<Found> {
+    const walk = new Walk(new Window(reader));
+    const head = (await walk.window.get(0, Math.min(reader.size, 16))) ?? NOTHING;
+    // Whether the walk got to the end of the file, everything in its place.
+    let ended = false;
+    if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) ended = await walk.jpeg();
+    else if (startsWith(head, PNG)) ended = await walk.png();
+    else if (startsWith(head, 'RIFF') && ascii(head, 8, 4) === 'WEBP') ended = await walk.webp();
+    else if (ascii(head, 4, 4) === 'ftyp') ended = await walk.heif();
+    if (!ended || walk.window.over) walk.unknown();
+    return walk;
+}
+
+/* A photo's container walked from its start, for what it says of itself. */
+class Walk implements Found {
+    /* The little of the file that says how large the picture is. */
+    header: Uint8Array = NOTHING;
+    /* The picture's own EXIF was found, and what it says when it can be read. */
+    private hasExif = false;
+    details: PhotoDetails | null = null;
+    /* An XMP packet a JPEG carries in many segments: whose it is, how long it is and what there is of it. */
+    private extended: { whose: string; all: number; parts: Uint8Array[]; length: number } | null =
+        null;
+    /*
+     * All of the file so far is known, and none of it could name a place but what is in `details`.
+     * Only a walk that ends here at the end of the file may say there is none: whatever is skipped,
+     * too large, in pieces that don't fit, unreadable or not known goes through `unknown`.
+     */
+    clean = true;
+    constructor(readonly window: Window) {}
+
+    /* There is something here that isn't read, so it may name a place. */
+    unknown() {
+        this.clean = false;
+    }
+
+    /* `length` bytes at `at` (copied out of the window), as metadata is read: never more than ITEM_MAX. */
+    private async item(at: number, length: number) {
+        const found = length > ITEM_MAX ? null : await this.window.get(at, length);
+        if (!found) this.unknown();
+        return found?.slice() ?? null;
+    }
+
+    /* An EXIF block: the picture's `own`, or another one beside it, whose place isn't this picture's. */
+    private exif(tiff: Uint8Array, own: boolean) {
+        const details = readDetails(isTiff(tiff) ? tiff : null);
+        if (own) {
+            this.hasExif = true;
+            this.details = details;
+        }
+        if (!details) return this.unknown();
+        const has = (tag: number) => valueOf(details.place, tag) !== undefined;
+        const unread = [[LATITUDE, LONGITUDE] as const, [TO_LATITUDE, TO_LONGITUDE] as const].some(
+            ([north, east]) =>
+                (has(north) || has(east)) && (!own || !coordinates(details.place, north, east)),
+        );
+        if (unread || details.placeUnread) this.unknown();
+    }
+
+    private xmp(packet: Uint8Array) {
+        if (!xmpNamesNoPlace(packet)) this.unknown();
+    }
+
+    /* Whether reading on can't change what is said of the place. */
+    private get decided() {
+        return (
+            !this.clean ||
+            (this.details !== null && coordinates(this.details.place, LATITUDE, LONGITUDE) !== null)
+        );
+    }
+
+    /*
+     * Every segment before the scan and, only where nothing so far could name a place, all after it: the
+     * pixels are walked to their end, where a phone puts a second picture (walked too) or a video.
+     */
+    async jpeg(): Promise<boolean> {
+        let at = 2;
+        let first = true;
+        for (let step = 0; step < STEPS_MAX; step++) {
+            const head = await this.window.get(at, 2);
+            if (!head || head[0] !== 0xff) return false;
+            const marker = head[1]!;
+            if (marker === 0xff) at += 1;
+            else if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) at += 2;
+            else if (marker === 0xd9) {
+                this.extendedEnds();
+                at = await this.window.pastZeros(at + 2);
+                if (at === this.window.size) return true;
+                const next = await this.window.get(at, 3);
+                if (!next || next[0] !== 0xff || next[1] !== 0xd8 || next[2] !== 0xff) return false;
+                at += 2;
+                first = false;
+            } else if (marker < 0x02 || marker === 0xd8) return false;
+            else {
+                const size = await this.window.get(at + 2, 2);
+                const length = size ? (size[0]! << 8) | size[1]! : 0;
+                if (length < 2) return false;
+                if (marker === 0xda) {
+                    this.extendedEnds();
+                    if (this.decided) return false;
+                    at = await this.window.pastScan(at + 2 + length);
+                } else {
+                    await this.segment(marker, at + 4, length - 2, first);
+                    at += 2 + length;
+                }
+            }
+        }
+        return false;
+    }
+
+    private async segment(marker: number, at: number, length: number, first: boolean) {
+        const name = (await this.window.get(at, Math.min(length, XMP_EXTENSION.length)))?.slice();
+        const named = (...names: string[]) =>
+            name !== undefined && names.some((each) => startsWith(name, each));
+        if (isFrame(marker)) {
+            if (first && this.header.length === 0 && length >= 5) {
+                const frame = (await this.window.get(at - 4, 9)) ?? NOTHING;
+                this.header = joined(Uint8Array.of(0xff, 0xd8), frame);
+            }
+            return;
+        }
+        // Tables, what is to come of the picture, and a comment: text without a place of its own.
+        if (marker === 0xc4 || marker === 0xcc || marker === 0xfe) return;
+        if (marker >= 0xdb && marker <= 0xdf) return;
+        if (marker === 0xe0 && named('JFIF\0', 'JFXX\0')) return;
+        if (marker === 0xe1 && named('Exif\0\0')) {
+            const body = await this.item(at + 6, length - 6);
+            if (body) this.exif(body, first && !this.hasExif);
+        } else if (marker === 0xe1 && named(XMP)) {
+            const body = await this.item(at + XMP.length, length - XMP.length);
+            if (body) this.xmp(body);
+        } else if (marker === 0xe1 && named(XMP_EXTENSION)) {
+            const body = await this.item(at, length);
+            if (body) this.extend(body.subarray(XMP_EXTENSION.length));
+        } else if (marker === 0xed && named('Photoshop 3.0\0')) {
+            const body = await this.item(at + 14, length - 14);
+            if (body && !photoshopNamesNoPlace(body)) this.unknown();
+        } else if (!(
+            (marker === 0xe2 && named('ICC_PROFILE\0', 'MPF\0', 'urn:iso:std:iso:ts:21496:-1\0')) ||
+            (marker === 0xec && named('Ducky')) ||
+            (marker === 0xed && named('Adobe_CM\0')) ||
+            (marker === 0xee && named('Adobe'))
+        ))
+            this.unknown();
+    }
+
+    /* A part of a packet in many segments: whose it is (32 bytes), how long it is and where this part goes. */
+    private extend(body: Uint8Array) {
+        if (body.length < 40) return this.unknown();
+        const [whose, all, at] = [ascii(body, 0, 32), be32(body, 32), be32(body, 36)];
+        const part = body.subarray(40);
+        this.extended ??= { whose, all, parts: [], length: 0 };
+        const begun = this.extended;
+        const fits = at === begun.length && at + part.length <= Math.min(all, PACKET_MAX);
+        if (fits) {
+            begun.parts.push(part);
+            begun.length += part.length;
+        }
+        if (!fits || begun.whose !== whose || begun.all !== all) this.unknown();
+    }
+
+    private extendedEnds() {
+        const begun = this.extended;
+        this.extended = null;
+        if (!begun) return;
+        if (begun.length === begun.all) this.xmp(joined(...begun.parts));
+        else this.unknown();
+    }
+
+    /*
+     * Every chunk, by its length: what it says may be after its pixels, which many encoders write in
+     * chunks of a few KiB, so such a file is read whole and one of a single chunk isn't.
+     */
+    async png(): Promise<boolean> {
+        let at = 8;
+        for (let step = 0; step < STEPS_MAX; step++) {
+            const head = await this.window.get(at, 8);
+            if (!head) return false;
+            const length = be32(head, 0);
+            const kind = ascii(head, 4, 4);
+            if (kind === 'IEND') {
+                const end = at + 12 + length;
+                const { size } = this.window;
+                return end <= size && (await this.window.pastZeros(end)) === size;
+            }
+            if (kind === 'IHDR' && this.header.length === 0 && length < 64) {
+                const chunk = (await this.window.get(at, 12 + length)) ?? NOTHING;
+                this.header = joined(latin(PNG), chunk);
+            } else if (kind === 'eXIf') {
+                const tiff = await this.item(at + 8, length);
+                if (tiff) this.exif(tiff, !this.hasExif);
+            } else if (kind === 'tEXt' || kind === 'zTXt' || kind === 'iTXt')
+                await this.pngText(kind, at + 8, length);
+            else if (!PNG_PLAIN.has(kind)) this.unknown();
+            at += 12 + length;
+        }
+        return false;
+    }
+
+    private async pngText(kind: string, at: number, length: number) {
+        const head = (await this.window.get(at, Math.min(length, 80))) ?? NOTHING;
+        const nul = head.indexOf(0);
+        const keyword = ascii(head, 0, nul < 0 ? head.length : nul);
+        if (PNG_WORDS.has(keyword)) return;
+        // An XMP packet as it is, in text that isn't packed; any other text is another program's.
+        const packed = kind === 'zTXt' || keyword !== 'XML:com.adobe.xmp';
+        const body = packed ? null : await this.item(at, length);
+        if (!body) return this.unknown();
+        let packet = body.subarray(keyword.length + 1);
+        if (kind === 'iTXt') {
+            // International text: whether it is packed and how, then a language and a translated keyword.
+            const language = packet.indexOf(0, 2);
+            const word = language < 0 ? -1 : packet.indexOf(0, language + 1);
+            if (packet.length < 2 || packet[0] !== 0 || word < 0) return this.unknown();
+            packet = packet.subarray(word + 1);
+        }
+        this.xmp(packet);
+    }
+
+    /* Every chunk, by its header: none of the pixels are read. */
+    async webp(): Promise<boolean> {
+        const { size } = this.window;
+        const length = await this.window.get(4, 4);
+        const said = length ? le32(length, 0) : 0;
+        const end = 8 + said + (said & 1);
+        let at = 12;
+        for (let step = 0; step < STEPS_MAX; step++) {
+            if (at === end) return end <= size && (await this.window.pastZeros(end)) === size;
+            const head = (await this.window.get(at, 8))?.slice();
+            if (!head) return false;
+            const length = le32(head, 4);
+            const kind = ascii(head, 0, 4);
+            if (this.header.length === 0) {
+                // The first chunk's first ten bytes hold the size.
+                const first = await this.window.get(at, 8 + Math.min(length, 10));
+                this.header = joined(latin('RIFF\0\0\0\0WEBP'), first ?? NOTHING);
+            }
+            if (kind === 'EXIF') {
+                const body = await this.item(at + 8, length);
+                const tiff = body && startsWith(body, 'Exif\0\0') ? body.subarray(6) : body;
+                if (tiff) this.exif(tiff, !this.hasExif);
+            } else if (kind === 'XMP ') {
+                const packet = await this.item(at + 8, length);
+                if (packet) this.xmp(packet);
+            } else if (kind === 'ANMF') {
+                // A frame: where it goes, then chunks of its own.
+                at += 8 + 16;
+                continue;
+            } else if (!['VP8X', 'VP8 ', 'VP8L', 'ALPH', 'ANIM', 'ICCP'].includes(kind))
+                this.unknown();
+            at += 8 + length + (length & 1);
+        }
+        return false;
+    }
+
+    /* Every box, by its header, then what `meta` lists that isn't a picture, wherever in the file it is. */
+    async heif(): Promise<boolean> {
+        const { size } = this.window;
+        let at = 0;
+        let meta: { from: number; bytes: Uint8Array } | null = null;
+        for (let step = 0; step < STEPS_MAX && at !== size; step++) {
+            const header = Math.min(16, size - at);
+            const head = header < 8 ? null : await this.window.get(at, header);
+            if (!head) break;
+            const kind = ascii(head, 4, 4);
+            const short = be32(head, 0);
+            let length = short === 0 ? size - at : short;
+            if (short === 1) length = header === 16 ? be32(head, 8) * 2 ** 32 + be32(head, 12) : 0;
+            if (length < (short === 1 ? 16 : 8) || length > size - at) break;
+            if (kind === 'meta' && !meta && length <= META_MAX) {
+                const bytes = await this.window.get(at, length);
+                if (!bytes) break;
+                meta = { from: at, bytes: bytes.slice() };
+            } else if (!['ftyp', 'mdat', 'free', 'skip'].includes(kind)) this.unknown();
+            at += length;
+        }
+        // Cut short: what `meta` says is still said, never that there is nothing else.
+        if (meta) await this.heifItems(meta.from, meta.bytes);
+        return meta !== null && at === size;
+    }
+
+    /* `meta`, the box whole, `from` there in the file. */
+    private async heifItems(from: number, meta: Uint8Array) {
+        this.header = meta;
+        const found = heifMetadata(meta, from, this.window.size);
+        if (!found) return this.unknown();
+        if (!found.whole || !heifBoxesKnown(meta)) this.unknown();
+        let read = 0;
+        // The picture's own EXIF first, so that another's is told from it.
+        const items = found.items.filter((item) => item !== found.exif);
+        for (const item of found.exif ? [found.exif, ...items] : items) {
+            if (HEIF_PICTURES.has(item.type)) continue;
+            const { spans } = item;
+            const length = (spans ?? []).reduce((sum, [start, end]) => sum + end - start, 0);
+            read += length;
+            const parts: Uint8Array[] = [];
+            // In the order it is listed, wherever each part is.
+            if (read <= PACKET_MAX)
+                for (const [start, end] of spans ?? [])
+                    parts.push((await this.window.get(start, end - start))?.slice() ?? NOTHING);
+            const body = joined(...parts);
+            if (!spans || body.length !== length) this.unknown();
+            else if (item.type === 'mime') {
+                if (!item.isXmp) this.unknown();
+                this.xmp(body);
+            } else {
+                // Where the block starts, past what is before it.
+                const skip = body.length < 4 ? body.length : 4 + be32(body, 0);
+                this.exif(body.subarray(Math.min(skip, body.length)), item === found.exif);
+            }
+        }
+    }
 }
 
 const isFrame = (marker: number) =>
     marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
 
-/* The frame header, and every APP1 and APP13 before the scan. */
-async function skimJpeg(window: Window): Promise<Skim> {
-    const out = new Pieces(Uint8Array.of(0xff, 0xd8));
-    let at = 2;
-    for (let step = 0; step < STEPS_MAX; step++) {
-        const head = await window.get(at, 4);
-        if (!head || head[0] !== 0xff) return out.done();
-        const marker = head[1]!;
-        if (marker === 0xff) {
-            at += 1;
-            continue;
-        }
-        const length = (head[2]! << 8) | head[3]!;
-        if (marker === 0xda || marker === 0xd9 || length < 2) return out.done();
-        if (marker === 0xe1 || marker === 0xed || isFrame(marker)) {
-            const segment = await window.get(at, 2 + length);
-            if (!segment) return out.done();
-            out.keep(segment);
-        }
-        at += 2 + length;
-    }
-    out.lost = true;
-    return out.done();
-}
+/* As the core's `is_tiff`: a block that starts as TIFF does. */
+const isTiff = (bytes: Uint8Array) =>
+    bytes.length >= 8 && (startsWith(bytes, 'II*\0') || startsWith(bytes, 'MM\0*'));
 
-const PNG_SAYS = new Set(['IHDR', 'eXIf', 'tEXt', 'zTXt', 'iTXt']);
+const XMP = 'http://ns.adobe.com/xap/1.0/\0';
+const XMP_EXTENSION = 'http://ns.adobe.com/xmp/extension/\0';
+
+/* A PNG's chunks that hold its picture, its colours or a date. */
+const PNG_PLAIN = new Set([
+    'IHDR',
+    'PLTE',
+    'IDAT',
+    'tRNS',
+    'cHRM',
+    'gAMA',
+    'iCCP',
+    'sBIT',
+    'sRGB',
+    'cICP',
+    'mDCV',
+    'cLLI',
+    'bKGD',
+    'hIST',
+    'pHYs',
+    'sPLT',
+    'tIME',
+    'oFFs',
+    'sTER',
+    'acTL',
+    'fcTL',
+    'fdAT',
+    'iDOT',
+    'orNT',
+    'vpAg',
+    'caNv',
+]);
+
+/* The keywords PNG gives text, and the dates ImageMagick adds: words of their own, without a place. */
+const PNG_WORDS = new Set([
+    'Title',
+    'Author',
+    'Description',
+    'Copyright',
+    'Creation Time',
+    'Software',
+    'Disclaimer',
+    'Warning',
+    'Source',
+    'Comment',
+    'date:create',
+    'date:modify',
+    'date:timestamp',
+]);
+
+/* A HEIF's items that are pictures, or put together of them. */
+const HEIF_PICTURES = new Set([
+    'hvc1',
+    'hev1',
+    'av01',
+    'avc1',
+    'vvc1',
+    'jpeg',
+    'grid',
+    'iovl',
+    'iden',
+]);
 
 /*
- * A PNG's chunks that say anything, before its image data and after it. Image data in one large chunk
- * is stepped over; in many (an encoder's few KiB each) the file's last part is read, which holds the
- * last of them, and the chunks found in it again.
+ * The namespaces XMP is written with that hold no place but the properties `xmpLocation` looks for, each
+ * with those below it: another may call a place anything.
  */
-async function skimPng(window: Window): Promise<Skim> {
-    const out = new Pieces(latin(PNG));
-    let at = 8;
-    for (let step = 0; step < STEPS_MAX; step++) {
-        const head = await window.get(at, 8);
-        if (!head) return out.done();
-        const length = be32(head, 0);
-        const kind = ascii(head, 4, 4);
-        if (kind === 'IEND') return out.done();
-        if (kind === 'IDAT' && length < ITEM_MAX) {
-            const from = Math.max(at, window.size - length - WINDOW);
-            const tail = (await window.get(from, window.size - from)) ?? new Uint8Array(0);
-            pngTail(out, tail, from === at);
-            return out.done();
-        }
-        if (PNG_SAYS.has(kind)) {
-            if (length > ITEM_MAX) out.lost = true;
-            else {
-                const chunk = await window.get(at, 12 + length);
-                if (!chunk) return out.done();
-                out.keep(chunk);
-            }
-        }
-        at += 12 + length;
-    }
-    out.lost = true;
-    return out.done();
-}
+const XMP_KNOWN = [
+    'adobe:ns:meta/',
+    'http://www.w3.org/1999/02/22-rdf-syntax-ns#',
+    'http://purl.org/dc/elements/1.1/',
+    'http://ns.adobe.com/xap/1.0/',
+    'http://ns.adobe.com/xmp/note/',
+    'http://ns.adobe.com/tiff/1.0/',
+    'http://ns.adobe.com/exif/1.0/',
+    'http://cipa.jp/exif/1.0/',
+    'http://ns.adobe.com/photoshop/1.0/',
+    'http://ns.adobe.com/camera-raw-settings/1.0/',
+    'http://ns.adobe.com/lightroom/1.0/',
+    'http://ns.adobe.com/pdf/1.3/',
+    'http://ns.adobe.com/hdr-gain-map/1.0/',
+    'http://ns.adobe.com/HDRGainMap/1.0/',
+    'http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/',
+    'http://iptc.org/std/Iptc4xmpExt/2008-02-29/',
+    'http://ns.useplus.org/ldf/xmp/1.0/',
+    'http://ns.google.com/photos/1.0/',
+    'http://ns.google.com/photos/dd/1.0/',
+    'http://ns.apple.com/',
+    'http://www.metadataworkinggroup.com/schemas/regions/',
+    'http://ns.microsoft.com/photo/1.',
+];
 
-/*
- * The chunks of a PNG's last part: from its start when a chunk is known to begin there, or the first
- * "IDAT" in it whose chunks lead to the file's end.
- */
-function pngTail(out: Pieces, tail: Uint8Array, begins: boolean) {
-    const chunk = (at: number) => {
-        if (at + 4 > tail.length) return null;
-        const end = at + 12 + be32(tail, at);
-        return end <= tail.length ? { kind: ascii(tail, at + 4, 4), end } : null;
-    };
-    const leads = (start: number) => {
-        for (let at = start, found = chunk(at); found; at = found.end, found = chunk(at))
-            if (found.kind === 'IEND') return true;
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/* An XMP packet that can be read, says nothing of a place and is written with nothing unknown. */
+function xmpNamesNoPlace(packet: Uint8Array) {
+    let text: string;
+    try {
+        text = utf8.decode(packet);
+    } catch {
         return false;
-    };
-    const starts: number[] = [];
-    for (let at = 4; !begins && at + 4 <= tail.length && starts.length < 64; at++)
-        if (tail[at] === 0x49 && ascii(tail, at, 4) === 'IDAT') starts.push(at - 4);
-    const start = begins ? 0 : starts.find(leads);
-    if (start === undefined) {
-        // More after the image data than was read.
-        out.lost = true;
-        return;
     }
-    for (let at = start, found = chunk(at); found && found.kind !== 'IEND'; found = chunk(at)) {
-        if (found.kind !== 'IHDR' && PNG_SAYS.has(found.kind))
-            out.keep(tail.subarray(at, found.end));
-        at = found.end;
-    }
-}
-
-/* A WebP's `EXIF` and `XMP ` chunks, and the start of its first one, which holds its size. */
-async function skimWebp(window: Window): Promise<Skim> {
-    const out = new Pieces(latin('RIFF\0\0\0\0WEBP'));
-    let at = 12;
-    for (let step = 0; step < STEPS_MAX; step++) {
-        const head = await window.get(at, 8);
-        if (!head) return out.done();
-        const length = le32(head, 4);
-        const kind = head.slice(0, 4);
-        const says = ['EXIF', 'XMP '].includes(ascii(kind, 0, 4));
-        // Never the first chunk's pixels: its first ten bytes hold the size.
-        const wanted = says ? length : Math.min(length, 10);
-        if (says && length > ITEM_MAX) out.lost = true;
-        else if (says || step === 0) {
-            const body = await window.get(at + 8, wanted);
-            if (!body) return out.done();
-            const chunk = new Uint8Array(8 + wanted + (wanted & 1));
-            chunk.set(kind);
-            new DataView(chunk.buffer).setUint32(4, wanted, true);
-            chunk.set(body, 8);
-            out.keep(chunk);
-        }
-        at += 8 + length + (length & 1);
-    }
-    out.lost = true;
-    return out.done();
+    // Every namespace it declares: `xmlns:name="address"`.
+    const declared = text
+        .split('xmlns')
+        .slice(1)
+        .every((after) => {
+            const found = /^[^=<>"']*=[ \t\r\n]*(["'])(.*?)\1/s.exec(after);
+            return found !== null && XMP_KNOWN.some((known) => found[2]!.startsWith(known));
+        });
+    return isXmp(packet) && declared && !text.includes('<!') && !xmpLocation(packet);
 }
 
 /*
- * A HEIF with only its `meta` box and the items in it that say anything, each where it is in the
- * file, as `iloc` names them.
+ * Photoshop's image resources ("8BIM", an id, a padded name, a size, padded data), read to their end: IPTC
+ * without a place, and no EXIF or XMP of their own.
  */
-async function skimHeif(window: Window): Promise<Skim> {
-    let file = new Uint8Array(0);
-    const place = (at: number, bytes: Uint8Array) => {
-        if (file.length < at + bytes.length) {
-            const longer = new Uint8Array(at + bytes.length);
-            longer.set(file);
-            file = longer;
-        }
-        file.set(bytes, at);
-    };
+function photoshopNamesNoPlace(resources: Uint8Array) {
     let at = 0;
-    for (let step = 0; step < 1024; step++) {
-        const header = Math.min(16, window.size - at);
-        if (header < 8 || at > REACH_MAX) return { file, lost: at > REACH_MAX };
-        const head = (await window.get(at, header))?.slice();
-        if (!head) return { file, lost: false };
-        const short = be32(head, 0);
-        const length =
-            short === 0
-                ? window.size - at
-                : short === 1
-                  ? header === 16
-                      ? be32(head, 8) * 2 ** 32 + be32(head, 12)
-                      : 0
-                  : short;
-        if (length < (short === 1 ? 16 : 8) || length > window.size - at)
-            return { file, lost: false };
-        if (ascii(head, 4, 4) !== 'meta') {
-            place(at, head.subarray(0, length));
-            at += length;
-            continue;
-        }
-        if (length > META_MAX) return { file, lost: true };
-        const meta = await window.get(at, length);
-        if (!meta) return { file, lost: false };
-        place(at, meta);
-        // A box's length of 0 runs to the file's end: the walk below must see it end here.
-        if (short === 0) return { file, lost: true };
-        const found = heifMetadata(file, window.size);
-        if (!found) return { file, lost: false };
-        let { lost } = found;
-        let total = 0;
-        for (const [start, end] of [...(found.exif ?? []), ...found.mime.flat()]) {
-            total += end - start;
-            if (end > REACH_MAX || total > META_MAX) {
-                lost = true;
-                continue;
-            }
-            const bytes = await window.get(start, end - start);
-            if (bytes) place(start, bytes);
-        }
-        return { file, lost };
+    while (ascii(resources, at, 4) === '8BIM') {
+        if (at + 7 > resources.length) return false;
+        const id = (resources[at + 4]! << 8) | resources[at + 5]!;
+        const name = 1 + resources[at + 6]!;
+        const data = at + 6 + name + (name & 1) + 4;
+        if (data > resources.length) return false;
+        const size = be32(resources, data - 4);
+        if (data + size > resources.length) return false;
+        if (id >= 0x0422 && id <= 0x0424) return false;
+        if (id === 0x0404 && !iptcNamesNoPlace(resources.subarray(data, data + size))) return false;
+        at = data + size + (size & 1);
     }
-    return { file, lost: false };
+    return resources.subarray(at).every((byte) => byte === 0);
+}
+
+function iptcNamesNoPlace(records: Uint8Array) {
+    let at = 0;
+    while (at + 5 <= records.length && records[at] === 0x1c) {
+        const [record, dataset] = [records[at + 1]!, records[at + 2]!];
+        const size = (records[at + 3]! << 8) | records[at + 4]!;
+        // An extended dataset (its size's top bit set) isn't read.
+        if (size >= 0x8000 || at + 5 + size > records.length) return false;
+        if (record === 2 && size > 0 && IPTC_PLACES.has(dataset)) return false;
+        at += 5 + size;
+    }
+    return records.subarray(at).every((byte) => byte === 0);
 }
 
 /* What it says */
 
-function described({ file, lost }: Skim): PhotoInfo {
-    const block = exifBlock(file);
-    const details = readDetails(block);
+function described({ header, details, clean }: Found): PhotoInfo {
     const { image, camera, place } = details ?? { image: [], camera: [], place: [] };
-    const heif = ascii(file, 4, 4) === 'ftyp';
-    const stored = storedSize(file, heif);
+    const heif = ascii(header, 4, 4) === 'meta';
+    const stored = storedSize(header, heif);
     // A HEIF's own rotation is what is shown, whatever its EXIF says.
     const sideways = heif ? stored?.turned : (details?.orientation ?? 1) >= 5;
     const size =
@@ -393,13 +686,6 @@ function described({ file, lost }: Skim): PhotoInfo {
             return time ? { time, offset: zone(words(camera, offset!)) } : null;
         })
         .find((found) => found !== null);
-    const at = coordinates(place);
-    // A block that can't be read, and points at a place, says as much as one whose place can't.
-    const unread =
-        lost ||
-        (details ? details.placeUnread : block !== null && tiffHasGps(block)) ||
-        place.some(({ tag }) => tag === LATITUDE || tag === LONGITUDE) ||
-        locationBesideExif(file);
     return {
         taken: taken?.time ?? null,
         takenOffset: taken?.offset ?? null,
@@ -412,7 +698,8 @@ function described({ file, lost }: Skim): PhotoInfo {
         author: text(image, 0x013b),
         copyright: copyright(image),
         caption: text(image, 0x010e),
-        place: at ?? (unread ? 'unread' : null),
+        place: coordinates(place, LATITUDE, LONGITUDE) ?? (clean ? null : 'unread'),
+        destination: coordinates(place, TO_LATITUDE, TO_LONGITUDE),
     };
 }
 
@@ -574,7 +861,7 @@ function exposure(tags: readonly Value[]) {
  * The place in millionths of a degree: each side's degrees, minutes and seconds, and the letter that
  * says which half of the earth it is in. Null unless every part is there and it is on the earth.
  */
-function coordinates(tags: readonly Value[]) {
+function coordinates(tags: readonly Value[], north: number, east: number): PhotoPoint | null {
     const side = (tag: number, letters: string, most: number) => {
         const value = valueOf(tags, tag);
         // RATIONAL (5): a place below zero is a letter's to say, never a sign's.
@@ -598,8 +885,8 @@ function coordinates(tags: readonly Value[]) {
         const e6 = Math.floor(all * 1e6 + 0.5);
         return letter === letters[1] && e6 !== 0 ? -e6 : e6;
     };
-    const latitudeE6 = side(LATITUDE, 'NS', 90);
-    const longitudeE6 = side(LONGITUDE, 'EW', 180);
+    const latitudeE6 = side(north, 'NS', 90);
+    const longitudeE6 = side(east, 'EW', 180);
     return latitudeE6 === null || longitudeE6 === null ? null : { latitudeE6, longitudeE6 };
 }
 
