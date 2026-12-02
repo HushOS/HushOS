@@ -1,17 +1,12 @@
 import { audience } from '@/lib/images/who-can-open';
 import { useAccessIndex, useAccessReady } from '@/components/drive/sharing/access';
-import { createFileRoute, Link } from '@tanstack/react-router';
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DriveNode, ShareMount } from '@hushos/drive/client';
 import type { LinkView, ShareView } from '@hushos/drive/api';
 import {
     ContactIcon,
     CopyIcon,
-    CopyPlusIcon,
-    DownloadIcon,
-    EllipsisIcon,
-    EyeIcon,
-    FlagIcon,
     Link2Icon,
     Link2OffIcon,
     RotateCcwIcon,
@@ -19,14 +14,15 @@ import {
     UserXIcon,
 } from 'lucide-react';
 import { cn } from 'cn';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useContactFlow } from '@/components/drive/sharing/contact-flow';
 import { useDrive } from '@/components/drive/drive-shell';
-import { EmptyState, RowMenuButton, SkeletonRows } from '@/components/drive/file-list';
+import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
 import { describeLink } from '@/components/drive/sharing/link-row';
 import { Preview } from '@/components/drive/viewers/preview';
-import { ReportDialog } from '@/components/drive/dialogs/report-dialog';
+import { useListActions } from '@/components/drive/list-actions';
+import { NodeMoreMenu, type MenuEntry } from '@/components/drive/node-actions';
 import { ShareDialog } from '@/components/drive/sharing/share-dialog';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { PageHeader } from '@/components/shared/page-header';
@@ -41,14 +37,6 @@ import {
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button, buttonVariants } from '@/components/ui/button';
-import {
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuGroup,
-    DropdownMenuItem,
-    DropdownMenuSeparator,
-    DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { toast } from '@/components/ui/toast';
 import { accountChangeOf, GUARD_UNREADABLE, useAccountChanges } from '@/lib/trust/contacts';
 import {
@@ -56,7 +44,6 @@ import {
     driveError,
     displayName,
     driveKeys,
-    folderQueryOptions,
     formatBytes,
     formatWhen,
     mySharingQueryOptions,
@@ -66,7 +53,6 @@ import {
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { afterTrustChanged } from '@/lib/trust/integrity';
 import { rotateAfterRevoke } from '@/lib/drive/rotation';
-import { saveCopy } from '@/lib/drive/save-copy';
 import { cue } from '@/lib/platform/sounds';
 import { copySecret } from '@/lib/platform/clipboard';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
@@ -177,31 +163,36 @@ function ItemName({ node, onPreview }: { node: DriveNode; onPreview: (node: Driv
 }
 
 function WithMe() {
-    const { rootId } = useDrive();
-    const queryClient = useQueryClient();
+    const navigate = useNavigate();
     const shares = useQuery(sharedQueryOptions);
     const [previewing, setPreviewing] = useState<DriveNode | null>(null);
-    const [reporting, setReporting] = useState<DriveNode | null>(null);
-
-    async function saveToMine(node: DriveNode) {
-        try {
-            const root = (await queryClient.fetchQuery(folderQueryOptions(rootId))).folder;
-            await saveCopy(queryClient, [node], root, 'drive');
-            cue('close');
-            toast.add({
-                type: 'success',
-                title: `Saving “${node.name}” to your files`,
-                description: 'It shows up in My files as it copies.',
-            });
-        } catch (cause) {
-            cue('error');
-            toast.add({
-                type: 'error',
-                title: 'Couldn’t save a copy',
-                description: driveError(cause),
-            });
-        }
-    }
+    // Each row's menu is what the table gives a share's top item, by the role it was shared
+    // with (lib/drive/folder-capabilities.ts): a viewer's changes nothing, an editor's may be
+    // renamed, coloured and have its earlier versions handled, as inside the shared folder.
+    const roles = new Map(
+        (shares.data ?? []).map((share) => [
+            `${share.node.workspaceId}:${share.node.id}`,
+            share.role,
+        ]),
+    );
+    const list = useListActions({
+        onOpen: (node) =>
+            node.kind === 'folder'
+                ? void navigate({ to: '/app/drive/f/$folderId', params: { folderId: node.id } })
+                : setPreviewing(node),
+        received: {
+            editor: (node) => roles.get(`${node.workspaceId}:${node.id}`) === 'editor',
+        },
+    });
+    // A row renamed or coloured from here is read again once its dialog closes: the list is the
+    // shares as the server lists them, not a folder the change refreshes.
+    const queryClient = useQueryClient();
+    const dialogWasOpen = useRef(false);
+    useEffect(() => {
+        if (dialogWasOpen.current && !list.open)
+            void queryClient.invalidateQueries({ queryKey: driveKeys.shared });
+        dialogWasOpen.current = list.open;
+    }, [list.open, queryClient]);
 
     if (shares.isPending) return <SkeletonRows />;
     if (shares.isError)
@@ -237,8 +228,7 @@ function WithMe() {
                         key={share.id}
                         share={share}
                         onPreview={setPreviewing}
-                        onSave={(node) => void saveToMine(node)}
-                        onReport={setReporting}
+                        entries={share.error ? [] : list.entriesFor(share.node)}
                     />
                 ))}
             </ul>
@@ -248,13 +238,7 @@ function WithMe() {
                 onChange={setPreviewing}
                 onDownload={(node) => downloadNodes([node])}
             />
-            <ReportDialog
-                node={reporting}
-                via={{ share: true }}
-                signedIn
-                open={reporting !== null}
-                onOpenChange={(open) => !open && setReporting(null)}
-            />
+            {list.dialogs}
         </>
     );
 }
@@ -271,13 +255,12 @@ const WITH_ME =
 function WithMeRow({
     share,
     onPreview,
-    onSave,
-    onReport,
+    entries,
 }: {
     share: ShareMount;
     onPreview: (node: DriveNode) => void;
-    onSave: (node: DriveNode) => void;
-    onReport: (node: DriveNode) => void;
+    /* Its menu (components/drive/list-actions.tsx). */
+    entries: MenuEntry[][];
 }) {
     const { userId } = useDrive();
     const queryClient = useQueryClient();
@@ -455,50 +438,7 @@ function WithMeRow({
             </span>
             {facts}
             <span className="flex justify-end">
-                <DropdownMenu>
-                    <DropdownMenuTrigger
-                        render={<RowMenuButton aria-label={`More for ${share.node.name}`} />}
-                    >
-                        <EllipsisIcon className="size-5" aria-hidden="true" />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-60">
-                        <DropdownMenuGroup>
-                            {share.node.kind === 'folder' ? (
-                                <DropdownMenuItem
-                                    render={
-                                        <Link
-                                            to="/app/drive/f/$folderId"
-                                            params={{ folderId: share.node.id }}
-                                        />
-                                    }
-                                >
-                                    <EyeIcon aria-hidden="true" />
-                                    Open
-                                </DropdownMenuItem>
-                            ) : (
-                                <DropdownMenuItem onClick={() => onPreview(share.node)}>
-                                    <EyeIcon aria-hidden="true" />
-                                    Preview
-                                </DropdownMenuItem>
-                            )}
-                            <DropdownMenuItem onClick={() => downloadNodes([share.node])}>
-                                <DownloadIcon aria-hidden="true" />
-                                Download
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onSave(share.node)}>
-                                <CopyPlusIcon aria-hidden="true" />
-                                Save a copy to my files
-                            </DropdownMenuItem>
-                        </DropdownMenuGroup>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuGroup>
-                            <DropdownMenuItem onClick={() => onReport(share.node)}>
-                                <FlagIcon aria-hidden="true" />
-                                Report
-                            </DropdownMenuItem>
-                        </DropdownMenuGroup>
-                    </DropdownMenuContent>
-                </DropdownMenu>
+                <NodeMoreMenu name={share.node.name} entries={entries} />
             </span>
         </li>
     );

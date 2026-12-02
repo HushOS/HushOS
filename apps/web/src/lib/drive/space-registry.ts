@@ -22,6 +22,9 @@ export type WriteTarget = {
 };
 
 export const FOLDER_GONE = 'This family folder isn’t open here any more. Open the family again.';
+/* A family folder whose family's latest sync this device did not accept (a fork, a refusal, a key that no longer opens). */
+export const FAMILY_NOT_ACCEPTED =
+    'HushOS couldn’t check this family on this device, so nothing in its folders can be changed. Open the family again.';
 
 type Entry<C> = {
     groupId: string;
@@ -50,6 +53,15 @@ type Entry<C> = {
      */
     searchable?: () => boolean;
 };
+
+/*
+ * A family folder whose family's latest sync was not accepted here keeps its client, and the state
+ * its last accepted sync left, but nothing in it is changed until a sync is accepted again: its
+ * write state alone would still say writable. An entry that says nothing about it is taken at its word.
+ */
+function unaccepted(entry: { searchable?: () => boolean }) {
+    return entry.searchable !== undefined && !entry.searchable();
+}
 
 export function createSpaceRegistry<C extends { close(): void; knows(nodeId: string): boolean }>(
     personal: () => C,
@@ -100,7 +112,9 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         },
         refuseWrite: (folder: WriteTarget) => {
             if (gone.has(folder.workspaceId)) return FOLDER_GONE;
-            return entries.get(folder.workspaceId)?.refuseWrite(folder) ?? null;
+            const entry = entries.get(folder.workspaceId);
+            if (entry && unaccepted(entry)) return FAMILY_NOT_ACCEPTED;
+            return entry?.refuseWrite(folder) ?? null;
         },
         /*
          * Why nothing in a family folder may be changed now, `undefined` for a workspace never
@@ -110,11 +124,32 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
             if (gone.has(workspaceId)) return FOLDER_GONE;
             const entry = entries.get(workspaceId);
             if (!entry) return undefined;
+            if (unaccepted(entry)) return FAMILY_NOT_ACCEPTED;
             return entry.refuseChange ? entry.refuseChange() : null;
         },
         waitsForKeyChange: (folder: WriteTarget) => {
             if (gone.has(folder.workspaceId)) return false;
             return entries.get(folder.workspaceId)?.waitsForKeyChange?.(folder) ?? false;
+        },
+        /*
+         * What this device may do in the family folder `node` is in, as that folder's own screen
+         * decides it: writable while nothing refuses a change there, waiting while a key change has
+         * yet to reach `parent` (the folder it sits in, where its tools' results land; unknown here,
+         * it waits). Null for a node in no family folder; a family folder forgotten here is read-only.
+         */
+        familyAccess: (
+            node: { workspaceId: string },
+            parent: WriteTarget | undefined,
+        ): { writable: boolean; waiting: boolean } | null => {
+            if (gone.has(node.workspaceId)) return { writable: false, waiting: false };
+            const entry = entries.get(node.workspaceId);
+            if (!entry) return null;
+            if (unaccepted(entry) || entry.refuseChange?.())
+                return { writable: false, waiting: false };
+            return {
+                writable: true,
+                waiting: parent ? (entry.waitsForKeyChange?.(parent) ?? false) : true,
+            };
         },
         /* Nothing to learn for one's own Drive, or a family folder forgotten here. */
         refreshKeyChange: async (folder: Pick<WriteTarget, 'workspaceId'>) => {

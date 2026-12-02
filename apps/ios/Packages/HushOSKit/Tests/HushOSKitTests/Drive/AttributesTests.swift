@@ -50,6 +50,26 @@ extension OnFakeDrive {
         #expect(renamed.attributes == FakeDrive.attributes["A"])
     }
 
+    /*
+     * A rename or colour aimed at another workspace's row with the same id as one of the own drive's (a share's top that the
+     * server gave a colliding id) never lands on the own row: the vault finds exactly that row or refuses. Fails if the
+     * write looks the row up by id alone, which prefers the own workspace.
+     */
+    @Test func aRenameOrColourForAnotherWorkspacesRowNeverChangesTheOwnRowOfTheSameId() async throws {
+        let server = try FakeDrive(attributed: true)
+        let vault = try await readyVault(server)
+        let before = try #require(server.nodes[server.a]).metadataVersion
+        let elsewhere = NodeRef(workspaceId: "00000000-0000-4000-8000-0000000000ee", nodeId: server.a)
+        await #expect(throws: (any Error).self) { _ = try await vault.rename(elsewhere, to: "Hijacked") }
+        await #expect(throws: (any Error).self) { _ = try await vault.recolour(elsewhere, to: "#7C5CBF") }
+        #expect(try #require(server.nodes[server.a]).metadataVersion == before)
+        #expect(try await record(server.a, server, vault).name == "A")
+        // Its own ref renames it.
+        let own = try #require(await vault.item(server.a)).ref
+        _ = try await vault.rename(own, to: "A renamed")
+        #expect(try await record(server.a, server, vault).name == "A renamed")
+    }
+
     @Test func aColourChangeKeepsTheNameAndEveryOtherAttribute() async throws {
         let server = try FakeDrive(attributed: true)
         let vault = try await readyVault(server)

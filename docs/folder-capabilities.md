@@ -27,13 +27,23 @@ Every client shows My files, a family folder and something shared with you throu
 | Share with people, links, Who can open                                               | yes  | not yet (4)           | no                                             |
 | Save a copy to My files                                                              | no   | no                    | yes                                            |
 | Report                                                                               | no   | no                    | yes                                            |
+| Restore, delete forever (from the Trash)                                             | yes  | writable              | no (5)                                         |
 
 1. A kept copy has to go with the family: leaving it or being removed deletes it, and it is fetched with the family folder's keys. Neither phone does that yet (iOS: `Offline.forgetUnshared` would delete it as "no longer shared"; Android: `FamilySync.wipe` keeps it).
 2. The web adds nothing to a folder shared with this person; the phones do, for an editor.
 3. Each family folder has one tag list, the family's: everyone in the family sees it and, where they may write, changes it. It is the folder's sealed workspace document, under the folder's key like the personal list under the workspace key (sealed, not signed). A key change re-seals it together with the member list, not item by item in the walk, so a walk still on its way to an item holds up nothing, as with a colour. A read-only folder shows its tags but offers no change to them, and each client refuses a tag write there before any request. The Tags page (phones: the tag views) lists My files' tags and each family folder's under its place, "<family> › <folder>"; tags with the same name in two places are two tags.
 4. Family sharing, chosen by the family's managers: `docs/family-sharing-design.md`.
+5. What an editor trashes in someone else's folder goes to its owner's Trash, never this person's.
 
 A cell that reads "no" for a reason the code can name says so here, and the change that turns it on edits this table in the same pull request.
+
+## Lists outside the folder screen
+
+Home (Recent and a tag's list), search, the Trash (My files' and, on the web, the family's; the phones have no family Trash yet) and Shared with me show items away from their folder. Each row offers what this table gives its own place, decided by the same function as the folder screen, and each action goes through that place's own client and its write checks, as on the folder's page: a family folder's file on Home is renamed, moved, tagged and trashed by its family folder's client, and offers no change where this device may not write there. A file tool's result lands beside the item, in its folder, which is resolved first; a key change still on its way to that folder (or a folder this device doesn't know) holds the tools back.
+
+A list can hold items of several places at once, which a folder never does. A selection across places offers what each item does in its own place (rename, colour, trash, download), but not what is picked in one place: a folder to move or copy into, a tag list, the folder a tool's result lands in.
+
+Shared with me lists the top of each share received, with nothing of its owner's above it here. An editor's may be renamed, coloured and have its earlier versions handled; Move and Copy have no folder of the share to go to, and Move to Trash would take it from its owner's drive for everyone it is shared with, so all three are done inside the shared folder.
 
 ## Each client
 

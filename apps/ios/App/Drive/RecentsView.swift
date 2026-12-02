@@ -301,7 +301,10 @@ struct TrashView: View {
             Button { selecting = true } label: { HeaderWord(text: "Select") }
         }
     }
-    private var picked: [(item: Opened, parentTrashed: Bool)] { store.trash.filter { selection.contains($0.item.id) } }
+    private var picked: [(item: Opened, parentTrashed: Bool)] { store.trash.filter { selection.contains($0.item.id) && may($0.item) } }
+
+    /* Restore and Delete forever, as the row's place allows them (FolderCapabilities.restore, docs/folder-capabilities.md). */
+    private func may(_ item: Opened) -> Bool { store.capabilities(of: item).restore }
 
     /* "Back to Work", or why it goes to Files instead: Android's words, the board's. */
     private func restoreDetail(_ item: Opened, parentTrashed: Bool) -> String? {
@@ -339,18 +342,22 @@ struct TrashView: View {
                     .disabled(working)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         // Token colours, and no full swipe: deleting for good is asked first.
-                        Button { deleting = entry.item } label: { Label("Delete forever", systemImage: "trash.slash") }.tint(Alpine.danger)
-                        Button { Task { await store.restore(entry.item, parentTrashed: entry.parentTrashed) } } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Alpine.primary)
+                        if may(entry.item) {
+                            Button { deleting = entry.item } label: { Label("Delete forever", systemImage: "trash.slash") }.tint(Alpine.danger)
+                            Button { Task { await store.restore(entry.item, parentTrashed: entry.parentTrashed) } } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Alpine.primary)
+                        }
                     }
                     .contextMenu {
-                        // Where it goes, under the action, as the board's menu says it.
-                        Button { Task { await store.restore(entry.item, parentTrashed: entry.parentTrashed) } } label: {
-                            Label {
-                                Text(entry.parentTrashed ? "Restore to Files" : "Restore")
-                                Text(restoreDetail(entry.item, parentTrashed: entry.parentTrashed) ?? "")
-                            } icon: { Image(systemName: "arrow.uturn.backward") }
+                        if may(entry.item) {
+                            // Where it goes, under the action, as the board's menu says it.
+                            Button { Task { await store.restore(entry.item, parentTrashed: entry.parentTrashed) } } label: {
+                                Label {
+                                    Text(entry.parentTrashed ? "Restore to Files" : "Restore")
+                                    Text(restoreDetail(entry.item, parentTrashed: entry.parentTrashed) ?? "")
+                                } icon: { Image(systemName: "arrow.uturn.backward") }
+                            }
+                            Button("Delete forever", systemImage: "trash.slash", role: .destructive) { deleting = entry.item }
                         }
-                        Button("Delete forever", systemImage: "trash.slash", role: .destructive) { deleting = entry.item }
                     }
                     .itemRow()
                 }
@@ -413,7 +420,7 @@ struct TrashView: View {
                     Spacer()
                     // Once acted on, select mode ends, as in Files, and the notice says how it went.
                     Button {
-                        let entries = all ? store.trash : picked
+                        let entries = all ? store.trash.filter { may($0.item) } : picked
                         selecting = false
                         selection = []
                         Task { await store.restoreMany(entries) }
@@ -450,7 +457,7 @@ struct TrashView: View {
                 }
                 .labelStyle(.titleAndIcon)
                 .font(.subheadline.weight(.medium))
-                .disabled(store.trash.isEmpty || !store.trashWorking.isEmpty || store.emptyingTrash)
+                .disabled(!store.trash.contains { may($0.item) } || !store.trashWorking.isEmpty || store.emptyingTrash)
                 .padding(.horizontal, 20).padding(.vertical, 12)
                 .glassEffect(.regular, in: .capsule)
                 .padding(.horizontal, 16).padding(.bottom, 16)
@@ -466,7 +473,7 @@ struct TrashView: View {
             Text(deleting?.isFolder == true ? "Everything inside goes too. It can’t be restored after this." : "It can’t be restored after this.")
         }
         .sheet(item: $opened) { entry in
-            TrashItemSheet(entry: entry, detail: restoreDetail(entry.item, parentTrashed: entry.parentTrashed)) {
+            TrashItemSheet(entry: entry, detail: restoreDetail(entry.item, parentTrashed: entry.parentTrashed), may: may(entry.item)) {
                 opened = nil
                 Task { await store.restore(entry.item, parentTrashed: entry.parentTrashed) }
             } delete: {
@@ -852,6 +859,8 @@ private struct TrashItemSheet: View {
     @Environment(DriveStore.self) private var store
     let entry: TrashEntry
     let detail: String?
+    /* Restore and Delete forever, where the item's place allows them. */
+    let may: Bool
     let restore: () -> Void
     let delete: () -> Void
 
@@ -866,8 +875,10 @@ private struct TrashItemSheet: View {
             }
             .padding(.horizontal, Alpine.Space.s6).padding(.top, Alpine.Space.s6).padding(.bottom, Alpine.Space.s3)
             Theme.divider.frame(height: 1).padding(.horizontal, Alpine.Space.s4)
-            row(entry.parentTrashed ? "Restore to Files" : "Restore", detail: detail, symbol: "arrow.uturn.backward", danger: false, action: restore)
-            row("Delete forever", detail: nil, symbol: "trash.slash", danger: true, action: delete)
+            if may {
+                row(entry.parentTrashed ? "Restore to Files" : "Restore", detail: detail, symbol: "arrow.uturn.backward", danger: false, action: restore)
+                row("Delete forever", detail: nil, symbol: "trash.slash", danger: true, action: delete)
+            }
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

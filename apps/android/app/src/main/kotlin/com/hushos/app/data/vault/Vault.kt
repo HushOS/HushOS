@@ -1918,18 +1918,35 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
+     * Exactly the row in `workspaceId` (a share's top, a family's item): never the own drive's row that carries the same id,
+     * which an id-only lookup prefers. One not held is listed by id only if that finds this very row; otherwise refused.
+     */
+    fun exactRow(workspaceId: String, id: String): Opened =
+        item(workspaceId, id) ?: resolve(id).takeIf { it.node.workspaceId.equals(workspaceId, ignoreCase = true) }
+            ?: throw NotFound("This item isn’t open here any more. Open it again, then try again.")
+
+    fun rename(workspaceId: String, id: String, name: String): Opened = writing {
+        val clean = typedName(name)
+        reseal(exactRow(workspaceId, id)) { it.copy(name = clean) }
+    }
+
+    /*
      * Sets a folder's colour (the `colour` attribute, see the core's colour.rs), or with null takes it back to the plain
      * folder colour: sealed again as a rename seals it, the name and every other attribute carried over.
      */
-    fun recolour(id: String, colour: String?): Opened = writing {
-        val item = resolve(id)
+    fun recolour(id: String, colour: String?): Opened = writing { recoloured(resolve(id), colour) }
+
+    /* As `rename(workspaceId, id, name)`: exactly that row, never the own drive's of the same id. */
+    fun recolour(workspaceId: String, id: String, colour: String?): Opened = writing { recoloured(exactRow(workspaceId, id), colour) }
+
+    private fun recoloured(item: Opened, colour: String?): Opened {
         if (!item.isFolder) throw ApiError(400, "Only a folder has a colour.")
         val attributes = try {
             withFolderColour(item.metadata.attributes, colour)
         } catch (refused: com.hushos.core.CoreException) {
             throw ApiError(400, refused.message.orEmpty())
         }
-        reseal(item) { it.copy(attributes = attributes) }
+        return reseal(item) { it.copy(attributes = attributes) }
     }
 
     /* A node's record sealed again in place with `change` applied: the path a rename and a colour share. */
@@ -2184,12 +2201,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * An earlier version made current again: one swap on the server, nothing sealed. In a family folder as the family's
      * write (familyTarget at entry, the final gate before it is sent), so a folder that may not be written here takes nothing.
      */
-    fun restoreVersion(version: VersionListView, id: String): Opened = writing {
-        val item = resolve(id)
+    fun restoreVersion(version: VersionListView, id: String): Opened = writing { restoredVersion(version, resolve(id)) }
+
+    /* As `rename(workspaceId, id, name)`: exactly that file, never the own drive's of the same id. */
+    fun restoreVersion(version: VersionListView, workspaceId: String, id: String): Opened = writing { restoredVersion(version, exactRow(workspaceId, id)) }
+
+    private fun restoredVersion(version: VersionListView, item: Opened): Opened {
+        val id = item.id
         familyTarget(item.node.workspaceId)
         val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
         // Its size and date change in its folder's listing.
-        adoptWritten(api.restoreVersion(version.id, item.node.workspaceId), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(it.node.parentId)) }
+        return adoptWritten(api.restoreVersion(version.id, item.node.workspaceId), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(it.node.parentId)) }
     }
 
     /* A JPEG for the lists, the grid and the picker, 512px on the long edge as the web makes one at upload; null when not an image or too big. */

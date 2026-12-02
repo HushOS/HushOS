@@ -42,6 +42,7 @@ import {
     formatTime,
     formatWhen,
     invalidateFolders,
+    writableClientFor,
 } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
 
@@ -120,7 +121,7 @@ function VersionList({
     async function restore(versionId: string) {
         setPending('restore');
         try {
-            await clientFor(node.workspaceId).restoreVersion(node, versionId);
+            await writableClientFor(node.workspaceId).restoreVersion(node, versionId);
             cue('success');
             toast.add({
                 type: 'success',
@@ -143,7 +144,7 @@ function VersionList({
     async function discard(versionId: string) {
         setPending('discard');
         try {
-            await clientFor(node.workspaceId).discardVersion(node, versionId);
+            await writableClientFor(node.workspaceId).discardVersion(node, versionId);
             cue('close');
             toast.add({ type: 'success', title: `Earlier version of “${node.name}” deleted` });
         } catch (error) {

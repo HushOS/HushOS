@@ -2558,15 +2558,25 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     fun createFolder(name: String, folder: String) = viewModelScope.launch { write(folder) { it.createFolder(folder, name) } }
-    fun rename(item: Opened, name: String) = viewModelScope.launch { write(item.node.parentId) { it.rename(item.id, name) } }
+    fun rename(item: Opened, name: String) = viewModelScope.launch {
+        val top = isShareTop(item)
+        // The top of a share received sits in its owner's folder, which this account can't list: Shared shows it instead.
+        if (write(if (top) null else item.node.parentId) { it.rename(item.node.workspaceId, item.id, name) } && top) refreshShares()
+    }
     /*
      * One signed write per folder not already that colour (null takes it back to the plain folder colour), each
      * refreshed as it lands, so a failure partway leaves the ones before it shown as saved.
      */
     fun recolour(items: List<Opened>, colour: String?) = viewModelScope.launch {
         for (item in items.filter { com.hushos.core.folderColour(it.metadata.attributes) != colour }) {
-            if (!write(item.node.parentId) { it.recolour(item.id, colour) }) break
+            val top = isShareTop(item)
+            if (!write(if (top) null else item.node.parentId) { it.recolour(item.node.workspaceId, item.id, colour) }) break
+            if (top) refreshShares()
         }
+    }
+    /* Whether `item` is the top of a share received (Shared with me's row), by workspace and id. */
+    fun isShareTop(item: Opened): Boolean = state.value.shares.orEmpty().any {
+        it.root?.id == item.id && it.root?.node?.workspaceId.equals(item.node.workspaceId, ignoreCase = true)
     }
     fun move(item: Opened, folder: String) = viewModelScope.launch {
         if (write(item.node.parentId) { it.move(item.id, folder) }) refresh(folder)
@@ -3731,9 +3741,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             state.value.trash.isNotEmpty() -> notify("Some items are still in the Trash. Try Empty Trash again.")
         }
     }
-    fun restoreVersion(version: VersionListView, item: Opened) = viewModelScope.launch { write(item.node.parentId) { it.restoreVersion(version, item.id) } }
-    /* The same, for a caller that waits to say how it went. */
-    suspend fun restoreVersionNow(version: VersionListView, item: Opened): Boolean = write(item.node.parentId) { it.restoreVersion(version, item.id) }
+    fun restoreVersion(version: VersionListView, item: Opened) = viewModelScope.launch { restoreVersionNow(version, item) }
+    /*
+     * The same, for a caller that waits to say how it went. Exactly that file's row; a file shared on its own sits in its
+     * owner's folder, which this account can't list, so Shared mounts it again instead.
+     */
+    suspend fun restoreVersionNow(version: VersionListView, item: Opened): Boolean {
+        val top = isShareTop(item)
+        val ok = write(if (top) null else item.node.parentId) { it.restoreVersion(version, item.node.workspaceId, item.id) }
+        if (ok && top) refreshShares().join()
+        return ok
+    }
 
     /* Who a report lets look: the HushOS team on hushos.com, or the people who run a self-hosted server. */
     fun reportsGoTo(state: DriveState): String = if (state.origin.removePrefix("https://").removePrefix("www.").startsWith("hushos.com")) "the HushOS team" else "the people who run this server"

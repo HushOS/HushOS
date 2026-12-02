@@ -86,6 +86,26 @@ export const groupOfSpace = spaces.groupOf;
 export const refuseWrite = spaces.refuseWrite;
 /* Why nothing in a family folder may be changed now; undefined for a workspace never registered here. */
 export const refuseChange = spaces.refuseChange;
+/*
+ * The client to change something in `workspaceId` through, once its write state now allows it: a
+ * family folder this device may no longer write (or whose family is no longer accepted here)
+ * throws its refusal before anything is sealed or sent, whatever a menu offered earlier.
+ */
+/*
+ * Why `node` may not be moved into `destination` now: the destination's write state or the node's
+ * own folder's, read again right before each item of a move goes, not once for the selection.
+ */
+export function moveRefusal(
+    node: Pick<DriveNode, 'workspaceId'>,
+    destination: Pick<DriveNode, 'id' | 'keyEpoch' | 'workspaceId' | 'parentKeyEpoch' | 'parentId'>,
+) {
+    return spaces.refuseWrite(destination) ?? spaces.refuseChange(node.workspaceId) ?? null;
+}
+export function writableClientFor(workspaceId: string) {
+    const refused = spaces.refuseChange(workspaceId);
+    if (refused) throw new Error(refused);
+    return spaces.clientFor(workspaceId);
+}
 /* Whether that refusal is only a family folder's key change still on its way to `folder`: adds wait. */
 export const waitsForKeyChange = spaces.waitsForKeyChange;
 /* A family folder's family synced again while an upload waits out its key change. */
@@ -218,6 +238,8 @@ const trashParts: TrashParts = {
     restore: (workspaceId, nodeIds) => clientFor(workspaceId).restoreMany(workspaceId, nodeIds),
     purge: (workspaceId, nodeIds) => clientFor(workspaceId).purgeMany(workspaceId, nodeIds),
     ancestorsOf: (node) => clientFor(node.workspaceId).ancestorsOf(node.id),
+    // The family folder's write state now, not when the selection was offered its menu.
+    refuse: (workspaceId) => spaces.refuseChange(workspaceId) ?? null,
 };
 /* Trash rows carry their own folders: the catalogue leaves out what is in the Trash. */
 function trashRowParts(items: TrashItem[]): TrashParts {
@@ -487,6 +509,23 @@ export function searchBuilding() {
 /* The family folder a node is in, with its family's name; null for one's own Drive and shares. */
 export function familySpaceOf(node: Pick<DriveNode, 'workspaceId'>) {
     return spaces.entries().find((entry) => entry.workspaceId === node.workspaceId) ?? null;
+}
+/*
+ * What this device may do in the family folder a node is in, wherever the node is shown (Home,
+ * search): its folder's write state, and whether a key change has yet to reach the folder it sits
+ * in. Null for one's own Drive and shares (lib/drive/space-registry.ts familyAccess).
+ */
+export function familyAccessOf(node: Pick<DriveNode, 'id' | 'workspaceId' | 'parentId'>) {
+    if (!spaces.has(node.workspaceId)) return null;
+    let parent: DriveNode | undefined;
+    try {
+        // Root first, the node's parent last, as its family folder's catalogue knows them.
+        const above = spaces.clientFor(node.workspaceId).ancestorsOf(node.id).at(-1);
+        parent = node.parentId && above?.id === node.parentId ? above : undefined;
+    } catch {
+        // A family folder forgotten here: read-only, which familyAccess says without a parent.
+    }
+    return spaces.familyAccess(node, parent);
 }
 /* The folders above a node, top first, as words ("My files", or the family and its folder). */
 export function placeOf(node: DriveNode) {

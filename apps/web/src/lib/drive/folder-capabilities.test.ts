@@ -1,10 +1,13 @@
 import { describe, expect, test } from 'vitest';
 import {
     folderCapabilities,
+    listCapabilities,
+    listedPlaceOf,
     placeOf,
     selectionCapabilities,
     type FolderCapabilities,
 } from './folder-capabilities';
+import { createSpaceRegistry, type WriteTarget } from './space-registry';
 
 const MINE = 'ws-mine';
 const OTHER = 'ws-someone-else';
@@ -119,5 +122,133 @@ describe('where an item is', () => {
             writable: false,
             waiting: true,
         });
+    });
+});
+
+describe('the Trash', () => {
+    test('puts back and deletes forever only where this device may write, never a share', () => {
+        expect(folderCapabilities({ kind: 'mine' }).restore).toBe(true);
+        expect(folderCapabilities({ kind: 'family', writable: true, waiting: true }).restore).toBe(
+            true,
+        );
+        for (const waiting of [true, false])
+            expect(folderCapabilities({ kind: 'family', writable: false, waiting }).restore).toBe(
+                false,
+            );
+        // What an editor trashed in someone else's folder is in its owner's Trash, not this one.
+        expect(folderCapabilities({ kind: 'shared', editor: true }).restore).toBe(false);
+    });
+});
+
+/*
+ * Home and search show a family folder's item away from its folder's page. Its place is found
+ * the way Home finds it (the space registry's familyAccess, then listedPlaceOf), so it offers what
+ * its folder's own screen offers, and nothing more where the family's client refuses changes.
+ */
+describe('a list outside a folder screen', () => {
+    const FAMILY = 'ws-family';
+    type Fake = { close(): void; knows(id: string): boolean };
+    const client = (): Fake => ({ close() {}, knows: () => false });
+    const parent: WriteTarget = {
+        id: 'folder',
+        keyEpoch: 2,
+        workspaceId: FAMILY,
+        parentKeyEpoch: 2,
+    };
+    function setup() {
+        const state = { refusal: null as string | null, behind: false };
+        const spaces = createSpaceRegistry<Fake>(client);
+        spaces.register(FAMILY, {
+            groupId: 'g1',
+            client: client(),
+            refuseWrite: () => state.refusal,
+            refuseChange: () => state.refusal,
+            waitsForKeyChange: (folder) => state.behind && folder.id === parent.id,
+        });
+        // `above`: the folder the item sits in, null where this device doesn't know it.
+        const place = (item: { workspaceId: string }, above: WriteTarget | null = parent) =>
+            listedPlaceOf(
+                {
+                    workspaceId: MINE,
+                    family: (node) => spaces.familyAccess(node, above ?? undefined),
+                    editor: () => false,
+                },
+                item,
+            );
+        const caps = (item: { workspaceId: string }, above?: WriteTarget | null) =>
+            listCapabilities([{ workspaceId: item.workspaceId, place: place(item, above) }]);
+        return { state, spaces, place, caps };
+    }
+
+    test('a family file whose folder may be written offers what its folder does', () => {
+        const { caps } = setup();
+        const can = caps({ workspaceId: FAMILY });
+        for (const key of ['change', 'move', 'copy', 'tags', 'versions', 'tools', 'trash'] as const)
+            expect(can[key], key).toBe(true);
+        // Never shared on, saved or reported, as in its folder.
+        expect(can.share).toBe(false);
+        expect(can.saveCopy).toBe(false);
+        expect(can.report).toBe(false);
+    });
+
+    test('a family file whose folder this device may not write offers no change, only its versions', () => {
+        const { state, caps } = setup();
+        state.refusal = 'HushOS couldn’t check this folder’s keys on this device.';
+        const can = caps({ workspaceId: FAMILY });
+        for (const key of ['change', 'move', 'copy', 'tags', 'tools', 'trash', 'edit'] as const)
+            expect(can[key], key).toBe(false);
+        expect(can.versions).toBe(true);
+    });
+
+    test('a key change yet to reach its folder holds back the tools, not a rename or its tags', () => {
+        const { state, caps } = setup();
+        state.behind = true;
+        const can = caps({ workspaceId: FAMILY });
+        expect(can.tools).toBe(false);
+        expect(can.edit).toBe(false);
+        expect(can.change).toBe(true);
+        expect(can.tags).toBe(true);
+        // Its folder not known on this device: nothing is made beside it either.
+        state.behind = false;
+        expect(caps({ workspaceId: FAMILY }, null).tools).toBe(false);
+    });
+
+    test('a family folder forgotten here is read-only, never taken for My files', () => {
+        const { spaces, place } = setup();
+        spaces.forget(FAMILY);
+        expect(place({ workspaceId: FAMILY })).toEqual({
+            kind: 'family',
+            writable: false,
+            waiting: false,
+        });
+    });
+
+    test('a selection across My files and a family folder renames and trashes, but picks no one place', () => {
+        const { place } = setup();
+        const can = listCapabilities([
+            { workspaceId: MINE, place: place({ workspaceId: MINE }) },
+            { workspaceId: FAMILY, place: place({ workspaceId: FAMILY }) },
+        ]);
+        expect(can.change).toBe(true);
+        expect(can.trash).toBe(true);
+        // One picker, one tag list, one folder for a tool's result: none spans two places.
+        for (const key of ['move', 'copy', 'tags', 'tools'] as const)
+            expect(can[key], key).toBe(false);
+    });
+
+    test('the top of a share received: a viewer’s changes nothing, an editor’s is renamed but never moved, copied or trashed', () => {
+        const viewer = listCapabilities([
+            { workspaceId: OTHER, place: { kind: 'shared', editor: false }, top: true },
+        ]);
+        for (const key of ['change', 'versions', 'move', 'copy', 'trash', 'tags'] as const)
+            expect(viewer[key], key).toBe(false);
+        expect(viewer.saveCopy).toBe(true);
+        expect(viewer.report).toBe(true);
+        const editor = listCapabilities([
+            { workspaceId: OTHER, place: { kind: 'shared', editor: true }, top: true },
+        ]);
+        expect(editor.change).toBe(true);
+        expect(editor.versions).toBe(true);
+        for (const key of ['move', 'copy', 'trash'] as const) expect(editor[key], key).toBe(false);
     });
 });

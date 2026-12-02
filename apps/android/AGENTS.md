@@ -1171,6 +1171,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - A copy pasted across a family folder's edge says `COPY_STAYS` in the paste bar; only Move crosses.
     - Shared keeps Android's answers: Versions for an editor only.
     - Move starts at the family's top folder. All places lists Files and every family folder that takes the items (`FamiliesModel.writableTops`, then `FolderCapabilities`: files where it takes uploads, folders where it takes a new folder); a share is offered only to items already in it, and items in a share never leave it.
+- The lists outside the folder screen read the same: Home and search through `ItemActions` (a family file there offers what its folder does, written through the family's gate), the Trash's Restore and Delete forever by `restore`, and Shared's received sheet by `ListCapabilities.of(place, top = true)` (an editor's top item is renamed, coloured and has its versions; never moved, copied or trashed from there). Renaming or colouring a share's top refreshes Shared, not its owner's folder (`DriveViewModel.isShareTop`).
 - Tests: `FolderCapabilitiesTest` (the table, cell for cell), `FamilyWritesTest`, `FamilyCopyVersionsTest`.
 
 ### Leaving a family

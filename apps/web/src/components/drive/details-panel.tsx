@@ -30,6 +30,7 @@ import {
 import {
     clientFor,
     driveError,
+    familySpaceOf,
     formatBytes,
     formatWhen,
     type driveClient,
@@ -359,16 +360,23 @@ export function ItemDetails({
 }: ItemDetailsProps) {
     const access = useAccessIndex(Boolean(onShare));
     // A family folder's items: the family's tag list, and the family's word on who wrote them.
+    // Shown away from its folder's page (Home, search), the item's own family folder says both.
     const area = useFamilyArea();
-    const tagsIn = area?.workspaceId ?? null;
+    const space = area ? null : familySpaceOf(node);
+    const tagsIn = area?.workspaceId ?? space?.workspaceId ?? null;
+    const family = area
+        ? { groupId: area.groupId, name: area.family }
+        : space?.family
+          ? { groupId: space.groupId, name: space.family }
+          : null;
     const registry = useQuery(placeTagsQueryOptions(tagsIn)).data ?? null;
     const tagIds = registry ? tagsOf(registry, node.id) : [];
     const userId = useAuthView((state) => state.unlockedUserId);
     const names = useSignerNames(userId, true);
     // In a family folder the verdict says whose word vouched (`via`); elsewhere a writer pinned
     // on a family's word does.
-    const verifiedBy = area
-        ? verifiedByLine(node, { groupId: area.groupId, name: area.family }, names.vouchers)
+    const verifiedBy = family
+        ? verifiedByLine(node, family, names.vouchers)
         : vouchedByLine(node, names);
     const version = node.kind === 'file' ? node.currentVersion : null;
     const size = contentSize(node);

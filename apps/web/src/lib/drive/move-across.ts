@@ -6,6 +6,7 @@ import { driveApi } from '@/lib/drive/drive-api';
 import {
     clientFor,
     driveOpenQueryOptions,
+    moveRefusal,
     folderQueryOptions,
     invalidateFolders,
     nextName,
@@ -101,6 +102,9 @@ export async function moveAcross(
     const tick = () => options.onProgress?.(++done);
 
     async function moveFile(node: DriveNode, parent: DriveNode, name: string) {
+        // Again before each file: a family sync may have changed either end meanwhile.
+        const refused = moveRefusal(node, parent);
+        if (refused) throw new Error(refused);
         const version = node.currentVersion;
         if (!version) throw new Error(`“${node.name}” has no content yet, so it can’t move.`);
         const reader = openReader(node, true);
@@ -150,6 +154,8 @@ export async function moveAcross(
     /* Returns the uploads queued for `node` and everything in it. */
     async function moveTree(node: DriveNode, parent: DriveNode, name: string): Promise<string[]> {
         if (node.kind === 'file') return [await moveFile(node, parent, name)];
+        const refused = moveRefusal(node, parent);
+        if (refused) throw new Error(refused);
         const [made] = await into.createFolderPath(parent, [name], {
             signAs: copySignatureForms(node, 'drive').metadata,
             attributes: node.metadata?.attributes,

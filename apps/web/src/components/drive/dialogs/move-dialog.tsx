@@ -21,7 +21,9 @@ import {
     driveError,
     folderQueryOptions,
     invalidateFolders,
+    moveRefusal,
     mySharingQueryOptions,
+    refuseChange,
     refuseWrite,
     sortNodes,
 } from '@/lib/drive/drive';
@@ -141,14 +143,22 @@ function MovePicker({
         try {
             if (mode === 'copy') await copyInto(queryClient, nodes, destination, setProgress);
             else {
-                const refused = refuseWrite(destination);
+                const refused =
+                    refuseWrite(destination) ??
+                    // Where they come from, as it stands now: not as when the menu offered Move.
+                    nodes.map((node) => refuseChange(node.workspaceId)).find(Boolean) ??
+                    null;
                 if (refused) throw new Error(refused);
                 if (across) {
                     const { moveAcross } = await import('@/lib/drive/move-across');
                     await moveAcross(queryClient, nodes, destination, { onProgress: setProgress });
                 } else
-                    for (const node of nodes)
+                    for (const node of nodes) {
+                        // Again before each: a family sync may have changed either end meanwhile.
+                        const now = moveRefusal(node, destination);
+                        if (now) throw new Error(now);
                         await clientFor(node.workspaceId).move(node, destination);
+                    }
                 await invalidateFolders(queryClient, currentParent, destination.id);
             }
             cue('success');

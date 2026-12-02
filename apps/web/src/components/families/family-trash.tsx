@@ -26,6 +26,7 @@ import {
     formatWhen,
     invalidateFolders,
     nodeSize,
+    refuseChange,
 } from '@/lib/drive/drive';
 import { useIsMobile } from '@/hooks/use-mobile';
 import {
@@ -36,6 +37,7 @@ import {
     staysLine,
 } from '@/lib/families/family-trash';
 import { openArea, useFamilySpace } from '@/lib/families/spaces';
+import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { cue } from '@/lib/platform/sounds';
 
 type Row = TrashItem & { workspaceId: string; folder: string };
@@ -115,14 +117,36 @@ export function FamilyTrashView({ tabs }: { tabs: ReactNode }) {
     // Touch has no hover: the actions show on every row there, as in My files' Trash.
     const coarse = useCoarsePointer();
     const trash = useQuery(familyTrashQueryOptions(space));
-    const writable = (row: Row) =>
-        space.areas.find((area) => area.workspaceId === row.workspaceId)?.write === 'writable';
+    /*
+     * Restore and Delete forever, as the row's family folder allows them on this device
+     * (lib/drive/folder-capabilities.ts `restore`): only where it may write there. Neither
+     * adds under the folder's key, so a key change on its way holds neither up.
+     */
+    const mayRestore = (row: Row) =>
+        folderCapabilities({
+            kind: 'family',
+            writable:
+                space.areas.find((area) => area.workspaceId === row.workspaceId)?.write ===
+                'writable',
+            waiting: false,
+        }).restore;
+
+    /*
+     * The folder's write state as it is now, right before each request, not as the render that
+     * offered the action saw it: a family sync that refuses the folder meanwhile stops the rest.
+     */
+    function stillWritable(row: Row) {
+        const refused = refuseChange(row.workspaceId);
+        if (refused) throw new Error(refused);
+    }
 
     async function restore(row: Row) {
+        if (!mayRestore(row)) return;
         setBusy(row.node.id);
         try {
             const state = space.areas.find((area) => area.workspaceId === row.workspaceId)!;
             const { client, root } = await openArea(space.userId, space.groupId, state);
+            stillWritable(row);
             const top = row.parentTrashed ? (await client.listFolder(root.id)).folder : undefined;
             await client.restore(row.node, top);
             cue('success');
@@ -147,11 +171,13 @@ export function FamilyTrashView({ tabs }: { tabs: ReactNode }) {
     }
 
     async function purge(row: Row) {
+        if (!mayRestore(row)) return;
         setBusy(row.node.id);
         setDeleting(null);
         try {
             const state = space.areas.find((area) => area.workspaceId === row.workspaceId)!;
             const { client } = await openArea(space.userId, space.groupId, state);
+            stillWritable(row);
             await client.purge(row.node);
             cue('close');
             toast.add({
@@ -184,7 +210,7 @@ export function FamilyTrashView({ tabs }: { tabs: ReactNode }) {
             const write = space.areas.find((area) => area.workspaceId === row.workspaceId)?.write;
             return {
                 row,
-                writable: write === 'writable',
+                writable: mayRestore(row),
                 reason:
                     write === 'keys-changed' ? ('keys-changed' as const) : ('read-only' as const),
                 parentTrashed: row.parentTrashed,
@@ -209,6 +235,7 @@ export function FamilyTrashView({ tabs }: { tabs: ReactNode }) {
             try {
                 const state = space.areas.find((area) => area.workspaceId === row.workspaceId)!;
                 const { client } = await openArea(space.userId, space.groupId, state);
+                stillWritable(row);
                 await client.purge(row.node);
             } catch {
                 failedIds.add(row.node.id);
@@ -385,7 +412,7 @@ export function FamilyTrashView({ tabs }: { tabs: ReactNode }) {
                                                 </span>
                                             </output>
                                         ) : (
-                                            writable(row) && (
+                                            mayRestore(row) && (
                                                 <span
                                                     className={cn(
                                                         'flex justify-end gap-1 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100',

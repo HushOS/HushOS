@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { createSpaceRegistry, FOLDER_GONE } from './space-registry';
+import { createSpaceRegistry, FAMILY_NOT_ACCEPTED, FOLDER_GONE } from './space-registry';
 
 /*
  * Routing a family folder's work to its own client. The personal client
@@ -44,6 +44,29 @@ describe('space registry', () => {
         expect(spaces.refuseChange('ws-a')).toBe(FOLDER_GONE);
         // Never registered: the caller decides (one's own Drive, a share, or a family not open yet).
         expect(spaces.refuseChange('ws-own')).toBeUndefined();
+    });
+
+    test('a family whose latest sync was not accepted here changes nothing, whatever its folder’s last write state', () => {
+        const spaces = createSpaceRegistry<Fake>(() => fake('personal'));
+        let accepted = true;
+        // Its last accepted sync left it writable: its own checks still say so.
+        spaces.register('ws-a', {
+            groupId: GROUP,
+            client: fake('family'),
+            refuseWrite: () => null,
+            refuseChange: () => null,
+            searchable: () => accepted,
+        });
+        const folder = { id: 'f', keyEpoch: 1, workspaceId: 'ws-a' };
+        expect(spaces.refuseChange('ws-a')).toBeNull();
+        expect(spaces.familyAccess({ workspaceId: 'ws-a' }, folder)?.writable).toBe(true);
+        accepted = false;
+        expect(spaces.refuseChange('ws-a')).toBe(FAMILY_NOT_ACCEPTED);
+        expect(spaces.refuseWrite(folder)).toBe(FAMILY_NOT_ACCEPTED);
+        expect(spaces.familyAccess({ workspaceId: 'ws-a' }, folder)).toEqual({
+            writable: false,
+            waiting: false,
+        });
     });
 
     test('a family folder forgotten or pruned fails closed, never falling back to the personal client', () => {

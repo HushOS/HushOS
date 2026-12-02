@@ -574,3 +574,28 @@ describe('deleting Trash rows a request has no time for', () => {
         expect(result.error).toMatchObject({ code: 'conflict', message: 'no time' });
     });
 });
+
+describe('a workspace this device may no longer change', () => {
+    test('is asked right before each request: its items are never sent, the rest go, and its Undo sends nothing', async () => {
+        const { parts, sent, inTrash } = server();
+        let refusal: string | null = null;
+        parts.refuse = (ws) => (ws === 'family' ? refusal : null);
+        // Offered while the family folder was writable; its write state changed before the request.
+        refusal = 'This folder’s keys changed.';
+        const result = await trashBatch([node('a', 'family'), node('b', 'ws')], parts);
+        expect(sent.trash.map(({ ws }) => ws)).toEqual(['ws']);
+        expect(inTrash('a')).toBe(false);
+        expect(result.gone).toEqual(['b']);
+        expect(result.error).toMatchObject({ message: 'This folder’s keys changed.' });
+
+        // Trashed while writable, then refused by the time Undo is pressed: nothing goes back through it.
+        refusal = null;
+        const moved = await trashBatch([node('x', 'family')], parts);
+        refusal = 'This folder’s keys changed.';
+        const before = sent.restore.length;
+        const undo = await restoreBatch(moved.moved, parts);
+        expect(sent.restore.length).toBe(before);
+        expect(undo.back).toEqual([]);
+        expect(inTrash('x')).toBe(true);
+    });
+});

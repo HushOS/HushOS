@@ -14,11 +14,12 @@ import org.junit.Test
 class FolderCapabilitiesTest {
     private val rows = listOf(
         "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "share", "saveCopy", "report",
+        "restore",
     )
 
     private fun cells(caps: FolderCapabilities) = listOf(
         caps.open, caps.info, caps.versions, caps.copy, caps.keepOffline, caps.change, caps.add, caps.newFolder, caps.editTools, caps.tags,
-        caps.share, caps.saveCopy, caps.report,
+        caps.share, caps.saveCopy, caps.report, caps.restore,
     )
 
     private fun expect(place: FolderPlace, vararg yes: String) {
@@ -30,13 +31,13 @@ class FolderCapabilitiesTest {
 
     @Test
     fun myFilesOfferEverythingButSaveACopyAndReport() {
-        expect(FolderPlace.Mine(), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "share")
+        expect(FolderPlace.Mine(), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "share", "restore")
     }
 
     /* Before this account's own workspace is loaded, nothing is written beside an item taken for its own. */
     @Test
     fun myFilesBeforeTheOwnDriveIsKnownTakeNoTools() {
-        expect(FolderPlace.Mine(known = false), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "tags", "share")
+        expect(FolderPlace.Mine(known = false), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "tags", "share", "restore")
     }
 
     /*
@@ -46,7 +47,7 @@ class FolderCapabilitiesTest {
      */
     @Test
     fun aWritableFamilyFolderCopiesShowsVersionsAndTags() {
-        expect(FolderPlace.Family(writable = true, waiting = false), "open", "info", "versions", "copy", "change", "add", "newFolder", "editTools", "tags")
+        expect(FolderPlace.Family(writable = true, waiting = false), "open", "info", "versions", "copy", "change", "add", "newFolder", "editTools", "tags", "restore")
     }
 
     /*
@@ -55,7 +56,7 @@ class FolderCapabilitiesTest {
      */
     @Test
     fun aFamilyFolderWaitingOnAKeyChangeTakesUploadsAndTagsButNoNewFolderOrTools() {
-        expect(FolderPlace.Family(writable = true, waiting = true), "open", "info", "versions", "copy", "change", "add", "tags")
+        expect(FolderPlace.Family(writable = true, waiting = true), "open", "info", "versions", "copy", "change", "add", "tags", "restore")
     }
 
     /* Read-only (this person may not write, or this device can't check the keys): open, Info and Versions only; its tags show but don't change. */
@@ -133,5 +134,34 @@ class FolderCapabilitiesTest {
         assertFalse(FolderCapabilities.forSelection(shareTop, listOf(inside, FolderPlace.Shared(editor = false))).editTools)
         // Nothing chosen: the folder's own.
         assertEquals(FolderCapabilities.of(shareTop), FolderCapabilities.forSelection(shareTop, emptyList()))
+    }
+
+    /*
+     * Shared with me lists the top of each share received: a viewer's changes nothing; an editor's is renamed and coloured
+     * (and its versions handled) but never moved, copied or trashed from there, where nothing of the share is above it.
+     * Inside the shared folder an editor's item moves, copies and goes to the Trash as the table says.
+     */
+    @Test
+    fun theTopOfAShareReceivedIsNeverMovedCopiedOrTrashedFromTheList() {
+        val viewer = ListCapabilities.of(FolderPlace.Shared(editor = false, besideIt = false), top = true)
+        assertFalse(viewer.item.change || viewer.item.versions || viewer.move || viewer.copy || viewer.trash)
+        assertTrue(viewer.item.saveCopy && viewer.item.report && viewer.item.info)
+        val editor = ListCapabilities.of(FolderPlace.Shared(editor = true, besideIt = false), top = true)
+        assertTrue(editor.item.change && editor.item.versions)
+        assertFalse(editor.move || editor.copy || editor.trash)
+        val inside = ListCapabilities.of(FolderPlace.Shared(editor = true))
+        assertTrue(inside.move && inside.copy && inside.trash)
+    }
+
+    /* A family file on Home or in search: what its folder offers; nothing that changes it, or puts it back from the Trash, where this device may only read. */
+    @Test
+    fun aFamilyFileInAListOffersWhatItsFolderDoes() {
+        val writable = ListCapabilities.of(FolderPlace.Family(writable = true, waiting = false))
+        assertTrue(writable.item.change && writable.item.tags && writable.item.versions && writable.move && writable.trash && writable.item.editTools && writable.item.restore)
+        val readOnly = ListCapabilities.of(FolderPlace.Family(writable = false, waiting = false))
+        assertFalse(readOnly.item.change || readOnly.item.tags || readOnly.move || readOnly.trash || readOnly.copy || readOnly.item.editTools || readOnly.item.restore)
+        assertTrue(readOnly.item.versions && readOnly.item.info)
+        // What an editor trashed in someone's folder is in its owner's Trash: never put back from this one.
+        assertFalse(FolderCapabilities.of(FolderPlace.Shared(editor = true)).restore)
     }
 }

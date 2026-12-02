@@ -1,14 +1,11 @@
 import { audience } from '@/lib/images/who-can-open';
-import { tagsOf, type DriveNode, type Tag } from '@hushos/drive/client';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { tagsOf, type DriveNode, type Tag, type TagRegistry } from '@hushos/drive/client';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { CheckIcon, FileUpIcon, FolderPlusIcon } from 'lucide-react';
-import { lazy, Suspense, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { MIXED_FOLDERS } from '@/lib/images-pdf/limits';
-import { MIXED_FOLDERS as MIXED_CONVERT } from '@/lib/images/limits';
-import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
+import { useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
     AccessCell,
     FamilyAccess,
@@ -32,60 +29,45 @@ import {
     useListSelection,
 } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
-import { InfoDialog } from '@/components/drive/dialogs/info-dialog';
-import { MoveDialog } from '@/components/drive/dialogs/move-dialog';
+import { useListActions } from '@/components/drive/list-actions';
 import {
     NodeContextMenu,
-    nodeEntries,
     NodeMoreMenu,
     NodeSelectionBar,
     SizeText,
     useWideScreen,
-    type NodeActions,
 } from '@/components/drive/node-actions';
 import { Preview } from '@/components/drive/viewers/preview';
-import { RenameDialog } from '@/components/drive/dialogs/rename-dialog';
-import { ShareDialog } from '@/components/drive/sharing/share-dialog';
 import { isTyping } from '@/components/drive/shortcuts';
 import { Swatch } from '@/components/drive/tags/tag-colour';
-import { TagDialog } from '@/components/drive/tags/tag-dialog';
 import { TagStamps } from '@/components/drive/tags/tag-stamp';
 import { UploadInputs, useDropZone, type UploadPicker } from '@/components/drive/upload-controls';
-import { VersionsDialog } from '@/components/drive/dialogs/versions-dialog';
 import { PageHeader } from '@/components/shared/page-header';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { Button } from '@/components/ui/button';
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
-import { toast } from '@/components/ui/toast';
-import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import {
+    clientFor,
     driveClient,
-    driveError,
     folderQueryOptions,
     formatWhen,
     groupOfSpace,
-    placeOf,
     recentEverywhere,
-    refreshFolders,
-    refreshSharing,
-    restoreNodes,
-    trashNodes,
     useCatalogueState,
     useCataloguesVersion,
 } from '@/lib/drive/drive';
 import { nodeTarget } from '@/lib/drive/everywhere';
 import { usePaletteOpen } from '@/lib/drive/palette';
-import { cue } from '@/lib/platform/sounds';
-import { DESTINATION_MISMATCH, isArchiveFolder } from '@/lib/extract/entry';
-import { tagsQueryOptions } from '@/lib/drive/tags';
+import { placeTagsQueryOptions, tagsQueryOptions } from '@/lib/drive/tags';
 
 /*
  * Home: where the app opens. What changed lately across every folder, My files'
  * and each family folder's, from the catalogues on this device, narrowed by a tag
  * (search finds things by kind: "photos"). Rows select, open and offer the same
- * menu as in a folder; a folder opens where it lives, a file opens in the viewer
- * over Home. A family folder's row opens in its family folder, where it is
- * changed, and offers only what needs no family folder's page here.
+ * menu as in their folder, by each one's own place (components/drive/list-actions.tsx):
+ * a family folder's item is renamed, tagged, moved or trashed from here as in its
+ * family folder, through that folder's client. A folder opens where it lives; a file
+ * of My files opens in the viewer over Home, a family folder's in its folder.
  */
 
 const LIMIT = 50;
@@ -96,41 +78,22 @@ function folderLink(rootId: string, folderId: string) {
         : ({ to: '/app/drive/f/$folderId', params: { folderId } } as const);
 }
 
-/* Whether a row is a family folder's: it opens, and is changed, in that folder. */
+/* The folders above a row, through its own place's client; none for a family folder forgotten here. */
+function ancestorsOf(node: DriveNode) {
+    try {
+        return clientFor(node.workspaceId).ancestorsOf(node.id);
+    } catch {
+        return [];
+    }
+}
+
+/* Whether a row is a family folder's: it opens in that folder, and reads that folder's tag list. */
 const inFamily = (node: DriveNode) => groupOfSpace(node.workspaceId) !== null;
 
-// One PDF's dialog arrives when it is first asked for, not with Home.
-const CompressDialog = lazy(() =>
-    import('@/components/drive/dialogs/compress-dialog').then((m) => ({
-        default: m.CompressDialog,
-    })),
-);
-const ExtractDialog = lazy(() =>
-    import('@/components/drive/dialogs/extract-dialog').then((m) => ({
-        default: m.ExtractDialog,
-    })),
-);
-const PdfPagesDialog = lazy(() =>
-    import('@/components/drive/dialogs/pdf-pages-dialog').then((m) => ({
-        default: m.PdfPagesDialog,
-    })),
-);
-const ConvertImagesDialog = lazy(() =>
-    import('@/components/drive/dialogs/convert-images-dialog').then((m) => ({
-        default: m.ConvertImagesDialog,
-    })),
-);
-const ImagesPdfDialog = lazy(() =>
-    import('@/components/drive/dialogs/images-pdf-dialog').then((m) => ({
-        default: m.ImagesPdfDialog,
-    })),
-);
-
 export function HomeView() {
-    const { rootId, workspaceId } = useDrive();
+    const { rootId } = useDrive();
     const navigate = useNavigate();
     const router = useRouter();
-    const queryClient = useQueryClient();
     const catalogue = useCatalogueState();
     // Family folders' catalogues too: their rows merge in as each is built.
     const catalogues = useCataloguesVersion();
@@ -151,9 +114,9 @@ export function HomeView() {
     const rows = useMemo(() => {
         const keep = (node: DriveNode) =>
             !gone.has(node.id) &&
-            // What was inside a folder trashed from here goes with it, not into the folder's place.
-            (gone.size === 0 ||
-                !driveClient.ancestorsOf(node.id).some((folder) => gone.has(folder.id))) &&
+            // What was inside a folder trashed from here goes with it, not into the folder's place:
+            // its folders as its own place's catalogue knows them (a family folder's too).
+            (gone.size === 0 || !ancestorsOf(node).some((folder) => gone.has(folder.id))) &&
             (!tag || (registry !== null && tagsOf(registry, node.id).includes(tag.id)));
         return recentEverywhere(LIMIT, keep, [...back.values(), ...(top.data?.children ?? [])]);
         // The catalogue states stand in for the catalogues' contents, which they follow.
@@ -176,48 +139,13 @@ export function HomeView() {
     } = useListSelection(ids, dropRef);
     const picker = useRef<UploadPicker>(null);
     const [creating, setCreating] = useState(false);
-    const [renaming, setRenaming] = useState<DriveNode | null>(null);
-    const [pdfFor, setPdfFor] = useState<{
-        folder: DriveNode;
-        name: string;
-        images: DriveNode[];
-    } | null>(null);
-    const [convertFor, setConvertFor] = useState<{
-        folder: DriveNode;
-        name: string;
-        images: DriveNode[];
-    } | null>(null);
-    const [pagesFor, setPagesFor] = useState<{
-        folder: DriveNode;
-        name: string;
-        files: DriveNode[];
-    } | null>(null);
-    const [extractFor, setExtractFor] = useState<{ folder: DriveNode; archive: DriveNode } | null>(
-        null,
-    );
-    const [compressFor, setCompressFor] = useState<{
-        folder: DriveNode;
-        name: string;
-        nodes: DriveNode[];
-    } | null>(null);
-    const [moving, setMoving] = useState<DriveNode[] | null>(null);
-    const [copying, setCopying] = useState<DriveNode[] | null>(null);
-    const [versionsOf, setVersionsOf] = useState<DriveNode | null>(null);
-    const [infoOf, setInfoOf] = useState<DriveNode | null>(null);
     const [detailsOpen, setDetailsOpen] = useState(false);
     const wide = useWideScreen();
-    const [sharing, setSharing] = useState<DriveNode | null>(null);
-    const [tagging, setTagging] = useState<DriveNode[] | null>(null);
-    const [trashing, setTrashing] = useState(false);
     const paletteOpen = usePaletteOpen();
     const search = useSearch({ strict: false }) as { preview?: string };
     const pushedPreview = useRef(false);
 
     const selection = rows.filter((row) => selected.has(row.id));
-    // Sharing and tags are for one's own items alone (lib/drive/folder-capabilities.ts).
-    const own = selection.every((node) => node.workspaceId === workspaceId);
-    // A selection holding a family folder's row is only opened or downloaded from here.
-    const mine = selection.every((node) => !inFamily(node));
     const single = selection.length === 1 ? selection[0]! : null;
     const allSelected = rows.length > 0 && selection.length === rows.length;
     const previewing = useMemo(
@@ -229,39 +157,21 @@ export function HomeView() {
                 : null,
         [rows, search.preview],
     );
-    const enabled = !(
-        creating ||
-        renaming !== null ||
-        moving !== null ||
-        copying !== null ||
-        versionsOf !== null ||
-        sharing !== null ||
-        tagging !== null ||
-        paletteOpen ||
-        previewing !== null ||
-        // One PDF's and Edit pages' dialogs: Delete or Enter there acts on their controls, never the files behind.
-        pdfFor !== null ||
-        convertFor !== null ||
-        pagesFor !== null ||
-        extractFor !== null ||
-        compressFor !== null
-    );
-
     const access = useAccessIndex(true);
     const accessReady = useAccessReady(true);
     const inherited = (node: DriveNode) =>
         driveClient.ancestorsOf(node.id).some((ancestor) => access.has(ancestor.id));
-    const location = (node: DriveNode) => {
-        const path = placeOf(node);
-        if (!path.length) return node.parentId === rootId ? 'My files' : undefined;
-        return path.join(' / ');
+    // The top folder's listing is fresher than the cache's right after something is added here. A
+    // family folder forgotten while its Rename is open lists nothing; the rename itself is refused.
+    const siblings = (node: DriveNode) => {
+        if (node.parentId === rootId) return top.data?.children ?? [];
+        if (!node.parentId) return [];
+        try {
+            return clientFor(node.workspaceId).localListing(node.parentId)?.children ?? [];
+        } catch {
+            return [];
+        }
     };
-    const siblings = (node: DriveNode) =>
-        node.parentId === rootId
-            ? (top.data?.children ?? [])
-            : node.parentId
-              ? (driveClient.localListing(node.parentId)?.children ?? [])
-              : [];
 
     function showPreview(node: DriveNode | null, replace = false) {
         if (node) {
@@ -280,140 +190,43 @@ export function HomeView() {
         else showPreview(node);
     }
     function showInfo(node: DriveNode) {
-        if (inFamily(node)) return;
         if (wide) {
             setSelected(new Set([node.id]));
             setDetailsOpen(true);
-        } else setInfoOf(node);
+        } else list.showInfo(node);
     }
     function toggleInfo() {
         if (wide && detailsOpen) setDetailsOpen(false);
         else if (selection.length === 1) showInfo(selection[0]!);
     }
-    function download(nodes: DriveNode[]) {
-        if (nodes.length) downloadNodes(nodes);
-    }
-    /*
-     * The toast's Undo: puts back what moved, a few at a time, each row returning as it
-     * lands. The toast itself says it is working, and then how it went.
-     */
-    async function undoTrash(nodes: DriveNode[], toastId: string) {
-        const one = nodes.length === 1;
-        toast.update(toastId, {
-            type: 'loading',
-            title: one ? `Putting “${nodes[0]!.name}” back` : `Putting ${nodes.length} items back`,
-            description: undefined,
-            actionProps: undefined,
-            timeout: 0,
-        });
-        const { back: returned, error } = await restoreNodes(nodes, (landed) => {
-            const ids = new Set(landed.map((node) => node.id));
-            setGone((current) => new Set([...current].filter((id) => !ids.has(id))));
-            setBack(
-                (current) =>
-                    new Map([...current, ...landed.map((node) => [node.id, node] as const)]),
-            );
-        });
-        if (returned.length > 0) void refreshSharing(queryClient);
-        if (returned.length === nodes.length) {
-            cue('success');
-            toast.update(toastId, {
-                type: 'success',
-                title: one ? `“${nodes[0]!.name}” is back` : `${returned.length} items are back`,
-                timeout: 3_500,
-            });
-        } else {
-            cue('error');
-            toast.update(toastId, {
-                type: 'error',
-                title:
-                    returned.length === 0
-                        ? 'Couldn’t bring it back'
-                        : `${returned.length} of ${nodes.length} are back`,
-                description: `${driveError(error)} The rest are still in Trash.`,
-                timeout: 8_000,
-            });
-        }
-        // One refresh for the whole batch, in the background; then the catalogue holds them,
-        // and whatever came back inside them, itself.
-        const ids = new Set(returned.map((node) => node.id));
-        void refreshFolders(queryClient, ...nodes.map((node) => node.parentId)).then(() =>
-            setBack((current) => new Map([...current].filter(([id]) => !ids.has(id)))),
-        );
-    }
-    async function trash(nodes: DriveNode[]) {
-        if (!nodes.length || trashing) return;
-        setTrashing(true);
-        let went: string[] = [];
-        try {
-            const result = await trashNodes(nodes, (ids) => {
-                setGone((current) => new Set([...current, ...ids]));
-                setBack((current) => new Map([...current].filter(([id]) => !ids.includes(id))));
-            });
-            const { moved } = result;
-            went = result.gone;
-            // Everything picked is in the trash, itself or inside a folder that went.
-            if (went.length === nodes.length) {
-                cue('close');
-                const id = toast.add({
-                    type: 'success',
-                    title:
-                        nodes.length === 1
-                            ? `“${nodes[0]!.name}” moved to Trash`
-                            : `${nodes.length} items moved to Trash`,
-                    description:
-                        nodes.length === 1
-                            ? 'It stays in Trash for 30 days.'
-                            : 'They stay in Trash for 30 days.',
-                    timeout: 8_000,
-                    actionProps: { children: 'Undo', onClick: () => void undoTrash(moved, id) },
-                });
-            } else {
-                cue('error');
-                const id = toast.add({
-                    type: 'error',
-                    title:
-                        moved.length === 0
-                            ? 'Couldn’t move to Trash'
-                            : `${went.length} of ${nodes.length} moved to Trash`,
-                    description: driveError(result.error),
-                    ...(moved.length > 0 && {
-                        timeout: 8_000,
-                        actionProps: {
-                            children: 'Undo',
-                            onClick: () => void undoTrash(moved, id),
-                        },
-                    }),
-                });
-            }
-        } finally {
-            setTrashing(false);
-            // One refresh for the whole batch, in the background: the rows have already gone,
-            // and once the catalogue has caught up it leaves them out itself.
-            const ids = new Set(went);
-            void refreshFolders(queryClient, ...nodes.map((node) => node.parentId)).then(() =>
-                setGone((current) => new Set([...current].filter((id) => !ids.has(id)))),
-            );
-        }
-    }
-
+    // What each row offers, by its own place, and the dialogs it opens (list-actions.tsx).
+    const list = useListActions({
+        onOpen: open,
+        onInfo: wide ? showInfo : undefined,
+        siblings,
+        inherited,
+        clear,
+        optimistic: { setGone, setBack },
+    });
+    const { trashing, download } = list;
+    const can = list.capsOf(selection);
+    const enabled = !(creating || list.open || paletteOpen || previewing !== null);
     // Nothing else acts on a selection while part of it is on its way to the trash.
     const idle = enabled && !trashing;
-    useHotkey('F2', () => selection.length === 1 && setRenaming(selection[0]!), {
-        enabled: idle && mine,
+    // Each as the menu offers it for the selection, by every item's own place.
+    useHotkey('F2', () => selection.length === 1 && list.rename(selection[0]!), {
+        enabled: idle,
     });
-    useHotkey('M', () => selection.length > 0 && setMoving(selection), { enabled: idle && mine });
-    useHotkey('C', () => selection.length > 0 && setCopying(selection), { enabled: idle && mine });
+    useHotkey('M', () => list.move(selection), { enabled: idle });
+    useHotkey('C', () => list.copy(selection), { enabled: idle });
     useHotkey('D', () => download(selection), { enabled: idle });
-    useHotkey('I', toggleInfo, { enabled: enabled && mine });
+    useHotkey('I', toggleInfo, { enabled });
     useHotkey('Shift+N', () => setCreating(true), {
         enabled: enabled && Boolean(top.data?.folder),
     });
-    useHotkey('T', () => selection.length > 0 && setTagging(selection), {
-        enabled: idle && mine,
-    });
-    useHotkey('Backspace', () => void trash(selection), { enabled: enabled && mine });
-    useHotkey('Delete', () => void trash(selection), { enabled: enabled && mine });
+    useHotkey('T', () => list.tag(selection), { enabled: idle });
+    useHotkey('Backspace', () => can.trash && void list.trash(selection), { enabled });
+    useHotkey('Delete', () => can.trash && void list.trash(selection), { enabled });
     // Enter on a focused link or button is that control's, not the selection's,
     // except a selected row's own name or thumbnail: Enter there opens the row when it is
     // the whole selection, and otherwise keeps the selection the button's click would collapse.
@@ -443,152 +256,17 @@ export function HomeView() {
     useHotkey('Mod+A', selectAll, { enabled, ignoreInputs: true });
     useHotkey('Escape', clear, { enabled });
 
-    const actions: NodeActions = {
-        onOpen: open,
-        onDownload: download,
-        onRename: setRenaming,
-        onMove: setMoving,
-        onCopy: setCopying,
-        onVersions: setVersionsOf,
-        onInfo: showInfo,
-        // The catalogue holds only one's own items, so each can be tagged and shared.
-        onTags: (nodes) => setTagging(nodes),
-        onShare: setSharing,
-        onSaveCopy: null,
-        onReport: null,
-        onTrash: (nodes) => void trash(nodes),
-        onImagesPdf: (nodes) => void imagesInto(nodes, setPdfFor, MIXED_FOLDERS),
-        onConvertImages: (nodes) => void imagesInto(nodes, setConvertFor, MIXED_CONVERT),
-        onPdfPages: (nodes) => void editPages(nodes),
-        onExtract: (node) => void extract(node),
-        onCompress: (nodes) => void compress(nodes),
-    };
-    /* Compress from Home: into the folder the items are in, all of them in that one folder. */
-    async function compress(nodes: DriveNode[]) {
-        const [first] = nodes;
-        if (!first?.parentId) return;
-        if (
-            nodes.some(
-                (node) =>
-                    node.parentId !== first.parentId || node.workspaceId !== first.workspaceId,
-            )
-        ) {
-            const { compressWords } = await import('@/lib/compress/words');
-            toast.add({ type: 'error', title: compressWords.mixedFolders });
-            return;
-        }
-        try {
-            const listing = await queryClient.fetchQuery(
-                folderQueryOptions(first.parentId, first.workspaceId),
-            );
-            const target = listing.folder;
-            setCompressFor({
-                folder: target,
-                name: target.parentId === null ? 'My files' : target.name,
-                nodes,
-            });
-        } catch (error) {
-            toast.add({ type: 'error', title: driveError(error) });
-        }
-    }
-    /* Extract from Home: into the folder the archive is in (the catalogue holds only one's own). */
-    async function extract(node: DriveNode) {
-        if (!node.parentId) return;
-        try {
-            const listing = await queryClient.fetchQuery(
-                folderQueryOptions(node.parentId, node.workspaceId),
-            );
-            // The listing must be of the archive's own folder, in its own workspace, or nothing is offered.
-            if (!isArchiveFolder(node, listing.folder)) {
-                toast.add({ type: 'error', title: DESTINATION_MISMATCH });
-                return;
-            }
-            setExtractFor({ folder: listing.folder, archive: node });
-        } catch (error) {
-            toast.add({ type: 'error', title: driveError(error) });
-        }
-    }
-    /*
-     * Convert, from Home (One PDF, or Format or size): into the folder the images are in (the catalogue
-     * holds only one's own), the same folder for all of them, or the same refusal as everywhere else,
-     * never a result of some of them.
-     */
-    async function imagesInto(
-        nodes: DriveNode[],
-        open: (target: { folder: DriveNode; name: string; images: DriveNode[] }) => void,
-        mixed: string,
-    ) {
-        const [first] = nodes;
-        if (!first?.parentId) return;
-        if (
-            nodes.some(
-                (node) =>
-                    node.parentId !== first.parentId || node.workspaceId !== first.workspaceId,
-            )
-        ) {
-            toast.add({ type: 'error', title: mixed });
-            return;
-        }
-        try {
-            const listing = await queryClient.fetchQuery(
-                folderQueryOptions(first.parentId, first.workspaceId),
-            );
-            const target = listing.folder;
-            open({
-                folder: target,
-                name: target.parentId === null ? 'My files' : target.name,
-                images: nodes,
-            });
-        } catch (error) {
-            toast.add({ type: 'error', title: driveError(error) });
-        }
-    }
-    /* Edit pages from Home: into the folder the PDFs are in, all of them in that one folder. */
-    async function editPages(nodes: DriveNode[]) {
-        const [first] = nodes;
-        if (!first?.parentId) return;
-        if (
-            nodes.some(
-                (node) =>
-                    node.parentId !== first.parentId || node.workspaceId !== first.workspaceId,
-            )
-        ) {
-            const { MIXED_FOLDERS: mixed } = await import('@/lib/pdf-tools/names');
-            toast.add({ type: 'error', title: mixed });
-            return;
-        }
-        try {
-            const listing = await queryClient.fetchQuery(
-                folderQueryOptions(first.parentId, first.workspaceId),
-            );
-            const target = listing.folder;
-            setPagesFor({
-                folder: target,
-                name: target.parentId === null ? 'My files' : target.name,
-                files: nodes,
-            });
-        } catch (error) {
-            toast.add({ type: 'error', title: driveError(error) });
-        }
-    }
-    /* A family folder's rows are opened or downloaded from here; the rest is done in their folder. */
-    const familyActions: NodeActions = {
-        onOpen: open,
-        onDownload: download,
-        onRename: null,
-        onMove: null,
-        onCopy: null,
-        onVersions: null,
-        onInfo: null,
-        onTags: null,
-        onShare: null,
-        onSaveCopy: null,
-        onReport: null,
-        onTrash: null,
-    };
-    const entriesFor = (node: DriveNode) => {
-        const targets = selected.has(node.id) && selection.length > 1 ? selection : [node];
-        return nodeEntries(node, targets, targets.some(inFamily) ? familyActions : actions);
+    const entriesFor = (node: DriveNode) =>
+        list.entriesFor(node, selected.has(node.id) && selection.length > 1 ? selection : [node]);
+    // A family folder's rows carry its own tag list's tags, as in its folder.
+    const familySpaces = [...new Set(rows.filter(inFamily).map((node) => node.workspaceId))];
+    const familyRegistries = useQueries({
+        queries: familySpaces.map((space) => placeTagsQueryOptions(space)),
+    });
+    const registryOf = (node: DriveNode): TagRegistry | null => {
+        const place = list.tagPlaceOf(node);
+        if (place === null) return registry;
+        return familyRegistries[familySpaces.indexOf(place)]?.data ?? null;
     };
 
     // The whole page takes dropped files, into the top folder, as a folder page does.
@@ -726,7 +404,6 @@ export function HomeView() {
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {/* oxlint-disable-next-line react/refs -- nodeEntries only wraps the actions into onSelect closures; the refs they touch are read when an entry is chosen */}
                                         {rows.map((node, index) => {
                                             const isSelected = selected.has(node.id);
                                             const entries = entriesFor(node);
@@ -798,26 +475,21 @@ export function HomeView() {
                                                                     />
                                                                 }
                                                                 tags={
-                                                                    registry !== null &&
-                                                                    tagsOf(registry, node.id)
-                                                                        .length > 0 && (
-                                                                        <TagStamps
-                                                                            tagIds={
-                                                                                registry
-                                                                                    ? tagsOf(
-                                                                                          registry,
-                                                                                          node.id,
-                                                                                      )
-                                                                                    : []
-                                                                            }
-                                                                            registry={registry}
-                                                                            itemName={node.name}
-                                                                            onEdit={() =>
-                                                                                setTagging([node])
-                                                                            }
-                                                                            max={2}
-                                                                        />
-                                                                    )
+                                                                    <RowTags
+                                                                        node={node}
+                                                                        registry={registryOf(node)}
+                                                                        workspaceId={list.tagPlaceOf(
+                                                                            node,
+                                                                        )}
+                                                                        onEdit={
+                                                                            list.capsOf([node]).tags
+                                                                                ? () =>
+                                                                                      list.tag([
+                                                                                          node,
+                                                                                      ])
+                                                                                : undefined
+                                                                        }
+                                                                    />
                                                                 }
                                                             />
                                                         </td>
@@ -876,11 +548,16 @@ export function HomeView() {
                         </div>
                         {wide && detailsOpen && (
                             <DetailsPanel
-                                // A family folder's item has its details in its folder.
-                                node={single && !inFamily(single) ? single : null}
-                                location={single ? location(single) : undefined}
-                                onTags={(node) => setTagging([node])}
-                                onShare={setSharing}
+                                node={single}
+                                location={single ? list.location(single) : undefined}
+                                onTags={
+                                    single && list.capsOf([single]).tags
+                                        ? (node) => list.tag([node])
+                                        : undefined
+                                }
+                                onShare={
+                                    single && list.capsOf([single]).share ? list.share : undefined
+                                }
                                 inherited={single ? inherited(single) : false}
                                 onClose={() => setDetailsOpen(false)}
                             />
@@ -895,150 +572,12 @@ export function HomeView() {
                     allSelected={allSelected}
                     trashing={trashing}
                     infoOpen={wide && detailsOpen}
-                    onShare={own ? setSharing : null}
-                    onDownload={() => download(selection)}
-                    onMove={mine ? () => setMoving(selection) : null}
-                    onCopy={mine ? () => setCopying(selection) : null}
-                    onRename={mine ? setRenaming : null}
-                    onTags={own ? () => setTagging(selection) : null}
-                    onTrash={mine ? () => void trash(selection) : null}
-                    onVersions={mine ? setVersionsOf : null}
-                    onInfo={mine ? toggleInfo : null}
+                    {...list.barFor(selection)}
+                    onInfo={toggleInfo}
                     onSelectAll={selectAll}
                     onClear={clear}
-                    onImagesPdf={
-                        mine ? (nodes) => void imagesInto(nodes, setPdfFor, MIXED_FOLDERS) : null
-                    }
-                    onConvertImages={
-                        mine
-                            ? (nodes) => void imagesInto(nodes, setConvertFor, MIXED_CONVERT)
-                            : null
-                    }
-                    onPdfPages={mine ? (nodes) => void editPages(nodes) : null}
-                    onExtract={mine ? (node) => void extract(node) : null}
-                    onCompress={mine ? (nodes) => void compress(nodes) : null}
                 />
             )}
-            {compressFor && (
-                <Suspense fallback={null}>
-                    <CompressDialog
-                        folder={compressFor.folder}
-                        folderTitle={
-                            compressFor.folder.parentId === null ? null : compressFor.folder.name
-                        }
-                        nodes={compressFor.nodes}
-                        onOpenChange={(open) => !open && setCompressFor(null)}
-                        onCompress={({ walked, name }) => {
-                            const { folder: into, name: folderName } = compressFor;
-                            clear();
-                            // A lock while the engine loads drops this start before it names anything.
-                            const from = toolRunRows.epoch();
-                            void import('@/lib/compress/make').then(({ compressSelection }) => {
-                                if (toolRunRows.epoch() !== from) return;
-                                void compressSelection(queryClient, {
-                                    folder: into,
-                                    folderName,
-                                    walked,
-                                    name,
-                                });
-                            });
-                        }}
-                    />
-                </Suspense>
-            )}
-            {extractFor && (
-                <Suspense fallback={null}>
-                    <ExtractDialog
-                        folder={extractFor.folder}
-                        archive={extractFor.archive}
-                        onOpenChange={(open) => !open && setExtractFor(null)}
-                        onExtract={(password) => {
-                            const { folder: into, archive } = extractFor;
-                            clear();
-                            // A lock while the engine loads drops this start before it names anything.
-                            const from = toolRunRows.epoch();
-                            void import('@/lib/extract/make').then(({ extractArchive }) => {
-                                if (toolRunRows.epoch() !== from) return;
-                                void extractArchive(queryClient, {
-                                    archive,
-                                    folder: into,
-                                    password,
-                                });
-                            });
-                        }}
-                    />
-                </Suspense>
-            )}
-            {pagesFor && (
-                <Suspense fallback={null}>
-                    <PdfPagesDialog
-                        folder={pagesFor.folder}
-                        files={pagesFor.files}
-                        onOpenChange={(open) => !open && setPagesFor(null)}
-                        onSave={(choice) => {
-                            const { folder: into, name, files } = pagesFor;
-                            clear();
-                            // A lock while the engine loads drops this start before it names anything.
-                            const from = toolRunRows.epoch();
-                            void import('@/lib/pdf-tools/make').then(({ savePdfPages }) => {
-                                if (toolRunRows.epoch() !== from) return;
-                                void savePdfPages(queryClient, {
-                                    folder: into,
-                                    folderName: name,
-                                    sources: files,
-                                    ...choice,
-                                });
-                            });
-                        }}
-                    />
-                </Suspense>
-            )}
-            {convertFor && (
-                <Suspense fallback={null}>
-                    <ConvertImagesDialog
-                        images={convertFor.images}
-                        onOpenChange={(open) => !open && setConvertFor(null)}
-                        onConvert={(choice) => {
-                            const { folder: into, name } = convertFor;
-                            clear();
-                            // A lock while the engine loads drops this start before it names anything.
-                            const from = toolRunRows.epoch();
-                            void import('@/lib/images/convert').then(({ convertImages }) => {
-                                if (toolRunRows.epoch() !== from) return;
-                                void convertImages(queryClient, {
-                                    folder: into,
-                                    folderName: name,
-                                    ...choice,
-                                });
-                            });
-                        }}
-                    />
-                </Suspense>
-            )}
-            {pdfFor && (
-                <Suspense fallback={null}>
-                    <ImagesPdfDialog
-                        folder={pdfFor.folder}
-                        images={pdfFor.images}
-                        onOpenChange={(open) => !open && setPdfFor(null)}
-                        onMake={(choice) => {
-                            const { folder: into, name } = pdfFor;
-                            clear();
-                            // A lock while the engine loads drops this start before it names anything.
-                            const from = toolRunRows.epoch();
-                            void import('@/lib/images-pdf/make').then(({ makeImagesPdf }) => {
-                                if (toolRunRows.epoch() !== from) return;
-                                void makeImagesPdf(queryClient, {
-                                    folder: into,
-                                    folderName: name,
-                                    ...choice,
-                                });
-                            });
-                        }}
-                    />
-                </Suspense>
-            )}
-
             {folder && (
                 <>
                     <UploadInputs
@@ -1053,66 +592,18 @@ export function HomeView() {
                     />
                 </>
             )}
-            <RenameDialog
-                node={renaming}
-                siblings={renaming ? siblings(renaming) : []}
-                open={renaming !== null}
-                onOpenChange={(open) => !open && setRenaming(null)}
-            />
-            <MoveDialog
-                nodes={moving ?? []}
-                rootId={rootId}
-                open={moving !== null}
-                onOpenChange={(open) => !open && setMoving(null)}
-            />
-            <MoveDialog
-                nodes={copying ?? []}
-                rootId={rootId}
-                mode="copy"
-                open={copying !== null}
-                onOpenChange={(open) => !open && setCopying(null)}
-            />
-            <VersionsDialog
-                node={versionsOf}
-                open={versionsOf !== null}
-                onOpenChange={(open) => !open && setVersionsOf(null)}
-            />
-            <InfoDialog
-                node={infoOf}
-                location={infoOf ? location(infoOf) : undefined}
-                onShare={(node) => {
-                    setInfoOf(null);
-                    setSharing(node);
-                }}
-                onTags={(node) => {
-                    setInfoOf(null);
-                    setTagging([node]);
-                }}
-                inherited={infoOf ? inherited(infoOf) : false}
-                open={infoOf !== null}
-                onOpenChange={(open) => !open && setInfoOf(null)}
-            />
-            <ShareDialog
-                node={sharing}
-                open={sharing !== null}
-                onOpenChange={(open) => !open && setSharing(null)}
-            />
-            <TagDialog
-                nodes={tagging ?? []}
-                open={tagging !== null}
-                onOpenChange={(open) => !open && setTagging(null)}
-            />
+            {list.dialogs}
             <Preview
                 // One's own files: a family folder's open in their folder, never over Home.
                 files={rows.filter((row) => row.kind === 'file' && !inFamily(row))}
                 current={previewing}
                 onChange={(node) => showPreview(node, node !== null)}
                 onDownload={(node) => download([node])}
-                onShare={setSharing}
+                onShare={list.share}
                 access={(node) => (
                     <AccessCell access={access.get(node.id)} inherited={inherited(node)} />
                 )}
-                editable={(node) => node.workspaceId === workspaceId}
+                editable={(node) => list.capsOf([node]).edit}
                 whoCanOpen={(node) => {
                     const chain = [node, ...driveClient.ancestorsOf(node.id)];
                     return audience({
@@ -1125,6 +616,32 @@ export function HomeView() {
                 }}
             />
         </div>
+    );
+}
+
+/* A row's tags, from its own place's tag list; edited from here where that place allows it. */
+function RowTags({
+    node,
+    registry,
+    workspaceId,
+    onEdit,
+}: {
+    node: DriveNode;
+    registry: TagRegistry | null;
+    workspaceId: string | null;
+    onEdit: (() => void) | undefined;
+}) {
+    const tagIds = registry ? tagsOf(registry, node.id) : [];
+    if (tagIds.length === 0) return null;
+    return (
+        <TagStamps
+            tagIds={tagIds}
+            registry={registry}
+            itemName={node.name}
+            onEdit={onEdit}
+            workspaceId={workspaceId}
+            max={2}
+        />
     );
 }
 

@@ -113,6 +113,23 @@ class VaultAttributesTest {
         assertEquals(attrs("g"), file.attributes)
     }
 
+    /*
+     * A rename, colour or version restore aimed at another workspace's row with the same id as one of the own drive's (a
+     * share's top that the server gave a colliding id) never lands on the own row: the vault finds exactly that row or
+     * refuses. Fails if the write looks the row up by id alone, which prefers the own drive.
+     */
+    @Test
+    fun aWriteForAnotherWorkspacesRowNeverChangesTheOwnRowOfTheSameId() {
+        val elsewhere = "00000000-0000-4000-8000-0000000000ee"
+        assertThrows(Exception::class.java) { vault.rename(elsewhere, a, "Hijacked") }
+        assertThrows(Exception::class.java) { vault.recolour(elsewhere, a, "#7C5CBF") }
+        assertEquals(1L, server.node(a).metadataVersion)
+        assertEquals("A", server.record(a).name)
+        // Its own workspace renames it.
+        vault.rename(vault.item(a)!!.node.workspaceId, a, "A renamed")
+        assertEquals("A renamed", server.record(a).name)
+    }
+
     @Test
     fun aColourChangeKeepsTheNameAndEveryOtherAttribute() {
         vault.recolour(a, " #7C5CBF ")

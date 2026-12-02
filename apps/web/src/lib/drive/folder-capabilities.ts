@@ -39,6 +39,12 @@ export type FolderCapabilities = {
     /* A re-encrypted copy of someone else's item into My files. */
     saveCopy: boolean;
     report: boolean;
+    /*
+     * Restore and Delete forever, from the Trash: a family folder's trashed items are put back or
+     * deleted through its own client, only where this device may write there. What someone else
+     * shared and an editor trashed goes to its owner's Trash, never this person's.
+     */
+    restore: boolean;
 };
 
 export function folderCapabilities(place: FolderPlace): FolderCapabilities {
@@ -56,6 +62,7 @@ export function folderCapabilities(place: FolderPlace): FolderCapabilities {
                 share: true,
                 saveCopy: false,
                 report: false,
+                restore: true,
             };
         case 'family':
             return {
@@ -74,6 +81,8 @@ export function folderCapabilities(place: FolderPlace): FolderCapabilities {
                 share: false,
                 saveCopy: false,
                 report: false,
+                // Putting back or deleting is a write like any other: only where this device may.
+                restore: place.writable,
             };
         case 'shared':
             return {
@@ -91,6 +100,7 @@ export function folderCapabilities(place: FolderPlace): FolderCapabilities {
                 share: false,
                 saveCopy: true,
                 report: true,
+                restore: false,
             };
     }
 }
@@ -122,4 +132,60 @@ export function placeOf<T extends { workspaceId: string }>(
     return item.workspaceId === view.workspaceId
         ? { kind: 'mine' }
         : { kind: 'shared', editor: view.editor(item) };
+}
+
+/*
+ * Where an item shown outside a folder screen is: Home's Recent and tag lists, search, the Trash,
+ * Shared with me. Each item carries its own place there, as the folder screen it lives in would
+ * give it: a family folder's (as `family` finds its workspace on this device), this account's own,
+ * or someone else's share.
+ */
+export function listedPlaceOf<T extends { workspaceId: string }>(
+    view: {
+        workspaceId: string;
+        /* The family folder an item is in, with what this device may do there; null for none. */
+        family: (item: T) => { writable: boolean; waiting: boolean } | null;
+        editor: (item: T) => boolean;
+    },
+    item: T,
+): FolderPlace {
+    const family = view.family(item);
+    if (family) return { kind: 'family', ...family };
+    return item.workspaceId === view.workspaceId
+        ? { kind: 'mine' }
+        : { kind: 'shared', editor: view.editor(item) };
+}
+
+export type ListCapabilities = FolderCapabilities & {
+    /* Move: one picker, so one place (and its tree) to pick in. */
+    move: boolean;
+    /* Move to Trash. */
+    trash: boolean;
+};
+
+/*
+ * What a list's selection offers: what every item in it may, as in a folder (selectionCapabilities).
+ * A list can hold items of several places at once, which a folder never does: what is picked in one
+ * place (a folder to move or copy into, a tag list, the folder a tool's result lands in) is then
+ * not offered, while what each item does in its own place (rename, colour, trash, download) is.
+ *
+ * `top`: the item is the top of something shared with this person (Shared with me's rows), with
+ * nothing of its owner's above it here. Move and Copy have no folder of that share to go to, and
+ * Move to Trash would take it out of its owner's drive for everyone it is shared with, into the
+ * owner's Trash, where this person can't put it back; all three are done inside the shared folder.
+ */
+export function listCapabilities(
+    items: readonly { workspaceId: string; place: FolderPlace; top?: boolean }[],
+): ListCapabilities {
+    const caps = selectionCapabilities(items.map((item) => item.place));
+    const onePlace = items.every((item) => item.workspaceId === items[0]?.workspaceId);
+    const below = items.every((item) => !item.top);
+    return {
+        ...caps,
+        copy: caps.copy && onePlace && below,
+        tags: caps.tags && onePlace,
+        tools: caps.tools && onePlace,
+        move: caps.change && onePlace && below,
+        trash: caps.change && below,
+    };
 }

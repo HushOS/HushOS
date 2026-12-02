@@ -58,6 +58,11 @@ data class FolderCapabilities(
     /* A re-encrypted copy of someone else's item into My files. */
     val saveCopy: Boolean,
     val report: Boolean,
+    /*
+     * Restore and Delete forever, from the Trash: only where this device may write. What an editor trashed in someone
+     * else's folder is in its owner's Trash, never this person's.
+     */
+    val restore: Boolean,
 ) {
     /* Whether a selection can start here: it has to be able to do something beyond sending a copy. */
     val selects: Boolean get() = copy || change
@@ -66,7 +71,7 @@ data class FolderCapabilities(
         fun of(place: FolderPlace): FolderCapabilities = when (place) {
             is FolderPlace.Mine -> FolderCapabilities(
                 open = true, info = true, versions = true, copy = true, keepOffline = true, change = true, add = true, newFolder = true,
-                editTools = place.known, tags = true, share = true, saveCopy = false, report = false,
+                editTools = place.known, tags = true, share = true, saveCopy = false, report = false, restore = true,
             )
             is FolderPlace.Family -> FolderCapabilities(
                 open = true, info = true, versions = true,
@@ -86,12 +91,14 @@ data class FolderCapabilities(
                 // shows its tags. Family sharing comes later (docs/folder-capabilities.md).
                 tags = place.writable,
                 share = false, saveCopy = false, report = false,
+                // Putting back or deleting forever is a write like any other (a key change holds up neither).
+                restore = place.writable,
             )
             // Earlier versions are an editor's to see; tools need an editor's share on a folder above.
             is FolderPlace.Shared -> FolderCapabilities(
                 open = true, info = true, versions = place.editor, copy = true, keepOffline = true,
                 change = place.editor, add = place.editor, newFolder = place.editor, editTools = place.besideIt,
-                tags = false, share = false, saveCopy = true, report = true,
+                tags = false, share = false, saveCopy = true, report = true, restore = false,
             )
         }
 
@@ -103,7 +110,7 @@ data class FolderCapabilities(
                 open = every { it.open }, info = every { it.info }, versions = every { it.versions }, copy = every { it.copy },
                 keepOffline = every { it.keepOffline }, change = every { it.change }, add = every { it.add }, newFolder = every { it.newFolder },
                 editTools = every { it.editTools }, tags = every { it.tags }, share = every { it.share }, saveCopy = every { it.saveCopy },
-                report = every { it.report },
+                report = every { it.report }, restore = every { it.restore },
             )
         }
     }
@@ -151,3 +158,19 @@ fun placeOf(model: DriveViewModel, state: DriveState, item: Opened, inside: Bool
 /* What the folder screen offers for `item`. */
 fun capabilitiesOf(model: DriveViewModel, state: DriveState, item: Opened, inside: Boolean = false): FolderCapabilities =
     FolderCapabilities.of(placeOf(model, state, item, inside))
+
+/*
+ * What a list outside the folder screen offers for an item (docs/folder-capabilities.md, Lists): Home, search, the Trash
+ * and Shared with me each give a row its own place's capabilities. `top`: the row is the top of a share received (Shared
+ * with me), with nothing of its owner's above it here: Move and Copy have no folder of that share to go to, and Move to
+ * Trash would take it out of its owner's drive for everyone it is shared with, into the owner's Trash; all three are done
+ * inside the shared folder. Rename and Colour (`item.change`) stay an editor's. iOS's ListCapabilities, cell for cell.
+ */
+data class ListCapabilities(val item: FolderCapabilities, val move: Boolean, val copy: Boolean, val trash: Boolean) {
+    companion object {
+        fun of(place: FolderPlace, top: Boolean = false): ListCapabilities {
+            val item = FolderCapabilities.of(place)
+            return ListCapabilities(item, move = item.change && !top, copy = item.copy && !top, trash = item.change && !top)
+        }
+    }
+}

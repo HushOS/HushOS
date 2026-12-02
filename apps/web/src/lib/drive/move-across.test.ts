@@ -13,6 +13,8 @@ import { describe, expect, test, vi } from 'vitest';
 const world = vi.hoisted(() => ({
     made: [] as { name: string; attributes: unknown }[],
     queued: [] as { name?: string; attributes?: unknown }[],
+    /* The write state either end has as each item goes: a family sync may change it mid-move. */
+    refusal: null as string | null,
 }));
 
 const folderAttributes = { colour: 'blue', 'zz-unknown': 'from a newer client' };
@@ -49,6 +51,7 @@ vi.mock('@/lib/drive/drive', () => ({
     driveOpenQueryOptions: () => ({}),
     folderQueryOptions: () => ({}),
     invalidateFolders: async () => {},
+    moveRefusal: () => world.refusal,
     nextName: (name: string) => name,
 }));
 vi.mock('@/lib/drive/save-copy', () => ({
@@ -83,5 +86,22 @@ describe('a move across spaces', () => {
         expect(world.made).toEqual([{ name: 'Plans', attributes: folderAttributes }]);
         expect(world.queued).toHaveLength(1);
         expect(world.queued[0]).toMatchObject({ name: 'payroll.xlsx', attributes: fileAttributes });
+    });
+
+    test('a folder made read-only after the move began sends nothing more into it', async () => {
+        world.made.length = 0;
+        world.queued.length = 0;
+        // The folder is made, then a family sync refuses the destination before its file goes.
+        const made = world.made;
+        const push = made.push.bind(made);
+        made.push = (...entries) => {
+            world.refusal = 'This folder’s keys changed.';
+            return push(...entries);
+        };
+        await expect(moveAcross(queryClient, [folder], destination)).rejects.toThrow(
+            'This folder’s keys changed.',
+        );
+        expect(world.queued).toHaveLength(0);
+        world.refusal = null;
     });
 });

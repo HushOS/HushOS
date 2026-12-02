@@ -1416,7 +1416,15 @@ final class DriveStore {
     }
 
     func rename(_ item: Opened, to name: String) async {
-        _ = await perform(in: item.node.parentId) { _ = try await vault.rename(item.id, to: name) }
+        let top = isShareTop(item)
+        // The top of a share received sits in its owner's folder, which this account can't list: Shared shows it instead.
+        let ok = await perform(in: top ? nil : item.node.parentId) { _ = try await vault.rename(item.ref, to: name) }
+        if ok && top { await refreshMounts() }
+    }
+
+    /* Whether `item` is the top of a share received (Shared with me's row), by workspace and id. */
+    func isShareTop(_ item: Opened) -> Bool {
+        mounts.contains { $0.root?.id == item.id && $0.root?.node.workspaceId.lowercased() == item.node.workspaceId.lowercased() }
     }
 
     /*
@@ -1425,7 +1433,9 @@ final class DriveStore {
      */
     func recolour(_ items: [Opened], to colour: String?) async {
         for item in items where folderColour(attributes: item.metadata.attributes) != colour {
-            guard await perform(in: item.node.parentId, { _ = try await vault.recolour(item.id, to: colour) }) else { return }
+            let top = isShareTop(item)
+            guard await perform(in: top ? nil : item.node.parentId, { _ = try await vault.recolour(item.ref, to: colour) }) else { return }
+            if top { await refreshMounts() }
         }
     }
 
@@ -2245,7 +2255,11 @@ final class DriveStore {
 
     @discardableResult
     func restoreVersion(_ version: VersionListView, of item: Opened) async -> Bool {
-        await perform(in: item.node.parentId) { _ = try await vault.restoreVersion(version, of: item.id) }
+        let top = isShareTop(item)
+        // A file shared on its own sits in its owner's folder, which this account can't list: Shared reads it again instead.
+        let ok = await perform(in: top ? nil : item.node.parentId) { _ = try await vault.restoreVersion(version, of: item.ref) }
+        if ok && top { await refreshMounts() }
+        return ok
     }
 
     /* What to do with a picked file whose name a file in the folder already has, as the web asks. */
