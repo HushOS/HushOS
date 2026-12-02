@@ -873,7 +873,7 @@ describe('re-keyed records', () => {
             });
             await client.open('owner');
             const walk = client.rotate(node(A, ROOT) as never);
-            await expect(walk).rejects.toThrow(/has shares or links/);
+            await expect(walk).rejects.toThrow(/has a share or link this device couldn’t check/);
             // The message names no one to blame: the share may well be the walker’s own.
             await expect(walk).rejects.not.toThrow(/server/);
             // Bounded, and the node never reached the worker or the server, sealed to nobody.

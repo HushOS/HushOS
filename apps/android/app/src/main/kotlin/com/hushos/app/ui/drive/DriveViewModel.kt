@@ -1,5 +1,7 @@
 package com.hushos.app.ui.drive
 
+import com.hushos.app.data.families.rekeyFamilyItem
+import com.hushos.app.data.families.familyItemNamed
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
@@ -172,6 +174,8 @@ data class DriveState(
      * unavailable when it didn't open, never kept on the phone, and gone with its family (FamiliesModel.clear).
      */
     val familyTags: Map<String, FamilyTags> = emptyMap(),
+    /* Each family folder's shares and links by item (FamiliesModel.refreshGrants), by workspace: absent until read. */
+    val familyGrants: Map<String, Map<String, com.hushos.app.ui.sharing.Access>> = emptyMap(),
     /* What Copy or Cut picked up, until Paste places it. */
     val clipboard: Pair<List<Opened>, Boolean>? = null,
     val billing: BillingSummary? = null,
@@ -1454,7 +1458,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * Who this account gave each item to, from its shares and live links, so rows
      * can say who can open them. Quiet: without it the rows only leave that out.
      */
-    fun refreshAccess() = viewModelScope.launch { sharingLoads.now() }
+    fun refreshAccess() = viewModelScope.launch {
+        // A family folder's too, beside: whatever was shared or ended may have been there.
+        launch { families.refreshGrants() }
+        sharingLoads.now()
+    }
 
     private suspend fun loadAccess() {
         val asked = vault ?: return
@@ -2167,10 +2175,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* A link's address, rebuilt on this device from the copy of its secret the server keeps sealed. */
     suspend fun linkUrl(link: LinkView, item: Opened): String? = io { vault -> vault.linkUrlOf(link, item) }
     suspend fun links(item: Opened): List<Pair<LinkView, String?>>? = io { vault -> vault.links(item).map { it to runCatching { vault.linkUrlOf(it, item) }.getOrNull() } }
-    suspend fun createLink(item: Opened, password: String?, expiresAt: java.time.Instant?): Pair<LinkView, String>? = io { it.createLink(item, password, expiresAt) }
-    /* A link held to one version (a cleaned photo's): refused by the server, as the failure, once it isn't current. */
-    suspend fun createLink(item: Opened, expectedVersionId: String?): Result<Pair<LinkView, String>> =
-        withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).createLink(item, null, null, expectedVersionId) } }
+    suspend fun createLink(item: Opened): Result<Pair<LinkView, String>> =
+        withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).createLink(item, null, null) } }
+            .onSuccess { if (it.first.unlisted) notifyUntilRead(FAMILY_UNLISTED) }
+    /*
+     * A link to a cleaned photo, held to its cleaned version: refused by the server, as the failure, once it isn't current.
+     * `closed` hears of one made after the sheet closed (its request was out): nobody else will say it, or copy its address.
+     */
+    suspend fun linkCleaned(cleaned: com.hushos.app.data.transfers.ImageClean.Cleaned, closed: (Pair<LinkView, String>) -> Unit): Pair<LinkView, String> =
+        granting(cleaned, "Couldn’t make a link. Check your connection and try again.", made = { if (it.first.unlisted) notifyUntilRead(FAMILY_UNLISTED) }, closed) { vault, onSend ->
+            vault.createLink(cleaned.item, null, null, cleaned.versionId, onSend)
+        }
     /* Turns a link off, then rotates the item's keys as the web does, so the old link's secret opens nothing new. */
     /*
      * Stopping access then re-securing runs in the view model's scope, awaited by the sheet: a sheet closed half-way
@@ -2179,7 +2194,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun revokeLink(link: LinkView, item: Opened): Boolean = viewModelScope.async { revokeLinkNow(link, item) }.await()
 
     private suspend fun revokeLinkNow(link: LinkView, item: Opened): Boolean {
-        io { it.revokeLink(link, item); true } ?: return false
+        val listed = io { it.revokeLink(link, item) } ?: return false
+        if (!listed) notifyUntilRead(com.hushos.app.data.families.END_UNLISTED)
+        // In a family folder: the item's new keys, carrying its other listed shares (docs/family-sharing-design.md 4, as built).
+        if (families.isFamilyItem(item)) { rekeyFamily(item); return true }
         // Awaited, as after stopping a share: anything sealed next must use the item's new keys.
         // Re-securing what was shared happens quietly (it isn't a transfer); only a failure, or someone left out, is said.
         var reason: String? = null
@@ -2254,21 +2272,70 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun seenBy(item: Opened, state: DriveState): com.hushos.app.data.trust.SeenBy? = com.hushos.app.data.trust.seenByOf(item.node, state.trust)
 
     suspend fun shares(item: Opened): List<OwnedShare>? = io { it.shares(item) }
+
+    /*
+     * The grants on a family folder item's path (docs/family-sharing-design.md 5, for every member): its own shares and
+     * links and those of each folder above it in the family folder, the top first and the item last, for
+     * `familyWhoCanOpen`. A folder above that isn't held here is found through the ledger. Null when it couldn't be read.
+     */
+    suspend fun familyGrants(item: Opened): com.hushos.app.ui.sharing.FamilyPath? = io({}) { vault ->
+        com.hushos.app.ui.sharing.familyPath(item, vault::shares, vault::links) { ws, parent ->
+            vault.item(ws, parent) ?: vault.familyItemNamed(ws, parent)
+        }
+    }
+
+    /* Who has `item` now, its place and every grant on the way up read afresh: Replace and delete's question. Null when it couldn't be asked. */
+    suspend fun whoHasNow(item: Opened): com.hushos.app.ui.sharing.FamilyPath? = io({}) { vault ->
+        val ws = item.node.workspaceId
+        com.hushos.app.ui.sharing.pathNow(item, { folder, after -> vault.api.children(folder, ws, after) }, { vault.item(ws, it)?.node },
+            { vault.api.shares(it, ws) }, { vault.api.links(it, ws) })
+    }
     suspend fun sharedByMe(): List<SharedByMe>? = io { it.sharedByMe() }
     suspend fun share(item: Opened, pin: ContactPin, role: String): Result<OwnedShare> = withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, pin, role) } }
-        .onSuccess { if (it.trustChanged) trustMoved() }.map { it.share }
-    /* The checks before a share, made first (before a photo is cleaned or replaced for it): a changed account fails here. */
-    suspend fun checkGrantee(pin: ContactPin): Result<com.hushos.app.data.vault.CheckedGrantee> =
-        withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).checkGrantee(pin) } }
-    /* A share to someone checked first; with `expectedVersionId` (a cleaned photo's) held to that version by the server. */
-    suspend fun share(item: Opened, grantee: com.hushos.app.data.vault.CheckedGrantee, role: String, expectedVersionId: String?): Result<OwnedShare> =
-        withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, grantee, role, expectedVersionId) } }
-            .onSuccess { if (it.trustChanged) trustMoved() }.map { it.share }
+        .onSuccess { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
+    /*
+     * The checks before a share, made first (before a photo is cleaned or replaced for it): a changed account fails here, and
+     * so does an item this account may not share, before anyone is looked up.
+     */
+    suspend fun checkGrantee(pin: ContactPin, item: Opened): Result<com.hushos.app.data.vault.CheckedGrantee> =
+        withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).run { shareableAsFamily(item); checkGrantee(pin) } } }
+    /* A share to someone checked first. */
+    suspend fun share(item: Opened, grantee: com.hushos.app.data.vault.CheckedGrantee, role: String): Result<OwnedShare> =
+        withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, grantee, role) } }
+            .onSuccess { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
+    /* A cleaned photo shared with someone checked first, held to its cleaned version by the server; `closed` as linkCleaned's. */
+    suspend fun shareCleaned(cleaned: com.hushos.app.data.transfers.ImageClean.Cleaned, grantee: com.hushos.app.data.vault.CheckedGrantee, role: String,
+                             closed: () -> Unit): OwnedShare =
+        granting(cleaned, "Couldn’t share. Check your connection and try again.",
+            made = { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }, closed = { closed() }) { vault, onSend ->
+            vault.share(cleaned.item, grantee, role, cleaned.versionId, onSend)
+        }.share
+
+    /*
+     * ImageClean.seeThrough for the sheet that calls it, in this model's scope: `made` hears of every one made, and what nobody
+     * is left to hear (the sheet closed) is said as a notice, while the same session is on.
+     */
+    private suspend fun <T> granting(cleaned: com.hushos.app.data.transfers.ImageClean.Cleaned, otherwise: String, made: (T) -> Unit, closed: (T) -> Unit,
+                                     send: (Vault, onSend: () -> Unit) -> T): T {
+        val opening = vault
+        return com.hushos.app.data.transfers.ImageClean.seeThrough(viewModelScope, Dispatchers.IO, cleaned, after = { outcome, gone ->
+            // What stayed or went in the folder shows there.
+            if (outcome.isFailure) cleaned.item.node.parentId?.let { refresh(it) }
+            if (vault === opening) {
+                outcome.onSuccess(made)
+                if (gone) outcome.fold(closed) { failure -> com.hushos.app.ui.sharing.cleanedFailure(failure, otherwise)?.let { notifyUntilRead(it) } }
+            }
+        }) { onSend -> send(opening ?: throw NotAuthenticated(), onSend) }
+    }
     /* Revokes a share and, as the web does, rotates the subtree so the old key opens nothing new. */
     suspend fun revokeShare(share: OwnedShare, item: Opened): Boolean = viewModelScope.async { revokeShareNow(share, item) }.await()
 
     private suspend fun revokeShareNow(share: OwnedShare, item: Opened): Boolean {
-        val revoked = io { it.revokeShare(share, item); true } ?: return false
+        val listed = io { it.revokeShare(share, item) } ?: return false
+        if (!listed) notifyUntilRead(com.hushos.app.data.families.END_UNLISTED)
+        val revoked = true
+        // In a family folder: the item's new keys, carrying its other listed shares (docs/family-sharing-design.md 4, as built).
+        if (families.isFamilyItem(item)) { rekeyFamily(item); return revoked }
         // Re-securing what was shared happens quietly (it isn't a transfer); only a failure, or someone left out, is said.
         var reason: String? = null
         val result = io({ reason = it }) { vault -> vault.rotate(item) }
@@ -2279,6 +2346,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // read again from the feed. (Clearing them left a folder with nobody to reload it: an endless skeleton.)
         afterRotation()
         return revoked && ok
+    }
+
+    /*
+     * A family folder item's new keys after one of its shares or links ended: a top folder, or a folder with another key
+     * change running, stays due for a manager's device and says nothing; a re-key that didn't finish is said.
+     */
+    private suspend fun rekeyFamily(item: Opened) {
+        var reason: String? = null
+        val result = io({ reason = it }) { vault -> vault.rekeyFamilyItem(item.node.workspaceId, item.id) }
+        if (result == null) notify("Access stopped, but re-securing “${item.name}” didn’t finish. ${reason ?: "Check your connection."}")
+        else if (result == com.hushos.app.data.families.Rekey.REKEYED) afterRotation()
     }
 
     /* People a rotation could not seal to again (an unchecked pin, a missing or changed post-quantum key): said, never dropped quietly. */
@@ -3112,8 +3190,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /*
      * Remove location and camera details, from Who can open this? (data/transfers/ImageClean.kt): the item cleaned as a
      * new file beside it, or as a new version of it with every earlier version deleted. The cleaned item comes back with
-     * what to do once the share or link is made (keep) or isn't (drop). A cancel of the calling coroutine stops it and
-     * removes what was made; a failure says why in words.
+     * what takes a copy away again when the share or link isn't made (shareCleaned and linkCleaned see to it). A cancel of
+     * the calling coroutine stops it and removes what was made; a failure says why in words.
      */
     suspend fun cleanForSharing(item: Opened, mode: com.hushos.app.data.transfers.ImageClean.Mode, startedFrom: String):
         Result<com.hushos.app.data.transfers.ImageClean.Cleaned> {
@@ -3134,22 +3212,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     com.hushos.app.data.transfers.ImageClean.make(drive, item, mode, startedFrom).also { made.set(it) }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                made.getAndSet(null)?.let { settleClean(it, keep = false) }
+                // Made, and nobody is left to share it: the copy goes; one that stays is said.
+                made.getAndSet(null)?.let { copy ->
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        val left = withContext(Dispatchers.IO) { copy.drop() }
+                        item.node.parentId?.let { refresh(it) }
+                        if (left != null && vault === opening) notifyUntilRead(left)
+                    }
+                }
                 throw cancelled
             }
         }
         result.onSuccess { item.node.parentId?.let { refresh(it) } }
         return result
     }
-
-    /*
-     * Keeps or deletes what cleanForSharing made, off the main thread and whatever happens to the caller: a sheet closed
-     * while it settles still deletes the copy. Returns how a deletion's clean-up ended (null when kept or nothing to delete).
-     */
-    suspend fun settleClean(cleaned: com.hushos.app.data.transfers.ImageClean.Cleaned, keep: Boolean): com.hushos.app.data.transfers.SaveRunStopped? =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
-            if (keep) { cleaned.keep(); null } else cleaned.drop()
-        }
 
     /*
      * Extract's look and run (data/transfers/Extract.kt), held here and not by its sheet, so a rotation or a fold
@@ -4226,3 +4302,6 @@ fun thumbnailDue(item: Opened, held: Map<String, ByteArray>): Boolean = item.has
 /* The row to open for `asked`: `held` only when it is the same workspace's row of the same node and not older. */
 fun freshest(asked: Opened, held: Opened?): Opened =
     if (held == null || held.id != asked.id || !held.node.workspaceId.equals(asked.node.workspaceId, ignoreCase = true) || held.node.olderThan(asked.node)) asked else held
+
+/* A family share or link made whose digest the folder's list of shares didn't take: it stands, but a key change would end it. */
+internal const val FAMILY_UNLISTED = "Shared, but your family’s list of shares didn’t update, so a key change may end it. Share it again to fix it."

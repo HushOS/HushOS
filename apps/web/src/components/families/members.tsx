@@ -1255,7 +1255,7 @@ export function ChangedMembers({
 }
 
 /* What a stageChange gave, as a sentence when it did not land. */
-function stageFailure(staged: StageOutcome, ctx: Parameters<typeof outcomeCopy>[1]) {
+export function stageFailure(staged: StageOutcome, ctx: Parameters<typeof outcomeCopy>[1]) {
     if (staged.status === 'sent') return outcomeCopy(staged.outcome, ctx);
     if (staged.status === 'not-synced')
         return staged.sync.status === 'fork'

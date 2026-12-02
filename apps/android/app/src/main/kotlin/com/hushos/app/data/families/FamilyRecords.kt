@@ -107,6 +107,10 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
         const val FOLDER = "groups"
         private val ID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
+        /* The wipes so far, and whether none came since `at`: for the stores kept beside these, asked under the lock. */
+        internal fun generation(): Long = GENERATION
+        internal fun sameSince(at: Long): Boolean = GENERATION == at
+
         /* A lowercase UUID: the only thing a server-given id may be before it names a file or a path. */
         fun valid(id: String): Boolean = ID.matches(id)
 

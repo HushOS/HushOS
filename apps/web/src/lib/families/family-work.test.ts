@@ -1,0 +1,80 @@
+import { beforeEach, expect, test, vi } from 'vitest';
+
+/*
+ * Every member's device reads each folder's list of shares at every check of the family
+ * (docs/family-sharing-design.md 3, "The removal window"): what someone shared is carried after
+ * they leave only if the device walking the key change, which any member's may be, saw it listed
+ * while they were in the family. What counts as seen is see-shares.ts's.
+ */
+
+const runDue = vi.fn();
+const seeFamilyShares = vi.fn(async () => 'seen');
+vi.mock('@/lib/groups/removal', () => ({
+    runDue: (...args: unknown[]) => runDue(...args),
+    replaceKeys: vi.fn(),
+}));
+vi.mock('@/lib/families/families', () => ({ familyContext: () => ({}) }));
+vi.mock('@/lib/families/spaces', () => ({
+    openArea: vi.fn(),
+    walkArea: vi.fn(),
+    walkPending: vi.fn(),
+    seeFamilyShares: (...args: unknown[]) => seeFamilyShares(...(args as [])),
+}));
+vi.mock('@/lib/groups/walks', () => ({ itemRunToWalk: () => false }));
+vi.mock('@/lib/families/family-sharing', () => ({ readPending: () => [] }));
+const work = vi.hoisted(() => ({ set: vi.fn() }));
+vi.mock('@/lib/families/family-work-state', () => ({
+    setFamilyWork: work.set,
+    useFamilyWork: vi.fn(),
+}));
+const { startFamilyWork } = await import('./family-work');
+
+const areas = [{ workspaceId: 'w1', write: 'read-only', view: {} }];
+const view = { members: [] };
+async function check(manager: boolean) {
+    startFamilyWork('maya', 'g1', { status: 'accepted', areas, view } as never, {
+        manager,
+        onChanged: () => {},
+    });
+    await vi.waitFor(() => expect(work.set).toHaveBeenLastCalledWith('g1', { running: false }));
+}
+
+beforeEach(() => {
+    work.set.mockClear();
+    seeFamilyShares.mockClear();
+    runDue.mockReset().mockResolvedValue({ needsCheck: [], done: [] });
+});
+
+test('every check sees every folder’s list, a manager’s and a member’s', async () => {
+    for (const manager of [true, false]) {
+        seeFamilyShares.mockClear();
+        await check(manager);
+        expect(seeFamilyShares).toHaveBeenCalledWith('maya', 'g1', view);
+    }
+});
+
+test('a check that comes while a list is still being read is not dropped: its own work runs next, once, from the latest', async () => {
+    let finish: () => void = () => {};
+    seeFamilyShares.mockImplementationOnce(
+        () =>
+            new Promise<string>((resolve) => {
+                finish = () => resolve('seen');
+            }),
+    );
+    const start = (of: unknown) =>
+        startFamilyWork('maya', 'g1', { status: 'accepted', areas, view: of } as never, {
+            manager: true,
+            onChanged: () => {},
+        });
+    start(view);
+    await vi.waitFor(() => expect(seeFamilyShares).toHaveBeenCalledTimes(1));
+    // Two more checks land meanwhile, a change in each.
+    const latest = { members: [{ userId: 'sam', status: 'active' }] };
+    start(view);
+    start(latest);
+    expect(runDue).toHaveBeenCalledTimes(1);
+    finish();
+    await vi.waitFor(() => expect(seeFamilyShares).toHaveBeenCalledTimes(2));
+    expect(runDue).toHaveBeenCalledTimes(2);
+    expect(seeFamilyShares).toHaveBeenLastCalledWith('maya', 'g1', latest);
+});

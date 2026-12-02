@@ -541,6 +541,9 @@ struct InfoSheet: View {
     @State private var step: ContactStep?
     /* The same for a family's member: the family's check, as its page opens it. */
     @State private var familyCheck: DriveStore.FamilyMemberCheck?
+    /* Who can open a family item (docs/family-sharing-design.md 5), as the server lists its grants and its folders'. */
+    @State private var familyWho: FamilyWhoCanOpen.Answer?
+    @State private var familyTries = 0
 
     private func dismiss() {
         if let close { close() } else { dismissSheet() }
@@ -606,6 +609,9 @@ struct InfoSheet: View {
                     } else {
                         sentence("Who can open", value: whoCanOpen, chevron: false).alpineRow()
                     }
+                    if familyWho == .incomplete {
+                        Button("Try again") { familyWho = nil; familyTries += 1 }.foregroundStyle(Alpine.primary).alpineRow()
+                    }
                     let tags = store.tagRegistry(of: item).tags(of: item.id)
                     if can.tags {
                         Button { dismiss(); open(.tags(item)) } label: {
@@ -633,6 +639,7 @@ struct InfoSheet: View {
             // A mark's check started here stays up when the mark goes: Info hosts it, not the mark.
             .contactHost(.info, store: store)
             .task(id: "\(item.node.currentVersion?.id ?? "")-\(store.sessionKey.hashValue)") { store.thumbnail(for: item) }
+            .task(id: "who-\(item.id)-\(familyTries)-\(store.sessionKey.hashValue)") { familyWho = await store.familyWhoCanOpen(item) }
         }
     }
 
@@ -652,7 +659,15 @@ struct InfoSheet: View {
     }
 
     private var whoCanOpen: String {
-        if let family = store.family(of: item) { return "Everyone in \(family.name) can open it." }
+        // A family item is the family's: everyone in it, then each person and link outside it, shown to every member;
+        // incomplete when any of it couldn't be loaded, never the family alone.
+        if store.isFamily(item) {
+            switch familyWho {
+            case .lines(let lines)?: return lines.joined(separator: "\n")
+            case .incomplete?: return FamilyWhoCanOpen.incomplete
+            case nil: return ""
+            }
+        }
         guard store.isOwn(item) else {
             let mount = store.mounts.first { $0.share.workspaceId == item.node.workspaceId }
             return mount.map { "Shared by \($0.share.granter.name.isEmpty ? $0.share.granter.email : $0.share.granter.name)" } ?? "Shared with you"

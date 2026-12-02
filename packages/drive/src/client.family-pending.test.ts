@@ -1,0 +1,582 @@
+import { shareRecordStatement } from '@hushos/crypto/family-shares';
+import { describe, expect, test } from 'vitest';
+import type { DriveApi } from './api';
+import { DriveApiError } from './api';
+import {
+    FAMILY_SHARES_DOCUMENT,
+    createDriveClient,
+    type DriveNode,
+    type FamilyCarried,
+    type FamilyPair,
+    type FamilySharing,
+    type Rpc,
+} from './client';
+
+/*
+ * What a family folder's client does when its list of shares can't be written
+ * (docs/family-sharing-design.md 3, 4): the server has already granted or
+ * ended the share, so the client says the list is behind instead of failing
+ * or pretending, keeps an ended record's removal on this device until a later
+ * write takes it off, and never takes off a record that is live again. And a
+ * key change reports only what the server took. The worker keeps the list as
+ * plain digests here: the crypto is the worker's own tests'.
+ */
+
+const WS = '11111111-1111-4111-8111-111111111111';
+const USER = '22222222-2222-4222-8222-222222222222';
+const GRANTEE = '33333333-3333-4333-8333-333333333333';
+const N1 = '44444444-4444-4444-8444-444444444444';
+const node = { id: N1, workspaceId: WS, keyEpoch: 5, kind: 'file', parentId: null } as DriveNode;
+
+/* The record the worker signs for a share of N1 (or of `nodeId`), as the server serves it, and its list digest. */
+async function recordOf(role: 'viewer' | 'editor', rosterVersion = 2, nodeId = N1) {
+    const statement = shareRecordStatement({
+        groupId: '77777777-7777-4777-8777-777777777777',
+        workspaceId: WS,
+        nodeId,
+        grantee: GRANTEE,
+        granteeKeyDigest: 'A'.repeat(43),
+        role,
+        granterUserId: USER,
+        granterKeyVersion: 1,
+        rosterVersion,
+    });
+    const digest = Buffer.from(await crypto.subtle.digest('SHA-256', statement)).toString(
+        'base64url',
+    );
+    return {
+        record: {
+            statement: Buffer.from(statement).toString('base64url'),
+            signature: 's',
+            granterMlDsaPublicKey: 'k',
+        },
+        digest,
+        /* Its entry on the list: the digest, and the item and recipient it names. */
+        entry: { digest, nodeId, grantee: GRANTEE },
+    };
+}
+type Rec = Awaited<ReturnType<typeof recordOf>>;
+type Entry = Rec['entry'];
+
+/*
+ * The server: the folder's list (its entries, plain), and the live share to GRANTEE on N1, whose
+ * record a new role replaces. `serve` stands in for a server that serves another record.
+ */
+function harness(start: Entry[]) {
+    let stored = { version: 1, entries: start };
+    // Each write the server refuses as if the network dropped it, while above zero.
+    let failWrites = 0;
+    const pending = new Map<string, FamilyPair[]>();
+    // The record the worker seals next, and the live share on the node.
+    let next: Rec | null = null;
+    let row: { id: string; record: Rec['record'] } | null = null;
+    let serve: Rec['record'] | null = null;
+    // The next End lands, but its answer never comes; or the server refuses it.
+    let loseAnswer = false;
+    let refuse: DriveApiError | null = null;
+    const versions: string[] = [];
+    const rpc = (async (operation: string, input: Record<string, unknown>) => {
+        switch (operation) {
+            case 'driveOpenDocument':
+                return { document: JSON.parse(input.envelope as string), workspaceKeyVersion: 1 };
+            case 'familySharesCheck': {
+                const document = input.document as { entries: Entry[] } | null;
+                return {
+                    list: document
+                        ? { listVersion: 1, entries: document.entries, digest: 'x' }
+                        : null,
+                    mark: { seen: [] },
+                };
+            }
+            case 'familySharesSign':
+                return { document: { entries: input.entries }, mark: { seen: [] } };
+            case 'driveSealDocument':
+                return { envelope: JSON.stringify(input.document) };
+            case 'driveSealShare':
+                return { shareEnvelope: 'sealed', record: next!.record };
+            default:
+                throw new Error(`unexpected ${operation}`);
+        }
+    }) as unknown as Rpc;
+    const api = {
+        document: async (_ws: string, kind: string) => {
+            expect(kind).toBe(FAMILY_SHARES_DOCUMENT);
+            return {
+                document: {
+                    kind,
+                    version: stored.version,
+                    envelope: JSON.stringify({ entries: stored.entries }),
+                    envelopeSuite: 1,
+                    updatedAt: '',
+                },
+            };
+        },
+        putDocument: async (
+            _ws: string,
+            _kind: string,
+            body: { version: number; envelope: string },
+        ) => {
+            if (failWrites > 0) {
+                failWrites--;
+                throw new Error('Network error');
+            }
+            if (body.version !== stored.version) throw new DriveApiError('stale', 'stale', 409);
+            stored = {
+                version: stored.version + 1,
+                entries: (JSON.parse(body.envelope) as { entries: Entry[] }).entries,
+            };
+            return { document: { version: stored.version } };
+        },
+        // A live share to the same person is replaced: same row, the new record.
+        share: async (_ws: string, _node: string, body: { record: Rec['record'] }) => {
+            row = { id: 's1', record: body.record };
+            return { share: { id: 's1' } };
+        },
+        // A cleaned photo's share, on the version's own route.
+        shareVersion: async (
+            _ws: string,
+            _node: string,
+            versionId: string,
+            body: { record?: Rec['record'] },
+        ) => {
+            versions.push(versionId);
+            row = { id: 's1', record: body.record! };
+            return { share: { id: 's1' } };
+        },
+        nodeShares: async () => ({
+            shares: row
+                ? [{ id: row.id, grantee: { id: GRANTEE }, record: serve ?? row.record }]
+                : [],
+        }),
+        revokeShare: async () => {
+            if (refuse) throw refuse;
+            // Ended before: the server says so, as it does to whoever may end it.
+            if (!row) throw new DriveApiError('This share no longer exists.', 'ended', 404);
+            row = null;
+            if (loseAnswer) {
+                loseAnswer = false;
+                throw new TypeError('Failed to fetch');
+            }
+            return { revoked: true };
+        },
+    } as unknown as DriveApi;
+    const familyShares: FamilySharing = {
+        rosters: async () => [],
+        readMark: () => null,
+        writeMark: () => {},
+        readPending: (ws) => pending.get(ws) ?? [],
+        writePending: (ws, pairs) => void pending.set(ws, pairs),
+    };
+    const client = createDriveClient(rpc, api, {
+        familyShares,
+        view: async () =>
+            ({
+                workspaceId: WS,
+                root: { id: 'root' },
+                changeSeq: 0,
+            }) as never,
+    });
+    return {
+        client,
+        stored: () => stored.entries.map((at) => at.digest),
+        version: () => stored.version,
+        replaceList: (entries: Entry[]) => void (stored = { version: stored.version + 1, entries }),
+        pending: () => pending.get(WS) ?? [],
+        failNextWrites: (n: number) => void (failWrites = n),
+        sealNext: (rec: Rec) => void (next = rec),
+        serve: (record: Rec['record']) => void (serve = record),
+        /* The version each share was bound to, and the record the server holds. */
+        versions,
+        served: () => row?.record ?? null,
+        loseNextAnswer: () => void (loseAnswer = true),
+        refuse: (error: DriveApiError) => void (refuse = error),
+        /* End pressed on the share's row, as the page last showed it. */
+        end: () =>
+            client.revokeShare(node, {
+                id: 's1',
+                grantee: { id: GRANTEE },
+                record: serve ?? next!.record,
+            }),
+        share: async (rec: Rec) => {
+            next = rec;
+            return client.share(node, contact, 'viewer');
+        },
+    };
+}
+
+const contact = {
+    userId: GRANTEE,
+    encryptionPublicKey: 'x',
+    kemPublicKey: 'k',
+} as Parameters<ReturnType<typeof createDriveClient>['share']>[1];
+
+describe('a family share whose list write fails', () => {
+    test('is reported as shared but not listed, not as a failed share', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        h.failNextWrites(1);
+        expect(await h.share(a)).toMatchObject({ share: { id: 's1' }, listed: false });
+        expect(h.stored()).toEqual([]);
+        // Sharing it again lists it.
+        expect(await h.share(a)).toMatchObject({ listed: true });
+        expect(h.stored()).toEqual([a.digest]);
+    });
+});
+
+describe('a family share for one version (a photo without its location)', () => {
+    test('carries its maker’s record on the version’s route, and goes on the list every key change carries by', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        h.sealNext(a);
+        expect(
+            await h.client.share(node, contact, 'viewer', { versionId: 'v-clean' }),
+        ).toMatchObject({ listed: true });
+        expect(h.versions).toEqual(['v-clean']);
+        expect(h.served()).toEqual(a.record);
+        expect(h.stored()).toEqual([a.digest]);
+    });
+
+    test('one whose list write fails was still made: the caller keeps the copy and says so', async () => {
+        const h = harness([]);
+        await h.client.open(USER);
+        h.sealNext(await recordOf('viewer'));
+        h.failNextWrites(1);
+        expect(
+            await h.client.share(node, contact, 'viewer', { versionId: 'v-clean' }),
+        ).toMatchObject({ share: { id: 's1' }, listed: false });
+    });
+});
+
+describe('a new role for a family share', () => {
+    test('replaces its record on the list, so ending it leaves neither there', async () => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(viewer);
+        expect(h.stored()).toEqual([viewer.digest]);
+        await h.share(editor);
+        expect(h.stored()).toEqual([editor.digest]);
+        expect(await h.end()).toEqual({ listed: true });
+        expect(h.stored()).toEqual([]);
+        expect(h.pending()).toEqual([]);
+    });
+});
+
+describe('ending a family share by its item and recipient', () => {
+    test('a served statement from before a role change cannot keep the current grant listed', async () => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(editor);
+        h.serve(viewer.record);
+        expect(await h.end()).toEqual({ listed: true });
+        // Whatever statement the server served, every entry for N1 and GRANTEE is off.
+        expect(h.stored()).toEqual([]);
+        expect(h.pending()).toEqual([]);
+    });
+
+    test('takes off only that item’s and recipient’s entries, whatever record the server serves', async () => {
+        const [mine, elsewhere] = [
+            await recordOf('viewer'),
+            await recordOf('viewer', 2, '99999999-9999-4999-8999-999999999999'),
+        ];
+        const h = harness([elsewhere.entry]);
+        await h.client.open(USER);
+        await h.share(mine);
+        h.serve(elsewhere.record);
+        expect(await h.end()).toEqual({ listed: true });
+        expect(h.stored()).toEqual([elsewhere.digest]);
+    });
+
+    test('an entry already taken off elsewhere ends it at once, nothing written or owed', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        // Another member's device took it off the list meanwhile.
+        h.replaceList([]);
+        const before = h.version();
+        expect(await h.end()).toEqual({ listed: true });
+        expect(h.version()).toBe(before);
+        expect(h.pending()).toEqual([]);
+    });
+});
+
+describe('an ended share whose list write fails', () => {
+    test('is kept on this device, reported as not finished, and taken off at the next write', async () => {
+        const [a, b] = [await recordOf('viewer'), await recordOf('viewer', 3)];
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.failNextWrites(1);
+        expect(await h.end()).toEqual({ listed: false });
+        expect(h.stored()).toEqual([a.digest]);
+        expect(h.pending()).toEqual([{ nodeId: N1, grantee: GRANTEE }]);
+        // The next share in the folder writes the list: it takes the kept record off too.
+        expect(await h.share(b)).toMatchObject({ listed: true });
+        expect(h.stored()).toEqual([b.digest]);
+        expect(h.pending()).toEqual([]);
+    });
+
+    test('a family check retries it on its own', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.failNextWrites(1);
+        await h.end();
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('the same share made again is live, and the kept removal never takes it off', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.failNextWrites(1);
+        await h.end();
+        // Shared again with the same person, role and member list: the same record.
+        expect(await h.share(a)).toMatchObject({ listed: true });
+        expect(h.pending()).toEqual([]);
+        expect(h.stored()).toEqual([a.digest]);
+    });
+});
+
+describe('ending a family share whose answer is lost', () => {
+    test('a second try is told it has ended already, and takes its entry off the list', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.loseNextAnswer();
+        await expect(h.end()).rejects.toThrow('Failed to fetch');
+        // Still listed: a server that presented the record again could have it carried.
+        expect(h.stored()).toEqual([a.digest]);
+        expect(await h.end()).toEqual({ listed: true });
+        expect(h.stored()).toEqual([]);
+        expect(h.pending()).toEqual([]);
+    });
+
+    test('with no second try, the family’s next check takes it off', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.loseNextAnswer();
+        await h.end().catch(() => {});
+        // The page reloads without the share, so nobody can end it again.
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('a folder this person can’t open, or a share not theirs to end, ends nothing and owes nothing', async () => {
+        for (const refusal of [
+            new DriveApiError('This workspace does not exist.', 'not-found', 404),
+            new DriveApiError('Not yours.', 'forbidden', 403),
+        ]) {
+            const a = await recordOf('viewer');
+            const h = harness([]);
+            await h.client.open(USER);
+            await h.share(a);
+            h.refuse(refusal);
+            await expect(h.end()).rejects.toBe(refusal);
+            await h.client.retryFamilyRemovals(WS);
+            expect(h.stored()).toEqual([a.digest]);
+            expect(h.pending()).toEqual([]);
+        }
+    });
+});
+
+describe('what a key change reports carrying', () => {
+    test('counts only the nodes the server took', async () => {
+        const reports: FamilyCarried[] = [];
+        let worked = false;
+        const workNode = (id: string, shares: string[], links: string[] = []) => ({
+            id,
+            workspaceId: WS,
+            parentId: null,
+            kind: 'file',
+            keyEpoch: 1,
+            parentKeyEpoch: 1,
+            changeSeq: 1,
+            versions: [],
+            shares: shares.map((share) => ({
+                id: share,
+                granteeUserId: GRANTEE,
+                grantee: { encryptionPublicKey: 'x', kemPublicKey: 'k' },
+                record: null,
+            })),
+            links: links.map((link) => ({
+                id: link,
+                hasPassword: false,
+                secretEnvelope: null,
+                kdfVersion: 2,
+                record: null,
+            })),
+        });
+        const rpc = (async (operation: string, input: Record<string, unknown>) => {
+            switch (operation) {
+                case 'driveOpenDocument':
+                    return { document: null, workspaceKeyVersion: 1 };
+                case 'driveRotateNodes': {
+                    const nodes = input.nodes as { id: string }[];
+                    return {
+                        nodes: nodes.map((n) => ({
+                            id: n.id,
+                            keyEnvelope: 'k',
+                            metadataEnvelope: 'm',
+                            metadataSignature: 'sig',
+                            versions: [],
+                            shares: [],
+                            // a's link was carried but could not be sealed again: the server
+                            // closes it, so it is ended.
+                            links: n.id === 'a' ? [{ id: 'a3', unsealable: true }] : [],
+                        })),
+                        // a: two carried; b: one carried, one ended. The server takes only a.
+                        familyShares: {
+                            carried: 3,
+                            ended: [{ id: 'b2', reason: 'not-listed' }],
+                            fromRemoved: 1,
+                        },
+                    };
+                }
+                case 'driveRotateCommit':
+                case 'driveRotateDrop':
+                    return {};
+                default:
+                    throw new Error(`unexpected ${operation}`);
+            }
+        }) as unknown as Rpc;
+        const api = {
+            startRotation: async () => ({ rotation: { nodeId: 'a', targetEpoch: 9 } }),
+            document: async () => ({ document: null }),
+            rotationWork: async () => {
+                if (worked) return { done: true, nodes: [], nextCursor: null };
+                worked = true;
+                return {
+                    done: false,
+                    nodes: [workNode('a', ['a1', 'a2'], ['a3']), workNode('b', ['b1', 'b2'])],
+                    nextCursor: null,
+                };
+            },
+            rotateNodes: async (_ws: string, _root: string, part: { id: string }[]) => ({
+                results: part.map((n) => ({ id: n.id, status: n.id === 'a' ? 'ok' : 'stale' })),
+            }),
+        } as unknown as DriveApi;
+        const client = createDriveClient(rpc, api, {
+            signers: async () => ({}) as never,
+            rotationTrust: async () => ({}) as never,
+            familyShares: {
+                rosters: async () => [],
+                readMark: () => null,
+                writeMark: () => {},
+                onCarried: (report) => reports.push(report),
+            },
+        });
+        await client.rotate({ ...node, id: 'a' });
+        expect(reports).toEqual([{ carried: 2, ended: 1, fromRemoved: 1 }]);
+    });
+
+    test('a share listed while the walk runs is carried by the next batch, not ended', async () => {
+        const reports: FamilyCarried[] = [];
+        // The folder's list, as the server serves it (the worker here opens it as plain digests).
+        let listed = ['a1'];
+        let call = 0;
+        const workNode = (id: string, share: string) => ({
+            id,
+            workspaceId: WS,
+            parentId: null,
+            kind: 'file',
+            keyEpoch: 1,
+            parentKeyEpoch: 1,
+            changeSeq: 1,
+            versions: [],
+            shares: [
+                {
+                    id: share,
+                    granteeUserId: GRANTEE,
+                    grantee: { encryptionPublicKey: 'x', kemPublicKey: 'k' },
+                    record: null,
+                },
+            ],
+            links: [],
+        });
+        const rpc = (async (operation: string, input: Record<string, unknown>) => {
+            switch (operation) {
+                case 'driveOpenDocument':
+                    return {
+                        document: JSON.parse(input.envelope as string),
+                        workspaceKeyVersion: 1,
+                    };
+                case 'driveRotateNodes': {
+                    // The worker carries what the list it was handed holds, and ends the rest.
+                    const onList = (input.familyShares as { document: { digests: string[] } })
+                        .document.digests;
+                    const nodes = input.nodes as { id: string; shares: { id: string }[] }[];
+                    const ended = nodes.flatMap((n) =>
+                        n.shares.flatMap((share) =>
+                            onList.includes(share.id)
+                                ? []
+                                : [{ id: share.id, reason: 'not-listed' as const }],
+                        ),
+                    );
+                    return {
+                        nodes: nodes.map((n) => ({
+                            id: n.id,
+                            keyEnvelope: 'k',
+                            metadataEnvelope: 'm',
+                            metadataSignature: 'sig',
+                            versions: [],
+                            shares: [],
+                            links: [],
+                        })),
+                        familyShares: { carried: 0, ended, fromRemoved: 0 },
+                    };
+                }
+                case 'driveRotateCommit':
+                case 'driveRotateDrop':
+                    return {};
+                default:
+                    throw new Error(`unexpected ${operation}`);
+            }
+        }) as unknown as Rpc;
+        const api = {
+            startRotation: async () => ({ rotation: { nodeId: 'a', targetEpoch: 9 } }),
+            document: async () => ({
+                document: {
+                    kind: FAMILY_SHARES_DOCUMENT,
+                    version: listed.length,
+                    envelope: JSON.stringify({ digests: listed }),
+                },
+            }),
+            rotationWork: async () => {
+                call++;
+                if (call === 1)
+                    return { done: false, nodes: [workNode('a', 'a1')], nextCursor: 'c1' };
+                if (call === 2)
+                    return { done: false, nodes: [workNode('b', 'b1')], nextCursor: null };
+                return { done: true, nodes: [], nextCursor: null };
+            },
+            rotateNodes: async (_ws: string, _root: string, part: { id: string }[]) => {
+                // Another member shares b while the first batch is applied, and lists it.
+                listed = [...listed, 'b1'];
+                return { results: part.map((n) => ({ id: n.id, status: 'ok' })) };
+            },
+        } as unknown as DriveApi;
+        const client = createDriveClient(rpc, api, {
+            signers: async () => ({}) as never,
+            rotationTrust: async () => ({}) as never,
+            familyShares: {
+                rosters: async () => [],
+                readMark: () => null,
+                writeMark: () => {},
+                onCarried: (report) => reports.push(report),
+            },
+        });
+        await client.rotate({ ...node, id: 'a' });
+        expect(reports).toEqual([{ carried: 2, ended: 0, fromRemoved: 0 }]);
+    });
+});

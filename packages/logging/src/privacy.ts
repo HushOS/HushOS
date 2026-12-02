@@ -207,6 +207,7 @@ const groupActions: [RegExp, string][] = (
         ['groups/:id/rosters', `groups/${UUID}/rosters`],
         ['groups/:id/identities', `groups/${UUID}/identities`],
         ['groups/:id/key-seal', `groups/${UUID}/key-seal`],
+        ['groups/:id/shares', `groups/${UUID}/shares`],
         ['groups/:id/key-seals', `groups/${UUID}/key-seals`],
         ['groups/:id/key-successions', `groups/${UUID}/key-successions`],
         ['groups/:id/invitations', `groups/${UUID}/invitations`],

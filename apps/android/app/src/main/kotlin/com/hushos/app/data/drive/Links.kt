@@ -40,6 +40,12 @@ data class LinkView(
     val expiresAt: String?, val useCount: Int, val lastUsedAt: String?, val createdAt: String,
     /* How the link's key is derived; null when the server didn't say, which counts as older than any this app reads. */
     val kdfVersion: Int? = null,
+    /* In a family folder: who made it (the server says so to the family only). */
+    val sharedById: String? = null,
+    /* In a family folder: the record its maker signed, as served (its digest is worked out on this phone). */
+    val record: com.hushos.core.SignedShareRecord? = null,
+    /* A family link just made whose digest the folder's list didn't take (never served). */
+    val unlisted: Boolean = false,
 ) {
     /* Whether this app can show, open or reseal it: only a link made with the derivation the core speaks now. */
     val current: Boolean get() = LinkKdf.current(kdfVersion)
@@ -51,6 +57,8 @@ data class LinkView(
             if (json.isNull("expiresAt")) null else json.getString("expiresAt"), json.optInt("useCount"),
             if (json.isNull("lastUsedAt")) null else json.getString("lastUsedAt"), json.getString("createdAt"),
             if (json.isNull("kdfVersion")) null else json.getInt("kdfVersion"),
+            json.optString("sharedById").takeIf { json.has("sharedById") && !json.isNull("sharedById") && it.isNotEmpty() },
+            com.hushos.app.data.families.shareRecordOf(json.optJSONObject("record")),
         )
     }
 }

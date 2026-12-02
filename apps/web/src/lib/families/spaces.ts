@@ -1,4 +1,4 @@
-import type { GroupWriter } from '@hushos/crypto';
+import type { GroupView, GroupWriter, SharingPolicy } from '@hushos/crypto';
 import type { NodeView, WorkspaceView } from '@hushos/drive/api';
 import { createDriveClient, createIndexedDbMirror, type DriveClient } from '@hushos/drive/client';
 import type { Pin } from '@hushos/drive/trust';
@@ -35,6 +35,8 @@ import { provideRotations } from '@/lib/groups/client';
 import { errorCopy } from '@/lib/groups/copy';
 import { stageChange } from '@/lib/groups/outbox';
 import { createRotationSource } from '@/lib/groups/rotations';
+import { familyRosters, familySharing, readMark } from '@/lib/families/family-sharing';
+import { seeSharesWith } from '@/lib/families/see-shares';
 import { AREA_MIRROR_PREFIX } from '@/lib/groups/store';
 import {
     syncGroup,
@@ -146,6 +148,8 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
             staged: null,
             writers: await writersFor(userId, groupId),
         }),
+        // Shares and links here carry records, and the folder keeps a list of them (design 2, 3).
+        familyShares: familySharing(userId, groupId, () => refreshFamily(userId, groupId)),
         openIdentity: (id) => openIdentity(id),
     });
     const area = { userId, groupId, state, client };
@@ -167,6 +171,10 @@ function register(area: Area) {
         waitsForKeyChange: (folder) => waitsForKeyChange(areas.get(workspaceId)?.state, folder),
         refuseChange: () => changeRefusal(areas.get(workspaceId)?.state),
         refreshKeyChange: () => refreshFamily(area.userId, area.groupId),
+        mayShareNow: async () => {
+            const now = await syncGroup(familyContext(area.userId), area.groupId);
+            return now.status === 'accepted' && maySharePer(now.view, area.userId);
+        },
     });
 }
 
@@ -507,8 +515,13 @@ const walks = familyWalks({
 export function walkArea(userId: string, groupId: string, rotation: WalkTarget): Promise<void> {
     return walks.walk(userId, groupId, rotation);
 }
-export function walkPending(userId: string, groupId: string, states: readonly AreaState[]) {
-    walks.pending(userId, groupId, states);
+export function walkPending(
+    userId: string,
+    groupId: string,
+    states: readonly AreaState[],
+    options: { manager?: boolean } = {},
+) {
+    walks.pending(userId, groupId, states, options);
 }
 /*
  * For an upload waiting out a key change in one of the family's folders, or one the server
@@ -543,6 +556,28 @@ function unlockedUser() {
 }
 
 /*
+ * The lists of shares of a family's folders open here, seen by this device (see-shares.ts): through
+ * each folder's own client as it stands, never opened again for it.
+ */
+export function seeFamilyShares(
+    userId: string,
+    groupId: string,
+    view: Pick<GroupView, 'members' | 'rosterVersion'>,
+): Promise<'seen' | 'left'> {
+    return seeSharesWith(view, {
+        group: () => groupsApi.group(groupId),
+        folders: () => [...areas.keys()],
+        folder: (workspaceId) => {
+            const area = areas.get(workspaceId);
+            if (!area || area.userId !== userId || area.groupId !== groupId) return null;
+            return area.state.write === 'writable' && searchable(groupId, workspaceId)
+                ? area.client
+                : null;
+        },
+    });
+}
+
+/*
  * What the families data layer builds a roster call's rotations from, and how
  * it finishes a walk a call met (409 rotating): this module's folder clients.
  * Provided once this module loads, with the family pages.
@@ -554,7 +589,12 @@ provideRotations({
         document: (workspaceId, kind) => driveApi.document(workspaceId, kind),
         writers: (groupId) => writersFor(unlockedUser(), groupId),
         walk: (groupId, rotation) => walkArea(unlockedUser(), groupId, rotation),
+        familyShares: {
+            rosters: (groupId) => familyRosters(groupId),
+            readMark: (workspaceId) => readMark(unlockedUser(), workspaceId),
+        },
     }),
+    seeShares: (groupId, view) => seeFamilyShares(unlockedUser(), groupId, view),
     opened: (groupId, states) => {
         const userId = authClient.store.getState().unlockedUserId;
         if (!userId) return;
@@ -652,6 +692,14 @@ export type FamilySpace = {
     areas: AreaState[];
     members: FamilyDetail['members'];
     manager: boolean;
+    /*
+     * The family's sharing setting as its member list says (docs/family-sharing-design.md 1),
+     * whether it lets this person share from its folders, and whether the list carries a
+     * setting this version doesn't know (then nobody here changes any).
+     */
+    sharing: SharingPolicy;
+    mayShare: boolean;
+    unknownPolicies: boolean;
     recheck: () => void;
 };
 const FamilySpaceContext = createContext<FamilySpace | null>(null);
@@ -660,6 +708,17 @@ export function useFamilySpace() {
     const space = useContext(FamilySpaceContext);
     if (!space) throw new Error('useFamilySpace must be used inside a family space.');
     return space;
+}
+
+/*
+ * Whether the family's sharing setting lets `userId` share from its folders: as
+ * the worker's own check (maySharePolicy), from the member list it accepted.
+ */
+export function maySharePer(view: Pick<GroupView, 'policies' | 'members'>, userId: string) {
+    const entry = view.members.find((member) => member.userId === userId.toLowerCase());
+    if (!entry || entry.status !== 'active') return false;
+    if (view.policies.sharing === 'everyone') return true;
+    return view.policies.sharing === 'managers' && entry.roles.includes('members');
 }
 
 /* Members by user id as the server names them, with their address where it gives one. */

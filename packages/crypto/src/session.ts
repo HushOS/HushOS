@@ -67,6 +67,7 @@ import {
 import { openReportKey, sealReportKey } from './drive/reports';
 import { rekeyedFor } from './groups/rekeyed-scope';
 import {
+    carryNode,
     openVersionUnder,
     rekeyNode as rekeyNodeRecords,
     type RotateNodeInput,
@@ -74,6 +75,25 @@ import {
     type ServedRekey,
 } from './groups/rotation-records';
 import { FAMILY_FOLDER, createAreaLedger } from './groups/area-ledger';
+import {
+    checkMark,
+    checkRecordAsGrantee,
+    granteeKeysDigest,
+    linkGrantee,
+    markAfterRead,
+    readFamilyShares,
+    replaceFamilyShares,
+    rostersOnChain,
+    servedEnvelopeBytes,
+    signShareRecord,
+    verifyFamilyShares,
+    writeFamilyShares,
+    type CarryReason,
+    type FamilySharesDocument,
+    type FamilyListEntry,
+    type FamilySharesMark,
+    type SignedShareRecord,
+} from './groups/family-shares';
 import { KEM_PUBLIC_KEY_BYTES, ML_DSA_PUBLIC_KEY_BYTES } from './primitives/pq';
 import {
     generateLinkSalt,
@@ -139,7 +159,6 @@ import { encode, decode, wrappingKey, checkProfile } from './primitives/keys';
 import {
     accountKeyContext,
     ENVELOPE_VERSION,
-    FAMILY_SHARING,
     KEY_STRETCHING,
     OPAQUE_IDENTIFIERS,
     type AccountKeyEnvelope,
@@ -305,6 +324,11 @@ type BaseRequests = {
         /* The grantee's X25519 and KEM keys, both checked against their pin by the caller. */
         granteePublicKey: string;
         granteeKemPublicKey: string;
+        /*
+         * In a family folder (docs/family-sharing-design.md 2): the share's role, which its
+         * record names; the record is signed here, as the family's member list allows.
+         */
+        role?: 'viewer' | 'editor';
     };
     driveOpenShare: {
         workspaceId: string;
@@ -343,6 +367,43 @@ type BaseRequests = {
         keyEpoch: number;
         linkId: string;
         password: string | null;
+    };
+    /*
+     * A family folder's list of shares (docs/family-sharing-design.md 3), as
+     * driveOpenDocument opened it (null when the folder has none), checked
+     * against the family's member list: the rosters its writer and records
+     * name are served statements, kept only on the chain. Check also moves
+     * this device's mark (`mark` in, the next one out) and refuses a list
+     * older than it. Sign writes the next version with `entries` as the live
+     * records, by this account, for driveSealDocument to seal.
+     */
+    /*
+     * A family share's record, as its recipient checks it
+     * (docs/family-sharing-design.md 5, as built): made by the sharer whose
+     * keys the caller trusts (a pin, or one pinned on first sight), for this
+     * item and this account, to keys of one of this account's identities.
+     */
+    familyShareRecordCheck: {
+        record: SignedShareRecord;
+        sharer: { userId: string; signingPublicKey: string; mlDsaPublicKey: string };
+        workspaceId: string;
+        nodeId: string;
+        granteeUserId: string;
+    };
+    familySharesCheck: {
+        workspaceId: string;
+        document: unknown;
+        rosters: string[];
+        mark: FamilySharesMark | null;
+    };
+    familySharesSign: {
+        workspaceId: string;
+        current: unknown;
+        rosters: string[];
+        /* The live shares and links: each record's digest, and the item and recipient it is for. */
+        entries: FamilyListEntry[];
+        /* This device's mark of the folder's list, which `current` must not be older than. */
+        mark: FamilySharesMark | null;
     };
     driveOpenLink: {
         workspaceId: string;
@@ -436,6 +497,21 @@ type BaseRequests = {
          * not speak for.
          */
         group?: GroupRotationTrust | null;
+        /*
+         * In a family folder: what carries its shares and links
+         * (docs/family-sharing-design.md 3): the folder's list as
+         * driveOpenDocument opened it (null when none, UNREADABLE_LIST when it
+         * did not open), the document as served (its version and envelope,
+         * null when none), the rosters the records name, and this device's
+         * mark. Without it a node with any share or link is refused
+         * (SHARED_IN_FAMILY).
+         */
+        familyShares?: {
+            document: unknown;
+            served?: { version: number; envelope: string } | null;
+            rosters: string[];
+            mark: FamilySharesMark | null;
+        };
     };
     /*
      * Drive: opens the workspace key from the member's grant and keeps it in
@@ -870,7 +946,8 @@ type BaseResults = {
         | { refused: true }
         | { refused: false; marks: RollbackMarks; envelope: string; changed: boolean };
     rollbackMarksKey: { opened: boolean };
-    driveSealShare: { shareEnvelope: string };
+    /* `record`: in a family folder, the share's record its granter signed (design 2). */
+    driveSealShare: { shareEnvelope: string; record?: SignedShareRecord };
     driveOpenShare: { opened: true };
     driveSealLink: {
         linkEnvelope: string;
@@ -878,13 +955,47 @@ type BaseResults = {
         token: string;
         salt: string;
         secretEnvelope: string;
+        record?: SignedShareRecord;
     };
+    familyShareRecordCheck: { verified: boolean };
+    familySharesCheck: {
+        list: { listVersion: number; entries: FamilyListEntry[]; digest: string } | null;
+        mark: FamilySharesMark;
+    };
+    /* `mark`: this device's mark once the signed version is stored, to keep only after the write succeeds. */
+    familySharesSign: { document: FamilySharesDocument; mark: FamilySharesMark };
     driveOpenLink: { opened: true };
     driveSealReport: { envelopes: { userId: string; keyEnvelope: string }[] };
     driveOpenReport: { opened: true };
     driveLinkSecret: { secret: string; token: string };
     driveResealLink: { linkEnvelope: string; salt: string; secretEnvelope: string };
-    driveRotateNodes: { nodes: RotatedNode[] };
+    /* `familyShares`: in a family folder, what the batch carried and ended (design 3, "What the walker reports"). */
+    driveRotateNodes: {
+        nodes: RotatedNode[];
+        familyShares?: {
+            carried: number;
+            ended: { id: string; reason: CarryReason }[];
+            fromRemoved: number;
+            /*
+             * This device's mark once it has read the list this batch judged by
+             * (the batch judged with the mark it was given): kept only after the
+             * server takes a node of the batch. Absent when the list was refused.
+             */
+            mark?: FamilySharesMark;
+            /*
+             * When the list did not open or verify: a fresh, empty one signed by
+             * this account (replaceFamilyShares), to put back at `version` (the
+             * served document's, the compare-and-set), and the mark to keep once
+             * it is stored. Every share and link of the batch ended
+             * (`list-unreadable`).
+             */
+            replacement?: {
+                document: FamilySharesDocument;
+                version: number;
+                mark: FamilySharesMark;
+            };
+        };
+    };
     driveOpenWorkspace: { workspaceId: string; workspaceKeyVersion: number };
     driveSealDocument: { envelope: string; workspaceKeyVersion: number };
     driveOpenDocument: { document: unknown; workspaceKeyVersion: number };
@@ -1138,6 +1249,12 @@ export function createCryptoSession() {
         if (!identityKey.mlDsa)
             throw new CryptoError('Your keys need upgrading first. Unlock again and retry.');
         return { signingKey: identityKey.signingKey, mlDsaSecretKey: identityKey.mlDsa.secretKey };
+    }
+    /* The open identity's ML-DSA public key, which its hybrid signatures verify under. */
+    function identityMlDsaPublicKey() {
+        if (!identityKey?.mlDsa)
+            throw new CryptoError('Your keys need upgrading first. Unlock again and retry.');
+        return decode(identityKey.mlDsa.publicKey, ML_DSA_PUBLIC_KEY_BYTES);
     }
     /* A statement signed by the open identity, base64url. */
     async function sign(statement: Uint8Array) {
@@ -1598,6 +1715,7 @@ export function createCryptoSession() {
         old: Uint8Array;
         fresh: Uint8Array;
         parentKey: Uint8Array;
+        carried?: ReadonlySet<string>;
     }) {
         return rekeyNodeRecords({
             ...input,
@@ -1616,6 +1734,7 @@ export function createCryptoSession() {
         granterUserId: string | null,
         node: RotateNodeInput,
         judge: RecordJudge,
+        carried?: ReadonlySet<string>,
     ): Promise<RotatedNode> {
         const nodeId = node.id;
         const rotated = await ledger.rotateKey(
@@ -1632,6 +1751,7 @@ export function createCryptoSession() {
                     old,
                     fresh,
                     parentKey,
+                    ...(carried ? { carried } : {}),
                 }),
         );
         if (!rotated.rewrap) return rotated.result;
@@ -2258,8 +2378,6 @@ export function createCryptoSession() {
             case 'driveSealShare': {
                 const { workspaceId, nodeId, keyEpoch, granterUserId, granteeUserId } =
                     message.input;
-                // Sharing is not offered in family folders (design 3.4): a walk would close it.
-                if (isArea(workspaceId)) throw new CryptoError(FAMILY_SHARING);
                 requireWritable(workspaceId);
                 if (!identityKey || identityKey.userId !== granterUserId)
                     throw new CryptoError('Open your identity first.');
@@ -2280,7 +2398,34 @@ export function createCryptoSession() {
                     hybridKeys(),
                     { workspaceId, nodeId, keyEpoch, granteeUserId, granterUserId },
                 );
-                return { shareEnvelope: encode(envelope) };
+                if (!isArea(workspaceId)) return { shareEnvelope: encode(envelope) };
+                // In a family folder the share carries a record its granter signs, as the family's
+                // member list allows them (docs/family-sharing-design.md 2): a key change carries
+                // nothing else.
+                if (!message.input.granteeKemPublicKey)
+                    throw new CryptoError(
+                        'They haven’t got post-quantum keys yet, so nothing was shared.',
+                    );
+                const record = await signShareRecord(
+                    groups.familyChainOf(workspaceId),
+                    {
+                        workspaceId,
+                        nodeId,
+                        grantee: granteeUserId,
+                        granteeKeyDigest: await granteeKeysDigest({
+                            encryptionPublicKey: decode(message.input.granteePublicKey, 32),
+                            kemPublicKey: decode(
+                                message.input.granteeKemPublicKey,
+                                KEM_PUBLIC_KEY_BYTES,
+                            ),
+                        }),
+                        role: message.input.role ?? 'viewer',
+                        granterUserId,
+                    },
+                    hybridKeys(),
+                    identityMlDsaPublicKey(),
+                );
+                return { shareEnvelope: encode(envelope), record };
             }
             case 'driveOpenShare': {
                 const { workspaceId, nodeId, keyEpoch, granterUserId, granteeUserId } =
@@ -2326,8 +2471,26 @@ export function createCryptoSession() {
             }
             case 'driveSealLink': {
                 const { workspaceId, nodeId, keyEpoch, linkId, password } = message.input;
-                if (isArea(workspaceId)) throw new CryptoError(FAMILY_SHARING);
                 requireWritable(workspaceId);
+                // In a family folder the link carries its maker's record, signed before anything
+                // is minted (docs/family-sharing-design.md 2).
+                let record: SignedShareRecord | undefined;
+                if (isArea(workspaceId)) {
+                    if (!identityKey) throw new CryptoError('Open your identity first.');
+                    record = await signShareRecord(
+                        groups.familyChainOf(workspaceId),
+                        {
+                            workspaceId,
+                            nodeId,
+                            grantee: linkGrantee(linkId),
+                            granteeKeyDigest: '',
+                            role: 'viewer',
+                            granterUserId: identityKey.userId,
+                        },
+                        hybridKeys(),
+                        identityMlDsaPublicKey(),
+                    );
+                }
                 const node = writableNodeKey(workspaceId, nodeId);
                 if (!node) throw new CryptoError('Open the containing folder first.');
                 if (node.epoch !== keyEpoch)
@@ -2354,6 +2517,7 @@ export function createCryptoSession() {
                         token: encode(token),
                         salt: encode(salt),
                         secretEnvelope: encode(secretEnvelope),
+                        ...(record ? { record } : {}),
                     };
                 } finally {
                     secret.fill(0);
@@ -2446,7 +2610,7 @@ export function createCryptoSession() {
             }
             case 'driveResealLink': {
                 const { workspaceId, nodeId, keyEpoch, linkId, password } = message.input;
-                if (isArea(workspaceId)) throw new CryptoError(FAMILY_SHARING);
+                // A family link's record names the link, not its password: a new one keeps it.
                 requireWritable(workspaceId);
                 const node = writableNodeKey(workspaceId, nodeId);
                 if (!node) throw new CryptoError('Open the containing folder first.');
@@ -2516,11 +2680,87 @@ export function createCryptoSession() {
                 const judge = message.input.group
                     ? await groups.rotationJudge(workspaceId, message.input.group)
                     : personalJudge(trusted);
+                // A family folder's shares and links: carried only when the record verifies and
+                // the folder's list names it (docs/family-sharing-design.md 3); the rest are left
+                // out, and end when the node moves to its new key.
+                const family =
+                    message.input.group && message.input.familyShares
+                        ? await (async () => {
+                              const chain = groups.walkChainOf(workspaceId, message.input.group!);
+                              const input = message.input.familyShares!;
+                              const rosters = await rostersOnChain(chain, input.rosters);
+                              const list = await readFamilyShares({
+                                  chain,
+                                  rosters,
+                                  workspaceId,
+                                  document: input.document,
+                              });
+                              const mark = input.mark ? checkMark(input.mark) : null;
+                              return { chain, rosters, list, mark, served: input.served ?? null };
+                          })()
+                        : null;
+                const report: NonNullable<CryptoResults['driveRotateNodes']['familyShares']> = {
+                    carried: 0,
+                    ended: [],
+                    fromRemoved: 0,
+                };
+                if (family?.list === 'unreadable') {
+                    // Written again, empty, by this account: the batch carries nothing meanwhile.
+                    if (!identityKey) throw new CryptoError('Open your identity first.');
+                    const served = family.served
+                        ? {
+                              version: family.served.version,
+                              envelope: servedEnvelopeBytes(family.served.envelope),
+                          }
+                        : null;
+                    const fresh = await replaceFamilyShares({
+                        chain: family.chain,
+                        workspaceId,
+                        mark: family.mark,
+                        served,
+                        writerUserId: identityKey.userId,
+                        signer: hybridKeys(),
+                        signerMlDsaPublicKey: identityMlDsaPublicKey(),
+                    });
+                    report.replacement = {
+                        document: fresh.document,
+                        version: family.served?.version ?? 0,
+                        mark: markAfterRead(family.mark, family.chain.roster, fresh.verified),
+                    };
+                } else if (family) {
+                    // The mark after this read; a list it refuses refuses each node below.
+                    try {
+                        report.mark = markAfterRead(family.mark, family.chain.roster, family.list);
+                    } catch (error) {
+                        if (!(error instanceof CryptoError)) throw error;
+                    }
+                }
                 const out: RotatedNode[] = [];
                 for (const node of message.input.nodes) {
                     try {
+                        let sent = node;
+                        let carried: ReadonlySet<string> | undefined;
+                        if (family && (node.shares.length > 0 || node.links.length > 0)) {
+                            const carry = await carryNode({ ...family, workspaceId, node });
+                            carried = carry.carried;
+                            sent = {
+                                ...node,
+                                shares: node.shares.filter((share) => carry.carried.has(share.id)),
+                                links: node.links.filter((link) => carry.carried.has(link.id)),
+                            };
+                            report.carried += carry.carried.size;
+                            report.ended.push(...carry.ended);
+                            report.fromRemoved += carry.fromRemoved;
+                        }
                         out.push(
-                            await rotateOne(workspaceId, targetEpoch, granterUserId, node, judge),
+                            await rotateOne(
+                                workspaceId,
+                                targetEpoch,
+                                granterUserId,
+                                sent,
+                                judge,
+                                carried,
+                            ),
                         );
                     } catch (error) {
                         out.push({
@@ -2532,7 +2772,113 @@ export function createCryptoSession() {
                         });
                     }
                 }
-                return { nodes: out };
+                return { nodes: out, ...(family ? { familyShares: report } : {}) };
+            }
+            case 'familyShareRecordCheck': {
+                const { record, sharer, workspaceId, nodeId, granteeUserId } = message.input;
+                if (!identityKey || identityKey.userId !== granteeUserId)
+                    throw new CryptoError('Open your identity first.');
+                const granteeKeys = [identityKey, ...identityHistory].flatMap((identity) =>
+                    identity.kem
+                        ? [
+                              {
+                                  encryptionPublicKey: decode(identity.publicKey, 32),
+                                  kemPublicKey: decode(
+                                      identity.kem.publicKey,
+                                      KEM_PUBLIC_KEY_BYTES,
+                                  ),
+                              },
+                          ]
+                        : [],
+                );
+                let keys: { signingPublicKey: Uint8Array; mlDsaPublicKey: Uint8Array };
+                try {
+                    keys = {
+                        signingPublicKey: decode(sharer.signingPublicKey, 32),
+                        mlDsaPublicKey: decode(sharer.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES),
+                    };
+                } catch {
+                    return { verified: false };
+                }
+                return {
+                    verified: await checkRecordAsGrantee({
+                        signed: record,
+                        sharer: { userId: sharer.userId, ...keys },
+                        workspaceId,
+                        nodeId,
+                        granteeUserId,
+                        granteeKeys,
+                    }),
+                };
+            }
+            case 'familySharesCheck': {
+                const { workspaceId } = message.input;
+                const chain = groups.familyChainOf(workspaceId);
+                const rosters = await rostersOnChain(chain, message.input.rosters);
+                const verified =
+                    message.input.document === null || message.input.document === undefined
+                        ? null
+                        : await verifyFamilyShares({
+                              chain,
+                              rosters,
+                              workspaceId,
+                              document: message.input.document,
+                          });
+                const mark = markAfterRead(
+                    message.input.mark ? checkMark(message.input.mark) : null,
+                    chain.roster,
+                    verified,
+                );
+                return {
+                    list: verified
+                        ? {
+                              listVersion: verified.list.listVersion,
+                              entries: verified.list.entries.map((entry) => ({
+                                  digest: entry.digest,
+                                  nodeId: entry.nodeId,
+                                  grantee: entry.grantee,
+                              })),
+                              digest: verified.digest,
+                          }
+                        : null,
+                    mark,
+                };
+            }
+            case 'familySharesSign': {
+                const { workspaceId } = message.input;
+                requireWritable(workspaceId);
+                if (!identityKey) throw new CryptoError('Open your identity first.');
+                const chain = groups.familyChainOf(workspaceId);
+                const rosters = await rostersOnChain(chain, message.input.rosters);
+                const current =
+                    message.input.current === null || message.input.current === undefined
+                        ? null
+                        : await verifyFamilyShares({
+                              chain,
+                              rosters,
+                              workspaceId,
+                              document: message.input.current,
+                          });
+                // What this device writes on is what it has seen: a replayed or forked `current`
+                // is refused here as a key change would refuse it.
+                const seen = markAfterRead(
+                    message.input.mark ? checkMark(message.input.mark) : null,
+                    chain.roster,
+                    current,
+                );
+                const { document, verified } = await writeFamilyShares({
+                    chain,
+                    workspaceId,
+                    current,
+                    entries: message.input.entries,
+                    writerUserId: identityKey.userId,
+                    signer: hybridKeys(),
+                    signerMlDsaPublicKey: identityMlDsaPublicKey(),
+                });
+                // The mark once this version is stored, for the caller to keep only then: the
+                // version it signed is the newest it has seen, so the list before the edit cannot
+                // be replayed at the next key change.
+                return { document, mark: markAfterRead(seen, chain.roster, verified) };
             }
             case 'driveOpenWorkspace': {
                 if (!accountKey || unlockedUserId !== message.input.userId)

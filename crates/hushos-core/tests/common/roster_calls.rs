@@ -1448,9 +1448,16 @@ pub fn session_run(steps: &[Value]) -> Vec<Value> {
                             m
                         })
                         .collect();
-                    let roster =
-                        roster_next(Arc::clone(&chain), members, p3.user_id.clone(), None, None, Some(2))
-                            .unwrap();
+                    let roster = roster_next(
+                        Arc::clone(&chain),
+                        members,
+                        p3.user_id.clone(),
+                        None,
+                        None,
+                        Some(2),
+                        None,
+                    )
+                    .unwrap();
                     server
                         .rosters
                         .push(roster_sign(roster, super::groups::group_seed(1), p3.keys.clone()).unwrap());

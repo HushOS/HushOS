@@ -736,6 +736,8 @@ const ROUTES: Record<GroupStageOp['kind'], (op: GroupStageOp) => ChainRoute> = {
     roles: (op) => ({ kind: 'member', userId: (op as { userId: string }).userId }),
     markLeft: () => ({ kind: 'rosters' }),
     foldIn: () => ({ kind: 'rosters' }),
+    // A family's settings (docs/family-sharing-design.md 1): a roster with no entry changed.
+    policies: () => ({ kind: 'rosters' }),
     area: () => ({ kind: 'areas' }),
     rotate: (op) => ({
         kind: 'rotation',

@@ -1,4 +1,10 @@
-import { WORKSPACE_DOCUMENT_BYTES, WORKSPACE_DOCUMENT_KINDS } from '@hushos/drive/protocol';
+import {
+    MAX_TOP_LINKS,
+    MAX_TOP_SHARES,
+    SHARE_ENVELOPE_BYTES,
+    WORKSPACE_DOCUMENT_BYTES,
+    WORKSPACE_DOCUMENT_KINDS,
+} from '@hushos/drive/protocol';
 import { GROUP_AREA_LIMIT_MAX } from '@hushos/env/group-limits';
 
 /*
@@ -80,6 +86,23 @@ export const ROTATION_DOCUMENTS_BODY_BYTES =
     Math.ceil((WORKSPACE_DOCUMENT_BYTES * 4) / 3) + WORKSPACE_DOCUMENT_KINDS * 256;
 
 /*
+ * What one share on a folder at the top of an area adds to a rotation: sealed again for the new
+ * key and once more for the old one, each as base64, with its id and the JSON around them. And
+ * one link: its envelope (96), its secret (at most 182), its id and the JSON.
+ */
+export const ROTATION_SHARE_BODY_BYTES = 2 * Math.ceil((SHARE_ENVELOPE_BYTES * 4) / 3) + 256;
+export const ROTATION_LINK_BODY_BYTES = 512;
+/*
+ * Room for the shares and links on all of a group's top folders together, which a roster's
+ * rotations seal again in the call: as many as Drive lets them hold (MAX_TOP_SHARES,
+ * MAX_TOP_LINKS), and one more of each per area, since two folders' limits may be checked at the
+ * same moment. About 13.6 MiB.
+ */
+export const ROTATION_GRANTS_BODY_BYTES =
+    (MAX_TOP_SHARES + GROUP_AREA_LIMIT_MAX) * ROTATION_SHARE_BODY_BYTES +
+    (MAX_TOP_LINKS + GROUP_AREA_LIMIT_MAX) * ROTATION_LINK_BODY_BYTES;
+
+/*
  * Which of a roster route's requests carry area rotations, and so their
  * workspace documents: routes 7, 18 and 19 every area (a family roster that
  * marks someone left rotates them all), route 24 the one area it names, and
@@ -99,9 +122,11 @@ export const MAX_ROSTER_BODIES_IN_FLIGHT = 2;
  * workspace documents the route's rotations re-seal at Drive's limits (every
  * area, one, or none). Derived from the limits, never from what is stored, and
  * the area count clamped to the most an operator may allow, so it is a hard
- * ceiling: about 34.7 MiB at the default of ten areas, about 141 MiB at 50.
+ * ceiling: about 48 MiB at the default of ten areas, about 155 MiB at 50 (Bun's
+ * own limit, 128 MiB, comes first past 40 areas full of documents).
  * Kept outside the 8 MiB on purpose: documents any member may write must never
- * be able to crowd out the roster that removes them.
+ * be able to crowd out the roster that removes them, nor may the shares and
+ * links on the areas' top folders, which those rotations seal again.
  */
 export function rosterBodyLimit(
     headStatementBytes: number,
@@ -118,7 +143,8 @@ export function rosterBodyLimit(
             MAX_ROSTER_BODY_BYTES,
             statement + 64 * 1024 + rotations + Math.min(sealsAndGrants, 2 * 1024 * 1024),
         ) +
-        resealed * ROTATION_DOCUMENTS_BODY_BYTES
+        resealed * ROTATION_DOCUMENTS_BODY_BYTES +
+        (resealed > 0 ? ROTATION_GRANTS_BODY_BYTES : 0)
     );
 }
 

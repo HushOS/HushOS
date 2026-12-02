@@ -17,10 +17,19 @@ public struct DocumentKeyChanged: WordedError, Equatable, Sendable {
     public var errorDescription: String? { message }
 }
 
-/* A delete held to a version (`DELETE /versions/:id/beneath/:currentId`) that the server has no route for: nothing deleted. */
+/*
+ * A delete held to a version (`DELETE /versions/:id/beneath/:currentId`, `/nodes/:id/while-only/:versionId`) that the
+ * server has no route for: nothing deleted.
+ */
 public struct HeldDeleteUnsupported: Error, LocalizedError, Sendable {
     public var errorDescription: String? { "This server needs updating before it can delete earlier versions safely." }
 }
+
+/*
+ * A share or link this person may end, ended already (DELETE's 404 `ended`): an earlier End landed and its answer was
+ * lost, or someone else ended it. Only that code: a plain 404 also means no access, or an id the server never had.
+ */
+struct GrantEnded: Error {}
 
 public enum DriveAPIError: Error, LocalizedError, Sendable {
     /* A 401: the session the request went under (`SharedKeychain.Session.tag`) is over; nil when it isn't known. */
@@ -154,13 +163,43 @@ public final class DriveAPI: Sendable {
         try await writeGate.check(workspaceId)
     }
 
-    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
+    /*
+     * A request whose outcome must not be lost (a share or link made): stopped with the task that asks up to and through the
+     * gate, and from the moment its bytes go, marked here, run to its answer whatever becomes of that task.
+     */
+    final class Dispatch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var gone = false
+        var went: Bool { lock.withLock { gone } }
+        func go() { lock.withLock { gone = true } }
+    }
+
+    /* Sent in the same turn as the last look at the task's cancel, and deaf to it from then on. */
+    private func dispatch(_ request: URLRequest, _ dispatch: Dispatch) async throws -> (Data, URLResponse) {
+        try Task.checkCancellation()
+        dispatch.go()
+        return try await withCheckedThrowingContinuation { done in
+            http.dataTask(with: request) { data, response, error in
+                if let data, let response {
+                    done.resume(returning: (data, response))
+                } else {
+                    done.resume(throwing: DriveAPIError.transport((error ?? URLError(.unknown)).localizedDescription))
+                }
+            }.resume()
+        }
+    }
+
+    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil) async throws -> T {
         try await gate(request)
         let (data, response): (Data, URLResponse)
-        do {
-            (data, response) = try await http.data(for: request)
-        } catch {
-            throw DriveAPI.noAnswer(error)
+        if let kept {
+            (data, response) = try await dispatch(request, kept)
+        } else {
+            do {
+                (data, response) = try await http.data(for: request)
+            } catch {
+                throw DriveAPI.noAnswer(error)
+            }
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 { throw DriveAPIError.notAuthenticated(session: session.tag) }
@@ -169,10 +208,11 @@ public final class DriveAPI: Sendable {
             let message = body?["message"] as? String
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported`
             // for a Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
-            if request.url?.path.contains("/beneath/") == true,
+            if let path = request.url?.path, path.contains("/beneath/") || path.contains("/while-only/"),
                status == 501 || (status == 404 && body?["code"] as? String != "not-found") {
                 throw HeldDeleteUnsupported()
             }
+            if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }
             if status == 409, body?["code"] as? String == "key-changed" {
@@ -189,10 +229,22 @@ public final class DriveAPI: Sendable {
             if status == 409, body?["code"] as? String == "stale", (body?["data"] as? [String: Any])?["amendRefused"] as? Bool == true {
                 throw AmendRefused()
             }
+            // A family share to someone in the family, or over another member's live share (docs/family-sharing-design.md).
+            if status == 409, body?["code"] as? String == "member" { throw DriveAPIError.server(409, FamilySharingWords.member) }
+            if status == 409, body?["code"] as? String == "shared-by-other" { throw DriveAPIError.server(409, FamilySharingWords.sharedByOther) }
+            // The caps on one item (1,000 active shares, 1,000 active links).
+            if status == 409, body?["code"] as? String == "too-many-shares" { throw DriveAPIError.server(409, FamilySharingWords.tooManyShares) }
+            if status == 409, body?["code"] as? String == "too-many-links" { throw DriveAPIError.server(409, FamilySharingWords.tooManyLinks) }
             if status == 409, body?["code"] as? String == "stale" { throw DriveAPIError.stale(message ?? "This item changed since you last saw it. Refresh and try again.") }
             throw DriveAPIError.server(status, message ?? DriveAPIError.noReply)
         }
         return try JSONDecoder().decode(type, from: data)
+    }
+
+    /* DELETE of a share or link: done too when it has ended already (GrantEnded). */
+    func endGrant(_ path: String, workspaceId: String) async throws {
+        struct Revoked: Decodable { let revoked: Bool }
+        do { _ = try await perform(try mutation(path, method: "DELETE", body: ["workspaceId": workspaceId]), as: Revoked.self) } catch is GrantEnded {}
     }
 
     private func query(_ workspaceId: String, _ more: [URLQueryItem] = []) -> [URLQueryItem] {
@@ -202,7 +254,9 @@ public final class DriveAPI: Sendable {
     /* Routes added by other files of this package. */
     func requestPublic(_ path: String, query: [URLQueryItem] = []) throws -> URLRequest { try request(path, query: query) }
     func mutationPublic(_ path: String, method: String = "POST", body: [String: Any]) throws -> URLRequest { try mutation(path, method: method, body: body) }
-    func performPublic<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T { try await perform(request, as: type) }
+    func performPublic<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil) async throws -> T {
+        try await perform(request, as: type, kept: kept)
+    }
 
     /* A route outside `/api/drive` (the group routes), with the same cookie and headers. */
     func apiRequest(_ path: String, query: [URLQueryItem] = []) throws -> URLRequest { try request(path, query: query, base: "/api") }
@@ -376,6 +430,19 @@ public final class DriveAPI: Sendable {
         // the plain route, which that server would serve under whatever version is current.
         let path = whileCurrent.map { "/versions/\(versionId)/beneath/\($0)" } ?? "/versions/\(versionId)"
         _ = try await perform(try mutation(path, method: "DELETE", body: ["workspaceId": workspaceId]), as: Done.self)
+    }
+
+    /*
+     * Removes a file just made, only while `versionId` is its one version, it is still in the folder it was saved into
+     * (`parentId`) under the name and tags it was made with (a new file's first metadata version), and nobody has a share or
+     * link on it, checked in the delete's own transaction (409 `stale` otherwise, nothing removed). Deleted for good, or in the trash where this
+     * person may only trash. On a route of its own: a server from before has none (HeldDeleteUnsupported), and the plain
+     * routes, which take whatever the file has become with it, are never tried instead.
+     */
+    public func removeFile(_ nodeId: String, whileOnly versionId: String, savedInto parentId: String, workspaceId: String) async throws {
+        struct Removed: Decodable { let removed: String }
+        let body: [String: Any] = ["workspaceId": workspaceId, "parentId": parentId, "metadataVersion": 1]
+        _ = try await perform(try mutation("/nodes/\(nodeId)/while-only/\(versionId)", method: "DELETE", body: body), as: Removed.self)
     }
 
     public func restoreVersion(_ versionId: String, workspaceId: String) async throws -> NodeView {

@@ -36,12 +36,22 @@ struct RotationWorkNode: Decodable, Sendable {
         let id: String
         let granteeUserId: String
         let grantee: ServedIdentity
+        /* In a family folder, the record its maker signed (null for none): what the walk judges it by. */
+        var record: RecordView? = nil
     }
     struct Link: Decodable, Sendable {
         let id: String
         let hasPassword: Bool
         let secretEnvelope: String?
         var kdfVersion: Int? = nil
+        var record: RecordView? = nil
+    }
+    /* A family share's or link's record as served, Base64url. */
+    struct RecordView: Decodable, Sendable {
+        let statement: String
+        let signature: String
+        let granterMlDsaPublicKey: String
+        var signed: SignedShareRecord { SignedShareRecord(statement: statement, signature: signature, granterMlDsaPublicKey: granterMlDsaPublicKey) }
     }
     let node: NodeView
     let depth: Int

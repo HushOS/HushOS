@@ -1174,10 +1174,10 @@ class FamilySyncTest {
     }
 
     /*
-     * 6c: what family folders don't offer (iOS's list: sharing, links, reports, keeping on this phone, copies in or out (a
+     * 6c: what family folders don't offer (iOS's list: reports, keeping on this phone, copies in or out (a
      * copy within the folder is offered: FamilyCopyVersionsTest), a walk of its keys, and a restore under the account's own
-     * top folder) is refused before anything is sent, after a
-     * sync accepted the family (so the ledger would hand out keys). Fails if any of them reaches the server.
+     * top folder), and sharing and links while the family's setting doesn't allow them, is refused before anything is sent,
+     * after a sync accepted the family (so the ledger would hand out keys). Fails if any of them reaches the server.
      */
     @Test
     fun whatFamilyFoldersDontOfferIsRefusedBeforeAnythingIsSent() {
@@ -1191,11 +1191,16 @@ class FamilySyncTest {
         val writes: List<() -> Unit> = listOf(
             { vault.copy(file.id, server.root) }, { vault.copyAcross(file.id, server.root) },
             { vault.keepDownloaded(file) }, { vault.keepFolder(root) },
-            { vault.createLink(file, null, null) }, { vault.report(file, "spam", "", null) }, { vault.rotate(root) },
-            { vault.share(file, ContactPin.of(family.creator.id, "sam@example.org", "Sam", com.hushos.core.PinKeys(1uL, "a", "b", null, null, ""), "", null), "viewer") },
+            { vault.report(file, "spam", "", null) }, { vault.rotate(root) },
             { vault.restore(TrashItem(file, true)) },
         )
         for (write in writes) assertThrows(FamilyUnavailable::class.java) { write() }
+        // Sharing and links while the family's setting is off (the default): refused in the family's words, nothing looked up or minted.
+        val sharing: List<() -> Unit> = listOf(
+            { vault.createLink(file, null, null) },
+            { vault.share(file, ContactPin.of(family.creator.id, "sam@example.org", "Sam", com.hushos.core.PinKeys(1uL, "a", "b", null, null, ""), "", null), "viewer") },
+        )
+        for (write in sharing) assertEquals(SHARING_OFF, assertThrows(FamilyFailure::class.java) { write() }.message)
         assertEquals("nothing was sent", emptyList<String>(), server.requests.drop(sent).filter { !it.startsWith("GET") })
     }
 

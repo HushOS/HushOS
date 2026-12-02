@@ -42,6 +42,12 @@ import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.families.changeRole
 import com.hushos.app.data.families.handOver
 import com.hushos.app.data.families.finishHandingOver
+import com.hushos.app.data.families.setSharing
+import com.hushos.app.data.families.seeFamilyShares
+import com.hushos.app.data.families.settleOwedRemovals
+import com.hushos.app.data.families.outsideShares
+import com.hushos.app.data.families.endOutside
+import com.hushos.app.data.families.familyItemNamed
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.FamilyTags
 import com.hushos.app.data.drive.tags
@@ -237,6 +243,10 @@ data class LeaveAsk(val groupId: String, val busy: Boolean = false, val plans: L
 
 /* A family folder's key change as its family's page shows it: how many items this phone re-keyed, and why it stopped. */
 data class WalkShown(val groupId: String, val done: Int, val error: String?)
+
+/* Sharing on the family page: the setting being changed (and, narrowing it, asked first), and a share or link being ended. */
+data class SharingAsk(val groupId: String, val to: com.hushos.core.SharingPolicy, val busy: Boolean = false)
+data class EndAsk(val groupId: String, val share: com.hushos.app.data.families.OutsideShare, val busy: Boolean = false)
 
 /* The session a families operation began in: every nested call and every step after a suspension checks this one. */
 typealias FamilySession = SessionToken<Vault>
@@ -1027,6 +1037,103 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /* Each family folder's walk on this phone (by lowercase workspace) while it runs or after it stopped. */
     val walks = mutableStateMapOf<String, WalkShown>()
+
+    /* What the last walk of each folder (by workspace) did with its shares and links: its family and the tally, for managers. */
+    val carryReports = mutableStateMapOf<String, Pair<String, com.hushos.app.data.families.CarryTally>>()
+
+    /*
+     * Sharing in family settings (docs/family-sharing-design.md 1): the change asked for, sent as a roster call through the
+     * staging gate and the outbox (FamilySync.setSharing). A change that lets fewer people share ends their shares and links
+     * at once, so it is asked first; a wider one goes at once.
+     */
+    var sharingAsk by mutableStateOf<SharingAsk?>(null)
+        private set
+
+    private fun viewOf(groupId: String): FamilyView? = (states[groupId] as? FamilyState.Accepted)?.view ?: shown[groupId]
+
+    fun askSharing(groupId: String, to: com.hushos.core.SharingPolicy) {
+        val view = viewOf(groupId) ?: return
+        if (sharingAsk?.busy == true || to == view.sharing || view.unknownPolicies || !manages(groupId)) return
+        sharingAsk = SharingAsk(groupId, to)
+        if (!com.hushos.app.data.families.narrows(view.sharing, to)) confirmSharing()
+    }
+
+    fun dismissSharing() { if (sharingAsk?.busy != true) sharingAsk = null }
+
+    fun confirmSharing() {
+        val ask = sharingAsk?.takeIf { !it.busy } ?: return
+        val summary = list?.firstOrNull { it.id == ask.groupId } ?: run { sharingAsk = null; return }
+        val s = begin() ?: return
+        sharingAsk = ask.copy(busy = true)
+        model.familyScope.launch {
+            val result = gate.run(s) { s.owner.families.setSharing(summary, ask.to) }
+            if (result == null || !gate.current(s)) return@launch
+            sharingAsk = null
+            sayCleared(s)
+            val end = result.getOrElse { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) { model.lostSession(); return@launch }
+                model.notice("Couldn’t change that. ${FamilyWords.error(error)}", untilRead = false)
+                return@launch
+            }
+            when (end) {
+                com.hushos.app.data.families.PolicyEnd.Landed -> { refreshFamily(summary, session = s); loadOutside(ask.groupId, s); refreshGrants(s) }
+                is com.hushos.app.data.families.PolicyEnd.Pending -> model.notice("Saved on this device. ${end.words}", untilRead = false)
+                is com.hushos.app.data.families.PolicyEnd.Refused -> model.notice("Couldn’t change that. ${end.words}", untilRead = false)
+                com.hushos.app.data.families.PolicyEnd.Wiped -> refreshFamilies(force = true, session = s)
+            }
+        }
+    }
+
+    /*
+     * Shared outside the family (a manager's list): every share and link made from the family's folders, each with its item's
+     * name as this phone opens it through the folder's keys (null: it couldn't be named). Read when a manager's page opens.
+     */
+    val sharedOutside = mutableStateMapOf<String, List<Pair<com.hushos.app.data.families.OutsideShare, String?>>>()
+    val outsideErrors = mutableStateMapOf<String, String>()
+    var endAsk by mutableStateOf<EndAsk?>(null)
+        private set
+
+    fun loadOutside(groupId: String, session: FamilySession? = null) = model.familyScope.launch {
+        val s = session ?: begin() ?: return@launch
+        if (!manages(groupId)) return@launch
+        val result = gate.run(s) {
+            val sync = s.owner.families
+            sync.outsideShares(groupId).map { it to runCatching { s.owner.familyItemNamed(it.workspaceId, it.nodeId)?.name }.getOrNull() }
+        }
+        if (result == null || !gate.current(s)) return@launch
+        result.onSuccess { sharedOutside[groupId] = it; outsideErrors.remove(groupId) }.onFailure { error ->
+            error.rethrowIfCancelled()
+            if (error is NotAuthenticated) model.lostSession() else outsideErrors[groupId] = FamilyWords.error(error)
+        }
+    }
+
+    fun askEnd(groupId: String, share: com.hushos.app.data.families.OutsideShare) { if (endAsk?.busy != true) endAsk = EndAsk(groupId, share) }
+    fun dismissEnd() { if (endAsk?.busy != true) endAsk = null }
+
+    /* End: the share or link deleted (its maker or a manager may), then the list read again. */
+    fun confirmEnd() {
+        val ask = endAsk?.takeIf { !it.busy } ?: return
+        val s = begin() ?: return
+        endAsk = ask.copy(busy = true)
+        model.familyScope.launch {
+            val result = gate.run(s) { s.owner.endOutside(ask.share) }
+            if (result == null || !gate.current(s)) return@launch
+            endAsk = null
+            result.onSuccess { ended -> if (!ended.listed) model.notice(com.hushos.app.data.families.END_UNLISTED, untilRead = true) }
+            result.onFailure { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) { model.lostSession(); return@launch }
+                if (error is com.hushos.app.data.families.RekeyUnfinished && !error.listed) model.notice(com.hushos.app.data.families.END_UNLISTED, untilRead = true)
+                val name = sharedOutside[ask.groupId]?.firstOrNull { it.first.id == ask.share.id }?.second ?: "the item"
+                model.notice(if (error is com.hushos.app.data.families.RekeyUnfinished)
+                    "Access stopped, but re-securing “$name” didn’t finish. ${FamilyWords.error(error.cause ?: error)}"
+                    else "Couldn’t end it. ${FamilyWords.error(error)}", untilRead = false)
+            }
+            loadOutside(ask.groupId, s)
+            refreshGrants(s)
+        }
+    }
     /* Folders a walk of this model runs in now, and each run's last end with the wait before it is walked again. */
     private val walking = HashSet<String>()
     private val walkEnded = HashMap<String, Pair<Int, Long>>()
@@ -1089,6 +1196,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     }
 
     fun writable(item: Opened): Boolean = isFamilyItem(item) && writable(item.node.workspaceId)
+
+    /*
+     * Whether the family's sharing setting lets this account share from the family folder `item` is in, as the member list
+     * last accepted here says (AcceptedRosters.mayShare). The core asks again when the share's record is signed.
+     */
+    fun mayShare(item: Opened): Boolean {
+        val groupId = folders.groupOfWorkspace(item.node.workspaceId) ?: return false
+        return (states[groupId] as? FamilyState.Accepted)?.view?.mayShare == true
+    }
 
     /*
      * Whether the key change route 25 names in this family folder hasn't reached `folder` yet (the web's waitsForKeyChange):
@@ -1221,13 +1337,36 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         return true
     }
 
+    /*
+     * Who each family folder's items are open to beyond the family (GET .../grants, any member's to read), for its rows: read
+     * with this account's own sharing, and when the family folders this phone opens change. Quiet: a failure keeps what was
+     * read before, and without any the rows leave it out. Shown only while the folder stands as when the read began, as a
+     * tag list is.
+     */
+    suspend fun refreshGrants(session: FamilySession? = null) {
+        val s = session ?: begin() ?: return
+        for (ws in tagPlaces().map { it.workspaceId.lowercase() }.distinct()) {
+            val epoch = s.owner.familyEpoch(ws)
+            val result = gate.run(s) { s.owner.api.workspaceGrants(ws) } ?: return
+            val grants = result.getOrElse { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) { model.lostSession(); return }
+                null
+            } ?: continue
+            if (model.currentVault !== s.owner || s.owner.familyEpoch(ws) != epoch || tagPlaces().none { it.workspaceId.equals(ws, ignoreCase = true) }) continue
+            val index = com.hushos.app.ui.sharing.grantIndex(grants, java.time.Instant.ofEpochMilli(now()))
+            model.updateState { st -> if (st.familyGrants[ws] == index) st else st.copy(familyGrants = st.familyGrants + (ws to index)) }
+        }
+    }
+
     /* The places with tag lists changed (a family accepted, a folder opened or let go of): their lists are read again. */
     private fun tagPlacesMoved(s: FamilySession) {
         val places = tagPlaces().map { it.workspaceId.lowercase() }.toSet()
         if (places == tagPlacesSeen) return
         tagPlacesSeen = places
-        model.updateState { st -> st.copy(familyTags = st.familyTags.filterKeys { it in places }) }
+        model.updateState { st -> st.copy(familyTags = st.familyTags.filterKeys { it in places }, familyGrants = st.familyGrants.filterKeys { it in places }) }
         if (places.isNotEmpty()) model.familyScope.launch { refreshTags(s) }
+        if (places.isNotEmpty()) model.familyScope.launch { refreshGrants(s) }
     }
 
     /* A family folder's top folder, as the family page opened it (the move picker starts there): null when it didn't open. */
@@ -1367,6 +1506,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         if (!gate.current(s) || syncing[summary.id] == true || (!fromJoin && (joining[summary.id] ?: 0) > 0)) return
         syncing[summary.id] = true
         val done = kotlinx.coroutines.Job().also { syncDone[summary.id] = it }
+        var checked: com.hushos.app.data.families.FamilyView? = null
         try {
             val revised = (gate.run(s) { s.owner.families.syncRevised(summary) } ?: return).getOrElse { error ->
                 error.rethrowIfCancelled()
@@ -1374,12 +1514,21 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 FamilySync.Revised(FamilyState.Failed(FamilyWords.error(error)), 0L)
             }
             show(revised.state, summary, s, revised.revision.takeIf { it > 0L })
+            // Removals from its folders' lists of shares still owed on this phone, written with this check (quietly: an end
+            // that left one owed said so already, and the next check tries again).
+            (revised.state as? FamilyState.Accepted)?.view?.let { view ->
+                checked = view
+                gate.run(s) { s.owner.settleOwedRemovals(view.areas.map { it.workspaceId }) }
+            }
         } finally {
             // A reset cleared it already; the next session may be checking the same family by now.
             if (gate.current(s)) syncing.remove(summary.id)
             syncDone.remove(summary.id, done)
             done.complete()
         }
+        // What is shared in its folders now, seen by this phone (quietly: missed, the next check does it). After the check is
+        // over: while one runs, another asked for (a change that just landed) is skipped, and this would hold it open longer.
+        checked?.let { view -> gate.run(s) { s.owner.families.seeFamilyShares(summary.id, view) } }
     }
 
     /* A family folder on screen checks its family again when the last check is older than `maxAge`. */
@@ -1532,11 +1681,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             walks[ws] = WalkShown(summary.id, 0, walks[ws]?.error)
             model.familyScope.launch {
                 var done = 0
+                var tally = com.hushos.app.data.families.CarryTally()
                 val result = gate.run(s) {
                     s.owner.families.walk(summary.id, target, progress = { count ->
                         done = count
                         model.familyScope.launch { if (gate.current(s) && ws in walking) walks[ws] = WalkShown(summary.id, count, null) }
-                    })
+                    }, carried = { tally = it })
                 }
                 walking.remove(ws)
                 if (result == null || !gate.current(s)) return@launch
@@ -1544,6 +1694,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 walkEnded[key] = attempts to now() + walkWait(attempts)
                 result.onSuccess {
                     walks.remove(ws)
+                    // What the walk did with the folder's shares and links, for the family's managers to look over.
+                    if (tally.any) carryReports[ws] = summary.id to tally
                     refreshFamily(summary, session = s)
                 }.onFailure { error ->
                     error.rethrowIfCancelled()
@@ -1647,6 +1799,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             st.copy(
                 // The family's tag lists go with it: a tag chosen on Home stops showing its files.
                 familyTags = st.familyTags.filterKeys { it !in workspaces.map(String::lowercase) },
+                familyGrants = st.familyGrants.filterKeys { it !in workspaces.map(String::lowercase) },
                 folders = st.folders.filterKeys { it.lowercase() !in ids }, thumbnails = st.thumbnails.filterKeys { thumbnailItem(it) !in items && thumbnailItem(it) !in ids }, failedFolders = st.failedFolders - ids,
                 recents = st.recents.filterNot(theirs), latest = st.latest.filterNot(theirs),
                 // A Markdown file of the family's open in the viewer closes with the rest; its copy is deleted below.
@@ -1755,6 +1908,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         syncDone.values.forEach { it.complete() }; syncDone.clear(); tagPlacesSeen = emptySet()
         checkedAt.clear(); joining.clear(); syncedAt = 0L; folders = FamilyFolders(); held = null; heldStack = emptyMap(); shownRevision.clear()
         walks.clear(); walking.clear(); walkEnded.clear(); leaving = null; leftFamily = null
+        carryReports.clear(); sharingAsk = null; sharedOutside.clear(); outsideErrors.clear(); endAsk = null
         waiting.clear(); invitations.clear(); managedErrors.clear(); managedLoads.clear(); waitingRows.clear(); inviting = null; turningDown = null; cancelling = null
         roleAsk = null; roleBusy = null; lettingIn = null; letInOpening = null
         // The notices went with the session: what is still kept on disk is said again by the next one.

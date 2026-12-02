@@ -1,6 +1,13 @@
 // @vitest-environment node
 import { WORKSPACE_DOCUMENT_BYTES, WORKSPACE_DOCUMENT_KINDS } from '@hushos/drive/protocol';
-import { MAX_ROSTER_BODY_BYTES, SMALL_BODY_BYTES, rosterBodyLimit } from '@hushos/groups/protocol';
+import { MAX_TOP_LINKS, MAX_TOP_SHARES } from '@hushos/drive/protocol';
+import {
+    MAX_ROSTER_BODY_BYTES,
+    ROTATION_DOCUMENTS_BODY_BYTES,
+    ROTATION_GRANTS_BODY_BYTES,
+    SMALL_BODY_BYTES,
+    rosterBodyLimit,
+} from '@hushos/groups/protocol';
 import { describe, expect, test, vi } from 'vitest';
 import { createGroupRequestHandler, type GroupRequestDeps } from './group-requests';
 
@@ -201,11 +208,45 @@ describe('roster routes', () => {
         const none = rosterBodyLimit(fullHead, 10, 'none');
         expect(none).toBeLessThanOrEqual(MAX_ROSTER_BODY_BYTES);
         expect(rosterBodyLimit(fullHead, 10, 'one')).toBeGreaterThanOrEqual(none + perArea);
-        expect(rosterBodyLimit(fullHead, 10, 'one')).toBeLessThan(none + 2 * perArea);
+        expect(rosterBodyLimit(fullHead, 10, 'one')).toBeLessThan(
+            none + ROTATION_GRANTS_BODY_BYTES + 2 * perArea,
+        );
         expect(rosterBodyLimit(fullHead, 10, 'all')).toBeGreaterThanOrEqual(none + 10 * perArea);
         // No more areas counted than an operator may allow, whatever the group claims.
         expect(rosterBodyLimit(fullHead, 5000, 'all')).toBe(rosterBodyLimit(fullHead, 50, 'all'));
         expect(rosterBodyLimit(fullHead, 51, 'all')).toBe(rosterBodyLimit(fullHead, 50, 'all'));
+    });
+
+    test('top folders shared as widely as they may be still fit the call that removes a member, under Bun’s own limit', async () => {
+        // Anyone let share may share the top folders, and the roster that removes them seals every
+        // one of those again: without room for them, they could share their way out of removal.
+        const uuid = '00000000-0000-4000-8000-000000000000';
+        const sealedAgain = JSON.stringify({
+            shares: Array.from({ length: MAX_TOP_SHARES }, () => ({
+                id: uuid,
+                shareEnvelope: 'A'.repeat(6087),
+                prevShareEnvelope: 'A'.repeat(6087),
+            })),
+            links: Array.from({ length: MAX_TOP_LINKS }, () => ({
+                id: uuid,
+                linkEnvelope: 'A'.repeat(96),
+                secretEnvelope: 'A'.repeat(182),
+            })),
+        }).length;
+        // A member list that fills the 8 MiB and an area with every document it may hold, so
+        // nothing else in the cap has room to spare.
+        const { handle } = setup({
+            rosterContext: async () => ({
+                status: 'ok',
+                headStatementBytes: 6 * 1024 * 1024,
+                areas: 1,
+            }),
+        });
+        const bytes = MAX_ROSTER_BODY_BYTES + ROTATION_DOCUMENTS_BODY_BYTES + sealedAgain;
+        const path = `groups/${GROUP}/members/${USER}/remove`;
+        expect((await handle(request('POST', path, streamed(bytes).body))).status).toBe(200);
+        // At the default of ten areas the whole call is one Bun reads (128 MiB a request).
+        expect(rosterBodyLimit(6 * 1024 * 1024, 10, 'all')).toBeLessThan(128 * 1024 * 1024);
     });
 
     test('one account has at most two roster bodies in flight; a third is 429 unread, and others are unaffected', async () => {

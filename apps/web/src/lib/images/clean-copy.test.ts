@@ -1,7 +1,7 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, queryOptions } from '@tanstack/react-query';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { cleanedName, cleanPlan } from './clean-plan';
+import { CLEAN_GONE, cleanedName, cleanPlan, COPY_CHANGED, COPY_LEFT } from './clean-plan';
 import { convertedName } from './limits';
 
 /*
@@ -45,6 +45,9 @@ const server = vi.hoisted(() => ({
     // define, or an older one's bare 404 (not the route's own "no such version").
     fromBefore: null as { status: 404 | 501; code: string } | null,
     onDiscard: null as (() => void) | null,
+    // The guarded delete of a copy: what was asked, and what it came to.
+    removed: [] as unknown[][],
+    removal: 'gone' as 'gone' | 'changed' | 'left',
 }));
 vi.mock('@/lib/drive/drive', () => ({
     nodeSize: () => 1000,
@@ -59,6 +62,10 @@ vi.mock('@/lib/drive/drive', () => ({
         }),
     clientFor: () => ({
         versions: async () => server.versions,
+        removeUnsharedCopy: async (...asked: unknown[]) => {
+            server.removed.push(asked);
+            return server.removal;
+        },
         discardVersion: async (_node: unknown, id: string, whileCurrent?: string) => {
             server.discarded.push(id);
             server.whileCurrent.push(whileCurrent);
@@ -178,11 +185,13 @@ const copyRow = (name: string) =>
         workspaceId: 'w1',
         currentVersion: { id: 'v-copy', objectStatus: 'ready' },
     }) as unknown as DriveNode;
+const allowed = vi.fn(async () => {});
 const job = (node: DriveNode, mode: 'copy' | 'replace', signal = new AbortController().signal) => ({
     node,
     mode,
     startedFrom: 'v-original',
     signal,
+    allowed,
 });
 const versions = (...ids: string[]) => ids.map((id, i) => ({ id, current: i === 0 }));
 
@@ -210,6 +219,9 @@ beforeEach(() => {
     server.onDiscard = null;
     server.whileCurrent = [];
     server.fromBefore = null;
+    server.removed = [];
+    server.removal = 'gone';
+    allowed.mockReset().mockResolvedValue(undefined);
 });
 
 describe('which images offer it, and the copy’s name', () => {
@@ -291,9 +303,10 @@ describe('a cleaned copy', () => {
         // The copy, and the version the grant is held to: the one this save minted.
         expect(cleaned.node.id).toBe('copy-1');
         expect(cleaned.versionId).toBe('v-copy');
-        await cleaned.keep();
+        // Its run is over as it is handed over: no cancel, sign-out or recovery deletes it by its id.
         expect(ended).toHaveBeenCalledTimes(1);
         expect(run.cancel).not.toHaveBeenCalled();
+        expect(server.removed).toEqual([]);
     });
 
     test('whose version can’t be told is deleted: a grant can’t be held to it', async () => {
@@ -306,18 +319,70 @@ describe('a cleaned copy', () => {
         expect(ended).not.toHaveBeenCalled();
     });
 
-    test('that isn’t shared after all is deleted, and how that went comes back', async () => {
+    test('that isn’t shared after all goes by the guarded delete alone, naming the version it saved', async () => {
         server.children = [photo('IMG.jpg'), copyRow('IMG (cleaned).jpg')];
-        run.cancel.mockResolvedValueOnce({
-            message: 'Some of what was made may still be there.',
-            cleanup: 'left',
-        });
+        server.removal = 'changed';
         const cleaned = await cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'copy'));
-        const stopped = await cleaned.drop();
-        expect(run.cancel).toHaveBeenCalledTimes(1);
-        expect(stopped).toMatchObject({ cleanup: 'left' });
-        expect(ended).not.toHaveBeenCalled();
+        // Someone saved over it meanwhile: the server refuses, and it stays.
+        expect(await cleaned.remove()).toBe('changed');
+        // The folder it was saved into: moved out of it, it stays.
+        expect(server.removed).toEqual([[{ id: 'copy-1', workspaceId: 'w1' }, 'v-copy', 'f1']]);
+        // Never by the run, which would delete whatever is under its id now.
+        expect(run.cancel).not.toHaveBeenCalled();
     });
+
+    test('whose save isn’t over on this device is never shared, and goes by the guarded delete', async () => {
+        server.children = [photo('IMG.jpg'), copyRow('IMG (cleaned).jpg')];
+        // Its record couldn't be let go of: the next open takes it for an interrupted save, and would
+        // delete the copy by its id from whoever it was shared with.
+        ended.mockResolvedValueOnce(false);
+        server.removal = 'changed';
+        await expect(
+            cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'copy')),
+        ).rejects.toThrow(COPY_CHANGED('IMG (cleaned).jpg'));
+        expect(server.removed).toEqual([[{ id: 'copy-1', workspaceId: 'w1' }, 'v-copy', 'f1']]);
+        expect(run.cancel).not.toHaveBeenCalled();
+    });
+
+    test('closing the sheet once it is handed over deletes nothing: the share may be on its way', async () => {
+        server.children = [photo('IMG.jpg'), copyRow('IMG (cleaned).jpg')];
+        const stop = new AbortController();
+        await cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'copy', stop.signal));
+        stop.abort();
+        await Promise.resolve();
+        expect(run.cancel).not.toHaveBeenCalled();
+        expect(server.removed).toEqual([]);
+    });
+
+    test('that can’t be found after it was saved isn’t shared, and one still there is said', async () => {
+        server.children = [photo('IMG.jpg')];
+        server.removal = 'left';
+        await expect(
+            cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'copy')),
+        ).rejects.toThrow(COPY_LEFT('IMG (cleaned).jpg'));
+        expect(server.removed).toHaveLength(1);
+    });
+
+    test('a photo nothing says is one any more is refused, never shared as it is', async () => {
+        await expect(cleanForSharing(new QueryClient(), job(photo('IMG'), 'copy'))).rejects.toThrow(
+            CLEAN_GONE('IMG'),
+        );
+        expect(workers).toHaveLength(0);
+    });
+
+    test.each(['copy', 'replace'] as const)(
+        'one renamed on another device until nothing says it is a photo is refused before a %s',
+        async (mode) => {
+            // The same version: only its folder's listing knows of the rename.
+            server.children = [photo('IMG')];
+            await expect(
+                cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), mode)),
+            ).rejects.toThrow(CLEAN_GONE('IMG'));
+            expect(workers).toHaveLength(0);
+            expect(run.version).not.toHaveBeenCalled();
+            expect(server.discarded).toEqual([]);
+        },
+    );
 
     test('stopped while it is made leaves nothing and shares nothing', async () => {
         gate.hold = true;
@@ -338,16 +403,16 @@ describe('a cleaned copy', () => {
     test('stopped once saved, before it is handed over: the copy goes', async () => {
         server.children = [photo('IMG.jpg'), copyRow('IMG (cleaned).jpg')];
         const stop = new AbortController();
-        run.file.mockImplementationOnce(async (result) => {
-            (result.onVersion as (id: string) => void)('v-copy');
+        // The sheet closes as its run ends, the copy saved and in everyone's sight.
+        ended.mockImplementationOnce(async () => {
             stop.abort();
-            return { id: 'copy-1' };
+            return true;
         });
         await expect(
             cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'copy', stop.signal)),
         ).rejects.toBeInstanceOf(ToolCancelled);
-        expect(run.cancel).toHaveBeenCalled();
-        expect(ended).not.toHaveBeenCalled();
+        expect(server.removed).toEqual([[{ id: 'copy-1', workspaceId: 'w1' }, 'v-copy', 'f1']]);
+        expect(run.cancel).not.toHaveBeenCalled();
     });
 
     test('a moving image is refused in words, never kept as its first frame', async () => {
@@ -363,6 +428,7 @@ describe('a cleaned copy', () => {
     });
 
     test('a HEIC is never replaced: its JPEG would be a version in another format', async () => {
+        server.children = [photo('IMG.HEIC')];
         await expect(
             cleanForSharing(new QueryClient(), job(photo('IMG.HEIC'), 'replace')),
         ).rejects.toThrow();
@@ -372,6 +438,16 @@ describe('a cleaned copy', () => {
 });
 
 describe('replace and delete the original', () => {
+    test('asks whether this person may still share right before it deletes for good', async () => {
+        server.versions = versions('v-original', 'v-older');
+        allowed.mockRejectedValueOnce(new Error('Not allowed now.'));
+        await expect(
+            cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
+        ).rejects.toThrow('Not allowed now.');
+        expect(server.discarded).toEqual([]);
+        expect(server.versions).toHaveLength(3);
+    });
+
     test('saves the cleaned version on the one the sheet opened, then deletes every earlier one', async () => {
         const source = photo('IMG.jpg');
         server.versions = versions('v-original', 'v-older');

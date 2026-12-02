@@ -1,4 +1,9 @@
-import type { AreaRotationInput, GroupWriter, RotatedDocumentWire } from '@hushos/crypto';
+import type {
+    AreaRotationInput,
+    FamilySharesMark,
+    GroupWriter,
+    RotatedDocumentWire,
+} from '@hushos/crypto';
 import type { DriveApi, RekeyView } from '@hushos/drive/api';
 import { DOCUMENT_KINDS } from '@hushos/drive/protocol';
 import type { GroupsApi } from './api';
@@ -19,11 +24,11 @@ import type { RotationSource } from './context';
  * re-keys the top folder, and refuses to build anything it cannot open again
  * with the new key.
  *
- * Shares and links on a family folder's top folder are not handed to the
- * worker: nothing records who made them on this person's behalf (the sharing
- * ledger is each person's own), so the rotation closes them rather than seal
- * a new key to recipients only the server names. The web offers neither in
- * family folders (1c step 7).
+ * Shares and links on a family folder's top folder go to the worker with the
+ * records their makers signed (docs/family-sharing-design.md 2), the family's
+ * member lists and this device's mark of the folder's list: it seals the new
+ * key again only to those whose record verifies and whose digest is on the
+ * list, and the rest end with the old key.
  */
 
 export type AreaRoot = Awaited<ReturnType<GroupsApi['areaRoot']>>;
@@ -39,6 +44,11 @@ export type RotationDeps = {
         groupId: string,
         rotation: { workspaceId: string; rotationId: string; nodeId: string; targetEpoch: number },
     ): Promise<void>;
+    /* The family's member list statements as served, and this device's mark of a folder's list. */
+    familyShares?: {
+        rosters(groupId: string): Promise<string[]>;
+        readMark(workspaceId: string): FamilySharesMark | null;
+    };
 };
 
 /*
@@ -86,8 +96,15 @@ export function rootInput(workspaceId: string, served: AreaRoot): AreaRotationIn
             signature: version.signature ?? null,
             rekey: servedRekeyOf(version.rekey),
         })),
-        shares: [],
-        links: [],
+        // As served, each with its record: the worker carries only those it can check.
+        shares: served.shares.map((share) => ({
+            id: share.id,
+            granteeUserId: share.granteeUserId,
+            granteePublicKey: share.grantee.encryptionPublicKey,
+            granteeKemPublicKey: share.grantee.kemPublicKey,
+            record: share.record ?? null,
+        })),
+        links: served.links.map((link) => ({ ...link, record: link.record ?? null })),
         changeSeq: served.changeSeq ?? 0,
     };
 }
@@ -111,7 +128,22 @@ export function createRotationSource(deps: RotationDeps): RotationSource {
                     envelope: document.envelope,
                 });
         }
-        return { workspaceId, targetEpoch: from, root: rootInput(workspaceId, served), documents };
+        const root = rootInput(workspaceId, served);
+        const shared = root.shares.length > 0 || root.links.length > 0;
+        return {
+            workspaceId,
+            targetEpoch: from,
+            root,
+            documents,
+            ...(shared && deps.familyShares
+                ? {
+                      familyShares: {
+                          rosters: await deps.familyShares.rosters(groupId),
+                          mark: deps.familyShares.readMark(workspaceId),
+                      },
+                  }
+                : {}),
+        };
     }
     return {
         async read(groupId, areas) {

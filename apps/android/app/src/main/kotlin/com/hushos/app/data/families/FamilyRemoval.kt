@@ -30,7 +30,7 @@ import org.json.JSONObject
  */
 
 /* The workspace documents this client knows (the web's DOCUMENT_KINDS): read for every rotation, with any a 409 names. */
-private val DOCUMENT_KINDS = listOf("tags")
+private val DOCUMENT_KINDS = listOf("tags", FAMILY_SHARES_KIND)
 private val KIND = Regex("^[a-z][a-z0-9-]{0,31}$")
 
 /* A key epoch drawn for a family folder's roster rotation: a write into the folder, decided at its entry as every family write is. */
@@ -43,8 +43,8 @@ internal fun Vault.drawFamilyEpoch(workspaceId: String): ULong = writing {
  * One family folder gathered for a rotation (the web's createRotationSource): its top folder as route 29 serves it, a target
  * epoch drawn after it was read (above every epoch the folder carries), and every workspace document of `kinds` (always
  * `folderKinds`: staging, every rebuild and every recheck ask the same function). Read again for every rebuild, never kept.
- * Shares and links are never handed on: nothing records who made them in a family folder, so the rotation closes them (the
- * web does too).
+ * The top folder's shares and links go whole, with their records, and are carried as a walk carries them: only those whose
+ * record verifies and whose digest is on the folder's `family-shares` list (docs/family-sharing-design.md 3).
  */
 internal fun FamilySync.gather(groupId: String, workspaceId: String, kinds: FolderKinds): AreaRotation {
     val ws = workspaceId.lowercase()
@@ -55,8 +55,9 @@ internal fun FamilySync.gather(groupId: String, workspaceId: String, kinds: Fold
     }
     val node = served.node
     // As a walk takes the top folder, then put under the folder's next key version (the worker checks it against the roster).
-    val root = rotating(served, node.id, target, ws).copy(parentKeyEpoch = node.parentKeyEpoch + 1uL, shareIds = emptyList(), linkIds = emptyList())
-    return AreaRotation(ws, target, root, (node.changeSeq ?: 0).toULong(), documents)
+    val root = rotating(served, node.id, target, ws, whole = true).copy(parentKeyEpoch = node.parentKeyEpoch + 1uL)
+    val carries = if (root.shareIds.isEmpty() && root.linkIds.isEmpty()) null else vault.familySharesRotation(ws, groupId)
+    return AreaRotation(ws, target, root, (node.changeSeq ?: 0).toULong(), documents, carries)
 }
 
 /*
@@ -142,6 +143,7 @@ private fun FamilySync.rebuildWith(groupId: String, kept: FamilyOutbox.Kept, are
     val recheck = FamilyOutbox.Recheck(areas.keys.map { it.lowercase() }.toSet(), first.replaced)
     // The rebuilt entry and its marker, in one write: no crash leaves the marker describing the call it replaced.
     outbox.put(userId, groupId, first.outboxId, first.entry, recheck)
+    holdCarries(first.outboxId, first.carries)
     return finishRecheck(groupId, FamilyOutbox.Kept(first.outboxId, first.entry), first.body, recheck)
 }
 
@@ -161,6 +163,7 @@ internal fun FamilySync.finishRecheck(groupId: String, kept: FamilyOutbox.Kept, 
         val call = ledger.outboxRebuild(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, kept.outboxId, kept.entry, again)
         still = call.replaced
         current = FamilyOutbox.Kept(call.outboxId, call.entry)
+        holdCarries(call.outboxId, call.carries)
     }
     // The entry read again, its folders' notes and the marker gone, in one write.
     outbox.settle(userId, groupId, current.outboxId, current.entry, recheck.areas + recheck.replaced.map { it.workspaceId.lowercase() }, still)
@@ -262,7 +265,7 @@ private const val MAX_REBUILDS = 3
  * Remove from family (the web's removeMember): the plans they pay for that end with them asked first (`endsLapsed` names
  * those the remover confirmed, by id); with `demoteFirst`, `members` taken from them (the way out when they hold this
  * manager); then the hold (route 27) stops their writes and walks in the family's folders, any walk already running in a
- * folder is finished, and only then is the roster marking them left staged, every live folder rotated, with the succession
+ * folder is finished, the folders' lists of shares are read (what they shared outlives them), and only then is the roster marking them left staged, every live folder rotated, with the succession
  * when they managed the family and the new keys' grants, in one call (route 19). A 409 `left-due` marks the departed left
  * first (route 7) and removes again; another manager's change (`stale`) is built over. A removal kept unanswered goes first:
  * a second press signs nothing new while it waits.
@@ -436,25 +439,72 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
 
     // Finish: a walk running in a folder would make the removal answer `rotating`, and one that re-keyed anything can't be
     // taken over. Said as a step only when one was running.
-    syncedView(summary).let { (now, stopped) -> view = now ?: return stopped!! }
-    if (!inFamily(view!!, userId)) return RemovalEnd.Changed
-    requireBound(view!!)
     var finishing = false
-    for (area in view!!.areas) {
-        val running = area.rotation ?: continue
-        // A run whose fields didn't read is walked by nobody: the server's `rotating` answer names it in full, and the outbox walks it then.
-        if (running.nodeId.isEmpty()) continue
-        if (!finishing) onStep(RemovalStep.FINISH)
-        finishing = true
-        // Placed again before each folder's walk: walks of large folders add up past the hold's 15 minutes.
-        placeHold(summary, userId, view!!)?.let { return it }
-        walk(groupId, WalkTarget(area.workspaceId, running.id, running.nodeId, running.targetEpoch))
+    fun finishWalks(): RemovalEnd? {
+        syncedView(summary).let { (now, stopped) -> view = now ?: return stopped!! }
+        if (!inFamily(view!!, userId)) return RemovalEnd.Changed
+        requireBound(view!!)
+        for (area in view!!.areas) {
+            val running = area.rotation ?: continue
+            // A run whose fields didn't read is walked by nobody: the server's `rotating` answer names it in full, and the outbox walks it then.
+            if (running.nodeId.isEmpty()) continue
+            if (!finishing) onStep(RemovalStep.FINISH)
+            finishing = true
+            // Placed again before each folder's walk: walks of large folders add up past the hold's 15 minutes.
+            placeHold(summary, userId, view!!)?.let { return it }
+            walk(groupId, WalkTarget(area.workspaceId, running.id, running.nodeId, running.targetEpoch))
+        }
+        return null
     }
+    /*
+     * The departed marked left first (every folder rotated), then the removal; null when it goes on. If they are who is being
+     * removed, marking them left is the whole removal. Not marked over a change kept unresolved (the staging gate): the
+     * removal is pending, its intent kept, and goes on at the next open.
+     */
+    fun markFirst(departed: List<String>): RemovalEnd? {
+        when (val marked = markDepartedLeft(summary, departed, named, ::link)) {
+            is Rotated.Sent -> if (marked.end != CallEnd.Landed) return when (val m = marked.end) {
+                is CallEnd.Pending -> RemovalEnd.Pending(keptForLater(family))
+                // Another departure to mark first, or a plan busy for a moment: goes on at the next open.
+                is CallEnd.Refused -> if (removalGoesOn(m.code)) RemovalEnd.Pending(keptForLater(family)) else RemovalEnd.Failed(m.words)
+                CallEnd.Wiped -> RemovalEnd.Wiped
+                // Overtaken, or held: nothing definite about the removal; it goes on at the next open.
+                else -> RemovalEnd.Pending(keptForLater(family))
+            }
+            is Rotated.Refused -> return if (marked.retry) RemovalEnd.Pending(marked.words) else RemovalEnd.Failed(marked.words)
+            Rotated.Wiped -> return RemovalEnd.Wiped
+            Rotated.Waiting -> return RemovalEnd.Pending(keptForLater(family))
+        }
+        return if (departed.any { it.equals(userId, ignoreCase = true) }) RemovalEnd.Removed else null
+    }
+    finishWalks()?.let { return it }
 
     onStep(RemovalStep.REMOVE)
     repeat(MAX_REBUILDS) {
+        // Whoever left and isn't marked left goes first: what the folders list for them now must never be taken as seen while
+        // they were in. Their marking starts a key change in every folder, finished as any running one is.
+        val departed = knownDeparted(groupId)
+        if (departed.isNotEmpty()) {
+            markFirst(departed)?.let { return it }
+            finishWalks()?.let { return it }
+        }
         // Placed again right before the folders are read: a long finish must not let it lapse while the epochs are drawn.
-        placeHold(summary, userId, view!!)?.let { return it }
+        // What they shared until the hold outlives them: seen then, while the member list still has them, and nothing more
+        // of theirs can be listed. Read before the removal is built, whose carries go by this phone's mark; a read so long
+        // that the hold may have lapsed during it is done again under a new one.
+        var looked = Looked.UNKNOWN
+        for (look in 1..MAX_LOOKS) {
+            placeHold(summary, userId, view!!)?.let { return it }
+            val held = now()
+            looked = seeFamilyShares(groupId, view!!)
+            if (looked == Looked.CHANGED || java.time.Duration.between(held, now()) < HOLD_LASTS) break
+        }
+        // Someone left, or the member list moved, while they were read: nothing was kept, so it goes round again from the
+        // family as it is now.
+        if (looked == Looked.CHANGED) {
+            finishWalks()?.let { return it }
+            return@repeat
+        }
         val sent = rotatingCall(summary, named, ::link) { signedOver, revision, kems ->
             if (!inFamily(signedOver, userId)) throw NotConfirmed(present = false)
             requireBound(signedOver)
@@ -475,26 +525,8 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
             // Another manager's change landed first: built again over it.
             CallEnd.Stale -> {}
             is CallEnd.Refused -> when (call.code) {
-                "left-due" -> {
-                    // Marked left first (every folder rotated), then the removal again; if they left meanwhile, marking them
-                    // left is the whole removal. Not marked over a change kept unresolved (the staging gate): the removal is
-                    // pending, its intent kept, and goes on at the next open.
-                    val departed = leftDue(call.data)
-                    when (val marked = markDepartedLeft(summary, departed, named, ::link)) {
-                        is Rotated.Sent -> if (marked.end != CallEnd.Landed) return when (val m = marked.end) {
-                            is CallEnd.Pending -> RemovalEnd.Pending(keptForLater(family))
-                            // Another departure to mark first, or a plan busy for a moment: goes on at the next open.
-                            is CallEnd.Refused -> if (removalGoesOn(m.code)) RemovalEnd.Pending(keptForLater(family)) else RemovalEnd.Failed(m.words)
-                            CallEnd.Wiped -> RemovalEnd.Wiped
-                            // Overtaken, or held: nothing definite about the removal; it goes on at the next open.
-                            else -> RemovalEnd.Pending(keptForLater(family))
-                        }
-                        is Rotated.Refused -> return if (marked.retry) RemovalEnd.Pending(marked.words) else RemovalEnd.Failed(marked.words)
-                        Rotated.Wiped -> return RemovalEnd.Wiped
-                        Rotated.Waiting -> return RemovalEnd.Pending(keptForLater(family))
-                    }
-                    if (departed.any { it.equals(userId, ignoreCase = true) }) return RemovalEnd.Removed
-                }
+                // Someone left while it was built: marked left first, then the removal again.
+                "left-due" -> markFirst(leftDue(call.data))?.let { return it }
                 "busy" -> return RemovalEnd.Pending(keptForLater(family))
                 "members-changed" -> return membersChanged(summary, userId)
                 "ends-lapsed" -> return RemovalEnd.EndsLapsed(FamilyLapsedPlan.listIn(call.data))
@@ -506,6 +538,18 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
         requireBound(view!!)
     }
     return RemovalEnd.Pending("$family kept changing. Try again in a moment.")
+}
+
+/* How often a removal reads the folders' lists under a new hold, and how long one is counted on (the server's 15 minutes, less a margin). */
+private const val MAX_LOOKS = 3
+private val HOLD_LASTS: java.time.Duration = java.time.Duration.ofMinutes(10)
+
+/* Who route 3 says has left and isn't marked left yet; nobody when it doesn't answer (the server refuses the removal then). */
+private fun FamilySync.knownDeparted(groupId: String): List<String> = try {
+    api.group(groupId).due?.markLeft.orEmpty()
+} catch (error: GroupsApiError) {
+    if (error.isNotMember) throw error
+    emptyList()
 }
 
 /* The hold placed (or placed again); null when it holds, else what the removal says instead. */
@@ -681,7 +725,8 @@ data class DueDone(val markedLeft: Boolean = false, val rotated: Int = 0, val re
 
 /*
  * What route 3 says is due, done by a manager's device at each open of the family (the web's runDue): grants owed filled,
- * then the manager half: the departed marked left, folders owed new keys given them, and a previous top-folder key repaired. Each step reads route
+ * then the manager half: the departed marked left, folders owed new keys given them, a previous top-folder key repaired, and
+ * the folders' lists of shares seen (seeFamilyShares). Each step reads route
  * 3 again, since the one before may have cleared it. A refusal is said; what was kept unanswered goes at the next open.
  */
 fun FamilySync.runDue(summary: GroupSummary, names: (String) -> String? = { null }): DueDone = exclusive(summary.id) {
@@ -720,11 +765,16 @@ fun FamilySync.runDue(summary: GroupSummary, names: (String) -> String? = { null
                 }
                 is Rotated.Refused -> said += sent.words
                 Rotated.Wiped -> return@notMemberLetsGo DueDone()
-                Rotated.Waiting -> return@notMemberLetsGo DueDone(marked, rotated, said = said, deferred = true)
+                Rotated.Waiting -> {
+                    (syncRevised(summary).state as? FamilyState.Accepted)?.view?.let { seeFamilyShares(summary.id, it) }
+                    return@notMemberLetsGo DueDone(marked, rotated, said = said, deferred = true)
+                }
             }
         }
         val view = (syncRevised(summary).state as? FamilyState.Accepted)?.view
         val repaired = view?.let { repairPreviousRoots(summary, it) } ?: 0
+        // The folders' lists of shares as they are now (nothing is kept while someone who left couldn't be marked left).
+        view?.let { seeFamilyShares(summary.id, it) }
         DueDone(marked, rotated, repaired, said)
     }
 }

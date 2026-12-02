@@ -25,6 +25,7 @@ import {
     rostersResponse,
     selfGrantResponse,
     storedResponse,
+    familySharesResponse,
 } from '@/lib/api/groups-responses.server';
 import { loadApi, type ApiRoute } from '@/test/api-app';
 
@@ -191,9 +192,12 @@ const areaRoot: Reply<typeof groups.areaRoot> = {
             id: shareId,
             granteeUserId: newcomer,
             grantee: { ...identity(11), identityVersion: 2 as const },
+            record: null,
         },
     ],
-    links: [{ id: linkId, hasPassword: false, secretEnvelope: b64(136), kdfVersion: 2 }],
+    links: [
+        { id: linkId, hasPassword: false, secretEnvelope: b64(136), kdfVersion: 2, record: null },
+    ],
 };
 
 /*
@@ -619,6 +623,7 @@ const cases: Record<string, Case> = {
                             kemPublicKey: null,
                             keysSignature: null,
                         },
+                        record: null,
                     },
                 ],
                 links: [],
@@ -743,6 +748,7 @@ const expectedSchemas: Record<string, { 200?: AnySchema; 201?: AnySchema }> = {
     'GET /api/groups/:id/identities': { 200: identitiesResponse },
     'POST /api/groups/:id/rosters': { 200: chainHeadResponse },
     'GET /api/groups/:id/key-seal': { 200: keySealResponse },
+    'GET /api/groups/:id/shares': { 200: familySharesResponse },
     'PUT /api/groups/:id/key-seals': { 200: storedResponse },
     'POST /api/groups/:id/key-successions': { 200: chainHeadResponse },
     'POST /api/groups/:id/invitations': { 201: invitedResponse },

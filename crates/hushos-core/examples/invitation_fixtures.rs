@@ -22,7 +22,11 @@ fn main() {
     let people: Vec<Person> = (1..=3).map(person).collect();
     let (organizer, adult, holder) = (&people[0], &people[1], &people[2]);
     let mut members = vec![
-        organizer.entry(&[GroupRole::Billing, GroupRole::Guardian, GroupRole::Members], 1, MemberStatus::Active),
+        organizer.entry(
+            &[GroupRole::Billing, GroupRole::Guardian, GroupRole::Members],
+            1,
+            MemberStatus::Active,
+        ),
         adult.entry(&[], 1, MemberStatus::Active),
         holder.entry(&[GroupRole::Members], 1, MemberStatus::Left),
     ];
@@ -37,6 +41,7 @@ fn main() {
         members,
         areas: vec![],
         format: 1,
+        policies: vec![],
     };
     let invitation = |by: &Person, roles: Vec<GroupRole>| GroupInvitation {
         group_id: GROUP.into(),
@@ -47,7 +52,9 @@ fn main() {
         inviter_key_version: 1,
         expires_at: EXPIRES,
     };
-    let signed = |by: &Person, roles: Vec<GroupRole>| group_invitation_sign(invitation(by, roles), by.keys.clone()).unwrap();
+    let signed = |by: &Person, roles: Vec<GroupRole>| {
+        group_invitation_sign(invitation(by, roles), by.keys.clone()).unwrap()
+    };
     let asked = signed(organizer, vec![GroupRole::Members]);
     let plain = signed(organizer, vec![]);
     let raised = SignedInvitation {
@@ -60,7 +67,12 @@ fn main() {
         ("roles-raised-after-signing", raised, organizer, NOW),
         ("a-member-without-the-role-signed", signed(adult, vec![GroupRole::Members]), adult, NOW),
         ("a-former-manager-signed", signed(holder, vec![GroupRole::Members]), holder, NOW),
-        ("organizer-asked-for-too", signed(organizer, vec![GroupRole::Billing, GroupRole::Members]), organizer, NOW),
+        (
+            "organizer-asked-for-too",
+            signed(organizer, vec![GroupRole::Billing, GroupRole::Members]),
+            organizer,
+            NOW,
+        ),
         ("guardian-asked-for", signed(organizer, vec![GroupRole::Guardian]), organizer, NOW),
         ("expired-at-the-second", asked.clone(), organizer, EXPIRES),
         ("a-second-before-expiry", asked, organizer, EXPIRES - 1),
@@ -95,14 +107,17 @@ fn main() {
             })
         })
         .collect();
-    let applied: Vec<&str> = out.iter().filter(|c| !c["expected"].is_null()).map(|c| c["name"].as_str().unwrap()).collect();
+    let applied: Vec<&str> =
+        out.iter().filter(|c| !c["expected"].is_null()).map(|c| c["name"].as_str().unwrap()).collect();
     assert_eq!(applied, ["manager-asks-to-manage", "manager-asks-for-nothing", "a-second-before-expiry"]);
     let fixture = json!({
         "generatedBy": "crates/hushos-core/examples/invitation_fixtures.rs",
         "roster": e(&roster_statement(roster).unwrap()),
         "cases": out,
     });
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/crypto/src/__fixtures__/core-invitations.json");
-    fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&fixture).unwrap())).expect("write the fixture");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/crypto/src/__fixtures__/core-invitations.json");
+    fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&fixture).unwrap()))
+        .expect("write the fixture");
     println!("wrote packages/crypto/src/__fixtures__/core-invitations.json");
 }

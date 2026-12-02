@@ -1,5 +1,11 @@
 import type { LinkView, ShareRole, ShareView } from '@hushos/drive/api';
-import { GrantUnrecordedError, type DriveNode } from '@hushos/drive/client';
+import {
+    GrantUnrecordedError,
+    grantRefused,
+    type DriveClient,
+    type DriveNode,
+    type GrantOptions,
+} from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Command as CommandPrimitive } from 'cmdk';
 import {
@@ -18,6 +24,7 @@ import { cn } from 'cn';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ContactFlow, type FlowStart } from '@/components/drive/sharing/contact-flow';
 import { useDrive } from '@/components/drive/drive-shell';
+import { useFamilyArea } from '@/components/drive/family-area';
 import { describeLink, LinkOptionsForm } from '@/components/drive/sharing/link-row';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import { QrCode, shareQrImage } from '@/components/marks/qr-code';
@@ -62,23 +69,39 @@ import {
     type Pin,
 } from '@/lib/trust/contacts';
 import { familyWord, pinOf, vouchLine } from '@/lib/families/family-pin';
+import { MAY_NOT_SHARE, NOT_LISTED, NOT_UNLISTED } from '@/lib/families/family-share-words';
 import { afterContactAdded } from '@/lib/trust/integrity';
 import {
+    clientFor,
     displayName,
-    driveClient,
     driveError,
     driveKeys,
+    familyAccessOf,
+    familySpaceOf,
     folderQueryOptions,
     formatDay,
     mySharingQueryOptions,
     formatWhen,
+    groupOfSpace,
+    mayShareNow,
 } from '@/lib/drive/drive';
 import { useAccessIndex } from '@/components/drive/sharing/access';
+import { answerSince, ASK_AGAIN } from '@/components/drive/sharing/fresh';
+import { useFamilyGrants } from '@/components/drive/family-access';
+import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { currentNode, rotateAfterRevoke } from '@/lib/drive/rotation';
 import { sessionQueryOptions } from '@/lib/auth/session';
 import { cue } from '@/lib/platform/sounds';
 import { copySecret } from '@/lib/platform/clipboard';
-import { cleanedName, cleanPlan, type CleanMode } from '@/lib/images/clean-plan';
+import {
+    CLEAN_GONE,
+    cleanedName,
+    cleanPlan,
+    COPY_CHANGED,
+    COPY_LEFT,
+    COPY_UNKNOWN,
+    type CleanMode,
+} from '@/lib/images/clean-plan';
 import type { Cleaned } from '@/lib/images/clean-copy';
 import { mergeAccess } from '@/lib/images/who-can-open';
 import { ToolCancelled } from '@/lib/tools/run';
@@ -161,6 +184,11 @@ type ReplaceAct = Exclude<Interrupted, { kind: 'role' }> | { kind: 'link'; choic
 /* Addresses of links made here, known without asking the server to rebuild them. */
 type Made = Record<string, string>;
 /*
+ * A share or link the server made: what couldn't be noted in this person's settings (My files),
+ * and whether a family folder's list of shares took it (NOT_LISTED says what that means).
+ */
+type Granted = { note: GrantUnrecordedError | null; listed: boolean };
+/*
  * What fills the sheet in place of its own content, one at a time: the
  * contact flow (Review, Check it's Maya), "Stop sharing with Maya?", a link's
  * password and end date, or "Turn off this link?". Closing any of them comes
@@ -191,13 +219,14 @@ function ShareForm({
     setOver: (over: Over | null) => void;
 }) {
     const { userId } = useDrive();
+    const area = useFamilyArea();
     const queryClient = useQueryClient();
     const me = useQuery(sessionQueryOptions).data;
     const settings = useQuery(settingsQueryOptions(userId));
     const sharesKey = [...driveKeys.all, 'shares', node.id];
     const shares = useQuery({
         queryKey: sharesKey,
-        queryFn: () => driveClient.nodeShares(node),
+        queryFn: () => clientFor(node.workspaceId).nodeShares(node),
         staleTime: 0,
     });
     useAccountChanges();
@@ -214,8 +243,28 @@ function ShareForm({
      * copies"): offered for the images the image module cleans; a new file beside the original by
      * default, or the original replaced and its earlier versions deleted once confirmed.
      */
-    const plan = cleanPlan(node);
+    const inFamily = groupOfSpace(node.workspaceId) !== null;
+    // In a family folder only where this device may save beside the photo and save and delete its
+    // versions: the copy lands in the same folder, and a replacement changes the file.
+    const access = inFamily ? familyAccessOf(node) : null;
+    const may = access
+        ? folderCapabilities({ kind: 'family', ...access, mayShare: area?.mayShare ?? false })
+        : null;
+    const offered = cleanPlan(node);
+    const plan =
+        !offered || (inFamily && !may?.tools)
+            ? null
+            : inFamily
+              ? {
+                    ...offered,
+                    replaceable:
+                        offered.replaceable && !!may?.edit && !!may.change && !!may.versions,
+                }
+              : offered;
     const [clean, setClean] = useState(false);
+    // Stays in sight while it is on, so what Share will do is never hidden.
+    const shownPlan =
+        plan ?? (clean ? { format: offered?.format ?? null, replaceable: false } : null);
     const [cleanMode, setCleanMode] = useState<CleanMode>('copy');
     const [cleaning, setCleaning] = useState(false);
     const cleanId = useId();
@@ -249,12 +298,11 @@ function ShareForm({
     type Operation = ReturnType<typeof begin>;
     const [made, setMade] = useState<Made>(madeBefore);
     const [creating, setCreating] = useState(false);
+    // Only switching it off leads to the photo as it is. Asked for, then withdrawn while the sheet is
+    // open (a key change reached the folder, or a rename took away what said it is a photo): the copy
+    // is asked for, and refused in words (submit, and the save).
     const choiceNow = (): CleanChoice =>
-        plan === null || !clean
-            ? 'off'
-            : plan.replaceable && cleanMode === 'replace'
-              ? 'replace'
-              : 'copy';
+        !clean ? 'off' : plan?.replaceable && cleanMode === 'replace' ? 'replace' : 'copy';
     const busy = pending !== null || creating || cleaning;
     /* Something in this sheet's place; only a Review started by an act carries that act. */
     function setOver(next: Over | null, act: Interrupted | null = null) {
@@ -268,7 +316,16 @@ function ShareForm({
     );
     const already = new Set(shares.data?.map((share) => share.grantee.id) ?? []);
     const choices = contacts.filter((contact) => !already.has(contact.userId));
-    const refresh = () => queryClient.invalidateQueries({ queryKey: sharesKey });
+    // The item's shares, and a family folder's Who can open column (access.tsx familyGrantsKey).
+    const refresh = async () => {
+        await queryClient.invalidateQueries({ queryKey: sharesKey });
+        await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'grants'] });
+    };
+    /* Granted, but the family folder's list of shares didn't take it: said, with what fixes it. */
+    function notListed(title: string) {
+        cue('error');
+        toast.add({ type: 'warning', title, description: NOT_LISTED });
+    }
 
     /*
      * An account that changed is the notice, in this sheet's place, not an error: nothing was
@@ -315,6 +372,11 @@ function ShareForm({
      */
     function submit(act: ReplaceAct, confirmed = false) {
         if (busy && !confirmed) return;
+        if (act.choice !== 'off' && offered === null) {
+            cue('error');
+            setError(CLEAN_GONE(node.name));
+            return;
+        }
         if (act.choice === 'replace' && !confirmed) {
             setOver({ kind: 'replace', act });
             return;
@@ -333,14 +395,25 @@ function ShareForm({
     async function onTarget(
         choice: CleanChoice,
         operation: Operation,
-        grant: (target: DriveNode, versionId: string | undefined) => Promise<void>,
+        grant: (
+            target: DriveNode,
+            /* What it is bound to, and who hears that its request went out. */
+            bound: Pick<GrantOptions, 'versionId' | 'onSend'>,
+        ) => Promise<void>,
     ) {
         operation.check();
         if (choice === 'off') {
-            await grant(node, undefined);
+            await grant(node, {});
             return node;
         }
         if (!openedVersion) throw new Error('This file has no content yet.');
+        // Asked afresh: the setting or this person's role may have changed since the sheet opened, and
+        // nothing is made, replaced or deleted for a share that will be refused.
+        const allowed = async () => {
+            if (!(await mayShareNow(node))) throw new Error(MAY_NOT_SHARE);
+        };
+        await allowed();
+        operation.check();
         setCleaning(true);
         let cleaned: Cleaned;
         try {
@@ -351,10 +424,14 @@ function ShareForm({
                 mode: choice,
                 startedFrom: openedVersion,
                 signal: operation.signal,
+                allowed,
             });
         } finally {
             setCleaning(false);
         }
+        // From the moment its request goes out, its answer decides what becomes of the copy, whatever
+        // became of this sheet: a share that was made never loses its file.
+        let sent = false;
         try {
             if (choice === 'replace')
                 await Promise.all([
@@ -362,15 +439,27 @@ function ShareForm({
                     queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) }),
                 ]);
             operation.check();
-            await grant(cleaned.node, cleaned.versionId);
+            await grant(cleaned.node, {
+                versionId: cleaned.versionId,
+                onSend: () => {
+                    sent = true;
+                },
+            });
         } catch (cause) {
-            const stopped = await cleaned.drop();
-            // A copy its clean-up couldn't remove is said, with what to do, never left unmentioned.
-            if (stopped?.cleanup === 'left' && !(cause instanceof ToolCancelled))
-                throw new Error(`${driveError(cause)} ${stopped.message}`);
+            if (choice === 'replace') throw cause;
+            if (sent && !grantRefused(cause)) {
+                await queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) });
+                throw new Error(COPY_UNKNOWN(cleaned.node.name));
+            }
+            const removed = await cleaned.remove();
+            await queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) });
+            // A copy that is still there is said, with why, never left unmentioned.
+            if (removed !== 'gone' && !(cause instanceof ToolCancelled))
+                throw new Error(
+                    `${driveError(cause)} ${(removed === 'changed' ? COPY_CHANGED : COPY_LEFT)(cleaned.node.name)}`,
+                );
             throw cause;
         }
-        await cleaned.keep();
         // Done once: the next share from this sheet is of the item as it is now, unless asked again.
         setClean(false);
         await queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) });
@@ -386,12 +475,11 @@ function ShareForm({
      * A grant the server made counts as made, also when noting it in the settings failed after: what
      * it went to (a cleaned copy) is kept, and the failure is said once the share is.
      */
-    async function granted(grant: Promise<unknown>) {
+    async function granted(grant: Promise<{ listed: boolean }>): Promise<Granted> {
         try {
-            await grant;
-            return null;
+            return { note: null, listed: (await grant).listed };
         } catch (cause) {
-            if (cause instanceof GrantUnrecordedError) return cause;
+            if (cause instanceof GrantUnrecordedError) return { note: cause, listed: true };
             throw cause;
         }
     }
@@ -413,28 +501,34 @@ function ShareForm({
             const keys = await granteeKeys(userId, pin);
             operation.check();
             // A fresh node, also when this runs again after Review.
-            let note: GrantUnrecordedError | null = null;
-            const target = await onTarget(choice, operation, async (item, versionId) => {
+            let result: Granted = { note: null, listed: true };
+            const target = await onTarget(choice, operation, async (item, bound) => {
                 const current = await currentNode(queryClient, item);
                 operation.check();
-                note = await granted(
-                    driveClient.share(current, keys, as, { versionId, signal: operation.signal }),
+                result = await granted(
+                    clientFor(current.workspaceId).share(current, keys, as, {
+                        ...bound,
+                        signal: operation.signal,
+                    }),
                 );
             });
             await refresh();
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
             // The check moved trust (a legacy pin made first-seen, a succession followed): judged again.
             if (keys.trustChanged) afterContactAdded(queryClient, pin);
-            cue('success');
-            toast.add({
-                type: 'success',
-                title: `“${target.name}” shared with ${pin.name}`,
-                description:
-                    as === 'editor'
-                        ? `${firstName(pin.name)} can open, add and change what’s inside.`
-                        : `${firstName(pin.name)} can open and download it.`,
-            });
-            unrecordedSaid(note);
+            if (!result.listed) notListed(`“${target.name}” shared with ${pin.name}`);
+            else {
+                cue('success');
+                toast.add({
+                    type: 'success',
+                    title: `“${target.name}” shared with ${pin.name}`,
+                    description:
+                        as === 'editor'
+                            ? `${firstName(pin.name)} can open, add and change what’s inside.`
+                            : `${firstName(pin.name)} can open and download it.`,
+                });
+            }
+            unrecordedSaid(result.note);
             setChosen(null);
             setRole('viewer');
             if (target.id !== node.id) onCopy(target, made);
@@ -468,12 +562,15 @@ function ShareForm({
             const pin = added.pin;
             const keys = await granteeKeys(userId, pin);
             operation.check();
-            let note: GrantUnrecordedError | null = null;
-            const target = await onTarget(choice, operation, async (item, versionId) => {
+            let result: Granted = { note: null, listed: true };
+            const target = await onTarget(choice, operation, async (item, bound) => {
                 const current = await currentNode(queryClient, item);
                 operation.check();
-                note = await granted(
-                    driveClient.share(current, keys, as, { versionId, signal: operation.signal }),
+                result = await granted(
+                    clientFor(current.workspaceId).share(current, keys, as, {
+                        ...bound,
+                        signal: operation.signal,
+                    }),
                 );
             });
             await refresh();
@@ -482,9 +579,12 @@ function ShareForm({
             // moved, what was shared with them is sealed to the keys it holds now).
             if (added.outcome === 'added' || added.trustChanged || keys.trustChanged)
                 afterContactAdded(queryClient, pin);
-            cue('success');
-            toast.add({ type: 'success', title: `Shared with ${firstName(pin.name)}` });
-            unrecordedSaid(note);
+            if (!result.listed) notListed(`Shared with ${firstName(pin.name)}`);
+            else {
+                cue('success');
+                toast.add({ type: 'success', title: `Shared with ${firstName(pin.name)}` });
+            }
+            unrecordedSaid(result.note);
             setRole('viewer');
             if (target.id !== node.id) onCopy(target, made);
         } catch (cause) {
@@ -513,14 +613,15 @@ function ShareForm({
         try {
             const current = await currentNode(queryClient, node);
             const keys = await granteeKeys(userId, pin);
-            await driveClient.share(current, keys, next);
+            const made = await clientFor(current.workspaceId).share(current, keys, next);
             await refresh();
             if (keys.trustChanged) afterContactAdded(queryClient, pin);
-            cue('success', { volume: 0.4 });
-            toast.add({
-                type: 'success',
-                title: `${firstName(target.grantee.name)} ${next === 'editor' ? 'can edit' : 'can view'} “${node.name}” now`,
-            });
+            const title = `${firstName(target.grantee.name)} ${next === 'editor' ? 'can edit' : 'can view'} “${node.name}” now`;
+            if (!made.listed) notListed(title);
+            else {
+                cue('success', { volume: 0.4 });
+                toast.add({ type: 'success', title });
+            }
         } catch (cause) {
             if (reviewChange(cause, pin, { kind: 'role', share: target, role: next })) return;
             cue('error');
@@ -536,15 +637,22 @@ function ShareForm({
     async function stop(target: ShareView) {
         setPending(target.id);
         try {
-            await driveClient.revokeShare(node, target.id);
+            const ended = await clientFor(node.workspaceId).revokeShare(node, target);
             await refresh();
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
             cue('close');
             toast.add({
-                type: 'success',
+                type: ended.listed ? 'success' : 'warning',
                 title: `${target.grantee.name} can’t open “${node.name}” any more`,
+                ...(ended.listed ? {} : { description: NOT_UNLISTED }),
             });
-            void rotateAfterRevoke(queryClient, node);
+            // New keys either way; in a family folder through its own client, which carries the
+            // family's other shares (family sharing, 4).
+            if (!groupOfSpace(node.workspaceId)) void rotateAfterRevoke(queryClient, node);
+            else
+                void clientFor(node.workspaceId)
+                    .rekeyItem(node.workspaceId, node.id)
+                    .catch(() => {});
         } catch (cause) {
             cue('error');
             toast.add({
@@ -561,6 +669,7 @@ function ShareForm({
     const linksChanged = async () => {
         await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'links', node.id] });
         await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
+        await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'grants'] });
     };
     /* A link with no password and no end date, to the item or, as asked, its cleaned copy. */
     async function createLink(choice: CleanChoice) {
@@ -570,29 +679,33 @@ function ShareForm({
         try {
             let address: Made = {};
             let note: GrantUnrecordedError | null = null;
-            const target = await onTarget(choice, operation, async (item, versionId) => {
+            let listed = true;
+            const target = await onTarget(choice, operation, async (item, bound) => {
                 const current = await currentNode(queryClient, item);
                 operation.check();
-                let made: Awaited<ReturnType<typeof driveClient.createLink>>;
+                let made: Awaited<ReturnType<DriveClient['createLink']>>;
                 try {
-                    made = await driveClient.createLink(
+                    made = await clientFor(current.workspaceId).createLink(
                         current,
                         { password: null, expiresAt: null },
-                        { versionId, signal: operation.signal },
+                        { ...bound, signal: operation.signal },
                     );
                 } catch (cause) {
                     if (!(cause instanceof GrantUnrecordedError)) throw cause;
                     note = cause;
                     made = cause.granted as typeof made;
                 }
+                listed = made.listed;
                 address = {
                     [made.link.id]: `${window.location.origin}/s/${made.token}#${made.secret}`,
                 };
             });
-            cue('success');
+            if (listed) cue('success');
+            else notListed('Link made');
             unrecordedSaid(note);
             if (target.id !== node.id) {
                 await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
+                await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'grants'] });
                 onCopy(target, address);
                 return;
             }
@@ -614,15 +727,23 @@ function ShareForm({
     async function turnOff(link: LinkView) {
         setPending(link.id);
         try {
-            await driveClient.revokeLink(node, link.id);
+            const ended = await clientFor(node.workspaceId).revokeLink(node, link);
             await linksChanged();
             cue('close');
             toast.add({
-                type: 'success',
+                type: ended.listed ? 'success' : 'warning',
                 title: 'Link turned off',
-                description: `Anyone who has it can’t open “${node.name}” any more.`,
+                description: ended.listed
+                    ? `Anyone who has it can’t open “${node.name}” any more.`
+                    : NOT_UNLISTED,
             });
-            void rotateAfterRevoke(queryClient, node);
+            // New keys either way; in a family folder through its own client, which carries the
+            // family's other shares (family sharing, 4).
+            if (!groupOfSpace(node.workspaceId)) void rotateAfterRevoke(queryClient, node);
+            else
+                void clientFor(node.workspaceId)
+                    .rekeyItem(node.workspaceId, node.id)
+                    .catch(() => {});
         } catch (cause) {
             cue('error');
             toast.add({
@@ -681,10 +802,16 @@ function ShareForm({
     }
     if (over?.kind === 'replace') {
         const { act } = over;
-        return (
-            <ReplaceQuestion
+        return inFamily ? (
+            <FamilyReplaceQuestion
                 node={node}
-                people={shares.isError ? 'unknown' : (shares.data ?? null)}
+                family={area?.family ?? familySpaceOf(node)?.family ?? null}
+                onCancel={() => setOver(null)}
+                onReplace={() => replaceConfirmed(act)}
+            />
+        ) : (
+            <MyReplaceQuestion
+                node={node}
                 onCancel={() => setOver(null)}
                 onReplace={() => replaceConfirmed(act)}
             />
@@ -737,7 +864,13 @@ function ShareForm({
                 <DialogTitle>Who can open this?</DialogTitle>
                 <DialogDescription className="wrap-anywhere">{displayName(node)}</DialogDescription>
             </DialogHeader>
-            {plan && (
+            {/* In a family folder a share belongs to the family: its managers see every one. */}
+            {inFamily && (
+                <p className="text-[13px] text-muted-foreground">
+                    Your family can see what you share.
+                </p>
+            )}
+            {shownPlan && (
                 <div className="flex flex-col gap-1" aria-busy={cleaning}>
                     <div className="flex min-h-11 items-center gap-2.5">
                         <Checkbox
@@ -750,7 +883,7 @@ function ShareForm({
                             Remove location and camera details
                         </label>
                     </div>
-                    {clean && plan.replaceable && (
+                    {clean && shownPlan.replaceable && (
                         <RadioGroup
                             value={cleanMode}
                             onValueChange={(value) => setCleanMode(value as CleanMode)}
@@ -762,11 +895,13 @@ function ShareForm({
                             <RadioItem value="replace">Replace and delete the original</RadioItem>
                         </RadioGroup>
                     )}
-                    {clean && (!plan.replaceable || cleanMode === 'copy') && (
-                        <p className="pl-7 text-[13px] text-muted-foreground wrap-anywhere">
-                            {`What you share is a copy, “${cleanedName(node.name, plan.format)}”, beside the original.`}
-                        </p>
-                    )}
+                    {clean &&
+                        shownPlan.format &&
+                        (!shownPlan.replaceable || cleanMode === 'copy') && (
+                            <p className="pl-7 text-[13px] text-muted-foreground wrap-anywhere">
+                                {`What you share is a copy, “${cleanedName(node.name, shownPlan.format)}”, beside the original.`}
+                            </p>
+                        )}
                     {cleaning && (
                         <output className="block pl-7 text-[13px] text-muted-foreground">
                             Removing location and camera details
@@ -856,8 +991,23 @@ function ShareForm({
                             </span>
                         )}
                     </span>
-                    <span className="pr-3 text-sm text-muted-foreground">Owner</span>
+                    {/* A family item is the family's, not the sharer's (family sharing, decision 3). */}
+                    <span className="pr-3 text-sm text-muted-foreground">
+                        {area ? 'Family member' : 'Owner'}
+                    </span>
                 </div>
+                {area && (
+                    <div
+                        className="flex h-16 items-center gap-3 border-b border-rule last:border-0"
+                        data-family-row
+                    >
+                        <PersonAvatar name={area.family} seed={area.groupId} />
+                        <span className="min-w-0 flex-1 truncate text-[15px] font-medium">
+                            Everyone in {area.family}
+                        </span>
+                        <span className="pr-3 text-sm text-muted-foreground">Family</span>
+                    </div>
+                )}
                 {shares.isError && (
                     <p role="alert" className="py-3 text-[13px] text-destructive">
                         {driveError(shares.error)}
@@ -1226,55 +1376,133 @@ function PeopleField({
 }
 
 /*
- * "Replace “IMG_0001.jpg” and delete the original?" (docs/editing-design.md, section 2,
- * "Redaction", which Remove location and camera details shares): what is lost, and who could
- * already have opened or kept it. Those are the people and links on the file itself and on every
- * folder above it, as far as this person's own sharing says.
+ * Who could already have a file of My files: the people and links on the file itself and on every
+ * folder above it, as this person's own sharing says.
  */
-function ReplaceQuestion({
+function MyReplaceQuestion({
     node,
-    people,
     onCancel,
     onReplace,
 }: {
     node: DriveNode;
-    /* The file's own shares: null while they load, 'unknown' when they couldn't be read. */
-    people: ShareView[] | null | 'unknown';
     onCancel: () => void;
     onReplace: () => void;
 }) {
-    const mine = useQuery(mySharingQueryOptions);
+    // As of when Replace was asked for: another of this person's devices may have shared it since the
+    // sheet, or the list behind it, last read who has it.
+    const [asked] = useState(() => Date.now());
+    const mine = useQuery({ ...mySharingQueryOptions, ...ASK_AGAIN });
     const index = useAccessIndex(true);
+    const shares = useQuery({
+        queryKey: [...driveKeys.all, 'shares', node.id],
+        queryFn: () => clientFor(node.workspaceId).nodeShares(node),
+        ...ASK_AGAIN,
+    });
     const links = useQuery({
         queryKey: [...driveKeys.all, 'links', node.id],
-        queryFn: () => driveClient.nodeLinks(node),
-        staleTime: 0,
+        queryFn: () => clientFor(node.workspaceId).nodeLinks(node),
+        ...ASK_AGAIN,
     });
-    const listing = useQuery(folderQueryOptions(node.parentId!, node.workspaceId));
+    const listing = useQuery({
+        ...folderQueryOptions(node.parentId!, node.workspaceId),
+        ...ASK_AGAIN,
+    });
     // Every answer it needs, or what is still to come: an unanswered lookup is never "nobody".
-    const loading =
-        people === null ||
-        mine.isPending ||
-        links.isPending ||
-        (listing.isPending && !listing.data);
-    const unknown = people === 'unknown' || mine.isError || links.isError || listing.isError;
+    const answers = [mine, shares, links, listing].map((query) => answerSince(query, asked));
+    const loading = answers.includes('loading');
+    const unknown = answers.includes('missing');
     const above = listing.data ? [listing.data.folder, ...listing.data.ancestors] : [];
     // The file's own people and links, then every folder above's, once each (the image editor's
     // own merge, who-can-open.ts).
     const merged = mergeAccess([
         {
-            people: (Array.isArray(people) ? people : []).map((share) => share.grantee),
+            people: (shares.data ?? []).map((share) => share.grantee),
             links: links.data?.length ?? 0,
         },
         ...above.map((folder) => index.get(folder.id)),
     ]);
     const names = merged.kind === 'known' ? merged.people.map((person) => person.name) : [];
     const linked = merged.kind === 'known' && merged.links > 0;
+    return (
+        <ReplaceQuestion
+            node={node}
+            loading={loading}
+            unknown={unknown}
+            already={alreadyOpened(names, linked)}
+            onCancel={onCancel}
+            onReplace={onReplace}
+        />
+    );
+}
+
+/*
+ * Who could already have a family folder's file: everyone in the family, and whoever it or a folder
+ * above it is shared with, by any member, with the links on them (one past its end date too: it
+ * opened until then). This person's own sharing knows none of the others' (useFamilyGrants does).
+ */
+function FamilyReplaceQuestion({
+    node,
+    family,
+    onCancel,
+    onReplace,
+}: {
+    node: DriveNode;
+    /* The family's name; null where the page doesn't know it (a share opened from Shared by me). */
+    family: string | null;
+    onCancel: () => void;
+    onReplace: () => void;
+}) {
+    // As of when Replace was asked for, never what Info or the sheet read before.
+    const [asked] = useState(() => Date.now());
+    const grants = useFamilyGrants(node, asked);
+    const merged = mergeAccess(
+        grants.path.map((at) => ({
+            people: at.shares.map((share) => share.grantee),
+            links: at.links.length,
+        })),
+    );
+    const names = merged.kind === 'known' ? merged.people.map((person) => person.name) : [];
+    const everyone = family ? `Everyone in ${family}` : 'Everyone in your family';
+    return (
+        <ReplaceQuestion
+            node={node}
+            loading={grants.loading}
+            unknown={grants.missing}
+            already={alreadyOpened(names, merged.kind === 'known' && merged.links > 0, everyone)}
+            onCancel={onCancel}
+            onReplace={onReplace}
+        />
+    );
+}
+
+/*
+ * "Replace “IMG_0001.jpg” and delete the original?" (docs/editing-design.md, section 2,
+ * "Redaction", which Remove location and camera details shares): what is lost, and who could
+ * already have opened or kept it.
+ */
+function ReplaceQuestion({
+    node,
+    loading,
+    unknown,
+    already,
+    onCancel,
+    onReplace,
+}: {
+    node: DriveNode;
+    /* An answer it needs is still to come: an unanswered lookup is never "nobody". */
+    loading: boolean;
+    /* Some of who has it couldn't be read. */
+    unknown: boolean;
+    /* Those it knows of, in a sentence (alreadyOpened); empty for nobody. */
+    already: string;
+    onCancel: () => void;
+    onReplace: () => void;
+}) {
     const who = loading
         ? 'Checking who could already have it.'
         : unknown
-          ? `HushOS couldn’t check who else could already have it.${names.length || linked ? ` ${alreadyOpened(names, linked)}` : ''}`
-          : alreadyOpened(names, linked);
+          ? `HushOS couldn’t check who else could already have it.${already ? ` ${already}` : ''}`
+          : already;
     return (
         <>
             <DialogHeader>
@@ -1299,10 +1527,13 @@ function ReplaceQuestion({
     );
 }
 
-/* "Maya Lee, Sam Park and anyone with a link could already have opened or kept it." */
-export function alreadyOpened(names: readonly string[], linked: boolean) {
-    const shown =
-        names.length <= 3 ? [...names] : [...names.slice(0, 2), `${names.length - 2} others`];
+/*
+ * "Maya Lee, Sam Park and anyone with a link could already have opened or kept it." A family counts
+ * as one name, first, and is never among the "others".
+ */
+export function alreadyOpened(names: readonly string[], linked: boolean, family?: string) {
+    const all = family ? [family, ...names] : names;
+    const shown = all.length <= 3 ? [...all] : [...all.slice(0, 2), `${all.length - 2} others`];
     const parts = [...shown, ...(linked ? ['anyone with a link'] : [])];
     if (parts.length === 0) return '';
     const subject =
@@ -1342,7 +1573,7 @@ function LinksSection({
     const linksKey = [...driveKeys.all, 'links', node.id];
     const links = useQuery({
         queryKey: linksKey,
-        queryFn: () => driveClient.nodeLinks(node),
+        queryFn: () => clientFor(node.workspaceId).nodeLinks(node),
         staleTime: 0,
     });
     // In the order they were made, so a new link lands at the foot and nothing above it moves.
@@ -1424,7 +1655,7 @@ function LinkCard({
 
     async function address() {
         if (url) return url;
-        const value = await driveClient.linkUrl(node, link, window.location.origin);
+        const value = await clientFor(node.workspaceId).linkUrl(node, link, window.location.origin);
         if (!value)
             throw new Error(
                 'This link was made before links could be shown again. Turn it off and make a new one.',

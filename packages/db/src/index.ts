@@ -14,3 +14,4 @@ export type { NodeRow, UploadRow, VersionRow } from './drive';
 export { APP_TABLES, LATEST_MIGRATION, missingTablePrivileges, schemaState } from './readiness';
 export type { SchemaState } from './readiness';
 export * as notificationsRepository from './notifications';
+export * as familySharesRepository from './family-shares';

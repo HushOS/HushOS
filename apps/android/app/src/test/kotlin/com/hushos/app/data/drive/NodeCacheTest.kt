@@ -38,6 +38,21 @@ class NodeCacheTest {
         assertArrayEquals(ownKey, cache.key(own, nodeId))
     }
 
+    /*
+     * The own workspace's id in other letters is the own workspace: refused before either key is kept, the one from before
+     * a key change included. Fails if the check and the cache take different letters for different drives: a folder of My
+     * files would then answer with a key the share's sender knows, for uploads below it.
+     */
+    @Test
+    fun theOwnWorkspaceInOtherLettersIsRefusedToo() {
+        val cache = cacheWithOwnNode()
+        val other = own.uppercase()
+        assertThrows(ShareRefused::class.java) { cache.adoptShare(share(other), own, row(other), serverKey, 1uL to serverKey) }
+        assertArrayEquals(ownKey, cache.key(own, nodeId))
+        assertNull(cache.previousKey(own, nodeId, 1uL))
+        assertEquals(own, cache.row(other, nodeId)?.node?.workspaceId)
+    }
+
     @Test
     fun aShareWhoseNodeIsInAnotherWorkspaceIsRefused() {
         val cache = cacheWithOwnNode()

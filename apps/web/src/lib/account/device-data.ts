@@ -39,6 +39,12 @@ export const ACCOUNT_DATA = {
             'hushos.web-push:',
             // That this account closed the offer to turn notifications on here (lib/account/web-push.ts).
             'hushos.web-push-ask:',
+            // Which version of each family folder's list of shares this browser has seen
+            // (lib/families/family-sharing.ts): list versions and digests, no names or keys.
+            'hushos.family-shares-mark:',
+            // Record digests of family shares and links this account ended whose removal from
+            // the folder's list is still to be written (lib/families/family-sharing.ts): digests only.
+            'hushos.family-shares-pending:',
         ],
     },
     /* This tab's sessionStorage; other tabs clear theirs when they see the sign-out. */
@@ -167,6 +173,9 @@ export const STORAGE_OWNERS: Record<
         local: ['hushos-stash-written'],
     },
     'apps/web/src/lib/families/family-checkout.ts': { session: ['hushos.family-checkout'] },
+    'apps/web/src/lib/families/family-sharing.ts': {
+        local: ['hushos.family-shares-mark:', 'hushos.family-shares-pending:'],
+    },
     'apps/web/src/routes/join/route.tsx': { session: ['hushos.invite'] },
     'apps/web/src/lib/auth/link-sent.ts': { session: ['hushos-link-sent'] },
     'apps/web/src/lib/groups/store.ts': { databases: ['hushos-groups', 'hushos-drive-mirror:'] },

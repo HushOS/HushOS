@@ -17,6 +17,9 @@ import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.families.walk
+import com.hushos.app.data.families.rekeyDue
+import com.hushos.app.data.families.seeFamilyShares
+import com.hushos.app.data.families.settleOwedRemovals
 import com.hushos.app.data.families.walkTarget
 import com.hushos.app.data.transfers.JobStopped
 import com.hushos.app.data.vault.Vault
@@ -133,6 +136,8 @@ object FamilyWalkWork {
                     is FamilyState.Failed -> { if (state.transient || state.removal || state.words == FamilyWords.NO_ANSWER) again = true; null }
                     else -> null
                 }
+                // A manager's device: every item whose share or link ended and still needs new keys, after the walks.
+                var rekeys = view != null
                 for (target in view?.areas.orEmpty().mapNotNull { it.walkTarget() }) {
                     if (!current(context, session)) return Outcome.SIGNED_OUT
                     try {
@@ -143,7 +148,35 @@ object FamilyWalkWork {
                         throw stopped
                     } catch (_: Exception) {
                         again = true
+                        rekeys = false
                     }
+                }
+                // Removals from the folders' lists of shares still owed on this phone: written now, else checked again later.
+                if (view != null) try {
+                    if (!session.settleOwedRemovals(view.areas.map { it.workspaceId })) again = true
+                } catch (error: NotAuthenticated) {
+                    throw error
+                } catch (_: Exception) {
+                    again = true
+                }
+                if (rekeys && view != null) try {
+                    if (families.rekeyDue(summary, view, checkStop).any { it.second == com.hushos.app.data.families.Rekey.BUSY }) again = true
+                } catch (error: NotAuthenticated) {
+                    throw error
+                } catch (stopped: JobStopped) {
+                    throw stopped
+                } catch (_: Exception) {
+                    again = true
+                }
+                // What is shared now is seen, so it outlives whoever leaves next. Missed, the next check does it.
+                if (view != null) try {
+                    checkStop()
+                    families.seeFamilyShares(summary.id, view)
+                } catch (error: NotAuthenticated) {
+                    throw error
+                } catch (stopped: JobStopped) {
+                    throw stopped
+                } catch (_: Exception) {
                 }
             }
             // Nothing left to check only once no family is listed and none is kept on this phone.
