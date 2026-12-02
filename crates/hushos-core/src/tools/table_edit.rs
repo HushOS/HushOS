@@ -20,7 +20,7 @@
 use std::sync::{Mutex, MutexGuard};
 
 use super::text_edit::{
-    decoded_as_is, encode_in, text_open, LineEnding, TextFormat, TextOpened, TEXT_EDIT_LIMIT,
+    decoded_as_is, encode_in, text_open, LineEnding, TextEncoding, TextFormat, TextOpened, TEXT_EDIT_LIMIT,
 };
 
 /// Above this many rows the Table tab is unavailable and the Text tab edits the file.
@@ -742,6 +742,12 @@ struct Doc {
     quote: u8,
 }
 
+/* How the session writes the file a table is: what a save's size is worked out from. */
+struct Written<'a> {
+    format: TextFormat,
+    dialect: &'a TableDialect,
+}
+
 impl Doc {
     fn new(text: String, delimiter: u8, quote: u8) -> Self {
         let parsed = parse(text.as_bytes(), delimiter, quote, None);
@@ -958,16 +964,40 @@ impl Doc {
 
     /*
      * Whether column `from` can be moved to `to`: not when that writes out so many short rows that the
-     * text is past TABLE_MAX_BYTES. Worked out before anything of the move is made.
+     * text is past TABLE_MAX_BYTES, nor, saved in the session's encoding and line breaks (`file`), a
+     * file the editor wouldn't open again. Worked out before anything of the move is made.
      */
-    fn column_move_fits(&self, from: u32, to: u32) -> bool {
+    fn column_move_fits(&self, from: u32, to: u32, file: Option<Written>) -> bool {
         let (from, to) = (from as usize, to as usize);
         if from == to || from >= self.parsed.width || to >= self.parsed.width {
             return true;
         }
         let growth: u64 =
             self.parsed.records.iter().map(|record| self.column_move_growth(record, from, to) as u64).sum();
-        growth == 0 || self.text.len() as u64 + growth <= TABLE_MAX_BYTES
+        if growth == 0 {
+            return true;
+        }
+        self.text.len() as u64 + growth <= TABLE_MAX_BYTES
+            && file.is_none_or(|file| self.saved_size(&file, growth) <= TEXT_EDIT_LIMIT)
+    }
+
+    /* The bytes a save writes (table_encode) of this text with `growth` ASCII characters more. */
+    fn saved_size(&self, file: &Written, growth: u64) -> u64 {
+        let breaks = self.text.bytes().filter(|byte| *byte == b'\n').count() as u64;
+        let ended = self.parsed.records.iter().filter(|record| record.next > record.end).count() as u64;
+        let written = |ending: LineEnding, count: u64| if ending == LineEnding::Crlf { count } else { 0 };
+        // Each break written as CRLF is a character more: a row's and a cell's own, or the file's one way.
+        let returns = if file.dialect.breaks_kept {
+            written(file.dialect.record_break, ended) + written(file.dialect.cell_break, breaks - ended)
+        } else {
+            written(file.format.line_ending, breaks)
+        };
+        let added = growth + returns;
+        match file.format.encoding {
+            TextEncoding::Utf8 => self.text.len() as u64 + added,
+            TextEncoding::Utf8Bom => 3 + self.text.len() as u64 + added,
+            TextEncoding::Utf16Le | TextEncoding::Utf16Be => 2 + (utf16_len(&self.text) as u64 + added) * 2,
+        }
     }
 
     /*
@@ -977,7 +1007,7 @@ impl Doc {
      * their bytes.
      */
     fn move_column(&mut self, from: u32, to: u32) -> Option<TableChange> {
-        if !self.column_move_fits(from, to) {
+        if !self.column_move_fits(from, to, None) {
             return None;
         }
         let (from, to) = (from as usize, to as usize);
@@ -1058,6 +1088,7 @@ impl Doc {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct TableDocument {
     doc: Mutex<Doc>,
+    dialect: TableDialect,
 }
 
 impl std::fmt::Debug for TableDocument {
@@ -1079,7 +1110,7 @@ impl TableDocument {
     pub fn new(text: String, dialect: TableDialect) -> std::sync::Arc<Self> {
         let doc =
             Doc::new(line_feeds(&text), byte_of(&dialect.delimiter, b','), byte_of(&dialect.quote, b'"'));
-        std::sync::Arc::new(TableDocument { doc: Mutex::new(doc) })
+        std::sync::Arc::new(TableDocument { doc: Mutex::new(doc), dialect })
     }
 
     pub fn text(&self) -> String {
@@ -1150,14 +1181,15 @@ impl TableDocument {
     }
 
     /// Whether column `from` can be moved to `to`. Not when so many short rows would be
-    /// written out for their values that the text is past the table's 8 MiB:
-    /// `move_column` then changes nothing, and the app says why.
-    pub fn column_move_fits(&self, from: u32, to: u32) -> bool {
-        self.doc().column_move_fits(from, to)
+    /// written out for their values that the text is past the table's 8 MiB, or that the
+    /// file a save writes in the session's `format` (and this table's line breaks) is one
+    /// the editor wouldn't open again. The app asks before it moves one, and says why not.
+    pub fn column_move_fits(&self, from: u32, to: u32, format: TextFormat) -> bool {
+        self.doc().column_move_fits(from, to, Some(Written { format, dialect: &self.dialect }))
     }
 
     /// Column `from` moved so it is column `to`, each cell's text verbatim, or `None`
-    /// when that changes nothing (or doesn't fit, see `column_move_fits`). A row is
+    /// when that changes nothing (or its text is past 8 MiB, see `column_move_fits`). A row is
     /// written out past its end only for a value that lands there.
     pub fn move_column(&self, from: u32, to: u32) -> Option<TableChange> {
         self.doc().move_column(from, to)

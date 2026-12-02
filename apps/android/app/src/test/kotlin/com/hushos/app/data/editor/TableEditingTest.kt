@@ -5,6 +5,9 @@ import com.hushos.core.LineEnding
 import com.hushos.core.TableChange
 import com.hushos.core.TableDialect
 import com.hushos.core.TableDocument
+import com.hushos.core.TextEncoding
+import com.hushos.core.TextFormat
+import com.hushos.core.tableEncode
 import com.hushos.core.tableFormula
 import org.json.JSONArray
 import org.json.JSONObject
@@ -181,7 +184,7 @@ class TableEditingTest {
         assertEquals(speed(48f), speed(-5000f), 0f)
     }
 
-    /* A column move past 8 MiB is refused: the app asks first, and one asked for all the same changes nothing. */
+    /* A column move past 8 MiB, as text or as the file a save would write, is refused: the app asks first. */
     @Test fun everyColumnMoveFitsAsTheFixtureSays() {
         val list = cases.getJSONArray("columnMoves")
         val verdicts = mutableSetOf<Boolean>()
@@ -191,11 +194,19 @@ class TableEditingTest {
             val parts = case.getJSONArray("text")
             val text = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).getString("text").repeat(parts.getJSONObject(it).optInt("repeat", 1)) }
             val (from, to) = case.getJSONArray("args").let { it.getInt(0).toUInt() to it.getInt(1).toUInt() }
-            val doc = TableDocument(text, TableDialect(",", "\"", LineEnding.LF, LineEnding.LF, true))
+            val file = case.getJSONObject("file")
+            val ending = { key: String -> if (file.getString(key) == "crlf") LineEnding.CRLF else LineEnding.LF }
+            val encoding = mapOf("utf-8" to TextEncoding.UTF8, "utf-8-bom" to TextEncoding.UTF8_BOM, "utf-16le" to TextEncoding.UTF16_LE,
+                "utf-16be" to TextEncoding.UTF16_BE).getValue(file.getString("encoding"))
+            val format = TextFormat(encoding, ending("lineEnding"), false)
+            val dialect = TableDialect(",", "\"", ending("recordBreak"), ending("cellBreak"), file.getBoolean("breaksKept"))
+            val doc = TableDocument(text, dialect)
             val fits = case.getBoolean("fits").also { verdicts += it }
-            assertEquals(name, fits, doc.columnMoveFits(from, to))
-            assertEquals(name, fits, doc.moveColumn(from, to) != null)
-            assertEquals(name, if (fits) case.getInt("bytes") else text.toByteArray().size, doc.text().toByteArray().size)
+            assertEquals(name, fits, doc.columnMoveFits(from, to, format))
+            if (!fits) continue
+            assertNotNull(name, doc.moveColumn(from, to))
+            assertEquals(name, case.getInt("bytes"), doc.text().toByteArray().size)
+            assertEquals(name, case.getInt("saved"), tableEncode(format, dialect, doc.text()).size)
         }
         assertEquals(setOf(true, false), verdicts)
     }

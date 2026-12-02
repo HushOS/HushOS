@@ -18,6 +18,8 @@ struct TableGridView: View {
     /* Moved on by every change: the rows on screen read the table again. */
     let revision: Int
     let editable: Bool
+    /* How the session writes the file: what a column move is held to (columnMoveFits). */
+    let format: TextFormat
     let edit: (TableEditAction) -> Void
     /* A column can't be moved where it was asked to: the table would be too large, and the text is as it was. */
     let refused: () -> Void
@@ -90,7 +92,9 @@ struct TableGridView: View {
             begins: { editable && header(at: $0, rows: rows, columns: columns, numbers: numbers) != nil },
             began: { began(at: $0, rows: rows, columns: columns, numbers: numbers) },
             moved: { drag?.at = $0; follow(rows: rows, columns: columns, numbers: numbers) },
+            // Where the finger lifted, which may be past where it was last told of.
             ended: {
+                drag?.at = $0
                 follow(rows: rows, columns: columns, numbers: numbers)
                 drop()
             },
@@ -168,11 +172,15 @@ struct TableGridView: View {
     /* The menu of a row number or a column letter, at it. */
     private func openMenu(_ axis: TableAxis, _ index: Int, numbers: CGFloat) {
         let offset = scroll.offset
-        let count = axis == .row ? Int(doc.rows()) : max(Int(doc.columns()), 1)
         let frame = axis == .row
             ? CGRect(x: -offset.x, y: Self.headerHeight + CGFloat(index) * Self.rowHeight - offset.y, width: numbers, height: Self.rowHeight)
             : CGRect(x: numbers + CGFloat(index) * Self.cellWidth - offset.x, y: 0, width: Self.cellWidth, height: Self.headerHeight)
-        menu = HeaderMenuAt(opened: menu.opened + 1, frame: frame, items: items(axis, index, of: count))
+        menu = HeaderMenuAt(opened: menu.opened + 1, frame: frame, axis: axis, index: index)
+    }
+
+    /* Its items, as it is put up. */
+    private func headerItems() -> [[TableMenuItem]] {
+        items(menu.axis, menu.index, of: menu.axis == .row ? Int(doc.rows()) : max(Int(doc.columns()), 1))
     }
 
     /* A row's or a column's five edits, in groups: insert, move, delete. */
@@ -232,7 +240,7 @@ struct TableGridView: View {
 
     private func move(_ axis: TableAxis, from: Int, to: Int) { move(axis, from: from, to: to, beside: nil) }
     private func move(_ axis: TableAxis, from: Int, to: Int, beside: Int?) {
-        if axis == .column, !doc.columnMoveFits(from: UInt32(from), to: UInt32(to)) { return refused() }
+        if axis == .column, !doc.columnMoveFits(from: UInt32(from), to: UInt32(to), format: format) { return refused() }
         edit(axis == .row ? .moveRow(from: from, to: to) : .moveColumn(from: from, to: to))
         choose(axis, to, beside: beside)
     }
@@ -302,7 +310,7 @@ struct TableGridView: View {
     /* Over the grid: the line where the dragged row or column would go, and the menu's anchor. */
     @ViewBuilder private func marks(rows: Int, columns: Int, numbers: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
-            HeaderMenu(at: menu).frame(width: menu.frame.width, height: menu.frame.height)
+            HeaderMenu(at: menu, items: headerItems).frame(width: menu.frame.width, height: menu.frame.height)
                 .offset(x: menu.frame.minX, y: menu.frame.minY)
             if let drag, drag.to != nil {
                 let width = numbers + CGFloat(columns) * Self.cellWidth, height = Self.headerHeight + CGFloat(rows) * Self.rowHeight
@@ -350,7 +358,7 @@ private struct TableReorder: UIGestureRecognizerRepresentable {
     let begins: (CGPoint) -> Bool
     let began: (CGPoint) -> Void
     let moved: (CGPoint) -> Void
-    let ended: () -> Void
+    let ended: (CGPoint) -> Void
     let cancelled: () -> Void
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
@@ -378,7 +386,7 @@ private struct TableReorder: UIGestureRecognizerRepresentable {
         switch recognizer.state {
         case .began: began(context.converter.localLocation)
         case .changed: moved(context.converter.localLocation)
-        case .ended: ended()
+        case .ended: ended(context.converter.localLocation)
         case .cancelled, .failed: cancelled()
         default: break
         }
@@ -436,11 +444,15 @@ private struct TableMenuItem: Identifiable {
     }
 }
 
-/* The menu last asked for: which time, at which row number or column letter of the grid as it is scrolled. */
+/*
+ * The menu last asked for: which time, at which row number or column letter of the grid as it is scrolled. Never its items:
+ * they act on the grid, and kept in the grid's own state they would keep it, and the decrypted table, after the editor closed.
+ */
 private struct HeaderMenuAt {
     var opened = 0
     var frame = CGRect.zero
-    var items: [[TableMenuItem]] = []
+    var axis = TableAxis.row
+    var index = 0
 }
 
 /*
@@ -449,6 +461,7 @@ private struct HeaderMenuAt {
  */
 private struct HeaderMenu: UIViewRepresentable {
     let at: HeaderMenuAt
+    let items: () -> [[TableMenuItem]]
 
     final class Coordinator { var opened = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -463,10 +476,12 @@ private struct HeaderMenu: UIViewRepresentable {
     func updateUIView(_ button: UIButton, context: Context) {
         guard at.opened != context.coordinator.opened else { return }
         context.coordinator.opened = at.opened
-        button.menu = UIMenu(children: at.items.map { UIMenu(options: .displayInline, children: $0.map(\.action)) })
+        button.menu = UIMenu(children: items().map { UIMenu(options: .displayInline, children: $0.map(\.action)) })
         // Once it is laid over the one tapped.
         DispatchQueue.main.async { button.performPrimaryAction() }
     }
+
+    static func dismantleUIView(_ button: UIButton, coordinator: Coordinator) { button.menu = nil }
 }
 
 /* A table edit, which the editor makes against the table as its text is now. */

@@ -1107,7 +1107,8 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                                 if (side || edit.previewing) MarkdownPreview(edit.preview, listState, divided = side, unavailable = edit.previewTooLong)
                             }
                             val doc = edit.tableDoc
-                            if (tableShown && doc != null) TableGrid(doc, edit.tableRevision, editable = edit.offer == null && !edit.saving,
+                            val format = edit.format
+                            if (tableShown && doc != null && format != null) TableGrid(doc, edit.tableRevision, editable = edit.offer == null && !edit.saving, format = format,
                                 cellEdit = edit.cellEdit, onCellEdit = { edit.cellEdit = it }, onEdit = edit::tableEdit, onRefused = edit::columnRefused)
                         }
                     }

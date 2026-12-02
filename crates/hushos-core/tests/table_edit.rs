@@ -332,14 +332,41 @@ fn a_column_move_past_the_limit_is_refused_before_anything_is_made() {
     for case in list {
         let name = &case["name"];
         let text = text_of(&case["text"]);
-        let doc = TableDocument::new(text.clone(), dialect(case));
+        let file = &case["file"];
+        let ending = |name: &str| match file[name].as_str().unwrap() {
+            "crlf" => LineEnding::Crlf,
+            _ => LineEnding::Lf,
+        };
+        let format = TextFormat {
+            encoding: match file["encoding"].as_str().unwrap() {
+                "utf-8" => TextEncoding::Utf8,
+                "utf-8-bom" => TextEncoding::Utf8Bom,
+                "utf-16le" => TextEncoding::Utf16Le,
+                "utf-16be" => TextEncoding::Utf16Be,
+                other => panic!("{other}"),
+            },
+            line_ending: ending("lineEnding"),
+            mixed: false,
+        };
+        let dialect = TableDialect {
+            record_break: ending("recordBreak"),
+            cell_break: ending("cellBreak"),
+            breaks_kept: file["breaksKept"].as_bool().unwrap(),
+            ..dialect(case)
+        };
+        let doc = TableDocument::new(text.clone(), dialect.clone());
         let (from, to) = (case["args"][0].as_u64().unwrap() as u32, case["args"][1].as_u64().unwrap() as u32);
         let fits = case["fits"].as_bool().unwrap();
-        assert_eq!(doc.column_move_fits(from, to), fits, "{name}");
-        let (change, peak) = counting::peak_during(|| doc.move_column(from, to));
-        assert_eq!(change.is_some(), fits, "{name}");
+        // As an app asks it: a move that fits is made, one that doesn't is never asked for.
+        let (change, peak) = counting::peak_during(|| {
+            doc.column_move_fits(from, to, format).then(|| doc.move_column(from, to))
+        });
+        assert_eq!(change.is_some_and(|change| change.is_some()), fits, "{name}");
         if fits {
             assert_eq!(doc.text().len() as u64, case["bytes"].as_u64().unwrap(), "{name}");
+            // Worked out, and as the encoder writes it.
+            let saved = table_encode(format, dialect, doc.text()).len() as u64;
+            assert_eq!(saved, case["saved"].as_u64().unwrap(), "{name}");
         } else {
             assert!(peak < 1024, "{name}: {peak} bytes held for a move that isn't made");
             assert!(doc.text() == text, "{name}");

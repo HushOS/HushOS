@@ -281,6 +281,9 @@ export function TableHandles({
             'pointerup',
             (up) => {
                 if (up.pointerId !== pointerId) return;
+                // Where it was let go, over the grid as it is scrolled now: the last move or scroll told may be behind.
+                if (drag.current) Object.assign(drag.current, { x: up.clientX, y: up.clientY });
+                follow();
                 const now = drag.current;
                 end();
                 if (now && now.to !== null) onMove(now.axis, now.from, now.to);

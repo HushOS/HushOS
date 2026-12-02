@@ -1,7 +1,13 @@
 import { history, redo, undo, undoDepth } from '@codemirror/commands';
 import { EditorState, type TransactionSpec } from '@codemirror/state';
 import { expect, test } from 'vitest';
-import { columnKeys, columnKeysChange, columnKeysHistory } from '@/lib/editor/table-columns';
+import {
+    columnKeys,
+    columnKeysChange,
+    columnKeysHistory,
+    columnKeysKept,
+    newColumnKey,
+} from '@/lib/editor/table-columns';
 
 /*
  * A column's width goes by its key, so Undo and Redo of a column edit must bring back the keys the
@@ -18,7 +24,7 @@ function session() {
     const run = (command: typeof undo) =>
         command({ state, dispatch: (transaction) => (state = transaction.state) });
     return {
-        now: () => ({ keys: columnKeys(state), text: state.doc.toString() }),
+        now: () => ({ keys: columnKeysKept(state), text: state.doc.toString() }),
         depth: () => undoDepth(state),
         /* An edit of a cell, a step of its own as the table's are. */
         edit: (text: string) =>
@@ -27,7 +33,7 @@ function session() {
         reshape: (after: string[]) =>
             dispatch({
                 changes: { from: 0, insert: `[${after.join('')}]` },
-                effects: columnKeysChange.of({ before: columnKeys(state), after }),
+                effects: columnKeysChange.of({ before: columnKeysKept(state), after }),
                 userEvent: 'input.table',
             }),
         undo: () => run(undo),
@@ -76,4 +82,37 @@ test('a step undone and another made in its place leaves only the new one’s ke
     expect(on()).toBe(false);
     back();
     expect(now().keys).toBeNull();
+});
+
+/*
+ * React and the grid's widths both go by the key: two columns of one key are drawn as one and resized
+ * together. Columns come and go in the Text tab too, which tells nobody which went.
+ */
+test('no two columns ever have one key, whatever the Text tab did between', () => {
+    let state = EditorState.create({ doc: 'a,b\n', extensions: [history(), columnKeysHistory] });
+    const reshape = (count: number, change: (keys: string[]) => void) => {
+        const after = columnKeys(state, count);
+        change(after);
+        state = state.update({
+            effects: columnKeysChange.of({ before: columnKeysKept(state), after }),
+        }).state;
+    };
+    const unique = (count: number) => {
+        const keys = columnKeys(state, count);
+        expect(keys).toHaveLength(count);
+        expect(new Set(keys).size).toBe(count);
+        return keys;
+    };
+    unique(3);
+    // Added in the grid, twice, the grid gone and back between (its own state with it).
+    reshape(2, (keys) => keys.splice(1, 0, newColumnKey()));
+    reshape(3, (keys) => keys.splice(1, 0, newColumnKey()));
+    unique(4);
+    // A third column typed in the Text tab, moved first; one removed here; another typed there.
+    reshape(5, (keys) => keys.unshift(keys.pop()!));
+    reshape(5, (keys) => keys.splice(2, 1));
+    reshape(4, (keys) => keys.splice(3, 1));
+    const kept = unique(3);
+    // The ones it had stay theirs, whatever is past them.
+    expect(unique(6).slice(0, 3)).toEqual(kept);
 });

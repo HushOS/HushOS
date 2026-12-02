@@ -44,7 +44,13 @@ import {
     DropdownMenuSubContent,
     DropdownMenuSubTrigger,
 } from '@/components/ui/dropdown-menu';
-import { columnKeys, columnKeysChange } from '@/lib/editor/table-columns';
+import {
+    columnKeys,
+    columnKeysChange,
+    columnKeysKept,
+    newColumnKey,
+} from '@/lib/editor/table-columns';
+import type { TextFormat } from '@/lib/editor/text-edit';
 import { cn } from '@/lib/utils';
 import { boundaryAt, boundaryStart } from '@/lib/editor/table-place';
 import {
@@ -280,6 +286,7 @@ export function TableGrid({
     view,
     text,
     dialect,
+    format,
     readOnly,
     name,
     pendingRef,
@@ -291,6 +298,8 @@ export function TableGrid({
     /* Its text now: the table is read again after each change. */
     text: Text | null;
     dialect: TableDialect;
+    /* How the session writes the file: its encoding and line breaks. */
+    format: TextFormat;
     /* Nothing is changed (the restore offer up, Open theirs on its way, a copy that ended the session). */
     readOnly: boolean;
     name: string;
@@ -298,8 +307,8 @@ export function TableGrid({
     pendingRef: PendingCell;
     /* The open cell editor's value changed (typed, kept or dropped). */
     onPending: () => void;
-    /* A column can't be moved where it was asked to (columnMoveFits): the text is as it was. */
-    onRefused: () => void;
+    /* A column of `text` can't be moved where it was asked to (columnMoveFits): nothing of it was changed. */
+    onRefused: (text: Text) => void;
 }) {
     const table = useMemo(() => (text ? shownTable(text, dialect) : null), [text, dialect]);
     const tooLarge = text !== null && table === null;
@@ -358,8 +367,9 @@ export function TableGrid({
     );
 
     /* Each column's key in the grid, which its width goes by: the editor's, with its history (table-columns.ts). */
-    const keys = view ? columnKeys(view.state) : null;
-    const added = useRef(0);
+    const keyed = view && table ? columnKeys(view.state, Math.max(table.columns, 1)) : [];
+    // The same keys are the same columns: one string to know them by, so nothing is drawn again for them.
+    const keys = keyed.join(' ');
 
     const rows = useMemo(
         () => Array.from({ length: table?.rows ?? 0 }, (_, index) => index),
@@ -394,7 +404,7 @@ export function TableGrid({
         const data = Array.from(
             { length: Math.max(table.columns, 1) },
             (_, column): Column<number> => ({
-                key: keyOf(keys, column),
+                key: keys.split(' ')[column]!,
                 name: columnName(column),
                 headerCellClass: readOnly ? undefined : 'p-0!',
                 renderHeaderCell: ({ tabIndex }) =>
@@ -458,7 +468,8 @@ export function TableGrid({
     /*
      * After a row or column edit the keyboard goes back to the grid, on the row or column the edit made
      * or moved: in the cell's own other place, or the one the person was last in while it shows, else the
-     * first that does (so the grid never jumps sideways for a row).
+     * first that does (so the grid never jumps sideways for a row). Always a cell of the table as the edit
+     * left it, which may be narrower or shorter than the one that place was in.
      */
     const goTo = (axis: Axis, at: number, other: number | null) => {
         const element = grid.current?.element;
@@ -475,7 +486,13 @@ export function TableGrid({
                 beside = Math.min(first, ends.length - 1);
             }
         }
-        const cell = axis === 'row' ? { row: at, column: beside } : { row: beside, column: at };
+        const now = view && shownTable(view.state.doc, dialect);
+        if (!now) return;
+        const [row, column] = axis === 'row' ? [at, beside] : [beside, at];
+        const cell = {
+            row: Math.max(0, Math.min(row, now.rows - 1)),
+            column: Math.max(0, Math.min(column, now.columns - 1)),
+        };
         requestAnimationFrame(() => {
             grid.current?.setActivePosition(
                 { idx: cell.column + 1, rowIdx: cell.row },
@@ -498,17 +515,14 @@ export function TableGrid({
     /* What a column edit does to the columns' keys, in its own transaction: nothing for a row's. */
     const reshaping = (axis: Axis, count: number, change: (keys: string[]) => void) => {
         if (axis === 'row' || !view) return [];
-        const before = columnKeys(view.state);
-        const after = Array.from({ length: count }, (_, column) => keyOf(before, column));
+        const after = columnKeys(view.state, count);
         change(after);
-        return [columnKeysChange.of({ before, after })];
+        return [columnKeysChange.of({ before: columnKeysKept(view.state), after })];
     };
     const insert = (axis: Axis, at: number, other: number | null = null) => {
         const doc = current();
         if (!doc) return;
-        const keyed = reshaping(axis, doc.columns, (list) =>
-            list.splice(at, 0, `added-${++added.current}`),
-        );
+        const keyed = reshaping(axis, doc.columns, (list) => list.splice(at, 0, newColumnKey()));
         if (apply(axis === 'row' ? doc.insertRow(at) : doc.insertColumn(at), keyed))
             goTo(axis, at, other);
     };
@@ -516,7 +530,8 @@ export function TableGrid({
         const doc = current();
         if (!doc) return;
         // Said where the editor says what a save couldn't do; the keyboard stays with the column.
-        if (axis === 'column' && !doc.columnMoveFits(from, to)) return onRefused();
+        if (axis === 'column' && view && !doc.columnMoveFits(from, to, { format, dialect }))
+            return onRefused(view.state.doc);
         const keyed = reshaping(axis, doc.columns, (list) =>
             list.splice(to, 0, ...list.splice(from, 1)),
         );
@@ -848,10 +863,6 @@ function EditItems({
 /* A row number or a column letter: a click opens its menu, a drag moves it (table-handles.tsx). */
 const handleClass =
     'block size-full cursor-grab touch-manipulation px-2 outline-none select-none [-webkit-touch-callout:none] hover:bg-hover';
-
-/* A column's key in the grid: the one it was given, or its place while no column has moved. */
-const keyOf = (keys: readonly string[] | null, column: number) =>
-    keys?.[column] ?? `${keys ? 'late' : 'at'}-${column}`;
 
 /* Whether an event came from inside the open cell's editor. */
 const isEditing = (target: EventTarget) =>

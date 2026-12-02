@@ -69,8 +69,9 @@ export async function earlierVersions(p: Page, name: string) {
     return count;
 }
 
-export async function close(p: Page) {
+export async function close(p: Page, { discard = false } = {}) {
     await dialog(p).getByRole('button', { name: 'Close preview' }).click();
+    if (discard) await p.getByRole('alertdialog').getByRole('button', { name: 'Discard' }).click();
     await expect(p.locator('[data-slot=dialog-content]')).toHaveCount(0);
 }
 
@@ -166,6 +167,8 @@ const FIXTURES: Record<string, (origin: string) => string | Uint8Array> = {
             .join(''),
     // One row of 1,000 cells over 99,999 of one: 200 KB, within the Table tab's limits.
     'ragged.csv': () => `a${','.repeat(999)}\n${'a\n'.repeat(99_999)}`,
+    // The same shape in UTF-16: what a save writes is twice its characters.
+    'ragged16.csv': () => utf16le(`a${','.repeat(999)}\n${'a\n'.repeat(60_000)}`),
     'touched.csv': () => ORDER,
     'far.csv': () => Array.from({ length: 200 }, (_, at) => `${at + 1},x\n`).join(''),
     'halfway.csv': () => 'a,b\nc,d\ne,f\n',

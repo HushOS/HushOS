@@ -14,6 +14,7 @@ import {
     reference,
     save,
     shown,
+    tab,
     typeInto,
 } from './editing-table';
 
@@ -36,6 +37,7 @@ test.beforeAll(async ({ browser }) => {
         'resized.csv',
         'wide.csv',
         'ragged.csv',
+        'ragged16.csv',
         'touched.csv',
         'far.csv',
         'halfway.csv',
@@ -45,6 +47,13 @@ test.beforeAll(async ({ browser }) => {
 test.afterAll(async () => {
     await page.context().close();
 });
+
+const KEYED_SHOWN = [
+    ['name', 'id', 'city'],
+    ['Bob ↵ B', '2', 'Rome'],
+    ['Ann "A"', '1', 'Oslo'],
+    ['Cid', '3', 'Paris'],
+];
 
 test('the + between two rows or two columns adds one there, each in one step of Undo', async () => {
     await openEditor(page, 'inserted.csv');
@@ -213,6 +222,29 @@ test('a column is still resized by its edge, and keeps its width where it goes',
     expect((await downloaded(page, 'resized.csv')).toString()).toBe(ORDER);
 });
 
+test('columns added before and after a look at the Text tab are two to the grid', async () => {
+    await openEditor(page, 'keyed.csv');
+    const width = async (column: number) => (await box(cell(page, 0, column))).width;
+    await menu(page, letterOf(page, 1), 'Insert column right');
+    await expect(cell(page, 0, 4)).toHaveText('D');
+    await tab(page, 'Text').click();
+    await expect(grid(page)).toHaveCount(0);
+    await tab(page, 'Table').click();
+    await menu(page, letterOf(page, 3), 'Insert column right');
+    await expect(cell(page, 0, 5)).toHaveText('E');
+    expect(await shown(page, 4, 5)).toEqual(KEYED_SHOWN.map(([a, b, c]) => [a, '', b, '', c]));
+    // One resized: the other keeps its width, and each its own cells.
+    const before = await width(4);
+    const letter = await box(cell(page, 0, 2));
+    await page.mouse.move(letter.x + letter.width - 4, letter.y + 26, { steps: 4 });
+    await page.mouse.down();
+    await page.mouse.move(letter.x + letter.width + 76, letter.y + 26, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(() => width(2)).toBeGreaterThan(before + 60);
+    expect(await width(4)).toBeCloseTo(before, 0);
+    await close(page, { discard: true });
+});
+
 test('in a table wider than the window, a drag scrolls it, and the + is where its line is', async () => {
     await openEditor(page, 'wide.csv');
     const left = () => grid(page).evaluate((element) => element.scrollLeft);
@@ -301,6 +333,82 @@ test('a column move that would write out too much is refused, and says so', asyn
     await expect(cell(page, 2, 1)).toHaveText('a');
     await expect(saves).toBeDisabled();
     await close(page);
+});
+
+test('a row drops where the mouse was let go, over the grid as it is scrolled then', async () => {
+    await openEditor(page, 'far.csv');
+    const edge = await box(grid(page));
+    const row = (at: number) => edge.y + 1 + 32 * at + 16;
+    // The release, told with no move or scroll before it: as when the last ones are still on their way.
+    const release = (y: number, scrolled: number) =>
+        grid(page).evaluate(
+            (element, [y, scrolled]) => {
+                element.scrollTop = scrolled!;
+                const at = { clientX: element.getBoundingClientRect().left + 20, clientY: y! };
+                const pointerId = (window as unknown as { e2ePointer: number }).e2ePointer;
+                window.dispatchEvent(new PointerEvent('pointerup', { ...at, pointerId }));
+            },
+            [y, scrolled],
+        );
+    await page.evaluate(() =>
+        window.addEventListener(
+            'pointerdown',
+            (event: PointerEvent) =>
+                ((window as unknown as { e2ePointer: number }).e2ePointer = event.pointerId),
+            { capture: true },
+        ),
+    );
+    await dragTo(page, numberOf(page, 2), edge.x + 20, row(4) + 10);
+    await expect(line(page)).toBeVisible();
+    await release(row(6) + 10, 0);
+    await page.mouse.up();
+    await expect(reference(page)).toHaveText('A6');
+    await expect(cell(page, 6, 1)).toHaveText('2');
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(cell(page, 2, 1)).toHaveText('2');
+    // The grid five rows on, the mouse where it was.
+    await dragTo(page, numberOf(page, 2), edge.x + 20, row(4) + 10);
+    await expect(line(page)).toBeVisible();
+    await release(row(4) + 10, 160);
+    await page.mouse.up();
+    await expect(reference(page)).toHaveText('A9');
+    await expect(cell(page, 9, 1)).toHaveText('2');
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(dialog(page).getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    await close(page);
+});
+
+test('a move refused keeps the cell being typed into, and is still said', async ({
+    browserName,
+}) => {
+    test.skip(browserName === 'webkit', 'WebKit has no touch input to send from outside the page');
+    await openEditor(page, 'ragged16.csv');
+    await cell(page, 2, 1).click();
+    await page.keyboard.type('typed');
+    await expect(page.getByRole('textbox', { name: 'Cell value' })).toHaveValue('typed');
+    // A finger on column A's letter: no mouse down, so the cell is still open when it lifts.
+    const send = await fingers(page);
+    const edge = await box(grid(page));
+    const letter = await box(letterOf(page, 1));
+    const middle = edge.x + edge.width / 2;
+    await send('touchStart', letter.x + 60, edge.y + 16);
+    await expect(dialog(page).locator('[data-table-dragged]')).toBeVisible();
+    await send('touchMove', middle, edge.y + 16);
+    await grid(page).evaluate((element) => {
+        element.scrollLeft = 16_000;
+    });
+    await send('touchMove', middle + 10, edge.y + 16);
+    await expect(line(page)).toBeVisible();
+    await send('touchEnd');
+    // 6 MB of text, and 12 MB as the UTF-16 file a save would write, which wouldn't open again.
+    await expect(dialog(page).getByRole('alert')).toHaveText(
+        'This column can’t be moved there. The table would be too large.',
+    );
+    await grid(page).evaluate((element) => {
+        element.scrollLeft = 0;
+    });
+    await expect(cell(page, 2, 1)).toHaveText('typed');
+    await close(page, { discard: true });
 });
 
 test('a finger held on a row number drags its row, and a tap opens its menu', async ({
@@ -418,6 +526,8 @@ test('a value half typed goes with its cell when its row is moved or one is adde
 
 test('a table with no rows left offers one', async () => {
     await openEditor(page, 'emptied.csv');
+    // Last in its second column, which the row added after it doesn't have.
+    await cell(page, 1, 2).click();
     await menu(page, numberOf(page, 1), 'Delete row');
     await expect(dialog(page).getByText('This table has no rows.')).toBeVisible();
     const insert = dialog(page).getByRole('button', { name: 'Insert row', exact: true });

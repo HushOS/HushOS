@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.hushos.core.LineEnding
 import com.hushos.core.TableDialect
 import com.hushos.core.TableDocument
+import com.hushos.core.TextEncoding
+import com.hushos.core.TextFormat
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,7 +38,8 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w412dp-h900dp-mdpi")
 class TableGridTest {
-    private class Grid(text: String, direction: LayoutDirection = LayoutDirection.Ltr) {
+    private class Grid(text: String, direction: LayoutDirection = LayoutDirection.Ltr,
+                       private val format: TextFormat = TextFormat(TextEncoding.UTF8, LineEnding.LF, false)) {
         val doc = TableDocument(text, TableDialect(",", "\"", LineEnding.LF, LineEnding.LF, true))
         val opened = mutableListOf<CellEdit?>()
         var refused = 0
@@ -55,7 +58,7 @@ class TableGridTest {
             ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
             activity.setContent {
                 CompositionLocalProvider(LocalLayoutDirection provides direction, LocalViewConfiguration provides presses) {
-                    TableGrid(doc, revision, editable = true, cellEdit = null, onCellEdit = { opened += it },
+                    TableGrid(doc, revision, editable = true, format = format, cellEdit = null, onCellEdit = { opened += it },
                         onEdit = { change -> if (change(doc) != null) revision++ }, onRefused = { refused++ })
                 }
             }
@@ -105,6 +108,14 @@ class TableGridTest {
         assertEquals("a,1\nc,3\nd,4\nb,2\n", grid.doc.text())
     }
 
+    /* Dropped where the finger lifted, wherever it was last told of: here a row farther on than its last move. */
+    @Test fun aRowDropsWhereTheFingerLifts() {
+        val grid = Grid("a,1\nb,2\nc,3\nd,4\n")
+        grid.drag(20f, rowY(0), 20f, rowY(1) + 10f)
+        grid.touch(MotionEvent.ACTION_UP, 20f, rowY(2) + 10f)
+        assertEquals("b,2\nc,3\na,1\nd,4\n", grid.doc.text())
+    }
+
     /* The same drag, taken over by the system (a call, a gesture) once it is past other rows: the file is as it was. */
     @Test fun aDragTheSystemTakesOverMovesNothing() {
         val grid = Grid("a,1\nb,2\nc,3\nd,4\n")
@@ -149,5 +160,14 @@ class TableGridTest {
         full.touch(MotionEvent.ACTION_UP, columnX(1) + 40f, 24f)
         assertEquals(1, full.refused)
         assertEquals(true, full.doc.text() == text)
+        // Half of that fits as text and not as the UTF-16 file it would be saved as: one the editor wouldn't open again.
+        val half = wide + ("b".repeat(82) + "\n").repeat(49_999)
+        for ((encoding, refused) in listOf(TextEncoding.UTF8 to 0, TextEncoding.UTF16_LE to 1)) {
+            val wider = Grid(half, format = TextFormat(encoding, LineEnding.LF, false))
+            wider.drag(columnX(0), 24f, columnX(1) + 40f, 24f)
+            wider.touch(MotionEvent.ACTION_UP, columnX(1) + 40f, 24f)
+            assertEquals("$encoding", refused, wider.refused)
+            assertEquals("$encoding", refused == 1, wider.doc.text() == half)
+        }
     }
 }

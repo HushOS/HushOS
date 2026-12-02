@@ -91,6 +91,7 @@ import com.hushos.app.data.editor.TextEditing
 import com.hushos.app.ui.Alpine
 import com.hushos.core.TableChange
 import com.hushos.core.TableDocument
+import com.hushos.core.TextFormat
 import com.hushos.tokens.AlpineSpace
 import kotlin.math.floor
 import kotlinx.coroutines.launch
@@ -127,7 +128,7 @@ data class CellEdit(val row: Int, val column: Int, val value: String)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, cellEdit: CellEdit?, onCellEdit: (CellEdit?) -> Unit,
+fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, format: TextFormat, cellEdit: CellEdit?, onCellEdit: (CellEdit?) -> Unit,
               onEdit: ((TableDocument) -> TableChange?) -> Unit, onRefused: () -> Unit) {
     val alpine = Alpine.colors
     val rows = doc.rows().toInt()
@@ -145,7 +146,7 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, cellEdit: Ce
         choose(axis, at, beside)
     }
     fun move(axis: Axis, from: Int, to: Int, beside: Int? = null) {
-        if (axis == Axis.COLUMN && !doc.columnMoveFits(from.toUInt(), to.toUInt())) return onRefused()
+        if (axis == Axis.COLUMN && !doc.columnMoveFits(from.toUInt(), to.toUInt(), format)) return onRefused()
         onEdit { if (axis == Axis.ROW) it.moveRow(from.toUInt(), to.toUInt()) else it.moveColumn(from.toUInt(), to.toUInt()) }
         choose(axis, to, beside)
     }

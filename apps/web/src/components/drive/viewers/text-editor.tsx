@@ -1787,10 +1787,7 @@ export function TextEditor({
                   ) : problem ? (
                       <span
                           role="alert"
-                          className={cn(
-                              'min-w-0 truncate text-[13px] text-destructive',
-                              !failure && 'max-sm:hidden',
-                          )}
+                          className="min-w-0 truncate text-[13px] text-destructive max-sm:hidden"
                           title={problem}
                       >
                           {problem}
@@ -1889,13 +1886,13 @@ export function TextEditor({
                         {editorWords.draftNotKept}
                     </output>
                 )}
-                {moveRefused && !failure && (
-                    // On a phone the header has no room for it: said here instead.
+                {problem && !finishing && (
+                    // On a phone the header has no room for it beside Save and Close: said here instead.
                     <p
                         role="alert"
                         className="shrink-0 border-b border-rule px-5 py-2 text-[13px] text-destructive sm:hidden"
                     >
-                        {MOVE_TOO_LARGE_WORDS}
+                        {problem}
                     </p>
                 )}
                 {warning && (
@@ -1915,7 +1912,7 @@ export function TextEditor({
                             tableShown && 'hidden',
                         )}
                     />
-                    {tableShown && table && (
+                    {tableShown && table && textFormat && (
                         // Over the same text: CodeMirror stays underneath, hidden, with its history.
                         <GridBoundary onFail={gridFell}>
                             <Suspense fallback={null}>
@@ -1923,11 +1920,12 @@ export function TextEditor({
                                     view={sourceView}
                                     text={tableText}
                                     dialect={table.dialect}
+                                    format={textFormat}
                                     readOnly={!editable || ended || reloading || offer !== null}
                                     name={loadFrom.name}
                                     pendingRef={pendingCell}
                                     onPending={cellChanged}
-                                    onRefused={() => setRefused(tableText)}
+                                    onRefused={setRefused}
                                 />
                             </Suspense>
                         </GridBoundary>

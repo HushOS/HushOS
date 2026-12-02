@@ -392,9 +392,9 @@ struct TextEditorScreen: View {
                         if table != nil { tableFitsNow = true }
                     }, onScroll: sourceScrolled))
                     .hiddenWhile(showTable && tableShowable)
-                    if showTable, tableShowable, let doc = tableDoc {
+                    if showTable, tableShowable, let doc = tableDoc, let format {
                         TableGridView(doc: doc, revision: tableRevision, editable: draft == nil && !accessUnsure && !saving,
-                                      edit: { tableEdit($0) }, refused: { failure = TableEditing.moveTooLarge })
+                                      format: format, edit: { tableEdit($0) }, refused: { failure = TableEditing.moveTooLarge })
                     }
                 }
             }

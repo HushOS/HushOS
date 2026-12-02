@@ -121,6 +121,9 @@ export function restoredTable(
 /* One edit of the text, in UTF-16 code units: replace from..to with insert. Always one change, so one step of undo. */
 export type TableChange = { from: number; to: number; insert: string };
 
+/* How the session writes the file a table is: what a save's size is worked out from. */
+export type TableFile = { format: TextFormat; dialect: TableDialect };
+
 /* What the grid says of a formula-looking cell. */
 export const FORMULA_WORDS = 'Other spreadsheet apps may run this as a formula.';
 /* What the editor says of a column move that would take the table past them (columnMoveFits). */
@@ -816,17 +819,41 @@ export class TableDoc {
 
     /*
      * Whether column `from` can be moved to `to`: not when that writes out so many short rows that the
-     * text is past TABLE_MAX_BYTES. Worked out before anything of the move is made.
+     * text is past TABLE_MAX_BYTES, nor, saved in the session's encoding and line breaks (`file`), a
+     * file the editor wouldn't open again. Worked out before anything of the move is made.
      */
-    columnMoveFits(from: number, to: number) {
+    columnMoveFits(from: number, to: number, file?: TableFile) {
         if (from === to || from < 0 || to < 0 || from >= this.columns || to >= this.columns)
             return true;
         // Delimiters and quotes: one byte each.
         let growth = 0;
         for (let row = 0; row < this.rows; row++) growth += this.columnMoveGrowth(row, from, to);
         // UTF-8 takes at most three bytes per UTF-16 unit: counted only when it could go either way.
-        if (growth === 0 || this.text.length * 3 + growth <= TABLE_MAX_BYTES) return true;
-        return utf8Length(this.text) + growth <= TABLE_MAX_BYTES;
+        if (growth === 0) return true;
+        const units = this.text.length;
+        const bytes =
+            units * 3 + growth <= TABLE_MAX_BYTES && !file ? units * 3 : utf8Length(this.text);
+        if (bytes + growth > TABLE_MAX_BYTES) return false;
+        return !file || this.savedSize(file, bytes, growth) <= TEXT_EDIT_LIMIT;
+    }
+
+    /* The bytes a save writes (encodeTable) of this text, `bytes` in UTF-8, with `growth` ASCII characters more. */
+    private savedSize({ format, dialect }: TableFile, bytes: number, growth: number) {
+        let [breaks, ended] = [0, 0];
+        for (let at = this.text.indexOf('\n'); at >= 0; at = this.text.indexOf('\n', at + 1))
+            breaks++;
+        for (let row = 0; row < this.rows; row++)
+            if (this.parsed.nexts[row]! > this.parsed.ends[row]!) ended++;
+        // Each break written as CRLF is a character more: a row's and a cell's own, or the file's one way.
+        let returns = format.lineEnding === 'crlf' ? breaks : 0;
+        if (dialect.breaksKept)
+            returns =
+                (dialect.recordBreak === 'crlf' ? ended : 0) +
+                (dialect.cellBreak === 'crlf' ? breaks - ended : 0);
+        const added = growth + returns;
+        if (format.encoding === 'utf-8') return bytes + added;
+        if (format.encoding === 'utf-8-bom') return 3 + bytes + added;
+        return 2 + (this.text.length + added) * 2;
     }
 
     /*

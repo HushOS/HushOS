@@ -35,5 +35,26 @@ export const columnKeysHistory = [
     ),
 ];
 
-/* The grid's column keys as the text is now. */
-export const columnKeys = (state: EditorState) => state.field(field, false) ?? null;
+/*
+ * The grid's keys for the `count` columns the text has now, never two the same. A column the keys
+ * don't reach (the Text tab added it) gets one of its place that no other has.
+ */
+export function columnKeys(state: EditorState, count: number) {
+    const known = state.field(field, false)?.slice(0, count) ?? [];
+    const taken = new Set(known);
+    const keys = [...known];
+    for (let column = known.length; column < count; column++) {
+        let key = `at-${column}`;
+        while (taken.has(key)) key += '-';
+        taken.add(key);
+        keys.push(key);
+    }
+    return keys;
+}
+
+let added = 0;
+/* A new column's key: its own for as long as the page lives, whatever tab the editor has shown since. */
+export const newColumnKey = () => `added-${++added}`;
+
+/* What the history goes back to: the keys as they are, or null while no column has been moved, added or removed. */
+export const columnKeysKept = (state: EditorState) => state.field(field, false) ?? null;
