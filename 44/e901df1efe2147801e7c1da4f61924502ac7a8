@@ -1,0 +1,39 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ToolRuns.swift
+  s_7a2a564c7675b2::t_b993c8045cc43a 245-274
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/AccountStoreTests.swift
+  s_7a2a564c7675b2::t_256e68b4a94990 106-142
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ExtractTests.swift
+  s_7a2a564c7675b2::t_c7d2d984ac1517 309-310,312,317-321,323-329,333,336-338
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountStore.swift
+  s_7a2a564c7675b2::t_5b13b031feb0ba 48
+  s_7a2a564c7675b2::t_f6565b93abf33f 29-32,47,54-55,119-120,130,161
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ArchiveSessionsTests.swift
+  s_7a2a564c7675b2::t_9d48c91722a39e 274,277-286,289-291
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/ErrorWordsTests.swift
+  s_7a2a564c7675b2::t_9d48c91722a39e 23,97,150-179,182
+apps/ios/AGENTS.md
+  s_7a2a564c7675b2::t_8250b957d0a9b3 807
+  s_7a2a564c7675b2::t_9d48c91722a39e 754,760
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/SettingsTests.swift
+  s_7a2a564c7675b2::t_16e7abc38b6f27 221-223,229,234,236-251,255
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ToolRunsTests.swift
+  s_7a2a564c7675b2::t_6f69903adb0c8b 300-303,306-308,315-317
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ArchiveSessions.swift
+  s_7a2a564c7675b2::t_1d655fd998a50b 263-266
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "44e901df1efe2147801e7c1da4f61924502ac7a8",
+  "prompts": {},
+  "sessions": {
+    "s_7a2a564c7675b2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "84730de8-080d-4058-9aaf-b78c40f68506",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
