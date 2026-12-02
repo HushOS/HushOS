@@ -155,7 +155,8 @@ data class DriveState(
     val recents: List<Opened> = emptyList(),
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     val latest: List<Opened> = emptyList(),
-    val trash: List<TrashItem> = emptyList(),
+    /* The Trash, one for My files and one for the folders of the family this person is in (TrashPlace); a family's goes with it. */
+    val trashes: Map<TrashPlace, TrashState> = emptyMap(),
     /* Decrypted thumbnails by item and version (thumbnailKey): a replaced file's new version is never shown the old one. */
     val thumbnails: Map<String, ByteArray> = emptyMap(),
     val storage: StorageBreakdown? = null,
@@ -206,14 +207,6 @@ data class DriveState(
      * already here is never sent again by a second batch.
      */
     val trashing: Set<String> = emptySet(),
-    /* Trash rows being restored or deleted, and the whole trash being emptied: each shows it is under way. */
-    val trashWorking: Set<String> = emptySet(),
-    /* A batch restore where some came back and some didn't: on screen until dismissed, retried, or Trash is left. */
-    val restoreProblem: RestoreProblem? = null,
-    /* Empty Trash under way: how many of the trash's items are gone so far, of how many. */
-    val emptying: Pair<Int, Int>? = null,
-    /* A pull on the trash list, the only thing its refresh ring stands for. */
-    val refreshingTrash: Boolean = false,
     /* The last request could not reach the server; what is on the phone is shown. */
     val unreachable: Boolean = false,
     /* Folder ids (and "recents") being fetched right now. */
@@ -255,18 +248,17 @@ data class DriveState(
         if (ownWorkspace != null && workspaceId.equals(ownWorkspace, ignoreCase = true)) tags
         else (familyTags[workspaceId.lowercase()] as? FamilyTags.Ready)?.registry
     fun tagsOf(item: Opened): List<com.hushos.app.data.drive.Tag> = tagsIn(item.node.workspaceId)?.tagsOf(item.id).orEmpty()
-    val emptyingTrash: Boolean get() = emptying != null
 }
 
 /*
  * A batch restore that partly failed: how many came back of how many, what didn't and why
- * (and whether the connection was the reason), and what went back to Files instead of its
- * folder, with that folder's name.
+ * (and whether the connection was the reason), and what went back to the top of its place
+ * instead of its folder, with that folder's name and the top's.
  */
 data class RestoreProblem(
     val restored: Int, val total: Int,
     val failed: List<Pair<TrashItem, String>>, val offline: Boolean,
-    val moved: List<Pair<Opened, String?>>,
+    val moved: List<Triple<Opened, String?, String>>,
 )
 
 /*
@@ -1212,30 +1204,37 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return try {
             withContext(Dispatchers.IO) { block(vault) }
         } catch (error: NotAuthenticated) {
-            sessionLost()
-            null
-        } catch (error: Unreachable) {
-            // No network: say so at the top rather than interrupting; kept files still open.
-            _state.update { it.copy(unreachable = true) }
-            failure?.invoke(error.message ?: "Could not reach HushOS.")
+            // Only the session in use: an old one's 401 that lands after another sign-in says nothing about this one.
+            if (this.vault === vault) sessionLost()
             null
         } catch (error: Exception) {
             // Cancelled because the screen that asked went away (left the composition, a restarted
             // effect, a stopped lifecycle): nothing failed, so nothing is said.
             error.rethrowIfCancelled()
-            // An account call that couldn't reach the server is offline too: the line at the top, not an alert.
-            if (com.hushos.app.data.platform.Problems.offline(error)) {
-                _state.update { it.copy(unreachable = true) }
-                failure?.invoke(com.hushos.app.data.platform.Problems.OFFLINE)
-                return null
-            }
-            // The exception's own text is for developers: the log has it, the person gets words.
-            android.util.Log.w("HushOS", "request failed", error)
-            lastFailure = error
-            if (failure != null) failure(com.hushos.app.data.platform.Problems.say(error, "This didn’t finish. Try again."))
-            else _state.update { it.copy(error = com.hushos.app.data.platform.Problems.of(error)) }
+            requestFailed(error, failure)
             null
         }
+    }
+
+    /* What a failed request says, a 401 aside. */
+    private fun requestFailed(error: Throwable, failure: ((String) -> Unit)?) {
+        if (error is Unreachable) {
+            // No network: say so at the top rather than interrupting; kept files still open.
+            _state.update { it.copy(unreachable = true) }
+            failure?.invoke(error.message ?: "Could not reach HushOS.")
+            return
+        }
+        // An account call that couldn't reach the server is offline too: the line at the top, not an alert.
+        if (com.hushos.app.data.platform.Problems.offline(error)) {
+            _state.update { it.copy(unreachable = true) }
+            failure?.invoke(com.hushos.app.data.platform.Problems.OFFLINE)
+            return
+        }
+        // The exception's own text is for developers: the log has it, the person gets words.
+        android.util.Log.w("HushOS", "request failed", error)
+        lastFailure = error
+        if (failure != null) failure(com.hushos.app.data.platform.Problems.say(error, "This didn’t finish. Try again."))
+        else _state.update { it.copy(error = com.hushos.app.data.platform.Problems.of(error)) }
     }
 
     fun loadRoot() = viewModelScope.launch {
@@ -1972,24 +1971,23 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    fun refreshTrash(pulled: Boolean = false) = viewModelScope.launch {
-        if (pulled) { _state.update { it.copy(refreshingTrash = true) }; sync() }
-        io { it.trash() }?.let { trash -> _state.update { it.copy(trash = trash) } }
-        _state.update { it.copy(refreshingTrash = false) }
+    private fun updateTrash(place: TrashPlace, change: (TrashState) -> TrashState) =
+        _state.update { s -> s.copy(trashes = s.trashes + (place to change(s.trashes[place] ?: TrashState()))) }
+
+    /* A place's Trash read again: My files' from the catalogue, the family's from each of its folders (FamiliesModel.refreshTrash). */
+    fun refreshTrash(place: TrashPlace = TrashPlace.Mine, pulled: Boolean = false) = viewModelScope.launch {
+        if (pulled) { updateTrash(place) { it.copy(refreshing = true) }; sync() }
+        // A family whose check hasn't opened it here is checked again first: a pull, or Try again.
+        if (pulled && place is TrashPlace.Family) families.refreshFamilies(force = true)
+        readTrash(place)
+        if (pulled && state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(refreshing = false) }
     }
 
-    /*
-     * A trash row's action: a ring on the row while it runs, and the row gone the moment the server agrees.
-     * `restores`: the write puts the row back, so what this account shares is asked again at once.
-     */
-    private suspend fun onTrashRow(entry: TrashItem, restores: Boolean = false, action: (Vault) -> Unit): Boolean {
-        val id = entry.item.id
-        if (id in state.value.trashWorking) return false
-        _state.update { it.copy(trashWorking = it.trashWorking + id) }
-        val ok = write(null, restored = restores, block = action)
-        _state.update { s -> s.copy(trashWorking = s.trashWorking - id, trash = if (ok) s.trash.filter { it.item.id != id } else s.trash) }
-        if (ok) refreshTrash()
-        return ok
+    private suspend fun readTrash(place: TrashPlace) {
+        val session = families.begin() ?: return
+        if (place is TrashPlace.Family) { families.refreshTrash(place.groupId, session); return }
+        val failed = { words: String -> updateTrash(place) { it.copy(problem = words) } }.takeIf { state.value.trashes[place]?.loaded != true }
+        families.refreshOwnTrash(session) { requestFailed(it, failed) }
     }
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
@@ -2779,7 +2777,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             _state.update { it.copy(busy = false) }
         }
         val back = outcomes.mapNotNull { it.getOrNull() }
-        _state.update { s -> afterUndo(s.folders, s.trash, back).let { (folders, trash) -> s.copy(folders = folders, trash = trash) } }
+        _state.update { s ->
+            val ids = back.map { it.id }.toSet()
+            s.copy(folders = afterUndo(s.folders, emptyList(), back).first, trashes = s.trashes.mapValues { it.value.without(ids) })
+        }
         if (back.isNotEmpty()) viewModelScope.launch { settle(back.mapNotNull { it.node.parentId }.toSet(), restored = true) }
         val errors = outcomes.mapNotNull { it.exceptionOrNull() }
         reportFailures(errors, single = moved.size == 1)
@@ -3746,127 +3747,129 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (ok) _state.update { s -> s.copy(recents = s.recents.filter { it.id != item.id }, latest = s.latest.filter { it.id != item.id }) }
         return ok
     }
-    fun restore(entry: TrashItem) = viewModelScope.launch {
-        if (!onTrashRow(entry, restores = true) { it.restore(entry) }) return@launch
-        // Its folder still in the trash, it went to the top.
-        notify("Restored “${entry.item.name}” to ${if (entry.parentTrashed) "Files" else entry.wasIn ?: "its folder"}")
-        (if (entry.parentTrashed) state.value.rootId else entry.item.node.parentId)?.let { if (state.value.folders.containsKey(it)) refresh(it) }
-    }
-    fun purge(entry: TrashItem) = viewModelScope.launch {
-        if (onTrashRow(entry) { it.purge(entry.item.id) }) notify("Deleted “${entry.item.name}” forever")
+    /* Why a Trash row can't be restored or deleted here (FolderCapabilities.restore, docs/folder-capabilities.md); null when it can. */
+    fun trashRefused(state: DriveState, row: TrashItem): TrashRefused? = when {
+        // What My files' Trash lists is this account's own, whatever of its drive has loaded.
+        !families.isFamilyItem(row.item) -> if (FolderCapabilities.of(FolderPlace.Mine()).restore) null else TrashRefused.READ_ONLY
+        capabilitiesOf(this, state, row.item).restore -> null
+        else -> families.trashRefusal(row.item)
     }
 
-    /* The folders above `id`, nearest first, as far as the catalogue knows them. */
-    private fun ancestors(vault: Vault, id: String): List<Opened> {
-        val chain = ArrayList<Opened>()
-        var cursor = vault.item(id)?.node?.parentId
-        while (cursor != null && chain.size < 256) {
-            val parent = vault.item(cursor) ?: break
-            chain.add(parent)
-            cursor = parent.node.parentId
-        }
-        return chain
-    }
+    /* The top of the place a row is in, where it goes while its own folder is in the Trash: Files, or its family folder. */
+    fun trashTop(row: TrashItem): Pair<String?, String> =
+        if (families.isFamilyItem(row.item)) families.trashTop(row.item.node.workspaceId) else null to "Files"
+
+    /* What a run in a Trash began in: its session, and the family as it stood. */
+    private class TrashRun(val place: TrashPlace, val session: com.hushos.app.ui.families.FamilySession, val mark: com.hushos.app.ui.families.FamiliesModel.TrashMark)
+
+    private fun beginTrash(place: TrashPlace): TrashRun? =
+        families.begin()?.let { TrashRun(place, it, families.trashMark((place as? TrashPlace.Family)?.groupId, it)) }
+
+    private fun stands(run: TrashRun) = families.trashStands(run.mark, run.session)
 
     /*
-     * Restores several trash rows. Shallowest first, so a folder comes back before
-     * what was trashed inside it; a row whose trashed folders all came back in this
-     * batch goes home, one whose folder is still in the trash goes to the top.
+     * One request for a Trash row, through its own workspace's gate in the vault (a family folder's is asked again right
+     * there, whatever the screen offered). Nothing is sent once the session or the row's family is over, and what answers
+     * after that lands nowhere and says nothing.
      */
-    fun restoreMany(entries: List<TrashItem>) = viewModelScope.launch {
-        val vault = vault ?: return@launch
-        val chains = withContext(Dispatchers.IO) { entries.associate { it.item.id to ancestors(vault, it.item.id) } }
-        val ordered = entries.sortedBy { chains[it.item.id]?.size ?: 0 }
-        val back = HashSet<String>()
-        val failed = ArrayList<Pair<TrashItem, String>>()
-        val moved = ArrayList<Pair<Opened, String?>>()
-        var offline = false
-        _state.update { it.copy(restoreProblem = null, trashWorking = it.trashWorking + entries.map { e -> e.item.id }) }
-        for (entry in ordered) {
-            val home = chains[entry.item.id].orEmpty().filter { it.node.trashedAt != null }.all { it.id in back }
-            var why = "Try again."
-            val ok = write(null, { why = it }) { it.restore(entry.copy(parentTrashed = !home)) }
-            if (!ok && state.value.unreachable) offline = true
-            _state.update { s -> s.copy(trashWorking = s.trashWorking - entry.item.id, trash = if (ok) s.trash.filter { it.item.id != entry.item.id } else s.trash) }
-            if (ok) { back.add(entry.item.id); if (!home) moved.add(entry.item to entry.wasIn) } else failed.add(entry to why)
+    private suspend fun sendTrash(run: TrashRun, row: TrashItem, block: (Vault, com.hushos.app.data.vault.TrashGate) -> Unit): TrashRuns.Sent {
+        if (!stands(run)) return TrashRuns.Sent.Stopped
+        val mayWrite = { families.trashMayWrite(run.mark, run.session, row.item) }
+        if (!mayWrite()) return TrashRuns.Sent.Failed(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+        val gate = com.hushos.app.data.vault.TrashGate(run.mark.groupId, mayWrite)
+        val result = families.inVault(run.session) { block(it, gate) } ?: return TrashRuns.Sent.Stopped
+        if (!stands(run)) return TrashRuns.Sent.Stopped
+        val error = result.exceptionOrNull() ?: return TrashRuns.Sent.Done
+        error.rethrowIfCancelled()
+        if (error is NotAuthenticated) { sessionLost(); return TrashRuns.Sent.Stopped }
+        if (com.hushos.app.data.platform.Problems.offline(error)) {
+            _state.update { it.copy(unreachable = true) }
+            return TrashRuns.Sent.Offline(com.hushos.app.data.platform.Problems.OFFLINE)
         }
-        sync(restored = back.isNotEmpty())
-        refreshTrash().join()
-        redraw(state.value.folders.keys)
-        val restored = entries.size - failed.size
-        // Some didn't come back: a banner that stays, saying which, why and what to do (the board's), not a passing notice.
-        if (failed.isNotEmpty()) {
-            _state.update { it.copy(restoreProblem = RestoreProblem(restored, entries.size, failed, offline, moved)) }
-            return@launch
-        }
-        // One item (a Try again from the banner, say): where it went, as a single restore says it.
-        if (entries.size == 1) {
-            val entry = entries[0]
-            notify("Restored “${entry.item.name}” to ${if (moved.isNotEmpty()) "Files" else entry.wasIn ?: "its folder"}")
-            return@launch
-        }
-        var text = "$restored items restored"
-        if (moved.isNotEmpty()) text += if (moved.size == 1) ". One went back to Files: its folder is still in the Trash." else ". ${moved.size} went back to Files: their folders are still in the Trash."
-        notify(text)
+        android.util.Log.w("HushOS", "trash request failed", error)
+        return TrashRuns.Sent.Failed(TrashWords.problem(error) ?: com.hushos.app.data.platform.Problems.say(error, "This didn’t finish. Try again."))
     }
 
-    fun clearRestoreProblem() = _state.update { it.copy(restoreProblem = null) }
-
-    /* Deletes several trash rows forever; what sits inside a picked folder goes with it, so it is not asked for twice. */
-    fun purgeMany(entries: List<TrashItem>) = viewModelScope.launch {
-        val vault = vault ?: return@launch
-        val picked = entries.map { it.item.id }.toSet()
-        val inside = withContext(Dispatchers.IO) { entries.filter { e -> ancestors(vault, e.item.id).any { it.id in picked } }.map { it.item.id }.toSet() }
-        val tops = entries.filter { it.item.id !in inside }
-        var failed = 0
-        _state.update { it.copy(trashWorking = it.trashWorking + picked) }
-        for (entry in tops) {
-            val ok = write(null, { }) { it.purge(entry.item.id) }
-            _state.update { s -> s.copy(trashWorking = s.trashWorking - entry.item.id, trash = if (ok) s.trash.filter { it.item.id != entry.item.id } else s.trash) }
-            if (!ok) failed++
-        }
-        _state.update { it.copy(trashWorking = it.trashWorking - picked) }
-        sync()
-        refreshTrash().join()
-        notify(if (failed > 0) "$failed of ${tops.size} could not be deleted" else if (entries.size == 1) "1 item deleted forever" else "${entries.size} items deleted forever")
+    /* After a run: the feed (it holds the writes already), the folders things went back to, Files told, and the list itself. */
+    private suspend fun settleTrash(run: TrashRun, restored: Boolean = false) {
+        if (!stands(run)) return
+        sync(restored = restored)
+        if (restored && stands(run)) redraw(state.value.folders.keys)
+        context.contentResolver.notifyChange(android.provider.DocumentsContract.buildRootsUri("${context.packageName}.documents"), null)
+        if (stands(run)) readTrash(run.place)
     }
 
-    /*
-     * Empty Trash: the rows on screen go one at a time (what sits inside a trashed folder
-     * goes with it), so the bar can say "3 of 12"; then the server's batches take whatever
-     * the list didn't show, again until nothing is left or nothing moves, as the web asks it.
-     */
-    fun emptyTrash() = viewModelScope.launch {
-        if (state.value.emptyingTrash) return@launch
-        val vault = vault ?: return@launch
-        val rows = state.value.trash
+    /* Restores rows, one or several: one that fails is said in a notice; of several, those that didn't come back stay in the banner. */
+    fun restoreTrash(place: TrashPlace, asked: List<TrashItem>) = viewModelScope.launch {
+        val rows = asked.filter { it.item.id !in state.value.trashes[place]?.working.orEmpty() }
+        val run = beginTrash(place) ?: return@launch
+        if (rows.isEmpty()) return@launch
         val ids = rows.map { it.item.id }.toSet()
-        val inside = withContext(Dispatchers.IO) { rows.filter { e -> ancestors(vault, e.item.id).any { it.id in ids } }.map { it.item.id }.toSet() }
-        val tops = rows.filter { it.item.id !in inside }
-        _state.update { it.copy(emptying = 0 to tops.size) }
-        var failed = 0
-        for ((index, entry) in tops.withIndex()) {
-            _state.update { it.copy(trashWorking = it.trashWorking + entry.item.id) }
-            val ok = write(null, { }) { it.purge(entry.item.id) }
-            _state.update { s ->
-                s.copy(trashWorking = s.trashWorking - entry.item.id, emptying = index + 1 to tops.size,
-                    trash = if (ok) s.trash.filter { it.item.id != entry.item.id && !(it.item.id in inside && ancestors(vault, it.item.id).any { a -> a.id == entry.item.id }) } else s.trash)
-            }
-            if (!ok) { failed++; if (state.value.unreachable) break }
+        val tops = rows.associate { it.item.id to trashTop(it) }
+        updateTrash(place) { it.copy(restoreProblem = null, working = it.working + ids) }
+        val result = TrashRuns.restore(rows, landed = { row -> updateTrash(place) { it.without(setOf(row.item.id)).copy(working = it.working - row.item.id) } }) { row, toTop ->
+            sendTrash(run, row) { vault, gate -> vault.restore(row.copy(parentTrashed = toTop), tops.getValue(row.item.id).first, gate) }
         }
-        var result: com.hushos.app.data.drive.EmptyTrashResult? = null
-        if (failed == 0) do {
-            var step: com.hushos.app.data.drive.EmptyTrashResult? = null
-            if (!write(null) { step = it.emptyTrash() }) break
-            result = step
-        } while (result != null && result.remaining > 0 && result.purged > 0)
-        sync()
-        refreshTrash().join()
-        _state.update { it.copy(emptying = null) }
+        if (result.stopped) { state.value.trashes[place]?.let { updateTrash(place) { it.copy(working = it.working - ids) } }; return@launch }
+        updateTrash(place) { it.copy(working = it.working - ids) }
+        val moved = result.moved.map { Triple(it.item, it.wasIn, tops.getValue(it.item.id).second) }
+        val only = rows.singleOrNull()
         when {
-            failed == 0 && result?.remaining == 0 -> notify("Trash emptied")
-            state.value.unreachable -> Unit
-            state.value.trash.isNotEmpty() -> notify("Some items are still in the Trash. Try Empty Trash again.")
+            only != null && result.failed.isNotEmpty() -> notify("Couldn’t restore “${only.item.name}”. ${result.failed[0].second}")
+            // Some didn't come back: a banner that stays, saying which, why and what to do (the board's), not a passing notice.
+            result.failed.isNotEmpty() -> updateTrash(place) { it.copy(restoreProblem = RestoreProblem(result.back.size, rows.size, result.failed, result.offline, moved)) }
+            only != null -> notify("Restored “${only.item.name}” to ${moved.firstOrNull()?.third ?: only.wasIn ?: "its folder"}")
+            else -> notify(TrashWords.restored(result.back.size, moved.map { it.third }))
+        }
+        settleTrash(run, restored = result.back.isNotEmpty())
+    }
+
+    fun clearRestoreProblem(place: TrashPlace) { if (state.value.trashes[place]?.restoreProblem != null) updateTrash(place) { it.copy(restoreProblem = null) } }
+
+    /* Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. */
+    fun purgeTrash(place: TrashPlace, asked: List<TrashItem>) = viewModelScope.launch {
+        val rows = asked.filter { it.item.id !in state.value.trashes[place]?.working.orEmpty() }
+        val run = beginTrash(place) ?: return@launch
+        if (rows.isEmpty()) return@launch
+        val ids = rows.map { it.item.id }.toSet()
+        updateTrash(place) { it.copy(working = it.working + ids) }
+        val result = TrashRuns.purge(rows, landed = { gone -> updateTrash(place) { it.without(gone).copy(working = it.working - gone) } }) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate) } }
+        if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(working = it.working - ids) }
+        if (result.stopped) return@launch
+        val failed = rows.size - result.gone.size
+        val why = result.reason ?: "Try again."
+        notify(when {
+            failed == 0 && rows.size == 1 -> "Deleted “${rows[0].item.name}” forever"
+            failed == 0 -> "${rows.size} items deleted forever"
+            rows.size == 1 -> "Couldn’t delete “${rows[0].item.name}”. $why"
+            else -> "$failed of ${rows.size} couldn’t be deleted. $why"
+        })
+        settleTrash(run)
+    }
+
+    /*
+     * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
+     * bar can say "3 of 12". In My files the server's batches then take whatever the list didn't show, again until nothing
+     * is left or nothing moves; in the family's nothing is asked for that isn't listed here.
+     */
+    fun emptyTrash(place: TrashPlace = TrashPlace.Mine) = viewModelScope.launch {
+        if (state.value.trashes[place]?.emptying != null) return@launch
+        val run = beginTrash(place) ?: return@launch
+        val plan = state.value.let { now -> EmptyTrashPlan.of(now.trashes[place]?.list ?: com.hushos.app.data.vault.TrashList()) { trashRefused(now, it) } }
+        updateTrash(place) { it.copy(emptying = 0 to TrashRuns.tops(plan.going).size) }
+        val result = TrashRuns.purge(
+            plan.going, starting = { row, done, of -> updateTrash(place) { it.copy(working = setOf(row.item.id), emptying = done to of) } },
+            landed = { gone -> updateTrash(place) { it.without(gone) } },
+        ) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate) } }
+        var left = result.gone.size < plan.going.size
+        if (place == TrashPlace.Mine && !left && !result.stopped) left = families.drainOwnTrash(run.session) { requestFailed(it, null) }
+        if (!result.stopped) settleTrash(run)
+        if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(working = emptySet(), emptying = null) }
+        if (result.stopped || !stands(run)) return@launch
+        when {
+            place != TrashPlace.Mine -> if (!left || !state.value.unreachable) notify(TrashWords.emptied(plan, result.gone))
+            !left -> notify("Trash emptied")
+            !state.value.unreachable -> notify("Some items are still in the Trash. Try Empty Trash again.")
         }
     }
     fun restoreVersion(version: VersionListView, item: Opened) = viewModelScope.launch { restoreVersionNow(version, item) }

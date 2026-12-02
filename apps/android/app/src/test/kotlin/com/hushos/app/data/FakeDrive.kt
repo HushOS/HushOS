@@ -161,6 +161,12 @@ class FakeDrive : AutoCloseable {
     /* The node changed at `at` (an ISO time), as the feed then serves it. */
     fun changedAt(id: String, at: String) = synchronized(lock) { node(id).updatedAt = at; bump(node(id)) }
 
+    /* Restores answered 409 `rotating` before one is taken: the top folder a key change hasn't reached. */
+    @Volatile var rotatingRestores = 0
+    /* Another workspace whose trashed nodes every Trash listing names too: a server that mixes them up, or lies. */
+    @Volatile var trashAlsoLists: String? = null
+    /* A folder the Trash listing puts nearest above a node, whatever workspace it is in: a node's id to the folder's. */
+    @Volatile var trashAlsoAbove: Map<String, String> = emptyMap()
     fun trash(id: String) = synchronized(lock) { node(id).trashedAt = "2026-10-30T00:00:00Z"; bump(node(id)) }
     /* `id` purged by another device: gone from the server, its feed included. */
     fun purgeAs(id: String) = synchronized(lock) { nodes.remove(id); Unit }
@@ -754,8 +760,8 @@ class FakeDrive : AutoCloseable {
                 if (liveShares.removeIf { it.second.getString("id") == segments[2] }) ok(JSONObject())
                 else 404 to JSONObject().put("code", if (sharesMade.any { it.getString("id") == segments[2] }) "ended" else "not-found").put("message", "Not found")
             }
-            get && at("drive", "workspaces", "*", "trash") -> ok(JSONObject().put("items", JSONArray(nodes.values.filter { it.trashedAt != null }.map { node ->
-                JSONObject().put("node", node.json()).put("ancestors", JSONArray(above(node).reversed().map { it.json() }))
+            get && at("drive", "workspaces", "*", "trash") -> ok(JSONObject().put("items", JSONArray(nodes.values.filter { it.trashedAt != null && (it.workspaceId == segments[2] || it.workspaceId == trashAlsoLists) }.map { node ->
+                JSONObject().put("node", node.json()).put("ancestors", JSONArray((above(node).reversed() + listOfNotNull(trashAlsoAbove[node.id]?.let(::node))).map { it.json() }))
                     .put("parentTrashed", above(node).any { it.trashedAt != null })
             })).put("nextCursor", JSONObject.NULL))
 
@@ -789,7 +795,12 @@ class FakeDrive : AutoCloseable {
                 ok(JSONObject().put("node", node.json().put("currentVersion", JSONObject.NULL)))
             }
             post && at("drive", "nodes", "*", "trash") -> { trash(segments[2]); ok(JSONObject()) }
-            method == "DELETE" && at("drive", "nodes", "*") -> { bury(segments[2]); ok(JSONObject().put("purged", true)) }
+            method == "DELETE" && at("drive", "nodes", "*") -> {
+                // Asked in another workspace than the node's, there is no such node (packages/db purgeNode).
+                if (nodes[segments[2]]?.workspaceId != body.getString("workspaceId")) return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
+                bury(segments[2])
+                ok(JSONObject().put("purged", true))
+            }
             // The batch Undo: each id back where it was.
             post && at("drive", "workspaces", "*", "restore-batch") -> {
                 val ids = body.getJSONArray("nodeIds")
@@ -802,9 +813,21 @@ class FakeDrive : AutoCloseable {
                 }
                 ok(JSONObject().put("results", results))
             }
-            // Back where it was (a trash's Undo; no move under the top folder here).
+            // Back where it was, or under the top folder re-wrapped while a folder above it is in the trash (packages/db restoreNode).
             post && at("drive", "nodes", "*", "restore") -> {
                 val node = node(segments[2])
+                if (rotatingRestores > 0) {
+                    rotatingRestores--
+                    return 409 to JSONObject().put("code", "rotating").put("message", "Keys are being rotated for this folder. Try again in a moment.")
+                }
+                if (above(node).any { it.trashedAt != null }) {
+                    val to = body.optJSONObject("toRoot") ?: return 409 to JSONObject().put("code", "parent-trashed").put("message", "Its folder is in the trash.")
+                    val top = above(node).last()
+                    if (to.getLong("parentKeyEpoch") != top.keyEpoch) return 409 to JSONObject().put("code", "stale").put("message", "This item changed.")
+                    node.parentId = top.id
+                    node.parentKeyEpoch = top.keyEpoch
+                    node.keyEnvelope = to.getString("keyEnvelope")
+                }
                 node.trashedAt = null
                 bump(node)
                 // As packages/db restoreNode answers: the node's own columns, no current version joined.

@@ -16,6 +16,7 @@ import { asFirstUse } from '@/lib/groups/family-checks';
 import {
     driveClient,
     driveKeys,
+    familyChecked,
     familyFoldersChanged,
     familyFoldersOpening,
     forgetSpace,
@@ -27,7 +28,7 @@ import {
 import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { driveApi } from '@/lib/drive/drive-api';
 import { familyContext, type FamilyDetail } from '@/lib/families/families';
-import { familySynced, onFamilySynced } from '@/lib/families/families-keys';
+import { checkingFamily, familySynced, onFamilySynced } from '@/lib/families/families-keys';
 import { countFinishedRotation } from '@/lib/drive/rotation';
 import { restoreTransfers } from '@/lib/drive/transfers/transfers';
 import { groupsApi } from '@/lib/groups/api';
@@ -336,10 +337,14 @@ function followAreas() {
  * longer listed go.
  */
 onFamilySynced((groupId, result) => {
+    // No answer: what is shown stays, and the families' Trash takes no write until one comes.
+    if (result.status === 'failed') familyChecked(groupId, 'unanswered');
+    if (groupId === null || result.status === 'failed') return familyFoldersChanged();
+    familyChecked(groupId, result.status === 'accepted' ? 'accepted' : 'refused');
     if (result.status === 'wiped') pruneAreas(groupId, []);
     // Search and Recent follow the latest answer at once; a pass queued before it opens nothing.
     if (result.status === 'accepted') refused.delete(groupId);
-    else if (result.status !== 'failed') {
+    else {
         refused.add(groupId);
         listed.set(groupId, new Set());
     }
@@ -496,7 +501,9 @@ function walkFolder(
 const walks = familyWalks({
     walkFolder,
     sync: async (userId, groupId) => {
-        const result = await syncGroup(familyContext(userId), groupId);
+        const result = await checkingFamily(groupId, () =>
+            syncGroup(familyContext(userId), groupId),
+        );
         familySynced(groupId, result);
         return result.status === 'accepted' ? result.areas : null;
     },

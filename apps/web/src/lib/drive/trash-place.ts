@@ -1,0 +1,437 @@
+import { DriveApiError } from '@hushos/drive/api';
+import type { DriveClient, DriveNode, TrashItem } from '@hushos/drive/client';
+import { MAX_TRASH_BATCH, TRASH_RETENTION_DAYS } from '@hushos/drive/protocol';
+import { FOLDER_GONE, type createSpaceRegistry } from '@/lib/drive/space-registry';
+import { purgeBatch, restoreBatch } from '@/lib/drive/trash-batch';
+import { KEY_CHANGE_WAIT } from '@/lib/families/key-change-words';
+
+/*
+ * One Trash for My files and for the family folders (components/drive/trash-view.tsx): what
+ * differs between them is a place, given to the same view. A place says how its Trash is listed,
+ * what may be done with a row, the client each request goes through, and the words that really
+ * differ. Kept free of the app's Drive client, so what is sent where is tested without one.
+ */
+
+/* Why a row can't be put back or deleted from this device; null when it can. */
+export type TrashRefused =
+    /* The folder's keys changed: Check again on the folder may let it go. */
+    | 'keys-changed'
+    /* Its keys couldn't be checked here at all. */
+    | 'read-only'
+    | null;
+
+/* A Trash as it was read: its rows newest first, and whether a folder that didn't open is missing. */
+export type TrashListing = { items: TrashItem[]; unopened: boolean };
+
+export type TrashPlace = {
+    kind: 'mine' | 'family';
+    /* Where the listing is kept, and how it is read. */
+    query: {
+        queryKey: readonly unknown[];
+        queryFn: () => Promise<TrashListing>;
+        staleTime: number;
+        retry: number;
+    };
+    /* Why a row may not be restored or deleted here, by the folder's own capabilities. */
+    refused: (item: TrashItem) => TrashRefused;
+    /* The folder an item goes to while its own is in the Trash too: My files, or the family folder. */
+    top: (item: TrashItem) => { id: string; name: string };
+    /* A run of requests beginning now, held to the session it begins in. */
+    begin: () => TrashRun;
+    /* Empties what is listed; resolves to how many of `going` went, and hears of them as they go. */
+    empty: (run: TrashRun, going: TrashItem[], onGone: (gone: number) => void) => Promise<number>;
+    words: TrashWords;
+};
+
+/* ------------------------------------------------------------------------ */
+/* What is sent, and through which client                                    */
+/* ------------------------------------------------------------------------ */
+
+type Client = Pick<
+    DriveClient,
+    'close' | 'knows' | 'restore' | 'purge' | 'listFolder' | 'restoreMany' | 'purgeMany'
+>;
+type Spaces = Pick<
+    ReturnType<typeof createSpaceRegistry<Client>>,
+    'groupOf' | 'clientFor' | 'refuseTrash' | 'turnOf' | 'waitsForKeyChange'
+>;
+
+/* Why a run sends nothing more: the session or the family it began in is over. Said nowhere. */
+export const RUN_OVER = 'This session is over.';
+
+export type TrashRun = {
+    /*
+     * Whether the session the run began in, and the family as it stood then, are still the ones
+     * here: a family let go of and opened again is another. Once they aren't, nothing more is sent, a
+     * retry included, and what answers late says and changes nothing.
+     */
+    stands: () => boolean;
+    /* Puts one item back where it was. */
+    restore: (item: TrashItem) => Promise<unknown>;
+    /* The place's top folder as the server has it now, to put items in. */
+    top: (workspaceId: string, topId: string) => Promise<DriveNode>;
+    /* Puts one item in the top folder, its key wrapped again under that folder's. */
+    restoreTo: (item: TrashItem, top: DriveNode) => Promise<unknown>;
+    /* Puts several back where they were, in batch requests (trash-batch.ts restoreBatch). */
+    restoreMany: (
+        items: TrashItem[],
+        onBack?: (ids: string[]) => void,
+    ) => Promise<{ failed: { id: string; error: unknown }[] }>;
+    /* Deletes forever, in batch requests (purgeBatch): `gone` holds what went, inside a folder too. */
+    purge: (
+        items: TrashItem[],
+        onGone?: (ids: string[]) => void,
+    ) => Promise<{ gone: string[]; error: unknown }>;
+};
+
+/* Whose Trash it is: a family's folders', or this person's own workspace and no other. */
+export type TrashOwner = { groupId: string } | { groupId: null; workspaceId: string | null };
+
+/* This isn't in the Trash the person is looking at: never sent, whatever the server listed. */
+export const NOT_IN_TRASH = 'This isn’t in your Trash.';
+
+/*
+ * One run of a Trash's requests, each through the client of the workspace its item is in. Right
+ * before every request, a retry included, the run and the place are looked up again: a session that
+ * ended, an item that isn't this Trash's (My files' Trash never reaches a family's folder or a
+ * share), a folder no longer open here or that this device may not change now, or whose family's
+ * latest check got no answer, sends nothing. It
+ * never falls back to another client, which for a family's item would be this person's own.
+ */
+export function trashRun(
+    spaces: Spaces,
+    owner: TrashOwner,
+    session: () => boolean,
+    pause?: (ms: number) => Promise<void>,
+): TrashRun {
+    const { groupId } = owner;
+    const turn = groupId === null ? 0 : spaces.turnOf(groupId);
+    const stands = () => session() && (groupId === null || spaces.turnOf(groupId) === turn);
+    const refuse = (workspaceId: string) => {
+        if (!stands()) return RUN_OVER;
+        if (spaces.groupOf(workspaceId) !== owner.groupId) return FOLDER_GONE;
+        if (owner.groupId === null && workspaceId !== owner.workspaceId) return NOT_IN_TRASH;
+        return spaces.refuseTrash(workspaceId) ?? null;
+    };
+    const client = (workspaceId: string) => {
+        const refused = refuse(workspaceId);
+        if (refused) throw new Error(refused);
+        return spaces.clientFor(workspaceId);
+    };
+    const parts = (items: TrashItem[]) => {
+        // Rows carry their own folders: the catalogue leaves out what is in the Trash.
+        const above = new Map(items.map((item) => [item.node.id, item.ancestors]));
+        return {
+            restore: (workspaceId: string, ids: string[]) =>
+                client(workspaceId).restoreMany(workspaceId, ids),
+            purge: (workspaceId: string, ids: string[]) =>
+                client(workspaceId).purgeMany(workspaceId, ids),
+            ancestorsOf: (node: DriveNode) => above.get(node.id) ?? [],
+            refuse,
+            pause,
+        };
+    };
+    const nodes = (items: TrashItem[]) => items.map((item) => item.node);
+    const check = (item: TrashItem, top?: DriveNode) => () => {
+        client(item.node.workspaceId);
+        // A new key wrap under a folder a running key change hasn't reached: the server refuses it
+        // too (409 rotating), so it waits, as every other write that adds there.
+        if (top && spaces.waitsForKeyChange(top)) throw new Error(KEY_CHANGE_WAIT);
+    };
+    return {
+        stands,
+        restore: async (item) =>
+            client(item.node.workspaceId).restore(item.node, undefined, check(item)),
+        top: async (workspaceId, topId) => (await client(workspaceId).listFolder(topId)).folder,
+        restoreTo: async (item, top) => {
+            const at = client(item.node.workspaceId);
+            // Asked before the wrap and again after it, as the request goes (client.ts restore).
+            return at.restore(item.node, top, check(item, top));
+        },
+        restoreMany: async (items, onBack) => {
+            const { failed } = await restoreBatch(nodes(items), parts(items), (back) => {
+                if (stands()) onBack?.(back.map((node) => node.id));
+            });
+            return { failed: failed.map(({ node, error }) => ({ id: node.id, error })) };
+        },
+        purge: (items, onGone) =>
+            purgeBatch(nodes(items), parts(items), (ids) => {
+                if (stands()) onGone?.(ids);
+            }),
+    };
+}
+
+/*
+ * My files' Trash emptied by the server a step at a time, until nothing is left or nothing moves.
+ * `stands` is asked before every step: the old session's loop never empties on after a sign-out, nor
+ * into the account signed in since. Resolves to what went, or null when the session ended first.
+ */
+export async function drainTrash(
+    step: () => Promise<{ purged: number; remaining: number }>,
+    stands: () => boolean,
+    onStep?: (purged: number) => unknown,
+) {
+    let purged = 0;
+    for (;;) {
+        if (!stands()) return null;
+        let done;
+        try {
+            done = await step();
+        } catch (error) {
+            // The refusal a sign-out causes is no news to whoever is here next.
+            if (!stands()) return null;
+            throw error;
+        }
+        if (!stands()) return null;
+        purged += done.purged;
+        await onStep?.(purged);
+        if (done.remaining === 0 || done.purged === 0) return stands() ? purged : null;
+    }
+}
+
+/* How many batch requests a run takes for `items`: each workspace's go on their own (trash-batch.ts sendEach). */
+function batches(items: TrashItem[]) {
+    const perWorkspace = new Map<string, number>();
+    for (const { node } of items)
+        perWorkspace.set(node.workspaceId, (perWorkspace.get(node.workspaceId) ?? 0) + 1);
+    let total = 0;
+    for (const count of perWorkspace.values()) total += Math.ceil(count / MAX_TRASH_BATCH);
+    return total;
+}
+
+/* Whether a folder above `item` is in the Trash and not among `ids`: it has no place to go back to. */
+const homeless = (item: TrashItem, ids: ReadonlySet<string>) =>
+    item.ancestors.some((ancestor) => ancestor.trashedAt && !ids.has(ancestor.id));
+
+/* How many requests a run of several takes: with one, it is over before a bar could say anything. */
+export function restoreRequests(items: TrashItem[]) {
+    const ids = new Set(items.map((item) => item.node.id));
+    const inPlace = items.filter((item) => !homeless(item, ids));
+    return batches(inPlace) + items.length - inPlace.length;
+}
+/* What is inside a picked folder goes with it, so it isn't asked for. */
+export function purgeRequests(items: TrashItem[]) {
+    const ids = new Set(items.map((item) => item.node.id));
+    return batches(items.filter((item) => !item.ancestors.some(({ id }) => ids.has(id))));
+}
+
+/*
+ * Puts several items back. Those whose folders in the Trash are all picked too go back where they
+ * were, in batch requests that bring each folder back before what is in it. The rest, and any
+ * whose folder could not come back, go to the top of their own place, one request each, since
+ * each needs its key wrapped again. `on.back` hears the ids as they land, `on.done` how many items
+ * each request settled, one that failed for the top folder included.
+ */
+export async function restoreAll(
+    items: TrashItem[],
+    place: Pick<TrashPlace, 'top'>,
+    run: TrashRun,
+    on: {
+        back?: (ids: string[]) => void;
+        toTop?: (item: TrashItem) => void;
+        done?: (settled: number) => void;
+    } = {},
+) {
+    const ids = new Set(items.map((item) => item.node.id));
+    const byId = new Map(items.map((item) => [item.node.id, item]));
+    const toTop = items.filter((item) => homeless(item, ids));
+    const inPlace = items.filter((item) => !homeless(item, ids));
+    const failed: { item: TrashItem; error: unknown }[] = [];
+    const moved: TrashItem[] = [];
+    if (inPlace.length) {
+        const result = await run.restoreMany(inPlace, (back) => {
+            on.back?.(back);
+            on.done?.(back.length);
+        });
+        for (const { id, error } of result.failed) {
+            const item = byId.get(id)!;
+            // Its folder was picked but stayed in the Trash: the top folder, as for the rest.
+            if (error instanceof DriveApiError && error.code === 'parent-trashed') toTop.push(item);
+            else failed.push({ item, error });
+        }
+    }
+    // Each top folder is read once for the run; one that changed meanwhile is refused (`stale`).
+    const tops = new Map<string, Promise<DriveNode>>();
+    for (const item of toTop) {
+        on.toTop?.(item);
+        try {
+            const at = item.node.workspaceId;
+            if (!tops.has(at)) tops.set(at, run.top(at, place.top(item).id));
+            await run.restoreTo(item, await tops.get(at)!);
+            if (!run.stands()) break;
+            moved.push(item);
+            on.back?.([item.node.id]);
+        } catch (error) {
+            if (!run.stands()) break;
+            failed.push({ item, error });
+        }
+        on.done?.(1);
+    }
+    return { failed, moved };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Empty Trash: what goes, what stays                                        */
+/* ------------------------------------------------------------------------ */
+
+export type EmptyPlan = {
+    /* Every listed item that goes; one inside a listed folder goes with it. */
+    going: TrashItem[];
+    /* What stays: items in folders this device can't change. */
+    stays: number;
+    /* Some of what stays is in a folder whose keys changed: Check again may let it go. */
+    keysChanged: boolean;
+    /* A folder is among what goes, so what is inside it goes too. */
+    folders: boolean;
+    /* Family folders this device couldn't open: their Trash isn't listed, so isn't counted. */
+    unopened: boolean;
+};
+
+/*
+ * Only items in folders this device may write are asked for. That rule is the page's alone: the
+ * server checks only that the person is in the family.
+ */
+export function emptyPlan(
+    items: readonly TrashItem[],
+    refused: (item: TrashItem) => TrashRefused,
+    unopened = false,
+): EmptyPlan {
+    const going = items.filter((item) => refused(item) === null);
+    return {
+        going,
+        stays: items.length - going.length,
+        keysChanged: items.some((item) => refused(item) === 'keys-changed'),
+        folders: going.some((item) => item.node.kind === 'folder'),
+        unopened,
+    };
+}
+
+/* ------------------------------------------------------------------------ */
+/* The words that differ                                                     */
+/* ------------------------------------------------------------------------ */
+
+const count = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`;
+
+const allOf = (n: number) => (n === 1 ? count(n) : `All ${count(n)}`);
+
+const CHECK_AGAIN = 'If a folder’s keys changed, use Check again on that folder.';
+
+type Stays = Pick<EmptyPlan, 'stays' | 'keysChanged' | 'unopened'>;
+
+/*
+ * The line under the list, while it holds items this device can't change or misses folders it
+ * couldn't open: why those rows have no actions, and why Empty Trash leaves them. Null when
+ * there is nothing to explain.
+ */
+export function staysLine(plan: Stays) {
+    const parts = [
+        plan.stays > 0
+            ? `Items in folders this device can’t change stay until they’re deleted from a device that can, or after ${TRASH_RETENTION_DAYS} days.`
+            : null,
+        plan.stays > 0 && plan.keysChanged ? CHECK_AGAIN : null,
+        plan.unopened
+            ? 'Some family folders couldn’t be opened on this device, so their Trash isn’t shown here.'
+            : null,
+    ].filter(Boolean);
+    return parts.length ? parts.join(' ') : null;
+}
+
+/*
+ * What is said once Empty Trash has run: "Trash emptied" only when nothing can be left, so never
+ * while some family folders couldn't be opened here. A deletion that failed is an error, and what
+ * stays is said beside it; what stays on its own is a plain warning.
+ */
+export function emptyResult(outcome: Stays & { asked: number; gone: number }) {
+    const failed = outcome.asked - outcome.gone;
+    const left = [
+        outcome.stays > 0
+            ? `${count(outcome.stays)} in folders this device can’t change ${outcome.stays === 1 ? 'is' : 'are'} still there.`
+            : null,
+        outcome.stays > 0 && outcome.keysChanged ? CHECK_AGAIN : null,
+        outcome.unopened
+            ? 'Some family folders couldn’t be opened on this device; anything in their Trash is still there.'
+            : null,
+    ].filter(Boolean);
+    if (failed > 0)
+        return {
+            type: 'error' as const,
+            title: 'The Trash couldn’t be emptied',
+            description: [
+                `${failed} of ${count(outcome.asked)} couldn’t be deleted. Try again.`,
+                ...left,
+            ].join(' '),
+        };
+    if (left.length)
+        return {
+            type: 'warning' as const,
+            title: 'Some items are still in the Trash',
+            description: left.join(' '),
+        };
+    return {
+        type: 'success' as const,
+        title: 'Trash emptied',
+        description: 'Their space frees up in a moment.',
+    };
+}
+
+export type TrashWords = {
+    /* The list, to a screen reader. */
+    label: string;
+    description: string;
+    empty: string;
+    emptyTitle: string;
+    emptyText: (plan: EmptyPlan) => string;
+    /* What Delete forever says before it deletes `items`. */
+    deleteText: (items: TrashItem[]) => string;
+};
+
+/* My files' Trash; `tabs` when the family's is beside it, so Empty Trash says which it empties. */
+export const myTrashWords = (tabs: boolean): TrashWords => ({
+    label: 'Trash',
+    description: `Items stay here for ${TRASH_RETENTION_DAYS} days, then they’re deleted for good. They count towards your storage until then.`,
+    empty: `Items you move to the Trash stay here for ${TRASH_RETENTION_DAYS} days.`,
+    emptyTitle: tabs ? 'Empty My files’ Trash?' : 'Empty the Trash?',
+    emptyText: ({ going }) =>
+        `${allOf(going.length)}${tabs ? ' in My files’ Trash' : ''} ${going.length === 1 ? 'is' : 'are'} deleted for good. This can’t be undone.`,
+    deleteText: (items) =>
+        items.length === 1
+            ? items[0]!.node.kind === 'folder'
+                ? 'Everything inside goes too. It can’t be restored after this.'
+                : 'It can’t be restored after this.'
+            : items.some((item) => item.node.kind === 'folder')
+              ? 'Everything inside the folders goes too. They can’t be restored after this.'
+              : 'They can’t be restored after this.',
+});
+
+/* The family folders' Trash: everyone's in the family, so what is deleted goes for everyone. */
+export const FAMILY_TRASH_WORDS: TrashWords = {
+    label: 'Family folders’ Trash',
+    description: `Items stay here for ${TRASH_RETENTION_DAYS} days, then they’re deleted for good. They count towards the family’s storage until then.`,
+    empty: `What anyone in the family moves to the Trash from the family folders stays here for ${TRASH_RETENTION_DAYS} days.`,
+    emptyTitle: 'Empty the family folders’ Trash?',
+    emptyText: (plan) => {
+        const goes = plan.going.length;
+        return [
+            `${plan.stays === 0 && !plan.unopened ? allOf(goes) : count(goes)} in the family folders’ Trash ${goes === 1 ? 'is' : 'are'} deleted for good, for everyone in the family.`,
+            plan.folders ? 'What’s inside a folder goes with it.' : null,
+            plan.stays > 0
+                ? `${count(plan.stays)} in folders this device can’t change ${plan.stays === 1 ? 'stays' : 'stay'}.`
+                : null,
+            plan.stays > 0 && plan.keysChanged ? CHECK_AGAIN : null,
+            plan.unopened
+                ? 'Anything in the Trash of family folders this device couldn’t open stays too.'
+                : null,
+            'This can’t be undone.',
+        ]
+            .filter(Boolean)
+            .join(' ');
+    },
+    deleteText: (items) =>
+        items.length === 1
+            ? items[0]!.node.kind === 'folder'
+                ? 'Everything inside goes too, for everyone in the family. It can’t be restored after this.'
+                : 'It goes for everyone in the family. It can’t be restored after this.'
+            : items.some((item) => item.node.kind === 'folder')
+              ? 'Everything inside the folders goes too, for everyone in the family. They can’t be restored after this.'
+              : 'They go for everyone in the family. They can’t be restored after this.',
+};

@@ -3075,10 +3075,12 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * Restores in place, or to the root when the original parent is itself in
      * the trash. Only the second re-wraps the node key under a new parent, and
      * only it is opened again, so the worker holds the node under its new
-     * parent.
+     * parent. `beforeSend` throws to send nothing: asked again after the wrap, which
+     * takes a while a sign-out or a family sync can land in.
      */
-    async function restore(node: DriveNode, toRoot?: DriveNode) {
+    async function restore(node: DriveNode, toRoot?: DriveNode, beforeSend?: () => void) {
         const ws = node.workspaceId;
+        beforeSend?.();
         if (!toRoot) return withPlace(node, (await api.restore(ws, node.id)).node);
         const { keyEnvelope } = await holdFolder(rpc, ws, toRoot, () =>
             rpc('driveRewrapNode', {
@@ -3089,6 +3091,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 keyEpoch: node.keyEpoch,
             }),
         );
+        beforeSend?.();
         const result = await api.restore(ws, node.id, {
             parentKeyEpoch: toRoot.keyEpoch,
             keyEnvelope,
@@ -3141,6 +3144,9 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         } while (cursor);
         const out: TrashItem[] = [];
         for (const item of items) {
+            // Another workspace's row is none of this Trash's, whatever the server lists: deleting here
+            // would delete there (a family's file from My files' Trash).
+            if ([item.node, ...item.ancestors].some((node) => node.workspaceId !== ws)) continue;
             const chain = await decorate([...item.ancestors, item.node]);
             out.push({
                 node: chain.at(-1)!,

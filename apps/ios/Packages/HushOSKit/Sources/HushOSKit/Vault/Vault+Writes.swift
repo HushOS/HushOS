@@ -591,38 +591,81 @@ extension Vault {
         return chain
     }
 
-    /* Back where it was, or under the root when its old folder is in the trash too. */
-    public func restore(_ item: Opened, parentTrashed: Bool) async throws -> Opened {
+    /*
+     * Back where it was, or under the root when its old folder is in the trash too. A family folder's item goes under
+     * that folder's own top folder (`top`, as its family's check names it), its key wrapped again by the ledger, which
+     * refuses a top folder that isn't the committed one or that a key change hasn't reached; never under this account's.
+     * From the Trash, `place` and `allowed` are as purge's.
+     */
+    public func restore(_ item: Opened, parentTrashed: Bool, top: String? = nil, from place: TrashPlace? = nil,
+                        allowed: @escaping @Sendable () async -> Bool = { true }) async throws -> Opened {
         return try await writing {
-            // In a family folder only back where it was (a trash's Undo): under the top folder would re-wrap under the family's root.
-            if isFamilyWorkspace(item.node.workspaceId) {
-                if parentTrashed { throw FamilyWriteError.unavailable }
+            if let place { try await requireIn(place, item) }
+            let family = isFamilyWorkspace(item.node.workspaceId)
+            if family {
+                if parentTrashed, top == nil { throw FamilyWriteError.unavailable }
                 _ = try familyTarget(item.node.workspaceId)
             }
             guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
             var toRoot: (UInt64, String)? = nil
             if parentTrashed {
-                let root = try await resolve(try rootId())
+                let root = family ? try await familyTop(top ?? "", in: item.node.workspaceId) : try await resolve(try rootId())
                 toRoot = (root.node.keyEpoch, try await rewrap(item, under: root))
             }
             try sendingIntoFamily(item.node.workspaceId)
-            let node = try await api.restore(nodeId: item.id, workspaceId: item.node.workspaceId, toRoot: toRoot)
+            let node = try await SendPermit.$current.withValue(allowed) {
+                try await api.restore(nodeId: item.id, workspaceId: item.node.workspaceId, toRoot: toRoot)
+            }
             return try adopt(node, nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
         }
     }
 
-    public func purge(_ nodeId: String) async throws {
-        try await writing {
-            let workspace = try await loadWorkspace()
-            try await api.purge(nodeId: nodeId, workspaceId: workspace.workspaceId)
-            cataloguePurged.insert(nodeId)
-            remove(nodeId, in: workspace.workspaceId)
+    /* A family folder's top folder as the server has it now, opened by the ledger: never an own folder with its id. */
+    private func familyTop(_ id: String, in workspaceId: String) async throws -> Opened {
+        let listing = try await api.children(of: id, workspaceId: workspaceId, after: nil)
+        let folder = listing.folder
+        guard folder.id.lowercased() == id.lowercased(), folder.workspaceId.lowercased() == workspaceId.lowercased(),
+              listing.ancestors.isEmpty else { throw FamilyWriteError.notOpen }
+        // The folder alone: what is in it has no part in this, and one item that doesn't open there holds nothing up.
+        return try open(folder)
+    }
+
+    /* The Trash a write was asked for from, held to: My files' is this account's own drive and nothing else, a family's that family's folders. */
+    private func requireIn(_ place: TrashPlace, _ item: Opened) async throws {
+        let workspaceId = item.node.workspaceId.lowercased()
+        switch place {
+        case .mine:
+            guard !isFamilyWorkspace(workspaceId), workspaceId == (try await loadWorkspace()).workspaceId.lowercased() else {
+                throw DriveAPIError.forbidden("This isn’t in your Trash.")
+            }
+        case .family(let groupId):
+            guard isFamilyWorkspace(workspaceId), familyAreaGroup[workspaceId] == groupId.lowercased() else { throw FamilyWriteError.notOpen }
         }
     }
 
-    public func emptyTrash() async throws -> EmptyTrashResult {
+    /*
+     * Deleted forever: exactly this row, in its own workspace, and only from the Trash it was confirmed in (`place`). A
+     * family folder takes it only while this device may write there, asked again as it is sent (`finalGate`). `allowed` is
+     * what the screens know and the ledger doesn't (a session that ended, a family check that got no answer since), asked
+     * in that same gate (`SendPermit`), right before the request goes.
+     */
+    public func purge(_ item: Opened, from place: TrashPlace, allowed: @escaping @Sendable () async -> Bool = { true }) async throws {
+        try await writing {
+            let workspaceId = item.node.workspaceId
+            try await requireIn(place, item)
+            let family = try familyTarget(workspaceId)
+            try sendingIntoFamily(workspaceId)
+            try await SendPermit.$current.withValue(allowed) { try await api.purge(nodeId: item.id, workspaceId: workspaceId) }
+            if !family { cataloguePurged.insert(item.id) }
+            remove(item.id, in: workspaceId)
+        }
+    }
+
+    /* One batch of this account's own Trash; `allowed` as purge's. */
+    public func emptyTrash(allowed: @escaping @Sendable () async -> Bool = { true }) async throws -> EmptyTrashResult {
         return try await writing {
-            try await api.emptyTrash(workspaceId: try workspaceId())
+            let own = try await workspaceId()
+            return try await SendPermit.$current.withValue(allowed) { try await api.emptyTrash(workspaceId: own) }
         }
     }
 

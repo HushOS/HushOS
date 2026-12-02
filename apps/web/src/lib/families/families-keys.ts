@@ -10,7 +10,11 @@ import type { SyncResult } from '@/lib/groups/sync';
 
 export const familiesSyncAllKey = (userId: string) => ['families', userId, 'sync-all'] as const;
 
-type Listener = (groupId: string, result: SyncResult | { status: 'failed'; error: string }) => void;
+/* `groupId` is null for a pass that failed before it asked about any family: no family was checked. */
+type Failed = { status: 'failed'; error: string };
+type Listener = (
+    ...checked: [groupId: string, result: SyncResult | Failed] | [groupId: null, result: Failed]
+) => void;
 const listeners = new Set<Listener>();
 export function onFamilySynced(listener: Listener) {
     listeners.add(listener);
@@ -18,6 +22,23 @@ export function onFamilySynced(listener: Listener) {
         listeners.delete(listener);
     };
 }
-export function familySynced(groupId: string, result: Parameters<Listener>[1]) {
-    for (const listener of listeners) listener(groupId, result);
+export function familySynced(...checked: Parameters<Listener>) {
+    for (const listener of listeners) listener(...checked);
+}
+/*
+ * A check, and that it failed, said before the failure is thrown on: the query running it keeps
+ * what it last had on screen, and nothing may be deleted for a family on the strength of that.
+ */
+export async function checkingFamily<T>(groupId: string | null, check: () => Promise<T>) {
+    try {
+        return await check();
+    } catch (error) {
+        const failed: Failed = {
+            status: 'failed',
+            error: error instanceof Error ? error.message : 'Please try again.',
+        };
+        if (groupId === null) familySynced(null, failed);
+        else familySynced(groupId, failed);
+        throw error;
+    }
 }

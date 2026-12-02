@@ -258,6 +258,9 @@ struct AccountView: View {
     }
 
     private var trashSummary: String {
+        // Beside the family folders' Trash, which isn't read here: My files' count or "Empty" would speak for both.
+        // Neither does it speak before this phone knows whether there is a family, nor before My files' Trash was read.
+        if store.trashFamily != nil || store.familiesServed == nil || store.trashes[.mine]?.loaded != true { return "Items stay 30 days" }
         let roots = store.trash.filter { !$0.parentTrashed }
         guard !roots.isEmpty else { return "Empty · items stay 30 days" }
         let count = roots.count == 1 ? "1 item" : "\(roots.count) items"
@@ -412,7 +415,7 @@ struct PlansView: View {
                 }
                 .alpineRow()
                 NavigationLink { TrashView().environment(store) } label: {
-                    HStack { swatch(Alpine.inkMuted); Text("Trash").foregroundStyle(Alpine.ink); Spacer(); Text(formatSpace(trash)).foregroundStyle(Alpine.inkMuted) }
+                    HStack { swatch(Alpine.inkMuted); Text(plan.family == nil ? "Trash" : "Your trash").foregroundStyle(Alpine.ink); Spacer(); Text(formatSpace(trash)).foregroundStyle(Alpine.inkMuted) }
                 }
                 .alpineRow()
             } footer: {
@@ -524,7 +527,7 @@ struct StorageFullSheet: View {
                     }
                 } footer: {
                     if trash == 0 && versions == 0 && breakdown != nil {
-                        Text("Nothing in the trash or earlier versions to remove. Move files you don’t need to the Trash first, then empty it.")
+                        Text("Nothing in your trash or earlier versions to remove. Move files you don’t need to the Trash first, then empty it.")
                     }
                 }
             }

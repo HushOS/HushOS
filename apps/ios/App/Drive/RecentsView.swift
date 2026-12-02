@@ -269,21 +269,28 @@ struct HomeView: View {
     }
 }
 
+/*
+ * The one Trash: My files' and, for someone in a family, the family folders' beside it (TrashPlace), the same screen over
+ * either. What differs is the place's: its rows, the words about the family, and the rows in folders this phone can't
+ * change, which offer nothing, take no part in a selection and stay through Delete All, as the line under the list says.
+ */
 struct TrashView: View {
     @Environment(DriveStore.self) private var store
-    @State private var loaded = false
+    /* The family's, while this person is in one. */
+    @State private var family = false
     @State private var confirmEmpty = false
     /* Picking rows to restore or delete together, as Files picks them. */
     @State private var selecting = false
     @State private var selection: Set<String> = []
     @State private var confirmDelete = false
     /* One row's Delete forever, asked first (swipe and menu alike). */
-    @State private var deleting: Opened?
+    @State private var deleting: TrashRow?
     /* The row tapped: its sheet with Restore and Delete forever. */
-    @State private var opened: TrashEntry?
-    /* Rows a batch restore couldn't bring back, marked until the banner goes. */
-    private var failedIds: Set<String> { Set(store.restoreProblem?.failed.map(\.entry.item.id) ?? []) }
-    @Environment(\.dismiss) private var dismissView
+    @State private var opened: TrashRow?
+
+    private var place: TrashPlace { family ? store.trashFamily.map { .family($0.id) } ?? .mine : .mine }
+    private var state: DriveStore.TrashState { store.trashes[place] ?? DriveStore.TrashState() }
+    private var plan: EmptyTrashPlan { EmptyTrashPlan(state.list, refused: store.trashRefused) }
 
     /*
      * Select all and Done while selecting; otherwise only Select, as Files' and Photos' Recently
@@ -291,108 +298,57 @@ struct TrashView: View {
      * up here beside the title.
      */
     @ViewBuilder private var trashActions: some View {
+        let rows = plan.going
         if selecting {
-            let all = !store.trash.isEmpty && selection.count == store.trash.count
-            Button { selection = all ? [] : Set(store.trash.map(\.item.id)) } label: { HeaderWord(text: all ? "Deselect All" : "Select All") }
-            Button { selecting = false; selection = [] } label: { HeaderWord(text: "Done") }
-        } else if store.emptyingTrash {
-            EmptyView()
-        } else if !store.trash.isEmpty {
+            let all = !rows.isEmpty && selection.count == rows.count
+            Button { selection = all ? [] : Set(rows.map(\.id)) } label: { HeaderWord(text: all ? "Deselect All" : "Select All") }
+            Button { endSelecting() } label: { HeaderWord(text: "Done") }
+        } else if state.emptying == nil, !rows.isEmpty {
             Button { selecting = true } label: { HeaderWord(text: "Select") }
         }
     }
-    private var picked: [(item: Opened, parentTrashed: Bool)] { store.trash.filter { selection.contains($0.item.id) && may($0.item) } }
 
-    /* Restore and Delete forever, as the row's place allows them (FolderCapabilities.restore, docs/folder-capabilities.md). */
-    private func may(_ item: Opened) -> Bool { store.capabilities(of: item).restore }
+    private func endSelecting() {
+        selecting = false
+        selection = []
+    }
 
-    /* "Back to Work", or why it goes to Files instead: Android's words, the board's. */
-    private func restoreDetail(_ item: Opened, parentTrashed: Bool) -> String? {
-        if parentTrashed { return "Its folder “\(store.wasIn(item) ?? "its folder")” is in the Trash too." }
-        return store.wasIn(item).map { "Back to \($0)" }
+    /* "Back to Work", or why it goes to the top instead: Android's words, the board's. */
+    private func restoreDetail(_ row: TrashRow) -> String? {
+        if row.parentTrashed { return "Its folder “\(store.wasIn(row) ?? "its folder")” is in the Trash too." }
+        return store.wasIn(row).map { "Back to \($0)" }
+    }
+
+    /* "Restore", or "Restore to Files" when its own folder is in the Trash too. */
+    private func restoreTitle(_ row: TrashRow) -> String { row.parentTrashed ? "Restore to \(store.trashTop(row).name)" : "Restore" }
+
+    private func restore(_ row: TrashRow) {
+        let place = place
+        Task { await store.restore([row], in: place) }
     }
 
     var body: some View {
+        let state = state, plan = plan
         List { Section { Group {
-            if loaded && store.trash.isEmpty {
-                EmptyStateView(title: "Trash is empty", message: "Items you move to the Trash stay here for 30 days.")
+            if state.list.rows.isEmpty {
+                if let problem = state.problem {
+                    EmptyStateView(title: "The Trash couldn’t be opened", message: "\(problem) Nothing in it has been deleted.") {
+                        Button { Task { await retry() } } label: { Text("Try again") }.buttonStyle(SecondaryCapsuleStyle())
+                    }
                     .bareRow(top: Alpine.Space.s12)
-            }
-            ForEach(store.trash, id: \.item.id) { entry in
-                // Mid-way through a restore or delete, or while the whole trash empties, a row takes no second action;
-                // only the row being deleted or restored spins.
-                let spinning = store.trashWorking.contains(entry.item.id)
-                let working = store.emptyingTrash || spinning
-                let failed = failedIds.contains(entry.item.id)
-                let note = spinning && store.emptyingTrash ? "Deleting forever…" : failed ? "Couldn’t be restored" : store.trashLine(entry.item)
-                if selecting {
-                    Button {
-                        if selection.contains(entry.item.id) { selection.remove(entry.item.id) } else { selection.insert(entry.item.id) }
-                    } label: {
-                        NodeRow(item: entry.item, note: note, working: spinning, selected: selection.contains(entry.item.id), access: false, noteIsProblem: failed)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(working)
-                    .itemRow(selected: selection.contains(entry.item.id))
-                } else {
-                Button { opened = TrashEntry(item: entry.item, parentTrashed: entry.parentTrashed) } label: {
-                    NodeRow(item: entry.item, note: note, working: spinning, access: false, noteIsProblem: failed)
-                }
-                    .buttonStyle(.plain)
-                    .disabled(working)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        // Token colours, and no full swipe: deleting for good is asked first.
-                        if may(entry.item) {
-                            Button { deleting = entry.item } label: { Label("Delete forever", systemImage: "trash.slash") }.tint(Alpine.danger)
-                            Button { Task { await store.restore(entry.item, parentTrashed: entry.parentTrashed) } } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Alpine.primary)
-                        }
-                    }
-                    .contextMenu {
-                        if may(entry.item) {
-                            // Where it goes, under the action, as the board's menu says it.
-                            Button { Task { await store.restore(entry.item, parentTrashed: entry.parentTrashed) } } label: {
-                                Label {
-                                    Text(entry.parentTrashed ? "Restore to Files" : "Restore")
-                                    Text(restoreDetail(entry.item, parentTrashed: entry.parentTrashed) ?? "")
-                                } icon: { Image(systemName: "arrow.uturn.backward") }
-                            }
-                            Button("Delete forever", systemImage: "trash.slash", role: .destructive) { deleting = entry.item }
-                        }
-                    }
-                    .itemRow()
+                } else if state.loaded && state.list.isEmpty {
+                    EmptyStateView(title: "Trash is empty", message: TrashWords.empty(place)).bareRow(top: Alpine.Space.s12)
+                } else if !state.loaded {
+                    ProgressView().frame(maxWidth: .infinity).bareRow(top: Alpine.Space.s12)
                 }
             }
+            ForEach(state.list.rows) { row in trashRow(row, state) }
         }
         .alpineRow() } header: {
-            VStack(alignment: .leading, spacing: Alpine.Space.s3) {
-                if store.offline { OfflineCapsule() }
-                if let emptying = store.emptying {
-                    // The count and a bar while the rows go one by one.
-                    VStack(alignment: .leading, spacing: Alpine.Space.s2) {
-                        HStack {
-                            Text("Emptying the Trash…").font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink)
-                            Spacer()
-                            Text("\(emptying.done) of \(emptying.total)").font(Theme.Text.callout.monospacedDigit()).foregroundStyle(Alpine.inkMuted)
-                        }
-                        ProgressView(value: emptying.total == 0 ? 1 : Double(emptying.done) / Double(emptying.total)).tint(Alpine.primary)
-                    }
-                    .padding(.horizontal, Alpine.Space.s1)
-                    .accessibilityElement(children: .combine)
-                } else if !store.trash.isEmpty {
-                    Text("Items stay here for 30 days, then they’re deleted for good.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
-                        .padding(.horizontal, Alpine.Space.s1)
-                }
-                if let problem = store.restoreProblem {
-                    RestoreProblemBanner(problem: problem) {
-                        let entries = problem.failed.map(\.entry)
-                        Task { await store.restoreMany(entries) }
-                    } dismiss: {
-                        store.restoreProblem = nil
-                    }
-                }
-            }
-            .textCase(nil)
-            .listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0))
+            header(state)
+        } footer: {
+            // Why some rows offer nothing and stay, or why some folders' Trash is missing.
+            if let stays = TrashWords.stays(plan) { Text(stays) }
         } }
         .alpineGrouped()
         .listStyle(.insetGrouped)
@@ -403,90 +359,193 @@ struct TrashView: View {
         .refreshable {
             // A pull asks the server: the catalogue alone may not know yet.
             await store.sync()
-            await store.refreshTrash()
+            await store.refreshTrash(place)
         }
-        .onChange(of: store.trash.map(\.item.id)) { _, ids in
-            // Rows restored or deleted, here or elsewhere, leave the selection.
+        .onChange(of: plan.going.map(\.id)) { _, ids in
+            // Rows restored or deleted, here or elsewhere, and rows this phone can't change any more, leave the selection.
             selection.formIntersection(ids)
             if ids.isEmpty { selecting = false }
         }
-        .overlay(alignment: .bottom) {
-            if selecting {
-                // The bar Files and Photos show in Recently Deleted: with nothing picked it acts on
-                // everything (Restore All, Delete All), with rows picked on those.
-                let all = selection.isEmpty
-                HStack(spacing: 18) {
-                    if !all { Text("\(selection.count) selected").font(.footnote).foregroundStyle(Alpine.inkMuted) }
-                    Spacer()
-                    // Once acted on, select mode ends, as in Files, and the notice says how it went.
-                    Button {
-                        let entries = all ? store.trash.filter { may($0.item) } : picked
-                        selecting = false
-                        selection = []
-                        Task { await store.restoreMany(entries) }
-                    } label: { Label(all ? "Restore All" : "Restore", systemImage: "arrow.uturn.backward") }
-                    Button(role: .destructive) {
-                        if all { confirmEmpty = true } else { confirmDelete = true }
-                    } label: { Label(all ? "Delete All" : "Delete", systemImage: "trash.slash") }
-                    // On the button, so iOS 26's popover points at it, not at the top of the list.
-                    .confirmationDialog(
-                        selection.count == 1 ? "Delete this item forever?" : "Delete \(selection.count) items forever?",
-                        isPresented: $confirmDelete, titleVisibility: .visible
-                    ) {
-                        Button("Delete forever", role: .destructive) {
-                            let entries = picked
-                            selecting = false
-                            selection = []
-                            Task { await store.purgeMany(entries) }
-                        }
-                    } message: {
-                        Text(selection.count == 1 ? "It can’t be restored after this." : "They can’t be restored after this.")
-                    }
-                    .confirmationDialog(
-                        store.trash.count == 1 ? "Delete this item forever?" : "Delete all \(store.trash.count) items forever?",
-                        isPresented: $confirmEmpty, titleVisibility: .visible
-                    ) {
-                        Button("Delete All", role: .destructive) {
-                            selecting = false
-                            selection = []
-                            Task { await store.emptyTrash() }
-                        }
-                    } message: {
-                        Text(store.trash.count == 1 ? "It can’t be restored after this." : "They can’t be restored after this.")
-                    }
-                }
-                .labelStyle(.titleAndIcon)
-                .font(.subheadline.weight(.medium))
-                .disabled(!store.trash.contains { may($0.item) } || !store.trashWorking.isEmpty || store.emptyingTrash)
-                .padding(.horizontal, 20).padding(.vertical, 12)
-                .glassEffect(.regular, in: .capsule)
-                .padding(.horizontal, 16).padding(.bottom, 16)
-            }
+        // The other list, or the family gone from this phone: nothing asked for in the last one is answered in this one.
+        .onChange(of: place) { old, _ in
+            endSelecting()
+            confirmEmpty = false
+            confirmDelete = false
+            deleting = nil
+            opened = nil
+            store.trashes[old]?.restoreProblem = nil
         }
-        .alert(deleting.map { "Delete “\($0.name)” forever?" } ?? "", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+        .overlay(alignment: .bottom) { if selecting { selectionBar(state, plan) } }
+        .alert(deleting.map { "Delete “\($0.item.name)” forever?" } ?? "", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("Cancel", role: .cancel) { deleting = nil }
             Button("Delete forever", role: .destructive) {
-                if let item = deleting { Task { await store.purge(item) } }
+                let place = place
+                if let row = deleting { Task { await store.purge([row], in: place) } }
                 deleting = nil
             }
         } message: {
-            Text(deleting?.isFolder == true ? "Everything inside goes too. It can’t be restored after this." : "It can’t be restored after this.")
+            Text(deleting.map { TrashWords.delete([$0], in: place) } ?? "")
         }
-        .sheet(item: $opened) { entry in
-            TrashItemSheet(entry: entry, detail: restoreDetail(entry.item, parentTrashed: entry.parentTrashed), may: may(entry.item)) {
+        .sheet(item: $opened) { row in
+            TrashItemSheet(row: row, title: restoreTitle(row), detail: restoreDetail(row)) {
                 opened = nil
-                Task { await store.restore(entry.item, parentTrashed: entry.parentTrashed) }
+                restore(row)
             } delete: {
                 opened = nil
-                deleting = entry.item
+                deleting = row
             }
             .environment(store)
         }
-        .onDisappear { store.restoreProblem = nil }
-        .task(id: store.sessionKey) {
-            await store.refreshTrash()
-            loaded = true
+        .onDisappear { store.trashes[place]?.restoreProblem = nil }
+        .task(id: loadKey) {
+            await store.refreshTrash(place)
+            // The other list too, so switching shows it at once.
+            if let group = store.trashFamily?.id { await store.refreshTrash(family ? .mine : .family(group)) }
         }
+    }
+
+    /* Read again under a new session, on the other list, and as the family's folders open here or stop opening. */
+    private var loadKey: [String] {
+        let areas = store.trashFamily.flatMap { store.familyShown[$0.id] }?.areas.map { "\($0.workspaceId):\($0.openable)" } ?? []
+        return ["\(store.sessionKey)", "\(place)", "\(store.trashFamily.flatMap { store.familyStates[$0.id] } == nil)"] + areas
+    }
+
+    private func retry() async {
+        // What stopped the family's may be the family itself: checked again first.
+        if place != .mine { await store.refreshFamilies(force: true) }
+        await store.refreshTrash(place)
+    }
+
+    @ViewBuilder private func header(_ state: DriveStore.TrashState) -> some View {
+        VStack(alignment: .leading, spacing: Alpine.Space.s3) {
+            if store.offline { OfflineCapsule() }
+            if let group = store.trashFamily {
+                Picker("Whose Trash", selection: $family) {
+                    Text("My files").tag(false)
+                    Text(group.name.trimmingCharacters(in: .whitespaces).isEmpty ? "Family" : group.name).tag(true)
+                }
+                .pickerStyle(.segmented)
+            }
+            if let emptying = state.emptying {
+                // The count and a bar while the rows go one by one.
+                VStack(alignment: .leading, spacing: Alpine.Space.s2) {
+                    HStack {
+                        Text("Emptying the Trash…").font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink)
+                        Spacer()
+                        Text("\(emptying.done) of \(emptying.total)").font(Theme.Text.callout.monospacedDigit()).foregroundStyle(Alpine.inkMuted)
+                    }
+                    ProgressView(value: emptying.total == 0 ? 1 : Double(emptying.done) / Double(emptying.total)).tint(Alpine.primary)
+                }
+                .padding(.horizontal, Alpine.Space.s1)
+                .accessibilityElement(children: .combine)
+            } else if !state.list.rows.isEmpty {
+                Text(TrashWords.kept(place)).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
+                    .padding(.horizontal, Alpine.Space.s1)
+            }
+            if let problem = state.restoreProblem {
+                RestoreProblemBanner(problem: problem) {
+                    let place = place
+                    Task { await store.restore(problem.failed.map(\.row), in: place) }
+                } dismiss: {
+                    store.trashes[place]?.restoreProblem = nil
+                }
+            }
+        }
+        .textCase(nil)
+        .listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0))
+    }
+
+    @ViewBuilder private func trashRow(_ row: TrashRow, _ state: DriveStore.TrashState) -> some View {
+        // Mid-way through a restore or delete, or while the whole trash empties, a row takes no second action;
+        // only the row being deleted or restored spins.
+        let spinning = state.working.contains(row.id)
+        let working = state.emptying != nil || spinning
+        let failed = state.restoreProblem?.failed.contains { $0.row.id == row.id } == true
+        let note = spinning && state.emptying != nil ? "Deleting forever…" : failed ? "Couldn’t be restored" : store.trashLine(row)
+        if store.trashRefused(row) != nil {
+            NodeRow(item: row.item, note: note, access: false).itemRow()
+        } else if selecting {
+            let picked = selection.contains(row.id)
+            Button {
+                if picked { selection.remove(row.id) } else { selection.insert(row.id) }
+            } label: {
+                NodeRow(item: row.item, note: note, working: spinning, selected: picked, access: false, noteIsProblem: failed)
+            }
+            .buttonStyle(.plain)
+            .disabled(working)
+            .itemRow(selected: picked)
+        } else {
+            Button { opened = row } label: {
+                NodeRow(item: row.item, note: note, working: spinning, access: false, noteIsProblem: failed)
+            }
+            .buttonStyle(.plain)
+            .disabled(working)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                // Token colours, and no full swipe: deleting for good is asked first.
+                Button { deleting = row } label: { Label("Delete forever", systemImage: "trash.slash") }.tint(Alpine.danger)
+                Button { restore(row) } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Alpine.primary)
+            }
+            .contextMenu {
+                // Where it goes, under the action, as the board's menu says it.
+                Button { restore(row) } label: {
+                    Label {
+                        Text(restoreTitle(row))
+                        Text(restoreDetail(row) ?? "")
+                    } icon: { Image(systemName: "arrow.uturn.backward") }
+                }
+                Button("Delete forever", systemImage: "trash.slash", role: .destructive) { deleting = row }
+            }
+            .itemRow()
+        }
+    }
+
+    /*
+     * The bar Files and Photos show in Recently Deleted: with nothing picked it acts on everything (Restore All,
+     * Delete All), with rows picked on those. Once acted on, select mode ends, as in Files, and the notice says how it went.
+     */
+    @ViewBuilder private func selectionBar(_ state: DriveStore.TrashState, _ plan: EmptyTrashPlan) -> some View {
+        let all = selection.isEmpty
+        let picked = plan.going.filter { selection.contains($0.id) }
+        HStack(spacing: 18) {
+            if !all { Text("\(selection.count) selected").font(.footnote).foregroundStyle(Alpine.inkMuted) }
+            Spacer()
+            Button {
+                let place = place
+                endSelecting()
+                Task { await store.restore(all ? plan.going : picked, in: place) }
+            } label: { Label(all ? "Restore All" : "Restore", systemImage: "arrow.uturn.backward") }
+            Button(role: .destructive) {
+                if all { confirmEmpty = true } else { confirmDelete = true }
+            } label: { Label(all ? "Delete All" : "Delete", systemImage: "trash.slash") }
+            // On the button, so iOS 26's popover points at it, not at the top of the list.
+            .confirmationDialog(
+                selection.count == 1 ? "Delete this item forever?" : "Delete \(selection.count) items forever?",
+                isPresented: $confirmDelete, titleVisibility: .visible
+            ) {
+                Button("Delete forever", role: .destructive) {
+                    let place = place
+                    endSelecting()
+                    Task { await store.purge(picked, in: place) }
+                }
+            } message: {
+                Text(TrashWords.delete(picked, in: place))
+            }
+            .confirmationDialog(TrashWords.emptyTitle(plan), isPresented: $confirmEmpty, titleVisibility: .visible) {
+                Button("Delete All", role: .destructive) {
+                    let place = place
+                    endSelecting()
+                    Task { await store.emptyTrash(in: place) }
+                }
+            } message: {
+                Text(TrashWords.emptying(plan, in: place))
+            }
+        }
+        .labelStyle(.titleAndIcon)
+        .font(.subheadline.weight(.medium))
+        .disabled(plan.going.isEmpty || !state.working.isEmpty || state.emptying != nil)
+        .padding(.horizontal, 20).padding(.vertical, 12)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 16).padding(.bottom, 16)
     }
 }
 
@@ -848,37 +907,29 @@ private extension String {
 }
 
 /* A trash row, identifiable for its sheet. */
-struct TrashEntry: Identifiable {
-    let item: Opened
-    let parentTrashed: Bool
-    var id: String { item.id }
-}
-
-/* Tapping a trashed row: what it is and where it was, Restore (or Restore to Files, with why), and Delete forever, which asks. */
+/* Tapping a trashed row: what it is and where it was, Restore (or Restore to its place's top, with why), and Delete forever, which asks. */
 private struct TrashItemSheet: View {
     @Environment(DriveStore.self) private var store
-    let entry: TrashEntry
+    let row: TrashRow
+    /* Restore, as its place says it. */
+    let title: String
     let detail: String?
-    /* Restore and Delete forever, where the item's place allows them. */
-    let may: Bool
     let restore: () -> Void
     let delete: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Alpine.Space.s3) {
-                FileMark(item: entry.item, box: 48)
+                FileMark(item: row.item, box: 48)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.item.name).font(Theme.Text.headline).foregroundStyle(Alpine.ink).lineLimit(1)
-                    Text(store.trashLine(entry.item)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+                    Text(row.item.name).font(Theme.Text.headline).foregroundStyle(Alpine.ink).lineLimit(1)
+                    Text(store.trashLine(row)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
                 }
             }
             .padding(.horizontal, Alpine.Space.s6).padding(.top, Alpine.Space.s6).padding(.bottom, Alpine.Space.s3)
             Theme.divider.frame(height: 1).padding(.horizontal, Alpine.Space.s4)
-            if may {
-                row(entry.parentTrashed ? "Restore to Files" : "Restore", detail: detail, symbol: "arrow.uturn.backward", danger: false, action: restore)
-                row("Delete forever", detail: nil, symbol: "trash.slash", danger: true, action: delete)
-            }
+            action(title, detail: detail, symbol: "arrow.uturn.backward", danger: false, run: restore)
+            action("Delete forever", detail: nil, symbol: "trash.slash", danger: true, run: delete)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -887,8 +938,8 @@ private struct TrashItemSheet: View {
         .presentationDragIndicator(.visible)
     }
 
-    private func row(_ title: String, detail: String?, symbol: String, danger: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func action(_ title: String, detail: String?, symbol: String, danger: Bool, run: @escaping () -> Void) -> some View {
+        Button(action: run) {
             HStack(spacing: Alpine.Space.s4) {
                 Image(systemName: symbol).font(.body.weight(.semibold)).frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
@@ -936,7 +987,7 @@ private struct RestoreProblemBanner: View {
     private var failedLine: String {
         let offline = problem.failed.contains { $0.reason == TransferWords.network }
         let why = offline ? " because the connection dropped. Try again once you’re back online." : ". " + (problem.failed.first?.reason ?? "Try again.")
-        if problem.failed.count == 1 { return "“\(problem.failed[0].entry.item.name)” couldn’t be restored" + why }
+        if problem.failed.count == 1 { return "“\(problem.failed[0].row.item.name)” couldn’t be restored" + why }
         return "\(problem.failed.count) items couldn’t be restored" + why
     }
 
@@ -944,9 +995,10 @@ private struct RestoreProblemBanner: View {
     private var movedLine: String? {
         guard let first = problem.moved.first else { return nil }
         if problem.moved.count == 1 {
-            return "“\(first.item.name)” went back to Files, because its folder" + (first.folder.map { " “\($0)”" } ?? "") + " is still in the Trash."
+            return "“\(first.item.name)” went back to \(first.top), because its folder" + (first.folder.map { " “\($0)”" } ?? "") + " is still in the Trash."
         }
-        return "\(problem.moved.count) items went back to Files, because their folders are still in the Trash."
+        let top = Set(problem.moved.map(\.top)).count == 1 ? first.top : "their family folders"
+        return "\(problem.moved.count) items went back to \(top), because their folders are still in the Trash."
     }
 }
 
