@@ -1,0 +1,19 @@
+docs/client-design.md
+  s_14c9498dfff117::t_8c1444433089b3 1-259
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8ee999fec7072475951b107ab76c9beeac17d08f",
+  "prompts": {},
+  "sessions": {
+    "s_14c9498dfff117": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3e8fe916-bb4b-4c19-839f-9d79a2b9c995",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
