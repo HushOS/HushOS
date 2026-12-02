@@ -1,0 +1,21 @@
+crates/hushos-core/src/tools/table_edit.rs
+  s_c60e24772e04af::t_3cb1d977b5a5e3 1201-1213
+docs/editing-design.md
+  s_c60e24772e04af::t_6e137eee4bc8ce 221,245
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5e26b01ab433d3d8db2e8d485745e25947ef9490",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
