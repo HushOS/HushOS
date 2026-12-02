@@ -7,6 +7,7 @@ import {
     readFileSync,
     renameSync,
     rmSync,
+    statSync,
     writeFileSync,
 } from 'node:fs';
 import { freemem, platform, totalmem } from 'node:os';
@@ -19,7 +20,7 @@ import { TARGETS, type Target } from './verdicts';
 /*
  * Runs the fuzzers, one process at a time:
  *
- *     bun run fuzz [rust|js|all] [target|all] [--time <seconds>] [--merge]
+ *     bun run fuzz [rust|js|all] [target|all] [--time <seconds>] [--merge | --replay]
  *
  * Rust targets run under cargo-fuzz (the nightly pinned in
  * crates/hushos-core/fuzz/rust-toolchain.toml, `-jobs=1 -workers=1`,
@@ -32,7 +33,8 @@ import { TARGETS, type Target } from './verdicts';
  * crates/hushos-core/fuzz/artifacts/<target> and packages/crypto/fuzz/artifacts/<target>.
  * With --merge it fuzzes nothing and minimises the corpora instead
  * (`-merge=1`: the fewest inputs with the same coverage), as CI does before
- * it caches them.
+ * it caches them. With --replay it fuzzes nothing either: each target builds and runs its seeds
+ * and corpus once (`-runs=0`; the web readers with no edits), which is what pull requests run.
  *
  * `archive` has no twin here: its other side is the web's zip reader. Its
  * Rust run is cargo-fuzz as for the rest, seeded with the zips of
@@ -52,8 +54,14 @@ const option = (name: string) => {
     const at = args.indexOf(name);
     return at >= 0 ? args.splice(at, 2)[1] : undefined;
 };
-const merge = args.includes('--merge');
-if (merge) args.splice(args.indexOf('--merge'), 1);
+const flag = (name: string) => {
+    const at = args.indexOf(name);
+    if (at >= 0) args.splice(at, 1);
+    return at >= 0;
+};
+const merge = flag('--merge');
+const replay = flag('--replay');
+if (merge && replay) throw new Error('--merge and --replay are separate runs.');
 const seconds = Number(option('--time') ?? 60);
 const cap = process.env.CI ? 3600 : 120;
 if (!Number.isInteger(seconds) || seconds < 1 || seconds > cap)
@@ -129,10 +137,20 @@ function run(command: string, argv: string[], cwd: string, env: Record<string, s
     }).status;
 }
 
-const libFuzzer = (target: RunTarget, artifacts: string) => [
-    `-max_total_time=${seconds}`,
+/* The largest file in a corpus directory, so a replay can be given room for all of it. */
+const largest = (dir: string) =>
+    existsSync(dir)
+        ? Math.max(0, ...readdirSync(dir).map((name) => statSync(join(dir, name)).size))
+        : 0;
+
+const libFuzzer = (target: RunTarget, artifacts: string, corpus: string) => [
+    // -runs=0 executes the corpus it was given, then stops. It still cuts each input to -max_len
+    // (and, unset, to at most 1 MiB), and some seeds are longer than the cap the mutations keep
+    // to: a replay's cap is its largest input.
+    ...(replay
+        ? ['-runs=0', `-max_len=${Math.max(MAX_LEN[target], largest(corpus))}`]
+        : [`-max_total_time=${seconds}`, `-max_len=${MAX_LEN[target]}`]),
     '-rss_limit_mb=2048',
-    `-max_len=${MAX_LEN[target]}`,
     '-timeout=30',
     '-print_final_stats=1',
     `-artifact_prefix=${artifacts}/`,
@@ -166,7 +184,7 @@ function rust(target: RunTarget) {
                   '--',
                   '-jobs=1',
                   '-workers=1',
-                  ...libFuzzer(target, artifacts),
+                  ...libFuzzer(target, artifacts, join(fuzz, 'corpus', target)),
               ],
         fuzz,
         { CARGO_BUILD_JOBS: '8' },
@@ -217,7 +235,7 @@ async function js(target: Target) {
             crypto,
         );
     await bundle();
-    if (!merge) return jazzer([corpus], libFuzzer(target, artifacts));
+    if (!merge) return jazzer([corpus], libFuzzer(target, artifacts, corpus));
     // -merge=1 copies into the first directory the fewest inputs that keep the others' coverage.
     const smaller = `${corpus}.merged`;
     rmSync(smaller, { recursive: true, force: true });
@@ -278,7 +296,7 @@ function webArchive(target: (typeof WEB_TARGETS)[number]) {
             : target === 'image_location'
               ? ['apps/web/src/lib/images/differential.ts', '--target', 'location']
               : ['apps/web/src/lib/archives/differential.ts', '--target', target];
-    return run('bun', [...differential, '--time', String(seconds)], root);
+    return run('bun', [...differential, '--time', String(replay ? 0 : seconds)], root);
 }
 
 const failed: string[] = [];
