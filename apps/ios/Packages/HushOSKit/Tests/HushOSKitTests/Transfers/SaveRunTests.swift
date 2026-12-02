@@ -66,6 +66,9 @@ actor FakeWriter: SaveRunWriter {
     var uploading: (@Sendable () async -> Void)?
     /* Uploads whose parts went out after their begin was taken. */
     var partsSent = 0
+    /* Begins name the version they mint ("ver-<n>"), as the vault's do: off unless a suite needs it. */
+    var mintsVersions = false
+    func set(mintsVersions: Bool) { self.mintsVersions = mintsVersions }
     private var count = 0
 
     init(room: SaveRoom = .own(1 << 40)) { roomIs = room }
@@ -137,7 +140,7 @@ actor FakeWriter: SaveRunWriter {
         open.insert("up-\(n)")
         await beginning?()
         do {
-            try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(n)", nodeId: nodeId))
+            try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(n)", nodeId: nodeId, versionId: mintsVersions ? "ver-\(n)" : nil))
         } catch {
             // As the vault does: nothing is sent, the reservation goes.
             open.remove("up-\(n)")

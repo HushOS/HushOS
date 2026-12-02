@@ -1,0 +1,208 @@
+import { describe, expect, test, vi } from 'vitest';
+import { DriveApiError, type DriveApi } from './api';
+import { createDriveClient, GrantUnrecordedError, type DriveNode, type Rpc } from './client';
+
+/*
+ * A share or link of a photo without its location and camera details (docs/editing-design.md, "As
+ * built: cleaned share copies") is held to the cleaned version on a route of its own, which a
+ * server from before doesn't have: it answers 404 and grants nothing, and the client must never
+ * fall back to the plain route, which that server would serve with whatever version is current.
+ * A stop asked before the request is sent grants nothing; one asked after can't take it back, so
+ * the client resolves with what the server did. And a grant the server made counts as made even
+ * when noting it in the owner's ledger fails after: the caller is told, with what was made.
+ */
+
+const WS = 'ws';
+const photo = { id: 'photo', workspaceId: WS, keyEpoch: 4 } as unknown as DriveNode;
+const sam = { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' };
+const SHARE = { id: 'share-1' };
+const LINK = { id: 'link-1' };
+
+const notFound = () => new DriveApiError('Not found.', 'not-found', 404);
+
+function setup(ledgerFails = false) {
+    const calls: string[] = [];
+    let sealing: (() => void) | null = null;
+    let hold = false;
+    const api = {
+        share: vi.fn(async () => {
+            calls.push('share');
+            return { share: SHARE };
+        }),
+        shareVersion: vi.fn(async (_ws: string, _node: string, versionId: string) => {
+            calls.push(`shareVersion:${versionId}`);
+            return { share: SHARE };
+        }),
+        createLink: vi.fn(async () => {
+            calls.push('createLink');
+            return { link: LINK };
+        }),
+        createVersionLink: vi.fn(async (_ws: string, _node: string, versionId: string) => {
+            calls.push(`createVersionLink:${versionId}`);
+            return { link: LINK };
+        }),
+        workspace: async () => {
+            throw new Error('not in this test');
+        },
+    };
+    const rpc = (async (operation: string) => {
+        // Sealing takes a while; a test can hold it to stop the act meanwhile.
+        if (operation === 'driveSealShare' || operation === 'driveSealLink')
+            await new Promise<void>((resolve) => {
+                sealing = resolve;
+                if (!hold) resolve();
+            });
+        if (operation === 'driveSealShare') return { shareEnvelope: 'env' };
+        if (operation === 'driveSealLink')
+            return {
+                token: 'tok',
+                linkEnvelope: 'le',
+                salt: 'salt',
+                secretEnvelope: 'se',
+                secret: 'sec',
+            };
+        throw new Error(`unexpected ${operation}`);
+    }) as unknown as Rpc;
+    const ledger = {
+        read: async () => ({ shares: {}, links: {} }),
+        addShare: vi.fn(async () => {
+            if (ledgerFails) throw new Error('Settings are locked.');
+        }),
+        removeShare: async () => {},
+        addLink: vi.fn(async () => {
+            if (ledgerFails) throw new Error('Settings are locked.');
+        }),
+        removeLink: async () => {},
+    };
+    const client = createDriveClient(rpc, api as unknown as DriveApi, { ledger });
+    client.open('owner').catch(() => {});
+    return {
+        client,
+        api,
+        ledger,
+        calls,
+        holdSealing: () => {
+            hold = true;
+        },
+        sealed: async () => {
+            await vi.waitFor(() => expect(sealing).not.toBeNull());
+            sealing!();
+        },
+    };
+}
+
+describe('a grant for one version', () => {
+    test('goes to the version’s own route, never the plain one', async () => {
+        const h = setup();
+        await h.client.share(photo, sam, 'viewer', { versionId: 'v-clean' });
+        await h.client.createLink(
+            photo,
+            { password: null, expiresAt: null },
+            { versionId: 'v-clean' },
+        );
+        expect(h.calls).toEqual(['shareVersion:v-clean', 'createVersionLink:v-clean']);
+    });
+
+    test('a server from before answers 404: nothing is granted and nothing is tried on the plain route', async () => {
+        const h = setup();
+        h.api.shareVersion.mockRejectedValueOnce(notFound());
+        h.api.createVersionLink.mockRejectedValueOnce(notFound());
+        await expect(
+            h.client.share(photo, sam, 'viewer', { versionId: 'v-clean' }),
+        ).rejects.toBeInstanceOf(DriveApiError);
+        await expect(
+            h.client.createLink(
+                photo,
+                { password: null, expiresAt: null },
+                { versionId: 'v-clean' },
+            ),
+        ).rejects.toBeInstanceOf(DriveApiError);
+        expect(h.api.share).not.toHaveBeenCalled();
+        expect(h.api.createLink).not.toHaveBeenCalled();
+        expect(h.ledger.addShare).not.toHaveBeenCalled();
+        expect(h.ledger.addLink).not.toHaveBeenCalled();
+    });
+
+    test('a share without a version still takes the plain route', async () => {
+        const h = setup();
+        await h.client.share(photo, sam, 'viewer');
+        expect(h.calls).toEqual(['share']);
+    });
+});
+
+describe('a stop', () => {
+    test('asked while the share is sealed sends nothing', async () => {
+        const h = setup();
+        h.holdSealing();
+        const stop = new AbortController();
+        const sharing = h.client.share(photo, sam, 'viewer', {
+            versionId: 'v-clean',
+            signal: stop.signal,
+        });
+        const reason = new Error('Closed.');
+        stop.abort(reason);
+        await h.sealed();
+        await expect(sharing).rejects.toBe(reason);
+        expect(h.calls).toEqual([]);
+    });
+
+    test('asked while the link is sealed sends nothing', async () => {
+        const h = setup();
+        h.holdSealing();
+        const stop = new AbortController();
+        const linking = h.client.createLink(
+            photo,
+            { password: null, expiresAt: null },
+            { versionId: 'v-clean', signal: stop.signal },
+        );
+        stop.abort(new Error('Closed.'));
+        await h.sealed();
+        await expect(linking).rejects.toThrow('Closed.');
+        expect(h.calls).toEqual([]);
+    });
+
+    test('asked once the request is sent resolves with what the server made', async () => {
+        const h = setup();
+        const stop = new AbortController();
+        let answer!: () => void;
+        h.api.shareVersion.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    answer = () => resolve({ share: SHARE });
+                }),
+        );
+        const sharing = h.client.share(photo, sam, 'viewer', {
+            versionId: 'v-clean',
+            signal: stop.signal,
+        });
+        await vi.waitFor(() => expect(h.api.shareVersion).toHaveBeenCalled());
+        stop.abort(new Error('Closed.'));
+        answer();
+        await expect(sharing).resolves.toBe(SHARE);
+        expect(h.ledger.addShare).toHaveBeenCalledWith('photo', 'sam');
+    });
+});
+
+describe('a grant the ledger couldn’t note', () => {
+    test('is said as made, with the share', async () => {
+        const h = setup(true);
+        const failed = await h.client
+            .share(photo, sam, 'viewer', { versionId: 'v-clean' })
+            .catch((cause: unknown) => cause);
+        expect(failed).toBeInstanceOf(GrantUnrecordedError);
+        expect((failed as GrantUnrecordedError).granted).toBe(SHARE);
+    });
+
+    test('is said as made, with the link and what opens it', async () => {
+        const h = setup(true);
+        const failed = await h.client
+            .createLink(photo, { password: null, expiresAt: null }, { versionId: 'v-clean' })
+            .catch((cause: unknown) => cause);
+        expect(failed).toBeInstanceOf(GrantUnrecordedError);
+        expect((failed as GrantUnrecordedError).granted).toEqual({
+            link: LINK,
+            token: 'tok',
+            secret: 'sec',
+        });
+    });
+});

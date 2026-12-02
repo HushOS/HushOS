@@ -1168,9 +1168,18 @@ final class RunState: @unchecked Sendable {
         while lock.withLock({ creatingHere }) > 0 { try? await Task.sleep(for: .milliseconds(5)) }
     }
 
+    /*
+     * Whether whoever started the run is still there to take its results (a share sheet that cleans a photo), asked right
+     * before each completion is sent, so nothing lands once it has gone; Android's SaveRun.holdTo. Set once, before the
+     * first upload.
+     */
+    private var holds: @Sendable () -> Bool = { true }
+    func hold(to stillOn: @escaping @Sendable () -> Bool) { lock.withLock { holds = stillOn } }
+
     /* A completion is about to be sent; once the run stopped it is not sent (the vault aborts the upload). */
     func completing(_ uploadId: String) throws {
         try lock.withLock {
+            guard holds() else { throw CancellationError() }
             guard !sealed else { throw CancellationError() }
             completingHere.insert(uploadId)
             if let node = nodeOfUpload[uploadId] { publishedHere.insert(node) }
@@ -1264,6 +1273,9 @@ final class RunState: @unchecked Sendable {
 
 public actor SaveRun {
     public nonisolated let id: String
+
+    /* Holds every completion to `stillOn` (RunState.hold): once it says no, no upload of this run is completed. */
+    public nonisolated func hold(to stillOn: @escaping @Sendable () -> Bool) { state.hold(to: stillOn) }
     let writer: SaveRunWriter
     nonisolated let state: RunState
     let first: Opened

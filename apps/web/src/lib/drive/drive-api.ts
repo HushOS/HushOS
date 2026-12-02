@@ -188,14 +188,24 @@ export const driveApi: DriveApi = {
         unwrapDrive(api().versions({ id: versionId }).restore.post({ workspaceId })),
     discardVersion: (workspaceId, versionId, whileCurrent) =>
         unwrapDrive(
-            api()
-                .versions({ id: versionId })
-                .delete({ workspaceId, ...(whileCurrent && { whileCurrent }) }),
+            whileCurrent
+                ? api()
+                      .versions({ id: versionId })
+                      .beneath({ currentId: whileCurrent })
+                      .delete({ workspaceId })
+                : api().versions({ id: versionId }).delete({ workspaceId }),
         ),
     share: (workspaceId, nodeId, input) =>
         unwrapDrive(
             api()
                 .nodes({ id: nodeId })
+                .shares.post({ workspaceId, ...input }),
+        ),
+    shareVersion: (workspaceId, nodeId, versionId, input) =>
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .versions({ versionId })
                 .shares.post({ workspaceId, ...input }),
         ),
     nodeShares: (workspaceId, nodeId) =>
@@ -214,6 +224,13 @@ export const driveApi: DriveApi = {
         unwrapDrive(
             api()
                 .nodes({ id: nodeId })
+                .links.post({ workspaceId, ...input }),
+        ),
+    createVersionLink: (workspaceId, nodeId, versionId, input) =>
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .versions({ versionId })
                 .links.post({ workspaceId, ...input }),
         ),
     nodeLinks: (workspaceId, nodeId) =>

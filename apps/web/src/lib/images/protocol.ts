@@ -20,6 +20,11 @@ export type ConvertInput = {
     longest: number | null;
     /* Remove location and camera details: only the colour profile is kept. */
     strip: boolean;
+    /*
+     * Refuse a moving image (`animated:<index>`) rather than keep its first frame: a photo cleaned
+     * for sharing must be all of what was there (clean-copy.ts). Absent for Convert, which says so.
+     */
+    stillOnly?: boolean;
     maxPixels: number;
     /* Each result's thumbnail: its longest side and most bytes, as the upload's own are made. */
     thumbnail: { edge: number; maxBytes: number };

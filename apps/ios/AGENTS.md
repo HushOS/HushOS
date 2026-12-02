@@ -770,6 +770,7 @@ See `docs/identity-pq-design.md`.
 - A failed run goes through `ImageConvert.stopped`: a cancel throws the clean-up's `SaveRunStopped`; a refusal stays itself, with the clean-up's words added when something saved before it may remain (`.left`), as `PdfPages.stopped` does. A lost session (`endsSession`) stays itself whatever the clean-up did, so `ConvertImagesSheet` reports it.
 - The core's iOS static library links libwebp's C, which needs `___chkstk_darwin` from compiler-rt: Xcode links it into the app; `crates/hushos-webp/build.rs` names it for the core's own dylib only.
 - Tests: `ImageConvertTests` (the shared fixtures in `e2e/fixtures/images/convert`).
+- Remove location and camera details (docs/editing-design.md, "As built: cleaned share copies"): Who can open this? (`ShareItemSheet`) offers it for what `ImageClean.plan` takes (JPEG, PNG, WebP; HEIC as JPEG, never replaced). A share or New link with it on runs `ImageClean.make` (`HushOSKit/Transfers/ImageClean.swift`) first: Convert's own `ImageConvert.produce` with `ImageClean.cleaned` (`strip`, own size, own format), then a new file "<name> (cleaned).<ext>" through `SaveRun.file` (kept with `keep()` once shared, deleted with `drop()` when the share fails), or, after the alert, a new version through `SaveRun.version` and every earlier version discarded and the list read again. Closing the sheet cancels the task, which cancels the run. Tests: `ImageCleanTests` (the real conversion over the real save path and `FakeWriter`).
 
 ### Archives
 

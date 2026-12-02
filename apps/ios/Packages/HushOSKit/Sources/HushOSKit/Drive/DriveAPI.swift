@@ -17,6 +17,11 @@ public struct DocumentKeyChanged: WordedError, Equatable, Sendable {
     public var errorDescription: String? { message }
 }
 
+/* A delete held to a version (`DELETE /versions/:id/beneath/:currentId`) that the server has no route for: nothing deleted. */
+public struct HeldDeleteUnsupported: Error, LocalizedError, Sendable {
+    public var errorDescription: String? { "This server needs updating before it can delete earlier versions safely." }
+}
+
 public enum DriveAPIError: Error, LocalizedError, Sendable {
     /* A 401: the session the request went under (`SharedKeychain.Session.tag`) is over; nil when it isn't known. */
     case notAuthenticated(session: String? = nil)
@@ -162,6 +167,12 @@ public final class DriveAPI: Sendable {
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
+            // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported`
+            // for a Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
+            if request.url?.path.contains("/beneath/") == true,
+               status == 501 || (status == 404 && body?["code"] as? String != "not-found") {
+                throw HeldDeleteUnsupported()
+            }
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }
             if status == 409, body?["code"] as? String == "key-changed" {
@@ -361,9 +372,10 @@ public final class DriveAPI: Sendable {
      */
     public func discardVersion(_ versionId: String, workspaceId: String, whileCurrent: String? = nil) async throws {
         struct Done: Decodable {}
-        var body = ["workspaceId": workspaceId]
-        if let whileCurrent { body["whileCurrent"] = whileCurrent }
-        _ = try await perform(try mutation("/versions/\(versionId)", method: "DELETE", body: body), as: Done.self)
+        // Held to a version on a route of its own, which a server from before answers 404 (HeldDeleteUnsupported): never
+        // the plain route, which that server would serve under whatever version is current.
+        let path = whileCurrent.map { "/versions/\(versionId)/beneath/\($0)" } ?? "/versions/\(versionId)"
+        _ = try await perform(try mutation(path, method: "DELETE", body: ["workspaceId": workspaceId]), as: Done.self)
     }
 
     public func restoreVersion(_ versionId: String, workspaceId: String) async throws -> NodeView {

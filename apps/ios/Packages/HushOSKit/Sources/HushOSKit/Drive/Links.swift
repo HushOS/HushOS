@@ -53,8 +53,10 @@ extension DriveAPI {
         try await performPublic(try requestPublic("/nodes/\(nodeId)/links", query: [URLQueryItem(name: "workspaceId", value: workspaceId)]), as: LinksResponse.self).links
     }
 
-    public func createLink(nodeId: String, body: [String: Any]) async throws -> LinkView {
-        try await performPublic(try mutationPublic("/nodes/\(nodeId)/links", body: body), as: LinkResponse.self).link
+    /* With `versionId`, for that version alone on its own route, as createShare: a server from before answers 404. */
+    public func createLink(nodeId: String, versionId: String? = nil, body: [String: Any]) async throws -> LinkView {
+        let path = versionId.map { "/nodes/\(nodeId)/versions/\($0)/links" } ?? "/nodes/\(nodeId)/links"
+        return try await performPublic(try mutationPublic(path, body: body), as: LinkResponse.self).link
     }
 
     public func revokeLink(_ linkId: String, workspaceId: String) async throws {
@@ -152,6 +154,12 @@ public final class PublicAPI: Sendable {
     }
 }
 
+/* A link as made: what GrantUnrecorded carries for one. */
+public struct MadeLink: Sendable {
+    public let link: LinkView
+    public let url: URL
+}
+
 extension Vault {
     /* The links the owner made for this item. */
     public func links(for item: Opened) async throws -> [LinkView] {
@@ -159,7 +167,12 @@ extension Vault {
     }
 
     /* Mints a link for an item this account holds the key of, and returns the URL to hand out. */
-    public func createLink(for item: Opened, password: String?, expiresAt: Date?) async throws -> (link: LinkView, url: URL) {
+    /*
+     * With `expectedVersionId` (a cleaned photo's), the server makes it only while that is the file's current and only
+     * readable version; a server from before refuses it outright. A link made whose note in the ledger failed throws
+     * GrantUnrecorded with the link and its URL.
+     */
+    public func createLink(for item: Opened, password: String?, expiresAt: Date?, expectedVersionId: String? = nil) async throws -> (link: LinkView, url: URL) {
         // Sharing is hidden in family folders (design 3.4): the server's list of shares there is no one's ledger.
         try refuseFamilyWrite(item.node.workspaceId)
         guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
@@ -172,11 +185,16 @@ extension Vault {
             "hasPassword": created.hasPassword, "expiresAt": NSNull(),
         ]
         if let expiresAt { body["expiresAt"] = ISO8601DateFormatter().string(from: expiresAt) }
-        let link = try await api.createLink(nodeId: item.id, body: body)
-        // The ledger is what a rotation re-seals links from; one missing from it dies at the next rotation.
-        try await updateSettings { $0.ledger.addLink(ctx.linkId, node: item.id) }
         guard let url = URL(string: try linkUrl(origin: session.origin, token: created.token, secret: created.secret)) else {
             throw DriveAPIError.server(500, "Bad link URL")
+        }
+        try Task.checkCancellation()
+        let link = try await api.createLink(nodeId: item.id, versionId: expectedVersionId, body: body)
+        // The ledger is what a rotation re-seals links from; one missing from it dies at the next rotation.
+        do {
+            try await updateSettings { $0.ledger.addLink(ctx.linkId, node: item.id) }
+        } catch {
+            throw GrantUnrecorded(granted: MadeLink(link: link, url: url), reason: error.localizedDescription)
         }
         return (link, url)
     }

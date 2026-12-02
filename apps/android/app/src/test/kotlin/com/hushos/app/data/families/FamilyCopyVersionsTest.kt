@@ -50,8 +50,8 @@ class FamilyCopyVersionsTest {
     }
 
     /* packages/db's version routes: the list, restore (a swap with the current version) and discard (an earlier one only). */
-    /* Every delete's body, as sent. */
-    private val deleteBodies = mutableListOf<JSONObject>()
+    /* Every delete's path, as sent. */
+    private val deletePaths = mutableListOf<String>()
 
     private fun versionRoutes(method: String, segments: List<String>, body: JSONObject): Pair<Int, JSONObject>? {
         val path = segments.joinToString("/")
@@ -72,12 +72,14 @@ class FamilyCopyVersionsTest {
                 node.changeSeq++
                 200 to JSONObject().put("node", node.json())
             }
-            method == "DELETE" && segments.size == 3 && path.startsWith("drive/versions/") -> {
-                deleteBodies += JSONObject(body.toString())
+            // The Versions screen's plain delete (versions/:id), or Replace and delete's held one (versions/:id/beneath/:currentId).
+            method == "DELETE" && path.startsWith("drive/versions/") && (segments.size == 3 || (segments.size == 5 && segments[3] == "beneath")) -> {
+                deletePaths += path
                 val (id, list) = earlier.entries.firstOrNull { (_, list) -> list.any { it.id == segments[2] } } ?: return 409 to JSONObject().put("code", "current")
-                // `whileCurrent`: refused in the delete's own step once another version is current (packages/db discardVersion).
+                // Held: refused in the delete's own step once another version is current (packages/db discardVersion).
                 val current = server.node(id).version?.id
-                if (body.has("whileCurrent") && body.getString("whileCurrent") != current)
+                val whileCurrent = segments.getOrNull(4)
+                if (whileCurrent != null && whileCurrent != current)
                     return 409 to JSONObject().put("code", "stale").put("message", "Someone saved a newer version, so the earlier versions were kept.")
                         .put("data", JSONObject().put("currentVersionId", current))
                 list.removeAll { it.id == segments[2] }
@@ -215,9 +217,9 @@ class FamilyCopyVersionsTest {
 
     /*
      * Replace and delete's purge in a writable family folder goes through the vault (its family write gate before each
-     * delete) and names the version the save made (`whileCurrent`); once another version is current the server refuses it
-     * as stale, which the vault passes on as such. The Versions sheet's delete names none. Fails if the purge's delete
-     * goes out without `whileCurrent`, or a stale refusal is lost.
+     * delete) and names the version the save made in the held route's path (versions/:id/beneath/:currentId); once another
+     * version is current the server refuses it as stale, which the vault passes on as such. The Versions sheet's plain
+     * delete names none. Fails if the purge's delete goes out on the plain route, or a stale refusal is lost.
      */
     @Test
     fun aPurgeDeleteNamesTheSavesVersionAndIsRefusedOnceAnotherIsCurrent() {
@@ -241,9 +243,11 @@ class FamilyCopyVersionsTest {
         // While the version named is current, it goes; the Versions sheet's delete (none named) is as before.
         vault.discardVersion(recipes, older, whileCurrent = newer)
         assertEquals(emptyList<String>(), earlier.getValue(family.fileId).map { it.id })
-        assertEquals(listOf(mine, newer), deleteBodies.map { it.getString("whileCurrent") })
+        // Held to the version named on its own route; the Versions sheet's plain delete names none.
+        assertEquals(listOf("drive/versions/${older.id}/beneath/$mine", "drive/versions/${older.id}/beneath/$newer"), deletePaths.toList())
         earlier[family.fileId] = mutableListOf(sams)
-        vault.discardVersion(recipes, vault.versions(family.fileId).single { !it.current })
-        assertTrue(!deleteBodies.last().has("whileCurrent"))
+        val plain = vault.versions(family.fileId).single { !it.current }
+        vault.discardVersion(recipes, plain)
+        assertEquals("drive/versions/${plain.id}", deletePaths.last())
     }
 }

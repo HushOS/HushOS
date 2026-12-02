@@ -35,6 +35,9 @@ open class ApiError(val status: Int, message: String, val code: String? = null, 
  */
 class KeyChangeConflict(conflict: ApiError) : ApiError(conflict.status, conflict.message ?: "", conflict.code, conflict.data)
 class NotFound(message: String) : Exception(message)
+
+/* A delete held to a version (`DELETE /versions/:id/beneath/:currentId`) that the server has no route for: nothing deleted. */
+class HeldDeleteUnsupported : Exception("This server needs updating before it can delete earlier versions safely.")
 class Unreachable : Exception("Could not reach HushOS. Check your connection.")
 
 /*
@@ -247,6 +250,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
             val body = runCatching { JSONObject(text) }.getOrNull()
             val message = body?.optString("message")
             val code = body?.optString("code")?.ifEmpty { null }
+            // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported` for a
+            // Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
+            if (connection.url.path.contains("/beneath/") && (status == 501 || (status == 404 && code != "not-found"))) throw HeldDeleteUnsupported()
             if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message)
             if (code == "bad-signature") onBadSignature()
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data"))
@@ -370,7 +376,13 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun links(nodeId: String, workspaceId: String): List<LinkView> =
         get("/nodes/$nodeId/links" + q("workspaceId" to workspaceId)).getJSONArray("links").objects().map(LinkView::from)
 
-    fun createLink(nodeId: String, body: JSONObject): LinkView = LinkView.from(write("/nodes/$nodeId/links", body).getJSONObject("link"))
+    /*
+     * With `versionId` (a cleaned photo's), for that version alone on a route of its own: refused unless it is the file's
+     * current and only readable version, and answered 404 by a server from before, which grants nothing. Never sent on the
+     * plain route, whose body that server would take without the version.
+     */
+    fun createLink(nodeId: String, body: JSONObject, versionId: String? = null): LinkView =
+        LinkView.from(write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/links" else "/nodes/$nodeId/links", body).getJSONObject("link"))
 
     /* A new password (sealed again on this device) and or end date for a link; its address stays the same. */
     fun updateLink(linkId: String, body: JSONObject): LinkView = LinkView.from(write("/links/$linkId", body, "PATCH").getJSONObject("link"))
@@ -382,8 +394,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
      */
     fun discardVersion(versionId: String, workspaceId: String, whileCurrent: String? = null) {
         val body = JSONObject().put("workspaceId", workspaceId)
-        whileCurrent?.let { body.put("whileCurrent", it) }
-        write(workspaceId, "/versions/$versionId", body, "DELETE")
+        // Held to a version on a route of its own, which a server from before answers 404 (HeldDeleteUnsupported): never
+        // the plain route, which that server would serve under whatever version is current.
+        write(workspaceId, if (whileCurrent != null) "/versions/$versionId/beneath/$whileCurrent" else "/versions/$versionId", body, "DELETE")
     }
 
     fun revokeLink(linkId: String, workspaceId: String) {
@@ -421,7 +434,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun shares(nodeId: String, workspaceId: String): List<OwnedShare> =
         get("/nodes/$nodeId/shares" + q("workspaceId" to workspaceId)).getJSONArray("shares").objects().map(OwnedShare::from)
 
-    fun createShare(nodeId: String, body: JSONObject): OwnedShare = OwnedShare.from(write("/nodes/$nodeId/shares", body).getJSONObject("share"))
+    /* With `versionId`, for that version alone on its own route, as createLink. */
+    fun createShare(nodeId: String, body: JSONObject, versionId: String? = null): OwnedShare =
+        OwnedShare.from(write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/shares" else "/nodes/$nodeId/shares", body).getJSONObject("share"))
 
     /* Replaces a live share's envelope at the node's current epoch with a suite 3 one (after this account's keys were replaced). */
     fun resealShare(shareId: String, workspaceId: String, keyEpoch: ULong, envelope: String) {

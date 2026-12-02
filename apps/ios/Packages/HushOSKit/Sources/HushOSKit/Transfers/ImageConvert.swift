@@ -52,6 +52,8 @@ public enum ImageConvert {
         case "too-many-pixels": "“\(name)” is too large to convert on this phone."
         case "too-large-source": "“\(name)” is larger than 64 MB, too large to convert here."
         case "too-large": "“\(name)” would be larger than 256 MB converted. Choose a smaller size or another format."
+        case "animated": "“\(name)” moves, and only its first frame would be kept, so it wasn’t cleaned or shared."
+        case "motion": "“\(name)” is a motion photo, and its video would be lost, so it wasn’t cleaned or shared."
         default: "“\(name)” is damaged, or isn’t an image HushOS can convert."
         }
     }
@@ -280,38 +282,10 @@ extension ImageConvert {
                 progress(index, images.count)
                 var sources: [SaveSource] = []
                 if case let .from(each) = try await vault.copySources(of: image) { sources.append(contentsOf: each) }
-                let refusal = Refusal()
-                let refusals = SessionRefusals()
                 let lease = ImagesPdf.Lease()
                 defer { lease.release() }
-                let converted: Converted
-                do {
-                    converted = try await ToolRuns.shared.run("Converting \(image.name)") { control in
-                        let reader = try ImagesPdf.blocking {
-                            do { return try await vault.toolReader(image, control: control, refusals: refusals) } catch {
-                                refusals.note(error)
-                                throw error
-                            }
-                        }
-                        let bytes = try ImagesPdf.readWhole(size: reader.size()) { offset, length in try reader.readAt(offset: offset, length: length) }
-                        do {
-                            let converted = try convert(bytes, format: format, longest: longest, strip: strip, maxPixels: maxPixels) {
-                                try control.progress()
-                            }
-                            // Waits while the process holds 512 MB of results not yet uploaded.
-                            lease.take(UInt64(converted.bytes.count),
-                                       try ToolRuns.budget.produce(bytes: UInt64(converted.bytes.count), control: control))
-                            return converted
-                        } catch let refused as Refused {
-                            let worded = ImageConvertRefused(words(code: refused.code, name: image.name))
-                            refusal.set(worded)
-                            throw worded
-                        }
-                    }
-                } catch {
-                    if let refused = refusals.refused { throw refused }
-                    if let refused = refusal.value { throw refused }
-                    throw error
+                let converted = try await produce(vault: vault, image: image, lease: lease) { bytes, check in
+                    try convert(bytes, format: format, longest: longest, strip: strip, maxPixels: maxPixels, check: check)
                 }
                 let name = imageConvertedName(source: image.name, format: format, resized: converted.size.resized)
                 saved.append(try await run.file(converted.bytes, name: name, mime: mime(format), sources: .from(sources),
@@ -325,6 +299,43 @@ extension ImageConvert {
             return saved
         } catch {
             throw stopped(error, await run.cancel())
+        }
+    }
+
+    /*
+     * One image read and converted in a tool run of its own (ToolRuns: one at a time, the watchdog
+     * over it) by `transform` (convert, as asked), its result charged to the budget through `lease`
+     * until the caller has saved it. A refusal is thrown in the person's words (ImageConvertRefused).
+     */
+    static func produce(vault: Vault, image: Opened, lease: ImagesPdf.Lease,
+                        transform: @escaping @Sendable (Data, () throws -> Void) throws -> Converted) async throws -> Converted {
+        let refusal = Refusal()
+        let refusals = SessionRefusals()
+        do {
+            return try await ToolRuns.shared.run("Converting \(image.name)") { control in
+                let reader = try ImagesPdf.blocking {
+                    do { return try await vault.toolReader(image, control: control, refusals: refusals) } catch {
+                        refusals.note(error)
+                        throw error
+                    }
+                }
+                let bytes = try ImagesPdf.readWhole(size: reader.size()) { offset, length in try reader.readAt(offset: offset, length: length) }
+                do {
+                    let converted = try transform(bytes) { try control.progress() }
+                    // Waits while the process holds 512 MB of results not yet uploaded.
+                    lease.take(UInt64(converted.bytes.count),
+                               try ToolRuns.budget.produce(bytes: UInt64(converted.bytes.count), control: control))
+                    return converted
+                } catch let refused as Refused {
+                    let worded = ImageConvertRefused(words(code: refused.code, name: image.name))
+                    refusal.set(worded)
+                    throw worded
+                }
+            }
+        } catch {
+            if let refused = refusals.refused { throw refused }
+            if let refused = refusal.value { throw refused }
+            throw error
         }
     }
 

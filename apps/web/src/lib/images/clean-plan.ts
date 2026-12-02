@@ -1,0 +1,69 @@
+import type { DriveNode } from '@hushos/drive/client';
+import { convertedName, type ConvertFormat } from './limits';
+
+/*
+ * Which images the share dialog offers Remove location and camera details for, and what the
+ * cleaned image is called (docs/editing-design.md, "As built: cleaned share copies"). Pure and
+ * light: the dialog imports it eagerly; the run (`clean-copy.ts`) loads only when it is used.
+ */
+
+export type CleanMode = 'copy' | 'replace';
+
+export type CleanPlan = {
+    /* What the cleaned image is written as: the source's own format, JPEG for HEIC. */
+    format: ConvertFormat;
+    /* Replace and delete the original is offered only where the format stays the same. */
+    replaceable: boolean;
+};
+
+const KIND_BY_MIME: Record<string, 'jpeg' | 'png' | 'webp' | 'heic'> = {
+    'image/jpeg': 'jpeg',
+    'image/jpg': 'jpeg',
+    'image/pjpeg': 'jpeg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/heic': 'heic',
+    'image/heif': 'heic',
+};
+const KIND_BY_EXTENSION: Record<string, 'jpeg' | 'png' | 'webp' | 'heic'> = {
+    jpg: 'jpeg',
+    jpeg: 'jpeg',
+    jpe: 'jpeg',
+    png: 'png',
+    webp: 'webp',
+    heic: 'heic',
+    heif: 'heic',
+};
+
+/*
+ * Whether the dialog offers Remove location and camera details for `node`, and how. Null for
+ * anything else: folders, non-images, GIF and APNG and HEIF sequences (typed as moving: the image
+ * module keeps one frame), AVIF and BMP (the browser decodes them; neither is a camera's usual
+ * format), and a file whose object is missing. A file whose type says still but whose bytes move
+ * (an animated WebP or PNG) is refused when it is read (`animated.ts`), never cleaned.
+ */
+export function cleanPlan(node: DriveNode): CleanPlan | null {
+    if (node.kind !== 'file' || !node.currentVersion || !node.parentId) return null;
+    if (node.currentVersion.objectStatus === 'missing') return null;
+    const mime = node.metadata?.mime?.toLowerCase().split(';')[0]?.trim();
+    const dot = node.name.lastIndexOf('.');
+    const extension = dot > 0 ? node.name.slice(dot + 1).toLowerCase() : '';
+    // A typed kind decides; the name only when there is none (or the browser said "some bytes").
+    const typed = mime && mime !== 'application/octet-stream';
+    const kind = typed ? KIND_BY_MIME[mime] : KIND_BY_EXTENSION[extension];
+    if (!kind) return null;
+    if (kind === 'heic') return { format: 'jpeg', replaceable: false };
+    return { format: kind, replaceable: true };
+}
+
+/* "IMG_0001.HEIC" cleaned: "IMG_0001 (cleaned).jpg"; "Beach.png": "Beach (cleaned).png". */
+export function cleanedName(source: string, format: ConvertFormat) {
+    return convertedName(sourceForCopy(source), format, false);
+}
+
+/* What the worker is told the source is called, so the result it names is the cleaned name. */
+export function sourceForCopy(source: string) {
+    const dot = source.lastIndexOf('.');
+    const base = (dot > 0 ? source.slice(0, dot) : source).trim() || 'Image';
+    return `${base} (cleaned)${dot > 0 ? source.slice(dot) : ''}`;
+}

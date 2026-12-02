@@ -87,6 +87,31 @@ public struct SharedWith: Sendable {
     public let share: ShareView
     public let trustChanged: Bool
 }
+
+/*
+ * Someone a share is about to go to, checked: their served keys are the ones the pin holds and
+ * agree with this phone's guard. Checked before anything else is done for the share (a photo
+ * cleaned or replaced first included), so a changed account stops it before anything changes.
+ */
+/*
+ * A share or link the server made whose note in the owner's sharing ledger then failed: it opens now, but a later rotation
+ * won't seal it again, so it closes then. Carries what was made, which a caller treats as granted (a cleaned copy shared
+ * this way is never deleted again).
+ */
+public struct GrantUnrecorded<Granted: Sendable>: LocalizedError, Sendable {
+    public let granted: Granted
+    public let reason: String
+    public var errorDescription: String? {
+        "It was shared, but HushOS couldn’t note it in your settings, so it could stop opening the next time its keys change. Share it again to keep it."
+    }
+}
+
+public struct CheckedGrantee: Sendable {
+    let contact: Contact
+    let publicKey: Data
+    let kem: Data
+    public let trustChanged: Bool
+}
 struct ShareCreated: Codable, Sendable { let share: ShareView }
 
 /* Where this phone stands with someone looked up by email: for Check it's Maya and the changed-account notice. */
@@ -226,8 +251,14 @@ extension DriveAPI {
         try await performPublic(try requestPublic("/nodes/\(nodeId)/shares", query: [URLQueryItem(name: "workspaceId", value: workspaceId)]), as: SharesListResponse.self).shares
     }
 
-    public func createShare(nodeId: String, body: [String: Any]) async throws -> ShareView {
-        try await performPublic(try mutationPublic("/nodes/\(nodeId)/shares", body: body), as: ShareCreated.self).share
+    /*
+     * With `versionId` (a cleaned photo's), the share is for that version alone, on a route of its own: refused unless it
+     * is the file's current and only readable version, and answered 404 by a server from before, which grants nothing.
+     * Never sent on the plain route, whose body that server would take without the version.
+     */
+    public func createShare(nodeId: String, versionId: String? = nil, body: [String: Any]) async throws -> ShareView {
+        let path = versionId.map { "/nodes/\(nodeId)/versions/\($0)/shares" } ?? "/nodes/\(nodeId)/shares"
+        return try await performPublic(try mutationPublic(path, body: body), as: ShareCreated.self).share
     }
 
     public func revokeShare(_ shareId: String, workspaceId: String) async throws {
@@ -285,25 +316,51 @@ extension Vault {
      */
     @discardableResult
     public func share(_ item: Opened, with pin: ContactPin, role: String) async throws -> SharedWith {
-        // Sharing is hidden in family folders (design 3.4): the server's list of shares there is no one's ledger.
+        // Refused in a family folder before anyone is looked up: nothing about the share leaves the phone.
         try refuseFamilyWrite(item.node.workspaceId)
-        guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        return try await share(item, to: try await checkGrantee(pin), role: role)
+    }
+
+    /* The contact's served keys checked against the pin and the guard; a changed account throws `AccountChangedError`. */
+    public func checkGrantee(_ pin: ContactPin) async throws -> CheckedGrantee {
         let contact = try await Auth.lookupContact(email: pin.email, as: session)
         guard contact.userId.lowercased() == pin.userId.lowercased() else { throw ContactError.changed }
         // Every guard write and settings save forgets the signers (moves this generation): one during the check (a legacy
         // pin made first-seen, a succession followed, a first guard entry) is a change in trust the caller refreshes for.
         let generation = signersGeneration
         let sealing = try await trustGrantee(contact, follow: true)
-        let trustChanged = signersGeneration != generation
+        return CheckedGrantee(contact: contact, publicKey: sealing.publicKey, kem: sealing.kem, trustChanged: signersGeneration != generation)
+    }
+
+    /*
+     * Shares `item` with someone already checked. With `expectedVersionId` (a cleaned photo's), the server grants it only
+     * while that is the file's current and only readable version, under the same lock every save takes; a server from
+     * before refuses it outright. A share the server made whose note in the ledger then failed throws GrantUnrecorded
+     * with the share: it was made.
+     */
+    @discardableResult
+    public func share(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
+        // Sharing is hidden in family folders (design 3.4): the server's list of shares there is no one's ledger.
+        try refuseFamilyWrite(item.node.workspaceId)
+        guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        let contact = grantee.contact
         let keys = try await identityKeys()
         let ctx = ShareContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: contact.userId, granterUserId: session.userId)
-        let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: sealing.publicKey, granteeKemPublicKey: sealing.kem)
-        let share = try await api.createShare(nodeId: item.id, body: [
+        let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: grantee.publicKey, granteeKemPublicKey: grantee.kem)
+        let body: [String: Any] = [
             "workspaceId": item.node.workspaceId, "granteeUserId": contact.userId, "role": role, "keyEpoch": item.node.keyEpoch,
             "shareEnvelope": base64urlEncode(bytes: envelope),
-        ])
-        try await updateSettings { $0.ledger.addShare(node: item.id, grantee: contact.userId) }
-        return SharedWith(share: share, trustChanged: trustChanged)
+        ]
+        // The last moment a stop can still mean nothing was granted; once sent, what the server did is what comes back.
+        try Task.checkCancellation()
+        let share = try await api.createShare(nodeId: item.id, versionId: expectedVersionId, body: body)
+        let made = SharedWith(share: share, trustChanged: grantee.trustChanged)
+        do {
+            try await updateSettings { $0.ledger.addShare(node: item.id, grantee: contact.userId) }
+        } catch {
+            throw GrantUnrecorded(granted: made, reason: error.localizedDescription)
+        }
+        return made
     }
 
     /* Out of the ledger first, so the rotation that follows never seals to them again. */

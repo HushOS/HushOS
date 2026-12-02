@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -121,10 +122,13 @@ import com.hushos.app.data.drive.LinkVault
 import com.hushos.app.data.drive.LinkView
 import com.hushos.app.data.trust.Lookup
 import com.hushos.app.data.drive.OldLink
+import com.hushos.app.data.vault.GrantUnrecorded
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.trust.OwnedShare
 import com.hushos.app.data.trust.PeopleFilter
 import com.hushos.app.data.drive.Reports
+import com.hushos.app.data.transfers.ImageClean
+import com.hushos.app.data.transfers.ImageConvertRefused
 import com.hushos.app.ui.AccessText
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
@@ -156,6 +160,7 @@ import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -201,9 +206,19 @@ fun PersonAvatar(name: String, seed: String, size: Dp = 40.dp) {
  * on its own line under the field (docs/optional-verification.md 6.3); an account that changed waits for Review, which
  * takes the sheet's place, and what it stopped runs again once Review settled it. Stopping a share never waits on Review.
  */
+/* Remove location and camera details as it stood when Share or New link was pressed: frozen then. */
+private enum class CleanChoice(val mode: ImageClean.Mode?) { OFF(null), COPY(ImageClean.Mode.COPY), REPLACE(ImageClean.Mode.REPLACE) }
+
 private sealed interface Interrupted {
-    data class Share(val pin: ContactPin, val role: String) : Interrupted
-    data class New(val email: String, val role: String) : Interrupted
+    data class Share(val pin: ContactPin, val role: String, val choice: CleanChoice) : Interrupted
+    data class New(val email: String, val role: String, val choice: CleanChoice) : Interrupted
+}
+
+/* What waits for "Replace and delete the original?": a share, someone new, or a new link. */
+private sealed interface ReplaceAct {
+    data class Share(val pin: ContactPin, val role: String) : ReplaceAct
+    data class New(val email: String, val role: String) : ReplaceAct
+    data object Link : ReplaceAct
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -230,10 +245,32 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     var settled by retain { mutableStateOf(false) }
     // People on this item whose account changed (2.4): their row says so, and their role waits.
     var changed by retain { mutableStateOf<Set<String>>(emptySet()) }
+    // Remove location and camera details (docs/editing-design.md, "As built: cleaned share copies"): a new file beside
+    // the original by default, or the original replaced once confirmed.
+    var clean by retain { mutableStateOf(false) }
+    var cleanMode by retain { mutableStateOf(ImageClean.Mode.COPY) }
+    var cleaning by remember { mutableStateOf(false) }
+    var replacing by retain { mutableStateOf<ReplaceAct?>(null) }
+    var making by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val plan = ImageClean.plan(item)
+    // The version this sheet opened for this item: what a replacement saves on top of, never one a refresh brought in.
+    val openedVersion = rememberSaveable(target.id) { item.node.currentVersion?.id ?: "" }.ifEmpty { null }
+    // Whether who has it could be read: a failed read is never taken for nobody.
+    var loadFailed by remember(target.id) { mutableStateOf(false) }
+    // One share or link at a time: every way in waits for the one under way.
+    val busy = pending != null || making || cleaning
+    fun choiceNow(): CleanChoice = when {
+        plan == null || !clean -> CleanChoice.OFF
+        plan.replaceable && cleanMode == ImageClean.Mode.REPLACE -> CleanChoice.REPLACE
+        else -> CleanChoice.COPY
+    }
     /* `people`: look the people on it up again (opening, Review); a reload after this sheet's own share or role change doesn't. */
     suspend fun load(people: Boolean = true) {
         val current = model.item(target.id) ?: target
-        shares = model.shares(current) ?: emptyList()
+        val listed = model.shares(current)
+        loadFailed = listed == null
+        shares = listed ?: emptyList()
         pins = model.contacts() ?: emptyList()
         if (people) {
             // Met here too (2.4): who on this item has an account that changed, from the keys served now (kept a minute
@@ -246,46 +283,139 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         links = model.links(current) ?: emptyList()
     }
     LaunchedEffect(target.id) { load() }
-    fun share(pin: ContactPin, asRole: String) {
+    /*
+     * What a share or a new link goes to: `source` (the item when it was pressed), or as `choice` says its cleaned copy or
+     * the original replaced, on top of the version the sheet opened. `grant` runs on it with the cleaned version, which
+     * the server holds the grant to; when it fails the copy is deleted again (whatever happens to the sheet: settleClean
+     * can't be cancelled), and one that may still be there is said. Closing the sheet cancels this scope at any step.
+     */
+    suspend fun onTarget(source: Opened, choice: CleanChoice, grant: suspend (Opened, String?) -> Unit): Opened {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        val mode = choice.mode ?: run { grant(source, null); return source }
+        val startedFrom = openedVersion ?: throw ImageConvertRefused("This file has no content yet.")
+        cleaning = true
+        val cleaned = try {
+            model.cleanForSharing(source, mode, startedFrom).getOrThrow()
+        } finally { cleaning = false }
+        try {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            grant(cleaned.item, cleaned.versionId)
+        } catch (failure: Throwable) {
+            val stopped = model.settleClean(cleaned, keep = false)
+            // A copy its clean-up couldn't remove is said, with what to do, never left unmentioned.
+            if (stopped?.cleanup == com.hushos.app.data.transfers.SaveCleanup.LEFT && failure !is kotlinx.coroutines.CancellationException)
+                throw ImageConvertRefused("${Problems.say(failure, "Couldn’t share. Check your connection and try again.")} ${stopped.message}")
+            throw failure
+        }
+        model.settleClean(cleaned, keep = true)
+        // Done once: the next share from this sheet is of the item as it is now, unless asked again.
+        clean = false; cleanMode = ImageClean.Mode.COPY
+        return cleaned.item
+    }
+    /* The sheet goes on as the copy's: its people and links are what was just made. */
+    fun becomeCopy(made: Opened) {
+        if (made.id == target.id) return
+        target = made; clean = false; cleanMode = ImageClean.Mode.COPY; chosen = null
+    }
+    fun cleanFailure(failure: Throwable, otherwise: String): String? =
+        if (failure is kotlinx.coroutines.CancellationException) null
+        else (failure as? ImageConvertRefused)?.message ?: Problems.say(failure, otherwise)
+    fun share(pin: ContactPin, asRole: String, choice: CleanChoice, confirmed: Boolean = false) {
+        if (busy) return
+        if (choice == CleanChoice.REPLACE && !confirmed) { replacing = ReplaceAct.Share(pin, asRole); return }
         pending = "share"; error = null
+        val source = model.item(target.id) ?: target
         scope.launch {
-            val current = model.item(target.id) ?: target
-            model.share(current, pin, asRole)
-                .onSuccess {
-                    model.notify("“${current.name}” shared with ${pin.displayName}")
+            var unrecorded: String? = null
+            runCatching {
+                // Checked before anything is cleaned or replaced: a changed account stops it before anything changes.
+                val checked = model.checkGrantee(pin).getOrThrow()
+                onTarget(source, choice) { current, version ->
+                    // Made, if only its note in the settings failed: what it went to is kept, the failure said after.
+                    model.share(current, checked, asRole, version).onFailure { if (it is GrantUnrecorded) unrecorded = it.message else throw it }
+                }
+            }
+                .onSuccess { shared ->
+                    model.notify("“${shared.name}” shared with ${pin.displayName}")
                     chosen = null; role = "viewer"
+                    becomeCopy(shared)
+                    unrecorded?.let { error = it }
                     // This sheet's own share: the person was just checked by it, so nobody is looked up again.
                     load(people = false); model.refreshAccess()
                 }
                 .onFailure { failure ->
-                    if (failure is AccountChanged) { interrupted = Interrupted.Share(pin, asRole); step = ContactStep.Changed(failure.change) }
-                    else error = Problems.say(failure, "Couldn’t share. Check your connection and try again.")
+                    if (failure is AccountChanged) { interrupted = Interrupted.Share(pin, asRole, choice); step = ContactStep.Changed(failure.change) }
+                    else error = cleanFailure(failure, "Couldn’t share. Check your connection and try again.")
                 }
             pending = null
         }
     }
-    /* Someone new by their email (6.3): added as Add someone adds them, and shared with, in one step. */
-    fun shareWithNew(email: String, asRole: String) {
-        pending = "share"; error = null
+    /* A link with no password and no end date, copied at once, to the item or, as asked, its cleaned copy. */
+    fun newLink(choice: CleanChoice, confirmed: Boolean = false) {
+        if (busy) return
+        if (choice == CleanChoice.REPLACE && !confirmed) { replacing = ReplaceAct.Link; return }
+        making = true; error = null
+        val source = model.item(target.id) ?: target
         scope.launch {
-            val current = model.item(target.id) ?: target
+            var url: String? = null
+            var unrecorded: String? = null
+            runCatching {
+                onTarget(source, choice) { current, version ->
+                    url = model.createLink(current, version).getOrElse { failure ->
+                        @Suppress("UNCHECKED_CAST")
+                        when (failure) {
+                            // Made, if only its note in the settings failed: kept, with its address, the failure said after.
+                            is GrantUnrecorded -> { unrecorded = failure.message; failure.granted as Pair<LinkView, String> }
+                            is kotlinx.coroutines.CancellationException -> throw failure
+                            else -> throw ImageConvertRefused("Couldn’t make a link. ${Problems.say(failure, "Check your connection and try again.")}")
+                        }
+                    }.second
+                }
+            }.onSuccess { linked ->
+                // A new link is copied at once, as before: it is what it was made for.
+                url?.let { copyToClipboard(context, "HushOS link", it) }
+                model.notify(unrecorded ?: "Link copied. Anyone with it can view “${linked.name}”.")
+                becomeCopy(linked)
+                links = model.links(model.item(target.id) ?: target) ?: emptyList()
+                model.refreshAccess()
+            }.onFailure { failure ->
+                cleanFailure(failure, "Couldn’t make a link. Check your connection and try again.")?.let { model.notify(it) }
+            }
+            making = false
+        }
+    }
+    /* Someone new by their email (6.3): added as Add someone adds them, and shared with, in one step. */
+    fun shareWithNew(email: String, asRole: String, choice: CleanChoice, confirmed: Boolean = false) {
+        if (busy) return
+        if (choice == CleanChoice.REPLACE && !confirmed) { replacing = ReplaceAct.New(email, asRole); return }
+        pending = "share"; error = null
+        val source = model.item(target.id) ?: target
+        scope.launch {
             val added = model.addContact(email).getOrElse { failure ->
                 error = Problems.say(failure, "Check the address and try again."); pending = null; return@launch
             }
             val pin = when (added) {
                 is Added.New -> added.pin
                 is Added.Already -> added.pin
-                is Added.Changed -> { interrupted = Interrupted.New(email, asRole); step = ContactStep.Changed(added.change); pending = null; return@launch }
+                is Added.Changed -> { interrupted = Interrupted.New(email, asRole, choice); step = ContactStep.Changed(added.change); pending = null; return@launch }
             }
-            model.share(current, pin, asRole)
-                .onSuccess {
+            var unrecorded: String? = null
+            runCatching {
+                val checked = model.checkGrantee(pin).getOrThrow()
+                onTarget(source, choice) { current, version ->
+                    model.share(current, checked, asRole, version).onFailure { if (it is GrantUnrecorded) unrecorded = it.message else throw it }
+                }
+            }
+                .onSuccess { shared ->
                     model.notify("Shared with ${pin.firstName}")
                     query = ""; role = "viewer"
+                    becomeCopy(shared)
+                    unrecorded?.let { error = it }
                     load(people = false); model.refreshAccess()
                 }
                 .onFailure { failure ->
-                    if (failure is AccountChanged) { interrupted = Interrupted.New(email, asRole); step = ContactStep.Changed(failure.change) }
-                    else error = Problems.say(failure, "Couldn’t share. Check your connection and try again.")
+                    if (failure is AccountChanged) { interrupted = Interrupted.New(email, asRole, choice); step = ContactStep.Changed(failure.change) }
+                    else error = cleanFailure(failure, "Couldn’t share. Check your connection and try again.")
                 }
             pending = null
         }
@@ -297,8 +427,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
             step = null; settled = false; interrupted = null
             scope.launch { load() }
             when (act) {
-                is Interrupted.Share -> share(act.pin, act.role)
-                is Interrupted.New -> shareWithNew(act.email, act.role)
+                is Interrupted.Share -> share(act.pin, act.role, act.choice)
+                is Interrupted.New -> shareWithNew(act.email, act.role, act.choice)
                 null -> Unit
             }
         }
@@ -313,6 +443,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     Sheet(onDismissRequest = dismiss, full = true) {
         Column(Modifier.fillMaxWidth().heightIn(min = 560.dp).verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S6)) {
             ShareHeader(model, state, item)
+            if (plan != null) CleanOption(item, plan, clean, cleanMode, cleaning, locked = busy, onClean = { clean = it }, onMode = { cleanMode = it })
             val picked = chosen
             if (picked == null) {
                 OutlinedTextField(
@@ -325,7 +456,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                 // Contacts as you type; someone new by their full email, added and shared with in one step: the list's first row.
                 if (typed.isNotEmpty() || pins.isEmpty()) Column(Modifier.padding(top = AlpineSpace.S1)) {
                     if (isEmail && !known) Row(
-                        Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(enabled = pending == null) { shareWithNew(typed, role) }.padding(horizontal = AlpineSpace.S4),
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(enabled = !busy) { shareWithNew(typed, role, choiceNow()) }.padding(horizontal = AlpineSpace.S4),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(Modifier.size(40.dp).background(alpine.tint, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.PersonAdd, null, tint = alpine.primary, modifier = Modifier.size(20.dp)) }
@@ -353,7 +484,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                         IconButton(onClick = { chosen = null }) { Icon(Icons.Outlined.Close, "Choose someone else") }
                     }
                     Row(Modifier.fillMaxWidth().padding(top = AlpineSpace.S2), horizontalArrangement = Arrangement.End) {
-                        Button(enabled = pending == null, onClick = { share(picked, role) }) { Text(if (pending == "share") "Sharing…" else "Share") }
+                        Button(enabled = !busy, onClick = { share(picked, role, choiceNow()) }) { Text(if (pending == "share") "Sharing…" else "Share") }
                     }
                 }
                 RoleLine(role) { role = it }
@@ -395,8 +526,37 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                 }
             }
 
-            LinksSection(model, item, links, onChanged = { scope.launch { links = model.links(model.item(target.id) ?: target) ?: emptyList(); model.refreshAccess() } })
+            LinksSection(model, item, links, making = making, busy = busy, onNew = { newLink(choiceNow()) },
+                onChanged = { scope.launch { links = model.links(model.item(target.id) ?: target) ?: emptyList(); model.refreshAccess() } })
         }
+    }
+    replacing?.let { act ->
+        // Who could already have opened or kept the original: its people, those through every folder above, and links;
+        // a lookup not answered or failed is said, never taken for nobody.
+        val above = state.access?.let { access -> everyoneAbove(model, access, item) }
+        val people = linkedMapOf<String, String>()
+        for (share in shares.orEmpty()) people.putIfAbsent(share.granteeId.lowercase(), share.granteeName.ifEmpty { share.granteeEmail })
+        for ((id, name) in above?.people.orEmpty()) people.putIfAbsent(id.lowercase(), name)
+        val known = ImageClean.alreadyOpened(people.values.toList(), linked = !links.isNullOrEmpty() || (above?.links ?: 0) > 0)
+        val answered = shares != null && links != null && above != null && above.complete && !loadFailed
+        val who = if (answered) known else listOf("HushOS couldn’t check who else could already have it.", known).filter { it.isNotEmpty() }.joinToString(" ")
+        val lost = "The original, with its location and camera details, and its earlier versions are deleted for good."
+        AlertDialog(
+            onDismissRequest = { replacing = null },
+            title = { Text("Replace “${item.name}” and delete the original?") },
+            text = { Text(if (who.isEmpty()) lost else "$lost $who") },
+            confirmButton = {
+                TextButton(onClick = {
+                    replacing = null
+                    when (act) {
+                        is ReplaceAct.Share -> share(act.pin, act.role, CleanChoice.REPLACE, confirmed = true)
+                        is ReplaceAct.New -> shareWithNew(act.email, act.role, CleanChoice.REPLACE, confirmed = true)
+                        ReplaceAct.Link -> newLink(CleanChoice.REPLACE, confirmed = true)
+                    }
+                }) { Text("Replace and delete", color = Alpine.colors.danger) }
+            },
+            dismissButton = { TextButton(onClick = { replacing = null }) { Text("Cancel") } },
+        )
     }
     person?.let { share ->
         val id = share.granteeId.lowercase()
@@ -416,6 +576,44 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                 androidx.compose.material3.FilledTonalButton(onClick = { inherited = null; target = folder }, modifier = Modifier.fillMaxWidth()) { Text("Open “${folder.name}”") }
             }
         }
+    }
+}
+
+/*
+ * Remove location and camera details, and where the format is kept, how: a new file beside the original (the default),
+ * or the original replaced and its earlier versions deleted after a confirmation. Says what the copy is called.
+ */
+@Composable
+private fun CleanOption(item: Opened, plan: ImageClean.Plan, clean: Boolean, mode: ImageClean.Mode, cleaning: Boolean, locked: Boolean,
+                        onClean: (Boolean) -> Unit, onMode: (ImageClean.Mode) -> Unit) {
+    val alpine = Alpine.colors
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(value = clean, enabled = !locked, role = Role.Switch, onValueChange = onClean)
+            .padding(horizontal = AlpineSpace.S6),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Remove location and camera details", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Switch(checked = clean, onCheckedChange = null, enabled = !locked)
+    }
+    if (clean && plan.replaceable) for ((value, label) in listOf(ImageClean.Mode.COPY to "Save as a new file", ImageClean.Mode.REPLACE to "Replace and delete the original")) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected = mode == value, enabled = !locked, role = Role.RadioButton) { onMode(value) }
+                .padding(horizontal = AlpineSpace.S6),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = mode == value, onClick = null, enabled = !locked)
+            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = AlpineSpace.S3))
+        }
+    }
+    if (clean && (!plan.replaceable || mode == ImageClean.Mode.COPY)) Text(
+        "What you share is a copy, “${ImageClean.cleanedName(item.name, plan.format)}”, beside the original.",
+        style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
+        modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S1),
+    )
+    if (cleaning) Row(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        Text("Removing location and camera details", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
+            modifier = Modifier.padding(start = AlpineSpace.S3))
     }
 }
 
@@ -594,27 +792,12 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
  * others. Each is a card: Copy link, and the rest in its menu.
  */
 @Composable
-private fun LinksSection(model: DriveViewModel, item: Opened, links: List<Pair<LinkView, String?>>?, onChanged: () -> Unit) {
+private fun LinksSection(model: DriveViewModel, item: Opened, links: List<Pair<LinkView, String?>>?, making: Boolean, busy: Boolean, onNew: () -> Unit,
+                         onChanged: () -> Unit) {
     val alpine = Alpine.colors
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var making by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
         Text("Links", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = alpine.ink, modifier = Modifier.weight(1f).semantics { heading() })
-        OutlinedButton(enabled = !making && links != null, onClick = {
-            making = true
-            scope.launch {
-                val current = model.item(item.id) ?: item
-                val made = model.createLink(current, null, null)
-                if (made != null) {
-                    // A new link is copied at once, as before: it is what it was made for.
-                    copyToClipboard(context, "HushOS link", made.second)
-                    model.notify("Link copied. Anyone with it can view “${current.name}”.")
-                    onChanged()
-                } else model.notify("Couldn’t make a link. Check your connection and try again.")
-                making = false
-            }
-        }) {
+        OutlinedButton(enabled = !making && !busy && links != null, onClick = onNew) {
             Icon(Icons.Outlined.Link, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.size(AlpineSpace.S2)); Text(if (making) "Making…" else "New link")
         }
     }

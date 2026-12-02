@@ -17,6 +17,7 @@ import { EditRefused } from './edit-apply';
 import type { Annotation, Rect } from './edit-ops';
 import { renderEdit } from './edit-render';
 import { isAnimated } from './animation';
+import { isMotionPhoto } from './motion';
 import { jpegGrid } from './jpeg-crop';
 import { hasLocation } from './location';
 import { CONVERT_MAX_BYTES, convertedName, convertSize, MIME, type ConvertFormat } from './limits';
@@ -100,6 +101,10 @@ async function convert(input: ConvertInput, context: ToolContext): Promise<Conve
         );
         // Read whole: its reader goes now, its chunks and key with it.
         source.close?.();
+        // Only one frame would come out: a moving image is refused when the caller needs all of it.
+        if (input.stillOnly && isAnimated(bytes)) throw refuse('animated');
+        // Nor is a photo with a video beside it: the picture would come out, the video wouldn't.
+        if (input.stillOnly && isMotionPhoto(bytes)) throw refuse('motion');
         const kind = sniffImage(bytes);
         let image;
         try {

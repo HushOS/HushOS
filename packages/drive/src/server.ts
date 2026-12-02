@@ -1164,10 +1164,13 @@ export async function shareNode(
         role: 'viewer' | 'editor';
         keyEpoch: number;
         shareEnvelope: string;
+        /* The version the share is for: refused (stale, naming the current one) once it isn't current. */
+        expectedVersionId?: string;
     },
 ) {
     await requireMember(userId, workspaceId);
     const result = await driveRepository.createShare({
+        expectedVersionId: input.expectedVersionId ?? null,
         workspaceId,
         nodeId,
         granterUserId: userId,
@@ -1183,6 +1186,8 @@ export async function shareNode(
             throw trashed();
         case 'stale':
             throw stale();
+        case 'version-moved':
+            throw stale({ currentVersionId: result.currentVersionId, versionMoved: true });
         case 'self':
             throw new DriveError('invalid', 'You already have access to your own files.', 409);
         case 'unsupported':
@@ -2019,6 +2024,8 @@ export async function createLink(
         secretEnvelope: string;
         hasPassword: boolean;
         expiresAt: string | null;
+        /* The version the link is for: refused (stale, naming the current one) once it isn't current. */
+        expectedVersionId?: string;
     },
 ) {
     requireMadeFor(workspaceId, [{ kind: 'link', id: input.linkId, seed: input.linkIdSeed }]);
@@ -2036,6 +2043,7 @@ export async function createLink(
         secretEnvelope: linkSecretEnvelope(input.secretEnvelope),
         hasPassword: input.hasPassword,
         expiresAt: linkExpiry(input.expiresAt) ?? null,
+        expectedVersionId: input.expectedVersionId ?? null,
     });
     switch (result.status) {
         case 'not-found':
@@ -2044,6 +2052,8 @@ export async function createLink(
             throw trashed();
         case 'stale':
             throw stale();
+        case 'version-moved':
+            throw stale({ currentVersionId: result.currentVersionId, versionMoved: true });
         case 'conflict':
             throw new DriveError('conflict', 'A link with this id already exists.', 409);
         case 'family-sharing':

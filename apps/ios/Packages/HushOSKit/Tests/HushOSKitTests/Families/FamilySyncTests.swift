@@ -1797,14 +1797,16 @@ final class FamilyServer: @unchecked Sendable {
                 tree[nodeId] = restored
                 return (200, ["node": json(restored)])
             }
-        case ("DELETE", let rest) where rest.count == 2 && rest[0] == "versions":
-            // Only an earlier version is deleted; the current one never.
+        case ("DELETE", let rest) where (rest.count == 2 || (rest.count == 4 && rest[2] == "beneath")) && rest[0] == "versions":
+            // Only an earlier version is deleted; the current one never. The Versions screen's plain delete
+            // (versions/:id), or Replace and delete's held one (versions/:id/beneath/:currentId).
             return lock.withLock {
                 guard let nodeId = earlier.first(where: { $0.value.contains { $0.id == rest[1] } })?.key, tree[nodeId]?.workspaceId == workspaceId else {
                     return (404, ["code": "not-found", "message": "This version no longer exists."])
                 }
-                // `whileCurrent`: only while that version is still the file's current one, in the same step.
-                if let whileCurrent = sent["whileCurrent"] as? String, tree[nodeId]?.currentVersion?.id != whileCurrent {
+                // Held: only while that version is still the file's current one, in the same step.
+                let whileCurrent = rest.count == 4 ? rest[3] : nil
+                if let whileCurrent, tree[nodeId]?.currentVersion?.id != whileCurrent {
                     return (409, ["code": "stale", "message": "This version is no longer current.",
                                   "data": ["currentVersionId": tree[nodeId]?.currentVersion?.id as Any]])
                 }

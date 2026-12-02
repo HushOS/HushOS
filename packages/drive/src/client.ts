@@ -385,6 +385,37 @@ export function deferChildren<T extends { id: string; parentId: string | null }>
     return nodes.filter((n) => n.parentId === null || !inWork.has(n.parentId));
 }
 
+/*
+ * How a share or link is held: `versionId` makes it for that version of the file alone (a cleaned
+ * photo, refused unless it is the file's current and only readable version, and refused outright
+ * by a server from before); `signal` stops it up to the moment the request is sent, never after.
+ */
+export type GrantOptions = { versionId?: string; signal?: AbortSignal };
+
+/*
+ * A share or link the server made whose note in the owner's sharing ledger then failed: it opens
+ * now, but a later rotation won't seal it again, so it closes then. Carries what was made, which a
+ * caller must treat as granted (a cleaned copy shared this way is never deleted again).
+ */
+export class GrantUnrecordedError<T = unknown> extends Error {
+    constructor(
+        readonly granted: T,
+        readonly reason: unknown,
+    ) {
+        super(
+            'It was shared, but HushOS couldn’t note it in your settings, so it could stop opening the next time its keys change. Share it again to keep it.',
+        );
+        this.name = 'GrantUnrecordedError';
+    }
+}
+async function recorded<T>(granted: T, note: () => Promise<void> | undefined) {
+    try {
+        await note();
+    } catch (reason) {
+        throw new GrantUnrecordedError(granted, reason);
+    }
+}
+
 export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientOptions = {}) {
     let workspace: WorkspaceView | undefined;
     let opening: Promise<{ workspaceId: string; root: NodeView; changeSeq: number }> | undefined;
@@ -1504,6 +1535,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         node: DriveNode,
         contact: { userId: string; encryptionPublicKey: string; kemPublicKey: string | null },
         role: ShareRole,
+        bound: GrantOptions = {},
     ) {
         if (!currentUserId) throw new Error('Open Drive first.');
         // Share suite 4 seals to the KEM key too; there is no sealing to X25519 alone any more.
@@ -1521,13 +1553,19 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             granteePublicKey: contact.encryptionPublicKey,
             granteeKemPublicKey: contact.kemPublicKey,
         });
-        const { share } = await api.share(ws, node.id, {
+        const input = {
             granteeUserId: contact.userId,
             role,
             keyEpoch: node.keyEpoch,
             shareEnvelope,
-        });
-        await options.ledger?.addShare(node.id, contact.userId);
+        };
+        // The last moment a stop can still mean nothing was granted; once sent, what the server did is
+        // what this resolves with.
+        bound.signal?.throwIfAborted();
+        const { share } = bound.versionId
+            ? await api.shareVersion(ws, node.id, bound.versionId, input)
+            : await api.share(ws, node.id, input);
+        await recorded(share, () => options.ledger?.addShare(node.id, contact.userId));
         return share;
     }
     async function nodeShares(node: DriveNode) {
@@ -1650,7 +1688,11 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      */
     async function createLink(
         node: DriveNode,
-        input: { password: string | null; expiresAt: string | null },
+        input: {
+            password: string | null;
+            expiresAt: string | null;
+        },
+        bound: GrantOptions = {},
     ) {
         const { id: linkId, seed: linkIdSeed } = await newId('link', node.workspaceId);
         const sealed = await rpc('driveSealLink', {
@@ -1662,7 +1704,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         });
         // The id, secret and token are sealed on this device; the server stores the
         // token only as a hash and the sealed copy it cannot open.
-        const { link } = await api.createLink(node.workspaceId, node.id, {
+        const body = {
             linkId,
             linkIdSeed,
             token: sealed.token,
@@ -1672,9 +1714,14 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             secretEnvelope: sealed.secretEnvelope,
             hasPassword: input.password !== null,
             expiresAt: input.expiresAt,
-        });
-        await options.ledger?.addLink(linkId, node.id);
-        return { link, token: sealed.token, secret: sealed.secret };
+        };
+        bound.signal?.throwIfAborted();
+        const { link } = bound.versionId
+            ? await api.createVersionLink(node.workspaceId, node.id, bound.versionId, body)
+            : await api.createLink(node.workspaceId, node.id, body);
+        const made = { link, token: sealed.token, secret: sealed.secret };
+        await recorded(made, () => options.ledger?.addLink(linkId, node.id));
+        return made;
     }
     /* The full URL of a link the owner made, from the sealed copy; null for links made before it existed. */
     async function linkUrl(node: DriveNode, link: LinkView, origin: string) {

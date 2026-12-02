@@ -641,8 +641,11 @@ final class VersionDeleteProtocol: URLProtocol {
         try await api.discardVersion("v-old", workspaceId: "ws", whileCurrent: "v-new")
         try await api.discardVersion("v-old", workspaceId: "ws")
         let sent = VersionDeleteProtocol.lock.withLock { VersionDeleteProtocol.bodies }
-        #expect(sent.map { $0["whileCurrent"] } == ["v-new", nil])
-        #expect(sent.allSatisfy { $0["method"] == "DELETE" && $0["path"]?.hasSuffix("/versions/v-old") == true && $0["workspaceId"] == "ws" })
+        // Held to the version on its own route (a server from before has none, and deletes nothing); the plain one for
+        // the Versions screen.
+        #expect(sent.map { $0["path"].map { ($0 as NSString).lastPathComponent } } == ["v-new", "v-old"])
+        #expect(sent.map { $0["path"]?.hasSuffix("/versions/v-old/beneath/v-new") } == [true, false])
+        #expect(sent.allSatisfy { $0["method"] == "DELETE" && $0["whileCurrent"] == nil && $0["workspaceId"] == "ws" })
         VersionDeleteProtocol.lock.withLock {
             VersionDeleteProtocol.status = 409
             VersionDeleteProtocol.reply = "{\"code\":\"stale\",\"message\":\"This version is no longer current.\",\"data\":{\"currentVersionId\":\"v-theirs\"}}"
@@ -778,6 +781,18 @@ final class VersionDeleteProtocol: URLProtocol {
         _ = try ImageEditing.open(try EditFixture.data("photo.webp"))
         // The shared table (edit.json `animated`): every animated file found so and, where the editor takes the kind,
         // refused with the words; every still one that it takes opens.
+        // More chunks before acTL than the walk reads: without ImageIO's count, the walk's bound must still say yes.
+        #expect(ImageEditing.isAnimated(try EditFixture.data("animated/many-chunks.png"), source: nil))
+        // A still WebP of exactly as many chunks as the walk reads, ending at the file's end, is a still; one more
+        // chunk and the walk can't tell, so it says yes.
+        func webp(chunks: Int) -> Data {
+            var body = Data("WEBP".utf8)
+            for _ in 0 ..< chunks { body += Data("JUNK".utf8) + Data([0, 0, 0, 0]) }
+            var size = UInt32(body.count).littleEndian
+            return Data("RIFF".utf8) + Data(bytes: &size, count: 4) + body
+        }
+        #expect(!ImageEditing.isAnimated(webp(chunks: ImageEditing.chunkBound), source: nil))
+        #expect(ImageEditing.isAnimated(webp(chunks: ImageEditing.chunkBound + 1), source: nil))
         let rows = EditFixture.table["animated"] as! [[String: Any]]
         #expect(rows.count >= 6)
         for row in rows {

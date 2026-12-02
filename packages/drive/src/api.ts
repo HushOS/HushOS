@@ -622,7 +622,10 @@ export interface DriveApi {
     copy(workspaceId: string, sourceNodeId: string, input: CopyInput): Promise<{ node: NodeView }>;
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;
-    /* `whileCurrent`: only while that version is the file's current one (409 `stale` otherwise). */
+    /*
+     * `whileCurrent`: only while that version is the file's current one (409 `stale` otherwise), on
+     * its own route (`/versions/:id/beneath/:currentId`), which a server from before answers 404.
+     */
     discardVersion(
         workspaceId: string,
         versionId: string,
@@ -631,7 +634,28 @@ export interface DriveApi {
     share(
         workspaceId: string,
         nodeId: string,
-        input: { granteeUserId: string; role: ShareRole; keyEpoch: number; shareEnvelope: string },
+        input: {
+            granteeUserId: string;
+            role: ShareRole;
+            keyEpoch: number;
+            shareEnvelope: string;
+        },
+    ): Promise<{ share: ShareView }>;
+    /*
+     * The same share, for one version of a file (a cleaned photo): refused (409 stale) unless that
+     * version is the file's current and only readable one. Its own route, so a server from before
+     * answers 404 and grants nothing.
+     */
+    shareVersion(
+        workspaceId: string,
+        nodeId: string,
+        versionId: string,
+        input: {
+            granteeUserId: string;
+            role: ShareRole;
+            keyEpoch: number;
+            shareEnvelope: string;
+        },
     ): Promise<{ share: ShareView }>;
     nodeShares(workspaceId: string, nodeId: string): Promise<{ shares: ShareView[] }>;
     /* Replaces a live share's envelope at the current epoch with a suite 4 one; 409 for any other suite. */
@@ -645,6 +669,23 @@ export interface DriveApi {
     createLink(
         workspaceId: string,
         nodeId: string,
+        input: {
+            linkId: string;
+            linkIdSeed: string;
+            token: string;
+            keyEpoch: number;
+            linkEnvelope: string;
+            linkSalt: string;
+            secretEnvelope: string;
+            hasPassword: boolean;
+            expiresAt: string | null;
+        },
+    ): Promise<{ link: LinkView }>;
+    /* The same link, for one version of a file, as shareVersion. */
+    createVersionLink(
+        workspaceId: string,
+        nodeId: string,
+        versionId: string,
         input: {
             linkId: string;
             linkIdSeed: string;
