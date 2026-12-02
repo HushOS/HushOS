@@ -65,7 +65,9 @@ extension Vault {
                     continue
                 }
                 first = false
-                mirror.apply(workspaceId, changes: page.changes, nextCursor: page.nextCursor)
+                guard mirror.apply(workspaceId, changes: page.changes, nextCursor: page.nextCursor) else {
+                    throw DriveAPIError.transport("HushOS is catching up with a change. Try again.")
+                }
                 arrived += page.changes
                 cursor = page.nextCursor
                 if !page.hasMore { break }
@@ -112,6 +114,7 @@ extension Vault {
         guard let ws = workspace?.workspaceId.lowercased() else { return }
         for row in rows where row.workspaceId.lowercased() == ws {
             opened[row.ref] = nil
+            catalogueParents[row.id] = row.parentId
             guard let done = try? open(row) else { continue }
             if let parent = row.parentId {
                 rememberParent(row.id, parent: parent)
@@ -166,20 +169,33 @@ extension Vault {
                 }
             }
             // The rows with the cursor they stand at, read in the mirror's turn so no refill is halfway through them.
-            var (rows, cursor) = try await withFeedTurn { (mirror.rows(workspaceId), mirror.cursor(workspaceId)) }
-            if !parentsFirst(rows).orphans.isEmpty && pulled {
+            let reached = pulled
+            func read() async throws -> (rows: [NodeView], cursor: Int) {
+                try await withFeedTurn {
+                    let rows = mirror.rows(workspaceId)
+                    cataloguePurged.formUnion(mirror.purged(workspaceId))
+                    if reached { mirror.prunePurged(workspaceId, rows: rows) }
+                    return (rows, mirror.cursor(workspaceId))
+                }
+            }
+            var (rows, cursor) = try await read()
+            if missedPage(parentsFirst(rows).orphans) && pulled {
                 // A row without its parent is a page this device missed: start over once.
                 _ = try await pullFeed(workspaceId, fromNothing: true)
-                (rows, cursor) = try await withFeedTurn { (mirror.rows(workspaceId), mirror.cursor(workspaceId)) }
+                (rows, cursor) = try await read()
             }
             // Over a catalogue already filed, what differs is owed to the next sync (`takeOwed`): its cursor is at the head by then.
             let before = catalogueFiled ? filedRows() : nil
             letGo(of: rows, at: cursor, in: workspaceId)
             catalogueChildren = [:]
-            file(parentsFirst(rows).ordered)
+            let ordered = parentsFirst(rows).ordered
+            file(ordered)
+            catalogueHeldBack = []
+            holdBack(rows, except: ordered, atHead: pulled, in: workspaceId)
             if let before { catalogueOwed.formUnion(differing(before, filedRows())) }
             catalogueState = .ready
             catalogueFiled = true
+            catalogueBehind = false
             return pulled
         } catch {
             catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic)
@@ -201,9 +217,15 @@ extension Vault {
             return await buildCatalogue() ? [] : nil
         }
         let workspaceId = try await loadWorkspace().workspaceId
-        let pulled = try await pullFeed(workspaceId)
+        let from = mirror.cursor(workspaceId)
+        let pulled: PulledFeed
+        do { pulled = try await pullFeed(workspaceId) } catch {
+            // The next pull starts past the pages that landed, and would never bring them again.
+            if mirror.cursor(workspaceId) != from { catalogueBehind = true }
+            throw error
+        }
         // A refill names no deletion: the catalogue is filed again from the mirror, and what left it is told.
-        if pulled.reset { return await rebuildCatalogue(pulled: true) }
+        if pulled.reset || catalogueBehind { return await rebuildCatalogue(pulled: true) }
         let changes = pulled.changes
         // What a build over the filed catalogue found and no sync returned yet goes with this one.
         var touched = takeOwed()
@@ -221,6 +243,7 @@ extension Vault {
                 guard let id = change.nodeId else { continue }
                 if let parent = own(id)?.node.parentId ?? parents[id] { catalogueChildren[parent]?.remove(id); touched.insert(parent) }
                 remove(id, in: workspaceId)
+                cataloguePurged.insert(id)
                 touched.insert(id)
             default: continue
             }
@@ -230,8 +253,16 @@ extension Vault {
         let batch = Set(batchRows.map(\.id))
         let (ordered, orphans) = parentsFirst(batchRows) { id in !batch.contains(id) && own(id) != nil }
         file(ordered)
+        // A folder that rows held back are or wait for (moved out of one deleted for good, or on a later page than what is
+        // inside it): those didn't change and come with no pull, so the catalogue is filed again from the mirror.
+        if ordered.contains(where: { $0.isFolder && catalogueHeldBack.contains($0.id) }) {
+            catalogueOwed.formUnion(touched)
+            return await rebuildCatalogue(pulled: true)
+        }
+        let missed = missedPage(orphans)
+        holdBack(batchRows, except: ordered, atHead: true, in: workspaceId)
         // A row under a folder this device never saw: the next build fills the gap.
-        if !orphans.isEmpty || !mirror.hasRows(workspaceId) { catalogueState = .idle }
+        if missed || !mirror.hasRows(workspaceId) { catalogueState = .idle }
         return touched
     }
 
@@ -294,6 +325,29 @@ extension Vault {
         }
     }
 
+    /*
+     * Rows the mirror keeps and the catalogue can't place: an older row of one, opened where it was
+     * before, is not answered either. One in a folder deleted for good, with the feed read to its head
+     * (`atHead`), is marked as its tombstone will (Info closes); filed again, the mark goes.
+     */
+    private func holdBack(_ rows: [NodeView], except ordered: [NodeView], atHead: Bool, in workspaceId: String) {
+        let placed = Set(ordered.map(\.id))
+        let left = Dictionary(rows.filter { !placed.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        for row in left.values {
+            catalogueHeldBack.insert(row.id)
+            if let parent = row.parentId { catalogueHeldBack.insert(parent) }
+            var missing = row.parentId
+            for _ in 0 ..< 256 { if let id = missing, let above = left[id] { missing = above.parentId } else { break } }
+            let gone = atHead && missing.map(cataloguePurged.contains) == true
+            if gone { remove(row.id, in: workspaceId) } else { opened[NodeRef(workspaceId: workspaceId, nodeId: row.id)] = nil }
+        }
+    }
+
+    /* Whether any of these rows without a parent here is a page this device missed, not what was inside a folder deleted for good. */
+    private func missedPage(_ orphans: [NodeView]) -> Bool {
+        orphans.contains { row in row.parentId.map { !cataloguePurged.contains($0) } ?? false }
+    }
+
     private func descendants(of ids: [String], except: Set<String>) -> [NodeView] {
         var out: [NodeView] = []
         var queue = ids
@@ -310,7 +364,9 @@ extension Vault {
     /* This folder's children from the catalogue, or nil when the catalogue cannot answer for it. */
     public func catalogueChildren(of folderId: String) -> [Opened]? {
         // An id a family row shared with the own drive's: the catalogue never answers for it (a family root would list the own folder).
-        guard catalogueState == .ready, !opened.isAmbiguous(folderId), own(folderId) != nil else { return nil }
+        guard catalogueState == .ready, !opened.isAmbiguous(folderId), let folder = own(folderId) else { return nil }
+        // Nor for one inside a folder confirmed gone, which keeps its rows until its own tombstones: the server says so.
+        if case .removed = standing(of: folder.ref) { return nil }
         // Only what still lives here: an id filed under a folder it has since left is not listed in it.
         return (catalogueChildren[folderId] ?? []).compactMap { own($0) }
             .filter { $0.node.trashedAt == nil && $0.node.parentId == folderId }.sorted(by: Opened.byName)
@@ -322,14 +378,26 @@ extension Vault {
     /*
      * Everything live in this workspace, for Recent, search and tags: not trashed, and no trashed
      * folder above it. Trashing a folder marks only the folder, so what is inside it is ruled out
-     * by its ancestors (the web catalogue's rule). Answers are remembered for the one call.
+     * by its ancestors (the web catalogue's rule). So is what was inside a folder confirmed gone
+     * (`removedRows`: deleted for good, or trashed here and not back from the feed yet), which keeps its
+     * rows until its own tombstones. A folder only dropped to be read again is climbed past, by where it
+     * was last seen. Answers are remembered for the one call.
      */
     public func catalogueAll() -> [Opened] {
         guard catalogueState == .ready, let ws = workspace?.workspaceId else { return [] }
         var live: [String: Bool] = [:]
         func isLive(_ item: Opened) -> Bool {
             if let known = live[item.id] { return known }
-            let value = item.node.trashedAt == nil && (item.node.parentId.flatMap { own($0) }.map(isLive) ?? true)
+            var value = item.node.trashedAt == nil
+            // Where a folder was last seen may be older than where the ones held are, and lead back here: no verdict, never a loop.
+            live[item.id] = value
+            if value {
+                switch nearest(item.node.parentId, in: ws) {
+                case .held(let folder): value = isLive(folder)
+                case .gone: value = false
+                case .unknown: break
+                }
+            }
             live[item.id] = value
             return value
         }
@@ -347,10 +415,23 @@ extension Vault {
         return Recents(found, limit: limit) { own($0)?.node.parentId ?? self.familyParent(of: $0) }
     }
 
-    /* Trashed rows, with whether their parent is trashed too; newest first, as the server lists them. */
+    /*
+     * Trashed rows, with whether their parent is trashed too; newest first, as the server lists them.
+     * One trashed by itself in a folder since deleted for good (`cataloguePurged`, not one only trashed
+     * here) can't come back, and isn't listed.
+     */
     public func catalogueTrash() -> [(item: Opened, parentTrashed: Bool)]? {
         guard catalogueState == .ready, let ws = workspace?.workspaceId else { return nil }
-        return opened.values.filter { $0.node.workspaceId == ws && $0.node.trashedAt != nil }.sorted(by: Opened.byTrashed).map { item in
+        func isPurged(_ folder: String?) -> Bool {
+            var above = folder
+            for _ in 0 ..< 256 {
+                guard !cataloguePurged.isEmpty, let id = above else { return false }
+                if cataloguePurged.contains(id) { return true }
+                above = own(id)?.node.parentId ?? catalogueParents[id]
+            }
+            return false
+        }
+        return opened.values.filter { $0.node.workspaceId == ws && $0.node.trashedAt != nil && !isPurged($0.node.parentId) }.sorted(by: Opened.byTrashed).map { item in
             (item, item.node.parentId.flatMap { own($0)?.node.trashedAt } != nil)
         }
     }

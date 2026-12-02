@@ -615,6 +615,7 @@ extension Vault {
         try await writing {
             let workspace = try await loadWorkspace()
             try await api.purge(nodeId: nodeId, workspaceId: workspace.workspaceId)
+            cataloguePurged.insert(nodeId)
             remove(nodeId, in: workspace.workspaceId)
         }
     }

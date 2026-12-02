@@ -465,6 +465,12 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - Pulls hold `Mirror.feedLock`.
 - `resync` is heeded only on a pull's first page, as the web client does. Later refill pages sit below the dropped tombstones by nature.
 - A refill carries no tombstones. So a build from a whole mirror at the head evicts (and marks gone) every cached row the mirror no longer holds.
+- A folder deleted for good hides what was inside until the server purges it, minutes later, and tombstones each item. The feed names only the folder until then.
+    - Why: an item whose folder was gone counted as live, so the files came back to Recent and search, one trashed by itself stayed in the Trash, and a launch meanwhile found rows without a parent and pulled the whole feed again.
+    - Live means no folder above is trashed or confirmed gone (`NodeCache.gone`, which a trash or purge here marks before the next sync; Info's `NodeCache.live` too). A folder only dropped to be read again is climbed past through `catalogueParents`, which the own drive's rows alone fill: `parents` holds shares' too, and their server picks those ids.
+    - The mirror remembers those folders (`Mirror.purged`) while a row here is still in one, so their contents are not taken for a missed page. The catalogue keeps its own copy (`cataloguePurged`, with every tombstone filed since). The Trash leaves out what is inside one of these, and only these: a folder only trashed here can come back, and so can an item trashed by itself in it.
+    - That copy is per vault, like the cursor: another vault may have moved the mirror on.
+    - Never drop the contents with the folder. One may have been moved out first, its row on a later page, and what is inside it never comes again. Rows that can't be placed stay in the mirror and leave memory (`holdBack`), so an older row doesn't answer for one. When a folder those rows are or wait for arrives, the catalogue goes through `rebuildCatalogue` without another request, which failing would lose what the sync has to tell.
 - Any build over an existing catalogue (a reset, a failed rebuild, rows under an unseen folder) goes through `rebuildCatalogue`, which tells Files what differs.
 
 ### Who can open what

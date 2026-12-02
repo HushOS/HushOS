@@ -196,6 +196,17 @@ public actor Vault {
     /* The catalogue holds what the server sent this session, not only what the phone had: a node missing from it is gone. */
     var cataloguePulled = false
     var catalogueChildren: [String: Set<String>] = [:]
+    /* A sync's pull broke off after pages the mirror kept and the catalogue never filed: the next one files it again from the mirror. */
+    var catalogueBehind = false
+    /*
+     * Rows the mirror keeps that the catalogue couldn't place (what was inside a folder deleted for good,
+     * until its own tombstones; what waits for a folder on a later page), with the folders they wait for.
+     */
+    var catalogueHeldBack: Set<String> = []
+    /* What this catalogue knows was deleted for good: the mirror's `purged` as it was built, and every tombstone filed since. */
+    var cataloguePurged: Set<String> = []
+    /* Where each row of the own drive was last seen, from its own rows alone (`parents` holds shares' too, whose ids their server picks). */
+    var catalogueParents: [String: String] = [:]
     /* The build in flight, so a second caller waits for it rather than returning before it is done. */
     var catalogueBuilding: Task<Bool, Never>?
     /* Which workspace a node not opened yet lives in, when the caller knows (a kept folder in a share, after a relaunch). */
@@ -640,6 +651,7 @@ public actor Vault {
         let result = Opened(node: node, metadata: metadata, nodeKey: key)
         opened[node.ref] = result
         if family { ledgerOpened.insert(node.ref) } else { ledgerOpened.remove(node.ref) }
+        if node.workspaceId == workspace?.workspaceId { catalogueParents[node.id] = node.parentId }
         removedRows.remove(node.ref)
         return result
     }
@@ -769,6 +781,7 @@ public actor Vault {
         if let parent = node.parentId, node.workspaceId == workspace?.workspaceId, catalogueState == .ready {
             catalogueChildren[parent, default: []].insert(node.id)
         }
+        if node.workspaceId == workspace?.workspaceId { catalogueParents[node.id] = node.parentId }
         return result
     }
 
@@ -804,14 +817,33 @@ public actor Vault {
         var cursor = row
         for _ in 0 ..< 256 {
             if cursor.node.trashedAt != nil { return .held }
-            guard let parentId = cursor.node.parentId else { break }
-            let parent = NodeRef(workspaceId: ref.workspaceId, nodeId: parentId)
-            if removedRows.contains(parent) { return .removed }
-            // A folder above that this process doesn't hold (above a share's root, or being read again): no verdict.
-            guard let next = opened[parent] else { break }
-            cursor = next
+            switch nearest(cursor.node.parentId, in: ref.workspaceId) {
+            case .held(let folder): cursor = folder
+            case .gone: return .removed
+            case .unknown: return .live(row)
+            }
         }
         return .live(row)
+    }
+
+    enum NearestFolder { case held(Opened), gone, unknown }
+
+    /*
+     * This folder, or the nearest one above it, that this process holds; `gone` when one is confirmed
+     * gone on the way. One of the own drive that was dropped to be read again is climbed past, by where
+     * it was last seen. `unknown` is no verdict: past the top, or above a share's root.
+     */
+    func nearest(_ folder: String?, in workspaceId: String) -> NearestFolder {
+        let isOwn = workspaceId.lowercased() == workspace?.workspaceId.lowercased()
+        var above = folder
+        for _ in 0 ..< 256 {
+            guard let id = above else { return .unknown }
+            let ref = NodeRef(workspaceId: workspaceId, nodeId: id)
+            if removedRows.contains(ref) { return .gone }
+            if let held = opened[ref] { return .held(held) }
+            above = isOwn ? catalogueParents[id] : nil
+        }
+        return .unknown
     }
 
     /* Fetches a folder's listing, opening every key along the way; all pages. */

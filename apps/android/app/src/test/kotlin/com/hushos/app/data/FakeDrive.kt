@@ -160,6 +160,10 @@ class FakeDrive : AutoCloseable {
     fun trash(id: String) = synchronized(lock) { node(id).trashedAt = "2026-10-30T00:00:00Z"; bump(node(id)) }
     /* `id` purged by another device: gone from the server, its feed included. */
     fun purgeAs(id: String) = synchronized(lock) { nodes.remove(id); Unit }
+    /* Deleted for good, by node: where its tombstone stands in the feed, and the workspace it was in. */
+    private val tombstones = LinkedHashMap<String, Pair<Int, String>>()
+    /* `id` deleted for good, its tombstone in the feed; what was inside is still served, as until the server's purge reaches it. */
+    fun bury(id: String) = synchronized(lock) { nodes.remove(id)?.let { tombstones[id] = changeSeq++ to it.workspaceId }; Unit }
     private var workListed = false
 
     class Version(
@@ -723,10 +727,14 @@ class FakeDrive : AutoCloseable {
                 changePagesLeft?.let { changePagesLeft = it - 1 }
                 val since = query.getValue("since").toInt()
                 val limit = minOf(query.getValue("limit").toInt(), changesPage ?: Int.MAX_VALUE)
-                val changed = nodes.values.filter { it.workspaceId == segments[2] && it.changeSeq > since && it.id !in missedByFeed }.sortedBy { it.changeSeq }
+                val changed = (nodes.values.filter { it.workspaceId == segments[2] && it.id !in missedByFeed }
+                    .map { it.changeSeq to JSONObject().put("kind", "node").put("changeSeq", it.changeSeq).put("node", it.json()) } +
+                    tombstones.filterValues { it.second == segments[2] }
+                        .map { (id, at) -> at.first to JSONObject().put("kind", "tombstone").put("changeSeq", at.first).put("nodeId", id).put("parentId", JSONObject.NULL) })
+                    .filter { it.first > since }.sortedBy { it.first }
                 val page = changed.take(limit)
-                ok(JSONObject().put("changes", JSONArray(page.map { JSONObject().put("kind", "node").put("changeSeq", it.changeSeq).put("node", it.json()) }))
-                    .put("nextCursor", page.maxOfOrNull { it.changeSeq } ?: since).put("hasMore", changed.size > page.size)
+                ok(JSONObject().put("changes", JSONArray(page.map { it.second }))
+                    .put("nextCursor", page.maxOfOrNull { it.first } ?: since).put("hasMore", changed.size > page.size)
                     // As the server answers a cursor older than the newest tombstone it dropped; zero is starting over already.
                     .put("resync", since in 1 until tombstonesDroppedThrough))
             }
@@ -740,6 +748,7 @@ class FakeDrive : AutoCloseable {
                 ok(JSONObject().put("node", node.json().put("currentVersion", JSONObject.NULL)))
             }
             post && at("drive", "nodes", "*", "trash") -> { trash(segments[2]); ok(JSONObject()) }
+            method == "DELETE" && at("drive", "nodes", "*") -> { bury(segments[2]); ok(JSONObject().put("purged", true)) }
             // The batch Undo: each id back where it was.
             post && at("drive", "workspaces", "*", "restore-batch") -> {
                 val ids = body.getJSONArray("nodeIds")

@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import SQLite3
 import Testing
 @testable import HushOSKit
 
@@ -13,7 +14,7 @@ import Testing
 extension OnFakeDrive {
 @Suite struct CatalogueFeedTests {
     /* A vault on the feed server with a mirror of its own, pulling `page` rows at a time. */
-    func vault(_ feed: FeedServer, page: Int = 2) async throws -> Vault {
+    func vault(_ feed: FeedServer, page: Int = 2, at file: URL = Self.newMirror()) async throws -> Vault {
         FakeDrive.current = feed.drive
         FeedServer.current = feed
         let server = feed.drive
@@ -21,10 +22,11 @@ extension OnFakeDrive {
         await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
         await vault.adopt(identity: server.identity)
         await vault.adopt(signers: try server.ownerTrusts())
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
         await vault.useMirror(try #require(Mirror(url: file)), page: page)
         return vault
     }
+
+    static func newMirror() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite") }
 
     func listed(_ vault: Vault) async -> Set<String> { Set(await vault.catalogueAll().map(\.id)) }
 
@@ -194,6 +196,331 @@ extension OnFakeDrive {
         #expect(await vault.mirroredIds(server.workspace) == feed.all)
         #expect(await listed(vault) == feed.all)
     }
+
+    /*
+     * A trashed folder deleted for good on another device: the server purges what was inside minutes
+     * later, and the feed names only the folder until then. What was inside is in no list meanwhile,
+     * the Trash included, and a launch doesn't take it for a missed page. Fails if an item whose folder
+     * is gone counts as live: the files came back to Recent and search.
+     */
+    @Test func whatWasInsideAFolderDeletedForGoodIsInNoList() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let file = Self.newMirror()
+        let vault = try await vault(feed, at: file)
+        #expect(await vault.buildCatalogue())
+
+        // G goes to the Trash by itself, then its folder B does, and A with F in it.
+        feed.trash(server.g, at: 7)
+        feed.trash(server.b, at: 8)
+        feed.trash(server.a, at: 9)
+        _ = try await vault.sync()
+        #expect(await listed(vault) == [server.root])
+        #expect(Set(try #require(await vault.catalogueTrash()).map(\.item.id)) == [server.a, server.b, server.g])
+
+        feed.bury(server.a, at: 10)
+        feed.bury(server.b, at: 11)
+        _ = try await vault.sync()
+        #expect(await vault.catalogueState == .ready)
+        #expect(await listed(vault) == [server.root])
+        #expect(try #require(await vault.catalogueTrash()).isEmpty)
+
+        // The next launch, before the server purged what was inside: one request from where the mirror stands.
+        feed.asked = []
+        let cold = try await self.vault(feed, at: file)
+        #expect(await cold.buildCatalogue())
+        #expect(feed.asked == [11])
+        #expect(await listed(cold) == [server.root])
+        #expect(try #require(await cold.catalogueTrash()).isEmpty)
+
+        // Then the server does, and nothing of it stays on this phone.
+        feed.bury(server.f, at: 12)
+        feed.bury(server.g, at: 13)
+        _ = try await cold.sync()
+        #expect(await cold.mirroredIds(server.workspace) == [server.root])
+        // Nor the folders' ids, once nothing here is in them.
+        #expect(try await self.vault(feed, at: file).buildCatalogue())
+        #expect(try #require(Mirror(url: file)).purged(server.workspace).isEmpty)
+    }
+
+    /*
+     * A file this device lists is moved into a folder on another device, and that folder is deleted for
+     * good, both before this one asks: it leaves with the folder. Fails if its older row, still under the
+     * folder it was moved from, answers for it.
+     */
+    @Test func aFileMovedIntoAFolderDeletedForGoodLeaves() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let other = try await self.vault(feed)
+        #expect(await other.buildCatalogue())
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        _ = try await other.move(server.f, to: server.b)
+        feed.show(server.f, at: 7)
+        feed.bury(server.b, at: 8)
+        _ = try await vault.sync()
+        #expect(await listed(vault) == [server.root, server.a])
+        guard case .removed = await vault.standing(of: NodeRef(workspaceId: server.workspace, nodeId: server.f)) else {
+            Issue.record("Info keeps showing it")
+            return
+        }
+    }
+
+    /*
+     * A pull breaks off between a file and its folder, which changed later and comes on the next page, and
+     * the app is opened then with no network. Fails if the sync that brings the folder leaves out the file,
+     * which no pull brings again.
+     */
+    @Test func aFileWhoseFolderComesOnALaterPageIsListedOnceItDoes() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        feed.hide([server.a, server.f])
+        let file = Self.newMirror()
+        let before = try await vault(feed, page: 1, at: file)
+        #expect(await before.buildCatalogue())
+        feed.show(server.f, at: 7)
+        feed.show(server.a, at: 8)
+        feed.failing = [feed.asked.count + 2, feed.asked.count + 3]
+        await #expect(throws: DriveAPIError.self) { try await before.sync() }
+        let vault = try await vault(feed, page: 1, at: file)
+        #expect(await !vault.buildCatalogue())
+        let touched = try #require(try await vault.sync())
+        #expect(touched.contains(server.a))
+        #expect(await listed(vault) == feed.all)
+        #expect(await vault.catalogueChildren(of: server.a)?.map(\.id) == [server.f])
+    }
+
+    /* Another process holds the database as a page lands: nothing of it is kept, and it is asked for again rather than skipped. */
+    @Test func aPageTheDiskRefusedIsAskedForAgain() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let file = Self.newMirror()
+        let vault = try await vault(feed, at: file)
+        #expect(await vault.buildCatalogue())
+        feed.bury(server.a, at: 7)
+        var other: OpaquePointer?
+        #expect(sqlite3_open(file.path, &other) == SQLITE_OK)
+        defer { sqlite3_close(other) }
+        #expect(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+        await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+        #expect(sqlite3_exec(other, "COMMIT", nil, nil, nil) == SQLITE_OK)
+
+        feed.asked = []
+        _ = try await vault.sync()
+        #expect(feed.asked == [6])
+        #expect(await listed(vault) == [server.root, server.b, server.g])
+    }
+
+    /* A file in the Trash by itself can be restored after its folder is trashed here too, so it stays listed before the next sync. */
+    @Test func aTrashedFileStaysInTheTrashWhenItsFolderIsTrashedHere() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        feed.trash(server.f, at: 7)
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        server.intercept = { method, parts, _ in
+            guard method == "POST", parts.last == "trash" else { return nil }
+            let trashed = server.nodes[server.a]!.with(trashedAt: "2026-12-01T00:00:00.000Z")
+            return (200, ["node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(trashed))])
+        }
+        try await vault.trash(server.a)
+        #expect(try #require(await vault.catalogueTrash()).map(\.item.id) == [server.f])
+    }
+
+    /*
+     * A folder this device never saw, made and deleted for good since it last asked: what was inside
+     * arrives as live rows, the folder only as its tombstone, on a later page or after a pull that broke
+     * off. None of it is listed, and nothing is pulled from the start for it.
+     */
+    @Test(arguments: [false, true]) func whatWasInsideAFolderNeverSeenIsInNoList(brokeOff: Bool) async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        feed.hide([server.a, server.f])
+        let file = Self.newMirror()
+        var vault = try await vault(feed, page: 1, at: file)
+        #expect(await vault.buildCatalogue())
+        feed.show(server.f, at: 7)
+        feed.bury(server.a, at: 8)
+        if brokeOff {
+            feed.failing = [feed.asked.count + 2]
+            await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+            vault = try await self.vault(feed, page: 1, at: file)
+            feed.asked = []
+            #expect(await vault.buildCatalogue())
+            #expect(feed.asked == [7])
+        } else {
+            _ = try await vault.sync()
+        }
+        #expect(await vault.catalogueState == .ready)
+        #expect(await listed(vault) == [server.root, server.b, server.g])
+    }
+
+    /*
+     * B, with G in it, is moved out of A on another device, A is deleted for good, and B changes again:
+     * the feed has B after A's tombstone, on another page, and G not at all, since it never changed.
+     * Both are listed, by the vault that synced and by the next launch, and after a pull that broke off
+     * between the two. Fails if A's tombstone takes what this device last saw inside it.
+     */
+    @Test(arguments: [false, true]) func aFolderMovedOutOfOneDeletedForGoodKeepsWhatIsInside(brokeOff: Bool) async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let other = try await self.vault(feed)
+        #expect(await other.buildCatalogue())
+        _ = try await other.move(server.b, to: server.a)
+        feed.show(server.b, at: 7)
+        let file = Self.newMirror()
+        var vault = try await vault(feed, page: 1, at: file)
+        #expect(await vault.buildCatalogue())
+
+        _ = try await other.move(server.b, to: server.root)
+        feed.bury(server.a, at: 9)
+        feed.show(server.b, at: 10)
+        if brokeOff {
+            // The tombstone's page lands, B's never comes; the app is closed and opened with no network, then finds it.
+            feed.failing = [feed.asked.count + 2]
+            await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+            vault = try await self.vault(feed, page: 1, at: file)
+            feed.failing = [feed.asked.count + 1]
+            await #expect(!vault.buildCatalogue())
+            #expect(await listed(vault) == [server.root])
+        }
+        let touched = try #require(try await vault.sync())
+        #expect(touched.contains(server.b))
+        let live: Set = [server.root, server.b, server.g]
+        #expect(await listed(vault) == live)
+        #expect(await vault.catalogueChildren(of: server.b)?.map(\.id) == [server.g])
+        let cold = try await self.vault(feed, at: file)
+        #expect(await cold.buildCatalogue())
+        #expect(await listed(cold) == live)
+    }
+
+    /*
+     * A sync breaks off after a page landed, and the app stays open: what the page brought is past the
+     * mirror's cursor, so the next pull doesn't. Fails if the sync after files only its own pull: a
+     * folder deleted on another device stayed listed until the app was opened again.
+     */
+    @Test func whatLandedBeforeASyncBrokeOffIsFiledByTheNext() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed, page: 1)
+        #expect(await vault.buildCatalogue())
+        feed.bury(server.a, at: 7)
+        feed.trash(server.g, at: 8)
+        feed.failing = [feed.asked.count + 2]
+        await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+
+        let touched = try #require(try await vault.sync())
+        #expect(await listed(vault) == [server.root, server.b])
+        #expect(touched.isSuperset(of: [server.a, server.g]))
+        #expect(try await vault.sync() == [])
+    }
+
+    /*
+     * The disk fills up in the middle of a page: SQLite ends the transaction there itself. Fails if
+     * anything after that is still written: the cursor would be kept on its own, past rows never kept.
+     */
+    @Test func aPageTheDiskGaveUpOnMovesNothing() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        feed.hide([server.f, server.g])
+        let file = Self.newMirror()
+        let vault = try await vault(feed, at: file)
+        #expect(await vault.buildCatalogue())
+        feed.show(server.f, at: 7)
+        feed.show(server.g, at: 8)
+        var other: OpaquePointer?
+        #expect(sqlite3_open(file.path, &other) == SQLITE_OK)
+        defer { sqlite3_close(other) }
+        let full = "CREATE TRIGGER full BEFORE INSERT ON nodes WHEN NEW.id = '\(server.f)' BEGIN SELECT RAISE(ROLLBACK, 'full'); END"
+        #expect(sqlite3_exec(other, full, nil, nil, nil) == SQLITE_OK)
+        await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+        #expect(sqlite3_exec(other, "DROP TRIGGER full", nil, nil, nil) == SQLITE_OK)
+
+        feed.asked = []
+        _ = try await vault.sync()
+        #expect(feed.asked == [3])
+        #expect(await listed(vault) == feed.all)
+    }
+
+    /*
+     * Where a folder being read again was last seen can be older than where its new parent's other rows
+     * are, and lead round to the same one. Fails (the suite crashes) if the walk follows it for ever.
+     */
+    @Test func aStalePlaceThatLeadsRoundEnds() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        _ = try await vault.move(server.a, to: server.b)
+        await vault.lastSeen(server.b, in: server.a)
+        await vault.forget(server.b)
+        #expect(await listed(vault).contains(server.f))
+    }
+
+    /* A folder dropped to be read again (a listing that failed) still hides what is inside it once the one above is deleted for good. */
+    @Test(arguments: [false, true]) func aFolderBeingReadAgainDoesNotShowWhatIsInsideOneDeletedForGood(brokeOff: Bool) async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let other = try await self.vault(feed)
+        #expect(await other.buildCatalogue())
+        _ = try await other.move(server.b, to: server.a)
+        feed.show(server.b, at: 7)
+        let vault = try await vault(feed, page: 1)
+        #expect(await vault.buildCatalogue())
+        await vault.forget(server.b)
+        #expect(await listed(vault).contains(server.g))
+
+        feed.bury(server.a, at: 8)
+        if brokeOff {
+            // The tombstone's page lands and the next doesn't: the sync after files the catalogue again from the mirror.
+            feed.show(server.root, at: 9)
+            feed.failing = [feed.asked.count + 2]
+            await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+        }
+        _ = try await vault.sync()
+        #expect(await listed(vault) == [server.root])
+        #expect(await vault.catalogueChildren(of: server.b) == nil)
+        if case .live = await vault.standing(of: NodeRef(workspaceId: server.workspace, nodeId: server.g)) { Issue.record("Info still shows it") }
+    }
+
+    /* Files keeps the id of a folder it listed: one inside a folder deleted for good answers nothing from here. */
+    @Test func aFolderInsideOneDeletedForGoodListsNothing() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        _ = try await vault.move(server.b, to: server.a)
+        #expect(await vault.catalogueChildren(of: server.b)?.map(\.id) == [server.g])
+        feed.show(server.b, at: 7)
+        feed.bury(server.a, at: 8)
+        _ = try await vault.sync()
+        #expect(await vault.catalogueChildren(of: server.b) == nil)
+    }
+
+    /* From this phone, what is inside leaves the lists as the folder does, before any sync: trashed, then deleted for good. */
+    @Test func trashingAndDeletingAFolderHereHidesWhatIsInsideBeforeTheNextSync() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        // The two routes the fake drive doesn't serve: a trash, and Delete forever.
+        server.intercept = { method, parts, _ in
+            if method == "POST", parts.last == "trash" {
+                let trashed = server.nodes[server.a]!.with(trashedAt: "2026-12-01T00:00:00.000Z")
+                return (200, ["node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(trashed))])
+            }
+            if method == "DELETE", parts.count == 4, parts[2] == "nodes" { return (200, ["purged": true]) }
+            return nil
+        }
+
+        try await vault.trash(server.a)
+        #expect(await !listed(vault).contains(server.f))
+
+        feed.trash(server.a, at: 7)
+        _ = try await vault.sync()
+        try await vault.purge(server.a)
+        #expect(await !listed(vault).contains(server.f))
+    }
 }
 }
 
@@ -203,6 +530,7 @@ extension Vault {
         feedPage = page
     }
 
+    func lastSeen(_ id: String, in folder: String) { catalogueParents[id] = folder }
     func mirroredIds(_ workspaceId: String) -> Set<String> { Set(mirror?.rows(workspaceId).map(\.id) ?? []) }
 }
 
@@ -222,6 +550,8 @@ final class FeedServer: @unchecked Sendable {
     let drive: FakeDrive
     private let lock = NSLock()
     private var seqs: [String: Int]
+    /* Nodes deleted for good whose tombstones the feed still has, at the sequence each was made. */
+    private var buried: [String: Int] = [:]
     var dropped = 0
     /* The `since` of every feed request, in order. */
     var asked: [Int] = []
@@ -243,6 +573,9 @@ final class FeedServer: @unchecked Sendable {
     var all: Set<String> { lock.withLock { Set(seqs.keys).subtracting(hidden) } }
 
     func purge(_ id: String, tombstone: Int) { lock.withLock { seqs[id] = nil; dropped = tombstone } }
+    /* `id` deleted for good, its tombstone in the feed; what was inside is still served, as until the server's purge reaches it. */
+    func bury(_ id: String, at seq: Int) { lock.withLock { seqs[id] = nil; buried[id] = seq; hidden.remove(id) } }
+    func trash(_ id: String, at seq: Int) { lock.withLock { drive.nodes[id] = drive.nodes[id]!.with(trashedAt: "2026-12-01T00:00:00.000Z"); seqs[id] = seq } }
     func hide(_ ids: Set<String>) { lock.withLock { hidden.formUnion(ids) } }
     func show(_ id: String, at seq: Int) { lock.withLock { hidden.remove(id); seqs[id] = seq } }
 
@@ -276,10 +609,14 @@ final class FeedServer: @unchecked Sendable {
         if failing.contains(number) || number > cap { return nil }
         let left = hidden.union(hideOnce)
         hideOnce = []
-        let after = seqs.filter { !left.contains($0.key) && $0.value > since }.sorted { $0.value < $1.value }
+        let after = seqs.merging(buried) { _, tombstone in tombstone }.filter { !left.contains($0.key) && $0.value > since }.sorted { $0.value < $1.value }
         let served = after.prefix(limit)
         var changes: [[String: Any]] = []
         for (id, seq) in served {
+            if buried[id] != nil {
+                changes.append(["kind": "tombstone", "changeSeq": seq, "nodeId": id, "parentId": NSNull()])
+                continue
+            }
             var node = try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.nodes[id]!)) as! [String: Any]
             node["changeSeq"] = seq
             changes.append(["kind": "node", "changeSeq": seq, "node": node])
