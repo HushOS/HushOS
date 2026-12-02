@@ -1,0 +1,79 @@
+apps/android/AGENTS.md
+  s_c60e24772e04af::t_9b4b8cfc090f0a 413
+apps/android/app/src/androidTest/kotlin/com/hushos/app/ImageEditDeviceTest.kt
+  s_c60e24772e04af::t_e887433f1869a0 208-233
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageEditing.kt
+  s_c60e24772e04af::t_3df7fcee41df65 229-230,232,234-235,239-241,243-244,246-264,266-278,288,290
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageRender.kt
+  s_c60e24772e04af::t_b9c0ba4e2378cf 331,334
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_c60e24772e04af::t_1a90da9269edc4 267,280,282,437,633-636,642-644,651-654,658-666,672,746,761,821,828,890,1042-1046
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_c60e24772e04af::t_7bfd8569d94ef7 183,185-196,392-394,799-803
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageEditingTest.kt
+  s_c60e24772e04af::t_d45c21da2e0b4a 71,78,81-83,85-87,91-97,107-110,114-115,119,121,124-125,130-133,156-162,164-167,170,172-192,201,205,221-222,224-225,243,505
+apps/android/app/src/test/kotlin/com/hushos/app/ui/viewers/ImageEditSaveTest.kt
+  s_c60e24772e04af::t_e0c8038fcf3927 13,15,48-63,66-68,100,105-106,136,138,145-146,161,163,165-166,182,186,195-196,199,212,214-220,248,250,253-254,260-263,272-281
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_1ce1ce657df5e6 277,285
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_c60e24772e04af::t_4ded4525799502 374,615,836-837,865-870,873,879,946,960,976,994,1014,1018,1026,1049,1203
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageDecisions.swift
+  s_c60e24772e04af::t_8491c40ffe0c16 6-7,15-16,22-33,55-56,58,62-63,65-66,69,72-74,77,80-81,84,87
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_c60e24772e04af::t_c422dcfa905488 303,307,577-578,580,584-586,588-603,606-609,611-618,626,633,636-637,639-640,642,644,650-652,655-657,659-660,662,673,676,679-680,682,684,686,688-690,908,915,975-978,985-995
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageDecisionsTests.swift
+  s_c60e24772e04af::t_35a74991710d24 47-49,54,77,90,102,115,120,129,135-136,138,143,146-148,150-154,164
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageEditingTests.swift
+  s_c60e24772e04af::t_69379648696afb 231-232,336-353,408-419,435,459,464,600,604-608,610-612,621-623,627-630,634-635,638,645-648,669-670,672-674,676-679,682-687,689-708,716,729,740,742-746,831,1148,1150,1156
+apps/web/src/components/drive/viewers/image-editor-more.tsx
+  s_c60e24772e04af::t_fa6259dc10dc58 15-16,27,34,55-57
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_c60e24772e04af::t_4193bc15df34d1 101,103-105,107-108,110,112,336-339,466-470,648-649,651,674,712-713,716,759-760,775-776,802,816-820,825,827,835-836,838-840,842-854,856,858-860,867,992,997-1003
+apps/web/src/lib/images/edit-render.ts
+  s_c60e24772e04af::t_855f9326d6780c 28
+apps/web/src/lib/images/edit-run.ts
+  s_c60e24772e04af::t_3d4fa088a08454 134-140,156
+apps/web/src/lib/images/edit-save.test.ts
+  s_c60e24772e04af::t_2b475be7a237bb 15,17-19,21-22,25,43-44,48,50-56,76,118-124,127,133,138-140,144-149,157-159,162-171,173-177,179-181,185-191,193-201,220-229,231-235,237-248,574-575,579
+apps/web/src/lib/images/edit-save.ts
+  s_c60e24772e04af::t_71a34891dcdfc3 26-27,29-30,33-34,36-60,63-67,69-82,106,228-230,232,234,236
+apps/web/src/lib/images/edit.test.ts
+  s_c60e24772e04af::t_ba70ac51e98f20 654-687
+apps/web/src/lib/images/engine.ts
+  s_c60e24772e04af::t_12dafc18654eb3 3,624-637
+apps/web/src/lib/images/icc.ts
+  s_c60e24772e04af::t_87503ba31faf68 1-13
+apps/web/src/lib/images/images.tool-worker.ts
+  s_c60e24772e04af::t_ddc5fb867d5886 268
+apps/web/src/lib/images/jpeg-crop.ts
+  s_c60e24772e04af::t_b0346c9a273ac4 26,207,219-221
+apps/web/src/lib/images/protocol.ts
+  s_c60e24772e04af::t_b3af82c93b306a 71-72
+apps/web/src/lib/images/who-can-open.test.ts
+  s_c60e24772e04af::t_c85da63636cdc2 2,17
+docs/editing-design.md
+  s_c60e24772e04af::t_b84c3ef48a6dfb 291,293-315
+e2e/editing-images.spec.ts
+  s_c60e24772e04af::t_b6ee84e9116523 680,691-730,732-737
+e2e/fixtures/images/edit/make_details.py
+  s_c60e24772e04af::t_43d60293fe84d3 37-39,501-528,567
+packages/drive/src/client.ts
+  s_c60e24772e04af::t_3ba23a2c4182b6 2215-2219,2541
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9d27110ec7b2e7699ecb80299180540e97b9842e",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}

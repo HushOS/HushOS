@@ -1,0 +1,48 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageCleanTests.swift
+  s_4b3e46abb25b08::t_f2cd1020c2b5b3 177-187
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageConvertTests.swift
+  s_4b3e46abb25b08::t_f2cd1020c2b5b3 188-217,231
+  s_c60e24772e04af::t_b1280a2af221d7 218-230
+apps/android/app/src/androidTest/kotlin/com/hushos/app/ImageEditDeviceTest.kt
+  s_c60e24772e04af::t_ad3c5fbdb48fb0 222,226
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_c60e24772e04af::t_1afb611b813bd3 975-976
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageConvert.swift
+  s_c60e24772e04af::t_9ebcc82234a9dd 103,195-212,221-222
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageEditingTests.swift
+  s_c60e24772e04af::t_9b8d844db847fd 338,340,349
+apps/web/src/lib/images/edit.test.ts
+  s_c60e24772e04af::t_b91731c4d11713 659,668
+apps/web/src/lib/images/icc.test.ts
+  s_c60e24772e04af::t_aa7b16507dcb87 1-35
+apps/web/src/lib/images/icc.ts
+  s_c60e24772e04af::t_efb93f6a11fd68 4-5,10-11,13-19
+docs/editing-design.md
+  s_c60e24772e04af::t_0e05195c6dd143 314-315
+e2e/fixtures/images/edit/make_details.py
+  s_c60e24772e04af::t_8ca1752f8c8a79 514-515,518-520
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e3375ab2bc8eb3809af9116bd0d5c6d137fcb10a",
+  "prompts": {},
+  "sessions": {
+    "s_4b3e46abb25b08": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23838-9af9-7942-8557-8f51b153ca3a",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
