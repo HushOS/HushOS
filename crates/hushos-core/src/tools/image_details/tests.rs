@@ -77,6 +77,25 @@ fn the_longest_kept_block_fits_a_jpeg() {
     assert!(size(&IMAGE) + size(&CAMERA) + size(&PLACE) < 65_527);
 }
 
+/// A block larger than any read (a PNG's or a WebP's may be) is never copied out of the photo, only
+/// looked at where it lies and left. (A HEIF's extents are refused before they are gathered:
+/// image_convert/tests.rs.)
+#[test]
+fn a_block_past_the_limit_is_never_copied() {
+    let tiff = [b"MM\0*".as_slice(), &vec![0; SOURCE_MAX + 1]].concat();
+    let mut webp = b"RIFF\0\0\0\0WEBPEXIF".to_vec();
+    webp.extend_from_slice(&(tiff.len() as u32).to_le_bytes());
+    webp.extend_from_slice(&tiff);
+    for photo in [wrapped(&tiff, true), webp] {
+        let block = exif_block(&photo).unwrap();
+        assert!(matches!(block, std::borrow::Cow::Borrowed(_)), "copied before its size was looked at");
+        assert!(photo.as_ptr_range().contains(&block.as_ptr()));
+        assert_eq!(image_edit_exif(photo.clone(), 4, 3), None);
+    }
+    let jpeg = wrapped(&tiff[..1000], false);
+    assert!(matches!(exif_block(&jpeg), Some(std::borrow::Cow::Borrowed(_))));
+}
+
 #[test]
 fn puts_a_block_into_each_format_as_the_web_does() {
     for row in table()["added"].as_array().unwrap() {

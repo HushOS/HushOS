@@ -1,5 +1,4 @@
-import { audience } from '@/lib/images/who-can-open';
-import { useAccessIndex, useAccessReady } from '@/components/drive/sharing/access';
+import { ownAudienceNow } from '@/components/drive/sharing/access';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DriveNode, ShareMount } from '@hushos/drive/client';
@@ -450,13 +449,10 @@ type Stop =
 
 function ByMe() {
     const queryClient = useQueryClient();
-    const { workspaceId } = useDrive();
+    const { rootId, workspaceId } = useDrive();
     // Fetched again each time the page opens: an item trashed a moment ago leaves the list,
     // without waiting for the feed's next poll.
     const mine = useQuery({ ...mySharingQueryOptions, refetchOnMount: 'always' });
-    // Who can open each item, for the image editor's confirmation: the same index the drive keeps.
-    const access = useAccessIndex(true);
-    const accessReady = useAccessReady(true);
     const [previewing, setPreviewing] = useState<DriveNode | null>(null);
     const [sharing, setSharing] = useState<DriveNode | null>(null);
     const [stopping, setStopping] = useState<Stop | null>(null);
@@ -633,15 +629,7 @@ function ByMe() {
                 onDownload={(node) => downloadNodes([node])}
                 // What this person shared is theirs to change.
                 editable={(node) => node.workspaceId === workspaceId}
-                whoCanOpen={(node) => {
-                    const chain = [node, ...driveClient.ancestorsOf(node.id)];
-                    return audience({
-                        ready: accessReady,
-                        // Whole only up to the top folder: a folder not loaded leaves it unknown.
-                        complete: chain.at(-1)!.parentId === null,
-                        entries: chain.map((item) => access.get(item.id)),
-                    });
-                }}
+                whoCanOpen={(node) => ownAudienceNow(queryClient, node, rootId)}
             />
             <ShareDialog
                 node={sharing}

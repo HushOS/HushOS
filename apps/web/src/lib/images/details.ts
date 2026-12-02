@@ -151,11 +151,14 @@ type NumberType = (typeof NUMBERS)[keyof typeof NUMBERS][number];
 
 /* A listed tag's value, checked against the list; `type` is TIFF's. */
 type Value =
-    /* Without its closing NUL; a copyright's two parts are parted by one. */
-    | { tag: number; type: typeof ASCII; text: Uint8Array }
+    /*
+     * Without its closing NUL; a copyright's two parts are parted by one. UTF8 only for one that isn't
+     * all ASCII, from a field of that type: written as ASCII, a reader would take its bytes for Latin-1.
+     */
+    | { tag: number; type: typeof ASCII | typeof UTF8; text: Uint8Array }
     /* RATIONAL and SRATIONAL as each one's numerator and denominator, in turn. */
     | { tag: number; type: NumberType; numbers: number[] }
-    /* ExifVersion's, the only one ever written. */
+    /* ExifVersion's. */
     | { tag: number; type: typeof UNDEFINED; version: string };
 
 /*
@@ -261,7 +264,6 @@ class Block {
      * nothing after it comes along.
      */
     private text(entry: Entry, most: number): Value | null {
-        // UTF-8 is written as ASCII, as everything wrote it before Exif 3.
         if (entry.type !== ASCII && entry.type !== UTF8) return null;
         const start = this.value(entry, entry.count);
         if (start === null) return null;
@@ -282,7 +284,11 @@ class Block {
         // Lines and tabs are text; any other control character isn't (the NUL between the two parts aside).
         const control = (byte: number) =>
             (byte < 32 && byte !== 0 && byte !== 9 && byte !== 10 && byte !== 13) || byte === 127;
-        return text.some(control) ? null : { tag: entry.tag, type: ASCII, text };
+        if (text.some(control)) return null;
+        // A field of Exif 3's type that is all ASCII is written as ASCII, which every reader reads; a
+        // field typed ASCII keeps its type and its bytes whatever they are, as its readers knew it.
+        const utf8 = entry.type === UTF8 && text.some((byte) => byte > 127);
+        return { tag: entry.tag, type: utf8 ? UTF8 : ASCII, text };
     }
 }
 
@@ -317,12 +323,12 @@ function readDetails(source: Uint8Array | null): PhotoDetails | null {
 
 /* A value as TIFF writes it: its count and its bytes, big-endian. */
 function packed(value: Value) {
-    if (value.type === ASCII) {
+    if ('text' in value) {
         const bytes = new Uint8Array(value.text.length + 1);
         bytes.set(value.text);
         return { count: bytes.length, bytes };
     }
-    if (value.type === UNDEFINED) {
+    if ('version' in value) {
         const bytes = Uint8Array.from(value.version, (digit) => digit.charCodeAt(0));
         return { count: bytes.length, bytes };
     }
@@ -366,9 +372,12 @@ function rebuilt(details: PhotoDetails, width: number, height: number) {
     const long = (tag: number, value: number): Value => ({ tag, type: LONG, numbers: [value] });
     // Orientation: upright, as the pixels are.
     const image: Value[] = [...details.image, { tag: 0x0112, type: SHORT, numbers: [1] }];
+    // ExifVersion: 3.0 only where a field has the type it brought.
+    const kept = [details.image, details.camera, details.place].flat();
+    const version = kept.some((value) => value.type === UTF8) ? '0300' : '0232';
     const camera: Value[] = [
         ...details.camera,
-        { tag: 0x9000, type: UNDEFINED, version: '0232' }, // ExifVersion
+        { tag: 0x9000, type: UNDEFINED, version },
         long(0xa002, width), // PixelXDimension
         long(0xa003, height), // PixelYDimension
     ];

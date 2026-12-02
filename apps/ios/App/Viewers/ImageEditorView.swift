@@ -131,6 +131,8 @@ struct ImageEditorScreen: View {
     @State private var choosingSave = false
     @State private var confirming: ImageEditing.Reason?
     @State private var confirmingShown = false
+    /* Who could already have the file being replaced, as asked for this confirmation. */
+    @State private var confirmWho: String?
     @State private var confirmAnswer: CheckedContinuation<Bool, Never>?
     @State private var stale: Stale?
     @State private var choosingStale = false
@@ -205,7 +207,7 @@ struct ImageEditorScreen: View {
             Button(EditorWords.cancel, role: .cancel) { answer(false) }
             Button(ImageEditing.confirmButton, role: .destructive) { answer(true) }
         } message: { reason in
-            Text(ImageEditing.confirmText(reason, who: sharing(of: shown).who))
+            Text(ImageEditing.confirmText(reason, who: confirmWho))
         }
         .confirmationDialog(stale?.currentVersionId == nil ? EditorWords.goneTitle : EditorWords.staleTitle,
                             isPresented: $choosingStale, titleVisibility: .visible, presenting: stale) { choice in
@@ -843,21 +845,32 @@ struct ImageEditorScreen: View {
     // MARK: Saving
 
     /*
-     * Who can open the file, for the save's question (ImageEditing.whoCanOpen): its own sharing and its folders' up to
-     * the top. A sharing index not loaded, a folder above not known here, someone else's place or a family folder is
-     * possibly shared, never private.
+     * Who can open the file a save is about to write (the one opened, or a copy made since), as the server says now, for the
+     * save's question and its confirmation (ImageEditing.whoCanOpen): its own sharing and its folders' up to the top. No
+     * answer, a folder above not known here, someone else's place or a family folder is possibly shared, never private.
      */
-    private func sharing(of file: Opened) -> (shared: Bool, who: String?) {
-        ImageEditing.whoCanOpen(file: file.id, parentOf: file.node.parentId, ownPlace: !store.isFamily(file) && store.isOwn(file),
-                                indexLoaded: store.sharingLoaded, entry: { store.sharing[$0] },
-                                parent: { id in store.known(id).map { $0.node.parentId } }, firstName: DriveStore.firstName)
+    private func sharing(of file: Opened) async -> (shared: Bool, who: String?) {
+        let ownPlace = !store.isFamily(file) && store.isOwn(file)
+        let index = ownPlace ? try? await store.vault.sharingIndex() : nil
+        return ImageEditing.whoCanOpen(file: file.id, parentOf: file.node.parentId, ownPlace: ownPlace,
+                                       indexLoaded: index != nil, entry: { index?.entries[$0] },
+                                       parent: { id in store.known(id).map { $0.node.parentId } }, firstName: DriveStore.firstName)
     }
 
     private func save() {
         guard phase == .editing, !saving, !list.frozen, edited, let target else { return }
         // The edit this save (and any question it asks) is about, frozen until it is answered.
         let frozen = list.ask()
-        let plan = saveState.plan(frozen, shared: sharing(of: target).shared)
+        guard saveState.needsAudience(frozen) else { return go(saveState.plan(frozen, shared: false)) }
+        guard let token = session.take(store.vault) else { return settled() }
+        begin {
+            let shared = await sharing(of: target).shared
+            guard stillOn(token) else { return }
+            go(saveState.plan(frozen, shared: shared))
+        }
+    }
+
+    private func go(_ plan: ImageEditing.Plan) {
         switch plan {
         case .version: begin { await saveVersion() }
         case .newFile(let mark): begin { await saveNewFile(mark: mark) }
@@ -989,6 +1002,8 @@ struct ImageEditorScreen: View {
             let from = onTopOf ?? startedFrom
             let (using, send) = saveSession.save(from: from, at: Date())
             let name = file.name
+            confirmWho = await sharing(of: listed).who
+            guard stillOn(token) else { return }
             // Through the vault, as the Versions screen deletes (its family guard before every request), each deletion
             // only while this save's version is current.
             let (saved, purge) = try await ImageSave.replace(
@@ -1000,7 +1015,7 @@ struct ImageEditorScreen: View {
             switch saved {
             case .stale(let current): showStale(current, .replace(reason))
             case .saved(let landed, let versionId):
-                landedVersion(landed, versionId: versionId, session: using, edit: edit)
+                landedVersion(landed, versionId: versionId, session: using, edit: edit, asked: true)
                 status = purge == .deleted ? ImageEditing.savedPurged
                     : purge == .unsupported ? ImageEditing.savedServerTooOld : ImageEditing.savedNotPurged
                 purgeNoticeWords = purge == .unsupported ? ImageEditing.savedServerTooOld : ImageEditing.savedNotPurged
@@ -1016,7 +1031,7 @@ struct ImageEditorScreen: View {
         }
     }
 
-    private func landedVersion(_ landed: Opened, versionId: String?, session using: SaveSession, edit: ImageEdit) {
+    private func landedVersion(_ landed: Opened, versionId: String?, session using: SaveSession, edit: ImageEdit, asked: Bool = false) {
         // The header moves to the row only when it lists the version this save published.
         marked = ImageEditing.marked(marked ?? shown, after: landed, versionId: versionId, at: destination)
         if destination?.holds(landed) == true {
@@ -1025,7 +1040,7 @@ struct ImageEditorScreen: View {
             saveSession = using.saved(versionId, at: Date())
             onSaved(landed)
         }
-        saveState.landed(edit, newFile: false)
+        saveState.landed(edit, newFile: false, asked: asked)
         revision += 1
     }
 

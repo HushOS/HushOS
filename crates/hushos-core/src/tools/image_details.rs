@@ -21,7 +21,7 @@ const ENTRIES_MAX: usize = 512;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
-    /// ASCII (or Exif 3's UTF-8), to its first NUL, no control characters; `size` is the most bytes
+    /// ASCII or Exif 3's UTF-8, to its first NUL, no control characters; `size` is the most bytes
     /// it takes written, its NUL included. A longer one is left out, never cut.
     Text,
     /// SHORT or LONG, exactly `size` of them.
@@ -147,6 +147,8 @@ const LONG: u16 = 4;
 const RATIONAL: u16 = 5;
 const UNDEFINED: u16 = 7;
 const SRATIONAL: u16 = 10;
+/// Exif 3's own type for UTF-8 text.
+const UTF8: u16 = 129;
 
 /// The EXIF an edited image carries when its details are kept: the source's (JPEG, PNG, WebP or
 /// HEIF, as `image_exif` finds it) rebuilt from the tags on the list above, with the orientation
@@ -173,12 +175,15 @@ pub(crate) fn details_of(source: &[u8], width: u32, height: u32) -> Option<Vec<u
 enum Value {
     /// Without its closing NUL; a copyright's two parts are parted by one.
     Text(Vec<u8>),
+    /// The same, not all ASCII, from a field of Exif 3's UTF-8 type, which it keeps: written as ASCII,
+    /// a reader would take its bytes for Latin-1.
+    Utf8(Vec<u8>),
     Byte(Vec<u8>),
     Short(Vec<u16>),
     Long(Vec<u32>),
     Ratio(Vec<(u32, u32)>),
     SignedRatio(Vec<(i32, i32)>),
-    /// ExifVersion's, the only one ever written.
+    /// ExifVersion's.
     Version([u8; 4]),
 }
 
@@ -187,6 +192,7 @@ impl Value {
     fn packed(&self) -> (u16, u32, Vec<u8>) {
         let (kind, count, bytes) = match self {
             Value::Text(text) => (ASCII, text.len() + 1, [text.as_slice(), &[0]].concat()),
+            Value::Utf8(text) => (UTF8, text.len() + 1, [text.as_slice(), &[0]].concat()),
             Value::Byte(bytes) => (BYTE, bytes.len(), bytes.clone()),
             Value::Short(all) => (SHORT, all.len(), all.iter().flat_map(|n| n.to_be_bytes()).collect()),
             Value::Long(all) => (LONG, all.len(), all.iter().flat_map(|n| n.to_be_bytes()).collect()),
@@ -342,8 +348,7 @@ impl<'a> Block<'a> {
     /// A text to its first NUL (a copyright to its second: the photographer's, then the editor's),
     /// so nothing after it comes along.
     fn text(&self, entry: &Entry, kept: &Kept) -> Option<Value> {
-        // ASCII, or Exif 3's UTF-8: written as ASCII, as everything wrote UTF-8 before it.
-        if !matches!(entry.kind, ASCII | 129) {
+        if !matches!(entry.kind, ASCII | UTF8) {
             return None;
         }
         let count = entry.count as usize;
@@ -360,7 +365,9 @@ impl<'a> Block<'a> {
         if text.len() >= kept.size as usize || text.iter().any(control) {
             return None;
         }
-        Some(Value::Text(text))
+        // A field of Exif 3's type that is all ASCII is written as ASCII, which every reader reads; a
+        // field typed ASCII keeps its type and its bytes whatever they are, as its readers knew it.
+        Some(if entry.kind == UTF8 && !text.is_ascii() { Value::Utf8(text) } else { Value::Text(text) })
     }
 }
 
@@ -395,7 +402,9 @@ fn read(tiff: &[u8]) -> Option<Details> {
 fn rebuilt(details: Details, width: u32, height: u32) -> Vec<u8> {
     let Details { mut image, mut camera, place } = details;
     image.push((0x0112, Value::Short(vec![1]))); // Orientation: upright, as the pixels are
-    camera.push((0x9000, Value::Version(*b"0232"))); // ExifVersion
+                                                 // ExifVersion: 3.0 only where a field has the type it brought.
+    let utf8 = image.iter().chain(&camera).chain(&place).any(|(_, value)| matches!(value, Value::Utf8(_)));
+    camera.push((0x9000, Value::Version(if utf8 { *b"0300" } else { *b"0232" })));
     camera.push((0xA002, Value::Long(vec![width]))); // PixelXDimension
     camera.push((0xA003, Value::Long(vec![height]))); // PixelYDimension
     camera.sort_by_key(|(tag, _)| *tag);

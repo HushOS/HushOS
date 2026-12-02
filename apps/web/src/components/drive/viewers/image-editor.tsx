@@ -100,7 +100,7 @@ import {
     locationLeftAfter,
     purgeEarlierVersions,
     saveOnTop,
-    saveQuestion,
+    savePlan,
     type StaleAttempt,
     whoCouldHaveIt,
     type SaveQuestion,
@@ -238,6 +238,7 @@ type Opened = {
 type Edit = { ops: EditOp[]; removeDetails: boolean };
 /* An opened image as it is: no operation, its details kept. */
 const UNEDITED: Edit = { ops: [], removeDetails: false };
+const NOBODY: WhoCanOpen = { kind: 'known', people: [], links: 0 };
 
 type SessionToken = { opening: number; account: number };
 type GuardRef = { readonly current: EditGuard };
@@ -299,8 +300,11 @@ export function ImageEditor({
     onRead: (versionId: string | null, row?: DriveNode, contentUnknown?: boolean) => void;
     /* Escape while a tool is chosen leaves the tool, not the viewer: `leave` says whether it did. */
     onEscape: (leave: () => boolean) => void;
-    /* Who could already have the original, for the confirmation; absent where the list can't tell. */
-    whoCanOpen?: WhoCanOpen | null;
+    /*
+     * Who can open a file, as things stand when it is asked: the file a save is about to write, which
+     * may be a copy made since, and never one the editor was opened on. Absent where nobody can tell.
+     */
+    whoCanOpen?: (file: DriveNode) => WhoCanOpen | Promise<WhoCanOpen | null>;
 }) {
     const queryClient = useQueryClient();
     const format = useFormatForDisplay();
@@ -377,6 +381,7 @@ export function ImageEditor({
     const [question, setQuestion] = useState<{
         reason: Exclude<SaveQuestion, null>;
         edit: Edit;
+        who: WhoCanOpen | null;
     } | null>(null);
     /* A Replace and delete whose save landed and whose purge didn't finish: said until acknowledged. */
     /* What the person is told when the original stays in the history; null while nothing is. */
@@ -386,6 +391,7 @@ export function ImageEditor({
         reason: Exclude<SaveQuestion, null>;
         onTopOf?: string;
         edit: Edit;
+        who: WhoCanOpen | null;
     } | null>(null);
     /* Someone else's version is current: what was being saved, so Save on top saves the same (`saveOnTop`). */
     const [stale, setStale] = useState<{
@@ -629,10 +635,13 @@ export function ImageEditor({
                 | { mode: 'version'; onTopOf?: string }
                 | { mode: 'file'; mark: 'none' | 'redacted' | 'no-location'; asCopy?: boolean }
                 | { mode: 'replace'; mark: 'redacted' | 'no-location'; onTopOf?: string }
-            ) & { edit?: Edit },
+            ) & { edit?: Edit; begun?: boolean },
         ) => {
             const current = opened;
-            if (!current || !size || savingNow.current || askedToLeave()) return;
+            if (!current || !size || (savingNow.current && !how.begun) || askedToLeave()) {
+                if (how.begun) endSaving(false);
+                return;
+            }
             const taken = token();
             // A confirmed save renders the edit its confirmation described, never one changed since.
             const edit = how.edit ?? { ops, removeDetails };
@@ -643,6 +652,8 @@ export function ImageEditor({
                     locationLeftAfter({
                         location: current.summary.location,
                         removeDetails: edit.removeDetails,
+                        settled: how.mode !== 'version',
+                        left: locationLeft,
                     }),
                 );
             };
@@ -658,7 +669,7 @@ export function ImageEditor({
                     : file.name;
             let landed = false;
             let purgeComplete = true;
-            beginSaving();
+            if (!how.begun) beginSaving();
             setStatus(null);
             setFailure(null);
             let rendered: Awaited<ReturnType<typeof renderImage>['result']> | null = null;
@@ -791,6 +802,7 @@ export function ImageEditor({
             size,
             ops,
             removeDetails,
+            locationLeft,
             askedToLeave,
             token,
             live,
@@ -803,22 +815,69 @@ export function ImageEditor({
         ],
     );
 
+    const audienceOf = useRef(whoCanOpen);
+    useEffect(() => {
+        audienceOf.current = whoCanOpen;
+    });
+    /*
+     * Who can open the file this save writes, asked now: after Save as a new file that is the copy,
+     * whose sharing is its own. Null when it can't be told, which is never taken for nobody.
+     */
+    const audienceNow = useCallback(async () => {
+        try {
+            return (await audienceOf.current?.(target.current.file)) ?? null;
+        } catch {
+            return null;
+        }
+    }, []);
+
     /* Save, or the question the save asks first (a redaction; a shared photo's location). */
     const requestSave = useCallback(() => {
         if (!opened || !dirty || savingNow.current || tool === 'crop') return;
+        const edit = { ops, removeDetails };
         // A HEIC saves a new JPEG beside it until there is one to write to: never a version of the HEIC.
-        if (opened.summary.kind === 'heif' && target.current.file.id === opened.file.id)
-            return void save({ mode: 'file', mark: editedMarkOf(ops) });
-        const asked = saveQuestion({
-            heic: false,
-            sinceSave: sinceSaved(ops, saved.ops),
-            removeDetails,
-            locationLeft,
-            whoCanOpen,
-        });
-        if (asked) return setQuestion({ reason: asked, edit: { ops, removeDetails } });
-        void save({ mode: 'version' });
-    }, [opened, dirty, tool, ops, removeDetails, saved.ops, locationLeft, whoCanOpen, save]);
+        const heic = opened.summary.kind === 'heif' && target.current.file.id === opened.file.id;
+        const plan = (who: WhoCanOpen | null) =>
+            savePlan({
+                heic,
+                sinceSave: sinceSaved(ops, saved.ops),
+                removeDetails,
+                locationLeft,
+                whoCanOpen: who,
+            });
+        // Who can open it decides nothing here: nothing is asked of anyone, and nobody is waited for.
+        const alone = plan(NOBODY);
+        if (alone.ask === null && plan(null).ask === null && alone.mark === plan(null).mark)
+            return void save(
+                heic ? { mode: 'file', mark: alone.mark, edit } : { mode: 'version', edit },
+            );
+        const taken = token();
+        beginSaving();
+        void (async () => {
+            const who = await audienceNow();
+            if (!live(taken)) return endSaving(false);
+            const decided = plan(who);
+            if (decided.ask) {
+                endSaving(false);
+                setQuestion({ reason: decided.ask, edit, who });
+            } else if (heic) await save({ mode: 'file', mark: decided.mark, edit, begun: true });
+            else await save({ mode: 'version', edit, begun: true });
+        })();
+    }, [
+        opened,
+        dirty,
+        tool,
+        ops,
+        removeDetails,
+        saved.ops,
+        locationLeft,
+        save,
+        token,
+        live,
+        beginSaving,
+        endSaving,
+        audienceNow,
+    ]);
 
     /*
      * A dialog owns the keyboard while it is open: no editor shortcut changes the operations under
@@ -1183,7 +1242,7 @@ export function ImageEditor({
     }
 
     const gone = stale !== null && stale.currentVersionId === null;
-    const confirmWho = whoCouldHaveIt(whoCanOpen);
+    const confirmWho = confirming && whoCouldHaveIt(confirming.who);
     return (
         <>
             {header}
@@ -1347,8 +1406,7 @@ export function ImageEditor({
                         <Button
                             variant="outline"
                             onClick={() => {
-                                if (question)
-                                    setConfirming({ reason: question.reason, edit: question.edit });
+                                if (question) setConfirming(question);
                                 setQuestion(null);
                             }}
                         >
@@ -1458,16 +1516,23 @@ export function ImageEditor({
                                     );
                                     setStale(null);
                                     // Replace and delete asks again before it deletes under their version.
-                                    if (next.how.mode === 'replace')
-                                        setConfirming({
-                                            reason:
-                                                next.how.mark === 'no-location'
-                                                    ? 'location'
-                                                    : 'redacted',
-                                            onTopOf: next.how.onTopOf,
-                                            edit: stale.edit,
+                                    if (next.how.mode === 'replace') {
+                                        const { mark, onTopOf } = next.how;
+                                        const { edit } = stale;
+                                        const taken = token();
+                                        void audienceNow().then((who) => {
+                                            if (!live(taken)) return;
+                                            setConfirming({
+                                                reason:
+                                                    mark === 'no-location'
+                                                        ? 'location'
+                                                        : 'redacted',
+                                                onTopOf,
+                                                edit,
+                                                who,
+                                            });
                                         });
-                                    else void save({ ...next.how, edit: stale.edit });
+                                    } else void save({ ...next.how, edit: stale.edit });
                                 }}
                             >
                                 {imageEditorWords.onTop}
@@ -1511,11 +1576,6 @@ function attemptOf(how: { mode: string; mark?: string }): StaleAttempt {
     return how.mode === 'replace' && (how.mark === 'redacted' || how.mark === 'no-location')
         ? { mode: 'replace', mark: how.mark }
         : { mode: 'version' };
-}
-
-/* A HEIC's first save: its new JPEG's name says why it was saved apart, when it was. */
-function editedMarkOf(ops: readonly EditOp[]) {
-    return ops.some((op) => op.op === 'redact') ? ('redacted' as const) : ('none' as const);
 }
 
 function ToolButton({

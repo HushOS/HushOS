@@ -8,6 +8,23 @@ export type WhoCanOpen =
     | { kind: 'known'; people: { id: string; name: string }[]; links: number }
     | { kind: 'others' };
 
+/* Each shared item of one's own, from everything this person shares: who has it and how many links open it. */
+export function accessIndex(mine: {
+    shares: readonly { node: { id: string }; grantee: { id: string; name: string } }[];
+    links: readonly { node: { id: string } }[];
+}) {
+    const index = new Map<string, { people: { id: string; name: string }[]; links: number }>();
+    const entry = (id: string) => {
+        let found = index.get(id);
+        if (!found) index.set(id, (found = { people: [], links: 0 }));
+        return found;
+    };
+    for (const share of mine.shares)
+        entry(share.node.id).people.push({ id: share.grantee.id, name: share.grantee.name });
+    for (const link of mine.links) entry(link.node.id).links++;
+    return index;
+}
+
 /* The people on a file and every folder above it, once each, and the links on any of them. */
 export function mergeAccess(
     entries: readonly ({ people: { id: string; name: string }[]; links: number } | undefined)[],

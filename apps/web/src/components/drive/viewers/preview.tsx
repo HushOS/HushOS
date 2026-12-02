@@ -197,7 +197,7 @@ export function Preview({
      * Who could already have opened a file (the people and links on it and the folders above it,
      * or others the list can't name): the image editor's question and confirmation say so.
      */
-    whoCanOpen?: (node: DriveNode) => WhoCanOpen | null;
+    whoCanOpen?: (node: DriveNode) => WhoCanOpen | Promise<WhoCanOpen | null>;
 }) {
     /*
      * The text editor, over the file it opened on. It stays while it has changes even if the
@@ -603,7 +603,7 @@ export function Preview({
                                         onRead={sessionCalls.onRead}
                                         onFinishing={sessionCalls.onFinishing}
                                         onEscape={sessionCalls.onEscape}
-                                        whoCanOpen={whoCanOpen?.(editing.start)}
+                                        whoCanOpen={whoCanOpen}
                                     />
                                 ) : (
                                     <TextEditor

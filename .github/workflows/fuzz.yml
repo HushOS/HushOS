@@ -13,7 +13,10 @@ on:
             - e2e/fixtures/archives/**
             - apps/web/src/lib/images/heif*.ts
             - apps/web/src/lib/images/differential.ts
+            - apps/web/src/lib/images/details.ts
+            - apps/web/src/lib/images/location.ts
             - e2e/fixtures/images/convert/**
+            - e2e/fixtures/images/edit/**
             - .github/workflows/fuzz.yml
     schedule:
         # Nightly, at an hour nothing else runs.
@@ -66,7 +69,7 @@ jobs:
                           continue
                       fi
                       case "$file" in
-                          packages/crypto/* | crates/* | apps/web/src/lib/archives/* | e2e/fixtures/archives/* | apps/web/src/lib/images/heif*.ts | apps/web/src/lib/images/differential.ts | e2e/fixtures/images/convert/* | .github/workflows/fuzz.yml) fuzz=true ;;
+                          packages/crypto/* | crates/* | apps/web/src/lib/archives/* | e2e/fixtures/archives/* | apps/web/src/lib/images/heif*.ts | apps/web/src/lib/images/differential.ts | apps/web/src/lib/images/details.ts | apps/web/src/lib/images/location.ts | e2e/fixtures/images/convert/* | e2e/fixtures/images/edit/* | .github/workflows/fuzz.yml) fuzz=true ;;
                       esac
                   done < "$RUNNER_TEMP/files"
                   echo "fuzz=$fuzz" >> "$GITHUB_OUTPUT"

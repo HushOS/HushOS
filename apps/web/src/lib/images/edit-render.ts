@@ -1,4 +1,5 @@
 import { addExif, keptExif } from './details';
+import { RESULT_MAX_BYTES } from '@/lib/tools/protocol';
 import { EditRefused, engineOperations, onlyCrop, type DrawText } from './edit-apply';
 import { editSize, type EditOp } from './edit-ops';
 import { ImageRefused, openBytes, type Opened, type Vips } from './engine';
@@ -27,11 +28,23 @@ export type EditRender = {
     format: ConvertFormat;
     maxPixels: number;
     thumbnail: { edge: number; maxBytes: number };
+    /* The most the finished file may be, its details included (a tool run's result by default). */
+    maxBytes?: number;
 };
 
 export function renderEdit(
     vips: Vips,
-    { image, bytes, exif, ops, removeDetails, format, maxPixels, thumbnail: thumb }: EditRender,
+    {
+        image,
+        bytes,
+        exif,
+        ops,
+        removeDetails,
+        format,
+        maxPixels,
+        thumbnail: thumb,
+        maxBytes = RESULT_MAX_BYTES,
+    }: EditRender,
     drawText?: DrawText,
     onProgress?: (fraction: number) => void,
 ) {
@@ -42,6 +55,7 @@ export function renderEdit(
         const out = details ? addExif(made, details) : made;
         // Never saved without what the person was told is kept.
         if (!out) throw new EditRefused('invalid');
+        if (out.byteLength > maxBytes) throw new ImageRefused('too-large');
         return out;
     };
     // Nothing drawn, turned or resized: a crop, or the whole photo.
@@ -71,7 +85,7 @@ export function renderEdit(
         }
     }
     image.apply(engineOperations(ops, image.upright, drawText));
-    const made = image.encode({ format, metadata: 'profile-only' }, onProgress);
+    const made = image.encode({ format, metadata: 'profile-only', maxBytes }, onProgress);
     const small = image.thumbnail(thumb.edge, thumb.maxBytes);
     return { made: finished(made), thumbnail: small, lossless: false, size };
 }

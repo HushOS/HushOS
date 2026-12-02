@@ -227,10 +227,11 @@ object ImageEditing {
 
     /*
      * What this editing session has saved: the edit as last saved (the image as opened before the first save), and
-     * whether a save that removes the details still has the location question to settle (`locationLeft`): at the opening,
-     * when the photo has a location; after a save that kept the details, again (the version it made shows it); after one
-     * that removed them, no more. `after`: a save of `edit` that counts (one that landed where the editor writes from then
-     * on).
+     * whether an earlier version of the file written may still show the location, with nobody asked about it
+     * (`locationLeft`): at the opening, when the photo has one; after a save that kept the details, always (the version it
+     * made shows it). A save that removed them settles it when it was asked about, or made a new file (`settled`); a plain
+     * version leaves it as it was, since the file may be shared before the next save. `after`: a save of `edit` that counts
+     * (one that landed where the editor writes from then on).
      */
     data class SaveRecord(val hasLocation: Boolean, val edit: PictureEdit = PictureEdit(), val locationLeft: Boolean = hasLocation) {
         /* The operations after the longest start `now` shares with the list as last saved: what this session hasn't saved. */
@@ -242,19 +243,26 @@ object ImageEditing {
         }
 
         /* A save that doesn't count (a new file that couldn't be found again where the editor writes) changes nothing. */
-        fun after(saved: PictureEdit, counts: Boolean): SaveRecord =
-            if (counts) SaveRecord(hasLocation, saved, hasLocation && !saved.removeDetails) else this
+        fun after(saved: PictureEdit, counts: Boolean, settled: Boolean): SaveRecord =
+            if (counts) SaveRecord(hasLocation, saved, hasLocation && (!saved.removeDetails || (locationLeft && !settled))) else this
     }
 
     /*
-     * The save an edit gets, as the web's saveQuestion decides it. While the editor writes to a HEIC: always a new JPEG
-     * beside it, never asked, marked "(redacted)" when it holds a redaction. Otherwise a redaction recorded since this
+     * The save an edit gets, as the web's savePlan decides it. `shared`: the file this save writes, as things stand now.
+     * While the editor writes to a HEIC: always a new JPEG beside it, never asked, whose name says what a question would be
+     * about ("(redacted)", "(no location)"). Otherwise a redaction recorded since this
      * session's last save asks (the version that save left in the history doesn't have it; one already saved is in the
      * file); a shared photo's location asks only of a save that removes it while an earlier version still shows it; anything
      * else is a new version.
      */
     fun mode(writing: Kind, edit: PictureEdit, saved: SaveRecord, shared: Boolean): SaveMode = when {
-        writing == Kind.HEIC -> SaveMode.NewFile(if (imageEditRedacts(edit.operations)) EditedMark.REDACTED else EditedMark.NONE)
+        writing == Kind.HEIC -> SaveMode.NewFile(
+            when {
+                imageEditRedacts(edit.operations) -> EditedMark.REDACTED
+                edit.removeDetails && saved.locationLeft && shared -> EditedMark.NO_LOCATION
+                else -> EditedMark.NONE
+            },
+        )
         imageEditRedacts(saved.since(edit.operations)) -> SaveMode.Ask(EditedMark.REDACTED)
         edit.removeDetails && saved.locationLeft && shared -> SaveMode.Ask(EditedMark.NO_LOCATION)
         else -> SaveMode.Version
@@ -271,7 +279,8 @@ object ImageEditing {
         data object Version : Plan
         data class NewFile(val mark: EditedMark) : Plan
         /* A new version, then every earlier version deleted: only once the deletion was confirmed. */
-        data object ReplaceAndPurge : Plan
+        /* `mark`: what the person confirmed removing, for the name of a copy saved instead. */
+        data class ReplaceAndPurge(val mark: EditedMark) : Plan
     }
 
     /*
@@ -284,7 +293,7 @@ object ImageEditing {
         is SaveMode.Ask -> when (answer) {
             null, Answer.CANCEL -> null
             Answer.NEW_FILE -> Plan.NewFile(mode.mark)
-            Answer.REPLACE -> if (confirmed) Plan.ReplaceAndPurge else null
+            Answer.REPLACE -> if (confirmed) Plan.ReplaceAndPurge(mode.mark) else null
         }
     }
 

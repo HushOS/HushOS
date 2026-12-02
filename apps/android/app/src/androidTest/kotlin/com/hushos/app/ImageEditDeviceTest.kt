@@ -247,6 +247,28 @@ class ImageEditDeviceTest {
         }
     }
 
+    /*
+     * The bound is the finished file's, its details included: at exactly its size it is made, a byte under it is refused
+     * though the picture alone fits. Fails if only the encoder's bytes are counted.
+     */
+    @Test
+    fun theLimitCountsTheDetails() {
+        for (name in listOf("camera.jpg", "camera.png", "camera.webp")) {
+            val source = source("details/$name")
+            fun made(limit: Long, removeDetails: Boolean = false) =
+                ImageRender.render(source, PictureEdit(listOf(ImageEditOp.Flip(true)), removeDetails), 100_000_000L, limit).bytes.size.toLong()
+            val size = made(256L shl 20)
+            assertEquals(name, size, made(size))
+            assertTrue(name, made(256L shl 20, removeDetails = true) < size - 1)
+            try {
+                made(size - 1)
+                fail("$name past the limit")
+            } catch (refused: ImageRender.Refused) {
+                assertEquals(name, "too-large-here", refused.code)
+            }
+        }
+    }
+
     /* A HEIC's new JPEG keeps the HEIC's date, camera and place. Fails if only a JPEG's own EXIF were read. */
     @Test
     fun aHeicsJpegKeepsItsDetails() {

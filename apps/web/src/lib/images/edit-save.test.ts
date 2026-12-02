@@ -16,7 +16,7 @@ import {
     locationLeftAfter,
     purgeEarlierVersions,
     saveOnTop,
-    saveQuestion,
+    savePlan,
     whoCouldHaveIt,
     type VersionsClient,
 } from './edit-save';
@@ -34,56 +34,43 @@ const turn: EditOp = { op: 'rotate', turns: 1 };
 const own = mergeAccess([]);
 const sam = mergeAccess([{ people: [{ id: 'u1', name: 'Sam Lee' }], links: 0 }]);
 
+type Asked = Parameters<typeof savePlan>[0];
+const ask = (edit: Partial<Asked>) =>
+    savePlan({
+        heic: false,
+        sinceSave: [turn],
+        removeDetails: false,
+        locationLeft: false,
+        whoCanOpen: own,
+        ...edit,
+    });
+
 describe('the question a save asks first', () => {
     test('a redaction asks, at the first save and at any later one that adds one', () => {
-        const ask = (sinceSave: EditOp[], removeDetails = false) =>
-            saveQuestion({
-                heic: false,
-                sinceSave,
-                removeDetails,
-                locationLeft: false,
-                whoCanOpen: own,
-            });
-        expect(ask([turn, redact])).toBe('redacted');
+        expect(ask({ sinceSave: [turn, redact] }).ask).toBe('redacted');
         // The version the last save left in the history doesn't have this redaction.
-        expect(ask([redact])).toBe('redacted');
-        expect(ask([redact], true)).toBe('redacted');
-        expect(ask([turn])).toBeNull();
-        expect(ask([turn], true)).toBeNull();
+        expect(ask({ sinceSave: [redact] }).ask).toBe('redacted');
+        expect(ask({ sinceSave: [redact], removeDetails: true, locationLeft: true }).ask).toBe(
+            'redacted',
+        );
+        expect(ask({}).ask).toBeNull();
+        expect(ask({ removeDetails: true }).ask).toBeNull();
     });
 
     test('a shared photo’s location asks only of a save that removes it', () => {
-        const ask = (
-            locationLeft: boolean,
-            whoCanOpen: Parameters<typeof saveQuestion>[0]['whoCanOpen'],
-            removeDetails = true,
-        ) =>
-            saveQuestion({
-                heic: false,
-                sinceSave: [turn],
-                removeDetails,
-                locationLeft,
-                whoCanOpen,
-            });
-        expect(ask(true, sam)).toBe('location');
-        expect(ask(true, mergeAccess([{ people: [], links: 1 }]))).toBe('location');
-        expect(ask(true, { kind: 'others' })).toBe('location');
-        // Not known (a list that can't say): taken as shared.
-        expect(ask(true, undefined)).toBe('location');
-        expect(ask(true, own)).toBeNull();
-        expect(ask(false, sam)).toBeNull();
+        const removing = (whoCanOpen: Asked['whoCanOpen'], more: Partial<Asked> = {}) =>
+            ask({ removeDetails: true, locationLeft: true, whoCanOpen, ...more }).ask;
+        expect(removing(sam)).toBe('location');
+        expect(removing(mergeAccess([{ people: [], links: 1 }]))).toBe('location');
+        expect(removing({ kind: 'others' })).toBe('location');
+        // Not known (no answer, a folder above not known): taken as shared.
+        expect(removing(null)).toBe('location');
+        expect(removing(own)).toBeNull();
+        expect(removing(sam, { locationLeft: false })).toBeNull();
         // Kept: nothing is being removed, so there is nothing to ask.
-        expect(ask(true, sam, false)).toBeNull();
+        expect(removing(sam, { removeDetails: false })).toBeNull();
         // The checkbox alone changed asks as well.
-        expect(
-            saveQuestion({
-                heic: false,
-                sinceSave: [],
-                removeDetails: true,
-                locationLeft: true,
-                whoCanOpen: sam,
-            }),
-        ).toBe('location');
+        expect(removing(sam, { sinceSave: [] })).toBe('location');
     });
 
     test('a session asks at its first removing save, and again only once a save put the location back', () => {
@@ -91,32 +78,40 @@ describe('the question a save asks first', () => {
         let left = location;
         const asked: (string | null)[] = [];
         for (const removeDetails of [false, true, true, false, true]) {
-            asked.push(
-                saveQuestion({
-                    heic: false,
-                    sinceSave: [turn],
-                    removeDetails,
-                    locationLeft: left,
-                    whoCanOpen: sam,
-                }),
-            );
-            left = locationLeftAfter({ location, removeDetails });
+            const question = ask({ removeDetails, locationLeft: left, whoCanOpen: sam }).ask;
+            asked.push(question);
+            left = locationLeftAfter({ location, removeDetails, settled: question !== null, left });
         }
         expect(asked).toEqual([null, 'location', null, null, 'location']);
         // A photo that never had one has none to ask about, whatever is saved.
-        expect(locationLeftAfter({ location: false, removeDetails: false })).toBe(false);
+        const none = { location: false, removeDetails: false, settled: false, left: false };
+        expect(locationLeftAfter(none)).toBe(false);
     });
 
-    test('a HEIC never asks: it always saves a new JPEG beside the original', () => {
-        expect(
-            saveQuestion({
-                heic: true,
-                sinceSave: [redact],
-                removeDetails: true,
-                locationLeft: true,
-                whoCanOpen: sam,
-            }),
-        ).toBeNull();
+    test('a photo shared only after its location was removed still asks: its history shows it', () => {
+        const alone = { removeDetails: true, locationLeft: true, whoCanOpen: own };
+        expect(ask(alone).ask).toBeNull();
+        const left = locationLeftAfter({
+            location: true,
+            removeDetails: true,
+            settled: false,
+            left: true,
+        });
+        expect(ask({ ...alone, locationLeft: left, whoCanOpen: sam }).ask).toBe('location');
+    });
+
+    test('a HEIC never asks: it saves a new JPEG beside the original, whose name says why', () => {
+        const heic = (edit: Partial<Asked>) => ask({ heic: true, locationLeft: true, ...edit });
+        expect(heic({ whoCanOpen: sam })).toEqual({ ask: null, mark: 'none' });
+        expect(heic({ removeDetails: true, whoCanOpen: sam })).toEqual({
+            ask: null,
+            mark: 'no-location',
+        });
+        expect(heic({ removeDetails: true })).toEqual({ ask: null, mark: 'none' });
+        expect(heic({ sinceSave: [redact], removeDetails: true, whoCanOpen: sam })).toEqual({
+            ask: null,
+            mark: 'redacted',
+        });
     });
 
     test('names who could already have it, people then the link', () => {

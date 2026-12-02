@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { Link2Icon, UsersIcon } from 'lucide-react';
 import { useMemo } from 'react';
 import { cn } from 'cn';
@@ -6,7 +6,8 @@ import type { Access } from '@/components/shared/access-cell';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { DriveNode } from '@hushos/drive/client';
-import { familySpaceOf, mySharingQueryOptions } from '@/lib/drive/drive';
+import { driveClient, familySpaceOf, mySharingQueryOptions } from '@/lib/drive/drive';
+import { accessIndex, audience, type WhoCanOpen } from '@/lib/images/who-can-open';
 
 /*
  * Who can open one's own items, from everything this person shares: the people
@@ -14,26 +15,44 @@ import { familySpaceOf, mySharingQueryOptions } from '@/lib/drive/drive';
  * same people everything inside it, which rows say as "Same as folder".
  */
 
-/* Whether the sharing index has answered: until it has (or when it failed), it says nothing of who can open what. */
-export function useAccessReady(enabled: boolean) {
-    return useQuery({ ...mySharingQueryOptions, enabled }).isSuccess;
+/*
+ * Who can open `chain[0]`, a file of one's own, as the server says now, not as the list last heard:
+ * the image editor asks at the save, about the file it is about to write. `complete`: every folder
+ * above it is in the chain. Null when it can't be told (no answer, a folder above not known), which
+ * the editor takes for possibly shared.
+ */
+export async function audienceNow(
+    queryClient: QueryClient,
+    chain: readonly DriveNode[],
+    complete: boolean,
+): Promise<WhoCanOpen | null> {
+    const mine = await queryClient
+        // Offline, an answer of none at once: never a wait for the connection.
+        .fetchQuery({ ...mySharingQueryOptions, staleTime: 0, networkMode: 'always' })
+        .catch(() => null);
+    const index = mine && accessIndex(mine);
+    return audience({
+        ready: index !== null,
+        complete,
+        entries: chain.map((item) => index?.get(item.id)),
+    });
+}
+
+/* The same of a file in one's own drive, wherever it is shown: the folders above it as the catalogue has them. */
+export function ownAudienceNow(queryClient: QueryClient, node: DriveNode, rootId: string) {
+    const above = driveClient.ancestorsOf(node.id);
+    // Root first: whole when the first is the top folder or just under it.
+    const { parentId } = above[0] ?? node;
+    return audienceNow(queryClient, [node, ...above], parentId === null || parentId === rootId);
 }
 
 /* Each shared item of one's own: who has it and how many links open it. */
 export function useAccessIndex(enabled: boolean) {
     const mine = useQuery({ ...mySharingQueryOptions, enabled });
-    return useMemo(() => {
-        const index = new Map<string, Access>();
-        const entry = (id: string) => {
-            let found = index.get(id);
-            if (!found) index.set(id, (found = { people: [], links: 0 }));
-            return found;
-        };
-        for (const share of mine.data?.shares ?? [])
-            entry(share.node.id).people.push({ id: share.grantee.id, name: share.grantee.name });
-        for (const link of mine.data?.links ?? []) entry(link.node.id).links++;
-        return index;
-    }, [mine.data]);
+    return useMemo(
+        (): Map<string, Access> => accessIndex(mine.data ?? { shares: [], links: [] }),
+        [mine.data],
+    );
 }
 
 /*

@@ -17,36 +17,47 @@ export type { WhoCanOpen };
 /* What the next save asks first: nothing, the redaction's choices or the location's. */
 export type SaveQuestion = 'redacted' | 'location' | null;
 
+/* How a save goes: what it asks first, and why a new file is saved apart, for its name. */
+export type SavePlan = { ask: SaveQuestion; mark: 'none' | 'redacted' | 'no-location' };
+
 /*
  * The question a save asks. `sinceSave`: the operations recorded since this session's last save
  * (all of them before the first). A redaction added since then asks, whatever was saved before: the
- * version that save left in the history doesn't have it. A shared photo's location asks only when
- * this save removes it and a version before it still shows it (`locationLeft`). A HEIC is never
- * asked: it always saves a new JPEG beside the original.
+ * version that save left in the history doesn't have it. A photo's location asks only when this save
+ * removes it, a version before it still shows it (`locationLeft`), and the file the save writes is
+ * shared. A HEIC is never asked: it always saves a new JPEG beside the original, whose name says the
+ * same (`mark`).
  */
-export function saveQuestion(edit: {
+export function savePlan(edit: {
     heic: boolean;
     sinceSave: readonly EditOp[];
     /* Remove location and camera details. */
     removeDetails: boolean;
     locationLeft: boolean;
-    /* Null where it isn't known (a list that doesn't say): taken as shared. */
-    whoCanOpen: WhoCanOpen | null | undefined;
-}): SaveQuestion {
-    if (edit.heic) return null;
-    if (editRedacts(edit.sinceSave)) return 'redacted';
-    if (!edit.removeDetails || !edit.locationLeft) return null;
-    return isShared(edit.whoCanOpen) ? 'location' : null;
+    /* Of the file this save writes, now. Null where it can't be told: taken as shared. */
+    whoCanOpen: WhoCanOpen | null;
+}): SavePlan {
+    const mark = editRedacts(edit.sinceSave)
+        ? 'redacted'
+        : edit.removeDetails && edit.locationLeft && isShared(edit.whoCanOpen)
+          ? 'no-location'
+          : 'none';
+    if (edit.heic || mark === 'none') return { ask: null, mark };
+    return { ask: mark === 'redacted' ? 'redacted' : 'location', mark };
 }
 
 /*
- * Whether a removing save still has the location question to settle: at the opening, when the photo
- * has a location; after a save that kept the details, again (whatever was settled before, the version
- * it made shows it); after one that removed them, no more, since that save asked or had nobody to
- * ask about.
+ * Whether an earlier version of the file written may still show the location, with nobody asked about
+ * it: at the opening, when the photo has one; after a save that kept the details, always (the version
+ * it made shows it). A save that removed them settles it when it was asked about, or made a new file
+ * (`settled`); a plain version leaves it as it was, since the file may be shared before the next save.
  */
-export const locationLeftAfter = (saved: { location: boolean; removeDetails: boolean }) =>
-    saved.location && !saved.removeDetails;
+export const locationLeftAfter = (save: {
+    location: boolean;
+    removeDetails: boolean;
+    settled: boolean;
+    left: boolean;
+}) => save.location && (!save.removeDetails || (save.left && !save.settled));
 
 export function isShared(who: WhoCanOpen | null | undefined) {
     if (!who) return true;

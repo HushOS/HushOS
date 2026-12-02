@@ -296,7 +296,7 @@ public enum ImageEditing {
      * profile and the details the core rebuilds (none of them with `removeDetails`). A list the core refuses (image_edit_size) saves
      * nothing. Synchronous: a tool run's work.
      */
-    public static func edit(_ bytes: Data, operations: [ImageEditOp], removeDetails: Bool = false, maxPixels: UInt64 = maxPixels,
+    public static func edit(_ bytes: Data, operations: [ImageEditOp], removeDetails: Bool = false, maxPixels: UInt64 = maxPixels, maxBytes: Int = ImageConvert.resultMaxBytes,
                             check: () throws -> Void = {}) throws -> Edited {
         guard let kind = kind(bytes) else { throw Refused(notOpened) }
         let image = try decode(bytes, maxPixels: maxPixels)
@@ -311,7 +311,8 @@ public enum ImageEditing {
         let lossless = kind == .png || (kind == .webp && isLosslessWebp(bytes))
         let bare = try encode(canvas, as: kind.saved, alpha: alpha, lossless: lossless)
         let encoded = removeDetails ? bare : try detailed(bare, from: bytes, width: size.width, height: size.height)
-        if encoded.count > ImageConvert.resultMaxBytes { throw Refused(resultTooLarge) }
+        // The finished file's bound, its details included.
+        if encoded.count > maxBytes { throw Refused(resultTooLarge) }
         try check()
         return Edited(bytes: encoded, thumbnail: ImagesPdfImages.thumbnail(bare), kind: kind.saved, width: size.width, height: size.height)
     }
@@ -573,8 +574,10 @@ public struct ImageSaveState: Equatable, Sendable {
     public private(set) var saved = ImageEdit()
     private let hasLocation: Bool
     /*
-     * Whether a removing save still has the location question to settle: at the opening, when the photo has one; after a
-     * save that kept the details, again (the version it made shows it); after one that removed them, no more.
+     * Whether an earlier version of the file written may still show the location, with nobody asked about it: at the
+     * opening, when the photo has one; after a save that kept the details, always (the version it made shows it). A save
+     * that removed them settles it when it was asked about, or made a new file; a plain version leaves it as it was, since
+     * the file may be shared before the next save.
      */
     public private(set) var locationLeft: Bool
     /* The file written is the HEIC opened: a save makes a new JPEG beside it. */
@@ -589,7 +592,14 @@ public struct ImageSaveState: Equatable, Sendable {
     /* Changes to save or lose: the edit isn't the one last saved. */
     public func changed(_ edit: ImageEdit) -> Bool { edit != saved }
 
-    /* How the next save of `edit` goes. `shared`: the file is shared (people, a link, someone else's place, a family). */
+    /* Whether who can open the file decides how the next save of `edit` goes, or will be named: only then is it asked for. */
+    public func needsAudience(_ edit: ImageEdit) -> Bool {
+        let alone = plan(edit, shared: false)
+        if case .ask = alone { return true }
+        return alone != plan(edit, shared: true)
+    }
+
+    /* How the next save of `edit` goes. `shared`: the file this save writes is shared now (people, a link, someone else's place, a family). */
     public func plan(_ edit: ImageEdit, shared: Bool) -> ImageEditing.Plan {
         let redacts = imageEditRedacts(operations: ImageEditing.sinceSave(edit.operations, saved: saved.operations))
         let location = edit.removeDetails && locationLeft && shared
@@ -601,11 +611,11 @@ public struct ImageSaveState: Equatable, Sendable {
 
     /*
      * A save of `edit` landed and the editor writes its result from here: a new version, or a new file
-     * (`newFile`) it found where it was saved. A new file that can't be found is never counted: the next save asks again.
+     * (`newFile`) it found where it was saved. `asked`: the person was asked first and chose Replace and delete. A new file that can't be found is never counted: the next save asks again.
      */
-    public mutating func landed(_ edit: ImageEdit, newFile: Bool) {
+    public mutating func landed(_ edit: ImageEdit, newFile: Bool, asked: Bool = false) {
         saved = edit
-        locationLeft = hasLocation && !edit.removeDetails
+        locationLeft = hasLocation && (!edit.removeDetails || (locationLeft && !newFile && !asked))
         if newFile { writingHeic = false }
     }
 

@@ -203,9 +203,14 @@ def block(order, image, camera=None, place=None, gap=b"", thumbnail=None):
 
 
 def expected(image, camera, place, width, height):
-    """Big-endian: IFD0, the Exif directory, the GPS one, the tags in order, every value packed."""
+    """
+    Big-endian: IFD0, the Exif directory, the GPS one, the tags in order, every value packed. A text in
+    Exif 3's UTF-8 type (the one thing that makes the block an Exif 3 one) keeps it, unless it is all
+    ASCII, which every reader reads as ASCII.
+    """
     image = [(tag, kind, values) for tag, kind, values in image] + [(0x0112, SHORT, (1,))]
-    camera = list(camera) + [(0x9000, UNDEFINED, b"0232"), (0xA002, LONG, (width,)), (0xA003, LONG, (height,))]
+    version = b"0300" if any(kind == UTF8 for _, kind, _ in [*image, *camera, *place]) else b"0232"
+    camera = list(camera) + [(0x9000, UNDEFINED, version), (0xA002, LONG, (width,)), (0xA003, LONG, (height,))]
     if all(tag == 0 for tag, _, _ in place):
         place = []
     return block(">", image, camera, place or None)
@@ -329,6 +334,7 @@ def malformed():
     date = (0x9003, ASCII, text("2026:11:30 16:20:05"))
     latitude = [(0x01, ASCII, text("N")), (0x02, RATIONAL, (51, 1, 30, 1, 26, 1))]
     size = (40, 30)
+    accents = "Été\r\n\tà Nice".encode() + b"\0"
 
     def kept(image=(), camera=(), place=()):
         return expected(list(image), list(camera), list(place), *size)
@@ -392,7 +398,17 @@ def malformed():
         ),
         ("a copyright without an editor", block("<", [(0x8298, ASCII, b"One\0\0\0\0\0")]), kept([(0x8298, ASCII, b"One\0")])),
         ("a text without its NUL", block("<", [(0x010F, ASCII, b"HushCanaryCam")]), kept([make])),
-        ("lines and accents", block(">", [(0x010E, UTF8, "Été\r\n\tà Nice".encode() + b"\0")]), kept([(0x010E, ASCII, "Été\r\n\tà Nice".encode() + b"\0")])),
+        # Exif 3's UTF-8 keeps its type, and the version that has it; a text typed ASCII keeps its bytes and
+        # its type whatever they are, so whoever could read it still can.
+        ("lines and accents", block(">", [(0x010E, UTF8, accents)]), kept([(0x010E, UTF8, accents)])),
+        ("UTF-8 in an ASCII field", block("<", [(0x010E, ASCII, accents)]), kept([(0x010E, ASCII, accents)])),
+        ("an Exif 3 field that is all ASCII", block("<", [(0x013B, UTF8, text("Jamie"))]), kept([(0x013B, ASCII, text("Jamie"))])),
+        (
+            "a lens in Exif 3's UTF-8 among ASCII",
+            block("<", [make], [date, (0xA434, UTF8, "Objectif 50 mm ƒ/1.8".encode() + b"\0")], latitude),
+            kept([make], [date, (0xA434, UTF8, "Objectif 50 mm ƒ/1.8".encode() + b"\0")], latitude),
+        ),
+        ("a name in Japanese", block(">", [(0x013B, UTF8, "高橋 葵".encode() + b"\0")]), kept([(0x013B, UTF8, "高橋 葵".encode() + b"\0")])),
         ("a description as long as it may be", block("<", [(0x010E, ASCII, b"d" * 2047 + b"\0")]), kept([(0x010E, ASCII, b"d" * 2047 + b"\0")])),
         ("a description one longer", block("<", [make, (0x010E, ASCII, b"d" * 2048 + b"\0")]), kept([make])),
         ("a date twice", block("<", [], [date, (0x9003, ASCII, text("2027:01:01 00:00:00"))]), kept([], [date])),
@@ -403,6 +419,10 @@ def malformed():
         ("nothing on the list", block("<", [(0x0112, SHORT, (6,))], [(0x927C, UNDEFINED, MARKERS["MAKERNOTE-PREVIEW"])]), None),
         ("a list of the wrong types", block("<", [make], [(0x8827, ASCII, text("64")), (0x9209, SRATIONAL, (1, 1))]), kept([make])),
     ]
+    # What a person reads is what they read before: no accent lost to a type its bytes aren't in.
+    said = [(texts(tiff), texts(want)) for name, tiff, want in rows if want and ("UTF-8" in name or "Japanese" in name or "accents" in name)]
+    assert len(said) == 4 and all(before == after for before, after in said)
+    assert said[0][1][0x010E] == "Été\r\n\tà Nice"
     out = [{"name": name, "tiff": tiff.hex(), "exif": want.hex() if want else None} for name, tiff, want in rows]
     # Past a JPEG's segment, where a PNG's may be: up to 1 MiB.
     for name, length, want in [("1 MiB", 1024 * 1024, kept([make])), ("a byte past 1 MiB", 1024 * 1024 + 1, None)]:
@@ -442,6 +462,25 @@ def heic_tags(name):
     place = read(pointers[GPS], PLACE_TAGS)[0]
     assert place, name
     return image, camera, place
+
+
+def texts(tiff):
+    """Every text of a block as a reader of its type decodes it: UTF-8 in Exif 3's type, else as Pillow does."""
+    order = "<" if tiff[:2] == b"II" else ">"
+    found = {}
+
+    def walk(at):
+        for i in range(struct.unpack_from(order + "H", tiff, at)[0]):
+            tag, kind, count = struct.unpack_from(order + "HHI", tiff, at + 2 + 12 * i)
+            where = at + 2 + 12 * i + 8
+            if tag in (EXIF, GPS):
+                walk(struct.unpack_from(order + "I", tiff, where)[0])
+            elif kind in (ASCII, UTF8):
+                where = where if count <= 4 else struct.unpack_from(order + "I", tiff, where)[0]
+                found[tag] = tiff[where : where + count].rstrip(b"\0").decode("utf-8" if kind == UTF8 else "latin-1")
+
+    walk(struct.unpack_from(order + "I", tiff, 4)[0])
+    return found
 
 
 def read_back(exif, width, height):

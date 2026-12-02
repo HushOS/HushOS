@@ -343,7 +343,10 @@ object ImageRender {
             // Made from the saved pixels, as every upload's: never the source's.
             val thumbnail = ImagesPdf.Images.thumbnail(bytes)
             val details = if (edit.removeDetails) null else imageEditExif(source, size.width, size.height)
-            return Rendered(details?.let { imageAddExif(bytes, it) } ?: bytes, thumbnail, bitmap.width, bitmap.height)
+            val finished = details?.let { imageAddExif(bytes, it) } ?: bytes
+            // The bound is the file's, its details and their container included.
+            if (finished.size > maxOutput) throw Refused("too-large-here")
+            return Rendered(finished, thumbnail, bitmap.width, bitmap.height)
         } finally {
             bitmap.recycle()
         }

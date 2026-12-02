@@ -199,6 +199,22 @@ private struct Decoded {
         Detailed(file: "photo.heic", operations: [.crop(left: 0, top: 0, width: 30, height: 40)]),
     ]
 
+    /*
+     * The bound is the finished file's, its details included: at exactly its size it is made, a byte under it is refused
+     * though the picture alone fits. Fails if only the encoder's bytes are counted.
+     */
+    @Test(arguments: ["details/camera.jpg", "details/camera.png", "details/camera.webp"])
+    func theLimitCountsTheDetails(_ name: String) throws {
+        let source = try EditFixture.data(name)
+        let operations: [ImageEditOp] = [.flip(horizontal: true)]
+        let size = try ImageEditing.edit(source, operations: operations).bytes.count
+        #expect(try ImageEditing.edit(source, operations: operations, maxBytes: size).bytes.count == size)
+        #expect(try ImageEditing.edit(source, operations: operations, removeDetails: true).bytes.count < size - 1)
+        #expect(throws: ImageEditing.Refused(ImageEditing.resultTooLarge)) {
+            try ImageEditing.edit(source, operations: operations, maxBytes: size - 1)
+        }
+    }
+
     private static func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
 
     /*
@@ -572,10 +588,23 @@ extension TextBench {
         let asked = [false, true, true, false, true].map { removes in
             let edit = ImageEdit([Self.box], removeDetails: removes)
             let plan = session.plan(edit, shared: true)
-            session.landed(edit, newFile: false)
+            session.landed(edit, newFile: false, asked: plan == .ask(.location))
             return plan
         }
         #expect(asked == [.version, .ask(.location), .version, .version, .ask(.location)])
+        // Removed while nobody else could open it, then shared: the version before still shows it.
+        var alone = ImageSaveState(heic: false, hasLocation: true)
+        let removing = ImageEdit([Self.box], removeDetails: true)
+        #expect(alone.plan(removing, shared: false) == .version)
+        alone.landed(removing, newFile: false)
+        #expect(alone.plan(removing, shared: true) == .ask(.location))
+        // A copy of its own has nothing to settle until a save puts the place back.
+        alone.landed(removing, newFile: true)
+        #expect(alone.plan(removing, shared: true) == .version)
+        // Who can open it is asked for only where it decides something, or will be named.
+        #expect(!alone.needsAudience(removing) && !alone.needsAudience(ImageEdit([Self.box])))
+        #expect(ImageSaveState(heic: false, hasLocation: true).needsAudience(removing))
+        #expect(alone.needsAudience(ImageEdit([Self.redactA])))
         // The switch alone is a save, and asks.
         #expect(ImageSaveState(heic: false, hasLocation: true).plan(ImageEdit(removeDetails: true), shared: true) == .ask(.location))
     }

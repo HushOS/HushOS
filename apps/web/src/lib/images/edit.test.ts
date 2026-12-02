@@ -107,6 +107,7 @@ function edit(
     format: ConvertFormat,
     removeDetails = false,
     image: Opened = openBytes(vips, source, MAX),
+    maxBytes?: number,
 ) {
     try {
         return renderEdit(vips, {
@@ -118,6 +119,7 @@ function edit(
             format,
             maxPixels: MAX,
             thumbnail: THUMB,
+            maxBytes,
         });
     } finally {
         image.close();
@@ -318,6 +320,33 @@ describe('what a saved edit keeps', () => {
             expect([small.image.width, small.image.height]).toEqual([row.width, row.height]);
             expect(small.has('exif-data')).toBe(false);
         });
+
+    it.each([
+        ['camera.jpg', [crop]],
+        ['camera.jpg', [{ op: 'rotate', turns: 1 }]],
+        ['camera.png', [{ op: 'flip', direction: 'horizontal' }]],
+        ['camera.webp', [{ op: 'rotate', turns: 1 }]],
+    ] as [string, EditOp[]][])(
+        'holds the finished file to the limit, details included: %s',
+        (file, ops) => {
+            const source = fixture(`details/${file}`);
+            const within = (maxBytes?: number) =>
+                edit(source, ops, formatOf(file), false, openBytes(vips, source, MAX), maxBytes)
+                    .made.length;
+            const size = within();
+            expect(within(size)).toBe(size);
+            // A byte less holds the picture alone, not the file it is saved as.
+            expect(edit(source, ops, formatOf(file), true).made.length).toBeLessThan(size - 1);
+            expect(() => within(size - 1)).toThrow(new ImageRefused('too-large'));
+        },
+    );
+
+    it('never copies a block past the limit: it is looked at where it lies', () => {
+        const png = fixture('location/big-exif.png');
+        const block = exifBlock(png)!;
+        expect(block.length).toBeGreaterThan(65_535);
+        expect(block.buffer).toBe(png.buffer);
+    });
 
     it('keeps a HEIC’s details in the JPEG it saves', () => {
         const row = details.files.find((each) => each.file === 'photo.heic')!;

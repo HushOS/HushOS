@@ -42,6 +42,7 @@ const FILES = [
     join(EDIT, 'animated/two.webp'),
     join(EDIT, 'photo.webp'),
     join(EDIT, 'details/camera.jpg'),
+    join(EDIT, 'details/camera.webp'),
 ];
 /* A text in every picture camera.jpg hides of itself, and in every place a leftover could come from. */
 const MARKERS = Object.values(
@@ -346,15 +347,19 @@ test('the checkbox alone is a change: off until ticked, saved without its detail
     }
 });
 
-test('a shared photo’s location is asked about only by a save that removes it', async () => {
-    await page.keyboard.press('Escape');
-    await rightClick(row(page, 'photo.jpg'), grip);
-    await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
-    await expect(dialog(page)).toContainText('Who can open this?');
-    await newLink(page);
-    await dialog(page).getByRole('button', { name: 'Done' }).click();
-    await expect(page.locator('[data-slot=dialog-content]')).toHaveCount(0);
+/* A link to `name`, made from its row in `p`. */
+async function link(p: Page, name: string) {
+    await p.keyboard.press('Escape');
+    await rightClick(row(p, name), grip);
+    await p.getByRole('menuitem', { name: 'Share', exact: true }).click();
+    await expect(dialog(p)).toContainText('Who can open this?');
+    await newLink(p);
+    await dialog(p).getByRole('button', { name: 'Done' }).click();
+    await expect(p.locator('[data-slot=dialog-content]')).toHaveCount(0);
+}
 
+test('only the original shared: the save that removes its location asks, and its copy’s never do', async () => {
+    await link(page, 'photo.jpg');
     const asked = page.getByRole('alertdialog');
     await openEditor(page, 'photo.jpg');
     await expect(stage(page)).toBeVisible({ timeout: 60_000 });
@@ -371,14 +376,61 @@ test('a shared photo’s location is asked about only by a save that removes it'
     await expect(status(page)).toContainText('Saved as “photo (no location).jpg”', {
         timeout: 60_000,
     });
-    // Put back into the new file, then removed again: its history shows the place now, so it asks again.
-    await removeDetails(page, true, false);
+    // The editor writes the copy now, which nobody else can open: put back and removed again, no question.
+    for (const [was, on] of [
+        [true, false],
+        [false, true],
+    ] as const) {
+        await removeDetails(page, was, on);
+        await save(page).click();
+        await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
+        await expect(save(page)).toBeDisabled();
+        await expect(asked).toHaveCount(0);
+    }
+    await closeEditor(page);
+    const cleaned = await download(page, 'photo (no location).jpg');
+    expect(read(cleaned).has('exif-data')).toBe(false);
+    expect(Buffer.from(cleaned).includes(CANARY)).toBe(false);
+    // The photo itself: the flipped version, its place still in it.
+    expect(
+        read(await download(page, 'photo.jpg')).image.getString('exif-ifd3-GPSLatitude'),
+    ).toContain('51');
+});
+
+test('only the copy shared: removing its location asks about the copy, and so does a redaction', async () => {
+    const asked = page.getByRole('alertdialog');
+    const save1 = 'camera (redacted).webp';
+    await openEditor(page, 'camera.webp');
+    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+    await dialog(page).getByRole('button', { name: 'Redact' }).click();
+    await drag(page, [0.1, 0.1], [0.4, 0.4]);
     await save(page).click();
-    await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
+    await asked.getByRole('button', { name: 'Replace and delete the original' }).click();
+    // Nobody else can open the original: nobody is named.
+    await expect(asked).toContainText('Delete the original for good?');
+    await expect(asked).not.toContainText('could already have opened');
+    await asked.getByRole('button', { name: 'Cancel' }).click();
     await expect(asked).toHaveCount(0);
+    await save(page).click();
+    await asked.getByRole('button', { name: 'Save as a new file' }).click();
+    await expect(status(page)).toContainText(`Saved as “${save1}”`, { timeout: 60_000 });
+
+    // Shared meanwhile, from another tab: the editor hears of it only by asking at the save.
+    const other = await page.context().newPage();
+    await other.goto('/app/drive');
+    await expect(row(other, save1)).toBeVisible({ timeout: 60_000 });
+    await link(other, save1);
+    await other.close();
+
     await removeDetails(page, false, true);
     await save(page).click();
-    await expect(asked).toContainText('Save without the location');
+    await expect(asked).toContainText('Save without the location', { timeout: 60_000 });
+    await asked.getByRole('button', { name: 'Cancel' }).click();
+    await expect(asked).toHaveCount(0);
+    // A new redaction asks as itself, and its confirmation names who has the copy.
+    await drag(page, [0.6, 0.6], [0.9, 0.9]);
+    await save(page).click();
+    await expect(asked).toContainText('Save the redacted image', { timeout: 60_000 });
     await asked.getByRole('button', { name: 'Replace and delete the original' }).click();
     await expect(asked).toContainText('Anyone with the link could already have opened or kept it.');
     await asked.getByRole('button', { name: 'Replace and delete' }).click();
@@ -386,14 +438,9 @@ test('a shared photo’s location is asked about only by a save that removes it'
         timeout: 60_000,
     });
     await closeEditor(page);
-    const cleaned = await download(page, 'photo (no location).jpg');
-    expect(read(cleaned).has('exif-data')).toBe(false);
-    expect(Buffer.from(cleaned).includes(CANARY)).toBe(false);
-    expect(await earlierVersions(page, 'photo (no location).jpg')).toBe(0);
-    // The photo itself: the flipped version, its place still in it.
-    expect(
-        read(await download(page, 'photo.jpg')).image.getString('exif-ifd3-GPSLatitude'),
-    ).toContain('51');
+    expect(await earlierVersions(page, save1)).toBe(0);
+    expect(read(await download(page, save1)).has('exif-data')).toBe(false);
+    expect(await earlierVersions(page, 'camera.webp')).toBe(0);
 });
 
 test('a redaction saves a new file by default, and the original stays as it was', async () => {

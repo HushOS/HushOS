@@ -108,7 +108,6 @@ final class DriveStore {
     var sharing: [String: SharingIndex.Entry] = [:]
     /* Whether `sharing` has been loaded in this session: before that (or while every load fails) it says nothing about who can open what. */
     @ObservationIgnored private let sharingReady = SharingReadiness<Vault>()
-    var sharingLoaded: Bool { sharingReady.loaded(for: vault) }
     /* Moves when what `/shares/mine` lists changed (`SharingRefresh.listing`): an open By me reads its list again then. */
     var sharingVersion = 0
     @ObservationIgnored private var listed: Set<String>?

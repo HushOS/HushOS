@@ -1456,12 +1456,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     fun refreshAccess() = viewModelScope.launch { sharingLoads.now() }
 
-    private suspend fun loadAccess() {
-        val asked = vault ?: return
+    /* The same as the server says now, for a decision that can't rest on what was last heard; null when it doesn't answer. */
+    suspend fun accessNow(): Map<String, Access>? = readAccess()?.first
+
+    private suspend fun readAccess(): Pair<Map<String, Access>, Set<String>>? {
+        val asked = vault ?: return null
         val now = java.time.Instant.now()
-        val mine = quietly { it.api.sharedByMe() } ?: return
+        val mine = quietly { it.api.sharedByMe() } ?: return null
         // Signed out (or into another account) while it was on its way: the answer was for the last session.
-        if (vault !== asked) return
+        if (vault !== asked) return null
         val (shares, links) = mine
         val people = shares.groupBy { it.second.id }.mapValues { (_, rows) ->
             rows.map { (share, _) -> firstName(share.granteeName, share.granteeEmail) to (share.role == "editor") }.distinctBy { it.first }
@@ -1472,9 +1475,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val open = links.filter { (link, _) -> link.expiresAt?.let { runCatching { java.time.Instant.parse(it).isAfter(now) }.getOrDefault(true) } ?: true }
             .groupingBy { it.second.id }.eachCount()
         val access = (people.keys + open.keys).associateWith { id -> Access(people[id].orEmpty(), open[id] ?: 0, ids[id].orEmpty()) }
+        return access to SharingRefresh.listing(shares.map { (share, _) -> share.id to share.role }, links.map { (link, _) -> link.id })
+    }
+
+    private suspend fun loadAccess() {
+        val (access, listing) = readAccess() ?: return
         // The marks only when they differ (the same ones would redraw every row); By me whenever what is listed
         // differs, which the marks can miss (an expired link turned off, a link replaced, two people named Sam).
-        val listing = SharingRefresh.listing(shares.map { (share, _) -> share.id to share.role }, links.map { (link, _) -> link.id })
         val relist = listing != listed
         listed = listing
         _state.update { s ->

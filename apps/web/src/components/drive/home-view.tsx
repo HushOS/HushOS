@@ -1,6 +1,5 @@
-import { audience } from '@/lib/images/who-can-open';
 import { tagsOf, type DriveNode, type Tag, type TagRegistry } from '@hushos/drive/client';
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import { cn } from 'cn';
@@ -9,8 +8,8 @@ import { useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
     AccessCell,
     FamilyAccess,
+    ownAudienceNow,
     useAccessIndex,
-    useAccessReady,
 } from '@/components/drive/sharing/access';
 import { AddMenu } from '@/components/drive/add-menu';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
@@ -92,6 +91,7 @@ const inFamily = (node: DriveNode) => groupOfSpace(node.workspaceId) !== null;
 
 export function HomeView() {
     const { rootId } = useDrive();
+    const queryClient = useQueryClient();
     const navigate = useNavigate();
     const router = useRouter();
     const catalogue = useCatalogueState();
@@ -158,7 +158,6 @@ export function HomeView() {
         [rows, search.preview],
     );
     const access = useAccessIndex(true);
-    const accessReady = useAccessReady(true);
     const inherited = (node: DriveNode) =>
         driveClient.ancestorsOf(node.id).some((ancestor) => access.has(ancestor.id));
     // The top folder's listing is fresher than the cache's right after something is added here. A
@@ -604,16 +603,7 @@ export function HomeView() {
                     <AccessCell access={access.get(node.id)} inherited={inherited(node)} />
                 )}
                 editable={(node) => list.capsOf([node]).edit}
-                whoCanOpen={(node) => {
-                    const chain = [node, ...driveClient.ancestorsOf(node.id)];
-                    return audience({
-                        ready: accessReady,
-                        // Whole only up to the top folder: a folder not loaded leaves it unknown.
-                        complete:
-                            chain.at(-1)!.parentId === null || chain.at(-1)!.parentId === rootId,
-                        entries: chain.map((item) => access.get(item.id)),
-                    });
-                }}
+                whoCanOpen={(node) => ownAudienceNow(queryClient, node, rootId)}
             />
         </div>
     );

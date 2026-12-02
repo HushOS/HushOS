@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { saveQuestion } from './edit-save';
+import { savePlan } from './edit-save';
 import { audience } from './who-can-open';
 
 /*
@@ -10,13 +10,13 @@ import { audience } from './who-can-open';
 
 const sam = { people: [{ id: 'u1', name: 'Sam' }], links: 0 };
 const ask = (whoCanOpen: ReturnType<typeof audience>) =>
-    saveQuestion({
+    savePlan({
         heic: false,
         sinceSave: [{ op: 'rotate', turns: 1 }],
         removeDetails: true,
         locationLeft: true,
         whoCanOpen,
-    });
+    }).ask;
 
 describe('who can open a file, as the list knows it', () => {
     test('an index still on its way, or failed, is not known: the location is asked about', () => {

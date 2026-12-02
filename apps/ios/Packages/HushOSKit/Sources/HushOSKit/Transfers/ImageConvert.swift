@@ -69,7 +69,7 @@ public enum ImageConvert {
     /* JPEG and lossy WebP at 92, as editing saves (editing-design.md, "The engine"). */
     static let quality = 0.92
     /* The largest result: what one in-memory upload holds (the web's RESULT_MAX_BYTES). */
-    static let resultMaxBytes = 256 << 20
+    public static let resultMaxBytes = 256 << 20
 
     /*
      * One image converted, synchronously (a tool run's work): refused past `maxPixels` by its header,
