@@ -57,6 +57,8 @@ export type RemovalOutcome =
     | { status: 'ends-lapsed'; plans: LapsedPlanNamed[] };
 
 const MAX_REBUILDS = 3;
+/* How much of a hold's 15 minutes the reads made under it may take; past it, it is placed and they are made again. */
+const HOLD_TRUSTED_MS = 10 * 60_000;
 
 function manages(view: GroupView | null, userId: string) {
     const entry = view?.members.find((member) => member.userId === userId);
@@ -259,16 +261,66 @@ export async function removeMember(
         });
     }
 
+    /* The family as it is now, for the next try; what the removal came to when it needs none. */
+    const resynced = async (): Promise<RemovalOutcome | null> => {
+        const again = await syncGroup(ctx, groupId);
+        if (again.status !== 'accepted')
+            return failure({ status: 'not-synced', sync: again }, family, changed);
+        synced = again;
+        return synced.view.members.some((m) => m.userId === userId && m.status === 'active')
+            ? null
+            : { status: 'removed' };
+    };
+    /*
+     * Marked left first (with every folder rotated), then the removal again; if they left
+     * themselves meanwhile, marking them left is the whole removal.
+     */
+    const markedLeft = async (departed: string[]): Promise<RemovalOutcome | null> => {
+        const here = synced.status === 'accepted' ? synced.view.members : [];
+        const still = departed.filter((id) =>
+            here.some((member) => member.userId === id && member.status === 'active'),
+        );
+        // Another manager's device marked them meanwhile: nothing to write, only the family to read.
+        if (still.length === 0) return resynced();
+        const marked = await markDepartedLeft(ctx, groupId, still);
+        if (marked.status !== 'sent' || marked.outcome.status !== 'landed') {
+            const stopped = await failure(marked as StageOutcome, family, changed);
+            return stopped ?? { status: 'failed', message: 'Nothing was changed.' };
+        }
+        return departed.includes(userId) ? { status: 'removed' } : resynced();
+    };
+
     options.onStep?.('remove');
     for (let attempt = 0; attempt < MAX_REBUILDS; attempt++) {
         const areas = Object.keys(synced.view.areas).map((workspaceId) => ({
             workspaceId,
             kinds: [],
         }));
+        // Anyone who left meanwhile is marked left first: the lists of shares read below count as
+        // seen only while everyone on the member list is still here, and the removal itself is
+        // refused until then (left-due).
+        const departed = (await ctx.api.group(groupId)).due?.markLeft ?? [];
+        if (departed.length > 0) {
+            const ended = await markedLeft(departed);
+            if (ended) return ended;
+        }
         // The hold placed again right before the folders are read: a long finish (or a rebuild
-        // round) must not let it lapse while the target epochs are drawn.
-        const lapsed = await holdAgain();
-        if (lapsed) return lapsed;
+        // round) must not let it lapse. What they shared until then outlives them, so the lists are
+        // read under it, while the member list still has them; again if it could have run out.
+        let seen: 'seen' | 'left' | undefined;
+        for (let reads = 0; reads < MAX_REBUILDS; reads++) {
+            const lapsed = await holdAgain();
+            if (lapsed) return lapsed;
+            const placed = Date.now();
+            seen = await rotations.seeShares?.(groupId, synced.view).catch(() => undefined);
+            if (Date.now() - placed <= HOLD_TRUSTED_MS) break;
+        }
+        if (seen === 'left') {
+            // Someone left while they were read, so nothing was kept: marked left on the next try.
+            const ended = await resynced();
+            if (ended) return ended;
+            continue;
+        }
         const staged = await stageChange(
             ctx,
             groupId,
@@ -286,15 +338,9 @@ export async function removeMember(
         );
         if (staged.status === 'sent' && staged.outcome.status === 'membership-moved') {
             if (staged.outcome.code === 'left-due') {
-                const departed = leftDue(staged.outcome.data);
-                // Marked left first (with every folder rotated), then the removal again; if they
-                // left themselves meanwhile, marking them left is the whole removal.
-                const marked = await markDepartedLeft(ctx, groupId, departed);
-                if (marked.status !== 'sent' || marked.outcome.status !== 'landed') {
-                    const stopped = await failure(marked as StageOutcome, family, changed);
-                    return stopped ?? { status: 'failed', message: 'Nothing was changed.' };
-                }
-                if (departed.includes(userId)) return { status: 'removed' };
+                const ended = await markedLeft(leftDue(staged.outcome.data));
+                if (ended) return ended;
+                continue;
             } else return changed();
         } else if (staged.status === 'sent' && staged.outcome.status === 'stale') {
             // Another manager's change landed first: built again on top of it.
@@ -302,12 +348,8 @@ export async function removeMember(
             const stopped = await failure(staged, family, changed);
             return stopped ?? { status: 'removed' };
         }
-        const again = await syncGroup(ctx, groupId);
-        if (again.status !== 'accepted')
-            return (await failure({ status: 'not-synced', sync: again }, family, changed))!;
-        synced = again;
-        if (!synced.view.members.some((m) => m.userId === userId && m.status === 'active'))
-            return { status: 'removed' };
+        const ended = await resynced();
+        if (ended) return ended;
     }
     return { status: 'failed', message: `${family} kept changing. Try again in a moment.` };
 }

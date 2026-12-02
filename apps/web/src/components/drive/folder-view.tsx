@@ -4,6 +4,7 @@ import {
     AccessMarker,
     accessSentence,
     useAccessIndex,
+    useFamilyAccessIndex,
     type Access,
 } from '@/components/drive/sharing/access';
 import {
@@ -341,6 +342,7 @@ const ListRow = memo(function ListRow({
     canTag,
     access,
     inherited,
+    accessAlone,
     accessColumn,
     changedColumn,
     sizeColumn,
@@ -354,7 +356,9 @@ const ListRow = memo(function ListRow({
     canTag: boolean;
     access: Access | undefined;
     inherited: boolean;
-    /* The Who can open column's class (useListColumns), or null without one (family and shared folders). */
+    /* Who opens an item nothing is shared from (AccessCell `alone`): the family, in its folder. */
+    accessAlone?: string | null;
+    /* The Who can open column's class (useListColumns), or null without one (shared folders). */
     accessColumn: string | null;
     changedColumn: string;
     sizeColumn: string;
@@ -418,7 +422,7 @@ const ListRow = memo(function ListRow({
             </td>
             {accessColumn !== null && (
                 <td className={cn(accessColumn, 'min-w-0 pr-4')}>
-                    <AccessCell access={access} inherited={inherited} />
+                    <AccessCell access={access} inherited={inherited} alone={accessAlone} />
                 </td>
             )}
             <td className={cn(changedColumn, 'text-[13px] text-muted-foreground tabular-nums')}>
@@ -900,7 +904,9 @@ export function FolderView({ folderId }: { folderId: string }) {
         return { byNode, roleOf, path: nearest ? roleOf(nearest) : null };
     }, [mounts.data, crumbs]);
     const scope = {
-        family: area ? { writable: area.write === 'writable', waiting } : null,
+        family: area
+            ? { writable: area.write === 'writable', waiting, mayShare: area.mayShare }
+            : null,
         workspaceId,
         // An item's own grant decides when it has one, else the path's nearest; either way only
         // with a folder's grant above it (editableThroughShares, which editing uses).
@@ -941,7 +947,11 @@ export function FolderView({ folderId }: { folderId: string }) {
     // Without a Who can open column (a family or shared folder), Changed and Size keep their room longer.
     // The column the list sits in, whose width decides its columns (useListColumns).
     const [listBox, setListBox] = useState<HTMLDivElement | null>(null);
-    const columns = useListColumns(listBox, !thisFolder.share);
+    // Who can open (folderCapabilities `whoCanOpen`): in My files from this person's own sharing;
+    // in a family folder from the folder's shares and links, which every member sees, as in Info.
+    const showAccess = thisFolder.whoCanOpen;
+    const ownAccess = showAccess && !area;
+    const columns = useListColumns(listBox, !showAccess);
     const changedColumn = columns.changed;
     const sizeColumn = columns.size;
     const canAdd = thisFolder.add;
@@ -951,7 +961,9 @@ export function FolderView({ folderId }: { folderId: string }) {
     // Who can open what, from everything this person shares; a folder in the path that is
     // shared means everything here is open to the same people. A family folder is open to
     // the family, which its space page says.
-    const access = useAccessIndex(thisFolder.share);
+    const ownIndex = useAccessIndex(ownAccess);
+    const familyAccess = useFamilyAccessIndex(area && showAccess ? area.workspaceId : null);
+    const access = area ? familyAccess.index : ownIndex;
     const inheritedFrom = [...crumbs].reverse().find((crumb) => access.has(crumb.id)) ?? null;
     const sharedBy = shared
         ? (mounts.data?.find((mount) => mount.node.id === crumbs[0]?.id) ?? null)
@@ -1547,7 +1559,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                         crumbName={crumbName}
                     />
                     {/* Beside the path where there is room for both; narrower, the banner below says it. */}
-                    {inheritedFrom && (
+                    {ownAccess && inheritedFrom && (
                         <AccessMarker
                             access={access.get(inheritedFrom.id)!}
                             via={inheritedFrom.id === folder?.id ? null : crumbName(inheritedFrom)}
@@ -1593,7 +1605,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                     {folder && <UploadInputs folder={folder} known={rows} handle={picker} />}
                 </div>
             </div>
-            {inheritedFrom && (
+            {ownAccess && inheritedFrom && (
                 <div className="lg:hidden">
                     <AccessBanner
                         text={accessSentence(access.get(inheritedFrom.id)!)}
@@ -1747,7 +1759,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                                     )}
                                             </span>
                                         </th>
-                                        {thisFolder.share && (
+                                        {showAccess && (
                                             <th
                                                 scope="col"
                                                 className={cn(
@@ -1803,9 +1815,12 @@ export function FolderView({ folderId }: { folderId: string }) {
                                                 canTag={capsOf([node]).tags}
                                                 access={access.get(node.id)}
                                                 inherited={inheritedFrom !== null}
-                                                accessColumn={
-                                                    thisFolder.share ? columns.access : null
+                                                accessAlone={
+                                                    area && !familyAccess.known
+                                                        ? null
+                                                        : area?.family
                                                 }
+                                                accessColumn={showAccess ? columns.access : null}
                                                 changedColumn={changedColumn}
                                                 sizeColumn={sizeColumn}
                                                 menu={moreMenu}
@@ -2123,7 +2138,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 // grant nearest the file (its own, then each folder up) when that is an editor's.
                 editable={(node) => capsOf([node]).edit}
                 access={
-                    !thisFolder.share
+                    !ownAccess
                         ? undefined
                         : (node) => (
                               <AccessCell

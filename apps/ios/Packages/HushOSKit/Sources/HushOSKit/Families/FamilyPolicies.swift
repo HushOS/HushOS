@@ -1,0 +1,286 @@
+import Foundation
+import HushOSCore
+
+/*
+ * The family's settings (docs/family-sharing-design.md 1): Sharing, Off, Managers or Everyone,
+ * signed into the member list. A change is a roster call the core signs (`policies_body`) and
+ * sends to route 7, through the one staging gate and the outbox as a role change is (stageCall,
+ * sendKept): kept before it is sent, sent again as the same bytes on no answer, signed again
+ * over another manager's win. Only a manager (`members`) may change it, and nobody here while the
+ * member list carries a setting this build doesn't know. Narrowing it ends, on the server, the
+ * shares and links it no longer allows; the screen asks first.
+ */
+
+/* A settings change asked of someone who doesn't manage the family, or over settings this build can't read. */
+public enum PolicyWords {
+    public static let managersOnly = "Only the family’s managers can change this."
+}
+
+extension FamilySync {
+    /* Who may share from the family's folders: `policy` signed into the next member list. */
+    public func changeSharing(_ summary: GroupSummary, to policy: SharingPolicy) async throws -> RoleEnd {
+        try await exclusive(summary.id) { try await self.changeSharingInTurn(summary, to: policy) }
+    }
+
+    private struct AlreadySet: Error {}
+
+    private func changeSharingInTurn(_ summary: GroupSummary, to policy: SharingPolicy) async throws -> RoleEnd {
+        let me = userId.lowercased()
+        do {
+            for _ in 0 ..< 3 {
+                let staged: Staged
+                do {
+                    staged = try await stageCall(summary) { view, revision, _ in
+                        // Judged on the member list just synced, never on the page's (possibly old) roles.
+                        guard view.members.contains(where: { $0.userId.lowercased() == me && $0.roles.contains("members") }) else {
+                            throw StageRefused(words: PolicyWords.managersOnly)
+                        }
+                        if view.unknownPolicies { throw StageRefused(words: FamilySharingWords.unknownPolicies) }
+                        if view.sharing == policy { throw AlreadySet() }
+                        return try self.ledger.policiesBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
+                                                            groupId: summary.id, expectedRevision: revision,
+                                                            policies: ["sharing": sharingPolicyValue(policy: policy)])
+                    }
+                } catch is AlreadySet {
+                    // Set already (by another manager, or this change landed before its answer was lost): done.
+                    return .landed
+                }
+                switch staged {
+                case .refused(let words): return .refused(words)
+                case .unchanged: return .landed
+                case .wiped: return .wiped
+                case .waiting: return .waiting(ManageWords.earlierWaiting(summary.name))
+                case .call(let call):
+                    switch try await sendKept(summary.id, outboxId: call.outboxId, entry: call.entry, only: nil) {
+                    case .landed: return .landed
+                    case .pending(let words): return .pending(words)
+                    case .refused(let words): return .refused(words)
+                    case .wiped: return .wiped
+                    case .otherKeys, .other: return .refused(ManageWords.keepsChanging(summary.name))
+                    // Another manager's change landed first: synced, judged and signed again over it.
+                    case .stale: continue
+                    }
+                }
+            }
+            return .refused(ManageWords.keepsChanging(summary.name))
+        } catch let error as GroupsAPIError where error.isNotMember {
+            _ = await removedInTurn(summary.id)
+            return .wiped
+        }
+    }
+}
+
+extension Vault {
+    /*
+     * Whether a failed End may have been carried out: no answer, a timeout, the server failing, or an answer that doesn't
+     * read. Any other 4xx is the server's refusal, and what this phone refused itself was never sent.
+     */
+    static func endMayHaveLanded(_ error: Error) -> Bool {
+        switch error {
+        case DriveAPIError.transport, is CancellationError, is DecodingError: return true
+        case DriveAPIError.server(let status, _): return status == 0 || status == 408 || status >= 500
+        default: return false
+        }
+    }
+
+    /*
+     * End a share or link made from a family folder (the share sheet, a link turned off, the managers'
+     * list; docs/family-sharing-design.md 4): the server deletes it (only its maker or a manager may)
+     * and marks the item due for new keys; its record's digest leaves the folder's list, best effort
+     * (the served `recordDigest`, whoever made it); then the item gets new keys (`rekeyFamilyItem`).
+     * Copies already saved stay with them.
+     */
+    @discardableResult
+    public func endFamilyShare(_ row: FamilyShareRow) async throws -> FamilyRekey {
+        let workspaceId = row.workspaceId
+        // Who it is with, as the row pressed says it: an ended share isn't served any more.
+        let grant = FamilyGrantee.of(row).map { FamilyGrant(nodeId: row.nodeId, grantee: $0) }
+        do {
+            try await writing {
+                guard try familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
+                if row.isLink { try await api.revokeLink(row.id, workspaceId: workspaceId) } else { try await api.revokeShare(row.id, workspaceId: workspaceId) }
+            }
+        } catch {
+            // It may have ended all the same, and its row is then gone at the next look, so nobody can press End again: the
+            // removal is owed. A refusal ended nothing, and owes nothing.
+            if let grant, Self.endMayHaveLanded(error) { try? sharesPending.owe(grant, in: workspaceId) }
+            throw error
+        }
+        // Every entry of the (item, grantee) pair leaves the list, whatever record the server serves for it.
+        var unlisted = false
+        if let grant { unlisted = try await unlistFamilyShare(grant, in: workspaceId) }
+        let rekey: FamilyRekey
+        do {
+            rekey = try await rekeyFamilyItem(row.nodeId, in: workspaceId)
+        } catch {
+            if endsSession(error) { throw error }
+            // Ended all the same; the item stays due on the server, and a manager's device takes it up.
+            rekey = .left
+        }
+        // Ended, but its digest is still on the folder's list: said, and tried again (FamilySharesPending).
+        if !unlisted { throw FamilyEndUnlisted() }
+        return rekey
+    }
+}
+
+/* What became of new keys for a family item whose share or link ended. */
+public enum FamilyRekey: Sendable, Equatable {
+    /* Walked to its end, with what it carried. */
+    case rekeyed(FamilyCarryTotals)
+    /* The folder's own top folder: it changes keys only with the member list (Replace keys), so it stays due. */
+    case top
+    /* Another key change runs in the folder: it stays due and is taken up after it. */
+    case busy
+    /* Something stopped it: it stays due. */
+    case left
+}
+
+extension DriveAPI {
+    /* GET /workspaces/:id/rekeys: a family folder's items whose share or link ended and that still need new keys. */
+    func rekeysDue(workspaceId: String) async throws -> [String] {
+        struct Due: Decodable { struct Node: Decodable { let nodeId: String }; let nodes: [Node] }
+        return try await performPublic(try requestPublic("/workspaces/\(workspaceId)/rekeys"), as: Due.self).nodes.map(\.nodeId)
+    }
+}
+
+extension Vault {
+    /*
+     * New keys for a family folder's item whose share or link ended (the web's rekeyItem): a Drive key
+     * change of the item and everything under it, walked here with the family's carry, so the other
+     * listed shares on it are sealed again. The folder's top folder is refused by the server (403
+     * `forbidden`): `top`. Another key change running in the folder (409, or the run's top elsewhere): `busy`.
+     */
+    public func rekeyFamilyItem(_ nodeId: String, in workspaceId: String) async throws -> FamilyRekey {
+        let started: RotationView
+        do {
+            started = try await writing {
+                guard try familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
+                return try await api.startRotation(workspaceId: workspaceId, nodeId: nodeId)
+            }
+        } catch DriveAPIError.forbidden {
+            return .top
+        } catch DriveAPIError.server(409, _) {
+            return .busy
+        } catch DriveAPIError.rotating {
+            return .busy
+        } catch DriveAPIError.stale {
+            return .busy
+        }
+        guard started.nodeId.lowercased() == nodeId.lowercased() else { return .busy }
+        // Kept until walked to its end: an interrupted one is this account's to resume (rekeyDueItems).
+        sharesPending.start(nodeId, in: workspaceId)
+        return .rekeyed(try await resumeItemRotation(WalkTarget(workspaceId: workspaceId, rotationId: nil, nodeId: nodeId, targetEpoch: started.targetEpoch)))
+    }
+
+    /* An item's key change walked to its end (started here, or found running), then no longer this account's to resume. */
+    public func resumeItemRotation(_ target: WalkTarget) async throws -> FamilyCarryTotals {
+        let totals = try await FamilyLocks.walks.holding(target.workspaceId) {
+            try await walkFamilyFolder(target, progress: { _ in }, checkStop: {})
+        }
+        sharesPending.finish(target.nodeId, in: target.workspaceId)
+        return totals
+    }
+
+    /* Every item of a family folder still due for new keys, in turn (a manager's device); stops at the first that waits on another key change. */
+    public func rekeyDue(_ workspaceId: String) async throws -> [(nodeId: String, result: FamilyRekey)] {
+        var out: [(nodeId: String, result: FamilyRekey)] = []
+        for nodeId in try await api.rekeysDue(workspaceId: workspaceId) {
+            let result = try await rekeyFamilyItem(nodeId, in: workspaceId)
+            out.append((nodeId, result))
+            if result == .busy { break }
+        }
+        return out
+    }
+}
+
+extension FamilySync {
+    /*
+     * What follows a family check. On a manager's device, each writable folder with no key change
+     * running has its due items re-keyed in turn; a member's only goes on with an item's key change it
+     * started. A top folder stays due for Replace keys; the rest go on whatever one met. Then, on every
+     * device, each folder's list of shares is read (`seeShares`). What each folder came to, by folder.
+     */
+    public func rekeyDueItems(_ view: FamilyView) async throws -> [String: [FamilyRekey]] {
+        let me = userId.lowercased()
+        let manager = view.members.contains { $0.userId.lowercased() == me && $0.roles.contains("members") }
+        let pending = vault.sharesPending
+        var out: [String: [FamilyRekey]] = [:]
+        for area in view.areas where area.openable && area.write == .writable {
+            let workspaceId = area.workspaceId
+            do {
+                var results: [FamilyRekey] = []
+                // An item's key change interrupted after it started: walked to its end first (a manager's device, or the
+                // member who started it), so it never holds the folder's later key changes back.
+                if let target = area.itemWalkTarget, manager || pending.started(in: workspaceId).contains(target.nodeId.lowercased()) {
+                    results.append(.rekeyed(try await vault.resumeItemRotation(target)))
+                } else if area.rotating {
+                    // The top folder's key change (a walk's to finish) or someone else's item: the next check takes it up.
+                    continue
+                }
+                if manager {
+                    results += try await vault.rekeyDue(workspaceId).map(\.result)
+                    // The folder's top folder changes keys only with the member list: Replace keys, from this device.
+                    if results.contains(.top), let summary = summaries[view.groupId] {
+                        _ = try await replaceKeys(summary, workspaceId: workspaceId)
+                    }
+                }
+                if !results.isEmpty { out[workspaceId.lowercased()] = results }
+            } catch {
+                // A session that ended stops here, for the caller to say; anything else leaves the folder's items due.
+                if endsSession(error) { throw error }
+                out[area.workspaceId.lowercased()] = [.left]
+            }
+        }
+        try await seeShares(view)
+        return out
+    }
+
+    /*
+     * Reads each writable folder's list of shares, moving this device's mark to it (the web's
+     * seeFamilyShares). Someone's shares outlive them only on a device that saw them listed before the
+     * member list that marks them left, and any member's device may walk the folder's key change, so
+     * every one reads at every check (docs/family-sharing-design.md 3). Only what was there while nobody
+     * had left unmarked counts (`departing`): what someone lists after leaving would otherwise be handed
+     * the folder's next key. So the member list is asked before the lists and again after them, both
+     * held to the one `view` accepted, as is each list: someone who left meanwhile, or left and came
+     * back, has moved it, whatever another check accepted since. No mark is kept unless all agree. A list
+     * that can't be read waits for the next check.
+     */
+    func seeShares(_ view: FamilyView) async throws {
+        guard try await nobodyDeparting(view) else { return }
+        var seen: [(workspaceId: String, mark: FamilySharesMark)] = []
+        for area in view.areas where area.openable && area.write == .writable {
+            do {
+                guard let json = try await vault.readList(area.workspaceId).json else { continue }
+                let mark = try await vault.checkedMark(area.workspaceId, json: json)
+                // Checked against another member list than the one asked about: what it vouches for isn't known.
+                guard mark.seen.last?.rosterVersion == view.rosterVersion else { return }
+                seen.append((area.workspaceId, mark))
+            } catch {
+                if endsSession(error) { throw error }
+            }
+        }
+        guard !seen.isEmpty, try await nobodyDeparting(view) else { return }
+        for (workspaceId, mark) in seen { try? await vault.keepSeen(workspaceId, mark) }
+    }
+
+    /* Whether nobody has left `view` without its member list saying so, as the server tells now; not known is no. */
+    private func nobodyDeparting(_ view: FamilyView) async throws -> Bool {
+        do {
+            return !Self.departing(view, try await api.group(view.groupId))
+        } catch {
+            if endsSession(error) { throw error }
+            return false
+        }
+    }
+
+    /*
+     * Someone in `view` whom the server no longer lists as active, or whom a manager is told to mark left (`due.markLeft`,
+     * told to managers only); or the member list has moved on from it, which may be someone who left, marked or let back in.
+     */
+    static func departing(_ view: FamilyView, _ detail: GroupDetail) -> Bool {
+        guard let head = detail.head, UInt64(exactly: head.version) == view.rosterVersion, (detail.due?.markLeft ?? []).isEmpty else { return true }
+        let active = Set(detail.members.filter { $0.state == "active" }.map { $0.userId.lowercased() })
+        return view.members.contains { !active.contains($0.userId.lowercased()) }
+    }
+}

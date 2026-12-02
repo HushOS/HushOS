@@ -577,7 +577,9 @@ public actor Vault {
         return try await loadWorkspace().workspaceId
     }
 
-    func parentKey(for node: NodeView) throws -> Data {
+    /* `at`: the parent epoch asked for (a node's envelope from before a key change); the one the node is wrapped under now otherwise. */
+    func parentKey(for node: NodeView, at epoch: UInt64? = nil) throws -> Data {
+        let parentEpoch = epoch ?? node.parentKeyEpoch
         // A family folder's keys come from the area ledger alone (see `open`): never under a key cached here.
         if isFamilyWorkspace(node.workspaceId) {
             throw DriveAPIError.server(500, FamilyWords.openAgain)
@@ -593,7 +595,7 @@ public actor Vault {
         // The parent in the node's own workspace, exactly: never a same-id node of another.
         let parent = NodeRef(workspaceId: node.workspaceId, nodeId: parentId)
         // A rotation here re-keyed the parent and hasn't reached this child: it is still wrapped under the previous key.
-        if let kept = rotatedKeys[parent], kept.epoch != node.parentKeyEpoch, kept.previousEpoch == node.parentKeyEpoch {
+        if let kept = rotatedKeys[parent], kept.epoch != parentEpoch, kept.previousEpoch == parentEpoch {
             return kept.previousKey
         }
         guard let key = nodeKeys[parent] else {
@@ -648,12 +650,29 @@ public actor Vault {
         // Checked again where it is kept: nothing newer is ever replaced by an older row or its key.
         if let held = opened[node.ref], node.isOlder(than: held.node) { return held }
         nodeKeys[node.ref] = key
+        if !family { keepPreviousKey(of: node, key: key) }
         let result = Opened(node: node, metadata: metadata, nodeKey: key)
         opened[node.ref] = result
         if family { ledgerOpened.insert(node.ref) } else { ledgerOpened.remove(node.ref) }
         if node.workspaceId == workspace?.workspaceId { catalogueParents[node.id] = node.parentId }
         removedRows.remove(node.ref)
         return result
+    }
+
+    /*
+     * A folder inside a share its owner's key change has reached, and what it holds hasn't been yet: the key before, served
+     * beside the new one, is kept for its children (as the share's root's is, openReceived). Only in someone else's drive:
+     * a change of this account's own keeps its own (Vault+Rotation). One that doesn't open keeps nothing.
+     */
+    private func keepPreviousKey(of node: NodeView, key: Data) {
+        guard node.isFolder, node.workspaceId.lowercased() != workspace?.workspaceId.lowercased() else { return }
+        rotatedKeys[node.ref] = nil
+        guard let envelope = node.prevKeyEnvelope.flatMap({ try? base64urlDecode(value: $0) }), let epoch = node.prevKeyEpoch,
+              let parentEpoch = node.prevParentKeyEpoch, let parentId = node.parentId else { return }
+        guard let under = try? parentKey(for: node, at: parentEpoch),
+              let previous = try? nodeOpen(ctx: NodeKeyContext(workspaceId: node.workspaceId, nodeId: node.id, parentId: parentId, parentKeyEpoch: parentEpoch, keyEpoch: epoch),
+                                           parentKey: under, keyEnvelope: envelope), previous != key else { return }
+        rotatedKeys[node.ref] = RotatedKey(root: node.id, epoch: node.keyEpoch, previousEpoch: epoch, previousKey: previous)
     }
 
     #if DEBUG

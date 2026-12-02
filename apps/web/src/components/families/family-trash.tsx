@@ -129,6 +129,8 @@ export function FamilyTrashView({ tabs }: { tabs: ReactNode }) {
                 space.areas.find((area) => area.workspaceId === row.workspaceId)?.write ===
                 'writable',
             waiting: false,
+            // Restore asks nothing of the sharing setting.
+            mayShare: false,
         }).restore;
 
     /*

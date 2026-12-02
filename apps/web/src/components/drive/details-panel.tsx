@@ -14,6 +14,7 @@ import {
 } from '@/components/drive/sharing/unverified-mark';
 import { useFamilyArea } from '@/components/drive/family-area';
 import { Fact } from '@/components/drive/fact';
+import { FamilyAccess } from '@/components/drive/family-access';
 import { FileMark } from '@/components/drive/file-mark';
 import { TagStamps } from '@/components/drive/tags/tag-stamp';
 import { Button } from '@/components/ui/button';
@@ -432,7 +433,8 @@ export function ItemDetails({
             {nameFirst && heading(node.name)}
             <Preview node={node} />
             {!nameFirst && heading(node.name)}
-            {onShare && (
+            {area && <FamilyAccess node={node} family={area.family} onShare={onShare} />}
+            {onShare && !area && (
                 <div className="flex flex-col gap-1.5 rounded-xl bg-muted px-3.5 py-3">
                     <span className="text-[13px] text-muted-foreground">Who can open</span>
                     <AccessCell access={access.get(node.id)} inherited={inherited} detail />

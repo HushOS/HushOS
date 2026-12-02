@@ -177,7 +177,7 @@ extension DriveStore {
      * them, then let go of: only by the session that looked and is still current, so ends a reset
      * came between stay kept on this phone for the next look (said twice at worst, never lost).
      */
-    private func sayKeptEnds(_ session: Session) async {
+    func sayKeptEnds(_ session: Session) async {
         guard current(session), let ends = try? await inFamily(session, { try await $0.keptEnds() }), !ends.isEmpty, current(session) else { return }
         for kept in ends { handOver(kept.end, route: kept.route, groupId: kept.groupId, session: session) }
         _ = try? await inFamily(session, { try await $0.dropKeptEnds(ends) })
@@ -282,7 +282,7 @@ extension DriveStore {
     }
 
     /* A manager's action of `session` against its family sync: dropped when the session ended or changed, never success. */
-    private func familyAnswer<T: Sendable>(_ session: Session, _ work: @escaping @Sendable (FamilySync) async throws -> T) async throws -> Answered<T> {
+    func familyAnswer<T: Sendable>(_ session: Session, _ work: @escaping @Sendable (FamilySync) async throws -> T) async throws -> Answered<T> {
         try await sessionGate.answer(session) { vault -> T? in
             guard let families = FamilySync.shared(for: vault) else { return nil }
             return try await work(families)

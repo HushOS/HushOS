@@ -6,6 +6,7 @@ import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
 import { CheckingLine, ForkAlert, NoticeList } from '@/components/families/family-alerts';
 import { FamilyPlan, FamilyStorage, useFamilyPlanGate } from '@/components/families/family-billing';
+import { FamilySharing } from '@/components/families/family-sharing';
 import { InviteDialog } from '@/components/families/invite-dialog';
 import { RenameFamilyDialog } from '@/components/families/rename-dialog';
 import { FolderKeys, KeyChangeNotice } from '@/components/families/key-changes';
@@ -451,6 +452,16 @@ export function FamilyPage({
                     onCheckoutSeen={() => undefined}
                 />
                 <FamilyStorage userId={userId} groupId={groupId} family={family} />
+                {view && summary.state === 'active' && (
+                    <FamilySharing
+                        userId={userId}
+                        groupId={groupId}
+                        family={family}
+                        manager={manager}
+                        sharing={view.policies.sharing}
+                        unknownPolicies={view.unknownPolicies}
+                    />
+                )}
 
                 {/* Rarely needed, so folded away as Account's Advanced is. */}
                 <SettingsDisclosure title="Technical details and leaving">

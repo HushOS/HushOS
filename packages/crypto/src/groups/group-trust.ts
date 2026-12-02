@@ -7,6 +7,7 @@ import {
     STORED_ACCEPTANCE,
 } from '../trust/accepted';
 import { NOTHING_LISTED, RETIRED, rowsAfter } from './area-keys';
+import { checkPolicyChange, nextPolicies } from './policies';
 import { ascending, bytesOf, digestOf, integer, uuid } from '../primitives/canonical';
 import { CryptoError } from '../primitives/errors';
 import {
@@ -1223,6 +1224,8 @@ async function rosterRules(
         throw new CryptoError(SIGNER_LEFT);
     if (!roster.members.some((entry) => activeWith(entry, 'members')))
         throw new CryptoError(NO_HOLDER);
+    // A policy (format 3) is changed only by a signer holding the role the registry names.
+    checkPolicyChange(previous?.roster, roster);
     if (copies) {
         const key = state.keys[roster.groupKeyVersion - 1]!;
         let groupSigned = false;
@@ -2072,7 +2075,8 @@ export async function firstRoster(
             },
         ],
         areas: await rowsAfter(NOTHING_LISTED, options.areaKeys ?? [], format),
-        ...(format === 2 ? { format } : {}),
+        ...(format !== 1 ? { format } : {}),
+        ...(format === 3 ? { policies: [] } : {}),
     };
     const statement = rosterStatement(roster);
     // The very rules acceptance applies to version 1, signatures aside. Unsigned, the group key
@@ -2113,11 +2117,22 @@ export async function nextRoster(
          * (format 2 keys need their root's key, AreaKey.rootKey); a lower one is refused.
          */
         format?: RosterFormat;
+        /*
+         * Policies to change (docs/family-sharing-design.md 1), by name: the roster moves to
+         * format 3 if it is not there yet. Every other policy the chain lists is carried
+         * unchanged, a name this client does not know included; with one of those listed, no
+         * change is made at all (UNKNOWN_POLICY).
+         */
+        policies?: Readonly<Record<string, string>>;
     },
 ): Promise<Roster> {
     requireAccepted(chain);
     const latest = rosterFormat(chain.roster);
-    const format = rosterFormat({ format: options.format ?? latest });
+    const changing = options.policies !== undefined && Object.keys(options.policies).length > 0;
+    const format = rosterFormat({
+        format: options.format ?? (changing ? (Math.max(latest, 3) as RosterFormat) : latest),
+    });
+    if (changing && format < 3) throw new CryptoError(DOWNGRADE);
     if (format < latest) throw new CryptoError(DOWNGRADE);
     const areas = await areaRows(chain, options.areaKeys ?? [], {
         format,
@@ -2143,7 +2158,8 @@ export async function nextRoster(
             })
             .sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0)),
         areas,
-        ...(format === 2 ? { format } : {}),
+        ...(format !== 1 ? { format } : {}),
+        ...(format === 3 ? { policies: nextPolicies(chain.roster, options.policies) } : {}),
     };
     const statement = rosterStatement(roster);
     // The very rules acceptance applies, from the chain's cache, signatures aside.

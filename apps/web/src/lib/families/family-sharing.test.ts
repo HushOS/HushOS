@@ -1,0 +1,273 @@
+import type { FamilySharesMark } from '@hushos/crypto';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+/*
+ * This browser's mark of a family folder's list (docs/family-sharing-design.md
+ * 3) only moves forward. Two tabs each read the list and write their marks: one
+ * that read an older version must not put its mark over the newer one, or the
+ * next key change here would take a list the server replayed. Rows are kept per
+ * member list version, the newer list version of each.
+ */
+
+vi.mock('@/lib/groups/api', () => ({ groupsApi: {} }));
+// Another tab's sign-out, as this one hears of it (device-data.ts).
+const heard: (() => unknown)[] = [];
+vi.mock('@/lib/account/device-data', async (original) => ({
+    ...(await original<object>()),
+    onSignedOutElsewhere: (listener: () => unknown) => void heard.push(listener),
+}));
+const signedOutElsewhere = () => {
+    for (const listener of heard) listener();
+};
+const { deviceSession } = await import('@/lib/account/device-session');
+const { authClient } = await import('@/lib/auth/auth-client');
+const {
+    carriedWords,
+    familySharing,
+    LIST_UNCHECKED_WORDS,
+    readMark,
+    readPending,
+    writeMark,
+    writePending,
+} = await import('./family-sharing');
+
+const USER = 'u1';
+const WS = 'w1';
+const stored = () =>
+    JSON.parse(
+        localStorage.getItem(`hushos.family-shares-mark:${USER}:${WS}`) ?? 'null',
+    ) as FamilySharesMark | null;
+const row = (roster: number, list: number) =>
+    [roster, list, `digest-${roster}-${list}`, []] as FamilySharesMark['seen'][number];
+
+/* Signed in again: only an account unlocking anew opens the session (device-session.ts). */
+function signedInAgain() {
+    authClient.store.setState({ unlockedUserId: null });
+    authClient.store.setState({ unlockedUserId: USER });
+}
+/* The folder's lock held by another tab until let go of. */
+function heldLock() {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const done: Promise<unknown>[] = [];
+    vi.stubGlobal('navigator', {
+        locks: {
+            request: (_name: string, work: () => void) => {
+                const written = held.then(work);
+                done.push(written);
+                return written;
+            },
+        },
+    });
+    return async () => {
+        release();
+        await Promise.all(done);
+    };
+}
+
+beforeEach(() => {
+    localStorage.clear();
+    signedInAgain();
+});
+afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    // Nothing one test kept in memory reaches the next.
+    signedOutElsewhere();
+});
+
+describe('a family folder’s mark', () => {
+    test('is never put back by a tab that read an older list', () => {
+        writeMark(USER, WS, { seen: [row(2, 5)] }, true);
+        // The other tab read version 3 before this one wrote 5, and writes after it.
+        writeMark(USER, WS, { seen: [row(2, 3)] }, true);
+        expect(stored()?.seen).toEqual([row(2, 5)]);
+        expect(readMark(USER, WS)?.seen).toEqual([row(2, 5)]);
+    });
+
+    test('keeps each member list version’s row from whichever tab saw it', () => {
+        writeMark(USER, WS, { seen: [row(1, 2), row(2, 5)] }, true);
+        writeMark(USER, WS, { seen: [row(1, 4)] }, true);
+        expect(stored()?.seen).toEqual([row(1, 4), row(2, 5)]);
+    });
+
+    test('reads what this tab wrote while the write waits for another tab’s lock', async () => {
+        // Another tab holds the folder's lock: this write lands only once it lets go.
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        vi.stubGlobal('navigator', {
+            locks: {
+                request: async (_name: string, work: () => void) => {
+                    await held;
+                    return work();
+                },
+            },
+        });
+        localStorage.setItem(
+            `hushos.family-shares-mark:${USER}:${WS}`,
+            JSON.stringify({ seen: [row(1, 1)] }),
+        );
+        writeMark(USER, WS, { seen: [row(2, 5)] }, true);
+        expect(stored()?.seen).toEqual([row(1, 1)]);
+        expect(readMark(USER, WS)?.seen).toEqual([row(1, 1), row(2, 5)]);
+        // Meanwhile the other tab stored a newer row for version 1: kept beside this one.
+        localStorage.setItem(
+            `hushos.family-shares-mark:${USER}:${WS}`,
+            JSON.stringify({ seen: [row(1, 3)] }),
+        );
+        release();
+        await vi.waitFor(() => expect(stored()?.seen).toEqual([row(1, 3), row(2, 5)]));
+    });
+});
+
+describe('what counts as seen on a list', () => {
+    const list = (roster: number, version: number, records: string[] | null) =>
+        [roster, version, `digest-${version}`, records] as FamilySharesMark['seen'][number];
+
+    test('an edit or a walk moves the version this browser refuses to go behind, never adding to what it saw', () => {
+        writeMark(USER, WS, { seen: [list(2, 5, ['ana', 'lee'])] }, true);
+        // Someone who left and isn't marked so yet listed 'late', and this browser edits the list: it
+        // takes 'lee' off. Were 'late' taken as seen, the next key change would hand its recipient the key.
+        writeMark(USER, WS, { seen: [list(2, 7, ['ana', 'late'])] });
+        expect(stored()?.seen).toEqual([list(2, 7, ['ana'])]);
+        // And a walk under the member list that marks them left.
+        writeMark(USER, WS, { seen: [list(2, 7, ['ana', 'late']), list(3, 8, ['ana', 'late'])] });
+        expect(stored()?.seen).toEqual([list(2, 7, ['ana']), list(3, 8, ['ana'])]);
+    });
+
+    test('a list read while everyone was here counts whole, also at a version already moved to', () => {
+        writeMark(USER, WS, { seen: [list(2, 5, ['ana'])] }, true);
+        writeMark(USER, WS, { seen: [list(2, 6, ['ana', 'sam'])] });
+        writeMark(USER, WS, { seen: [list(2, 6, ['ana', 'sam'])] }, true);
+        expect(stored()?.seen).toEqual([list(2, 6, ['ana', 'sam'])]);
+    });
+
+    test('an edit’s mark goes by what another tab stored while it waited for the lock', async () => {
+        writeMark(USER, WS, { seen: [list(2, 5, ['ana'])] }, true);
+        const release = heldLock();
+        // This tab lists Sam's share and waits: it has seen Ana's only.
+        writeMark(USER, WS, { seen: [list(2, 6, ['ana', 'sam'])] });
+        expect(readMark(USER, WS)?.seen).toEqual([list(2, 6, ['ana'])]);
+        // The other tab's family check saw that very version whole, and stored it first.
+        localStorage.setItem(
+            `hushos.family-shares-mark:${USER}:${WS}`,
+            JSON.stringify({ seen: [list(2, 6, ['ana', 'sam'])] }),
+        );
+        await release();
+        // Back at Ana's alone, the next key change would end Sam's if he had left by then.
+        expect(stored()?.seen).toEqual([list(2, 6, ['ana', 'sam'])]);
+    });
+
+    test('a check’s mark counts whole only where it read the list, never an older row as this tab had it', async () => {
+        writeMark(USER, WS, { seen: [list(2, 5, ['ana'])] }, true);
+        const release = heldLock();
+        writeMark(USER, WS, { seen: [list(2, 5, ['ana']), list(3, 6, ['ana', 'sam'])] }, true);
+        localStorage.setItem(
+            `hushos.family-shares-mark:${USER}:${WS}`,
+            JSON.stringify({ seen: [list(2, 5, ['ana', 'sam'])] }),
+        );
+        await release();
+        expect(stored()?.seen).toEqual([list(2, 5, ['ana', 'sam']), list(3, 6, ['ana', 'sam'])]);
+    });
+
+    test('with nothing seen before, the first list read counts and nothing listed after it does', () => {
+        // The folder's first share, made here before any check found a list to see.
+        writeMark(USER, WS, { seen: [list(2, 1, ['mine'])] });
+        // With no records at all, the next key change would carry whatever someone who left listed since.
+        writeMark(USER, WS, { seen: [list(2, 2, ['late', 'mine'])] });
+        expect(stored()?.seen).toEqual([list(2, 2, ['mine'])]);
+    });
+});
+
+describe('a mark this browser’s storage refuses', () => {
+    test('still holds in this tab, and is stored with the next one that fits', () => {
+        writeMark(USER, WS, { seen: [row(2, 5)] }, true);
+        const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new DOMException('Full.', 'QuotaExceededError');
+        });
+        writeMark(USER, WS, { seen: [row(2, 6)] }, true);
+        // A key change in this tab judges by version 6: back at 5, it would end what 6 added.
+        expect(readMark(USER, WS)?.seen).toEqual([row(2, 6)]);
+        full.mockRestore();
+        expect(stored()?.seen).toEqual([row(2, 5)]);
+        writeMark(USER, WS, { seen: [row(1, 1)] }, true);
+        expect(stored()?.seen).toEqual([row(1, 1), row(2, 6)]);
+    });
+
+    test('goes with the sign-out', () => {
+        vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new DOMException('Full.', 'QuotaExceededError');
+        });
+        writeMark(USER, WS, { seen: [row(2, 6)] }, true);
+        deviceSession.signedOut();
+        expect(readMark(USER, WS)).toBeNull();
+        signedInAgain();
+        expect(readMark(USER, WS)).toBeNull();
+    });
+});
+
+describe('after a sign-out', () => {
+    test('a mark that waited for another tab’s lock is not written, not even once signed in again', async () => {
+        const release = heldLock();
+        writeMark(USER, WS, { seen: [row(2, 5)] }, true);
+        deviceSession.signedOut();
+        signedInAgain();
+        await release();
+        expect(stored()).toBeNull();
+        expect(readMark(USER, WS)).toBeNull();
+    });
+
+    test('a late answer from before it doesn’t take the place of a mark this sign-in is storing', async () => {
+        const before = familySharing(USER, 'g1');
+        deviceSession.signedOut();
+        signedInAgain();
+        const release = heldLock();
+        writeMark(USER, WS, { seen: [row(2, 5)] }, true);
+        before.writeMark!(WS, { seen: [row(1, 1)] }, true);
+        expect(readMark(USER, WS)?.seen).toEqual([row(2, 5)]);
+        await release();
+        expect(stored()?.seen).toEqual([row(2, 5)]);
+    });
+
+    test('a list read for a folder that was open before writes nothing when its answer comes', () => {
+        const sharing = familySharing(USER, 'g1');
+        deviceSession.signedOut();
+        sharing.writeMark!(WS, { seen: [row(2, 5)] }, true);
+        sharing.writePending!(WS, [{ nodeId: 'n1', grantee: 'grace' }]);
+        signedInAgain();
+        sharing.writeMark!(WS, { seen: [row(2, 5)] }, true);
+        sharing.writePending!(WS, [{ nodeId: 'n1', grantee: 'grace' }]);
+        expect(localStorage.length).toBe(0);
+    });
+
+    test('in another tab, what this one wrote since the storage was cleared goes too', () => {
+        // The other tab cleared the storage, and this one wrote before it heard.
+        writeMark(USER, WS, { seen: [row(2, 5)] }, true);
+        writePending(USER, WS, [{ nodeId: 'n1', grantee: 'grace' }]);
+        localStorage.setItem('theme', 'dark');
+        signedOutElsewhere();
+        expect(stored()).toBeNull();
+        expect(readPending(USER, WS)).toEqual([]);
+        expect(localStorage.getItem('theme')).toBe('dark');
+    });
+});
+
+describe('what a key change tells the manager who ran it', () => {
+    test('says the list could not be checked only when that is why shares ended', () => {
+        const unchecked = carriedWords({
+            carried: 0,
+            ended: 2,
+            fromRemoved: 0,
+            listUnchecked: true,
+        });
+        expect(unchecked).toBe(
+            '0 shares kept. 2 shares ended. This folder’s list of shares couldn’t be checked, so its shares ended.',
+        );
+        expect(LIST_UNCHECKED_WORDS).toBe(
+            'This folder’s list of shares couldn’t be checked, so its shares ended.',
+        );
+        expect(carriedWords({ carried: 1, ended: 1, fromRemoved: 0 })).toBe(
+            '1 share kept. 1 share ended.',
+        );
+    });
+});

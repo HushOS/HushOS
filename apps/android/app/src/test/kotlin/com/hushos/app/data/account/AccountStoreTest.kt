@@ -107,6 +107,26 @@ class AccountStoreTest {
         assertFalse(left.exists())
     }
 
+    /*
+     * A family folder's list state kept on this phone (removals still owed, the list's mark, key changes started) goes at
+     * sign-out with everything else of the account. Fails if it is kept anywhere the wipe doesn't reach (the next account
+     * would then send the last one's removals).
+     */
+    @Test
+    fun signingOutRemovesFamilySharesStateOwedRemovalsIncluded() {
+        store.claim("alice")
+        val alice = "0a0a0a0a-0000-4000-8000-000000000001"
+        val folder = "0b0b0b0b-0000-4000-8000-000000000002"
+        val kept = com.hushos.app.data.families.FamilySharesStore.at(noBackup)
+        kept.owe(alice, folder, "0c0c0c0c-0000-4000-8000-000000000003|link:x")
+        kept.keepMark(alice, folder, com.hushos.core.FamilySharesMark(listOf(com.hushos.core.SeenList(1uL, 2uL, "d", listOf("r")))))
+        assertEquals(listOf(folder), kept.owing(alice))
+        store.wipe()
+        val after = com.hushos.app.data.families.FamilySharesStore.at(noBackup)
+        assertTrue("nothing owed after sign-out", after.owing(alice).isEmpty())
+        assertEquals(null, after.read(alice, folder).mark)
+    }
+
     @Test
     fun signingOutRemovesEverythingAndTheOwner() {
         store.claim("alice")

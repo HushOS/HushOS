@@ -878,9 +878,10 @@ extension OnFakeDrive {
         }
 
         /*
-         * What family folders don't offer (sharing, links, reports, keeping, a rotation of one's
-         * own, a restore under the top folder) is refused before anything reaches the server,
-         * whatever the screens offer. Fails if any of their gates is removed.
+         * What family folders don't offer (reports, keeping, a rotation of one's own, a restore
+         * under the top folder), and sharing and links while the family's setting is Off (every
+         * family's start, docs/family-sharing-design.md 1), are refused before anything reaches the
+         * server, whatever the screens offer. Fails if any of their gates is removed.
          */
         @Test func shareLinkReportAndKeepStayRefusedInAFamilyFolder() async throws {
             let family = try FamilyFixture()
@@ -893,8 +894,18 @@ extension OnFakeDrive {
             let anyone = try pinned(family.creator.userId, family.creator.keys)
             server.clearRequests()
 
-            await #expect(throws: FamilyWriteError.unavailable) { _ = try await vault.share(file, with: anyone, role: "viewer") }
-            await #expect(throws: FamilyWriteError.unavailable) { _ = try await vault.createLink(for: file, password: nil, expiresAt: nil) }
+            func refusedAsOff(_ body: () async throws -> Void) async {
+                do {
+                    try await body()
+                    Issue.record("not refused")
+                } catch DriveAPIError.server(409, let words) {
+                    #expect(words == "Your family’s managers haven’t turned on sharing for you.")
+                } catch {
+                    Issue.record("refused as \(error)")
+                }
+            }
+            await refusedAsOff { _ = try await vault.share(file, with: anyone, role: "viewer") }
+            await refusedAsOff { _ = try await vault.createLink(for: file, password: nil, expiresAt: nil) }
             await #expect(throws: FamilyWriteError.unavailable) { _ = try await vault.rotate(file) }
             await #expect(throws: FamilyWriteError.unavailable) { _ = try await vault.report(file, category: "spam", reason: "x", email: nil) }
             await #expect(throws: FamilyWriteError.unavailable) { try await vault.keepDownloaded(file) }
@@ -1246,6 +1257,31 @@ final class FamilyServer: @unchecked Sendable {
     var detailNotMember = false
     /* Route 3's `due.grants`: members owed a folder's current key. */
     var dueGrants: [[String: String]] = []
+    /* Who left without the member list saying so yet (route 3's `due.markLeft`). */
+    var dueMarkLeft: [String] = []
+    /* People who left, whom route 3 no longer lists as active whatever the member list still says. */
+    var departed: Set<String> = []
+    /* Runs as route 3 is asked (counted from 1), before it answers; and one that gets no answer. */
+    var beforeDetail: (@Sendable (Int) -> Void)?
+    var details = 0
+    var detailFails = false
+    /* The member list version route 3 says, where it isn't the one it serves. */
+    var headVersion: Int?
+    /* The one request this picks waits, once, for `heldRelease` before the server answers it; `heldArrived` says it came. */
+    var holds: (@Sendable (URLRequest) -> Bool)?
+    let heldArrived = DispatchSemaphore(value: 0)
+    let heldRelease = DispatchSemaphore(value: 0)
+    /* Whether the held request came, waited for off the cooperative threads; false when it never does. */
+    func arrived(within seconds: TimeInterval = 30) async -> Bool {
+        await withCheckedContinuation { done in
+            Thread.detachNewThread { done.resume(returning: self.heldArrived.wait(timeout: .now() + seconds) == .success) }
+        }
+    }
+    /* Route 3's members where a test sets none: whoever the member list says is in the family and hasn't left. Under the lock. */
+    private var activeMembers: [[String: Any]] {
+        ((try? creatorChain())?.roster().members ?? []).filter { $0.status == .active && !departed.contains($0.userId.lowercased()) }
+            .map { ["userId": $0.userId, "name": "", "email": NSNull(), "state": "active", "roles": [String]()] }
+    }
     /* Route 25 lists the family's folder (false: it was deleted, and the family's space lists no folder). */
     var areaListed = true
     /* Route 25 (the account's spaces) answers with a 503: a family accepted but its folders not opened yet. */
@@ -1292,6 +1328,10 @@ final class FamilyServer: @unchecked Sendable {
     var tree: [String: NodeView] = [:]
     /* Each file's earlier versions, newest first, by node id: what its versions list serves beside the current one. */
     var earlier: [String: [VersionView]] = [:]
+    /* Whether a save over a file puts the version it replaced there. */
+    var keepsReplaced = false
+    /* What a file's held removal (`while-only`) is answered with instead. */
+    var whileOnlyAnswer: (Int, Any)?
     /* The node route 25 names as the family area's top folder (a server's choice): the family's own unless a test names another. */
     var servedRootId: String?
     /* Upload begins answered 409 `rotating` (a key change the server knows of), then 409 `stale`, before one is taken. */
@@ -1364,8 +1404,27 @@ final class FamilyServer: @unchecked Sendable {
         if method == "PUT" {
             let hook = lock.withLock { () -> (@Sendable () -> Void)? in defer { beforeDocumentPut = nil }; return beforeDocumentPut }
             hook?()
+            // Sharing's scripted refusals (ManageStub): a write that gets no answer, or one refused for a key change.
+            let refusal = lock.withLock { () -> (Int, Any)? in
+                manage.putKeyVersions.append((sent["keyVersion"] as? NSNumber)?.uint64Value)
+                if let refusal = manage.documentPutRefusal { return refusal }
+                if manage.failDocumentPuts > 0 {
+                    manage.failDocumentPuts -= 1
+                    return (503, ["message": "HushOS is temporarily unavailable."])
+                }
+                if manage.keyChangedPuts > 0 {
+                    manage.keyChangedPuts -= 1
+                    return (409, ["code": "key-changed", "message": "This folder’s keys changed."])
+                }
+                return nil
+            }
+            if let refusal { return refusal }
         }
         return lock.withLock {
+            if method == "GET", manage.failDocumentGets > 0 {
+                manage.failDocumentGets -= 1
+                return (503, ["message": "HushOS is temporarily unavailable."])
+            }
             let held = documents[key]
             func view(_ held: (version: Int, envelope: String)) -> [String: Any] {
                 ["kind": parts[5], "version": held.version, "envelope": held.envelope, "updatedAt": "2026-12-01T10:00:00.000Z", "envelopeSuite": 1]
@@ -1584,9 +1643,12 @@ final class FamilyServer: @unchecked Sendable {
                                       "rosterVersion": lock.withLock { chain.count }, "groupKeyVersion": 1]]])
         case ("GET", "/api/groups/\(f.groupId)"):
             if lock.withLock({ detailNotMember }) { return (404, ["code": "not-member", "message": "You are not in this group."]) }
-            return (200, ["members": lock.withLock { members }, "seats": ["used": 2, "limit": 6],
-                          "head": lock.withLock { ["version": chain.count, "revision": chain.count] },
-                          "due": ["grants": lock.withLock { dueGrants }]])
+            let looked = lock.withLock { () -> (Int, (@Sendable (Int) -> Void)?) in details += 1; return (details, beforeDetail) }
+            looked.1?(looked.0)
+            if lock.withLock({ detailFails }) { return (503, ["message": "HushOS is temporarily unavailable."]) }
+            return (200, ["members": lock.withLock { members.isEmpty ? activeMembers : members }, "seats": ["used": 2, "limit": 6],
+                          "head": lock.withLock { ["version": headVersion ?? chain.count, "revision": chain.count] },
+                          "due": ["grants": lock.withLock { dueGrants }, "markLeft": lock.withLock { dueMarkLeft }]])
         case ("GET", "/api/groups/\(f.groupId)/identities"):
             var creator = identity(f.creator)
             if lock.withLock({ granterGone }) { creator["identity"] = NSNull() }
@@ -1751,6 +1813,8 @@ final class FamilyServer: @unchecked Sendable {
                                           contentSuite: UInt32((begun["contentSuite"] as? NSNumber)?.intValue ?? 3), chunkCount: (begun["chunkCount"] as? NSNumber)?.intValue ?? 1,
                                           contentNonce: begun["contentNonce"] as? String ?? "", plaintextSize: nil, ciphertextSize: begun["ciphertextSize"] as? String,
                                           readyAt: "2026-10-19T10:00:00.000Z")
+                // As the server keeps it: a save over a file leaves the version it replaced among its earlier ones.
+                if existing, keepsReplaced, let replaced = tree[id]?.currentVersion { earlier[id] = [replaced] + (earlier[id] ?? []) }
                 var landed = existing ? tree[id]!.with(version: version) : made(node, workspaceId: begun["workspaceId"] as? String ?? "", kind: "file", version: version)
                 tree[landed.id] = landed
                 if let source = move?["nodeId"] as? String { tree[source] = nil }
@@ -1796,6 +1860,17 @@ final class FamilyServer: @unchecked Sendable {
                 let restored = node.with(version: .some(version))
                 tree[nodeId] = restored
                 return (200, ["node": json(restored)])
+            }
+        case ("DELETE", let rest) where rest.count == 4 && rest[0] == "nodes" && rest[2] == "while-only":
+            // A file removed only while that version is its one version, where and as it was made, and nobody has a share or link on it.
+            return lock.withLock {
+                if let answer = whileOnlyAnswer { return answer }
+                guard let node = tree[rest[1]], node.workspaceId == workspaceId else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
+                guard sent["parentId"] as? String == node.parentId, (sent["metadataVersion"] as? NSNumber)?.uint64Value == node.metadataVersion,
+                      node.currentVersion?.id == rest[3], (earlier[node.id] ?? []).isEmpty, (manage.nodeShares[node.id] ?? []).isEmpty,
+                      !manage.linkedNodes.contains(node.id) else { return (409, ["code": "stale", "message": "This file changed since it was made."]) }
+                tree[node.id] = nil
+                return (200, ["removed": "deleted"])
             }
         case ("DELETE", let rest) where (rest.count == 2 || (rest.count == 4 && rest[2] == "beneath")) && rest[0] == "versions":
             // Only an earlier version is deleted; the current one never. The Versions screen's plain delete
@@ -1860,6 +1935,17 @@ final class FamilyServerProtocol: URLProtocol {
             body = data
         }
         let server = FamilyServer.current
+        if let server, let holds = server.lock.withLock({ server.holds }), holds(request) {
+            server.lock.withLock { server.holds = nil }
+            server.heldArrived.signal()
+            let sent = body
+            Thread.detachNewThread {
+                _ = server.heldRelease.wait(timeout: .now() + 60)
+                let (status, json) = server.answer(self.request, body: sent)
+                self.deliver(status, json)
+            }
+            return
+        }
         let (status, json) = server?.answer(request, body: body) ?? (500, ["message": "No server"])
         if let server, request.httpMethod == "POST", request.url?.path.hasSuffix("/rotation/nodes") == true,
            server.lock.withLock({ () -> Bool in defer { server.rotations.holding = false }; return server.rotations.holding }) {

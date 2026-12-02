@@ -46,6 +46,7 @@ import type { ServedKeys, SuccessionLink } from '../account/identity';
 import { successionPath } from './succession-path';
 import { checkId } from '../primitives/ids';
 import { RETIRED, areaKeyCommitment, areaRootCommitment, rowsAfter } from './area-keys';
+import { policyParts, type RosterPolicy } from './policies';
 
 /*
  * The group core's cryptography (docs/groups-design.md 2): the group key and
@@ -253,9 +254,16 @@ export type Roster = {
      * never goes back from 2 to 1.
      */
     format?: RosterFormat;
+    /*
+     * Format 3 only (docs/family-sharing-design.md 1): the group's policies,
+     * sorted by name, each once (policies.ts). Absent on formats 1 and 2,
+     * where every policy reads as its default; parseRoster gives the list on
+     * format 3, empty or not.
+     */
+    policies?: RosterPolicy[];
 };
-export type RosterFormat = 1 | 2;
-export const ROSTER_FORMATS: readonly RosterFormat[] = [1, 2];
+export type RosterFormat = 1 | 2 | 3;
+export const ROSTER_FORMATS: readonly RosterFormat[] = [1, 2, 3];
 export type RosterArea = {
     workspaceId: string;
     workspaceKeyVersion: number;
@@ -366,6 +374,9 @@ function memberParts(member: RosterMember, kind: GroupKind, rosterVersion: numbe
  * Format 2 (design 2.10) is ["hushos/group/roster",2,...] with
  * areas = [[workspaceId,workspaceKeyVersion,"key",commitment,rootCommitment]
  *          | [workspaceId,workspaceKeyVersion,"retired"],...]
+ * Format 3 (docs/family-sharing-design.md 1) is ["hushos/group/roster",3,...]
+ * with format 2's areas and one more field, policies = [[name,value],...],
+ * sorted by name, each name once (policies.ts).
  * Refuses anything outside the canonical encoding: unsorted or repeated
  * members or roles, a company role in a family, an entry newer than the
  * roster, a previous digest on version 1 or none after it.
@@ -392,6 +403,8 @@ export function rosterStatement(roster: Roster) {
         members.map((member) => member[0] as string),
         'roster members',
     );
+    // Policies are a format 3 field: an earlier format carries none.
+    if (format < 3 && roster.policies !== undefined) throw new CryptoError('Invalid roster.');
     return encodeStatement([
         ROSTER_DOMAIN,
         format,
@@ -403,10 +416,11 @@ export function rosterStatement(roster: Roster) {
         uuid(roster.signerUserId, 'user id'),
         members,
         areaParts(roster.areas, format),
+        ...(format === 3 ? [policyParts(roster.policies, kind)] : []),
     ]);
 }
 
-/* A roster's format: 1 when absent, else 1 or 2. */
+/* A roster's format: 1 when absent, else 1, 2 or 3. */
 export function rosterFormat(roster: Pick<Roster, 'format'>): RosterFormat {
     if (roster.format === undefined) return 1;
     if (!ROSTER_FORMATS.includes(roster.format)) throw new CryptoError('Invalid roster format.');
@@ -416,13 +430,19 @@ export function rosterFormat(roster: Pick<Roster, 'format'>): RosterFormat {
 /* The roster a statement's bytes hold, refused unless the bytes are its canonical encoding. */
 export function parseRoster(statement: Uint8Array): Roster {
     const parts = parseStatement(statement, 'roster');
-    if (
-        parts.length !== 10 ||
-        parts[0] !== ROSTER_DOMAIN ||
-        !ROSTER_FORMATS.includes(parts[1] as RosterFormat)
-    )
+    if (parts[0] !== ROSTER_DOMAIN || !ROSTER_FORMATS.includes(parts[1] as RosterFormat))
         throw new CryptoError('Invalid roster.');
     const format = parts[1] as RosterFormat;
+    if (parts.length !== (format === 3 ? 11 : 10)) throw new CryptoError('Invalid roster.');
+    let policies: RosterPolicy[] | undefined;
+    if (format === 3) {
+        if (!Array.isArray(parts[10])) throw new CryptoError('Invalid group policy.');
+        policies = (parts[10] as unknown[]).map((row) => {
+            if (!Array.isArray(row) || row.length !== 2)
+                throw new CryptoError('Invalid group policy.');
+            return { name: row[0], value: row[1] } as RosterPolicy;
+        });
+    }
     if (!Array.isArray(parts[9])) throw new CryptoError('Invalid roster areas.');
     const areas = (parts[9] as unknown[]).map((row) => {
         if (!Array.isArray(row)) throw new CryptoError('Invalid roster area.');
@@ -472,7 +492,8 @@ export function parseRoster(statement: Uint8Array): Roster {
         members,
         areas,
         // Format 1 rosters parse to exactly what they always did.
-        ...(format === 2 ? { format } : {}),
+        ...(format !== 1 ? { format } : {}),
+        ...(format === 3 ? { policies } : {}),
     } as Roster;
     requireCanonical(statement, rosterStatement(roster), 'roster');
     return roster;

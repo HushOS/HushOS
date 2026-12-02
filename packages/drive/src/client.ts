@@ -6,6 +6,8 @@ import type {
     DriveSignedVersion,
     DriveSigners,
     DriveVersionEnvelope,
+    FamilyListEntry,
+    FamilySharesMark,
     GroupRotationTrust,
     NodeAttributes,
     NodeMetadata,
@@ -13,8 +15,15 @@ import type {
 } from '@hushos/crypto';
 import { checkName, DRIVE_ENVELOPE_SUITE } from '@hushos/crypto/drive';
 import { newId } from '@hushos/crypto/ids';
+import {
+    GAP_WRITER_LEFT,
+    OLDER_LIST,
+    UNLINKED_LIST,
+    UNREADABLE_LIST,
+    type CarryReason,
+} from '@hushos/crypto/family-shares';
 import { LINK_KDF_VERSION } from '@hushos/crypto/links';
-import { NOT_CARRIED, SHARED_IN_FAMILY } from '@hushos/crypto/protocol';
+import { KEY_CHANGE_PENDING, NOT_CARRIED, SHARED_IN_FAMILY } from '@hushos/crypto/protocol';
 import { Catalogue, collapseRecent, parentsBefore, parentsFirst, type NodeKind } from './catalogue';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
 import type { TreeMirror } from './mirror';
@@ -33,11 +42,13 @@ import {
     type DriveApi,
     type LinkApi,
     type LinkView,
+    type ShareView,
     type NodeView,
     type ReportApi,
     type ReportCategory,
     type ServedIdentity,
     type SharedWithMeView,
+    type ShareRecordView,
     type ShareRole,
     type VersionListView,
     type VersionView,
@@ -333,7 +344,57 @@ export type DriveClientOptions = {
      * re-sealed: not on rotation, not when older shares are upgraded.
      */
     ledger?: SharingLedger;
+    /*
+     * A family folder's sharing (docs/family-sharing-design.md): every member
+     * list statement of the family as served (Base64url), which the records
+     * and the folder's list of shares name; this device's mark of each
+     * folder's list, which guards a key change against a list the server
+     * replays; and where a key change reports what it carried. Without it a
+     * family folder makes no share or link, and its walk carries none.
+     */
+    familyShares?: FamilySharing;
 };
+
+export type FamilySharing = {
+    rosters(): Promise<string[]>;
+    /* Syncs the folder's family, so a key change this device has not taken yet is opened here. */
+    refresh?(): Promise<void>;
+    readMark(workspaceId: string): FamilySharesMark | null;
+    /*
+     * Moves this device's mark. `seen`: the list was read while nobody who left was still on the
+     * member list, so what it holds counts as listed while its makers were here (`seenFamilyShares`).
+     * Any other mark (an edit's, a walk's) only moves what version is the newest: it never adds to the
+     * shares that count as seen.
+     */
+    writeMark(workspaceId: string, mark: FamilySharesMark, seen?: true): void;
+    onCarried?(report: FamilyCarried): void;
+    /*
+     * Shares and links the server ended but this device could not yet take off the folder's
+     * list, by item and recipient, per folder, kept where the mark is until a later write takes
+     * them off. Without these a failed write forgets them, and the ended share stays listed.
+     */
+    readPending?(workspaceId: string): FamilyPair[];
+    writePending?(workspaceId: string, pairs: FamilyPair[]): void;
+};
+/* A share's or link's item and recipient (a user id, or `link:<linkId>`): what the list ends it by. */
+export type FamilyPair = { nodeId: string; grantee: string };
+/* What a key change did with a family folder's shares and links: kept, ended, and kept but made by people now removed. */
+/* `listUnchecked`: some of `ended` ended because the folder's list of shares did not read or check. */
+export type FamilyCarried = {
+    carried: number;
+    ended: number;
+    fromRemoved: number;
+    listUnchecked?: true;
+};
+export const FAMILY_SHARES_DOCUMENT = 'family-shares';
+/* Lists this device refuses against its mark: a replay, or one that doesn't follow what it saw. */
+const REFUSED_LISTS: ReadonlySet<string> = new Set([OLDER_LIST, UNLINKED_LIST, GAP_WRITER_LEFT]);
+/* A family folder's share reached through this account's own client: its folder isn't open here. */
+const FAMILY_FOLDER_CLOSED = 'This family folder isn’t open here any more. Open the family again.';
+/* What a walk's batch hands over of a family folder's list: the mark after reading it, or an empty list to put back. */
+type FamilyListAfter = NonNullable<CryptoResults['driveRotateNodes']['familyShares']>;
+/* An edit of a family folder's list: a record on, and every entry for an item and recipient off. */
+type ListChange = { add?: FamilyListEntry; remove?: FamilyPair };
 
 /*
  * The owner's own record of what they shared, kept sealed in their settings:
@@ -367,7 +428,51 @@ export type ShareMount = SharedWithMeView & {
     error: string | null;
     unverified: boolean;
     waiting: boolean;
+    /*
+     * A share from a family folder (docs/family-sharing-design.md 5): who made it, in which
+     * family, and whether their record checked here under their keys as this person trusts
+     * them, whoever sealed the share last (a key change seals it again under a manager's keys).
+     */
+    fromFamily: { family: string; sharer: string; verified: boolean } | null;
 };
+
+/*
+ * What a family folder's walk carried and ended on each node of a batch: every share and link
+ * sent with a node is one or the other. The worker names those it ended; a link it carried but
+ * could not seal again (`unsealable`) is closed by the server too, so it is ended, not kept.
+ */
+export function carriedPerNode(
+    nodes: readonly {
+        id: string;
+        shares: readonly { id: string }[];
+        links: readonly { id: string }[];
+    }[],
+    ended: readonly { id: string; reason: CarryReason }[],
+    unsealable: ReadonlySet<string> = new Set(),
+) {
+    const gone = new Map<string, CarryReason | 'unsealable'>(
+        ended.map((entry) => [entry.id, entry.reason]),
+    );
+    for (const id of unsealable) if (!gone.has(id)) gone.set(id, 'unsealable');
+    const out = new Map<string, { carried: number; ended: number; unchecked: boolean }>();
+    for (const node of nodes) {
+        const grants = [...node.shares, ...node.links];
+        const reasons = grants.flatMap((grant) => {
+            const reason = gone.get(grant.id);
+            return reason ? [reason] : [];
+        });
+        if (grants.length)
+            out.set(node.id, {
+                carried: grants.length - reasons.length,
+                ended: reasons.length,
+                // Ended because the folder's list did not read or check, not by a rule of its own.
+                unchecked: reasons.some(
+                    (reason) => reason === 'list-unreadable' || reason === 'list-mismatch',
+                ),
+            });
+    }
+    return out;
+}
 
 /*
  * The nodes of a rotation's work that may be sealed now: none whose parent is
@@ -380,6 +485,58 @@ export type ShareMount = SharedWithMeView & {
  * its parent's key is the server's: committed here, or opened as the other
  * device's. Siblings still go together.
  */
+/* Whether a family folder's write was refused for a key change this device has not taken yet. */
+function keyChangedOn(error: unknown) {
+    if (error instanceof DriveApiError) return error.code === 'key-changed';
+    return (
+        error instanceof Error &&
+        (error.message === KEY_CHANGE_PENDING ||
+            error.message === 'This document is not sealed under the folder’s current key.')
+    );
+}
+
+/* A share or link a family folder's list holds a record of: one the server serves a record or digest for. */
+function familyGrant(grant: { record?: ShareRecordView | null; recordDigest?: string | null }) {
+    return Boolean(grant.record || grant.recordDigest);
+}
+
+/* SHA-256 of a record's statement (Base64url in, Base64url out): what a family folder's list holds. */
+async function recordDigest(statement: string) {
+    const bytes = Uint8Array.from(
+        atob(
+            statement
+                .replace(/-/g, '+')
+                .replace(/_/g, '/')
+                .padEnd(Math.ceil(statement.length / 4) * 4, '='),
+        ),
+        (char) => char.charCodeAt(0),
+    );
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return btoa(String.fromCharCode(...hash))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+}
+/*
+ * Three ways, as the tag list merges, on entries by digest: theirs, with what this device added
+ * and without what it removed. Sorted by digest.
+ */
+export function mergeFamilyEntries(
+    base: readonly FamilyListEntry[],
+    mine: readonly FamilyListEntry[],
+    theirs: readonly FamilyListEntry[],
+): FamilyListEntry[] {
+    const was = new Set(base.map((at) => at.digest));
+    const now = new Set(mine.map((at) => at.digest));
+    const out = new Map(theirs.map((at) => [at.digest, at]));
+    for (const at of mine) if (!was.has(at.digest)) out.set(at.digest, at);
+    for (const digest of was) if (!now.has(digest)) out.delete(digest);
+    return [...out.values()].sort((a, b) =>
+        a.digest < b.digest ? -1 : a.digest > b.digest ? 1 : 0,
+    );
+}
+const samePair = (a: FamilyPair, b: FamilyPair) => a.nodeId === b.nodeId && a.grantee === b.grantee;
+
 export function deferChildren<T extends { id: string; parentId: string | null }>(nodes: T[]): T[] {
     const inWork = new Set(nodes.map((n) => n.id));
     return nodes.filter((n) => n.parentId === null || !inWork.has(n.parentId));
@@ -390,7 +547,12 @@ export function deferChildren<T extends { id: string; parentId: string | null }>
  * photo, refused unless it is the file's current and only readable version, and refused outright
  * by a server from before); `signal` stops it up to the moment the request is sent, never after.
  */
-export type GrantOptions = { versionId?: string; signal?: AbortSignal };
+export type GrantOptions = {
+    versionId?: string;
+    signal?: AbortSignal;
+    /* Told as the request goes out: from then on only its answer says whether anything was granted. */
+    onSend?: () => void;
+};
 
 /*
  * A share or link the server made whose note in the owner's sharing ledger then failed: it opens
@@ -407,6 +569,21 @@ export class GrantUnrecordedError<T = unknown> extends Error {
         );
         this.name = 'GrantUnrecordedError';
     }
+}
+/* What a new node's metadata is signed as: each rename or tag after it is one more. */
+const CREATED_METADATA_VERSION = 1;
+/*
+ * Whether a share or link whose request went out was definitely not made: the server answered that it
+ * refused it. Anything else (no answer, a server error, a timeout, an answer that can't be read) may
+ * have made it.
+ */
+export function grantRefused(error: unknown) {
+    return (
+        error instanceof DriveApiError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408
+    );
 }
 async function recorded<T>(granted: T, note: () => Promise<void> | undefined) {
     try {
@@ -1238,7 +1415,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                     prevKeyEnvelope: null,
                     prevKeyEpoch: null,
                     prevParentKeyEpoch: null,
-                    metadataVersion: 1,
+                    metadataVersion: CREATED_METADATA_VERSION,
                     currentVersion: null,
                     trashedAt: null,
                     envelopeSuite: DRIVE_ENVELOPE_SUITE,
@@ -1522,6 +1699,32 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         const result = await api.restoreVersion(node.workspaceId, versionId);
         return (await decorate([result.node]))[0]!;
     }
+    /*
+     * A copy this device made and didn't share, gone only while `versionId`, the version it saved, is
+     * still the copy's only one, it is where and as it was made and nobody has it: `gone` (deleted, in
+     * its owner's Trash, or not there any more), `changed` (someone saved over it, moved or renamed it,
+     * or shared it, so it stays), or `left` (no
+     * answer, refused, or a server without the route). Never the plain trash or purge, which would
+     * take what someone else saved.
+     */
+    async function removeUnsharedCopy(
+        copy: Pick<DriveNode, 'id' | 'workspaceId'>,
+        versionId: string,
+        /* The folder it was saved into, never the one a listing shows it in since. */
+        parentId: string,
+    ): Promise<'gone' | 'changed' | 'left'> {
+        try {
+            await api.removeUnsharedCopy(copy.workspaceId, copy.id, versionId, {
+                parentId,
+                metadataVersion: CREATED_METADATA_VERSION,
+            });
+            return 'gone';
+        } catch (error) {
+            if (!(error instanceof DriveApiError)) return 'left';
+            if (error.code === 'stale') return 'changed';
+            return error.status === 404 && error.code === 'not-found' ? 'gone' : 'left';
+        }
+    }
     async function discardVersion(node: DriveNode, versionId: string, whileCurrent?: string) {
         await api.discardVersion(node.workspaceId, versionId, whileCurrent);
     }
@@ -1544,7 +1747,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 'They haven’t got post-quantum keys yet, so nothing was shared. They get them the next time they sign in.',
             );
         const ws = node.workspaceId;
-        const { shareEnvelope } = await rpc('driveSealShare', {
+        const { shareEnvelope, record } = await rpc('driveSealShare', {
             workspaceId: ws,
             nodeId: node.id,
             keyEpoch: node.keyEpoch,
@@ -1552,24 +1755,41 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             granteeUserId: contact.userId,
             granteePublicKey: contact.encryptionPublicKey,
             granteeKemPublicKey: contact.kemPublicKey,
+            role,
         });
         const input = {
             granteeUserId: contact.userId,
             role,
             keyEpoch: node.keyEpoch,
             shareEnvelope,
+            ...(record ? { record } : {}),
         };
         // The last moment a stop can still mean nothing was granted; once sent, what the server did is
         // what this resolves with.
         bound.signal?.throwIfAborted();
+        bound.onSend?.();
         const { share } = bound.versionId
             ? await api.shareVersion(ws, node.id, bound.versionId, input)
             : await api.share(ws, node.id, input);
-        await recorded(share, () => options.ledger?.addShare(node.id, contact.userId));
-        return share;
+        // A family share goes on the folder's list, which every key change carries it by, in place
+        // of whatever the list held for this item and person (the share it replaces, a new role).
+        if (record) {
+            const digest = await recordDigest(record.statement);
+            return {
+                share,
+                listed: await list(ws, { digest, nodeId: node.id, grantee: contact.userId }),
+            };
+        }
+        const made = { share, listed: true };
+        await recorded(made, () => options.ledger?.addShare(node.id, contact.userId));
+        return made;
     }
     async function nodeShares(node: DriveNode) {
         return (await api.nodeShares(node.workspaceId, node.id)).shares;
+    }
+    /* Every live share and link in a workspace, by item: a family folder's Who can open column. */
+    function workspaceGrants(ws: string) {
+        return api.workspaceGrants(ws);
     }
     /*
      * Seals shares again in suite 4, signed by this account's current keys: any
@@ -1674,12 +1894,325 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         if (all && !failed) await options.resealedAll?.();
         return { resealed, refused };
     }
-    async function revokeShare(node: DriveNode, shareId: string) {
+    /* `share`: the row the person ended, whose recipient a retry still knows once the server serves it no more. */
+    async function revokeShare(
+        node: DriveNode,
+        share: Pick<ShareView, 'id' | 'record' | 'recordDigest'> & { grantee: { id: string } },
+    ) {
+        requireFamilyClient(node.workspaceId, share);
         // Out of the ledger first, so the rotation that follows never seals to them again.
-        const grantee = (await nodeShares(node)).find((share) => share.id === shareId)?.grantee.id;
-        if (grantee) await options.ledger?.removeShare(node.id, grantee);
-        await api.revokeShare(node.workspaceId, shareId);
+        const person = share.grantee.id;
+        const held =
+            !familyGrant(share) &&
+            ((await options.ledger?.read())?.shares[node.id] ?? []).includes(person);
+        if (!familyGrant(share)) await options.ledger?.removeShare(node.id, person);
+        const pair = { nodeId: node.id, grantee: person };
+        try {
+            await endOnServer(node.workspaceId, pair, () =>
+                api.revokeShare(node.workspaceId, share.id),
+            );
+        } catch (error) {
+            // Shared with them again since, on another device: that share stands, and so does what
+            // this account recorded for it, or the next key change would end it.
+            if (held && error instanceof DriveApiError && error.code === 'conflict')
+                await options.ledger?.addShare(node.id, person);
+            throw error;
+        }
+        // Off the family folder's list too, by item and person, or owed (unlist).
+        return { listed: options.familyShares ? await unlist(node.workspaceId, pair) : true };
     }
+    /*
+     * A family folder's shares end through that folder's own client, which keeps the folder's list.
+     * This account's client can be handed one while the family is still being opened here: it would
+     * end it on the server and leave its entry listed, with nothing owed.
+     */
+    function requireFamilyClient(
+        ws: string,
+        grant: { record?: ShareRecordView | null; recordDigest?: string | null },
+    ) {
+        if (options.familyShares) return;
+        if (familyGrant(grant) || (workspace && workspace.workspaceId !== ws))
+            throw new Error(FAMILY_FOLDER_CLOSED);
+    }
+    /*
+     * Ends a share or link on the server. `ended` is the answer to one that has ended already (a
+     * try whose answer was lost), so it is done. With no definite answer (the network, a server
+     * error) it may have landed, and the row may never be shown again to end it once more: its
+     * removal from a family folder's list is owed before the failure is said. Any other refusal
+     * ended nothing and leaves the list alone.
+     */
+    async function endOnServer(ws: string, pair: FamilyPair | null, end: () => Promise<unknown>) {
+        try {
+            await end();
+        } catch (error) {
+            if (error instanceof DriveApiError && error.code === 'ended') return;
+            const refused =
+                error instanceof DriveApiError && error.status >= 400 && error.status < 500;
+            if (!refused && pair)
+                pend(ws, (pending) => [...pending.filter((at) => !samePair(at, pair)), pair]);
+            throw error;
+        }
+    }
+
+    /*
+     * Ends a family folder's share or link from its managers' list (design 4,
+     * 5): the server ends it, then every entry for its item and recipient
+     * leaves the folder's list, or is kept to leave it later (unlist): `listed`
+     * is false until then.
+     */
+    async function endFamilyGrant(
+        ws: string,
+        grant: {
+            kind: 'share' | 'link';
+            id: string;
+            nodeId: string;
+            /* A share's recipient; a link's is `link:<id>`. */
+            granteeUserId?: string | null;
+            record: ShareRecordView | null;
+            recordDigest?: string | null;
+        },
+    ) {
+        const grantee = grant.kind === 'link' ? `link:${grant.id}` : (grant.granteeUserId ?? '');
+        const pair = grantee ? { nodeId: grant.nodeId, grantee } : null;
+        await endOnServer(ws, pair, () =>
+            grant.kind === 'share' ? api.revokeShare(ws, grant.id) : api.revokeLink(ws, grant.id),
+        );
+        const off = pair ? await unlist(ws, pair) : !familyGrant(grant);
+        // New keys for the item, as Stop sharing gives in My files (design 4, as built).
+        return { rekey: await rekeyItem(ws, grant.nodeId), listed: off };
+    }
+
+    /*
+     * A new family share's or link's record onto the folder's list, in place of every entry the
+     * list held for its item and recipient. The server has granted it already, so a failed write
+     * is no failed share: the recipient can open it, but the next key change ends what the list
+     * does not hold, so the caller says so (`false`) and sharing again fixes it. A removal kept
+     * for this item and recipient from an earlier failure is this very edit's, so it is dropped;
+     * if the edit fails, it is kept again (the entries it replaces must still leave).
+     */
+    async function list(ws: string, entry: FamilyListEntry) {
+        const pair = { nodeId: entry.nodeId, grantee: entry.grantee };
+        pend(ws, (pending) => pending.filter((at) => !samePair(at, pair)));
+        try {
+            await listed(ws, { add: entry, remove: pair });
+        } catch {
+            pend(ws, (pending) => [...pending, pair]);
+            return false;
+        }
+        await retryFamilyRemovals(ws).catch(() => {});
+        return true;
+    }
+    /*
+     * An ended share's or link's entries off the folder's list, by its item and recipient,
+     * whatever record the server serves for it. The server ended it, but the list is what every
+     * key change carries shares by: an entry left on it would let a server that still served
+     * the ended row as live have it sealed again. A failed write is kept on this device and
+     * tried again at the next write or check of the folder's list (retryFamilyRemovals);
+     * `false` until then.
+     */
+    async function unlist(ws: string, pair: FamilyPair) {
+        let removed = false;
+        try {
+            ({ removed } = await listed(ws, { remove: pair }));
+        } catch {
+            // Owed, below.
+        }
+        pend(ws, (pending) => {
+            const others = pending.filter((at) => !samePair(at, pair));
+            return removed ? others : [...others, pair];
+        });
+        return removed;
+    }
+    function pend(ws: string, change: (pairs: FamilyPair[]) => FamilyPair[]) {
+        const family = options.familyShares;
+        if (!family?.readPending || !family.writePending) return;
+        family.writePending(ws, change(family.readPending(ws)));
+    }
+    /* The removals an earlier failure kept (unlist), tried again; how many are still kept. */
+    async function retryFamilyRemovals(ws: string) {
+        const family = options.familyShares;
+        for (const pair of family?.readPending?.(ws) ?? []) {
+            let removed = false;
+            try {
+                ({ removed } = await listed(ws, { remove: pair }));
+            } catch {
+                continue;
+            }
+            if (removed) pend(ws, (pending) => pending.filter((at) => !samePair(at, pair)));
+        }
+        return family?.readPending?.(ws).length ?? 0;
+    }
+    /*
+     * New keys for a family folder's item whose share or link ended: a Drive key
+     * change of the item and everything under it, which carries the family's
+     * other listed shares and seals them again (runRotation). The folder's own
+     * top folder changes keys only with the member list ("Replace keys"), so it
+     * stays due for a manager's device (`top`). While another key change runs in
+     * the folder (`busy`), the item stays due and is taken up after it.
+     */
+    async function rekeyItem(ws: string, nodeId: string): Promise<'rekeyed' | 'top' | 'busy'> {
+        let rotation: Awaited<ReturnType<DriveApi['startRotation']>>['rotation'];
+        try {
+            ({ rotation } = await api.startRotation(ws, nodeId));
+        } catch (error) {
+            if (error instanceof DriveApiError && error.code === 'forbidden') return 'top';
+            if (error instanceof DriveApiError && error.status === 409) return 'busy';
+            throw error;
+        }
+        if (rotation.nodeId !== nodeId) return 'busy';
+        // Started: a client without the folder open leaves the walk to the family's next check,
+        // where any member's device walks a running key change (lib/groups/walks.ts).
+        if (workspace?.workspaceId !== ws) return 'busy';
+        await walkRotation({ nodeId, targetEpoch: rotation.targetEpoch });
+        return 'rekeyed';
+    }
+    /* Every item of a family folder still due for new keys, in turn (a manager's device). */
+    async function rekeyDue(ws: string) {
+        const { nodes } = await api.rekeysDue(ws);
+        const out: { nodeId: string; result: 'rekeyed' | 'top' | 'busy' }[] = [];
+        for (const { nodeId } of nodes) {
+            const result = await rekeyItem(ws, nodeId);
+            out.push({ nodeId, result });
+            if (result === 'busy') break;
+        }
+        return out;
+    }
+
+    /*
+     * A family folder's list of shares (docs/family-sharing-design.md 3):
+     * read, opened under the folder's key, checked against the family's
+     * member list (which moves this device's mark), and with `change` made,
+     * signed by this account and put back, merged three ways on a refused
+     * write as the tag list is.
+     */
+    async function familyList(ws: string, keep = true) {
+        const family = options.familyShares;
+        if (!family) throw new Error('Sharing isn’t available here.');
+        const rosters = await family.rosters();
+        const { document } = await api.document(ws, FAMILY_SHARES_DOCUMENT);
+        const opened = document
+            ? (
+                  await rpc('driveOpenDocument', {
+                      workspaceId: ws,
+                      kind: FAMILY_SHARES_DOCUMENT,
+                      version: document.version,
+                      envelope: document.envelope,
+                  })
+              ).document
+            : null;
+        const checked = await rpc('familySharesCheck', {
+            workspaceId: ws,
+            document: opened,
+            rosters,
+            mark: family.readMark(ws),
+        });
+        if (keep) family.writeMark(ws, checked.mark);
+        return {
+            checked,
+            rosters,
+            opened,
+            version: document?.version ?? 0,
+            entries: checked.list?.entries ?? [],
+        };
+    }
+    /*
+     * The folder's list read and checked, and this device's mark as it would be having seen it, kept
+     * by nobody yet: the caller keeps it (`keep`) only once it knows that nobody had left the family
+     * when the list was read (the families layer's seeFamilyShares).
+     */
+    async function seenFamilyShares(ws: string) {
+        const { mark, list } = (await familyList(ws, false)).checked;
+        // The list may be a version the mark already moved to, with less counted as seen on it.
+        const seen = mark.seen.map((row, index): typeof row =>
+            list && index === mark.seen.length - 1 && row[1] === list.listVersion
+                ? [row[0], row[1], row[2], list.entries.map((at) => at.digest).sort()]
+                : row,
+        );
+        return {
+            /* The member list version it was checked under: null with no list, and so nothing seen. */
+            rosterVersion: list ? (seen.at(-1)?.[0] ?? null) : null,
+            keep: () => options.familyShares!.writeMark(ws, { seen }, true),
+        };
+    }
+    /*
+     * A family folder's list write that met a key change: the server takes a document only
+     * sealed under the folder's current key (409 `key-changed`), and the worker seals under
+     * none it has replaced. Syncing the family opens the new key; the write is then tried once
+     * more, from a fresh read, as the tag list does (lib/drive/tag-writes.ts on the web).
+     */
+    async function listed(ws: string, change: ListChange) {
+        try {
+            return await listedOnce(ws, change);
+        } catch (error) {
+            const family = options.familyShares;
+            if (!family?.refresh || !keyChangedOn(error)) throw error;
+            await family.refresh();
+            return listedOnce(ws, change);
+        }
+    }
+    /*
+     * One edit of the list: every entry for `remove`'s item and recipient off, `add` on. Done
+     * (`removed`) once none of the entries this device read for that pair is in the version
+     * written; one another member listed for it meanwhile is a share made since, and stays. A
+     * list that holds none for the pair, and nothing to add, is done at once, unwritten.
+     */
+    async function listedOnce(ws: string, change: ListChange) {
+        let current = await familyList(ws);
+        const base = current.entries;
+        const ended = (at: FamilyPair) =>
+            change.remove !== undefined && samePair(at, change.remove);
+        const kept = base.filter((at) => !ended(at));
+        const add = change.add;
+        const mine = add && !kept.some((at) => at.digest === add.digest) ? [...kept, add] : kept;
+        // What must be gone from the version written: the pair's entries this device read, but
+        // the one it lists again (the same share made again is live).
+        const gone = new Set(
+            base.filter(ended).flatMap((at) => (at.digest === add?.digest ? [] : [at.digest])),
+        );
+        for (let tries = 0; tries < 3; tries++) {
+            const entries = mergeFamilyEntries(base, mine, current.entries);
+            const removed = !entries.some((at) => gone.has(at.digest));
+            const unchanged =
+                entries.map((at) => at.digest).join() ===
+                current.entries
+                    .map((at) => at.digest)
+                    .sort()
+                    .join();
+            if (unchanged) return { removed };
+            const signed = await rpc('familySharesSign', {
+                workspaceId: ws,
+                current: current.opened,
+                rosters: current.rosters,
+                entries,
+                mark: options.familyShares!.readMark(ws),
+            });
+            const { document } = signed;
+            const { envelope, workspaceKeyVersion } = await rpc('driveSealDocument', {
+                workspaceId: ws,
+                kind: FAMILY_SHARES_DOCUMENT,
+                version: current.version + 1,
+                document,
+            });
+            try {
+                // The key version it is sealed under: a family folder takes it only under its current key.
+                await api.putDocument(ws, FAMILY_SHARES_DOCUMENT, {
+                    version: current.version,
+                    envelope,
+                    keyVersion: workspaceKeyVersion,
+                });
+                // The version this device just wrote is the newest it has seen: kept now, the list
+                // before this edit cannot be replayed to the next key change here.
+                options.familyShares!.writeMark(ws, signed.mark);
+                return { removed };
+            } catch (error) {
+                if (!(error instanceof DriveApiError) || error.code !== 'stale') throw error;
+                // Another member wrote first: take theirs, keep this change, try again.
+                current = await familyList(ws);
+            }
+        }
+        throw new Error('Your family’s list of shares keeps changing. Try again.');
+    }
+
     /*
      * Links. Owners mint them (the secret and token are shown once, never
      * stored in the clear anywhere); a visitor opens one with the fragment
@@ -1714,14 +2247,26 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             secretEnvelope: sealed.secretEnvelope,
             hasPassword: input.password !== null,
             expiresAt: input.expiresAt,
+            ...(sealed.record ? { record: sealed.record } : {}),
         };
         bound.signal?.throwIfAborted();
+        bound.onSend?.();
         const { link } = bound.versionId
             ? await api.createVersionLink(node.workspaceId, node.id, bound.versionId, body)
             : await api.createLink(node.workspaceId, node.id, body);
         const made = { link, token: sealed.token, secret: sealed.secret };
-        await recorded(made, () => options.ledger?.addLink(linkId, node.id));
-        return made;
+        if (sealed.record)
+            return {
+                ...made,
+                listed: await list(node.workspaceId, {
+                    digest: await recordDigest(sealed.record.statement),
+                    nodeId: node.id,
+                    grantee: `link:${linkId}`,
+                }),
+            };
+        const granted = { ...made, listed: true };
+        await recorded(granted, () => options.ledger?.addLink(linkId, node.id));
+        return granted;
     }
     /* The full URL of a link the owner made, from the sealed copy; null for links made before it existed. */
     async function linkUrl(node: DriveNode, link: LinkView, origin: string) {
@@ -1778,9 +2323,15 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     async function nodeLinks(node: DriveNode) {
         return (await api.nodeLinks(node.workspaceId, node.id)).links;
     }
-    async function revokeLink(node: DriveNode, linkId: string) {
-        await options.ledger?.removeLink(linkId);
-        await api.revokeLink(node.workspaceId, linkId);
+    async function revokeLink(
+        node: DriveNode,
+        link: Pick<LinkView, 'id' | 'record' | 'recordDigest'>,
+    ) {
+        requireFamilyClient(node.workspaceId, link);
+        if (!familyGrant(link)) await options.ledger?.removeLink(link.id);
+        const pair = { nodeId: node.id, grantee: `link:${link.id}` };
+        await endOnServer(node.workspaceId, pair, () => api.revokeLink(node.workspaceId, link.id));
+        return { listed: options.familyShares ? await unlist(node.workspaceId, pair) : true };
     }
     async function openLink(token: string, secret: string, password: string | null) {
         if (!options.linkApi) throw new Error('Links cannot be opened on this client.');
@@ -1916,6 +2467,17 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         const signers = await trustedSigners();
         // A family folder's walk is checked against its member list (the worker requires it).
         const group = options.rotationTrust ? await options.rotationTrust() : null;
+        // And carries the shares and links whose record verifies and whose digest is on the
+        // folder's list (docs/family-sharing-design.md 3), read after every page of work, so a share
+        // or link the page holds that was listed while the walk runs is carried, not ended. Every
+        // batch judges by this device's mark as the walk began: each read moves the stored mark to
+        // the list just read, and judged by that, a list that skipped versions this device never
+        // saw would look unbroken from the second batch on, and carry what the first one refused.
+        const mark = group && options.familyShares ? options.familyShares.readMark(ws) : null;
+        let family: Awaited<ReturnType<typeof familyCarryInput>> | null = null;
+        const carriedReport: FamilyCarried = { carried: 0, ended: 0, fromRemoved: 0 };
+        // Whether this walk already put back the empty list a batch made for an unreadable one.
+        let listPutBack = false;
         let done = 0;
         let cursor: string | null = null;
         let idle = 0;
@@ -1932,6 +2494,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 continue;
             }
             remember(work.nodes);
+            if (group && options.familyShares) family = await familyCarryInput(ws, mark);
             const ready = deferChildren(work.nodes);
             // Parents not opened on this device (a resumed rotation, a deep subtree, one another
             // device re-keyed first): listing a parent opens it under the key the server holds
@@ -1945,9 +2508,10 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             // walker's own included (design 3.4): none is made there, so none is sealed again or
             // filtered down to the ledger's and the rest left to close. The worker and the core
             // refuse such a node alike; this one never reaches the worker.
-            const sending = group
-                ? ready.filter((n) => !n.shares.length && !n.links.length)
-                : ready;
+            // Without the family's sharing at hand, a node with any is left for the worker to
+            // refuse, as before family sharing.
+            const sending =
+                group && !family ? ready.filter((n) => !n.shares.length && !n.links.length) : ready;
             if (sending.length < ready.length) shared = true;
             const input = {
                 workspaceId: ws,
@@ -1955,6 +2519,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 granterUserId: currentUserId,
                 signers,
                 ...(group ? { group } : {}),
+                ...(family ? { familyShares: family } : {}),
                 nodes: await Promise.all(
                     sending.map(async (n) => ({
                         id: n.id,
@@ -1984,6 +2549,16 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                         shares: (
                             await Promise.all(
                                 n.shares.map(async (share) => {
+                                    // A family share: sealed to the keys its record names, which
+                                    // the worker checks against the served ones (design 2).
+                                    if (family)
+                                        return {
+                                            id: share.id,
+                                            granteeUserId: share.granteeUserId,
+                                            granteePublicKey: share.grantee.encryptionPublicKey,
+                                            granteeKemPublicKey: share.grantee.kemPublicKey,
+                                            record: share.record ?? null,
+                                        };
                                     // The server names the grantee; the ledger says whether the
                                     // owner shared with them and the pin which keys are sealed to.
                                     // A share either refuses keeps its old envelope, which the
@@ -2014,8 +2589,11 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                                 }),
                             )
                         ).filter((share) => share !== null),
-                        // A link the owner did not make, or stopped, is left to the rotation to close.
-                        links: n.links.filter((link) => ledger.links[link.id] === n.id),
+                        // A link the owner did not make, or stopped, is left to the rotation to close;
+                        // in a family folder, one whose record the worker does not carry.
+                        links: family
+                            ? n.links.map((link) => ({ ...link, record: link.record ?? null }))
+                            : n.links.filter((link) => ledger.links[link.id] === n.id),
                     })),
                 ),
             };
@@ -2032,8 +2610,30 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 ws,
                 sending.map((n) => ({ id: n.id, keyEpoch: targetEpoch })),
             );
+            // What the worker carried and ended, per node, counted only for the nodes the server
+            // takes below: a node it refuses is walked again, and counted then.
+            let carry: Map<string, { carried: number; ended: number; unchecked: boolean }> | null =
+                null;
+            let fromRemoved = 0;
+            // The mark, or the list to put back, this batch hands over: kept only if the server
+            // takes a node of it.
+            let listAfter: FamilyListAfter | undefined;
             try {
                 const sealed = await rpc('driveRotateNodes', input);
+                listAfter = sealed.familyShares;
+                if (sealed.familyShares) {
+                    const unsealable = new Set(
+                        sealed.nodes.flatMap((result) =>
+                            result.error === undefined
+                                ? result.links.flatMap((link) =>
+                                      'unsealable' in link ? [link.id] : [],
+                                  )
+                                : [],
+                        ),
+                    );
+                    carry = carriedPerNode(input.nodes, sealed.familyShares.ended, unsealable);
+                    fromRemoved = sealed.familyShares.fromRemoved;
+                }
                 const batch = [];
                 for (const [index, result] of sealed.nodes.entries()) {
                     const source = sending[index]!;
@@ -2086,6 +2686,20 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                     applied = kept.size;
                 }
             } finally {
+                if (carry) {
+                    let confirmed = false;
+                    for (const [id, counts] of carry)
+                        if (kept.has(id)) {
+                            carriedReport.carried += counts.carried;
+                            carriedReport.ended += counts.ended;
+                            if (counts.unchecked) carriedReport.listUnchecked = true;
+                            confirmed = true;
+                        }
+                    // The worker counts these for the batch only: kept with any node the server
+                    // took, so a removed maker's share is never left out of the report. A batch
+                    // refused in part may count them again when its nodes come back.
+                    if (confirmed) carriedReport.fromRemoved += fromRemoved;
+                }
                 const ids = work.nodes.map((n) => n.id);
                 try {
                     await rpc('driveRotateCommit', {
@@ -2103,13 +2717,16 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 // never held: opened again from the server before anything is wrapped under it.
                 for (const n of sending) if (!kept.has(n.id)) openedNodes.delete(n.id);
             }
+            // The mark moves after every batch the server took; an empty list is put back once only.
+            if (listAfter && kept.size > 0)
+                listPutBack = (await keepListAfter(ws, listAfter, listPutBack)) || listPutBack;
             done += applied;
             onProgress?.(done);
             idle = applied ? 0 : idle + 1;
             if (idle > 3)
                 throw new Error(
                     shared
-                        ? 'An item in this family folder has shares or links, which family folders don’t support, so its keys weren’t changed. The key change can finish once they’re stopped.'
+                        ? 'An item in this family folder has a share or link this device couldn’t check, so its keys weren’t changed. End it in Shared outside the family, then the key change finishes.'
                         : notCarried
                           ? 'One item in this folder can’t take the new keys. A manager can move it to Trash and delete it forever, then the key change finishes.'
                           : 'The rotation could not finish. Try again.',
@@ -2120,7 +2737,90 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         }
         // Envelopes changed under every folder: what this client listed is stale.
         openedNodes.clear();
+        // Never more from removed people than were carried, whatever a partial batch counted twice.
+        carriedReport.fromRemoved = Math.min(carriedReport.fromRemoved, carriedReport.carried);
+        if (family && (carriedReport.carried || carriedReport.ended))
+            options.familyShares?.onCarried?.(carriedReport);
         return { rotated: done };
+    }
+    /*
+     * What a family folder's walk carries shares by: the folder's list as it opens under the
+     * folder's key now (the roster that started the walk carried it), the family's member lists,
+     * and the mark the walk judges by. The list is checked against the newest mark too, which this
+     * walk's earlier batches or an edit here may have moved since: one older than that, or that
+     * does not follow it, stops the walk with nothing ended.
+     */
+    async function familyCarryInput(ws: string, mark: FamilySharesMark | null) {
+        const family = options.familyShares!;
+        const rosters = await family.rosters();
+        const { document } = await api.document(ws, FAMILY_SHARES_DOCUMENT);
+        // A list that does not open goes to the worker as such: the walk then carries no share or
+        // link, and puts an empty list back (keepListAfter), rather than stopping every time.
+        const opened = document
+            ? await rpc('driveOpenDocument', {
+                  workspaceId: ws,
+                  kind: FAMILY_SHARES_DOCUMENT,
+                  version: document.version,
+                  envelope: document.envelope,
+              }).then(
+                  (result) => result.document,
+                  () => UNREADABLE_LIST,
+              )
+            : null;
+        const newest = family.readMark(ws);
+        let judgedBy = mark;
+        try {
+            await rpc('familySharesCheck', {
+                workspaceId: ws,
+                document: opened,
+                rosters,
+                mark: newest,
+            });
+        } catch (error) {
+            if (error instanceof Error && REFUSED_LISTS.has(error.message)) throw error;
+            // One that does not read or verify is the worker's to answer: it ends what it judges,
+            // whatever the mark, and the empty list it makes must follow the newest this device
+            // saw, or this device would refuse it as older.
+            judgedBy = newest;
+        }
+        return {
+            document: opened,
+            served: document ? { version: document.version, envelope: document.envelope } : null,
+            rosters,
+            mark: judgedBy,
+        };
+    }
+    /*
+     * After a batch the server took: this device's mark moves to the list the walk read (it
+     * judged by the one it had), or the empty list the worker made in place of an unreadable one
+     * is put back at the version served, and its mark kept once it is stored. A list another
+     * member wrote meanwhile stands, and is read at the next key change. True once put back;
+     * never twice in a walk (`putBack`).
+     */
+    async function keepListAfter(ws: string, after: FamilyListAfter, putBack: boolean) {
+        const family = options.familyShares!;
+        if (after.mark) family.writeMark(ws, after.mark);
+        const replacement = after.replacement;
+        if (!replacement || putBack) return false;
+        try {
+            const { envelope, workspaceKeyVersion } = await rpc('driveSealDocument', {
+                workspaceId: ws,
+                kind: FAMILY_SHARES_DOCUMENT,
+                version: replacement.version + 1,
+                document: replacement.document,
+            });
+            await api.putDocument(ws, FAMILY_SHARES_DOCUMENT, {
+                version: replacement.version,
+                envelope,
+                keyVersion: workspaceKeyVersion,
+            });
+        } catch {
+            // Not put back now (another write won, or the request failed): the next walk or key
+            // change reads what is there and tries again.
+            return false;
+        }
+        family.writeMark(ws, replacement.mark);
+        return true;
     }
     /*
      * Feeds. The workspace feed and each mounted share's feed are polled by the
@@ -2217,6 +2917,12 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         return (await api.versions(node.workspaceId, node.id)).versions;
     }
 
+    /* An item this person shares out, opened through its folder chain: its name and what it is. */
+    async function openShared(node: NodeView) {
+        if (node.parentId && !openedNodes.has(node.parentId)) await listFolder(node.parentId);
+        const [opened] = await decorate([node]);
+        return opened!;
+    }
     /* What this person shares out, nodes named, for managing in one place. */
     async function mySharing() {
         const mine = await sharedByMe();
@@ -2226,10 +2932,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         const named = new Map<string, DriveNode>();
         for (const node of nodes.values()) {
             try {
-                if (node.parentId && !openedNodes.has(node.parentId))
-                    await listFolder(node.parentId);
-                const [opened] = await decorate([node]);
-                named.set(node.id, opened!);
+                named.set(node.id, await openShared(node));
             } catch (cause) {
                 // One item that cannot be named must not take the whole page with it.
                 named.set(node.id, {
@@ -2315,7 +3018,14 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                           integrity: null,
                       }
                     : (await decorate([received.node]))[0]!;
-                out.push({ ...received, node, error, unverified, waiting });
+                const fromFamily = received.family
+                    ? {
+                          family: received.family.name,
+                          sharer: received.family.sharedBy?.name ?? 'Someone',
+                          verified: !error && (await familyRecordHolds(received, granteeUserId)),
+                      }
+                    : null;
+                out.push({ ...received, node, error, unverified, waiting, fromFamily });
             }
             return out;
         })().catch((error: unknown) => {
@@ -2323,6 +3033,34 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             throw error;
         });
         return mounts;
+    }
+
+    /*
+     * A family share's record, checked as its recipient can (design 5): under the
+     * maker's keys as this person trusts them (first sight pins them, as a share
+     * does), naming this item and this account's keys. False whenever it can't be
+     * checked: the Shared page then says Unverified.
+     */
+    async function familyRecordHolds(received: SharedWithMeView, granteeUserId: string | null) {
+        const maker = received.family?.sharedBy;
+        if (!received.family || !maker || !granteeUserId || !options.trustGranter) return false;
+        try {
+            const keys = await options.trustGranter(maker, { explicit: false });
+            const { verified } = await rpc('familyShareRecordCheck', {
+                record: received.family.record,
+                sharer: {
+                    userId: maker.id,
+                    signingPublicKey: keys.signingPublicKey,
+                    mlDsaPublicKey: keys.mlDsaPublicKey,
+                },
+                workspaceId: received.workspaceId,
+                nodeId: received.node.id,
+                granteeUserId,
+            });
+            return verified;
+        } catch {
+            return false;
+        }
     }
 
     /* The person opening one share: its granter may be added back or followed, and it opens. */
@@ -2507,6 +3245,13 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         isOpen: (nodeId: string) => openedNodes.has(nodeId),
         /* Whether this client has seen the node listed (which workspace holds it is known). */
         knows: (nodeId: string) => workspaceOf.has(nodeId),
+        /* The node as this client's catalogue holds it, opened; null when it has not seen it. */
+        catalogued: (nodeId: string) => catalogue.get(nodeId) ?? null,
+        endFamilyGrant,
+        retryFamilyRemovals,
+        seenFamilyShares,
+        rekeyItem,
+        rekeyDue,
         get workspace() {
             return workspace;
         },
@@ -2529,9 +3274,11 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         copyTree,
         versions,
         restoreVersion,
+        removeUnsharedCopy,
         discardVersion,
         share,
         nodeShares,
+        workspaceGrants,
         upgradeShares,
         revokeShare,
         mountShares,
@@ -2539,6 +3286,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         mySharing,
         sharingNow,
         versionsNow,
+        openShared,
         createLink,
         linkUrl,
         updateLink,

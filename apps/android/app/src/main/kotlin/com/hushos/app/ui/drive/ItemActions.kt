@@ -178,14 +178,13 @@ fun receivedVia(model: DriveViewModel, state: DriveState, item: Opened): Vault.S
 /* The second line under an item's name in its sheet: who can open it, in the row's words, or who shared it. */
 fun sheetLine(model: DriveViewModel, state: DriveState, item: Opened): String {
     receivedVia(model, state, item)?.let { mount ->
-        val from = mount.share.granterName.ifEmpty { mount.share.granterEmail }.split(' ').first()
-        return "From $from · ${if (mount.share.role == "editor") "can edit" else "can view"}"
+        return "${com.hushos.app.data.families.receivedFrom(mount.share)} · ${if (mount.share.role == "editor") "can edit" else "can view"}"
     }
     // Shared, here or through a folder above: everyone, as Info says it. The row's short form
     // ("Anyone with the link", "Same as folder") leaves out the people a link sits beside.
     val who = whoCanOpen(model, state, item)
         ?: return listOfNotNull(whenText(item.modifiedMillis), item.size?.let { formatBytes(it) }).joinToString(" · ")
-    if (who == WhoCanOpen.OnlyYou) return who.label()
+    if (who == WhoCanOpen.OnlyYou || who is WhoCanOpen.Family) return who.label()
     return whoCanOpenSentence(model, state, item) ?: who.label()
 }
 
@@ -838,7 +837,28 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
             SheetDivider()
             // Who can open it, in words (never "Same as folder"), once it is known; it opens the share sheet.
             // Who can open it, as a whole sentence with you first; it opens the share sheet.
-            if (familyName != null) Fact("Who can open", "Everyone in $familyName can open it.")
+            if (familyName != null) {
+                // The family, and everyone outside it the item (or a folder above it) is shared with, for every member to see.
+                // Said only once everyone is known: never the family alone while a share or link couldn't be read.
+                var who by remember(item.id) { mutableStateOf<com.hushos.app.ui.sharing.FamilyWho>(com.hushos.app.ui.sharing.FamilyWho.Loading) }
+                var tries by remember(item.id) { mutableStateOf(0) }
+                LaunchedEffect(item.id, item.node.keyEpoch, tries) {
+                    who = com.hushos.app.ui.sharing.familyWho(familyName, model.familyGrants(item), item.id, java.time.Instant.now())
+                }
+                when (val shown = who) {
+                    com.hushos.app.ui.sharing.FamilyWho.Loading -> {}
+                    is com.hushos.app.ui.sharing.FamilyWho.Lines -> Fact("Who can open", shown.lines.joinToString("\n"), onClick = if (can.share) onShare else null)
+                    com.hushos.app.ui.sharing.FamilyWho.Incomplete -> Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = AlpineSpace.S4, end = AlpineSpace.S2),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(vertical = AlpineSpace.S2)) {
+                            Text("Who can open", style = MaterialTheme.typography.bodyLarge)
+                            Text(com.hushos.app.ui.sharing.WHO_INCOMPLETE, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                        }
+                        androidx.compose.material3.TextButton(onClick = { who = com.hushos.app.ui.sharing.FamilyWho.Loading; tries++ },
+                            modifier = Modifier.heightIn(min = 44.dp)) { Text("Try again") }
+                    }
+                }
+            }
             else whoCanOpenSentence(model, state, item)?.let { who -> Fact("Who can open", who, onClick = if (can.share) onShare else null) }
             // A family folder's tags show wherever it opens; only where this phone may write there do they change.
             val tags = state.tagsOf(item)

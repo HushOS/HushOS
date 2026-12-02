@@ -255,12 +255,18 @@ data class ContactPin(
 }
 
 /* A share as the owner sees it. */
-data class OwnedShare(val id: String, val role: String, val keyEpoch: ULong, val createdAt: String, val suite: Int, val granteeId: String, val granteeName: String, val granteeEmail: String) {
+/* `sharedById`: in a family folder, who made it (the server says so to the family only). */
+data class OwnedShare(val id: String, val role: String, val keyEpoch: ULong, val createdAt: String, val suite: Int, val granteeId: String, val granteeName: String, val granteeEmail: String,
+    val sharedById: String? = null,
+    /* In a family folder: the record its maker signed, as served (its digest is worked out on this phone: familyRecordDigest). */
+    val record: com.hushos.core.SignedShareRecord? = null) {
     companion object {
         fun from(json: JSONObject): OwnedShare {
             val grantee = json.getJSONObject("grantee")
             return OwnedShare(json.getString("id"), json.getString("role"), json.getLong("keyEpoch").toULong(), json.getString("createdAt"),
-                json.optInt("suite"), grantee.getString("id"), grantee.optString("name"), grantee.optString("email"))
+                json.optInt("suite"), grantee.getString("id"), grantee.optString("name"), grantee.optString("email"),
+                json.optString("sharedById").takeIf { json.has("sharedById") && !json.isNull("sharedById") && it.isNotEmpty() },
+                com.hushos.app.data.families.shareRecordOf(json.optJSONObject("record")))
         }
     }
 }

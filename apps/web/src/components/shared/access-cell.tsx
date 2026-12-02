@@ -25,17 +25,21 @@ export function AccessCell({
     access,
     inherited,
     detail = false,
+    alone = 'Only you',
 }: {
     access: Access | undefined;
     inherited: boolean;
     detail?: boolean;
+    /* Who opens an item nothing is shared from: you in My files, the family in its folder; null while that isn't known. */
+    alone?: string | null;
 }) {
     if (access && detail)
         return <span className="text-[13px] leading-snug text-pretty">{whoCanOpen(access)}</span>;
+    if (!access && alone === null) return null;
     if (!access)
         return (
             <span className="text-[13px] text-muted-foreground">
-                {inherited ? 'Same as folder' : 'Only you'}
+                {inherited ? 'Same as folder' : alone}
             </span>
         );
     const { people, links } = access;

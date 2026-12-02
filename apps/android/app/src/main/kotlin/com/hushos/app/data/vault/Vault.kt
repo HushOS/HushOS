@@ -13,6 +13,7 @@ import com.hushos.app.data.account.SettingsMark
 import com.hushos.app.data.account.openOwnIdentity
 import com.hushos.app.data.account.ownFingerprint
 import com.hushos.app.data.account.succeedOwnIdentity
+import com.hushos.app.data.drive.AlreadyEnded
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.DecryptedCopies
@@ -43,6 +44,7 @@ import com.hushos.app.data.drive.ShareCopies
 import com.hushos.app.data.drive.ShareRefused
 import com.hushos.app.data.drive.ShareView
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.SharedAgain
 import com.hushos.app.data.drive.TrashMove
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.UploadBegun
@@ -68,6 +70,12 @@ import com.hushos.app.data.families.FamilySessionState
 import com.hushos.app.data.families.FamilySessions
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.FamilyUnavailable
+import com.hushos.app.data.families.json
+import com.hushos.core.linkGrantee
+import com.hushos.app.data.families.familyRecordHolds
+import com.hushos.app.data.families.noteFamilyShare
+import com.hushos.app.data.families.requireMayShare
+import com.hushos.app.data.families.endGrant
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.families.GuardDebt
 import com.hushos.app.data.families.pending
@@ -280,7 +288,8 @@ data class OpenedVersion(val content: Content, val versionId: String) {
  */
 /* A share made, and whether checking whom it is sealed to moved whom this phone trusts (a legacy pin made first-seen, a
  * succession followed, a first guard entry), so what is drawn is judged again. */
-data class ShareResult(val share: OwnedShare, val trustChanged: Boolean)
+/* `unlisted`: in a family folder, the share stands but the folder's list of shares couldn't be updated (a key change won't carry it). */
+data class ShareResult(val share: OwnedShare, val trustChanged: Boolean, val unlisted: Boolean = false)
 
 /*
  * Someone a share is about to go to, checked: their served keys are the ones the pin holds and agree with this phone's
@@ -303,6 +312,12 @@ class GrantUnrecorded(val granted: Any, cause: Throwable) : Exception(
     "It was shared, but HushOS couldn’t note it in your settings, so it could stop opening the next time its keys change. Share it again to keep it.",
     cause,
 )
+
+/* The metadata version every file is made with. */
+private const val MADE_AT = 1L
+
+/* What became of a copy nobody was given: gone, kept because someone changed or shared it, or still there. */
+enum class CopyRemoval { REMOVED, CHANGED, LEFT }
 
 class Vault(internal val context: Context, val api: DriveApi) {
     private var accountKey: ByteArray? = null
@@ -394,6 +409,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val familyCopiesLock: Any get() = FamilyCopies.LOCK
     /* Set once this vault's session ended (close, by this vault or another of the session): nothing it downloads is written after. */
     internal val closed: Boolean get() = familyState.closed
+    /* What this phone keeps of its family folders' lists, for as long as this vault's session lasts (made with the vault). */
+    internal val familyShares = com.hushos.app.data.families.FamilySharesStore.of(context) { !closed }
     /* Families with a guard owed (an acceptance's, in any vault of the session): nothing is written into them meanwhile (the write barrier). */
     internal val familyGuardOwed: Set<String> get() = familyState.guardDebts.filterValues { it.isNotEmpty() }.keys
     internal val familyGuardDebts: java.util.concurrent.ConcurrentHashMap<String, MutableSet<GuardDebt>> get() = familyState.guardDebts
@@ -593,26 +610,46 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * With `expectedVersionId` (a cleaned photo's), the server makes it only while that is the file's current and only
      * readable version; a server from before refuses it outright. A link made whose note in the ledger then failed throws
      * GrantUnrecorded with the link and its URL: it was made.
+     *
+     * In a family folder (docs/family-sharing-design.md 2): a family write, with its maker's record signed before anything
+     * is minted, sent beside the link, and its digest put on the folder's list once the server took it.
      */
-    fun createLink(item: Opened, password: String?, expiresAt: Instant?, expectedVersionId: String? = null): Pair<LinkView, String> {
-        refuseFamilyWrite(item.node.workspaceId)
-        val nodeKey = nodes.key(item) ?: throw ApiError(500, "Node not opened")
+    fun createLink(item: Opened, password: String?, expiresAt: Instant?, expectedVersionId: String? = null, onSend: () -> Unit = {}): Pair<LinkView, String> = writing {
+        val family = shareableAsFamily(item)
+        val nodeKey = (if (family) writableKey(item) else nodes.key(item)) ?: throw ApiError(500, "Node not opened")
         val linkId = IdField.LINK.mint(item.node.workspaceId)
         val ctx = LinkContext(item.node.workspaceId, item.id, item.node.keyEpoch, linkId.id)
+        val record = if (family) try {
+            areaLedger.familyShareRecord(item.node.workspaceId, item.id, com.hushos.core.ShareGrantee.Link(linkId.id), com.hushos.core.ShareRole.VIEWER, identityKeys())
+        } catch (refused: com.hushos.core.CoreException) {
+            throw com.hushos.app.data.families.familyShareRefused(refused)
+        } else null
         val created = linkCreate(ctx, nodeKey, password)
         val body = JSONObject().put("workspaceId", item.node.workspaceId).putId(linkId).put("token", created.token)
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("linkEnvelope", created.linkEnvelope).put("linkSalt", created.linkSalt)
             .put("secretEnvelope", created.secretEnvelope).put("hasPassword", created.hasPassword)
             .put("expiresAt", expiresAt?.toString() ?: JSONObject.NULL)
+        record?.let { body.put("record", it.json()) }
         val url = linkUrl(api.session.origin, created.token, created.secret)
-        val link = api.createLink(item.id, body, expectedVersionId)
+        val link = try {
+            api.createLink(item.id, body, expectedVersionId, onSend)
+        } catch (refused: ApiError) {
+            // The item's cap on links (1,000), in the person's words.
+            throw com.hushos.app.data.families.familyShareRefusal(refused) ?: refused
+        }
+        // The family's list, not this account's own ledger, is what a key change carries it by. A list that didn't take it
+        // leaves the link standing, whatever the reason; the caller says so.
+        if (record != null) {
+            val listed = runCatching { noteFamilyShare(item.node.workspaceId, record, item.id, linkGrantee(link.id.lowercase())) }.isSuccess
+            return@writing link.copy(unlisted = !listed) to url
+        }
         val made = link to url
         try {
             updateSettings { it.addLink(ctx.linkId, item.id) }
         } catch (error: Exception) {
             throw GrantUnrecorded(made, error)
         }
-        return made
+        made
     }
 
     /* The URL of an existing link, from the owner's sealed copy of its secret; null for one made before it was kept. A link of an older derivation is refused. */
@@ -625,18 +662,45 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* Out of the ledger first (saved before the server hears of it), so no rotation ever seals it again. */
-    fun revokeLink(link: LinkView, item: Opened) {
+    /* False only for a family link whose removal from the family's list is still owed (END_UNLISTED). */
+    fun revokeLink(link: LinkView, item: Opened): Boolean {
+        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, linkGrantee(link.id.lowercase())) { api.revokeLink(link.id, item.node.workspaceId) }
         refuseFamilyWrite(item.node.workspaceId)
-        updateSettings { it.removeLink(link.id) }
-        api.revokeLink(link.id, item.node.workspaceId)
+        var held = false
+        updateSettings { held = held || it.ledger.hasLink(link.id, item.id); it.removeLink(link.id) }
+        endMine({ if (held) updateSettings { it.addLink(link.id, item.id) } }) { api.revokeLink(link.id, item.node.workspaceId) }
+        return true
     }
+
+    /*
+     * A share or link of My files ended on the server, its ledger entry already taken off. Ended already (its answer was
+     * lost) is done. Refused outright, it stands (or a newer one to the same person does): the entry is put back
+     * (`restore`), or the next key change would leave them out. With no definite answer, or none there, it stays off.
+     */
+    private fun endMine(restore: () -> Unit, end: () -> Unit) {
+        try {
+            end()
+        } catch (_: AlreadyEnded) {
+        } catch (error: Exception) {
+            if (error is SharedAgain || (error is ApiError && error.status in 400..499)) runCatching(restore).onFailure(error::addSuppressed)
+            throw error
+        }
+    }
+
+    /*
+     * A share or link ended in a family folder (endGrant), `grantee` as the row pressed names them. The item's new keys
+     * come after (rekeyFamilyItem: docs/family-sharing-design.md 4, as built).
+     */
+    private fun endFamilyShare(item: Opened, grantee: String, end: () -> Unit): Boolean = endGrant(item.node.workspaceId, item.id, grantee, end)
 
     /*
      * Changes a link's password (`password`: null keeps it, "" removes it) and or its
      * end date (`expiresAt`: null keeps it, Optional.empty() clears it). A new password
      * reseals the same secret, so the address people already have keeps working.
      */
-    fun updateLink(link: LinkView, item: Opened, password: String?, expiresAt: java.util.Optional<Instant>?): LinkView {
+    fun updateLink(link: LinkView, item: Opened, password: String?, expiresAt: java.util.Optional<Instant>?): LinkView = writing {
+        // A family link's password and end date are changed as in My files, as a family write (the record names the link only).
+        if (isFamilyWorkspace(item.node.workspaceId) && !familyTarget(item.node.workspaceId)) throw FamilyUnavailable()
         val body = JSONObject().put("workspaceId", item.node.workspaceId).put("keyEpoch", link.keyEpoch.toLong())
         if (password != null) {
             LinkKdf.check(link.kdfVersion)
@@ -647,7 +711,30 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 .put("hasPassword", made.hasPassword).put("secretEnvelope", made.secretEnvelope))
         }
         if (expiresAt != null) body.put("expiresAt", expiresAt.map<Any> { it.toString() }.orElse(JSONObject.NULL))
-        return api.updateLink(link.id, body)
+        api.updateLink(link.id, body)
+    }
+
+    /*
+     * A copy nobody was given removed (DriveApi.removeWhileOnly), never by its id alone: one someone saved into, shared, moved,
+     * renamed or tagged since stays. `madeIn`: the folder it was saved into, never the parent a later listing shows; a file is
+     * made with its name at version 1 (a key change re-seals it there). Sent once more when no answer came: the route answers a copy already gone as gone.
+     */
+    fun removeCopy(copy: Opened, versionId: String, madeIn: String): CopyRemoval {
+        val ws = copy.node.workspaceId
+        fun remove() = writing {
+            familyTarget(ws)
+            api.removeWhileOnly(copy.id, versionId, ws, madeIn, MADE_AT)
+        }
+        return try {
+            try { remove() } catch (_: Unreachable) { remove() }
+            remove(ws, copy.id)
+            CopyRemoval.REMOVED
+        } catch (_: NotFound) {
+            remove(ws, copy.id)
+            CopyRemoval.REMOVED
+        } catch (error: Exception) {
+            if (error is ApiError && error.status == 409 && error.code == "stale") CopyRemoval.CHANGED else CopyRemoval.LEFT
+        }
     }
 
     /* Deletes an earlier version of a file for good: in a family folder only while this device may write there. */
@@ -824,10 +911,22 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * halves of this account's identity), and the share goes in the ledger once the server took it. A changed account
      * throws AccountChanged: nothing is shared.
      */
-    fun share(item: Opened, pin: ContactPin, role: String): ShareResult {
-        // Refused in a family folder before anyone is looked up: nothing about the share leaves the phone.
-        refuseFamilyWrite(item.node.workspaceId)
-        return share(item, checkGrantee(pin), role)
+    fun share(item: Opened, pin: ContactPin, role: String): ShareResult = writing {
+        // Refused where it can't be shared before anyone is looked up: nothing about the share leaves the phone.
+        shareableAsFamily(item)
+        share(item, checkGrantee(pin), role)
+    }
+
+    /*
+     * Whether `item` is shared as a family folder's (docs/family-sharing-design.md 2), refused where this account may not
+     * share it: a family folder that can't be written now, or whose setting doesn't allow this person. Asked before
+     * anything is looked up, made (a photo cleaned or replaced for a share included) or sent.
+     */
+    fun shareableAsFamily(item: Opened): Boolean {
+        val ws = item.node.workspaceId
+        val family = isFamilyWorkspace(ws)
+        if (family) { if (!familyTarget(ws)) throw FamilyUnavailable(); requireMayShare(ws) } else refuseFamilyWrite(ws)
+        return family
     }
 
     /* The contact's served keys checked against the pin and the guard; a changed account throws AccountChanged. */
@@ -846,31 +945,57 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * while that is the file's current and only readable version, under the same lock every save takes; a server from
      * before refuses it outright. A share made whose note in the ledger then failed throws GrantUnrecorded with it.
      */
-    fun share(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String? = null): ShareResult {
-        refuseFamilyWrite(item.node.workspaceId)
-        val nodeKey = nodes.key(item) ?: throw ApiError(500, "Node not opened")
+    fun share(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String? = null, onSend: () -> Unit = {}): ShareResult = writing {
+        val family = shareableAsFamily(item)
+        val nodeKey = (if (family) writableKey(item) else nodes.key(item)) ?: throw ApiError(500, "Node not opened")
         val contact = grantee.contact
         val keys = identityKeys()
         val ctx = ShareContext(item.node.workspaceId, item.id, item.node.keyEpoch, contact.userId, api.session.userId)
+        // In a family folder: a record its maker signs over the grantee's checked keys, sent beside the share and then put
+        // on the folder's list.
+        val record = if (family) try {
+            areaLedger.familyShareRecord(item.node.workspaceId, item.id, com.hushos.core.ShareGrantee.User(contact.userId.lowercase(), grantee.publicKey, grantee.kem),
+                com.hushos.app.data.families.shareRole(role), keys)
+        } catch (refused: com.hushos.core.CoreException) {
+            throw com.hushos.app.data.families.familyShareRefused(refused)
+        } else null
         val envelope = shareSeal(ctx, nodeKey, keys, grantee.publicKey, grantee.kem)
-        val body = JSONObject().put("workspaceId", item.node.workspaceId).put("granteeUserId", contact.userId).put("role", role)
+        // The server compares the record's grantee with this id as written: the same lowercase id on both.
+        val body = JSONObject().put("workspaceId", item.node.workspaceId).put("granteeUserId", if (family) contact.userId.lowercase() else contact.userId).put("role", role)
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("shareEnvelope", base64urlEncode(envelope))
-        val share = api.createShare(item.id, body, expectedVersionId)
+        record?.let { body.put("record", it.json()) }
+        val share = try {
+            api.createShare(item.id, body, expectedVersionId, onSend)
+        } catch (refused: ApiError) {
+            // A family share's own refusals, in the person's words: someone in the family, or someone another member shared it with.
+            throw com.hushos.app.data.families.familyShareRefusal(refused) ?: refused
+        }
         val made = ShareResult(share, grantee.trustChanged)
+        if (record != null) {
+            // The family's list, not this account's own ledger, is what a key change carries it by. The share stands
+            // whatever becomes of that write (or of the seal's note); the caller says when it isn't listed.
+            runCatching { ShareSeals.of(context).record(mapOf(share.id to ShareSeals.Seal(keys.keyVersion, contact.keyVersion))) }
+            val listed = runCatching { noteFamilyShare(item.node.workspaceId, record, item.id, contact.userId) }.isSuccess
+            return@writing made.copy(unlisted = !listed)
+        }
         try {
             ShareSeals.of(context).record(mapOf(share.id to ShareSeals.Seal(keys.keyVersion, contact.keyVersion)))
             updateSettings { it.addShare(item.id, contact.userId) }
         } catch (error: Exception) {
             throw GrantUnrecorded(made, error)
         }
-        return made
+        made
     }
 
     /* Out of the ledger first (saved before the revoke and the rotation after it), so no rotation seals to them again. */
-    fun revokeShare(share: OwnedShare, item: Opened) {
+    /* False only for a family share whose removal from the family's list is still owed (END_UNLISTED). */
+    fun revokeShare(share: OwnedShare, item: Opened): Boolean {
+        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, share.granteeId) { api.revokeShare(share.id, item.node.workspaceId) }
         refuseFamilyWrite(item.node.workspaceId)
-        updateSettings { it.removeShare(item.id, share.granteeId) }
-        api.revokeShare(share.id, item.node.workspaceId)
+        var held = false
+        updateSettings { held = held || it.ledger.hasShare(item.id, share.granteeId); it.removeShare(item.id, share.granteeId) }
+        endMine({ if (held) updateSettings { it.addShare(item.id, share.granteeId) } }) { api.revokeShare(share.id, item.node.workspaceId) }
+        return true
     }
 
     /*
@@ -1477,7 +1602,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * A share as received, with its root opened under the key the granter sealed to this identity; `trust` when
      * the granter's key kept it shut, `explained` when `error` is a sentence for people (a refused share, a later format).
      */
-    data class ShareMount(val share: ShareView, val root: Opened?, val error: String?, val trust: GranterTrust? = null, val explained: Boolean = false)
+    /*
+     * `familyVerified`: for a share made from a family folder, whether its maker's record holds (familyRecordHolds); null for
+     * any other share, whose row shows the item's own mark.
+     */
+    data class ShareMount(val share: ShareView, val root: Opened?, val error: String?, val trust: GranterTrust? = null, val explained: Boolean = false,
+        val familyVerified: Boolean? = null)
 
     fun mountShares(): List<ShareMount> {
         val shares = api.sharedWithMe()
@@ -1505,6 +1635,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 }
                 val key = openShare(base64urlDecode(share.shareEnvelope), granter, name, identities,
                     ShareContext(share.workspaceId, share.node.id, share.keyEpoch, api.session.userId, share.granterId))
+                // While a key change runs: the folder's key from before, sealed by the same granter and checked the same way,
+                // for what inside it still has the old one. One that doesn't open costs only that: never the share.
+                val before = share.prevKeyEpoch?.takeIf { it != share.keyEpoch }?.let { epoch ->
+                    share.prevShareEnvelope?.let { envelope ->
+                        runCatching {
+                            epoch to openShare(base64urlDecode(envelope), granter, name, identities,
+                                ShareContext(share.workspaceId, share.node.id, epoch, api.session.userId, share.granterId))
+                        }.getOrNull()
+                    }
+                }
                 val metadata = metadataOpen(MetadataContext(share.node.workspaceId, share.node.id, share.node.metadataVersion), key, base64urlDecode(share.node.metadataEnvelope))
                 // Kept under the granter's workspace only (NodeCache.adoptShare). The root's parent is the granter's and
                 // opens nothing here: it stays out of the parents index, which a share naming one of this drive's ids would rewrite.
@@ -1515,9 +1655,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val kept = synchronized(familyCopiesLock) {
                     if (closed) throw SessionEnded()
                     if (shareIntoFamily(target)) throw ShareRefused("This share could not be checked.")
-                    nodes.adoptShare(share, own, row, key)
+                    nodes.adoptShare(share, own, row, key, before)
                 }
-                ShareMount(share, kept, null)
+                // A family's share: its maker's record checked against them as this phone trusts them (never the key it carries).
+                val verified = share.family?.let { family ->
+                    try {
+                        familyRecordHolds(share, family, granter, pass, identities)
+                    } catch (error: Exception) {
+                        if (error is NotAuthenticated || error is Unreachable) throw error
+                        false
+                    }
+                }
+                ShareMount(share, kept, null, familyVerified = verified)
             }.getOrElse {
                 if (it is NotAuthenticated || it is Unreachable) throw it
                 ShareMount(share, null, it.message ?: "This share could not be opened.", it as? GranterTrust, explained = it is Refused)
@@ -1550,17 +1699,27 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return if (folder.node.parentId == null) "Files" else folder.name
     }
 
-    /* The key a node is wrapped under: its parent's in the same workspace, or this account's workspace key for its own root only. */
-    private fun parentKeyFor(node: NodeView): ByteArray {
+    /* Below a received share, a node a key change hasn't reached whose folder's key from before couldn't be opened here. */
+    private class OldKeyNotHeld : Exception("This item is waiting for a key change to reach it.")
+
+    /*
+     * The key a node is wrapped under at `epoch` (its own parent epoch, or the one its previous key was): its parent's in
+     * the same workspace, or this account's workspace key for its own root only.
+     */
+    private fun parentKeyFor(node: NodeView, epoch: ULong = node.parentKeyEpoch): ByteArray {
         val parentId = node.parentId ?: node.workspaceId
+        val mine = node.workspaceId.equals(workspace?.workspaceId, ignoreCase = true)
         if (parentId == node.workspaceId) {
-            if (node.workspaceId != workspace?.workspaceId) throw ApiError(500, "This folder isn’t in your drive.")
+            if (!mine) throw ApiError(500, "This folder isn’t in your drive.")
             return workspaceKey ?: throw ApiError(500, "Workspace not opened")
         }
         // A rotation here re-keyed the parent and hasn't reached this child: it is still wrapped under the previous key.
         rotatedKeys[node.workspaceId to parentId]?.let { kept ->
-            if (kept.epoch != node.parentKeyEpoch && kept.previousEpoch == node.parentKeyEpoch) return kept.previousKey
+            if (kept.epoch != epoch && kept.previousEpoch == epoch) return kept.previousKey
         }
+        // Someone else's key change reached the parent and not this child yet: the parent's key from before, as it was served.
+        nodes.previousKey(node.workspaceId, parentId, epoch)?.let { return it }
+        if (!mine && nodes.row(node.workspaceId, parentId)?.node?.let { epoch < it.keyEpoch } == true) throw OldKeyNotHeld()
         return nodes.key(node.workspaceId, parentId) ?: throw ApiError(500, "Open the containing folder first.")
     }
 
@@ -1603,6 +1762,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val ctx = NodeKeyContext(node.workspaceId, node.id, node.parentId ?: node.workspaceId, node.parentKeyEpoch, node.keyEpoch)
             nodeOpen(ctx, parentKeyFor(node), base64urlDecode(node.keyEnvelope))
         }
+        // Its key from before a key change under way, for what it holds that the change hasn't reached: failing to open it
+        // is not failing to open the node. (A family folder's is the ledger's.)
+        val before = if (family) null else node.previousKey?.takeIf { it.epoch != node.keyEpoch }?.let { old ->
+            runCatching {
+                old.epoch to nodeOpen(NodeKeyContext(node.workspaceId, node.id, node.parentId ?: node.workspaceId, old.parentEpoch, old.epoch),
+                    parentKeyFor(node, old.parentEpoch), base64urlDecode(old.envelope))
+            }.getOrNull()
+        }
         val metadata = metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
         val result = openedRow(node, metadata, key)
         if (family) {
@@ -1621,6 +1788,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             synchronized(familyCopiesLock) {
                 if (isFamilyWorkspace(node.workspaceId)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
                 nodes.put(result, key)
+                nodes.keepPrevious(node.workspaceId, node.id, before)
             }
         }
         node.parentId?.let {
@@ -1744,6 +1912,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 } catch (error: NewerFormat) {
                     if (strict) throw ChildUnreadable()
                     continue
+                } catch (error: OldKeyNotHeld) {
+                    // In a received share whose old key didn't open here: what the key change has reached still lists.
+                    if (strict) throw ChildUnreadable()
+                    nodes.row(ws, child.id) ?: continue
                 } catch (error: Exception) {
                     if (strict) throw ChildUnreadable()
                     nodes.row(ws, child.id) ?: throw error

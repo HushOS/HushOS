@@ -20,7 +20,8 @@ extension DriveStore {
             let parent = item.node.parentId.flatMap { known($0, in: item.node.workspaceId) }
             return .family(familyAccess(workspace: item.node.workspaceId,
                                         keyEpoch: parent?.node.keyEpoch ?? item.node.parentKeyEpoch,
-                                        parentKeyEpoch: parent.flatMap(parentEpoch)))
+                                        parentKeyEpoch: parent.flatMap(parentEpoch)),
+                           mayShare: familyMayShare(workspace: item.node.workspaceId))
         }
         // Never taken for one's own before one's own drive is known: a received file would get Edit and the tools.
         guard let own = myWorkspace else { return .unknown }
@@ -36,7 +37,8 @@ extension DriveStore {
         // Its row, or a received share's top folder as Shared opened it.
         if let folder = known(id) ?? mounts.lazy.compactMap(\.root).first(where: { $0.id == id }) {
             guard isFamily(folder) else { return place(of: folder) }
-            return .family(familyAccess(workspace: folder.node.workspaceId, keyEpoch: folder.node.keyEpoch, parentKeyEpoch: parentEpoch(folder)))
+            return .family(familyAccess(workspace: folder.node.workspaceId, keyEpoch: folder.node.keyEpoch, parentKeyEpoch: parentEpoch(folder)),
+                           mayShare: familyMayShare(workspace: folder.node.workspaceId))
         }
         // A family folder's top folder before its row is known: by route 25's root.
         if isFamilyFolder(id) { return .family(familyFolderWritable(id) ? .writable : .readOnly) }

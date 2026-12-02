@@ -668,6 +668,32 @@ extension Vault {
     }
 
     /*
+     * A copy just made here that isn't to be shared after all, removed only while it is still as it was made
+     * (`DriveAPI.removeFile`): someone in the folder may have saved to it, moved, renamed or shared it since it landed.
+     * `folder`: where it was saved, never the folder a later listing shows it in. To its end whatever becomes of the task
+     * that asks.
+     */
+    public func removeCopy(_ copy: Opened, whileOnly versionId: String, savedInto folder: String) async -> CopyRemoval {
+        await Task {
+            do {
+                try await writing {
+                    _ = try familyTarget(copy.node.workspaceId)
+                    try sendingIntoFamily(copy.node.workspaceId)
+                    try await api.removeFile(copy.id, whileOnly: versionId, savedInto: folder, workspaceId: copy.node.workspaceId)
+                }
+            } catch DriveAPIError.notFound {
+                // Not there any more: nothing is left of it.
+            } catch DriveAPIError.stale {
+                return .changed
+            } catch {
+                return .left
+            }
+            remove(copy.id, in: copy.node.workspaceId)
+            return .gone
+        }.value
+    }
+
+    /*
      * A file's bytes, as a new node under `parentId` or as a new version of
      * `replacing`. Chunks are read from the file one at a time, encrypted here
      * and PUT to the store; a thumbnail, when given, rides after the last chunk.

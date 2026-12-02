@@ -121,8 +121,13 @@ export function restoredTable(
 /* One edit of the text, in UTF-16 code units: replace from..to with insert. Always one change, so one step of undo. */
 export type TableChange = { from: number; to: number; insert: string };
 
+/* How the session writes the file a table is: what a save's size is worked out from. */
+export type TableFile = { format: TextFormat; dialect: TableDialect };
+
 /* What the grid says of a formula-looking cell. */
 export const FORMULA_WORDS = 'Other spreadsheet apps may run this as a formula.';
+/* What the editor says of a row's or a column's move that would take the table past them (rowMoveFits, columnMoveFits). */
+export const MOVE_TOO_LARGE_WORDS = 'This can’t be moved there. The table would be too large.';
 /* What the editor says when a table is past its limits. */
 export const TOO_LARGE_WORDS = 'This table is too large to show as a table. Edit it as text.';
 
@@ -667,6 +672,13 @@ export class TableDoc {
         };
     }
 
+    /* The same for a move, which may give the text it started from (a blank row past a blank one): no change. */
+    private changed(edits: [number, number, string][]) {
+        return this.change(
+            edits.filter(([from, to, insert]) => this.text.slice(from, to) !== insert),
+        );
+    }
+
     private cellAt(row: number, column: number) {
         const at = (this.parsed.firsts[row]! + column) * 2;
         return [this.parsed.cells[at]!, this.parsed.cells[at + 1]!] as const;
@@ -741,18 +753,182 @@ export class TableDoc {
         return this.change([[start, end, '']]);
     }
 
-    /* An empty column before column `at` (after the last for `columns`), in every row that reaches it. Blank lines are left alone. */
+    /*
+     * What a move of rows adds: the quote never closed of the last row moved past, and the `""` a
+     * blank row is written as where it ends a text with no final newline.
+     */
+    private rowMoveAdds(from: number, to: number) {
+        const { starts, ends, nexts } = this.parsed;
+        const last = Math.max(from, to);
+        // The row that is the last of these after the move.
+        const bottom = from < to ? from : from - 1;
+        const blank = nexts[last] === ends[last] && starts[bottom] === ends[bottom];
+        return { closing: this.closing(ends[last]!), kept: blank ? this.emptyCell : '' };
+    }
+
+    /*
+     * Whether row `from` can be moved to `to`: not when the file a save then writes in the session's
+     * encoding and line breaks is one the editor wouldn't open again. A move adds three characters at
+     * most, but a file whose breaks were mixed is written with one kind from its first edit on.
+     */
+    rowMoveFits(from: number, to: number, file: TableFile) {
+        const rows = this.rows;
+        if (from === to || from < 0 || to < 0 || from >= rows || to >= rows) return true;
+        const { closing, kept } = this.rowMoveAdds(from, to);
+        return this.fits(closing.length + kept.length, file);
+    }
+
+    /*
+     * Row `from` moved so it is row `to`, its text verbatim: the rows between shift by one, every
+     * other row keeps its bytes. With no final newline none is added, whichever row is last after it;
+     * a blank row made the last one is written as `""`, where a blank line would be no row at all.
+     * Null for no move, or one that gives the same text.
+     */
+    moveRow(from: number, to: number) {
+        const rows = this.rows;
+        if (from === to || from < 0 || to < 0 || from >= rows || to >= rows) return null;
+        const { starts, ends, nexts } = this.parsed;
+        const [first, last] = [Math.min(from, to), Math.max(from, to)];
+        const { closing, kept } = this.rowMoveAdds(from, to);
+        const moved = this.text.slice(starts[from], ends[from]);
+        const others =
+            from < to
+                ? this.text.slice(starts[from + 1], ends[to])
+                : this.text.slice(starts[to], ends[from - 1]);
+        const [above, below] = from < to ? [others, moved] : [moved, others];
+        const insert = `${above}${closing}\n${below}${kept}${nexts[last]! > ends[last]! ? '\n' : ''}`;
+        return this.changed([[starts[first]!, nexts[last]!, insert]]);
+    }
+
+    /* An empty column before column `at` (after the last for `columns`), in every row that reaches it. Blank lines are left alone, unless the table is nothing else: each is then its one empty cell. */
     insertColumn(at: number) {
         if (at < 0) return null;
         const edits: [number, number, string][] = [];
+        const blank = this.columns === 1 && !/[^\n]/.test(this.text);
         for (let row = 0; row < this.rows; row++) {
             const count = this.width(row);
             const [start, end] = [this.parsed.starts[row]!, this.parsed.ends[row]!];
-            if (end === start || count < at) continue;
+            if ((end === start && !blank) || count < at) continue;
             const position = at < count ? this.cellAt(row, at)[0] : end;
             edits.push([position, position, this.closing(position) + this.delimiter]);
         }
         return this.change(edits);
+    }
+
+    /*
+     * What moving column `from` to `to` does to a row: how many UTF-16 units longer it gets (a quote
+     * never closed, closed, included), worked out from where its cells are; nothing is written. Zero
+     * for a row the move doesn't touch. A value that lands past the row's end is the one that can
+     * make it much longer: every cell up to there is then written.
+     */
+    private columnMoveGrowth(row: number, from: number, to: number) {
+        const count = this.width(row);
+        if (count <= Math.min(from, to)) return 0;
+        const last = this.cellAt(row, count - 1);
+        // The last cell's quote, closed when the cell is no longer the last.
+        const open = this.closing(last[1]).length;
+        if (from < to) {
+            const [start, end] = this.cellAt(row, from);
+            return (
+                (to >= count && end > start ? to - count + 1 : 0) + (from < count - 1 ? open : 0)
+            );
+        }
+        if (from < count) return from === count - 1 ? open : 0;
+        return last[1] > last[0] ? 1 : 0;
+    }
+
+    /*
+     * Whether column `from` can be moved to `to`: not when that writes out so many short rows that the
+     * text is past TABLE_MAX_BYTES, nor, saved in the session's encoding and line breaks (`file`), a
+     * file the editor wouldn't open again. Worked out before anything of the move is made.
+     */
+    columnMoveFits(from: number, to: number, file?: TableFile) {
+        if (from === to || from < 0 || to < 0 || from >= this.columns || to >= this.columns)
+            return true;
+        // Delimiters and quotes: one byte each.
+        let growth = 0;
+        for (let row = 0; row < this.rows; row++) growth += this.columnMoveGrowth(row, from, to);
+        return this.fits(growth, file);
+    }
+
+    /*
+     * Whether this text, `growth` ASCII characters longer, is within both limits. One no longer is as
+     * large as it was, but not its file where a save writes every break as CRLF, the LF ones too.
+     */
+    private fits(growth: number, file?: TableFile) {
+        const rewritten = file && !file.dialect.breaksKept && file.format.lineEnding === 'crlf';
+        if (growth === 0 && !rewritten) return true;
+        // UTF-8 takes at most three bytes per UTF-16 unit: counted only when it could go either way.
+        const units = this.text.length;
+        const bytes =
+            units * 3 + growth <= TABLE_MAX_BYTES && !file ? units * 3 : utf8Length(this.text);
+        if (bytes + growth > TABLE_MAX_BYTES) return false;
+        return !file || this.savedSize(file, bytes, growth) <= TEXT_EDIT_LIMIT;
+    }
+
+    /* The bytes a save writes (encodeTable) of this text, `bytes` in UTF-8, with `growth` ASCII characters more. */
+    private savedSize({ format, dialect }: TableFile, bytes: number, growth: number) {
+        let [breaks, ended] = [0, 0];
+        for (let at = this.text.indexOf('\n'); at >= 0; at = this.text.indexOf('\n', at + 1))
+            breaks++;
+        for (let row = 0; row < this.rows; row++)
+            if (this.parsed.nexts[row]! > this.parsed.ends[row]!) ended++;
+        // Each break written as CRLF is a character more: a row's and a cell's own, or the file's one way.
+        let returns = format.lineEnding === 'crlf' ? breaks : 0;
+        if (dialect.breaksKept)
+            returns =
+                (dialect.recordBreak === 'crlf' ? ended : 0) +
+                (dialect.cellBreak === 'crlf' ? breaks - ended : 0);
+        const added = growth + returns;
+        if (format.encoding === 'utf-8') return bytes + added;
+        if (format.encoding === 'utf-8-bom') return 3 + bytes + added;
+        return 2 + (this.text.length + added) * 2;
+    }
+
+    /*
+     * Column `from` moved so it is column `to`, each cell's text verbatim. A row keeps the number of
+     * cells it has, the ones it is short of counting as empty: only where a value lands past its end
+     * is the row written out that far. So a row too short for both columns, and a blank line, keep
+     * their bytes. Null for no move, one that gives the same text, or one that doesn't fit
+     * (columnMoveFits, which the grid asks to say so).
+     */
+    moveColumn(from: number, to: number) {
+        if (from === to || from < 0 || to < 0 || from >= this.columns || to >= this.columns)
+            return null;
+        if (!this.columnMoveFits(from, to)) return null;
+        const { delimiter } = this;
+        const first = Math.min(from, to);
+        const edits: [number, number, string][] = [];
+        for (let row = 0; row < this.rows; row++) {
+            const count = this.width(row);
+            if (count <= first) continue;
+            const start = this.cellAt(row, first)[0];
+            const end = this.cellAt(row, Math.min(Math.max(from, to), count - 1))[1];
+            // A quote never closed ends the text: closed when its cell is no longer the last.
+            const closing = this.closing(end);
+            let insert: string;
+            if (from < to) {
+                const moved = this.raw(row, from)!;
+                // The cells after it, up to where it goes or the row's end, as they are.
+                const passed =
+                    from < count - 1
+                        ? this.text.slice(this.cellAt(row, from + 1)[0], end) + closing + delimiter
+                        : '';
+                // Past the row's end only a value is written, after the cells it is short of.
+                const past = to >= count && moved !== '' ? to - count + 1 : 0;
+                insert = passed + delimiter.repeat(past) + moved;
+            } else if (from < count) {
+                const passed = this.text.slice(start, this.cellAt(row, from - 1)[1]);
+                insert = this.raw(row, from)! + closing + delimiter + passed;
+            } else {
+                // A cell the row doesn't have comes in empty, in the place of an empty last one if it has one.
+                const [lastStart, lastEnd] = this.cellAt(row, count - 1);
+                if (lastEnd > lastStart) insert = delimiter + this.text.slice(start, end);
+                else insert = count - 1 === to ? '' : delimiter + this.text.slice(start, end - 1);
+            }
+            edits.push([start, end, insert]);
+        }
+        return this.changed(edits);
     }
 
     removeColumn(column: number) {

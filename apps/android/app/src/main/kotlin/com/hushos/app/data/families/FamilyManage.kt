@@ -573,6 +573,8 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
     fun finish(end: CallEnd): CallEnd {
         // A call that landed changed the family: a pass's folder listing from before it is asked for again.
         if (end == CallEnd.Landed) chainLanded()
+        // A landed rotation's lists of shares are this device's to judge by from now on; any other end drops their marks.
+        carriesEnded(current.outboxId, end == CallEnd.Landed)
         // One whose end is kept already (a crash after it was written, before the entry was deleted) is said from there.
         if (!outbox.hasEnd(userId, groupId, current.outboxId)) told(on, end)
         // A call nobody waits on for its own answer (the staging gate's) keeps what it came to, to be said (takeKeptEnds),
@@ -1108,6 +1110,8 @@ internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: 
                 // Documents it carried on empty are marked for a read-again before the entry exists: never sendable unchecked.
                 outbox.put(this.userId, groupId, call.call.outboxId, call.call.entry,
                     call.call.replaced.takeIf { it.isNotEmpty() }?.let { FamilyOutbox.Recheck(emptySet(), it) }, operation?.wire)
+                // The lists of shares its rotations replace: their marks are this device's once the call lands.
+                holdCarries(call.call.outboxId, call.call.carries)
                 return Staged.Call(FamilyOutbox.Kept(call.call.outboxId, call.call.entry, operation?.wire), call.call.replaced)
             }
             // Synced at the top of the next round.

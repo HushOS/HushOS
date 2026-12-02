@@ -166,7 +166,7 @@ describe('who may still amend', () => {
     test('an editor made a viewer since can’t amend their own session’s version (403)', async () => {
         const session = crypto.randomUUID();
         const first = await saveAs(guest, target.currentVersion!.id, { editSessionId: session });
-        await driveRepository.revokeShare(owner.workspaceId, shareId);
+        await driveRepository.revokeShare(owner.workspaceId, shareId, owner.userId);
         await share(owner, project, guest, 'viewer');
         expect(
             await refusal(() => beginAs(guest, first, { editSessionId: session, amends: first })),
@@ -177,7 +177,7 @@ describe('who may still amend', () => {
     test('an editor whose share was revoked can’t amend at all (404)', async () => {
         const session = crypto.randomUUID();
         const first = await saveAs(guest, target.currentVersion!.id, { editSessionId: session });
-        await driveRepository.revokeShare(owner.workspaceId, shareId);
+        await driveRepository.revokeShare(owner.workspaceId, shareId, owner.userId);
         expect(
             await refusal(() => beginAs(guest, first, { editSessionId: session, amends: first })),
         ).toMatchObject({ status: 404 });
@@ -187,7 +187,7 @@ describe('who may still amend', () => {
         const session = crypto.randomUUID();
         const first = await saveAs(guest, target.currentVersion!.id, { editSessionId: session });
         const begun = await beginAs(guest, first, { editSessionId: session, amends: first });
-        await driveRepository.revokeShare(owner.workspaceId, shareId);
+        await driveRepository.revokeShare(owner.workspaceId, shareId, owner.userId);
         await share(owner, project, guest, 'viewer');
         expect(await refusal(() => completeAs(guest, begun.uploadId))).toMatchObject({
             status: 403,

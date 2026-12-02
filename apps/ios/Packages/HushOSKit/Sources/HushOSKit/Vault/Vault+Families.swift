@@ -59,6 +59,10 @@ public struct UploadLanded: Error, LocalizedError {
 public protocol FamilyJudge: AnyObject, Sendable {
     func prior(of record: ServedRecord, in workspaceId: String) async throws -> Integrity
     func recheck(_ workspaceId: String) async
+    /* Whether the family's committed member list lets this account share from its folder `workspaceId` (its Sharing setting). */
+    func mayShare(in workspaceId: String) async -> Bool
+    /* The same, the family checked again first; thrown when that gets no answer. */
+    func mayShareNow(in workspaceId: String) async throws -> Bool
 }
 
 /*
@@ -307,7 +311,25 @@ extension Vault {
         familyWorkspaces.contains(workspaceId.lowercased())
     }
 
-    /* What family folders don't offer (sharing, links, reports, keeping on the phone): refused before anything is sent. */
+    /*
+     * A share or link from a family folder, refused before anything is looked up or sent unless the family's setting
+     * allows this account (the core signs no record otherwise, and the server refuses one without it).
+     */
+    func requireFamilySharing(_ workspaceId: String) async throws {
+        guard let judge = familyJudge, await judge.mayShare(in: workspaceId) else { throw DriveAPIError.server(409, familySharingRefused) }
+    }
+
+    /*
+     * The same, as the family stands now: before a photo is cleaned and again once Replace and delete is confirmed, since
+     * what this phone last accepted may be older than a manager's change. Not known is no permission to delete anything.
+     */
+    public func requireMayShareNow(_ item: Opened) async throws {
+        let workspaceId = item.node.workspaceId
+        guard isFamilyWorkspace(workspaceId) else { return try refuseFamilyWrite(workspaceId) }
+        guard let judge = familyJudge, try await judge.mayShareNow(in: workspaceId) else { throw DriveAPIError.server(409, familySharingRefused) }
+    }
+
+    /* What family folders don't offer (reports, keeping on the phone): refused before anything is sent. */
     func refuseFamilyWrite(_ workspaceId: String) throws {
         if isFamilyWorkspace(workspaceId) { throw FamilyWriteError.unavailable }
         WriteIntent.record(workspaceId, family: false)

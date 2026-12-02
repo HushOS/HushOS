@@ -143,9 +143,12 @@ fn gather(index: usize) -> AreaRotation {
             versions: vec![],
             share_ids: vec![],
             link_ids: vec![],
+            shares: vec![],
+            links: vec![],
         },
         change_seq: CHANGE_SEQS[index],
         documents,
+        family_shares: None,
     }
 }
 
@@ -689,7 +692,7 @@ pub fn removal_roots() -> Value {
         [0, 2]
             .into_iter()
             .map(|index| {
-                let AreaRotation { workspace_id, target_epoch, root, change_seq, documents } =
+                let AreaRotation { workspace_id, target_epoch, root, change_seq, documents, .. } =
                     rotation_input(index);
                 json!({
                     "workspaceId": workspace_id,

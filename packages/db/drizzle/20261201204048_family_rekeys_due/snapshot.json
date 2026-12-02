@@ -1,0 +1,162 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "803f4d15-b050-46bb-b48c-fd2ee3db6a5d",
+    "prevIds": ["bd41146e-a73a-4370-b5e3-b841af4ee7ad"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "family_rekeys_due"],
+            "writes": [
+                "s|tbl|public.family_rekeys_due",
+                "n|tbl|public.family_rekeys_due",
+                "e|tbl|public.family_rekeys_due",
+                "n|rel|public.family_rekeys_due",
+                "n|type|public.family_rekeys_due",
+                "n|rel|public.family_rekeys_due_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "family_rekeys_due"],
+            "writes": [
+                "s|fk|public.family_rekeys_due.family_rekeys_due_workspace_id_workspaces_id_fkey",
+                "n|fk|public.family_rekeys_due.family_rekeys_due_workspace_id_workspaces_id_fkey",
+                "e|fk|public.family_rekeys_due.family_rekeys_due_workspace_id_workspaces_id_fkey",
+                "n|con|public.family_rekeys_due.family_rekeys_due_workspace_id_workspaces_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.family_rekeys_due",
+                "n|sch|public",
+                "n|tbl|public.workspaces",
+                "n|sch|public",
+                "n|col|public.family_rekeys_due.workspace_id",
+                "n|col|public.workspaces.id",
+                "e|uniqueness|public.workspaces.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "family_rekeys_due"],
+            "writes": [
+                "s|fk|public.family_rekeys_due.family_rekeys_due_node_id_drive_nodes_id_fkey",
+                "n|fk|public.family_rekeys_due.family_rekeys_due_node_id_drive_nodes_id_fkey",
+                "e|fk|public.family_rekeys_due.family_rekeys_due_node_id_drive_nodes_id_fkey",
+                "n|con|public.family_rekeys_due.family_rekeys_due_node_id_drive_nodes_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.family_rekeys_due",
+                "n|sch|public",
+                "n|tbl|public.drive_nodes",
+                "n|sch|public",
+                "n|col|public.family_rekeys_due.node_id",
+                "n|col|public.drive_nodes.id",
+                "e|uniqueness|public.drive_nodes.id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "family_rekeys_due",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "family_rekeys_due",
+                "name": "workspace_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "family_rekeys_due",
+                "name": "node_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "family_rekeys_due",
+                "name": "due_since",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "now()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "family_rekeys_due",
+                "name": "family_rekeys_due_workspace_id_workspaces_id_fkey",
+                "nameExplicit": false,
+                "columns": ["workspace_id"],
+                "schemaTo": "public",
+                "tableTo": "workspaces",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "family_rekeys_due",
+                "name": "family_rekeys_due_node_id_drive_nodes_id_fkey",
+                "nameExplicit": false,
+                "columns": ["node_id"],
+                "schemaTo": "public",
+                "tableTo": "drive_nodes",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "family_rekeys_due",
+                "name": "family_rekeys_due_pkey",
+                "columns": ["workspace_id", "node_id"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        }
+    ]
+}

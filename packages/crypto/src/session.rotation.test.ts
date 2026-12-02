@@ -235,7 +235,7 @@ describe('rotation', () => {
                 metadataEnvelope: string;
                 metadataSignature: string | null;
                 versions: { id: string; contentKeyEnvelope: string; signature: string }[];
-                shares: { id: string; shareEnvelope: string }[];
+                shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
                 links: {
                     id: string;
                     linkEnvelope?: string;
@@ -289,6 +289,9 @@ describe('rotation', () => {
         expect(rotatedB.shares[0]!.shareEnvelope).not.toBe(shareEnvelope);
         // Re-sealed in suite 3, signed by the owner running the rotation.
         expect(decode(rotatedB.shares[0]!.shareEnvelope)).toHaveLength(4565);
+        // In My files the owner was the granter all along: their previous envelope stays good, and
+        // none is sealed again (a family folder's walker seals one, as they become the granter).
+        expect(rotatedB.shares[0]!.prevShareEnvelope).toBeUndefined();
         expect(rotatedB.links[0]!.unsealable).toBeUndefined();
         expect(rotatedB.links[1]).toEqual({ id: OLDER_LINK, unsealable: true });
         expect(rotatedB.links[2]).toEqual({ id: 'link-damaged', unsealable: true });
