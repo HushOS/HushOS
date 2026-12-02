@@ -442,7 +442,9 @@ extension DriveStore {
     }
 
     func typeNewFolder(_ text: String) {
-        guard creatingFolder?.busy == false else { return }
+        // A field given the focus back writes the same text again: only a change clears what was refused. By its bytes: a name
+        // is counted by its scalars, and == takes a letter and its accent, joined or not, for the same.
+        guard let ask = creatingFolder, !ask.busy, !ask.name.utf8.elementsEqual(text.utf8) else { return }
         creatingFolder?.name = text
         creatingFolder?.error = nil
     }
@@ -664,7 +666,7 @@ extension DriveStore {
     }
 
     func typeInvite(_ text: String) {
-        guard inviting?.busy == false else { return }
+        guard let ask = inviting, !ask.busy, !ask.email.utf8.elementsEqual(text.utf8) else { return }
         inviting?.email = text
         inviting?.error = nil
     }
@@ -730,7 +732,7 @@ struct FamilyManageSections: View {
             Section {
                 ForEach(waiting) { person in waitingRow(person) }
             } header: {
-                Text("Waiting to join").font(Theme.Text.label).foregroundStyle(Alpine.inkMuted)
+                SectionTitle("Waiting to join")
             }
         }
     }
@@ -797,7 +799,7 @@ struct FamilyInvitationsSection: View {
                     .alpineRow()
                 }
             } header: {
-                Text("Invitations").font(Theme.Text.label).foregroundStyle(Alpine.inkMuted)
+                SectionTitle("Invitations")
             }
         }
     }
@@ -821,46 +823,80 @@ struct FamilyInvitationsSection: View {
     }
 }
 
-/* Invite someone: an address, and the server's words when it refuses. */
+/*
+ * Invite someone: an address, and whether they'll manage the family. Laid out as New family folder
+ * below: a short sheet, the title in the bar, Cancel and Send beside it. A refusal takes the place
+ * of the line under the field, as on the web, and hands the field back.
+ */
 struct InviteSheet: View {
     @Environment(DriveStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var focused: Bool
 
     var body: some View {
         let ask = store.inviting
         let busy = ask?.busy == true
-        VStack(alignment: .leading, spacing: Alpine.Space.s3) {
-            Text("Invite someone").font(Theme.Text.headline).foregroundStyle(Alpine.ink)
-            VStack(alignment: .leading, spacing: Alpine.Space.s1) {
-                TextField("them@example.com", text: Binding(get: { store.inviting?.email ?? "" }, set: { store.typeInvite($0) }))
-                    .textContentType(.emailAddress).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .submitLabel(.send).onSubmit { store.sendInvite() }
-                    .padding(Alpine.Space.s2)
-                    .background(Alpine.ground, in: RoundedRectangle(cornerRadius: 10))
-                    .accessibilityLabel("Email")
-                    .disabled(busy)
-                Text("The invitation is open for 7 days.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+        let empty = ask?.email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+        let error = ask?.error
+        let manages = ask?.manages == true
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Alpine.Space.s4) {
+                    VStack(alignment: .leading, spacing: Alpine.Space.s2) {
+                        TextField("them@example.com", text: Binding(get: { store.inviting?.email ?? "" }, set: { store.typeInvite($0) }))
+                            .textContentType(.emailAddress).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .submitLabel(.send).onSubmit { if !empty { store.sendInvite() } }
+                            .focused($focused)
+                            .frame(minHeight: Theme.control)
+                            .padding(.horizontal, Alpine.Space.s3)
+                            .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Alpine.Radius.control, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: Alpine.Radius.control, style: .continuous)
+                                .strokeBorder(error != nil ? Alpine.danger : Alpine.field, lineWidth: error != nil ? 2 : 1))
+                            .accessibilityLabel("Email")
+                            .disabled(busy)
+                        if let error {
+                            Label(error, systemImage: "exclamationmark.circle").font(Theme.Text.footnote).foregroundStyle(Alpine.danger)
+                                .padding(.horizontal, Alpine.Space.s1)
+                                .accessibilityLabel("Error: \(error)")
+                        } else {
+                            Text("The invitation is open for 7 days.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                                .padding(.horizontal, Alpine.Space.s1)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: Alpine.Space.s1) {
+                        Toggle("Let them manage the family", isOn: Binding(get: { store.inviting?.manages ?? false }, set: { store.inviteManages($0) }))
+                            .font(Theme.Text.body).foregroundStyle(Alpine.ink).tint(Alpine.primary)
+                            .disabled(busy)
+                        if manages {
+                            Text("They’ll manage the family once they’re in.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                        }
+                    }
+                    .padding(.horizontal, Alpine.Space.s1)
+                }
+                .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s1)
             }
-            VStack(alignment: .leading, spacing: Alpine.Space.s1) {
-                Toggle("Let them manage the family", isOn: Binding(get: { store.inviting?.manages ?? false }, set: { store.inviteManages($0) }))
-                    .font(Theme.Text.body).foregroundStyle(Alpine.ink).tint(Alpine.primary)
-                    .disabled(busy)
-                if ask?.manages == true {
-                    Text("They’ll manage the family once they’re in.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+            .scrollBounceBehavior(.basedOnSize)
+            .background(Alpine.ground.ignoresSafeArea())
+            .navigationTitle("Invite someone")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { store.dismissInvite() }.disabled(busy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy {
+                        ProgressView().accessibilityLabel("Sending")
+                    } else {
+                        Button("Send") { store.sendInvite() }.disabled(empty).accessibilityLabel("Send invitation")
+                    }
                 }
             }
-            if let error = ask?.error { Text(error).font(Theme.Text.callout).foregroundStyle(Alpine.danger) }
-            Spacer(minLength: 0)
-            VStack(spacing: Alpine.Space.s2) {
-                Button { store.sendInvite() } label: { Text(busy ? "Sending" : "Send invitation").frame(maxWidth: .infinity) }
-                    .buttonStyle(PrimaryCapsuleStyle())
-                    .disabled(busy || (ask?.email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true))
-                Button { store.dismissInvite() } label: { Text("Cancel").frame(maxWidth: .infinity) }
-                    .buttonStyle(SecondaryCapsuleStyle()).disabled(busy)
-            }
         }
-        .padding(Alpine.Space.s4)
-        .presentationDetents([.medium, .large])
+        .tint(Alpine.primary)
+        // Short as New family folder. Full height only for larger text: offered beside the short one, the keyboard takes it.
+        .presentationDetents(typeSize > .xLarge ? [.large] : [.height((error == nil ? 212 : 232) + (manages ? 22 : 0))])
         .interactiveDismissDisabled(busy)
+        .onAppear { focused = true }
+        // Return ends editing; a refusal hands the field back, so the address can be fixed by typing.
+        .onChange(of: error) { _, now in if now != nil { focused = true } }
     }
 }
 
@@ -872,6 +908,7 @@ struct InviteSheet: View {
  */
 struct NewFamilyFolderSheet: View {
     @Environment(DriveStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
     let family: String
     @FocusState private var focused: Bool
 
@@ -881,26 +918,28 @@ struct NewFamilyFolderSheet: View {
         let empty = ask?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
         let error = ask?.error
         NavigationStack {
-            VStack(alignment: .leading, spacing: Alpine.Space.s2) {
-                TextField("Photos", text: Binding(get: { store.creatingFolder?.name ?? "" }, set: { store.typeNewFolder($0) }))
-                    .textInputAutocapitalization(.sentences).autocorrectionDisabled()
-                    .submitLabel(.done).onSubmit { if !empty { store.createFamilyFolder() } }
-                    .focused($focused)
-                    .frame(height: Theme.control)
-                    .padding(.horizontal, Alpine.Space.s3)
-                    .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Alpine.Radius.control, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: Alpine.Radius.control, style: .continuous)
-                        .strokeBorder(error != nil ? Alpine.danger : Alpine.field.opacity(0.5), lineWidth: error != nil ? 2 : 1))
-                    .accessibilityLabel("Name")
-                    .disabled(busy)
-                if let error {
-                    Label(error, systemImage: "exclamationmark.circle").font(Theme.Text.footnote).foregroundStyle(Alpine.danger)
-                        .padding(.horizontal, Alpine.Space.s1)
-                        .accessibilityLabel("Error: \(error)")
+            ScrollView {
+                VStack(alignment: .leading, spacing: Alpine.Space.s2) {
+                    TextField("Photos", text: Binding(get: { store.creatingFolder?.name ?? "" }, set: { store.typeNewFolder($0) }))
+                        .textInputAutocapitalization(.sentences).autocorrectionDisabled()
+                        .submitLabel(.done).onSubmit { if !empty { store.createFamilyFolder() } }
+                        .focused($focused)
+                        .frame(height: Theme.control)
+                        .padding(.horizontal, Alpine.Space.s3)
+                        .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Alpine.Radius.control, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: Alpine.Radius.control, style: .continuous)
+                            .strokeBorder(error != nil ? Alpine.danger : Alpine.field, lineWidth: error != nil ? 2 : 1))
+                        .accessibilityLabel("Name")
+                        .disabled(busy)
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.circle").font(Theme.Text.footnote).foregroundStyle(Alpine.danger)
+                            .padding(.horizontal, Alpine.Space.s1)
+                            .accessibilityLabel("Error: \(error)")
+                    }
                 }
-                Spacer(minLength: 0)
+                .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s1)
             }
-            .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s1)
+            .scrollBounceBehavior(.basedOnSize)
             .background(Alpine.ground.ignoresSafeArea())
             .navigationTitle("New family folder")
             .navigationBarTitleDisplayMode(.inline)
@@ -916,8 +955,8 @@ struct NewFamilyFolderSheet: View {
             }
         }
         .tint(Alpine.primary)
-        // Short as Drive's prompt; it pulls up to full height where larger text needs the room.
-        .presentationDetents([.height(error == nil ? 236 : 268), .large])
+        // Short as Drive's prompt. Full height only for larger text: offered beside the short one, the keyboard takes it.
+        .presentationDetents(typeSize > .xLarge ? [.large] : [.height(error == nil ? 160 : 188)])
         .interactiveDismissDisabled(busy)
         .onAppear { focused = true }
         // Return ends editing; a refusal hands the field back, so the name can be fixed by typing.
