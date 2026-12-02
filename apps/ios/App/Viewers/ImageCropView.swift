@@ -37,7 +37,6 @@ struct ImageCropStage: View {
             .contentShape(Rectangle())
             .onTapGesture { Self.putKeyboardAway() }
             .coordinateSpace(.named(Self.space))
-            .clipped()
         }
         .onChange(of: held) { _, held in if !held { crop.release() } }
         .background { ShiftKeys(listening: crop.now.pick == .free) { crop.shift($0) }.accessibilityHidden(true) }
