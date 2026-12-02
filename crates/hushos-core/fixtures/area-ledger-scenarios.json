@@ -3762,6 +3762,101 @@
                     "expect": "document-not-current"
                 }
             ]
+        },
+        {
+            "name": "a document in a folder no family has listed is refused before any family rule",
+            "steps": [
+                {
+                    "op": "sealDocument",
+                    "version": 1,
+                    "expect": "refused"
+                },
+                {
+                    "op": "openDocument",
+                    "version": 1,
+                    "under": "area:1",
+                    "expect": "refused"
+                }
+            ]
+        },
+        {
+            "name": "a listed family folder not yet opened refuses its documents as not checked, not as Drive unopened",
+            "steps": [
+                {
+                    "op": "commit",
+                    "chain": "f2-v1",
+                    "expect": "ok"
+                },
+                {
+                    "op": "sealDocument",
+                    "version": 1,
+                    "expect": "not-checked"
+                },
+                {
+                    "op": "openDocument",
+                    "version": 1,
+                    "under": "area:1",
+                    "expect": "not-checked"
+                }
+            ]
+        },
+        {
+            "name": "a document's version starts at 1, sealed or opened",
+            "steps": [
+                {
+                    "op": "commit",
+                    "chain": "f2-v1",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 1,
+                    "served": 1,
+                    "expect": {
+                        "version": 1,
+                        "writable": false,
+                        "reason": "root-unknown"
+                    }
+                },
+                {
+                    "op": "list",
+                    "node": "ROOT",
+                    "parent": "WS",
+                    "parentKeyEpoch": 1,
+                    "keyEpoch": 1,
+                    "key": "root:1",
+                    "under": "area:1",
+                    "expect": {
+                        "key": "root:1"
+                    }
+                },
+                {
+                    "op": "sealDocument",
+                    "version": 0,
+                    "expect": "refused"
+                },
+                {
+                    "op": "sealDocument",
+                    "version": 1,
+                    "expect": {
+                        "keyVersion": 1
+                    }
+                },
+                {
+                    "op": "openDocument",
+                    "version": 0,
+                    "from": 4,
+                    "expect": "document-not-current"
+                },
+                {
+                    "op": "openDocument",
+                    "version": 1,
+                    "from": 4,
+                    "expect": {
+                        "keyVersion": 1
+                    }
+                }
+            ]
         }
     ]
 }

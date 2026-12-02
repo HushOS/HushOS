@@ -2567,7 +2567,6 @@ export function createCryptoSession() {
             }
             case 'driveSealDocument': {
                 const { workspaceId, kind, version, document } = message.input;
-                if (!ledger.hasWorkspace(workspaceId)) throw new CryptoError('Open Drive first.');
                 const sealing = ledger.documentSealKey(workspaceId);
                 const envelope = await sealDocument(document, sealing.key, {
                     workspaceId,

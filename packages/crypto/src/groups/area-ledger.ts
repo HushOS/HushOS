@@ -709,23 +709,29 @@ export function createAreaLedger() {
      * The key a workspace document is sealed under, with its version, which the write names
      * (driveSealDocument; the core's AreaLedger.seal_document): in a family folder only while it
      * may be written, under the key at its write version, so the server can refuse a list sealed
-     * under a key a key change replaced.
+     * under a key a key change replaced. A family folder is held to its rules in the core's order
+     * (requireWritable, then the key), so both refuse it in the same words; any other workspace
+     * this session holds no key for is unopened (the core seals none but family folders).
      */
     function documentSealKey(workspaceId: string) {
         if (isArea(workspaceId)) requireWritable(workspaceId);
+        else if (!workspaceKeys.has(workspaceId)) throw new CryptoError('Open Drive first.');
         return writeVersionOf(workspaceId);
     }
     /*
      * The key versions a workspace document may open under, newest first (driveOpenDocument; the
      * core's AreaLedger.open_document): a family folder's read version alone, since a list under
      * a key its change replaced is what a device that had not caught up (or a removed member)
-     * wrote; any other workspace's every held version.
+     * wrote; any other workspace's every held version. A family folder's version comes first, as
+     * the core reads it: one not yet checked is refused as such, and one whose key is not held
+     * opens nothing (the document is not current here), never "Open Drive" first.
      */
     function documentOpenVersions(workspaceId: string) {
+        const area = readVersion(workspaceId);
+        if (area !== null) return { area: true, versions: [area] };
         const held = workspaceVersions(workspaceId);
         if (!held) throw new CryptoError('Open Drive first.');
-        const area = readVersion(workspaceId);
-        return { area: area !== null, versions: area === null ? held : [area] };
+        return { area: false, versions: held };
     }
     /*
      * The key a new or re-wrapped node goes under. For the root, only the

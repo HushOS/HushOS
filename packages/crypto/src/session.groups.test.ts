@@ -699,6 +699,27 @@ describe('creating, accepting and opening a family', () => {
         expect(await listed()).toMatchObject({ metadata: { name: 'Family' } });
     });
 
+    test('a family folder the member list names but this device has not opened refuses its documents as unchecked, not as Drive unopened', async () => {
+        const f = await family();
+        const sealed = await f.alice.call('driveSealDocument', {
+            workspaceId: f.ws,
+            kind: 'tags',
+            version: 1,
+            document: {},
+        });
+        // Reloaded: the member list is accepted again, and the folder's key not opened yet.
+        const reloaded = await f.bob.device();
+        const document = { workspaceId: f.ws, kind: 'tags', version: 1 };
+        const seal = () => reloaded.call('driveSealDocument', { ...document, document: {} });
+        const open = () =>
+            reloaded.call('driveOpenDocument', { ...document, envelope: sealed.envelope });
+        await expect(seal()).rejects.toThrow('Open Drive first.');
+        await expect(open()).rejects.toThrow('Open Drive first.');
+        await f.sync(reloaded, f.marks.bob);
+        await expect(seal()).rejects.toThrow('Couldn’t check this folder’s keys.');
+        await expect(open()).rejects.toThrow('Couldn’t check this folder’s keys.');
+    });
+
     test('creation refuses an identity the account has already replaced, or one that is not its own', async () => {
         const alice = await account(ALICE);
         // Another device replaced the identity; this one still has the old one open.
