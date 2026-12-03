@@ -13,12 +13,11 @@ import Testing
 extension OnFakeDrive {
     @Suite struct ThumbnailOfTests {
         /* A photo with a sealed thumbnail trailer under the family's top folder, its object in the stub's store. */
-        static func photo(_ family: FamilyFixture, _ server: FamilyServer, thumbnail: Data) throws -> String {
+        static func photo(_ family: FamilyFixture, _ server: FamilyServer, thumbnail: Data, bytes: Data = Data((0 ..< 2000).map { UInt8($0 % 241) })) throws -> String {
             let key = try randomBytes(length: 32)
             let id = try newId(kind: .node, scopeId: family.workspaceId).id
             let bare = try FamilyFixture.node(id: id, in: family.workspaceId, parent: family.rootId, parentKey: family.rootKey, key: key, kind: .file,
                                               name: "Dunes.jpg", writer: family.creator, keyEpoch: 4)
-            let bytes = Data((0 ..< 2000).map { UInt8($0 % 241) })
             let versionId = try newId(kind: .version, scopeId: family.workspaceId).id
             let objectId = try newId(kind: .object, scopeId: family.workspaceId).id
             let contentKey = try randomBytes(length: 32)

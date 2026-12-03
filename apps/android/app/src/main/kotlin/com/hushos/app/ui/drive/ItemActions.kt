@@ -148,6 +148,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hushos.app.data.drive.PhotoDetails
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.editor.EditRights
 import com.hushos.app.data.vault.Opened
@@ -799,7 +800,9 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
     val familyVerdict = model.families.verdict(item)
     val created = item.node.createdAt?.let { runCatching { whenText(Instant.parse(it).toEpochMilli()) }.getOrNull() }
     val folder = item.node.parentId?.let { parent -> if (parent == state.rootId) "Files" else model.itemIn(item.node.workspaceId, parent)?.name }
-    run {
+    // Its photo's details, in Info's place once their row is pressed: nothing of the file is read before that.
+    var photo by remember(item.node.workspaceId, item.id, item.node.currentVersion?.id) { mutableStateOf(false) }
+    if (photo) PhotoDetailsBody(model, item) { photo = false } else run {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S6)) {
             Column(Modifier.fillMaxWidth().padding(bottom = AlpineSpace.S4), horizontalAlignment = Alignment.CenterHorizontally) {
                 Mark(item, bitmap, box = if (bitmap != null) 120.dp else 88.dp)
@@ -867,6 +870,10 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
                     else Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S1)) { for (tag in tags.take(3)) TagPill(tag) }
                 }
             }
+            if (!item.isFolder && item.node.currentVersion != null && PhotoDetails.offered(item.name, item.metadata.mime)) {
+                SheetDivider()
+                Fact(PhotoDetails.TITLE, "", onClick = { photo = true })
+            }
         }
     }
 }
@@ -904,7 +911,7 @@ private fun AddedBy(model: DriveViewModel, seen: com.hushos.app.data.trust.SeenB
  * for list rows, where space is short. A tappable one has a chevron.
  */
 @Composable
-private fun Fact(label: String, value: String, primary: Boolean = false, onClick: (() -> Unit)? = null) {
+internal fun Fact(label: String, value: String, primary: Boolean = false, onClick: (() -> Unit)? = null) {
     val alpine = Alpine.colors
     val color = if (primary) alpine.primary else alpine.inkMuted
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = AlpineSpace.S4),

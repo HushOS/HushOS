@@ -2292,7 +2292,50 @@ pub fn image_details(data: &[u8]) -> Value {
         jpeg.extend_from_slice(tiff);
         assert_eq!(fuzzing::image_details(&jpeg, 40, 30).as_ref(), Some(tiff), "more than it would keep");
     }
-    ok(json!({ "exif": kept.map(|tiff| tiff.iter().map(|byte| format!("{byte:02x}")).collect::<String>()) }))
+    ok(json!({
+        "exif": kept.map(|tiff| tiff.iter().map(|byte| format!("{byte:02x}")).collect::<String>()),
+        "info": photo_info(data),
+    }))
+}
+
+/* What Info says of the same bytes: texts of one line that can't turn what follows them, and a place only on the earth. */
+fn photo_info(data: &[u8]) -> Value {
+    let info = fuzzing::photo_info(data);
+    let texts = [
+        &info.camera,
+        &info.lens,
+        &info.exposure,
+        &info.software,
+        &info.author,
+        &info.copyright,
+        &info.caption,
+        &info.taken,
+        &info.taken_offset,
+    ];
+    for text in texts.into_iter().flatten() {
+        assert!(!text.is_empty() && text.trim() == text.as_str(), "an empty or padded text: {text:?}");
+        assert!(
+            !text.chars().any(|c| c.is_control()
+                || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')),
+            "a text that can turn what follows it: {text:?}"
+        );
+    }
+    let point = |latitude_e6, longitude_e6| {
+        assert!(hushos_core::photo_map_address(latitude_e6, longitude_e6).is_some(), "a place off the earth");
+        json!({ "latitudeE6": latitude_e6, "longitudeE6": longitude_e6 })
+    };
+    let place = match info.place {
+        hushos_core::PhotoPlace::None => Value::Null,
+        hushos_core::PhotoPlace::Unread => json!("unread"),
+        hushos_core::PhotoPlace::At { latitude_e6, longitude_e6 } => point(latitude_e6, longitude_e6),
+    };
+    let destination = info.destination.map(|to| point(to.latitude_e6, to.longitude_e6));
+    json!({
+        "taken": info.taken, "takenOffset": info.taken_offset, "camera": info.camera, "lens": info.lens,
+        "exposure": info.exposure, "width": info.width, "height": info.height, "software": info.software,
+        "author": info.author, "copyright": info.copyright, "caption": info.caption, "place": place,
+        "destination": destination, "offMap": info.off_map,
+    })
 }
 
 pub fn archive(data: &[u8]) -> Value {

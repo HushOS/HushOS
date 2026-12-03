@@ -6,7 +6,8 @@
 //! redaction it would undo. XMP, IPTC and the rest aren't EXIF and are never read.
 //!
 //! Two steps, so nothing reads EXIF twice: `read` takes a block to its listed tags as checked, typed
-//! values (`Details`), and `rebuilt` writes those as the block an edit keeps.
+//! values (`Details`), and `rebuilt` writes those as the block an edit keeps. Info shows the same
+//! values (photo_info.rs).
 //!
 //! Both phones call it; the web's twin is apps/web/src/lib/images/details.ts, held to the same bytes
 //! by e2e/fixtures/images/edit/details/details.json and fuzzed against it
@@ -42,7 +43,11 @@ const fn kept(tag: u16, kind: Kind, size: u32) -> Kept {
     Kept { tag, kind, size }
 }
 
-const COPYRIGHT: u16 = 0x8298;
+pub(crate) const COPYRIGHT: u16 = 0x8298;
+pub(crate) const LATITUDE: u16 = 0x02;
+pub(crate) const LONGITUDE: u16 = 0x04;
+pub(crate) const TO_LATITUDE: u16 = 0x14;
+pub(crate) const TO_LONGITUDE: u16 = 0x16;
 const EXIF_POINTER: u16 = 0x8769;
 const GPS_POINTER: u16 = 0x8825;
 
@@ -62,6 +67,9 @@ const IMAGE: [Kept; 10] = [
     kept(0x013B, Kind::Text, 1024), // Artist
     kept(COPYRIGHT, Kind::Text, 1024),
 ];
+
+/// How the source's pixels are stored: read, never kept.
+const ORIENTATION: [Kept; 1] = [kept(0x0112, Kind::Whole, 1)];
 
 const CAMERA: [Kept; 41] = [
     kept(0x829A, Kind::Ratio, 1),  // ExposureTime
@@ -108,11 +116,11 @@ const CAMERA: [Kept; 41] = [
 ];
 
 const PLACE: [Kept; 30] = [
-    kept(0x00, Kind::Byte, 4),  // GPSVersionID
-    kept(0x01, Kind::Text, 8),  // GPSLatitudeRef
-    kept(0x02, Kind::Ratio, 3), // GPSLatitude
-    kept(0x03, Kind::Text, 8),  // GPSLongitudeRef
-    kept(0x04, Kind::Ratio, 3), // GPSLongitude
+    kept(0x00, Kind::Byte, 4), // GPSVersionID
+    kept(0x01, Kind::Text, 8), // GPSLatitudeRef
+    kept(LATITUDE, Kind::Ratio, 3),
+    kept(0x03, Kind::Text, 8), // GPSLongitudeRef
+    kept(LONGITUDE, Kind::Ratio, 3),
     kept(0x05, Kind::Byte, 1),  // GPSAltitudeRef
     kept(0x06, Kind::Ratio, 1), // GPSAltitude
     kept(0x07, Kind::Ratio, 3), // GPSTimeStamp
@@ -128,9 +136,9 @@ const PLACE: [Kept; 30] = [
     kept(0x11, Kind::Ratio, 1), // GPSImgDirection
     kept(0x12, Kind::Text, 64), // GPSMapDatum
     kept(0x13, Kind::Text, 8),  // GPSDestLatitudeRef
-    kept(0x14, Kind::Ratio, 3), // GPSDestLatitude
-    kept(0x15, Kind::Text, 8),  // GPSDestLongitudeRef
-    kept(0x16, Kind::Ratio, 3), // GPSDestLongitude
+    kept(TO_LATITUDE, Kind::Ratio, 3),
+    kept(0x15, Kind::Text, 8), // GPSDestLongitudeRef
+    kept(TO_LONGITUDE, Kind::Ratio, 3),
     kept(0x17, Kind::Text, 8),  // GPSDestBearingRef
     kept(0x18, Kind::Ratio, 1), // GPSDestBearing
     kept(0x19, Kind::Text, 8),  // GPSDestDistanceRef
@@ -168,11 +176,12 @@ pub fn image_edit_exif(source: Vec<u8>, width: u32, height: u32) -> Option<Vec<u
 }
 
 pub(crate) fn details_of(source: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    Some(rebuilt(read(&exif_block(source)?)?, width, height))
+    let details = read(&exif_block(source)?).filter(|details| !details.is_empty())?;
+    Some(rebuilt(details, width, height))
 }
 
 /// A listed tag's value, checked against the list.
-enum Value {
+pub(crate) enum Value {
     /// Without its closing NUL; a copyright's two parts are parted by one.
     Text(Vec<u8>),
     /// The same, not all ASCII, from a field of Exif 3's UTF-8 type, which it keeps: written as ASCII,
@@ -212,14 +221,42 @@ impl Value {
     }
 }
 
-type Tags = Vec<(u16, Value)>;
+pub(crate) type Tags = Vec<(u16, Value)>;
 
 /// What a photo says of itself: the listed tags of IFD0 (`image`), the Exif directory (`camera`)
-/// and the GPS one (`place`), each in tag order.
-struct Details {
-    image: Tags,
-    camera: Tags,
-    place: Tags,
+/// and the GPS one (`place`), each in tag order, and how its pixels are stored (`orientation`, 1 to
+/// 8; 1 when it doesn't say), which an edit never keeps: its pixels are upright.
+pub(crate) struct Details {
+    pub image: Tags,
+    pub camera: Tags,
+    pub place: Tags,
+    pub orientation: u16,
+    /// Something in it may name a place that isn't in `place` (`Block::place_unread`).
+    pub place_unread: bool,
+    /// The JPEG in IFD1: empty when it isn't in the block whole.
+    pub thumbnail: Option<Vec<u8>>,
+    /// Its GPS directory names a datum that isn't WGS 84, or that can't be read.
+    pub other_datum: bool,
+}
+
+impl Default for Details {
+    fn default() -> Self {
+        Details {
+            image: Vec::new(),
+            camera: Vec::new(),
+            place: Vec::new(),
+            orientation: 1,
+            place_unread: false,
+            thumbnail: None,
+            other_datum: false,
+        }
+    }
+}
+
+impl Details {
+    fn is_empty(&self) -> bool {
+        self.image.is_empty() && self.camera.is_empty() && self.place.is_empty()
+    }
 }
 
 struct Entry {
@@ -371,12 +408,86 @@ impl<'a> Block<'a> {
     }
 }
 
+impl Block<'_> {
+    /// Where the directory after `from` is; 0, TIFF's "none", for a block that ends before it says.
+    fn next(&self, from: &Directory) -> u32 {
+        self.u32(from.end).unwrap_or(0)
+    }
+
+    /// The JPEG IFD1 points at (JPEGInterchangeFormat and its length): empty when it isn't in the block whole.
+    fn thumbnail(&self, first: &Directory) -> Option<Vec<u8>> {
+        let second =
+            Some(self.next(first)).filter(|&start| start != 0).and_then(|start| self.directory(start))?;
+        let value = |tag| {
+            let entry = second.entries.iter().find(|entry| entry.tag == tag)?;
+            Some(if entry.kind == LONG && entry.count == 1 { self.u32(entry.at) } else { None })
+        };
+        let (start, length) = (value(0x0201)?, value(0x0202).flatten());
+        let whole = start.zip(length).and_then(|(start, length)| {
+            let start = start as usize;
+            self.bytes.get(start..start.checked_add(length as usize)?)
+        });
+        Some(whole.unwrap_or_default().to_vec())
+    }
+
+    /// Whether the GPS directory names a datum its coordinates are in that isn't a map's, WGS 84: not where it
+    /// says none, as most don't, and not for the ways that one is written.
+    fn other_datum(&self, gps: &Directory) -> bool {
+        gps.entries.iter().find(|entry| entry.tag == 0x12).is_some_and(|entry| {
+            let count = entry.count as usize;
+            let text = (entry.kind == ASCII && count <= 64).then_some(entry);
+            let name: Option<Vec<u8>> = text.and_then(|entry| self.value(entry, count)).map(|at| {
+                let name = self.bytes[at..at + count].iter().take_while(|&&byte| byte != 0);
+                name.filter(|byte| !matches!(byte, b' ' | b'-' | b'_' | b'.'))
+                    .map(u8::to_ascii_uppercase)
+                    .collect()
+            });
+            let same = [b"".as_slice(), b"WGS84", b"WGS1984", b"WORLDGEODETICSYSTEM1984", b"EPSG:4326"];
+            !name.is_some_and(|name| same.contains(&name.as_slice()))
+        })
+    }
+
+    /// Whether a place may be somewhere in the block besides `place`, the GPS directory's values as the
+    /// list has them: a latitude or longitude that isn't, the area's name, a tag of that directory not
+    /// known, a second directory for the first one's, a whole XMP, IPTC or Photoshop block in a tag,
+    /// directories of further pictures, or
+    /// the maker's note of a Panasonic, which holds the place its travel mode was told. Any other maker's
+    /// note is taken to hold none: every camera writes one, and nothing would be without a warning.
+    fn place_unread(&self, [first, exif, gps]: [&Directory; 3], place: &Tags) -> bool {
+        let others = |tag: u16| matches!(tag, 0x014A | 0x02BC | 0x83BB | 0x8649 | GPS_POINTER);
+        let twice = |tag: u16| first.entries.iter().filter(|entry| entry.tag == tag).count() > 1;
+        // IFD1, the thumbnail's, and whatever it links to.
+        let thumbnail = self.next(first) != 0
+            && self.directory(self.next(first)).is_none_or(|second| {
+                self.next(&second) != 0
+                    || second.entries.iter().any(|entry| others(entry.tag) || entry.tag == EXIF_POINTER)
+            });
+        let note = |entry: &Entry| {
+            let at = self.u32(entry.at).map_or(0, |at| at as usize);
+            entry.tag == 0x927C && self.bytes.get(at..).is_some_and(|note| note.starts_with(b"Panasonic"))
+        };
+        thumbnail
+            || twice(GPS_POINTER)
+            || twice(EXIF_POINTER)
+            || first.entries.iter().any(|entry| others(entry.tag) && entry.tag != GPS_POINTER)
+            || exif.entries.iter().any(|entry| others(entry.tag) || note(entry))
+            || gps.entries.iter().any(|entry| match entry.tag {
+                LATITUDE | LONGITUDE | TO_LATITUDE | TO_LONGITUDE => {
+                    !place.iter().any(|(tag, _)| *tag == entry.tag)
+                }
+                // How the place was found, "GPS" or "CELLID", is no place; the area's name is.
+                0x1C => true,
+                tag => tag > 0x1F,
+            })
+    }
+}
+
 fn overlap(a: &Directory, b: &Directory) -> bool {
     a.start < b.end && b.start < a.end
 }
 
-/// A block's listed tags, or None when it can't be read safely or has none of them.
-fn read(tiff: &[u8]) -> Option<Details> {
+/// A block's listed tags (there may be none), or None when it can't be read safely.
+pub(crate) fn read(tiff: &[u8]) -> Option<Details> {
     let block = Block::open(tiff)?;
     let first = block.directory(block.u32(4)?)?;
     let exif = block.pointed(&first, EXIF_POINTER)?;
@@ -385,22 +496,30 @@ fn read(tiff: &[u8]) -> Option<Details> {
     if overlap(&first, &exif) || overlap(&first, &gps) || overlap(&exif, &gps) {
         return None;
     }
+    let orientation = match block.keep(&first, &ORIENTATION).first() {
+        Some((_, Value::Short(stored))) if (1..=8).contains(&stored[0]) => stored[0],
+        _ => 1,
+    };
     let mut details = Details {
+        orientation,
+        place_unread: false,
+        thumbnail: block.thumbnail(&first),
+        other_datum: block.other_datum(&gps),
         image: block.keep(&first, &IMAGE),
         camera: block.keep(&exif, &CAMERA),
         place: block.keep(&gps, &PLACE),
     };
+    details.place_unread = block.place_unread([&first, &exif, &gps], &details.place);
     // A version alone says nothing of a place.
     if details.place.iter().all(|(tag, _)| *tag == 0) {
         details.place.clear();
     }
-    let empty = details.image.is_empty() && details.camera.is_empty() && details.place.is_empty();
-    (!empty).then_some(details)
+    Some(details)
 }
 
 /// The details as the block an edited image of `width` by `height` carries.
 fn rebuilt(details: Details, width: u32, height: u32) -> Vec<u8> {
-    let Details { mut image, mut camera, place } = details;
+    let Details { mut image, mut camera, place, .. } = details;
     image.push((0x0112, Value::Short(vec![1]))); // Orientation: upright, as the pixels are
                                                  // ExifVersion: 3.0 only where a field has the type it brought.
     let utf8 = image.iter().chain(&camera).chain(&place).any(|(_, value)| matches!(value, Value::Utf8(_)));
