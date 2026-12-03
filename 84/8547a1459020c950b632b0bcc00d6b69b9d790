@@ -1,0 +1,37 @@
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_4e332a3e289750 221
+apps/ios/App/Drive/ActionSheets.swift
+  s_c60e24772e04af::t_85e1b7bd8e146a 720,731
+apps/ios/App/Drive/DriveStore.swift
+  s_c60e24772e04af::t_d43193086dcc6f 957
+apps/ios/App/Sharing/Unverified.swift
+  s_c60e24772e04af::t_79c65c679b7af5 71-76,79-84,87-104,106,108-118
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_c60e24772e04af::t_b65e458d0c51dc 280
+apps/ios/App/Viewers/TextEditorView.swift
+  s_c60e24772e04af::t_901cadfcc66655 172
+apps/ios/App/Viewers/Viewer.swift
+  s_c60e24772e04af::t_36c6a2169e4695 136
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Integrity.swift
+  s_c60e24772e04af::t_7a4575ffedb4c1 119-120,124-155
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/IntegrityTests.swift
+  s_c60e24772e04af::t_8ce8a3c23a8de0 540-570
+crates/hushos-core/src/account/notifications.rs
+  s_c60e24772e04af::t_689c5750b44380 327-331
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "848547a1459020c950b632b0bcc00d6b69b9d790",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
