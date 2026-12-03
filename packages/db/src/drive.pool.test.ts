@@ -34,6 +34,7 @@ const {
     createTestAccount,
     createTestFamily,
     createTestIdentity,
+    holdOwnWorkspace,
     resetDatabase,
     setTestMember,
 } = await import('../test/helpers');
@@ -136,6 +137,7 @@ async function rootOf(workspaceId: string, userId: string): Promise<Root> {
 async function person(quotaBytes = 100n): Promise<Person> {
     const account = await createTestAccount({ quotaBytes });
     await createTestIdentity(account.userId);
+    await holdOwnWorkspace(account);
     return { ...account, root: await rootOf(account.workspaceId, account.userId) };
 }
 

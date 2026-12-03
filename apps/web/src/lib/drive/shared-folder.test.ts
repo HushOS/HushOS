@@ -1,4 +1,4 @@
-import { DriveApiError } from '@hushos/drive/api';
+import { DriveApiError, LostAccessError } from '@hushos/drive/api';
 import type { DriveNode, FolderListing } from '@hushos/drive/client';
 import { describe, expect, test, vi } from 'vitest';
 import {
@@ -137,6 +137,26 @@ describe('a folder opened for writing', () => {
         const mixed = world([grant('top', 'editor'), grant('doc', 'viewer')]);
         await expect(mixed.open('doc')).rejects.toThrow(SHARE_VIEW_ONLY);
         await expect(mixed.open()).resolves.toBeDefined();
+    });
+
+    /* By its type, not its words: what an upload reserved in the owner's drive is let go of on it. */
+    test('every way of no longer being an editor there is lost access, and nothing else is', async () => {
+        const gone = new DriveApiError('This item no longer exists.', 'not-found', 404);
+        const refused = new DriveApiError('You do not have permission.', 'forbidden', 403);
+        for (const open of [
+            world([]).open,
+            world([grant('top', 'editor')], gone).open,
+            world([grant('top', 'editor')], refused).open,
+            world([grant('elsewhere', 'editor')]).open,
+            world([grant('top', 'viewer')]).open,
+        ])
+            await expect(open()).rejects.toBeInstanceOf(LostAccessError);
+        for (const error of [
+            new TypeError('Failed to fetch'),
+            new DriveApiError('A group manager has paused changes.', 'held', 403),
+            new DriveApiError('Drive is temporarily unavailable.', 'unavailable', 503),
+        ])
+            await expect(world([grant('top', 'editor')], error).open()).rejects.toBe(error);
     });
 
     test('a listing of any other folder is never written into', async () => {

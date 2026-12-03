@@ -21,6 +21,7 @@ import {
     groups,
     personalWorkspaces,
     users,
+    workspaceKeys,
     workspaceStorage,
     workspaces,
 } from '../src/schema';
@@ -62,6 +63,18 @@ export async function createTestAccount(input: { email?: string; quotaBytes?: bi
         baseQuotaBytes: input.quotaBytes ?? 1_073_741_824n,
     });
     return { userId: user.id, workspaceId: workspace.id, email };
+}
+
+/* The account holds its own workspace's key, as every owner does: it is how it may write there. */
+export async function holdOwnWorkspace(account: { userId: string; workspaceId: string }) {
+    await db.insert(workspaceKeys).values({
+        workspaceId: account.workspaceId,
+        userId: account.userId,
+        keyVersion: 1,
+        wrappingSalt: randomBytes(32),
+        wrappingNonce: randomBytes(24),
+        encryptedKey: randomBytes(48),
+    });
 }
 
 export async function closeDatabase() {

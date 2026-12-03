@@ -1,10 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { eq, sql } from 'drizzle-orm';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
     closeDatabase,
     createTestAccount,
     createTestIdentity,
+    deleteTestAccount,
+    lockObserver,
     resetDatabase,
 } from '../test/helpers';
 import * as signed from '../test/signed';
@@ -534,6 +536,242 @@ describe('complete', () => {
     });
 });
 
+/*
+ * An upload into someone else's folder: begin asked whether its uploader may write there, and
+ * the object store was waited for since. What lands is charged to the folder's owner, so the
+ * publishing transaction asks again, whoever completes the upload (the expiry job does as no one).
+ */
+describe('an uploader whose access changed while their bytes were stored', () => {
+    async function share(guest: { userId: string }, role: 'viewer' | 'editor') {
+        const made = await drive.createShare({
+            workspaceId: account.workspaceId,
+            nodeId: rootId,
+            granterUserId: account.userId,
+            granteeUserId: guest.userId,
+            role,
+            keyEpoch: rootEpoch,
+            shareEnvelope: randomBytes(4565),
+        });
+        if (made.status !== 'ok') throw new Error(made.status);
+        return made.share.id;
+    }
+    /* A guest who may edit the root, a file of the owner's in it, and what it all takes. */
+    async function shared() {
+        const guest = await createTestAccount();
+        await createTestIdentity(guest.userId);
+        const shareId = await share(guest, 'editor');
+        const first = await begin(1n * MiB);
+        if (first.result.status !== 'ok') throw new Error(first.result.status);
+        const published = await publish(first.result.uploadId, first.ciphertext);
+        if (published.status !== 'published') throw new Error(published.status);
+        return { guest, shareId, node: published.node, before: await storage() };
+    }
+    type Shared = Awaited<ReturnType<typeof shared>>;
+    const over = ({ node }: Shared) => ({
+        nodeId: node.id,
+        keyEpoch: node.keyEpoch,
+        expectedVersionId: node.currentVersionId,
+    });
+    const ended = ({ shareId }: Shared) =>
+        drive.revokeShare(account.workspaceId, shareId, account.userId);
+    const lowered = ({ guest }: Shared) => share(guest, 'viewer');
+    const gone = ({ guest }: Shared) => deleteTestAccount(guest.userId);
+
+    test.each([
+        ['a new file', 'their share ended', ended, 'not-found'],
+        ['a new file', 'their role lowered to viewer', lowered, 'forbidden'],
+        ['a new file', 'their account deleted', gone, 'not-found'],
+        ['a new version', 'their share ended', ended, 'not-found'],
+        ['a new version', 'their role lowered to viewer', lowered, 'forbidden'],
+    ] as const)(
+        '%s, %s: nothing is published or charged, and the reservation goes',
+        async (what, _how, change, refusal) => {
+            const world = await shared();
+            const { node, before } = world;
+            const mine = await begin(
+                2n * MiB,
+                what === 'a new version' ? over(world) : undefined,
+                undefined,
+                undefined,
+                world.guest.userId,
+            );
+            if (mine.result.status !== 'ok') throw new Error(mine.result.status);
+            const { uploadId } = mine.result;
+            expect((await drive.startCompleting(account.workspaceId, uploadId)).status).toBe('ok');
+            await change(world);
+            expect(
+                await drive.finishCompleting(account.workspaceId, uploadId, mine.ciphertext),
+            ).toEqual({ status: refusal, released: true });
+            expect(await storage()).toEqual(before);
+            const listing = await drive.listChildren({
+                workspaceId: account.workspaceId,
+                parentId: rootId,
+            });
+            if (listing.status !== 'ok') throw new Error(listing.status);
+            expect(listing.children.map((child) => [child.id, child.currentVersionId])).toEqual([
+                [node.id, node.currentVersionId],
+            ]);
+            // Its stored object is the worker's to delete.
+            expect(
+                (await db.select().from(driveObjectDeletions)).map((row) => row.objectId),
+            ).toEqual([mine.objectId]);
+        },
+    );
+
+    test('begin asks about the very folder, or the very file, it writes: not of the share they have elsewhere', async () => {
+        const { guest, shareId, node } = await shared();
+        // An editor's share of the file alone: it may be replaced, and nothing added beside it.
+        await drive.revokeShare(account.workspaceId, shareId, account.userId);
+        const fileShare = async (role: 'viewer' | 'editor') => {
+            const made = await drive.createShare({
+                workspaceId: account.workspaceId,
+                nodeId: node.id,
+                granterUserId: account.userId,
+                granteeUserId: guest.userId,
+                role,
+                keyEpoch: node.keyEpoch,
+                shareEnvelope: randomBytes(4565),
+            });
+            expect(made.status).toBe('ok');
+        };
+        const before = await storage();
+        const replace = () =>
+            begin(
+                2n * MiB,
+                {
+                    nodeId: node.id,
+                    keyEpoch: node.keyEpoch,
+                    expectedVersionId: node.currentVersionId,
+                },
+                undefined,
+                undefined,
+                guest.userId,
+            );
+        const add = () => begin(2n * MiB, undefined, undefined, undefined, guest.userId);
+        expect((await replace()).result).toEqual({ status: 'not-found' });
+        await fileShare('editor');
+        expect((await add()).result).toEqual({ status: 'not-found' });
+        // An editor of the folder, a viewer of this one file in it: the other way round.
+        await share(guest, 'editor');
+        await fileShare('viewer');
+        expect((await replace()).result).toEqual({ status: 'forbidden' });
+        expect(await storage()).toEqual(before);
+        expect((await add()).result.status).toBe('ok');
+    });
+
+    test('asked by someone else whose access ended: the owner’s file lands, and they are told nothing of it', async () => {
+        const world = await shared();
+        const { guest } = world;
+        const owners = await begin(2n * MiB);
+        if (owners.result.status !== 'ok') throw new Error(owners.result.status);
+        const { uploadId } = owners.result;
+        const finish = () =>
+            drive.finishCompleting(account.workspaceId, uploadId, owners.ciphertext, guest.userId);
+        expect(
+            (await drive.startCompleting(account.workspaceId, uploadId, guest.userId)).status,
+        ).toBe('ok');
+        await ended(world);
+        expect(await finish()).toEqual({ status: 'not-found' });
+        expect((await drive.getUpload(account.workspaceId, uploadId))?.status).toBe('completed');
+        // Finished now: neither step says so, nor hands over the file.
+        expect(await finish()).toEqual({ status: 'not-found' });
+        expect(await drive.startCompleting(account.workspaceId, uploadId, guest.userId)).toEqual({
+            status: 'not-found',
+        });
+        // Shared again as an editor, they are answered as one who got there through that share.
+        const shareId = await share(guest, 'editor');
+        expect(await finish()).toMatchObject({ status: 'completed', shareId });
+    });
+
+    /*
+     * The owner attaches the uploader's conflicted version while the uploader's cancel, let through
+     * a moment before, waits behind it for the folder's lock: what the cancel finds is finished.
+     */
+    test('a cancel that waited while the upload was finished says nothing of it once access ended', async () => {
+        const world = await shared();
+        const { guest, node } = world;
+        const mine = await begin(2n * MiB, over(world), undefined, undefined, guest.userId);
+        if (mine.result.status !== 'ok') throw new Error(mine.result.status);
+        const { uploadId } = mine.result;
+        await db
+            .update(driveNodes)
+            .set({ keyEpoch: node.keyEpoch + 1 })
+            .where(eq(driveNodes.id, node.id));
+        expect((await publish(uploadId, mine.ciphertext)).status).toBe('conflicted');
+        await ended(world);
+        const observer = lockObserver();
+        try {
+            await observer.query('begin');
+            await observer.query('select id from workspaces where id = $1 for update', [
+                account.workspaceId,
+            ]);
+            const attached = signed.attachUpload(account.workspaceId, uploadId, {
+                mode: 'same-node',
+                userId: account.userId,
+                keyEpoch: node.keyEpoch + 1,
+                contentKeyEnvelope: keyEnvelope(),
+            });
+            // Asked on another connection: inside a transaction the view stays as first read.
+            const waiting = async () => {
+                const { rows } = await db.execute<{ waiting: number }>(
+                    sql`select count(*)::int as waiting from pg_stat_activity
+                        where datname = current_database() and wait_event_type = 'Lock'`,
+                );
+                return rows[0]!.waiting;
+            };
+            await vi.waitFor(async () => expect(await waiting()).toBe(1), { timeout: 10_000 });
+            const cancelled = drive.abortUpload(account.workspaceId, uploadId, {
+                by: guest.userId,
+            });
+            // Let in (the upload was still theirs to cancel), and behind the attach.
+            await vi.waitFor(async () => expect(await waiting()).toBe(2), { timeout: 10_000 });
+            await observer.query('commit');
+            expect((await attached).status).toBe('published');
+            expect(await cancelled).toEqual({ status: 'not-found' });
+        } finally {
+            await observer.query('rollback').catch(() => {});
+            await observer.end();
+        }
+    });
+
+    test('an editor still: the file lands, charged to the folder’s owner', async () => {
+        const { guest, before } = await shared();
+        const mine = await begin(2n * MiB, undefined, undefined, undefined, guest.userId);
+        if (mine.result.status !== 'ok') throw new Error(mine.result.status);
+        expect((await publish(mine.result.uploadId, mine.ciphertext)).status).toBe('published');
+        expect(await storage()).toEqual({ used: before.used + mine.ciphertext, reserved: 0n });
+    });
+
+    test.each([
+        ['their share ended', ended, 'not-found'],
+        ['their role lowered to viewer', lowered, 'forbidden'],
+    ] as const)(
+        'attaching over the file after a key change, %s: refused, and the owner may still attach it',
+        async (_how, change, refusal) => {
+            const world = await shared();
+            const { guest, node } = world;
+            const mine = await begin(2n * MiB, over(world), undefined, undefined, guest.userId);
+            if (mine.result.status !== 'ok') throw new Error(mine.result.status);
+            const { uploadId } = mine.result;
+            await db
+                .update(driveNodes)
+                .set({ keyEpoch: node.keyEpoch + 1 })
+                .where(eq(driveNodes.id, node.id));
+            expect((await publish(uploadId, mine.ciphertext)).status).toBe('conflicted');
+            await change(world);
+            const attach = (userId: string) =>
+                signed.attachUpload(account.workspaceId, uploadId, {
+                    mode: 'same-node',
+                    userId,
+                    keyEpoch: node.keyEpoch + 1,
+                    contentKeyEnvelope: keyEnvelope(),
+                });
+            expect(await attach(guest.userId)).toEqual({ status: refusal });
+            expect((await attach(account.userId)).status).toBe('published');
+        },
+    );
+});
+
 describe('the object row', () => {
     test('a suite 2 object carries no plaintext size, and the store must confirm exactly the declared size', async () => {
         const { result, ciphertext, objectId } = await begin(1n * MiB);
@@ -583,6 +821,86 @@ describe('padded objects', () => {
         expect((await publish(result.uploadId, padded)).status).toBe('published');
         expect(await storage()).toEqual({ used: padded, reserved: 0n });
         expect(await drive.auditUsage(50)).toEqual([]);
+    });
+});
+
+/*
+ * A node begun by an upload of a new file is nobody's until that upload publishes it. Its id is not
+ * secret (a key change lists it), and whatever else is on the node is not that upload's to take.
+ */
+describe('a file whose first upload has not finished', () => {
+    async function unseen() {
+        const first = await begin(1n * MiB);
+        if (first.result.status !== 'ok') throw new Error(first.result.status);
+        const upload = (await drive.getUpload(account.workspaceId, first.result.uploadId))!;
+        return { uploadId: upload.id, nodeId: upload.nodeId, keyEpoch: upload.keyEpoch, first };
+    }
+
+    test('takes no second upload', async () => {
+        const { nodeId, keyEpoch, first } = await unseen();
+        const second = await begin(2n * MiB, { nodeId, keyEpoch, expectedVersionId: null });
+        expect(second.result.status).toBe('not-found');
+        expect((await storage()).reserved).toBe(first.ciphertext);
+    });
+
+    /* A second upload on that file all the same, as a server from before begin refused it took it. */
+    async function onto({ nodeId, keyEpoch }: { nodeId: string; keyEpoch: number }) {
+        const other = await begin(2n * MiB);
+        if (other.result.status !== 'ok') throw new Error(other.result.status);
+        const upload = (await drive.getUpload(account.workspaceId, other.result.uploadId))!;
+        await db
+            .update(driveUploads)
+            .set({ nodeId, keyEpoch, newNode: false })
+            .where(eq(driveUploads.id, upload.id));
+        await db.update(fileVersions).set({ nodeId }).where(eq(fileVersions.id, upload.versionId));
+        await db.delete(driveNodes).where(eq(driveNodes.id, upload.nodeId));
+        return { uploadId: upload.id, versionId: upload.versionId, size: other.ciphertext };
+    }
+    const nodeNow = async (nodeId: string) =>
+        (await db.select().from(driveNodes).where(eq(driveNodes.id, nodeId)))[0];
+    const versionOf = async (versionId: string) =>
+        (await db.select().from(fileVersions).where(eq(fileVersions.id, versionId)))[0];
+
+    test('cancelled after another upload published on it: the file and its version stay, only its own bytes go', async () => {
+        const mine = await unseen();
+        const theirs = await onto(mine);
+        expect((await publish(theirs.uploadId, theirs.size)).status).toBe('published');
+        expect((await drive.abortUpload(account.workspaceId, mine.uploadId)).status).toBe('ok');
+        expect((await nodeNow(mine.nodeId))?.currentVersionId).toBe(theirs.versionId);
+        expect((await versionOf(theirs.versionId))?.status).toBe('ready');
+        expect(await storage()).toEqual({ used: theirs.size, reserved: 0n });
+    });
+
+    test('cancelled while another upload is on it: that one goes on, and lands', async () => {
+        const mine = await unseen();
+        const theirs = await onto(mine);
+        expect((await drive.abortUpload(account.workspaceId, mine.uploadId)).status).toBe('ok');
+        expect(await storage()).toEqual({ used: 0n, reserved: theirs.size });
+        expect((await publish(theirs.uploadId, theirs.size)).status).toBe('published');
+        expect((await nodeNow(mine.nodeId))?.currentVersionId).toBe(theirs.versionId);
+    });
+
+    test('finished after another upload published on it: never over that version, and attached beside it', async () => {
+        const mine = await unseen();
+        const theirs = await onto(mine);
+        expect((await publish(theirs.uploadId, theirs.size)).status).toBe('published');
+        expect((await publish(mine.uploadId, mine.first.ciphertext)).status).toBe('conflicted');
+        const attached = await signed.attachUpload(account.workspaceId, mine.uploadId, {
+            mode: 'sibling',
+            userId: account.userId,
+            node: {
+                id: randomUUID(),
+                parentId: rootId,
+                keyEpoch: await epoch(),
+                parentKeyEpoch: rootEpoch,
+                keyEnvelope: keyEnvelope(),
+                metadataEnvelope: metadataEnvelope(),
+            },
+            contentKeyEnvelope: keyEnvelope(),
+        });
+        expect(attached.status).toBe('published');
+        expect((await nodeNow(mine.nodeId))?.currentVersionId).toBe(theirs.versionId);
+        expect((await versionOf(theirs.versionId))?.status).toBe('ready');
     });
 });
 
@@ -842,7 +1160,7 @@ describe('an editor’s new version, held to the folder it checked', () => {
         const { folderId } = await fileAndFolder();
         const upload = await newFileIn(folderId);
         await trash(folderId);
-        expect(await finish(upload)).toEqual({ status: 'parent-trashed' });
+        expect(await finish(upload)).toEqual({ status: 'parent-trashed', released: true });
         // Released: no upload left to complete, and no file with a version, in the trash or anywhere.
         const [row] = await db
             .select({ status: driveUploads.status })
@@ -883,7 +1201,7 @@ describe('an editor’s new version, held to the folder it checked', () => {
         if (made.status !== 'created') throw new Error(made.status);
         const upload = await newFileIn(inner);
         await trash(folderId);
-        expect(await finish(upload)).toEqual({ status: 'parent-trashed' });
+        expect(await finish(upload)).toEqual({ status: 'parent-trashed', released: true });
     });
 
     test('a new file into a folder that stays is published as usual', async () => {

@@ -1,4 +1,4 @@
-import { DriveApiError, heldCode } from '@hushos/drive/api';
+import { DriveApiError, heldCode, LostAccessError } from '@hushos/drive/api';
 import type { DriveNode, FolderListing } from '@hushos/drive/client';
 
 /*
@@ -102,8 +102,8 @@ export async function makeSharedFolders<T>(
 /*
  * A folder in someone else's drive as it may be written now, with the file an upload there
  * replaces: the shares asked for first, which opens each one's current key (the owner's key change
- * seals it again to this account), then the folder, listed under it. Throws, in words, when this
- * person may not add to it any more. A folder of another workspace is never the answer, whatever
+ * seals it again to this account), then the folder, listed under it. Throws LostAccessError, in
+ * words, when this person may not add to it any more. A folder of another workspace is never the answer, whatever
  * the server lists.
  */
 export async function openForWriting(
@@ -119,25 +119,28 @@ export async function openForWriting(
     roles: ReturnType<typeof sharedRoles>;
 }> {
     const grants = await deps.shares();
-    if (!grants.some((grant) => grant.workspaceId === at.workspaceId)) throw new Error(SHARE_ENDED);
+    if (!grants.some((grant) => grant.workspaceId === at.workspaceId))
+        throw new LostAccessError(SHARE_ENDED);
     let listing: FolderListing;
     try {
         listing = await deps.list(at.workspaceId, at.folderId);
     } catch (error) {
         const words = sharedRefusal(error);
-        throw words ? new Error(words, { cause: error }) : error;
+        throw words
+            ? new (lostAccess(words) ? LostAccessError : Error)(words, { cause: error })
+            : error;
     }
     const { folder } = listing;
     if (folder.workspaceId !== at.workspaceId || folder.id !== at.folderId)
-        throw new Error(SHARE_ENDED);
+        throw new LostAccessError(SHARE_ENDED);
     const roles = sharedRoles(grants, [folder, ...[...listing.ancestors].reverse()]);
-    if (roles.folder === null) throw new Error(SHARE_ENDED);
+    if (roles.folder === null) throw new LostAccessError(SHARE_ENDED);
     const replaces = at.replacesId
         ? listing.children.find((child) => child.id === at.replacesId)
         : undefined;
     // A file shared on its own as a viewer's stays one, inside a folder this person may add to.
     if (!(replaces ? roles.editor(replaces) : roles.folder === 'editor'))
-        throw new Error(SHARE_VIEW_ONLY);
+        throw new LostAccessError(SHARE_VIEW_ONLY);
     if (folder.openError) throw new Error(folder.openError);
     return { listing, parent: folder, replaces, roles };
 }

@@ -146,6 +146,8 @@ export async function moveAcross(
                         workspaceId: node.workspaceId,
                         nodeId: node.id,
                         versionId: version.id,
+                        // As it was listed: renamed or moved since, it stays where it is.
+                        ...(node.changeSeq !== null && { changeSeq: node.changeSeq }),
                     },
                 },
             });

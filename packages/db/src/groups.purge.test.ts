@@ -9,7 +9,7 @@ import type { GroupRole } from './schema';
 // A plan still running keeps a family: that rule reads billing, which is off with `none`.
 process.env.BILLING_PROVIDER = 'polar';
 
-const { closeDatabase, createTestAccount, createTestIdentity, resetDatabase } =
+const { closeDatabase, createTestAccount, createTestIdentity, holdOwnWorkspace, resetDatabase } =
     await import('../test/helpers');
 const signed = await import('../test/signed');
 const billing = await import('./billing');
@@ -78,6 +78,7 @@ const selfGrant = () => ({
 async function account() {
     const made = await createTestAccount();
     await createTestIdentity(made.userId);
+    await holdOwnWorkspace(made);
     return made;
 }
 

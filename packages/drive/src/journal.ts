@@ -1,5 +1,6 @@
 import type { DBSchema } from 'idb';
 import type { NodeAttributes } from '@hushos/crypto';
+import type { MoveOf } from './api';
 import { cachedConnection } from './connection';
 
 /*
@@ -35,9 +36,7 @@ export type UploadSignatures = {
  * this upload is a re-encrypted copy of, sent with begin (`moveOf`). The server deletes it in
  * the transaction that completes the upload, or fails the move `stale` if it changed.
  */
-export type UploadMove = {
-    of: { workspaceId: string; nodeId: string; versionId: string };
-};
+export type UploadMove = { of: MoveOf };
 
 /* The seeds an upload's ids were derived from (`node` null for a new version of a file). */
 export type IdSeeds = { node: string | null; version: string; object: string };
