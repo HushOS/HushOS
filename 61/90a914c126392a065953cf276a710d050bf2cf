@@ -1,0 +1,51 @@
+.github/workflows/fuzz.yml
+  s_c60e24772e04af::t_8b0a7949796ece 19-21,77,206-207,257
+apps/web/src/lib/images-pdf/jpeg.ts
+  s_c60e24772e04af::t_e49e53975d3e77 21-22,64-78,95-97,161-162,175,242-245,301-309,312-314,316-317,320
+apps/web/src/lib/images/differential.ts
+  s_c60e24772e04af::t_90999295e78449 12,22,30-31,53-54,59,79,93-102,213-276,298-301
+crates/hushos-core/AGENTS.md
+  s_c60e24772e04af::t_b6d9dc18d991b4 1430
+crates/hushos-core/fuzz/Cargo.toml
+  s_c60e24772e04af::t_d5207a92373880 66-72
+crates/hushos-core/fuzz/fuzz_targets/jpeg_cut.rs
+  s_c60e24772e04af::t_6f37148be32b3b 1-3
+crates/hushos-core/fuzz/src/targets.rs
+  s_c60e24772e04af::t_437c1928cb5637 72-73,2282-2303,2539-2553
+crates/hushos-core/src/lib.rs
+  s_c60e24772e04af::t_83f029578277b9 84-86
+crates/hushos-core/src/tools/images_pdf.rs
+  s_c60e24772e04af::t_5fe4aa663aff4b 13-14,213-223,243-246,257-263,265-275,306,317,338-339,345,354,361,408-411,454,459
+docs/file-tools-design.md
+  s_c60e24772e04af::t_f6669488d7ad81 568
+e2e/fixtures/images/expected.json
+  s_566b8e0c4467a4::t_4b930ff017acd6 120-161,201-226,536-540
+e2e/fixtures/images/make.py
+  s_566b8e0c4467a4::t_c50570fe39d1c6 369-379,410-419,578-579
+packages/crypto/fuzz/run.ts
+  s_c60e24772e04af::t_6c8d801b0e7a04 50-51,74-82,119,278-280,290,316-318
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6190a914c126392a065953cf276a710d050bf2cf",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
