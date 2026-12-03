@@ -1,0 +1,37 @@
+apps/web/src/lib/images-pdf/jpeg.test.ts
+  s_c60e24772e04af::t_247bd3dd6cedd1 4,45-46,62-71
+apps/web/src/lib/images-pdf/jpeg.ts
+  s_c60e24772e04af::t_de0f2560c74874 7-8,14-16,25-26,47-48,64-88,145,158,225-226,252-255,283-286,288-296,298-299,301-303,305-306
+apps/web/src/lib/images-pdf/pdf.test.ts
+  s_c60e24772e04af::t_f659e39d139bc8 67-81
+apps/web/src/lib/images-pdf/pdf.ts
+  s_c60e24772e04af::t_03a24b844492ad 11,112
+crates/hushos-core/src/lib.rs
+  s_c60e24772e04af::t_bf9cbd6b1d4605 84
+crates/hushos-core/src/tools/images_pdf.rs
+  s_c60e24772e04af::t_6e0e4f5efc9b38 7-10,157-158,212-227,230-235,237,239-256,258-259,269-281,288,299,320,326,335,342,389-391,419-421,433,438,698
+crates/hushos-core/src/tools/images_pdf/tests.rs
+  s_c60e24772e04af::t_a1b62293725798 81,111-117,510-520,524,531,538
+docs/file-tools-design.md
+  s_c60e24772e04af::t_f7172e4fa0e235 568,587,596
+e2e/fixtures/images/expected.json
+  s_c60e24772e04af::t_f767ee3535cc0b 10-12,75-108,118-131,136-137,149-150,159-171,380-392,463-467
+e2e/fixtures/images/make.py
+  s_c60e24772e04af::t_e02f0913e6a29e 44-45,266-268,284,286-291,298,302-303,305,319-320,356,359-373,378,382,389-400,495-500,555-556,597
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d21ad7796b2f69b5ecbc89512c270f1bb91de447",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
