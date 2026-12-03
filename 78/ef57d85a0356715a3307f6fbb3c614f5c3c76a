@@ -1,0 +1,19 @@
+.github/workflows/stalled-install-test.yml
+  s_57a2867ba7dda1::t_c5dfae7a73ac19 35-36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "78ef57d85a0356715a3307f6fbb3c614f5c3c76a",
+  "prompts": {},
+  "sessions": {
+    "s_57a2867ba7dda1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d1a09013-9190-48d1-8c38-48753d3263fb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
