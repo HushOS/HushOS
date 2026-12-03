@@ -285,6 +285,14 @@ export const sections: RoadmapSection[] = [
                 links: [{ kind: 'page', to: '/teams', label: 'HushOS for teams today' }],
             },
             {
+                id: 'desktop-apps',
+                status: 'now',
+                area: 'Apps',
+                title: 'Desktop apps',
+                body: 'HushOS in your computer’s file manager, the way it is in the Files app on a phone. The Mac app is being built first, then Windows and Linux. There is nothing to download yet.',
+                links: [{ kind: 'docs', path: 'docs/client-design.md', label: 'Read the design' }],
+            },
+            {
                 id: 'editing',
                 status: 'now',
                 area: 'Drive',
@@ -321,13 +329,6 @@ export const sections: RoadmapSection[] = [
                 area: 'Platform',
                 title: 'Sign in with a passkey',
                 body: 'No password: a passkey on your phone, computer or security key signs you in and unlocks your account. It needs a browser or security key that supports it, and your recovery phrase stays the way back in if you lose your passkeys.',
-            },
-            {
-                id: 'desktop-apps',
-                status: 'later',
-                area: 'Apps',
-                title: 'Desktop apps',
-                body: 'HushOS in your computer’s file manager, the way it is in the Files app on a phone.',
             },
             {
                 id: 'notes-documents',

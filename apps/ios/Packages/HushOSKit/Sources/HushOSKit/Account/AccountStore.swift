@@ -37,7 +37,7 @@ public struct AccountStore: Sendable {
      * files earlier versions kept across sign-outs): a phone signed back in trusts the server as a new
      * device does, the cost the web accepted too (docs/integrity-design.md, "Rollback marks"). */
     static let accountFiles = [
-        "offline", "transfers", "share-staging", "state", "local/files-parents.json", "local/groups", "local/marks", "local/guard",
+        "offline", "transfers", "share-staging", "state", Unbacked.finderDownloads, "local/files-parents.json", "local/groups", "local/marks", "local/guard",
         "local/drafts", SessionVerdicts.path, "local/settings-marks.json", "local/settings-marks.json.lock", "local/identity-marks.json", "local/identity-marks.json.lock",
     ]
 

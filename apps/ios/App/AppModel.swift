@@ -49,43 +49,6 @@ final class AppModel {
     /* A removal wipe under way: a sign-in waits for it, so the wipe never takes the new session. */
     private var wiping: Task<Void, Never>?
 
-    struct OriginProblem: Error { let message: String }
-
-    /*
-     * A server address as typed: a bare host gets https://, a trailing slash goes. Only https,
-     * except plain http to this Mac or the local network in a debug build (a dev server).
-     */
-    static func checkedOrigin(_ typed: String) -> Result<String, OriginProblem> {
-        // Android's three messages, word for word.
-        let notAddress = OriginProblem(message: "That isn’t a web address. It looks like https://hush.example.org.")
-        var value = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        while value.hasSuffix("/") { value.removeLast() }
-        if !value.contains("://") { value = "https://" + value }
-        guard !value.contains(where: \.isWhitespace), let url = URL(string: value), let host = url.host(), !host.isEmpty,
-              host.contains(".") || host == "localhost" else { return .failure(notAddress) }
-        guard url.path().isEmpty || url.path() == "/", url.query() == nil, url.fragment() == nil else {
-            return .failure(OriginProblem(message: "Use just the server’s address, without a path, like https://hush.example.org."))
-        }
-        switch url.scheme?.lowercased() {
-        case "https":
-            return .success(value)
-        case "http":
-            #if DEBUG
-            if isLocal(host) { return .success(value) }
-            #endif
-            return .failure(OriginProblem(message: "Use an address that starts with https://."))
-        default:
-            return .failure(notAddress)
-        }
-    }
-
-    /* This Mac or the local network: localhost, .local names and private IPv4 ranges. */
-    static func isLocal(_ host: String) -> Bool {
-        if host == "localhost" || host.hasSuffix(".local") || host.hasPrefix("127.") || host.hasPrefix("10.") || host.hasPrefix("192.168.") { return true }
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        return parts.count == 4 && parts[0] == 172 && (16...31).contains(parts[1])
-    }
-
     /* The server's host, for "Signing in to …" when it isn't HushOS's own. */
     var selfHostedName: String? {
         guard origin != AppModel.defaultOrigin else { return nil }

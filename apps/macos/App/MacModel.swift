@@ -1,0 +1,350 @@
+import AppKit
+import FileProvider
+import HushOSKit
+import Observation
+import os
+
+private let log = Logger(subsystem: "com.hushos.app", category: "finder")
+
+/*
+ * Who is signed in on this Mac, and the HushOS location in Finder that goes with them. Signing in, the
+ * session's checks and what a sign-out deletes are the kit's, as on the iPhone; there is no drive on
+ * screen here, so this is the rest of it. The Finder extension opens its own vault from the shared keychain.
+ */
+@Observable
+@MainActor
+final class MacModel {
+    enum State: Equatable { case checking, signedOut, signedIn }
+    /* What Finder has of HushOS. `off`: the person hasn't turned the location on. `waiting`: the session is in doubt, so nothing is opened. */
+    enum Finder: Equatable { case adding, ready, off, waiting, failed }
+
+    static let defaultOrigin = "https://hushos.com"
+    /* How often Finder is told to ask what changed, while the app runs. */
+    private static let interval: Duration = .seconds(30)
+
+    private(set) var state: State = .checking
+    private(set) var user: SessionUser?
+    private(set) var storage: StorageAllowance?
+    private(set) var finder: Finder = .adding
+    private(set) var pendingStep: PendingSignIn?
+    /* Why the last step, or the last session, ended: sign-in says it once. */
+    var notice = ""
+    private(set) var origin: String = SharedKeychain.config?.origin ?? MacModel.defaultOrigin
+    private(set) var lastEmail = LastEmail.load() ?? ""
+    private var watching: Task<Void, Never>?
+    private var enabling: Task<Void, Never>?
+    private var started = false
+    private(set) var signingIn = false
+
+    /* The server's host, for "Signing in to …" when it isn't HushOS's own. */
+    var selfHostedName: String? { origin == Self.defaultOrigin ? nil : URL(string: origin)?.host() ?? origin }
+
+    /* The server chosen at sign-in, kept from then on: quitting before signing in doesn't go back to hushos.com. */
+    func choose(_ origin: String) {
+        self.origin = origin
+        try? SharedKeychain.write(SharedKeychain.configAccount, SharedKeychain.Config(origin: origin))
+    }
+
+    /*
+     * A sign-out under way, from before the session goes until Finder has let go of the files: the app may quit in
+     * between, and macOS may refuse. In this app's own defaults, since the sign-out empties everything it shares.
+     */
+    private static let leavingKey = "leaving"
+    private var leaving: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.leavingKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.leavingKey) }
+    }
+
+    func start() async {
+        guard !started else { return }
+        started = true
+        if leaving {
+            SharedKeychain.delete(SharedKeychain.sessionAccount)
+            SharedKeychain.delete(SharedKeychain.deviceIdentityAccount)
+            await finishLeaving()
+            return
+        }
+        while true {
+            switch await SessionLaunch.decide(stored: { SharedKeychain.session }, check: { try await Auth.checkSession($0, within: $1) }) {
+            case .signIn(let session):
+                state = .signedOut
+                guard let session else { return }
+                if SessionVerdicts.of(session) == .ended { SharedKeychain.delete(SharedKeychain.sessionAccount) } else { awaitAnswer(session) }
+                return
+            case .wipe(let session):
+                guard SharedKeychain.session == session else { continue }
+                await forgetRemoved()
+                return
+            case let .open(session, user, device):
+                guard SharedKeychain.sessionInUse == session else { continue }
+                AccountStore.shared.adopt(AccountOwner(session))
+                if let user, let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
+                entered(user ?? SessionUser(id: session.userId, name: "", email: lastEmail, credentialVersion: 0, role: "member"))
+                return
+            }
+        }
+    }
+
+    /* A session in doubt the server hasn't answered for (no network at launch): asked until it does, or someone signs in. */
+    private func awaitAnswer(_ session: SharedKeychain.Session) {
+        watching?.cancel()
+        watching = Task { [weak self] in
+            while let self, !Task.isCancelled, state == .signedOut, SharedKeychain.session == session {
+                try? await Task.sleep(for: .seconds(10), clock: .continuous)
+                let answer = Task.isCancelled ? nil : try? await Auth.checkSession(session)
+                guard !Task.isCancelled, state == .signedOut, pendingStep == nil, !signingIn, SharedKeychain.session == session else { continue }
+                // What Finder's extension heard meanwhile is final, whether or not this was answered.
+                if await over(session, answer) { return }
+                // In use again, and not only answered for: Finder may have been refused once more since it was asked.
+                if case .signedIn(let user, _) = answer, SharedKeychain.sessionInUse == session { return entered(user) }
+            }
+        }
+    }
+
+    /* One at a time, whichever window asks: two would write each other's session and keys. */
+    func signIn(email: String, password: String) async throws {
+        guard !signingIn else { return }
+        signingIn = true
+        defer { signingIn = false }
+        // The last account's files first, if macOS held on to them; the sign-in goes on once they are gone.
+        if leaving {
+            await finishLeaving(behind: true)
+            guard !leaving else { return }
+        }
+        notice = ""
+        switch try await Auth.startSignIn(origin: origin, email: email, password: password, asksDevice: false) {
+        case .signedIn(let user): entered(user)
+        case .step(let pending): askStep(pending)
+        }
+    }
+
+    /* The second step waits on screen, with what the password opened in memory only, until it is over. */
+    private func askStep(_ pending: PendingSignIn) {
+        if lastEmail.isEmpty { remember(pending.email) }
+        pendingStep = pending
+        let token = pending.challenge.token
+        Task { [weak self] in
+            try? await Task.sleep(for: max(.zero, pending.dropIn()), clock: .continuous)
+            self?.cancelStep(StepWords.over, token: token)
+        }
+    }
+
+    func answerStep(_ answer: StepAnswer) async throws {
+        guard !signingIn else { return }
+        signingIn = true
+        defer { signingIn = false }
+        guard let pending = pendingStep, pending.dropIn() > .zero else { throw StepError.refused(.expired, StepWords.over) }
+        entered(try await Auth.answerStep(pending, proof: answer.proof))
+    }
+
+    /* Back to the password. `token` names the step a late answer was for: it ends no other. */
+    func cancelStep(_ reason: String = "", token: String? = nil) {
+        guard let pending = pendingStep, token == nil || pending.challenge.token == token else { return }
+        notice = reason
+        pendingStep = nil
+    }
+
+    private func entered(_ user: SessionUser) {
+        pendingStep = nil
+        notice = ""
+        self.user = user
+        // The server that let them in, whatever was chosen meanwhile.
+        if let session = SharedKeychain.session { origin = session.origin }
+        if !user.email.isEmpty { remember(user.email) }
+        TemporaryCopies.claim(AccountOwner.signedIn)
+        state = .signedIn
+        finder = .adding
+        Task { await addToFinder() }
+        watch()
+    }
+
+    private func remember(_ email: String) {
+        lastEmail = email
+        LastEmail.save(email)
+    }
+
+    /* MARK: Finder */
+
+    private func addToFinder() async {
+        guard let owner = AccountOwner.signedIn else { return }
+        await FilesDomain.register(for: owner)
+        showLeftBehind()
+        await readFinder()
+    }
+
+    private func readFinder() async {
+        guard let domains = try? await NSFileProviderManager.domains(), let ours = domains.first(where: { $0.identifier == FilesDomain.identifier }) else {
+            finder = .failed
+            return
+        }
+        // One location name serves every account: one that stayed another's (its removal failed) is never opened as this one's.
+        guard let session = SharedKeychain.sessionInUse else {
+            finder = .waiting
+            return
+        }
+        guard FilesDomainOwner.shared.read() == AccountOwner(session) else {
+            finder = .failed
+            return
+        }
+        finder = ours.userEnabled ? .ready : .off
+        if finder == .off { awaitEnable() }
+    }
+
+    func openInFinder() async {
+        await readFinder()
+        guard finder == .ready || finder == .off else { return }
+        guard let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: FilesDomain.identifier, displayName: "HushOS")) else { return await readFinder() }
+        do {
+            let session = SharedKeychain.sessionInUse
+            let url = try await manager.getUserVisibleURL(for: .rootContainer)
+            // Asked again after the wait: still that session, and still its location.
+            guard let session, SharedKeychain.sessionInUse == session, FilesDomainOwner.shared.read() == AccountOwner(session) else { return await readFinder() }
+            // The folder is the system's, not the app's: the sandbox lets it be opened only while it is held.
+            let held = url.startAccessingSecurityScopedResource()
+            defer { if held { url.stopAccessingSecurityScopedResource() } }
+            let opened = NSWorkspace.shared.open(url)
+            log.notice("open in Finder: held \(held), opened \(opened)")
+            if !opened { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        } catch {
+            log.error("open in Finder: \(String(describing: type(of: error)), privacy: .public) \((error as NSError).code)")
+            await readFinder()
+        }
+    }
+
+    /* Only the person can turn the location on, in Finder, and nothing says when they did: asked often while it is off. */
+    private func awaitEnable() {
+        guard enabling == nil else { return }
+        enabling = Task { [weak self] in
+            while let self, !Task.isCancelled, state == .signedIn, finder == .off {
+                try? await Task.sleep(for: .seconds(2))
+                await readFinder()
+            }
+            self?.enabling = nil
+            if self?.finder == .ready { FilesDomain.signal() }
+        }
+    }
+
+    func retryFinder() async {
+        finder = .adding
+        await addToFinder()
+    }
+
+    func openWeb(_ path: String) {
+        if let url = URL(string: origin + path) { NSWorkspace.shared.open(url) }
+    }
+
+    /*
+     * While signed in: is the session still good, and Finder told to look. The server's own answer alone
+     * signs anyone out; no answer at all changes nothing, and Finder says itself that it can't connect.
+     */
+    private func watch() {
+        watching?.cancel()
+        watching = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.look()
+                try? await Task.sleep(for: Self.interval, clock: .continuous)
+            }
+        }
+    }
+
+    private func look() async {
+        guard state == .signedIn, let session = SharedKeychain.session else { return }
+        let doubted = SessionVerdicts.of(session) != .good
+        // What Finder already heard is final, network or not; and after the wait, over what came back to this.
+        if await over(session, nil) { return }
+        guard let answer = try? await Auth.checkSession(session), SharedKeychain.session == session, state == .signedIn else { return }
+        if await over(session, answer) { return }
+        guard case .signedIn(let user, let device) = answer else { return }
+        self.user = user
+        if !user.email.isEmpty { remember(user.email) }
+        if let device { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) }
+        if finder != .adding { await readFinder() }
+        // Finder pauses the location when it is refused, and goes on only when told that is over.
+        if doubted { await FilesDomain.signedIn() } else { FilesDomain.signal() }
+    }
+
+    /* The window's own question, asked while it shows: nothing else has a use for the answer. */
+    func readStorage() async {
+        guard state == .signedIn, let fresh = try? await Auth.storage(), state == .signedIn else { return }
+        storage = fresh
+    }
+
+    /*
+     * Acts on a session that is over, as any process of ours has on record or as the server just said (`answer`, which a
+     * full disk may not have let anyone write down); whether it was. A removal counts over an end: it takes the files too.
+     */
+    private func over(_ session: SharedKeychain.Session, _ answer: Auth.SessionCheck?) async -> Bool {
+        guard SharedKeychain.session == session else { return false }
+        let verdict = SessionVerdicts.of(session)
+        if verdict == .removed || answer == .removed {
+            await forgetRemoved()
+            return true
+        }
+        guard verdict == .ended || answer == .ended else { return false }
+        SharedKeychain.delete(SharedKeychain.sessionAccount)
+        closed()
+        notice = "You’ve been signed out. Sign in again to see your files in Finder."
+        FilesDomain.signal()
+        return true
+    }
+
+    /* MARK: Leaving */
+
+    /* Everything of the account on this Mac goes: Finder's location with what it downloaded, the keys, the lists. */
+    func signOut() async {
+        closed()
+        state = .checking
+        leaving = true
+        await Auth.signOut()
+        await finishLeaving()
+    }
+
+    /*
+     * Finder's location first, then everything else of the account. Not over until the location is really gone: until
+     * then every launch, and every try to sign in, does this again, and sign-in says so.
+     */
+    private func finishLeaving(behind: Bool = false) async {
+        // Behind sign-in, whose fields stay as they were typed.
+        if !behind { state = .checking }
+        await FilesDomain.remove()
+        showLeftBehind()
+        AccountStore.shared.wipe()
+        FamilySync.forget()
+        remember("")
+        if let domains = try? await NSFileProviderManager.domains(), !domains.contains(where: { $0.identifier == FilesDomain.identifier }) {
+            leaving = false
+        } else {
+            log.error("leaving: Finder still has the location")
+            notice = "You’re signed out, but macOS hasn’t removed HushOS from Finder yet, and files it downloaded may still be on this Mac. Sign in again to retry, or restart your Mac."
+        }
+        state = .signedOut
+    }
+
+    /* The server says this Mac was removed from the account: the same as a sign-out, and said so. */
+    private func forgetRemoved() async {
+        closed()
+        leaving = true
+        // The session before the location: the extension drops what it half downloaded only once nobody is signed in.
+        SharedKeychain.delete(SharedKeychain.sessionAccount)
+        SharedKeychain.delete(SharedKeychain.deviceIdentityAccount)
+        notice = ""
+        await finishLeaving()
+        if notice.isEmpty { notice = "This Mac was removed from your account. Sign in again to use it." }
+    }
+
+    /* Files that were in Finder's folder and never in HushOS: the system moved them out, and they are shown rather than lost. */
+    private func showLeftBehind() {
+        let kept = FilesDomain.takeLeftBehind()
+        if !kept.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(kept) }
+    }
+
+    private func closed() {
+        watching?.cancel()
+        watching = nil
+        enabling?.cancel()
+        user = nil
+        storage = nil
+        pendingStep = nil
+        state = .signedOut
+    }
+}

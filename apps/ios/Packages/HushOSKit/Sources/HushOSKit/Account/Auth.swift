@@ -182,9 +182,10 @@ public enum Auth {
      * answer a second step; an account that has one gets no session, no cookie and no envelope here,
      * only the step, and what the password opened waits in `PendingSignIn` for the answer. The reply
      * is read whole by the core: one that is neither the session nor the step is `StepError.lost`.
+     * `asksDevice`: whether the caller can ask another device (`namedAtSignIn`).
      */
-    public static func startSignIn(origin: String, email: String, password: String) async throws -> SignIn {
-        switch try await passwordHalf(origin: origin, email: email, password: password) {
+    public static func startSignIn(origin: String, email: String, password: String, asksDevice: Bool = true) async throws -> SignIn {
+        switch try await passwordHalf(origin: origin, email: email, password: password, asksDevice: asksDevice) {
         case .session(let reply, let exportKey, let advertised):
             return .signedIn(try await openSession(origin: origin, email: email, exportKey: exportKey, reply: reply, advertised: advertised))
         case .step(let pending):
@@ -224,7 +225,7 @@ public enum Auth {
      * `linkHost`: the host this build is associated with, which decides whether a passkey or security
      * key is named to this server (`passkeysUsable`). The extensions carry none and name no key.
      */
-    static func passwordHalf(origin: String, email: String, password: String, linkHost: String? = Passkeys.linkHost) async throws -> Met {
+    static func passwordHalf(origin: String, email: String, password: String, linkHost: String? = Passkeys.linkHost, asksDevice: Bool = true) async throws -> Met {
         let start = try opaqueStartLogin(password: password)
         let begun = try await post(origin, "/api/auth/login/start", ["email": email, "startLoginRequest": start.request])
         let started = begun.body
@@ -244,7 +245,7 @@ public enum Auth {
         // it: refused there, nothing was looked at and the attempt is still good, so the same request goes once
         // more without the field.
         let reply = try await StepMethodsField.send(
-            advert: advertised ? .advertised : .notAdvertised, named: namedAtSignIn(origin: origin, linkHost: linkHost),
+            advert: advertised ? .advertised : .notAdvertised, named: namedAtSignIn(origin: origin, linkHost: linkHost, asksDevice: asksDevice),
             body: finishBody(attemptToken: attemptToken, finishRequest: finish.request, device: proof), status: \.status
         ) { body in
             try await send(origin, "/api/auth/login/finish", body)
@@ -271,10 +272,11 @@ public enum Auth {
      * What a sign-in says it can answer beyond codes and the phrase (`twoStepMethods`): a passkey or
      * security key where this build can use one for the server, and always another device. A phone
      * the account knows asks it with its device key; one that has none yet makes it to ask with
-     * (`StepDeviceKey`), so there is always a key to commit to.
+     * (`StepDeviceKey`), so there is always a key to commit to. `asksDevice` is false for an app that has no screen to ask
+     * one from (the Mac's), so the server offers what it can answer.
      */
-    static func namedAtSignIn(origin: String, linkHost: String?) -> [String] {
-        stepMethodsNamed(passkeys: passkeysUsable(serverOrigin: origin, linkHost: linkHost), device: true)
+    static func namedAtSignIn(origin: String, linkHost: String?, asksDevice: Bool = true) -> [String] {
+        stepMethodsNamed(passkeys: passkeysUsable(serverOrigin: origin, linkHost: linkHost), device: asksDevice)
     }
 
     /*
@@ -403,11 +405,19 @@ public enum Auth {
      * the phone has. Without one, a new key.
      */
     public static func registerDevice(if device: SessionDevice, userId: String, email: String, made: DeviceSigningKey? = nil) async throws {
+        #if os(macOS)
+        // Described without a key: a device with one is offered as the one to approve a sign-in on, and the Mac app has
+        // nowhere to answer that yet. The server knows no kind for a Mac either (web, ios, android); its name says it.
+        guard !device.registered else { return }
+        _ = try await Devices.register(kind: "ios", name: await deviceName(), signingPublicKey: nil)
+        return
+        #else
         try await registerDevice(
             if: device, userId: userId, email: email, made: made, name: await deviceName(),
             register: { name, key in try await Devices.register(kind: "ios", name: name, signingPublicKey: key).id },
             store: { try SharedKeychain.write(SharedKeychain.deviceIdentityAccount, $0) }
         )
+        #endif
     }
 
     static func registerDevice(

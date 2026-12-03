@@ -49,6 +49,22 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path) == ["copy"])
     }
 
+    /*
+     * A file Finder was fetching when the extension ended: decrypted, and in no folder of the app's own. Fails if a sign-out
+     * leaves it, which nothing would then look for again.
+     */
+    @Test func aDownloadFinderLeftHalfDoneGoesWithTheAccount() throws {
+        let root = try place(), temporary = try place()
+        defer { for url in [root, temporary] { try? FileManager.default.removeItem(at: url) } }
+        let version = root.appendingPathComponent("\(Unbacked.finderDownloads)/node/version", isDirectory: true)
+        try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+        try Data("plaintext".utf8).write(to: version.appendingPathComponent("content.part"))
+        // The folder the extension writes in is that one, in the folder it shares with the app.
+        #expect(Unbacked.downloads == Unbacked.group.appendingPathComponent(Unbacked.finderDownloads, isDirectory: true))
+        AccountStore(root: root, temporary: temporary).wipe()
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(Unbacked.finderDownloads).path))
+    }
+
     @Test func aProcessThatIsntTheAppHasAFolderNobodyElseUses() throws {
         let shared = FileManager.default.temporaryDirectory.standardizedFileURL
         #expect(AppGroup.temporary.standardizedFileURL != shared)

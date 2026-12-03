@@ -603,6 +603,8 @@ private final class Seen<Value: Sendable>: @unchecked Sendable {
         // A self-hosted server, and the extensions (no link host): no key, and still another device.
         #expect(Auth.namedAtSignIn(origin: "https://drive.example.org", linkHost: "hushos.com") == ["device"])
         #expect(Auth.namedAtSignIn(origin: "https://hushos.com", linkHost: nil) == ["device"])
+        // An app with no screen to ask another device from names nothing it can't do: codes and the phrase need no name.
+        #expect(Auth.namedAtSignIn(origin: "https://hushos.com", linkHost: nil, asksDevice: false).isEmpty)
     }
 }
 

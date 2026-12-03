@@ -212,20 +212,23 @@ Since step 2 (2026-12-03):
     - **Text drawn on a picture came out with other pixels.** It is drawn as on a phone now.
     - **A Mac called itself "iPhone"** when it signed in. It says "Mac".
 
-This is the code under the app, not an app. Nothing has been signed, installed or opened in Finder.
+And since step 3 (2026-12-03), on one Mac with a made-up account: the app is signed, the keychain and the shared folder work between it and its Finder extension, files open in Finder byte for byte, what changes on the web reaches Finder in about 20 seconds, and signing out takes everything of the account with it. `apps/macos/AGENTS.md` has what that taught.
 
 ### The first version
 
 - **Finder:** HushOS in the sidebar, with files that download when opened. It uses `NSFileProviderReplicatedExtension`, as the iPhone does, and starts from the same sources in `apps/ios/Files`.
-- **A small SwiftUI app:** sign in, unlock, storage, transfers, settings, sign out, and a menu bar item. It is not the phone app made wider: 33 of that app's 59 files use UIKit.
+- **A small SwiftUI app:** sign in, storage, sign out, and a menu bar item, in the system's own window and controls. Transfers and settings wait for something to show. It is not the phone app made wider: 33 of that app's 59 files use UIKit.
 - **Not in it:** viewers, editors, sharing screens and family management. The app opens the web for those.
 
 It lives in `apps/macos` with its own XcodeGen project, and uses `HushOSKit` and `HushOSCore` where they are.
 
 ### What to settle before it ships
 
-- **The keychain.** The kit asks for the data protection keychain, and a program outside the app group is refused (`MacKeychainTests`). What is left is the other half: that the signed app and its Finder extension can both read what one of them wrote.
-- **The app group and signing.** The app and the extension share a folder and keys, which needs provisioning profiles for both.
+- **The keychain.** The kit asks for the data protection keychain, and a program outside the app group is refused (`MacKeychainTests`). The signed app and its Finder extension both read what one of them wrote, under the app group's name, as on the iPhone.
+- **The app group and signing.** Settled (owner, 2026-12-03): the iPhone app's bundle ids and app group, so one App Store listing can hold both. Each has a development profile for this Mac. Nothing is made for distribution yet.
+- **Turning it on.** macOS adds the location switched off, and only the person can turn it on, in Finder. The app shows them the button to press.
+- **The top folder.** macOS leaves it open to new files whatever we say, so one dropped there is refused, with words, and kept when the account leaves. Writing from Finder (piece 3) is what ends it.
+- **What Finder keeps in the clear.** Opened files lie decrypted in `~/Library/CloudStorage`, as any provider's do, until they are freed or the account signs out. Whether Time Machine, File Sharing and Spotlight reach them has to be stated, and settled where we can.
 - **What Finder does that Files doesn't:** `.DS_Store`, documents that are really folders (Pages, app bundles), links, and extended attributes. Each needs a stated answer before the first write from Finder. Until then the location is read only.
 - **Keep on this Mac** and freeing space, which macOS offers and iOS doesn't.
 - **Where it is sold:** the Mac App Store, a notarised download, or both. That decides updates too.
@@ -238,7 +241,7 @@ Each step is one pull request or a few, and leaves every app working.
 1. **The crate, used by nobody.** The feed and tree, the shared scenarios in Rust and on the web, the CI job and the browser compile check. Built 2026-12-02. Its version stays fixed until an app ships it, as `hushos-webp`'s does.
 2. **Builds.** One library for each app holding both crates (`crates/hushos-native`), with Swift and Kotlin for each, since two Rust libraries in one app clash. A macOS slice. `HushOSKit` compiled and tested for macOS in CI. Built 2026-12-03.
     - The core is now compiled with link-time optimisation, which the workspace's profile always asked for. Most likely Cargo left it out while the core was also built as a Rust library. The functions and the bindings are the same.
-3. **The Mac app's first run:** sign in, and a read-only Finder location on this Mac only.
+3. **The Mac app's first run:** sign in, and a read-only Finder location on this Mac only. Built 2026-12-03 (`apps/macos`). It runs on today's Swift client. The Lean trial on the feed's rules (owner, 2026-12-03) comes after this step.
 4. **iPhone, Android and Mac move to the crate together**, and the Swift and Kotlin it replaces are deleted in the same pull request. The iPhone and the Mac move as one, because both use `HushOSKit`.
 5. **Stop and judge** (below).
 
@@ -273,4 +276,4 @@ The numbers before the change are measured at the start of step 4, from the comm
 
 1. **Is the Mac app public before Finder can write?** Recommended: no. A read-only location would disappoint people who expect a drive. It stays ours until piece 3.
 2. **What does CI cost for macOS?** The job (`HushOSKit on macOS`) runs when the kit, the crates or the fixtures its tests read change, on a pull request and when that lands. How long it takes on a runner isn't known until it has run there.
-3. **When does the public roadmap change?** "Desktop apps" is under Later. It moves in the pull request that adds the Mac app (step 3). `CONTRIBUTING.md` already lists it under Now, and one of the two should change.
+3. **When does the public roadmap change?** Settled: "Desktop apps" moved to Now with step 3, where `CONTRIBUTING.md` already had it.

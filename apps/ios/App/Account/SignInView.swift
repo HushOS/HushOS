@@ -257,7 +257,7 @@ struct SelfHostingView: View {
     }
 
     private func save() {
-        switch AppModel.checkedOrigin(address) {
+        switch ServerAddress.checked(address) {
         case .success(let origin):
             model.origin = origin
             dismiss()

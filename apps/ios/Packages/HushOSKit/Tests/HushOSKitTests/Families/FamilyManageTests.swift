@@ -11,6 +11,13 @@ import Testing
  */
 extension OnFakeDrive {
     @Suite struct FamilyManageTests {
+        /* The app's own client name: a Mac isn't held to the phone's minimum version, nor the other way round. */
+        #if os(macOS)
+        static let client = "macos/"
+        #else
+        static let client = "ios/"
+        #endif
+
         struct Managed {
             let family: FamilyFixture
             let server: FamilyServer
@@ -107,7 +114,7 @@ extension OnFakeDrive {
             #expect(try await m.phone.sync.waitingToJoin(m.family.groupId).isEmpty)
             let pin = try #require(await m.phone.vault.knownPins()[m.grace.userId.lowercased()])
             #expect(!pin.verified, "Let them in made a checked pin")
-            #expect(m.server.callClients.allSatisfy { $0.hasPrefix("ios/") }, "a call went out without the app's client name")
+            #expect(m.server.callClients.allSatisfy { $0.hasPrefix(Self.client) }, "a call went out without the app's client name")
             guard case .accepted(let view) = await m.phone.sync.sync(m.summary) else { Issue.record("not accepted after the admission"); return }
             #expect(view.rosterVersion == 4)
             // No invitation statement served: a plain member, the family's key sealed to nobody.
@@ -399,7 +406,7 @@ extension OnFakeDrive {
             #expect(try await Self.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
             let bodies = m.server.callBodies
             #expect(bodies.count == 3 && Set(bodies).count == 1, "a resend wasn't the same bytes")
-            #expect(m.server.callClients.count == 3 && m.server.callClients.allSatisfy { $0.hasPrefix("ios/") })
+            #expect(m.server.callClients.count == 3 && m.server.callClients.allSatisfy { $0.hasPrefix(Self.client) })
         }
 
         /*
@@ -1075,7 +1082,7 @@ extension OnFakeDrive {
             }
             #expect(try await Self.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .refused("Every place in Lindqvist family is taken."))
             #expect(try m.kept.isEmpty)
-            #expect(m.server.callClients.count == 1 && m.server.callClients[0].hasPrefix("ios/"))
+            #expect(m.server.callClients.count == 1 && m.server.callClients[0].hasPrefix(Self.client))
         }
 
         /*
