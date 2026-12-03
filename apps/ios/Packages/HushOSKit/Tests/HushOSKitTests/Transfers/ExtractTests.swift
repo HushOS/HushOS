@@ -305,7 +305,7 @@ import Testing
         #expect(await sixth.value == false)
     }
 
-    @Test func aWaitOnTheSavePathIsNoStallAndEndsWithTheRun() async throws {
+    @Test(.timeLimit(.minutes(10))) func aWaitOnTheSavePathIsNoStallAndEndsWithTheRun() async throws {
         // Runs of their own: never behind another suite's.
         let runs = ToolRuns()
         // Folders taking three seconds under a watchdog of two: the run goes on.
@@ -320,7 +320,9 @@ import Testing
         let (begun, begin) = AsyncStream.makeStream(of: Void.self)
         let (returned, leave) = AsyncStream.makeStream(of: Void.self)
         let task = Task {
-            try await runs.run("Extracting", watchdog: .seconds(30)) { control in
+            // A run that fails before its step begins ends the wait too, and its error is the test's.
+            defer { begin.finish() }
+            return try await runs.run("Extracting", watchdog: .seconds(30)) { control in
                 defer { leave.finish() }
                 try Extract.waiting(control) {
                     begin.finish()
