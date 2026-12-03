@@ -13,6 +13,9 @@ import com.hushos.app.data.families.FamilyView
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.drive.FilesRoots
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.keepKey
+import com.hushos.app.data.drive.keptCopy
+import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.TransferQueue
@@ -449,8 +452,24 @@ class ProviderFamilies internal constructor(
     }
 
     /*
-     * The current version's plaintext under the family folder's copies (opened/family/<workspace>/files/<node>/<version>),
-     * downloaded under the folder's invalidation: a removal meanwhile writes nothing, and deletes what was there.
+     * A file another app reads (`r`), kept on this phone as the family's, while the family's folder can't be opened here now
+     * (no network since the process started, a check that was refused): its kept copy, by its record, as On this phone opens
+     * it. Null when nothing is kept, and whenever this phone knows of anything newer, which an app would write over: a save of
+     * it pending, one that landed, or a version seen since (the row held, or the record's own `behind`).
+     */
+    fun keptRead(doc: FamilyDoc.Node): File? {
+        if (vault.closed || WriteBacks.pendingMeta(vault.context, slotOf(doc)) != null) return null
+        val entry = Offline.entry(vault.context, Offline.Key(doc.nodeId, doc.workspaceId, doc.groupId)) ?: return null
+        val landing = WriteBacks.landing(vault.context, slotOf(doc))
+        if (entry.behind || (landing != null && landing.version != entry.versionId)) return null
+        vault.item(doc.workspaceId, doc.nodeId)?.node?.currentVersion?.let { if (it.id != entry.versionId) return null }
+        return Offline.file(vault.context, entry).takeIf { it.isFile }
+    }
+
+    /*
+     * The current version's plaintext: the copy kept on this phone when it is that version, else one under the family
+     * folder's copies (opened/family/<workspace>/files/<node>/<version>), downloaded under the folder's invalidation: a
+     * removal meanwhile writes nothing, and deletes what was there.
      */
     fun readCopy(doc: FamilyDoc.Node, strict: Boolean = false): File {
         // The folder's invalidation count before its access is checked: the download keeps nothing once it moved.
@@ -460,9 +479,12 @@ class ProviderFamilies internal constructor(
         // must answer (no fallback to that row: an app that reads then saves would write over the landed save).
         val landing = WriteBacks.landing(vault.context, slotOf(doc))
         val item = current(doc, strict || landing != null)
+        // Known before the landing is forgotten: the copy kept on this phone is no longer what an app may build on.
+        vault.keepKey(item).let { key -> Offline.entry(vault.context, key)?.takeIf { it.versionId != item.node.currentVersion?.id }?.let { Offline.markBehind(vault.context, key) } }
         landing?.let { WriteBacks.caughtUp(vault.context, slotOf(doc), it.id, vault.ledgerGeneration) }
         afterAccessChecked?.invoke()
         val version = item.node.currentVersion?.id ?: throw FileNotFoundException("This file has no content yet.")
+        vault.keptCopy(item)?.let { return it }
         val copies = FamilyCopies.folder(vault.context.cacheDir, folder.workspaceId) ?: throw FileNotFoundException(FamilyWords.COULDNT_CHECK_KEYS)
         val file = File(copies, "files/${item.id.lowercase()}/$version")
         if (file.isFile) return file

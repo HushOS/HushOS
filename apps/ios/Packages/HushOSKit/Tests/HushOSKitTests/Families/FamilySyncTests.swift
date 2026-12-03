@@ -1337,6 +1337,12 @@ final class FamilyServer: @unchecked Sendable {
     /* Upload begins answered 409 `rotating` (a key change the server knows of), then 409 `stale`, before one is taken. */
     var rotatingBegins = 0
     var staleBegins = 0
+    /* Restores answered 409 `rotating` before one is taken: the top folder a key change hasn't reached. */
+    var rotatingRestores = 0
+    /* Another workspace whose trashed nodes every Trash listing names too: a server that mixes them up, or lies. */
+    var trashAlsoLists: String?
+    /* A folder the Trash listing puts nearest above a node, whatever workspace it is in. */
+    var trashAlsoAbove: [String: NodeView] = [:]
     /*
      * A move's source changed on another device right after its begin was taken (a new version): its
      * completion is then `stale`, as packages/db `moveStillHolds` answers it, and the source stays.
@@ -1689,6 +1695,21 @@ final class FamilyServer: @unchecked Sendable {
         switch (method, parts.count >= 3 ? Array(parts.dropFirst(2)) : []) {
         case ("GET", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "children":
             return listing(rest[1], in: workspaceId)
+        case ("GET", let rest) where rest.count == 3 && rest[0] == "workspaces" && rest[2] == "trash":
+            // Every node with its own trashed_at, a page of two at a time, newest first, with the folders above it, top first.
+            return lock.withLock {
+                let all = tree.values.filter { [rest[1].lowercased(), trashAlsoLists?.lowercased()].contains($0.workspaceId.lowercased()) && $0.trashedAt != nil }
+                    .sorted { ($0.trashedAt ?? "", $0.id) > ($1.trashedAt ?? "", $1.id) }
+                let from = query.first { $0.name == "after" }?.value.flatMap { Int($0) } ?? 0
+                let items: [[String: Any]] = all.dropFirst(from).prefix(2).map { node in
+                    var ancestors: [NodeView] = []
+                    var cursor = node.parentId
+                    while let id = cursor, let above = tree[id] { ancestors.insert(above, at: 0); cursor = above.parentId }
+                    if let odd = trashAlsoAbove[node.id] { ancestors.append(odd) }
+                    return ["node": json(node), "ancestors": ancestors.map(json), "parentTrashed": ancestors.contains { $0.trashedAt != nil }]
+                }
+                return (200, ["items": items, "nextCursor": from + 2 < all.count ? String(from + 2) as Any : NSNull()])
+            }
         case ("POST", let rest) where rest.count == 3 && rest[0] == "workspaces" && rest[2] == "epochs":
             return lock.withLock {
                 let count = (sent["count"] as? NSNumber)?.uint64Value ?? 1
@@ -1714,7 +1735,20 @@ final class FamilyServer: @unchecked Sendable {
                 case "trash":
                     changed = node.with(trashedAt: "2026-10-19T10:00:00.000Z")
                 case "restore":
-                    changed = node.with(trashedAt: nil)
+                    // As packages/db restoreNode: in place, or under the top folder re-wrapped when a folder above is in the trash.
+                    if rotatingRestores > 0 {
+                        rotatingRestores -= 1
+                        return (409, ["code": "rotating", "message": "Keys are being rotated for this folder. Try again in a moment."])
+                    }
+                    if let parent = node.parentId, underTrash(parent) {
+                        guard let to = sent["toRoot"] as? [String: Any] else { return (409, ["code": "parent-trashed", "message": "Its folder is in the trash."]) }
+                        var top = node
+                        while let id = top.parentId, let above = tree[id] { top = above }
+                        guard (to["parentKeyEpoch"] as? NSNumber)?.uint64Value == top.keyEpoch else { return (409, ["code": "stale", "message": "This item changed."]) }
+                        changed = node.with(parentId: top.id, parentKeyEpoch: top.keyEpoch, keyEnvelope: to["keyEnvelope"] as? String ?? "", trashedAt: .some(nil))
+                    } else {
+                        changed = node.with(trashedAt: .some(nil))
+                    }
                 default:
                     return (404, ["message": "Not here."])
                 }

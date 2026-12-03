@@ -130,11 +130,22 @@ async function upload(who: Person, name: string, text: string) {
     await expect(fileRow(who.page, name)).toBeVisible({ timeout: 60_000 });
 }
 
-/* Selects a row by its padding, as a person does, and opens Info beside the list. */
+/*
+ * Selects a row by its padding, as a person does. One already selected is left as it is: a click
+ * there lets go of it, unless it comes soon enough after the last to be a double click.
+ */
+async function selectRow(who: Person, name: string) {
+    const file = fileRow(who.page, name);
+    if ((await file.getAttribute('aria-selected')) !== 'true') {
+        const box = (await file.boundingBox())!;
+        await who.page.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
+    }
+    await expect(file).toHaveAttribute('aria-selected', 'true');
+}
+
+/* Selects a row and opens Info beside the list. */
 async function info(who: Person, name: string) {
-    const box = (await fileRow(who.page, name).boundingBox())!;
-    await who.page.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
-    await expect(fileRow(who.page, name)).toHaveAttribute('aria-selected', 'true');
+    await selectRow(who, name);
     await who.page.keyboard.press('i');
     const panel = who.page.locator('[data-details] [data-info="details"]');
     await expect(panel).toBeVisible();
@@ -144,9 +155,7 @@ async function info(who: Person, name: string) {
 /* Selects a row and tags it with `tag` through the T dialog, made there if it is new. */
 async function tagFile(who: Person, name: string, tag: string) {
     const file = fileRow(who.page, name);
-    const box = (await file.boundingBox())!;
-    await who.page.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
-    await expect(file).toHaveAttribute('aria-selected', 'true');
+    await selectRow(who, name);
     await who.page.keyboard.press('t');
     const tagging = who.page.getByRole('dialog', { name: `Tags for “${name}”` });
     await tagging.getByPlaceholder('Find or add a tag').fill(tag);

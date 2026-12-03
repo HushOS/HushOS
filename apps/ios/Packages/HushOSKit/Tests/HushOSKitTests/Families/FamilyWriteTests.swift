@@ -763,14 +763,14 @@ extension OnFakeDrive {
             defer { phone.done() }
             let vault = phone.vault
             let photo = try await photoAsShare(family, server, vault)
-            defer { Offline.forget(photo.id) }
+            defer { Offline.forget(Offline.KeptID(photo, family: nil)) }
             try await vault.keepDownloaded(photo)
             let kept = try #require(Offline.localCopy(of: photo))
             let opened = try #require(TemporaryCopies.openedFolder(itemId: photo.id, version: "v1", familyWorkspace: nil, shareWorkspace: family.workspaceId))
             try FileManager.default.createDirectory(at: opened, withIntermediateDirectories: true)
             try Data("plaintext".utf8).write(to: opened.appendingPathComponent("Beach.jpg"))
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
-            #expect(!Offline.isKept(photo.id), "a share's kept file outlived its folder becoming a family's")
+            #expect(!Offline.isKept(Offline.KeptID(photo, family: nil)), "a share's kept file outlived its folder becoming a family's")
             #expect(!FileManager.default.fileExists(atPath: kept.path))
             #expect(!FileManager.default.fileExists(atPath: opened.path))
             #expect(await vault.takeEvicted().contains(photo.id))

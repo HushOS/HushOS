@@ -847,7 +847,7 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
                 busy = "versions"
                 scope.launch { model.discardEarlierVersions(); model.refreshAccount().join(); busy = null; retry() }
             }
-            if (trash == 0L && versions == 0L && state.storage != null) Text("Nothing in the trash or earlier versions to remove. Move files you don’t need to the Trash first, then empty it.",
+            if (trash == 0L && versions == 0L && state.storage != null) Text("Nothing in your trash or earlier versions to remove. Move files you don’t need to the Trash first, then empty it.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = AlpineSpace.S2))
             TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End).padding(end = 16.dp)) { Text("Not now") }
         }

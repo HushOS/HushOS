@@ -290,6 +290,15 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - Keep downloaded is the app's own feature (`Offline.swift`, app group container, one folder per version, the Offline section on Home).
 - iOS Files never offers "Keep Downloaded" to third-party providers, even with `NSExtensionFileProviderSupportsPinning` and `allowsEvicting`. `contentPolicy`'s keep-downloaded case is macOS-only.
 - Files' "Download Now" does work, through `fetchContents`.
+- Family folders: see Kept files of a family, under Families.
+- Kept things are found, replaced and removed by family, workspace and node (`Offline.KeptID`), never by node id alone.
+    - This account's own and a share's bytes still share one layout, `offline/<node>`, by node id.
+- An id goes into a path only as a UUID (`Offline.component`, `Offline.file`), a name only as one leaf (`Offline.leaf`).
+- Every change of the lists goes through `Offline.changing` (a file lock: the app and the Files extension both make them). It may be taken under the copies' lock, never the other way round.
+    - Without the lock it returns nil and nothing is read or changed. Signing out alone goes ahead.
+    - It waits on a file and may delete many, so a screen's change goes through `Offline.apart`, never on the main thread.
+- A copy's bytes are deleted before its record, so plaintext always has a record that names it.
+- A kept folder that can't be opened just now (a family or share not checked since a cold, offline start) has its files listed one by one in On this phone.
 
 ## Mirror and catalogue
 
@@ -929,7 +938,8 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
 
 - Writes go through the ledger. `Vault.familyTarget` (`require_writable`) gates:
     - `createFolder`, `rename`, `move` within the folder, `copy` within the folder, `trash`;
-    - `restore` back in place (a trash's Undo);
+    - `restore` back in place, or under the family folder's own top folder while the item's folder is in the Trash (`top`, the root its family's check names, listed afresh; the ledger wraps the key);
+    - `purge` (Delete forever), of exactly the row given, in its own workspace: a family's or this account's, never a share's;
     - upload begin and completion.
 - A folder route 25 named that the ledger doesn't hold is `FamilyWriteError.notOpen`, never the personal key path.
 - Keys:
@@ -938,7 +948,7 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
     - re-wraps from `rewrap_node`.
 - Records signed again (a rename, a copy, a replacement's name, a copy out of the folder) take their form from `FamilySync.prior` (the core's `copy_form` over the committed chain), never the personal trust set.
 - FamilySync registers itself as the vault's weak `familyJudge` on every sync.
-- Report, keep and `rotate` still call `refuseFamilyWrite` (`FamilyWriteError.unavailable`, "This isn’t available in family folders."). Share and links go through the family's Sharing setting (below).
+- Report, `rotate` and this account's own keep path (`keepDownloaded`, `planKeep`) still call `refuseFamilyWrite` (`FamilyWriteError.unavailable`, "This isn’t available in family folders."); a family's file is kept through `FamilyKeeps`. Share and links go through the family's Sharing setting (below).
 - Versions: listed, previewed and sent as anywhere; restoring and deleting an earlier one go through `familyTarget` (`Vault.restoreVersion`, `Vault.discardVersion`). Earlier versions are judged by the family (`FamilySync.verdicts(of:in:groupId:)`, `DriveStore.judgeFamilyVersions`), never by this person's own contacts; `FamilyVersionBook` keeps each verdict for the exact records judged, drops only the moved family's on a sync and judges its open lists again. Tests: `FamilyVersionBookTests`.
 - Copy stays within its place: never between one's own files and a family folder, or two families (`FolderCapabilities.copyCrosses`, checked by paste and by `Vault.copyAcross`); Move crosses.
 - Any other write that meets a key change says "HushOS is finishing a key change for this folder. Try again in a moment." (`FamilyWords.core`).
@@ -984,7 +994,32 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
 - Callers of the foreground `Vault.upload` treat `UploadLanded` as done.
 - An API 403 with `code: held` is `DriveAPIError.held` (a group manager's pause: nothing ended); any other 403 with a `code` is `DriveAPIError.forbidden`. Both final, never retried. The save path's clean-up keeps its row on held (`SaveItemFate.held`, `AbortFate.held`), never taken for lost access. Only the store's 403 (an expired part address) is retried.
 - Part tasks are described `<record>|<piece>|<server upload id>`. A callback naming another upload than the record's is dropped.
-- A sync that wipes a family calls `BackgroundTransfers.endFamily`, which fails its queued uploads and removes their plaintext.
+- A sync that wipes a family calls `BackgroundTransfers.endFamily`, which fails its queued uploads, removes their plaintext, and takes its queued keeps off the list.
+
+### Kept files of a family
+
+Files: `Drive/OfflineFamilies.swift` (the records), `Families/FamilyKeeps.swift` (the feed, the queue's decisions).
+
+- A kept file and folder record the family (`Entry.groupId`, `KeptFolder.groupId`; none on older records). The bytes are in the family's own folder, `offline/family/<family>/<workspace>/<node>/<version>/<name>`. A share's or own lookup never finds them, nor a family's lookup a share's (`Offline.localCopy(of:family:)`).
+- They come down only through the family:
+    - the background queue's record carries `family` and `keepMark`; `FamilyKeeps.plan` and `finish` call `FamilySync.ensureOpen` and take the row from the folder's own feed;
+    - the copy is decrypted in the file's own folder under the family's (`Offline.stage`, made only while its mark stands), so a removal takes it wherever it was stopped, then moved into place and recorded in one step (`rememberFamily`), only while it is still in the kept folder it was to come with and that folder is kept;
+    - no answer, a refusal or a key change is `.wait`: the family's whole turn stops, and it is looked at again after 30 s doubling to ten minutes, or once the family is accepted on screen (`BackgroundTransfers.familyAccepted`). Never another path, never a deletion.
+- Only two things delete a kept copy for the person:
+    - the wipe after the server's not-member for the family (`FamilySync.wipe`). A missing device record or a route 2 summary is none: the server is asked (`reconcile` asks about `Offline.keptFamilies()` too);
+    - an answer about the thing itself while the family's **latest** check ended accepted (`FamilySync.lastCheckAccepted`). A check with no answer, or a families list that didn’t load, takes that back, though what is open stays open (`acceptedFamilies`).
+- So `followKept` (after `indexFamilies`) deletes on an opened trashed row, a tombstone, or the server's 404 for that node, the last only after the family was checked once more.
+    - A row that didn't open, trashed or not, and one a refill left out (`Vault.omittedRows`), are no answer.
+    - A folder route 25 leaves out is noted during the check (`unlisted`) and goes only once that check ends accepted (`endedAccepted`), silently.
+- One journal for a family's removal and a folder's (`Offline.Going` in `state/offline-families.json`):
+    - `begin` writes it before the core forgets the family and before any file goes. Without the lock or the disk it throws, and the family isn't let go of yet. A core that refuses takes it back (`withdraw`).
+    - From then on what it names is on no list, no copy of it is recorded, and its mark has moved. A copy on its way and an open zip (`Offline.Hold`) carry the mark they began under, so both stop in any process. A zip takes its mark and opens its file in one hold of the lock (`Offline.opening`), and not while a removal is pending. A Quick Look preview closes when its kept entry goes (`OnThisPhoneView.show`).
+    - `finishRemovals` deletes bytes, then records, and strikes the line out only once neither is left. Run by the wipe, at every start and at every look, without the network.
+    - Bound to the account (`Going.owner`) and to the session signed in on the phone now, asked under the lock (`Offline.acting`): the Files extension's late answer for the last account takes nothing of the next one's.
+- Not deleted by a refusal, a fork, no answer, or a proof: `Vault.forgetWorkspaces` takes only what was kept as a share's, and so does `Offline.forgetUnshared`. A zip kept as a family's opens through a refusal (`ArchiveSessions.Scope.kept`).
+- The notice is written by whichever process wiped (`Offline.Removal`) and said once when HushOS is in front (`DriveStore.sayFamilyRemovals`). Leaving from this phone says it in the confirmation instead: the leave is noted before it is sent (`Offline.leaving`), and taken back by a refusal or by the next accepted check.
+- A move between My files and a family folder makes a new item, so the copy of the old one goes (`DriveStore.dropKeptCopy`).
+- Tests: `FamilyKeepTests`, with the kept files in a folder of the test's own (`Offline.$home`).
 
 ### Family screens
 
@@ -1002,9 +1037,14 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
     - Technical details.
 - Each folder is a `FolderView`, read only (no Add, Select, paste bar) unless this device may write there.
 - What the folder screen offers for an item or a folder is `FolderCapabilities` (HushOSKit, docs/folder-capabilities.md) of `DriveStore.place(of:)`/`place(ofFolder:)` (`App/Drive/FolderPlaces.swift`); no screen gates an action by its own check. Tests: `FolderCapabilitiesTests`.
-- The lists outside the folder screen read the same: Home and Search through `NodeMenu`/`nodeActions` (a family file there offers what its folder does, written through the vault's `familyTarget`), the Trash's Restore and Delete forever by `restore`, and Shared's rows by `ListCapabilities(place, top: true)` (an editor's top item is renamed, coloured and has its versions; never moved, copied or trashed from there). Renaming or colouring a share's top refreshes Shared, not its owner's folder (`DriveStore.isShareTop`).
+- The lists outside the folder screen read the same: Home and Search through `NodeMenu`/`nodeActions` (a family file there offers what its folder does, written through the vault's `familyTarget`), the Trash's Restore and Delete forever by `restore` (below), and Shared's rows by `ListCapabilities(place, top: true)` (an editor's top item is renamed, coloured and has its versions; never moved, copied or trashed from there). Renaming or colouring a share's top refreshes Shared, not its owner's folder (`DriveStore.isShareTop`).
 - A family folder is writable while `DriveStore.familyWritable` (the area is openable and `write == .writable`), and waiting while its family's key change (`FamilyArea.rotation.targetEpoch`) is ahead of the folder's key or its parent's (`FamilyAccess.of`, the web's waitsForKeyChange).
-- Family items offer Versions but never Tags, Report, Keep or Save a copy; Share (people, links, Who can open) only while the family's Sharing setting allows this person (`FolderPlace.family(_, mayShare:)`, `FamilyView.mayShare`), the folder is writable and not waiting; Copy, Rename, Move, Colour and Trash only while writable; New folder and the file tools only while writable and not waiting; uploads and pastes while writable (an upload waits out the key change in the queue).
+- The Trash is one screen for My files and the family folders (`TrashView` in `RecentsView.swift`, `TrashPlace` in HushOSKit's `Drive/TrashPlace.swift`, as the web's `lib/drive/trash-place.ts` and Android's `TrashPlace.kt`); a segmented control picks, only for someone in a family.
+    - `DriveStore.trashes` holds each place's rows and what is under way in it. The family's goes with the family (`clearFamily`, `resetFamilies`).
+    - `refreshTrash(.family)` asks every openable folder (`Vault.trashList(inFamily:)`, opened by the ledger) and says when one was left out (`TrashList.unopened`) or a row didn't open (`TrashList.unread`, with the folders above it, so the confirm knows which go with a deleted folder). It shows only in its session and while `FamilyListings` admits it.
+    - Runs are `TrashRuns` (restore, purge) and `EmptyTrashPlan`; each request is `DriveStore.sendTrash`, which stops the run once the session or the family is over. The vault holds it to the Trash it came from (`purge(_:from:)`, `restore(…from:)`) and asks `allowed` (`TrashGate.mayWrite`: the family's accepted check, which a check with no answer isn't) and then the folder's write state in the final gate, right before it is sent: `allowed` travels there on the task (`SendPermit`), never only checked as the write begins. A listed row whose path holds another workspace's folder is not opened (`unread`). A row goes to its place's top when the server says its folder is in the Trash, whatever older folder is held here. My files' Empty Trash then drains the server's batches; the family's asks only for what is listed.
+    - Tests: `TrashPlaceTests`, `FamilyTrashTests`.
+- Family items offer Versions and Keep on this phone (read-only folders too, and the whole folder on the family page's press and hold) but never Report or Save a copy; Share (people, links, Who can open) only while the family's Sharing setting allows this person (`FolderPlace.family(_, mayShare:)`, `FamilyView.mayShare`), the folder is writable and not waiting; Copy, Rename, Move, Colour and Trash only while writable; New folder and the file tools only while writable and not waiting; uploads and pastes while writable (an upload waits out the key change in the queue).
 - A family folder that can't be opened (cleared by a fork or refusal, or refused on listing) shows `FolderProblem.family` with FamilyWords' words and Try again (the family checked again). Never "Nothing here yet".
 - A family folder on screen checks its family again when the last check is over three minutes old, and on returning to the foreground at most once a minute.
 - Sign-out calls `FamilySync.forget()`, which drops the session's sync and wipes its ledger.
@@ -1484,7 +1524,7 @@ Families:
     - three Overtaken runs say the server keeps serving an older list;
     - an unreadable record is reset;
     - a key conflict;
-    - share, links, report, keep and versions refused before anything is sent.
+    - share, links, report, this account's own keep path and versions refused before anything is sent.
 - `FamilyWriteTests` (the same stub with a node tree and the write routes):
     - a new folder, rename and trash land under the folder's keys;
     - an upload into a folder reached through the previous root waits, and goes once the walk re-keyed it, under the walked key;
@@ -1502,6 +1542,7 @@ Families:
 - `FamilyManageTests`, `ManageNoticesTests` (stub: `FamilyManageStub.swift`): a signed invitation to manage admits a manager with the family's key sealed; a forged, forwarded, other or expired invitation's statement admits a plain member with none; an invitation after a cold start is signed.
 - `FamilyRolesTests` (stub route 18 and `creatorSetsRoles` in `FamilyManageStub.swift`): promotions over unchecked pins go ahead.
 - `PushOpeningTests`: a waiting notice's family and person survive to the tap; whose Let them in opens.
+- `FamilyKeepTests`: what is kept from a family goes with it (a removal, a leave, a folder deleted) and with nothing else (no answer, a fork, a proof); a copy that finishes after the removal; a removal cut short; the folder's feed; a keep in a fresh process.
 - `FamilyDomainsTests`, `FamilyFilesSourceTests`.
 
 ## Known residuals

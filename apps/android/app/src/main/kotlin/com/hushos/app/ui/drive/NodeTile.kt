@@ -96,7 +96,7 @@ fun NodeTile(
     val bitmap = remember(thumbnail, pictured) { thumbnail?.takeIf { pictured }?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
     val who = shownWho(model, state, item)
     val kept = model.keptMark(item, state)
-    val keepProblem = keepProblemOf(state, item)
+    val keepProblem = keepProblemOf(model, state, item)
     // The row's line without the date: a file's size; a folder says what it is when nothing else does.
     val time = if (away) "Not on this phone" else item.size?.let { formatBytes(it) } ?: if (item.isFolder && who == null) "Folder" else null
     val spoken = state.opening[item.id]?.let { "Opening, ${(it * 100).toInt()}%" }
