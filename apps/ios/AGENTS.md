@@ -1070,7 +1070,7 @@ Files: `Drive/OfflineFamilies.swift` (the records), `Families/FamilyKeeps.swift`
 - A family has two pages, `FamilyPage` with a `Part`: its folders, which Files' top row opens (`FamilyPlaceRow`, above this person's own folders), and its settings, which the folders' gear and Account's Families section open. Both are hidden on a server without families or with none. A pass within a minute is reused; pull to refresh always checks.
     - Pushed by value (`FamilyRoute`), the destinations declared at the stack's root in `BrowseView` and `AccountView` (`familyDestinations`). `DriveStore.familyToOpen` names the page to open: `.folders` goes to Files (a join), `.settings` to Account (a "waiting to join" notice).
     - The settings can be on screen over the folders, and in both tabs at once. The dialogs' state is the store's, so a page presents them only while it is the one seen (`FamilyPage.shown`); each dialog belongs to one part.
-    - A leave (`LeftFamily`) takes both tabs' stacks back to their own page.
+    - A leave (`LeftFamily`) takes both tabs' stacks back to their own page: the family's pages see it, and `BrowseView` itself for a family folder a link opened (Info's Folder), which has no family page under it.
     - The count on Files' row is who waits to be let in (`waitingInFamily`), read once a minute while Files' top is on screen (`countWaiting`), a manager's only.
 - Both pages show the family's check:
     - the hard warning with Technical details;

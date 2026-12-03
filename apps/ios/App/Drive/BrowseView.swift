@@ -15,15 +15,20 @@ struct BrowseView: View {
      * folders the way a tap does, so a folder opened from a link looks exactly like one opened by hand.
      */
     @State private var shown = false
+    /* The stack is on screen, whether or not the top folder could be read: a family opens over either. */
+    @State private var ready = false
+    /* The family of the folder a link opened, whose pages aren't in the path to notice a leave (FamilyPage's do); nil at the top. */
+    @State private var linkedFamily: String?
 
     var body: some View {
         NavigationStack(path: $path) {
             Group {
                 if let rootId {
                     FolderView(folderId: rootId, title: "Files", isRoot: true)
-                        .onFinishedAppearing { shown = true }
+                        .onFinishedAppearing { shown = true; ready = true }
                 } else {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Alpine.ground)
+                        .onFinishedAppearing { ready = true }
                 }
             }
             .familyDestinations(store: store) { path = NavigationPath() }
@@ -40,12 +45,14 @@ struct BrowseView: View {
             Task { await route(link) }
         }
         .onChange(of: store.familyToOpen, initial: true) { _, route in openFamily(route) }
-        .onChange(of: shown) { _, _ in openFamily(store.familyToOpen) }
+        .onChange(of: ready) { _, _ in openFamily(store.familyToOpen) }
+        .onChange(of: path.isEmpty) { _, top in if top { linkedFamily = nil } }
+        .onChange(of: store.leftFamily) { _, left in if let left, left.groupId == linkedFamily { path = NavigationPath() } }
     }
 
     /* A family opened from its invitation: its folders, alone over Files' top, as its row opens them. */
     private func openFamily(_ route: FamilyRoute?) {
-        guard shown, case .folders? = route, let route else { return }
+        guard ready, case .folders? = route, let route else { return }
         store.familyToOpen = nil
         path = NavigationPath([route])
     }
@@ -74,7 +81,10 @@ struct BrowseView: View {
             target = found
         }
         path = NavigationPath()
-        if let target { path = NavigationPath(await store.trail(to: target) + [target]) }
+        if let target {
+            path = NavigationPath(await store.trail(to: target) + [target])
+            linkedFamily = store.family(of: target)?.id
+        }
         guard let preview else { return }
         guard let file = await store.lookUp(preview), !file.isFolder else { return gone() }
         let parent = file.node.parentId ?? store.rootId ?? ""
@@ -324,8 +334,8 @@ struct FolderView: View {
         }
     }
 
-    /* The family, above this person's own files at the top of Files: never while the list shows only one tag's. */
-    private var places: [GroupSummary] { isRoot && tagFilter == nil ? store.familyList ?? [] : [] }
+    /* The family, above this person's own files at the top of Files, whatever the list below shows. */
+    private var places: [GroupSummary] { isRoot ? store.familyList ?? [] : [] }
 
     /* The same over tiles, which have no list to draw its card. */
     private var placesCard: some View {

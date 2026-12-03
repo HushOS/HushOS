@@ -301,6 +301,7 @@ extension DriveStore {
         var failures: [Error] = []
         var people: [PendingPerson]?
         var invitations: [FamilyInvitation]?
+        let read = managedLoads.beginRead(groupId)
         do { people = try await inFamily(session, { try await $0.waitingToJoin(groupId) }) } catch { failures.append(error) }
         do { invitations = try await inFamily(session, { try await $0.openInvitations(groupId) }) } catch { failures.append(error) }
         guard current(session), managedLoads.admits(groupId, load) else { return }
@@ -309,8 +310,8 @@ extension DriveStore {
             return
         }
         if let people {
-            waitingToJoin[groupId] = people
-            openLetIn(from: people, groupId: groupId)
+            if managedLoads.lands(groupId, read: read) { waitingToJoin[groupId] = people }
+            openLetIn(from: waitingToJoin[groupId] ?? people, groupId: groupId)
         }
         if let invitations { familyInvitations[groupId] = invitations }
         // A list that didn't load keeps its rows and says why; the next one that loads clears it.
@@ -324,9 +325,10 @@ extension DriveStore {
     func countWaiting(_ groupId: String) async {
         guard let session = beginSession() else { return }
         let since = managedLoads.current(groupId)
+        let read = managedLoads.beginRead(groupId)
         do {
             guard let people = try await inFamily(session, { try await $0.waitingToJoin(groupId) }),
-                  current(session), managedLoads.current(groupId) == since else { return }
+                  current(session), managedLoads.current(groupId) == since, managedLoads.lands(groupId, read: read) else { return }
             waitingToJoin[groupId] = people
         } catch {
             if current(session), endsSession(error) { report(error) }

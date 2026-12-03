@@ -471,6 +471,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      */
     private suspend fun reloadManaged(groupId: String, s: FamilySession) {
         val load = supersedeLoads(groupId)
+        val read = beginWaitingRead()
         val pending = gate.run(s) { s.owner.families.pending(groupId) } ?: return
         val open = gate.run(s) { s.owner.families.invitations(groupId) } ?: return
         // Superseded (a later load, or an invite, a cancel, a turn-down or a Let them in begun since): its answer may
@@ -480,7 +481,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         failures.forEach { it.rethrowIfCancelled() }
         // A lost session from either read first, whatever the other's failure was.
         if (failures.any { it is NotAuthenticated }) { model.lostSession(); return }
-        pending.onSuccess { waiting[groupId] = it; answerOpening(groupId, it) }
+        pending.onSuccess { if (waitingLands(groupId, read)) waiting[groupId] = it; answerOpening(groupId, waiting[groupId] ?: it) }
         open.onSuccess { invitations[groupId] = it }
         val failed = failures.firstOrNull()
         if (failed == null) managedErrors.remove(groupId) else managedErrors[groupId] = FamilyWords.error(failed)
@@ -493,14 +494,23 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     suspend fun countWaiting(groupId: String) {
         val s = begin() ?: return
         val since = managedLoads[groupId.lowercase()]
+        val read = beginWaitingRead()
         val people = gate.run(s) { s.owner.families.pending(groupId) } ?: return
         if (!gate.current(s)) return
         people.exceptionOrNull()?.let { error ->
             error.rethrowIfCancelled()
             if (error is NotAuthenticated) model.lostSession()
         }
-        if (managedLoads[groupId.lowercase()] == since) people.onSuccess { waiting[groupId] = it }
+        if (managedLoads[groupId.lowercase()] == since) people.onSuccess { if (waitingLands(groupId, read)) waiting[groupId] = it }
     }
+
+    /* Who waits is read by the lists' loads and for the count in Files: of two reads, the one begun later is kept, whichever lands last. */
+    private val waitingReads = java.util.concurrent.atomic.AtomicLong()
+    private val waitingLanded = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private fun beginWaitingRead(): Long = waitingReads.incrementAndGet()
+
+    /* Whether this read's answer is kept: not once a read begun after it landed. */
+    private fun waitingLands(groupId: String, read: Long): Boolean = waitingLanded.merge(groupId.lowercase(), read, ::maxOf) == read
 
     /* How many people wait for this person to let them in: a manager's only, and never someone already in another family. */
     fun waitingIn(groupId: String): Int = if (manages(groupId)) waiting[groupId].orEmpty().count { !it.inFamily } else 0

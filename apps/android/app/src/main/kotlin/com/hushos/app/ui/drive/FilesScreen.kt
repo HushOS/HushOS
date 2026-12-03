@@ -270,7 +270,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     // by the family's member list.
     LaunchedEffect(folderId, family) { if (family && folderId != null) model.families.refreshIfStale(folderId, 180_000) }
     LaunchedEffect(isTop) { if (isTop) model.refreshStorage() }
-    // The family, above this person's own files at the top of Files: never while the list shows only one tag's.
+    // The family, above this person's own files at the top of Files, whatever the list below shows.
     val places = if (isTop && openFamily != null) model.families.list.orEmpty() else emptyList()
     // Who waits to be let in, for the count on the family's row: while Files' top is on screen, as often as the web asks.
     val managed = places.map { it.id }.filter(model.families::manages)
@@ -467,7 +467,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 // inside it). It stays while searching: the field under it must not move as you type.
                                 if (state.unreachable) OfflineCapsule()
                                 // Over the sort button, which orders only what is below it.
-                                if (tagFilter == null) for (place in places) FamilyPlaceRow(model, place, enabled = !selecting) { openFamily?.invoke(place.id) }
+                                for (place in places) FamilyPlaceRow(model, place, enabled = !selecting) { openFamily?.invoke(place.id) }
                                 if (!isTop && !removed) TextField(
                                     value = query, onValueChange = { query = it }, singleLine = true,
                                     placeholder = { Text("Search in $folderName", maxLines = 1) },

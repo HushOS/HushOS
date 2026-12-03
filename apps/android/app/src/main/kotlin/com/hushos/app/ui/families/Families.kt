@@ -127,7 +127,7 @@ fun FamilyPlaceRow(model: DriveViewModel, family: com.hushos.app.data.families.G
     val waiting = model.families.waitingIn(family.id)
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(enabled = enabled, onClick = open)
         .then(if (enabled) Modifier else Modifier.alpha(0.5f)).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
-        PersonAvatar(family.name, family.id)
+        PersonAvatar(family.name, family.id, 36.dp)
         Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
             Text(family.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (family.state == "accepted") Text("Waiting to join", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1)
