@@ -79,6 +79,8 @@ export type JournalEntry = {
     handle: FileSystemFileHandle | null;
     /* Absent on rows written before copies were journaled: a file the person holds. */
     origin?: UploadOrigin;
+    /* Into a folder in someone else's drive (UploadItem.shared). */
+    shared?: boolean;
     /* How a copy signs; absent on older rows, where a copy signs re-sealed. */
     signAs?: UploadSignatures;
     /* The attributes the new node's record carries (EnqueueInput.attributes); absent for none. */
@@ -102,9 +104,16 @@ export type QueuedEntry = {
     name: string;
     /* The file whose next version this upload is, or null for a new file. */
     replacesId: string | null;
+    /*
+     * The version the person chose to replace, as they saw it: a newer one is never replaced
+     * instead. Absent on a new file's row, and on older rows of a replacement, which ask again.
+     */
+    expectedVersionId?: string | null;
     file: { name: string; size: number; lastModified: number; type: string };
     handle: FileSystemFileHandle | null;
     origin: UploadOrigin;
+    /* Into a folder in someone else's drive (UploadItem.shared). */
+    shared?: boolean;
     /* How a copy signs; absent on older rows, where a copy signs re-sealed. */
     signAs?: UploadSignatures;
     /* The attributes the new node's record carries (EnqueueInput.attributes); absent for none. */

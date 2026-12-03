@@ -12,7 +12,7 @@ import * as signed from '../test/signed';
 import { db } from './client';
 import * as drive from './drive';
 import * as rotations from './rotations';
-import { driveNodes, fileVersions, users, workspaceStorage } from './schema';
+import { driveNodes, fileVersions, users, workspaceKeys, workspaceStorage } from './schema';
 import { metadataStatement, versionStatement } from './signatures';
 
 /*
@@ -139,6 +139,15 @@ beforeEach(async () => {
     const other = await createTestAccount();
     ownerKey = await createTestIdentity(owner.userId);
     otherKey = await createTestIdentity(other.userId);
+    // The owner holds the workspace's key, as every owner does: it is how they may write in it.
+    await db.insert(workspaceKeys).values({
+        workspaceId: owner.workspaceId,
+        userId: owner.userId,
+        keyVersion: 1,
+        wrappingSalt: randomBytes(32),
+        wrappingNonce: randomBytes(24),
+        encryptedKey: randomBytes(48),
+    });
     const created = await signed.createRoot({
         workspaceId: owner.workspaceId,
         userId: owner.userId,

@@ -20,11 +20,13 @@ import {
     displayName,
     driveError,
     folderQueryOptions,
+    inShare,
     invalidateFolders,
     moveRefusal,
     mySharingQueryOptions,
     refuseChange,
     refuseWrite,
+    sharedQueryOptions,
     sortNodes,
 } from '@/lib/drive/drive';
 import {
@@ -33,6 +35,9 @@ import {
     useGroupsEnabled,
 } from '@/lib/families/families-shell';
 import { storageQueryOptions } from '@/lib/billing/queries';
+import { folderCapabilities } from '@/lib/drive/folder-capabilities';
+import { saveCopy } from '@/lib/drive/save-copy';
+import { sharedRoles } from '@/lib/drive/shared-folder';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -87,7 +92,9 @@ function MovePicker({
 }) {
     const queryClient = useQueryClient();
     const { userId } = useDrive();
-    const groups = useGroupsEnabled();
+    // Out of someone else's drive nothing moves: what is in it moves within it.
+    const fromShare = nodes[0] !== undefined && inShare(nodes[0]);
+    const groups = useGroupsEnabled() && !fromShare;
     const sourceWorkspace = nodes[0]?.workspaceId ?? null;
     const [at, setAt] = useState<At>({ folderId: rootId, workspaceId: sourceWorkspace });
     const [pending, setPending] = useState(false);
@@ -106,7 +113,8 @@ function MovePicker({
         enabled: mode === 'move' && groups && activeFamily(families.data) !== undefined,
         staleTime: 60_000,
     });
-    const reachable = places.data && places.data.length > 1 ? places.data : null;
+    // Never from a share, whose places another dialog may have left in the cache.
+    const reachable = !fromShare && places.data && places.data.length > 1 ? places.data : null;
     // A family folder's items move within it, listed by its own client.
     const listing = useQuery({
         ...folderQueryOptions(at?.folderId ?? rootId, at?.workspaceId ?? sourceWorkspace),
@@ -130,8 +138,23 @@ function MovePicker({
         family !== undefined &&
         family !== null &&
         storage.data?.pool?.groupId === family.groupId;
+    // In someone else's drive, by this person's role in the folder picked, not in the one they came from.
+    const toShare = destination !== undefined && inShare(destination);
+    const shares = useQuery({ ...sharedQueryOptions, enabled: toShare });
+    const takes =
+        !toShare ||
+        folderCapabilities({
+            kind: 'shared',
+            editor:
+                sharedRoles(
+                    shares.data ?? [],
+                    [...(listing.data?.ancestors ?? []), destination].reverse(),
+                ).folder === 'editor',
+            besideIt: false,
+        }).add;
     const disabled =
         !destination ||
+        !takes ||
         moving.has(destination.id) ||
         (mode === 'move' && sameParent && destination.id === currentParent);
 
@@ -141,7 +164,11 @@ function MovePicker({
         setProgress(0);
         setError('');
         try {
-            if (mode === 'copy') await copyInto(queryClient, nodes, destination, setProgress);
+            if (mode === 'copy')
+                // Out of someone else's drive a copy is encrypted again under this account's keys.
+                await (fromShare && destination.workspaceId !== sourceWorkspace
+                    ? saveCopy(queryClient, nodes, destination, 'drive', setProgress)
+                    : copyInto(queryClient, nodes, destination, setProgress));
             else {
                 const refused =
                     refuseWrite(destination) ??
@@ -368,7 +395,8 @@ function MovePicker({
                 </p>
             )}
             <DialogFooter>
-                {mode === 'copy' && (
+                {/* In someone else's drive they count towards its owner's. */}
+                {mode === 'copy' && !toShare && (
                     <p className="mr-auto text-[13px] text-muted-foreground max-sm:order-last">
                         Copies count towards your storage.
                     </p>
