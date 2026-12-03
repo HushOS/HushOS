@@ -1,0 +1,42 @@
+scripts/verify-server.ts
+  s_fae533fd7639dd::t_cc065074a9ba98 247-248
+  s_891ae9b2cf32bb::t_704493ecc4618d 1-246,249-291
+scripts/verify.ts
+  s_fae533fd7639dd::t_cc065074a9ba98 25-409,416,453,459
+  s_891ae9b2cf32bb::t_e524b11960a485 1-24,410-415,417-452,454-458,460
+CONTRIBUTING.md
+  s_891ae9b2cf32bb::t_595c244ea42c8f 116,598-599,602-617
+package.json
+  s_891ae9b2cf32bb::t_595c244ea42c8f 21
+e2e/README.md
+  s_891ae9b2cf32bb::t_595c244ea42c8f 38-41
+e2e/areas.ts
+  s_fae533fd7639dd::t_cc065074a9ba98 281-283
+  s_891ae9b2cf32bb::t_475e20fc7651b5 1-280,284-348
+AGENTS.md
+  s_891ae9b2cf32bb::t_595c244ea42c8f 20-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "04df5c82e76547bf6cfb99e8e7b99937a6b91047",
+  "prompts": {},
+  "sessions": {
+    "s_891ae9b2cf32bb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cc379b71-f6c3-4814-9bdc-1d85bc1168b5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
