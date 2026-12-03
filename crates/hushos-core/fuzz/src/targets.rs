@@ -69,6 +69,8 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "image_location" => image_location(data),
         // Nor here: its twin is the web's details.ts (differential.ts --target details).
         "image_details" => image_details(data),
+        // Nor here: its twin is the web's images-pdf/jpeg.ts (differential.ts --target jpeg).
+        "jpeg_cut" => jpeg_cut(data),
         _ => return None,
     })
 }
@@ -2277,6 +2279,28 @@ pub fn image_location(data: &[u8]) -> Value {
     ok(json!({ "location": fuzzing::image_location(data) }))
 }
 
+/// Any bytes as a JPEG going into a PDF (`cut_jpeg`): what is kept of it, its colour profile, or why it is
+/// refused. The web's verdict (`cutJpeg`, apps/web/src/lib/images-pdf/jpeg.ts) is the same JSON. Invariants:
+/// no more than went in and an end marker, and nothing to cut in it the second time.
+pub fn jpeg_cut(data: &[u8]) -> Value {
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let cut = match hushos_core::cut_jpeg(data) {
+        Ok(cut) => cut,
+        Err(refusal) => return ok(json!({ "refused": refusal.code() })),
+    };
+    assert!(cut.bytes.len() <= data.len() + 2, "more than went in");
+    let again = hushos_core::cut_jpeg(&cut.bytes).expect("what was kept is a JPEG");
+    assert_eq!(again.bytes, cut.bytes, "something was left to cut");
+    assert_eq!((again.icc, again.orientation), (None, 1), "a profile or EXIF was left in it");
+    if let Some(profile) = &cut.icc {
+        assert_eq!(profile[..4], (profile.len() as u32).to_be_bytes(), "not as long as it declares");
+    }
+    ok(json!({
+        "jpeg": hex(&cut.bytes), "width": cut.width, "height": cut.height, "components": cut.components,
+        "orientation": cut.orientation, "adobe": cut.adobe, "icc": cut.icc.as_deref().map(hex),
+    }))
+}
+
 /// Any bytes as a photo whose details an edit keeps (`image_edit_exif`), for a result of 40 by 30:
 /// the block rebuilt from the listed tags, or none. The web's verdict (`editExif`,
 /// apps/web/src/lib/images/details.ts) is the same JSON. Invariants: a block that fits a JPEG's
@@ -2509,6 +2533,21 @@ mod tests {
             let name = row["file"].as_str().unwrap();
             let verdict = image_details(&std::fs::read(root.join(name)).unwrap());
             assert_eq!(verdict["out"]["exif"].is_null(), row["exif"].is_null(), "{name}");
+        }
+    }
+
+    /* Every JPEG of One PDF's table through the cutter's verdict and its invariants. */
+    #[test]
+    fn the_cut_verdict_holds_to_the_table() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../e2e/fixtures/images");
+        let table: Value =
+            serde_json::from_slice(&std::fs::read(root.join("expected.json")).unwrap()).unwrap();
+        for row in table["cut"].as_array().unwrap() {
+            let name = row["file"].as_str().unwrap();
+            let verdict = jpeg_cut(&std::fs::read(root.join(name)).unwrap());
+            let refused = verdict["out"]["refused"].as_str().unwrap_or("ok");
+            assert_eq!(refused, row["outcome"], "{name}");
+            assert_eq!(verdict["out"]["icc"].is_null(), row["icc"].is_null(), "{name}");
         }
     }
 

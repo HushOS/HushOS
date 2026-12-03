@@ -27,6 +27,7 @@ it('takes a profile as long as it says, when its table and every tag are inside 
         'a length past the file': changed(0, profile.length + 65),
         'more tags than it can hold': changed(128, 0xffffffff),
         'a tag past its end': changed(132 + 4, profile.length),
+        'a tag that starts in the table': changed(132 + 4, 132 + 12 * tags - 1),
         'a tag longer than it': changed(132 + 8, 0xfffffff0),
         'another kind of file': changed(36, 0),
         'less than a header': profile.subarray(0, 131),

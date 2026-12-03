@@ -8,7 +8,7 @@ import {
     popGraphicsState,
     pushGraphicsState,
 } from '@cantoo/pdf-lib';
-import { cutJpeg, iccProfile, JpegRefused } from './jpeg';
+import { cutJpeg, JpegRefused } from './jpeg';
 import { preparePng, PngRefused } from './png';
 import { pageLayout, type PageSize } from './geometry';
 import { MAX_PIXELS, PDF_MAX_BYTES } from './protocol';
@@ -109,7 +109,7 @@ export class ImagesPdf {
             throw error;
         }
         // Its own colour profile when it carries a whole one that fits it; the device space otherwise.
-        const profile = iccProfile(cut.bytes, cut.components);
+        const profile = cut.icc;
         this.#grow(cut.bytes.byteLength + (profile?.byteLength ?? 0));
         const context = this.doc.context;
         const device =

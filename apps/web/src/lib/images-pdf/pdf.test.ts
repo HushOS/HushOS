@@ -64,6 +64,23 @@ test('a phone photo with GPS: upright, and nothing of its EXIF in the PDF', asyn
     expect(text).not.toMatch(/\/Producer|\/Creator|\/CreationDate|\/ModDate|\/Info/);
 });
 
+/* What a PDF reader passes by and the person never sees, in a profile and in the picture's own segments. */
+test.each([
+    'icc-trailing.jpg',
+    'icc-trailing-chunk.jpg',
+    'icc-cut-tag.jpg',
+    'icc-tag-in-directory.jpg',
+    'icc-bad-sequence.jpg',
+    'icc-between-scans.jpg',
+    'padded-segments.jpg',
+    'huffman-all-ones.jpg',
+])('%s: nothing of what was put after its parts is in the PDF', async (name) => {
+    const bytes = await build([name]);
+    expect(leaks(bytes)).toEqual([]);
+    const [page] = await readPdf(bytes);
+    expect(looksUpright(page!)).toBe(true);
+});
+
 test('A4 and Letter turn to the image and keep the margins', async () => {
     const a4 = await readPdf(
         await build(['page-1.jpg', 'page-2.jpg'], { size: 'a4', margin: true }),
