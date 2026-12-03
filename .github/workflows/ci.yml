@@ -382,6 +382,13 @@ jobs:
                       . -> target
                       crates/hushos-core/fuzz -> target
             - run: cargo test -p hushos-core --locked
+            - run: cargo fmt -p hushos-client --check
+            - run: cargo clippy -p hushos-client --all-targets --locked -- -D warnings
+            - run: cargo test -p hushos-client --locked
+            # Not used by the web. Compiled for a browser all the same, so it never comes to need a
+            # library that can't be (docs/client-design.md, section 6).
+            - run: rustup target add wasm32-unknown-unknown
+            - run: cargo check -p hushos-client --target wasm32-unknown-unknown --locked
             - run: cargo test --manifest-path crates/hushos-core/fuzz/Cargo.toml --lib --locked
             - run: cargo test -p hushos-push --locked
             - run: cargo fmt -p hushos-push --check
