@@ -27,7 +27,13 @@ use crate::drive::drive::{
 };
 use crate::groups::area_ledger::SHARED_IN_FAMILY;
 use crate::groups::area_open::self_grant_seal;
-use crate::groups::rotation_records::{rekey_node_records, RotatedRecord, RotatingNode};
+use crate::groups::family_shares::{
+    carry_read, check_mark, mark_after_read, read_family_shares, replace_family_shares, rosters_on_chain,
+    EndedShare, FamilyListRead, FamilySharesMark, FAMILY_SHARES_DOCUMENT,
+};
+use crate::groups::rotation_records::{
+    carried_only, carry_items, rekey_node_records, reseal_grants, RotatedRecord, RotatingNode,
+};
 use crate::NodeKind;
 
 /// A removal that does not rotate exactly the folders it must (the worker's words).
@@ -61,8 +67,12 @@ fn account_key(version: u64) -> CoreResult<u64> {
 /// `/drive/workspaces/:id/epochs` above every epoch in the area, the root as
 /// the rotation work serves it (`parent_id` the workspace, `parent_key_epoch`
 /// the version the root goes under, `wrapped_parent_key_epoch` the one it is
-/// under now; no shares or links in a family folder), its change sequence,
-/// and every workspace document of the area as served.
+/// under now; its shares and links whole, with their records), its change
+/// sequence, and every workspace document of the area as served.
+/// `family_shares` carries the root's shares and links as a walk carries
+/// them (docs/family-sharing-design.md 3), judged against the folder's
+/// `family-shares` document among `documents`; without it a root with any
+/// share or link is refused (`SHARED_IN_FAMILY`).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AreaRotation {
@@ -71,6 +81,47 @@ pub struct AreaRotation {
     pub root: RotatingNode,
     pub change_seq: u64,
     pub documents: Vec<ServedDocument>,
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub family_shares: Option<FamilySharesRotation>,
+}
+
+/// What carries a rotated root's shares and links (the worker's
+/// `AreaRotationInput.familyShares`): the rosters their records name (the
+/// statements as served, base64url, kept only on the chain) and this device's
+/// mark of the folder's list.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct FamilySharesRotation {
+    pub rosters: Vec<String>,
+    pub mark: Option<FamilySharesMark>,
+}
+
+/// What a roster call's rotation did with one folder root's shares and links
+/// (docs/family-sharing-design.md 3, "What the walker reports"): how many it
+/// carried, those it ended and why, and how many carried records are by
+/// people since removed that this device could not check against a list it
+/// saw before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct FamilyCarryReport {
+    pub workspace_id: String,
+    pub carried: u32,
+    pub ended: Vec<EndedShare>,
+    pub from_removed: u32,
+    /// This device's mark of the folder's list once the call is stored: after
+    /// the list it read, or the empty one it wrote in place of one that did not
+    /// read. Kept by the app only then.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub mark: Option<FamilySharesMark>,
+}
+
+/* Who re-seals a rotated root's carried shares and links, against which chain, and where it is reported. */
+pub(super) struct RootCarry<'a> {
+    /* The chain the roster call stages: who is removed, and what the family allows, at its head. */
+    pub(super) chain: &'a Arc<AcceptedRosters>,
+    pub(super) granter_user_id: &'a str,
+    pub(super) granter: &'a IdentityKeys,
+    pub(super) carries: &'a mut Vec<FamilyCarryReport>,
 }
 
 /// A workspace document as served (`/drive/workspaces/:id/documents/:kind`):
@@ -176,6 +227,7 @@ pub(super) fn rotation_wire(
     self_grant: Value,
     signing_seed: &[u8],
     replaced: &mut Vec<ReplacedDocument>,
+    carry: RootCarry,
 ) -> CoreResult<Value> {
     let workspace_id = rotation.workspace_id.as_str();
     let root = &rotation.root;
@@ -193,11 +245,68 @@ pub(super) fn rotation_wire(
     // their next version under the new key: they move with the roster, never after it.
     let mut documents = vec![];
     let mut kinds = std::collections::HashSet::new();
+    let premark = rotation.family_shares.as_ref().and_then(|shares| shares.mark.clone());
+    if let Some(mark) = &premark {
+        check_mark(mark)?;
+    }
+    let rosters =
+        rosters_on_chain(carry.chain, rotation.family_shares.as_ref().map_or(&[][..], |s| &s.rosters));
+    // The folder's list as this key change reads it (none when the area has no such document).
+    let mut list = FamilyListRead::None;
+    let mut mark = None;
     for document in &rotation.documents {
         if !kinds.insert(document.kind.clone()) {
             return Err(input(ONE_DOCUMENT));
         }
-        let (text, empty) = open_or_replace(document, from_key, workspace_id)?;
+        let (text, empty) = if document.kind == FAMILY_SHARES_DOCUMENT {
+            // A list that does not open, or (with the rosters to check it by) does not verify,
+            // never stalls the call: it carries no share or link and is written again, empty, by
+            // this manager, at a version past any seen (replace_family_shares).
+            let ctx = DocumentContext {
+                workspace_id: workspace_id.into(),
+                kind: document.kind.clone(),
+                version: document.version,
+            };
+            // As the worker's openDocument: under this key, and JSON.
+            let opened = document_plaintext(&ctx, from_key, &document.envelope)
+                .ok()
+                .filter(|text| serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok());
+            list = match &opened {
+                None => FamilyListRead::Unreadable,
+                Some(text) if rotation.family_shares.is_some() => {
+                    read_family_shares(carry.chain, &rosters, workspace_id, Some(text))
+                }
+                Some(_) => FamilyListRead::None,
+            };
+            match (&list, opened) {
+                (FamilyListRead::Unreadable, _) => {
+                    let (text, fresh) = replace_family_shares(
+                        carry.chain,
+                        workspace_id,
+                        premark.as_ref(),
+                        Some((document.version, document.envelope.as_slice())),
+                        carry.granter_user_id,
+                        carry.granter,
+                    )?;
+                    mark = Some(mark_after_read(premark.as_ref(), &carry.chain.roster, Some(&fresh))?);
+                    (text, true)
+                }
+                (read, Some(text)) => {
+                    if rotation.family_shares.is_some() {
+                        let verified = match read {
+                            FamilyListRead::Verified(verified) => Some(verified),
+                            _ => None,
+                        };
+                        // An older list than the mark: refused below if the root carries any.
+                        mark = mark_after_read(premark.as_ref(), &carry.chain.roster, verified).ok();
+                    }
+                    (text, false)
+                }
+                (_, None) => unreachable!("a list that did not open is unreadable"),
+            }
+        } else {
+            open_or_replace(document, from_key, workspace_id)?
+        };
         if empty {
             replaced
                 .push(ReplacedDocument { workspace_id: workspace_id.into(), kind: document.kind.clone() });
@@ -213,13 +322,39 @@ pub(super) fn rotation_wire(
             "envelope": encode(&document_seal(ctx, keys.area.to_vec(), text)?),
         }));
     }
+    // The root's shares and links: only those whose record verifies and whose digest is on the
+    // folder's list, as a walk carries them below it, judged on the staged chain; the rest end with
+    // the old key. A list that did not read carries none of them. Without the means to judge
+    // them, a root with any is refused.
+    let mut sent = root.clone();
+    let unreadable = list == FamilyListRead::Unreadable;
+    if root.has_grants() {
+        if rotation.family_shares.is_none() && !unreadable {
+            return Err(input(SHARED_IN_FAMILY));
+        }
+        let items = carry_items(root)?;
+        let judged = carry_read(carry.chain, &rosters, workspace_id, &list, premark.as_ref(), &items)?;
+        sent = carried_only(root, &judged.carried);
+        carry.carries.push(FamilyCarryReport {
+            workspace_id: workspace_id.into(),
+            carried: judged.carried.len() as u32,
+            ended: judged.ended,
+            from_removed: judged.from_removed,
+            mark,
+        });
+    } else if mark.is_some() {
+        carry.carries.push(FamilyCarryReport {
+            workspace_id: workspace_id.into(),
+            carried: 0,
+            ended: vec![],
+            from_removed: 0,
+            mark,
+        });
+    }
+    let root = &sent;
     // The root's key as it is now (the worker's currentKeyOf), after its documents as there.
     let old = old()?;
     let old = old.as_slice();
-    // Sharing is hidden in family folders (design 3.4): re-sealing a share would hand the key on.
-    if !root.share_ids.is_empty() || !root.link_ids.is_empty() {
-        return Err(input(SHARED_IN_FAMILY));
-    }
     let current = NodeKeyContext {
         workspace_id: workspace_id.into(),
         node_id: root.node_id.clone(),
@@ -231,6 +366,15 @@ pub(super) fn rotation_wire(
     let key_envelope = node_wrap(current.clone(), keys.area.to_vec(), keys.root.to_vec())?;
     let (metadata, versions) =
         rekey_node_records(workspace_id, root, old, &keys.root, rotation.target_epoch, signing_seed)?;
+    let grants = reseal_grants(
+        workspace_id,
+        root,
+        old,
+        &keys.root,
+        rotation.target_epoch,
+        carry.granter_user_id,
+        carry.granter,
+    )?;
     let previous_envelope = previous_root_key_wrap(previous.clone(), keys.area.to_vec(), old.to_vec())?;
     // groups-server.md 8: a member holding only the new area key must open both.
     let opens_new = Zeroizing::new(node_open(current, keys.area.to_vec(), key_envelope.clone())?);
@@ -257,9 +401,19 @@ pub(super) fn rotation_wire(
             }
             out
         }).collect::<Vec<_>>(),
-        "shares": [],
-        "links": [],
-        "unsealableLinks": [],
+        "shares": grants.shares.iter().map(|share| {
+            let mut out = json!({ "id": share.id, "shareEnvelope": encode(&share.share_envelope) });
+            if let Some(prev) = &share.prev_share_envelope {
+                out["prevShareEnvelope"] = json!(encode(prev));
+            }
+            out
+        }).collect::<Vec<_>>(),
+        "links": grants.links.iter().map(|link| json!({
+            "id": link.id,
+            "linkEnvelope": encode(&link.link_envelope),
+            "secretEnvelope": encode(&link.secret_envelope),
+        })).collect::<Vec<_>>(),
+        "unsealableLinks": grants.unsealable_links,
     });
     if metadata.drop_origin {
         rotated["metadataDropOrigin"] = json!(true);
@@ -496,10 +650,11 @@ impl AreaLedger {
     ///     parent_key_epoch: 2, key_epoch: 1, wrapped_parent_key_epoch: 1, key_envelope: vec![0; 72],
     ///     kind: NodeKind::Folder, metadata_version: 1, metadata_envelope: vec![0; 64],
     ///     metadata_signer: None, metadata_signature: None, metadata_rekey: None,
-    ///     versions: vec![], share_ids: vec![], link_ids: vec![],
+    ///     versions: vec![], share_ids: vec![], link_ids: vec![], shares: vec![], links: vec![],
     /// };
     /// let rotation = AreaRotation {
     ///     workspace_id: "f0f0f0f0-0000-4000-8000-00000000000f".into(), target_epoch: 2, root, change_seq: 1, documents: vec![],
+    ///     family_shares: None,
     /// };
     /// let refused = ledger
     ///     .area_rotation_body(me, identity, "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5, rotation, 1, HashMap::new())
@@ -746,6 +901,7 @@ impl AreaLedger {
             }
         }
         let mut replaced = vec![];
+        let mut carries = vec![];
         for rotation in &rotations {
             let workspace_id = rotation.workspace_id.as_str();
             let at = kept.iter().find(|(id, _)| id == workspace_id).map(|(_, at)| at);
@@ -779,6 +935,12 @@ impl AreaLedger {
                 self_grant,
                 &keys.signing_seed,
                 &mut replaced,
+                RootCarry {
+                    chain: &staged,
+                    granter_user_id: &me.user_id.to_lowercase(),
+                    granter: &keys,
+                    carries: &mut carries,
+                },
             )?;
         }
         let body = body.to_string();
@@ -790,6 +952,6 @@ impl AreaLedger {
         };
         let plaintext = Zeroizing::new(value.to_string().into_bytes());
         let entry = seal_bytes(&store_key, &user_id, &chain.group_id, OUTBOX, &plaintext)?;
-        Ok(StagedCall { outbox_id, route, body, entry, replaced })
+        Ok(StagedCall { outbox_id, route, body, entry, replaced, carries })
     }
 }

@@ -45,7 +45,7 @@ extension OnFakeDrive {
             try server.replaceKeys(target: 100)
             let target = try await Self.dueWalk(phone, family)
             server.lock.withLock { server.rotations.rotationBatch = 1 }
-            #expect(try await phone.sync.walk(family.groupId, target) == .walked)
+            #expect(try await phone.sync.walk(family.groupId, target) == .walked())
             for id in [family.rootId, family.fileId, family.docs.id, deep.id, family.photo.id] {
                 #expect(server.node(id)?.keyEpoch == 100, "\(id) wasn't re-keyed")
             }
@@ -114,7 +114,7 @@ extension OnFakeDrive {
                     if ids.contains(docs), server.node(docs)?.keyEpoch != 100 { server.rekeyedElsewhere(root, docs) }
                 }
             }
-            #expect(try await phone.sync.walk(family.groupId, target) == .walked)
+            #expect(try await phone.sync.walk(family.groupId, target) == .walked())
             #expect(!server.rotationBatches.contains { $0.contains(docs) && $0.contains(deep.id) }, "a batch held a folder and the file under it")
             #expect(server.node(deep.id)?.keyEpoch == 100)
             #expect(server.name(of: deep.id) == "Packing.txt", "the file was sealed under a key of its folder nobody kept")
@@ -156,7 +156,7 @@ extension OnFakeDrive {
             }
             let early = server.requested("/api/drive/folders", method: "POST")
             server.rotations.release.signal()
-            #expect(try await walk.value == .walked)
+            #expect(try await walk.value == .walked())
             _ = await create.value
             #expect(!early, "a new folder took a key while the walk's batch held its fresh ones pending")
             #expect(server.requested("/api/drive/folders", method: "POST"), "the new folder was never made once the batch was done")
@@ -186,7 +186,7 @@ extension OnFakeDrive {
             server.lock.withLock { server.rotations.changesPage = 1 }
             let fresh = try await family.phone(server, records: phone.records, guards: phone.guards)
             let target = try await Self.dueWalk(fresh, family)
-            #expect(try await fresh.sync.walk(family.groupId, target) == .walked)
+            #expect(try await fresh.sync.walk(family.groupId, target) == .walked())
             #expect(server.node(deep.id)?.keyEpoch == 100)
             #expect(server.name(of: deep.id) == "Packing.txt")
         }
@@ -210,7 +210,7 @@ extension OnFakeDrive {
             await #expect(throws: (any Error).self) { _ = try await phone.sync.walk(family.groupId, target) }
             #expect(phone.vault.areaLedger.rotateDropAll(workspaceId: family.workspaceId) == 0, "a failed batch left its keys pending")
             let missed = try #require(server.rotationBatches.last)
-            #expect(try await phone.sync.walk(family.groupId, target) == .walked)
+            #expect(try await phone.sync.walk(family.groupId, target) == .walked())
             #expect(server.rotationBatches.filter { $0 == missed }.count == 2, "the batch that didn't land wasn't sent again")
             #expect(!server.running(family.rootId))
         }
@@ -234,7 +234,7 @@ extension OnFakeDrive {
             await #expect(throws: (any Error).self) { _ = try await phone.sync.walk(family.groupId, target) }
             let landed = try #require(server.rotationBatches.first)
             let next = try await family.phone(server, records: phone.records, guards: phone.guards)
-            #expect(try await next.sync.walk(family.groupId, try await Self.dueWalk(next, family)) == .walked)
+            #expect(try await next.sync.walk(family.groupId, try await Self.dueWalk(next, family)) == .walked())
             #expect(server.rotationBatches.filter { $0 == landed }.count == 1, "the next process sent a landed node again")
             #expect(server.name(of: deep.id) == "Packing.txt")
         }

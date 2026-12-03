@@ -14,6 +14,8 @@ Settled with the owner (2026-12-02):
 - **The crate comes before the Windows and Linux apps**, and the phones move onto it one piece at a time.
 - **The Mac app starts with it**, so the crate is never shaped by phones alone.
 
+The crate and its first piece are built (step 1 of section 8), and no app uses them yet. `crates/hushos-client/AGENTS.md` holds the rules as they are in the code.
+
 Decided in this document, for the owner to confirm or overturn:
 
 - **The crate returns steps; it never does them.** It says "ask for changes since 41" and the app answers with the page (section 2).
@@ -77,11 +79,11 @@ pub enum FeedStep {
     Ask { since: u64, limit: u32 },
     /// One transaction on the mirror, answered with Committed or Moved.
     Commit { batch: MirrorBatch },
-    /// Read every row, with the state they stand at, in one transaction.
+    /// Read every row's shape, with the state they stand at, in one transaction.
     ReadRows,
-    /// Open these rows in this order, then file them. Parents come first.
-    Open { ids: Vec<String> },
-    /// Done: what changed, what left, and whether the server was asked.
+    /// Open these rows from the mirror, in this order, at the version named. Parents come first.
+    Open { rows: Vec<OpenRow> },
+    /// Done: what changed, where it was and is, and whether the server was reached.
     Finished { report: SyncReport },
 }
 ```
@@ -137,7 +139,14 @@ Where the three differ today:
 - **Nothing is live under a folder that is trashed or confirmed gone.** A folder that is only being read again doesn't hide what is inside it. Rows whose parent was never seen wait, and are never listed.
 - **A sync starts where this catalogue stands**, not where the mirror does (the web's and Android's rule).
 - **A commit states the generation and cursor it expects** (the web's refusal and Android's generation, as one rule).
+- **The tree takes a whole sync at once.** Halfway through, a folder may be gone while what was moved out of it still looks inside. Finder would delete those files and download them again. (The web and the phones file a sync at its end too. The phones lost what had arrived when it broke off, and this keeps it.)
 - **A row is kept as the server sent it**, so a field this version doesn't know survives until an app that does (the web's and Android's rule).
+
+Three rules are new, and no client has them yet:
+
+- **A folder deleted forever leaves a marker in the mirror**, in its place, until nothing is under it. What was inside still has something above it, so the phones' separate list of such folders, and the rows they hold back for them, aren't needed.
+- **A first download that is cut off carries on**, however often. A phone that is suspended every few seconds starts over today once the server has dropped any deletion, because the next try looks like a device that is months behind. The mirror keeps when the fill began, and the server keeps a deletion for 90 days.
+- **"Start over" is heeded on every page**, not only the first. The server says it when it has dropped a deletion this device never heard of, which can happen between two pages. Filling from nothing is the exception, where it says so on every page and means nothing.
 
 The iPhone's mirror holds rows with fields dropped, so it moves to a new generation once, which fetches the tree again. That costs each iPhone one full download of its list of files, not of the files.
 
@@ -145,15 +154,15 @@ The iPhone's mirror holds rows with fields dropped, so it moves to a new generat
 
 The app gives the crate a store with one contract:
 
-- `state(workspace)`: the generation, the cursor, and whether a refill is owed
+- `state(workspace)`: the generation, the cursor, whether the rows are whole (as they were at the end of the feed, not halfway through a sync), and when a fill from nothing that isn't done began
 - `commit(batch)`: puts, deletes, the new cursor, and a clear if asked for, in one transaction. It is refused as `Moved` when the state isn't the one the batch expects.
-- `rows(workspace)`: every row with the state it stands at, read together
+- `rows(workspace)`: every row's shape with the state they stand at, read together. The shape is six small fields the store keeps in columns beside the server's JSON, so building the tree reads no JSON back.
 
 `Mirror.swift` and `Mirror.kt` become that and little else. Thumbnails and sealed documents stay in them as they are.
 
 **Why not SQLite inside the crate now.** It would be less code in the end, and Windows and Linux will need it. But Android and the crate would each bring their own copy of SQLite, and two copies opening one file in one process can corrupt it, because closing a file in one drops the other's locks. Moving safely means moving the thumbnails and documents as well. A Rust store comes with the Windows and Linux work, and the phones can take it later if it proves better.
 
-**What has to be measured:** rows cross between Rust and the app twice, once in the page and once in the commit. At 100,000 rows that may cost too much. If it does, the app keeps the page and the commit names rows by id.
+**What has to be measured:** rows cross between Rust and the app twice, once in the page and once in the commit. (Reading the tree back no longer adds a third.) At 100,000 rows that may cost too much. If it does, the app keeps the page and the commit names rows by id.
 
 ## 5. Tests
 
@@ -161,6 +170,9 @@ The app gives the crate a store with one contract:
 - **The scenarios start from the tests we have:** `CatalogueFeedTests.swift`, `client.catalogue.test.ts`, `mirror.test.ts` and `FilesChangesTest.kt`. Each one was written for a real fault. The deleted folder in section 1 is added.
 - **A random one:** a made-up server, with changes, drops, failures and a second process in any order. At the end the mirror must equal the server, and every difference must have been reported. A failing order is printed so it can become a scenario.
 - **The phones keep their own tests**, which then check the joins: the store's contract, the turn, and what Files is told.
+- **What they found when they were written:**
+    - The web lost files in one scenario: a folder moved out of a deleted one came back empty after a reload, when a sync broke off between the two (section 1). That is fixed. It still misses a deletion the server forgets between two pages, which is listed in the web's runner as an expected failure until it is fixed.
+    - The server had a fault of its own, fixed on 2026-12-03. When the newest change in a workspace was a deletion it had since dropped, a device that filled from nothing was told to start over on every sync.
 - **CI must be told about the crate.** The Rust job runs `cargo test -p hushos-core` by name, so a new crate would go untested without an error. `core:check` already covers the workspace.
 
 ## 6. WebAssembly
@@ -174,7 +186,7 @@ What we know:
 
 Why not now:
 
-- **The web has the most careful version of this code.** It handles several tabs over one mirror, and it already follows three of the five rules in section 3. Replacing it first would risk the best one to fix the others.
+- **The web has the most careful version of this code.** It handles several tabs over one mirror, and it already follows most of the rules in section 3. Replacing it first would risk the best one to fix the others.
 - **Two implementations check each other.** Shared fixtures and differential fuzzing between Rust and TypeScript find faults that one implementation can't see in itself. That matters most for the cryptography.
 - **It would load for everyone.** The image and PDF tools load only when used. A client would load at every sign-in, and we don't know its size yet.
 - **The keys live in a worker**, and the catalogue lives on the page. Moving the client means redrawing that line, which is a security change and needs its own design.
@@ -219,7 +231,7 @@ It lives in `apps/macos` with its own XcodeGen project, and uses `HushOSKit` and
 
 Each step is one pull request or a few, and leaves every app working.
 
-1. **The crate, used by nobody.** The feed and tree, the shared scenarios in Rust and on the web, the CI job, the browser compile check, and release versions (`release-please-config.json` names each crate).
+1. **The crate, used by nobody.** The feed and tree, the shared scenarios in Rust and on the web, the CI job and the browser compile check. Built 2026-12-02. Its version stays fixed until an app ships it, as `hushos-webp`'s does.
 2. **Builds.** One library for each app holding both crates, with Swift and Kotlin for each, since two Rust libraries in one app clash. A macOS slice. `HushOSKit` compiled and tested for macOS in CI.
 3. **The Mac app's first run:** sign in, and a read-only Finder location on this Mac only.
 4. **iPhone, Android and Mac move to the crate together**, and the Swift and Kotlin it replaces are deleted in the same pull request. The iPhone and the Mac move as one, because both use `HushOSKit`.

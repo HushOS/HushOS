@@ -9,17 +9,18 @@ import org.junit.Test
  * The table in docs/folder-capabilities.md, cell for cell, as Android answers it. A change to what a folder offers on
  * Android that the table (and the web and iOS) don't share fails here. Where Android keeps its own answer for now, the
  * cell says so: Versions for a viewer of a share (Android: editors only), Keep on this phone in a family folder (off: the
- * removal wipe and the keep job don't reach family copies yet), and tools beside a file shared on its own.
+ * removal wipe and the keep job don't reach family copies yet), and tools beside a file shared on its own. Share in a
+ * family folder is "allowed by the family's setting for this person, writable, not waiting".
  */
 class FolderCapabilitiesTest {
     private val rows = listOf(
-        "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "share", "saveCopy", "report",
+        "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "share", "whoCanOpen", "saveCopy", "report",
         "restore",
     )
 
     private fun cells(caps: FolderCapabilities) = listOf(
         caps.open, caps.info, caps.versions, caps.copy, caps.keepOffline, caps.change, caps.add, caps.newFolder, caps.editTools, caps.tags,
-        caps.share, caps.saveCopy, caps.report, caps.restore,
+        caps.share, caps.whoCanOpen, caps.saveCopy, caps.report, caps.restore,
     )
 
     private fun expect(place: FolderPlace, vararg yes: String) {
@@ -31,23 +32,23 @@ class FolderCapabilitiesTest {
 
     @Test
     fun myFilesOfferEverythingButSaveACopyAndReport() {
-        expect(FolderPlace.Mine(), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "share", "restore")
+        expect(FolderPlace.Mine(), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "share", "restore", "whoCanOpen")
     }
 
     /* Before this account's own workspace is loaded, nothing is written beside an item taken for its own. */
     @Test
     fun myFilesBeforeTheOwnDriveIsKnownTakeNoTools() {
-        expect(FolderPlace.Mine(known = false), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "tags", "share", "restore")
+        expect(FolderPlace.Mine(known = false), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "tags", "share", "restore", "whoCanOpen")
     }
 
     /*
      * A writable family folder: Copy (within the folder), Versions and the family's own tags are offered, as the table
-     * says; on the old gating neither Copy nor Versions was, and tags were off in every family folder. No sharing, Save a
-     * copy or Report.
+     * says; on the old gating neither Copy nor Versions was, and tags were off in every family folder. No Save a copy or
+     * Report, and no sharing while the family's setting doesn't allow this person (the default: off).
      */
     @Test
     fun aWritableFamilyFolderCopiesShowsVersionsAndTags() {
-        expect(FolderPlace.Family(writable = true, waiting = false), "open", "info", "versions", "copy", "change", "add", "newFolder", "editTools", "tags", "restore")
+        expect(FolderPlace.Family(writable = true, waiting = false), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "restore", "whoCanOpen")
     }
 
     /*
@@ -56,17 +57,35 @@ class FolderCapabilitiesTest {
      */
     @Test
     fun aFamilyFolderWaitingOnAKeyChangeTakesUploadsAndTagsButNoNewFolderOrTools() {
-        expect(FolderPlace.Family(writable = true, waiting = true), "open", "info", "versions", "copy", "change", "add", "tags", "restore")
+        expect(FolderPlace.Family(writable = true, waiting = true), "open", "info", "versions", "copy", "keepOffline", "change", "add", "tags", "restore", "whoCanOpen")
     }
 
-    /* Read-only (this person may not write, or this device can't check the keys): open, Info and Versions only; its tags show but don't change. */
+    /* Read-only (this person may not write, or this device can't check the keys): open, Info, Versions and Keep on this phone only; its tags show but don't change. */
     @Test
     fun aReadOnlyFamilyFolderOpensAndListsVersionsOnly() {
-        expect(FolderPlace.Family(writable = false, waiting = false), "open", "info", "versions")
-        expect(FolderPlace.Family(writable = false, waiting = true), "open", "info", "versions")
+        expect(FolderPlace.Family(writable = false, waiting = false), "open", "info", "versions", "keepOffline", "whoCanOpen")
+        expect(FolderPlace.Family(writable = false, waiting = true), "open", "info", "versions", "keepOffline", "whoCanOpen")
         // Nothing to select there: no Copy and no change.
         assertFalse(FolderCapabilities.of(FolderPlace.Family(writable = false, waiting = false)).selects)
         assertTrue(FolderCapabilities.of(FolderPlace.Family(writable = true, waiting = false)).selects)
+    }
+
+    /*
+     * Share with people, links and Who can open in a family folder: only where the family's setting lets this person share
+     * (docs/family-sharing-design.md 1), the folder is writable here and no key change is on its way to it (a record is
+     * signed under the ledger's writable key). Fails if Share shows for someone the setting leaves out, or in a folder
+     * whose key change hasn't reached it.
+     */
+    @Test
+    fun aFamilyFolderSharesOnlyWhereTheFamilysSettingAllowsThisPerson() {
+        expect(FolderPlace.Family(writable = true, waiting = false, mayShare = true), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "share", "restore", "whoCanOpen")
+        // Allowed, but this device may not write there, or a key change hasn't reached the folder yet: no Share.
+        expect(FolderPlace.Family(writable = false, waiting = false, mayShare = true), "open", "info", "versions", "keepOffline", "whoCanOpen")
+        expect(FolderPlace.Family(writable = true, waiting = true, mayShare = true), "open", "info", "versions", "copy", "keepOffline", "change", "add", "tags", "restore", "whoCanOpen")
+        // The family's setting doesn't let them: no Share however writable.
+        assertFalse(FolderCapabilities.of(FolderPlace.Family(writable = true, waiting = false, mayShare = false)).share)
+        // A selection shares only when every item in it may.
+        assertFalse(FolderCapabilities.all(listOf(FolderPlace.Family(true, false, mayShare = true), FolderPlace.Family(true, false, mayShare = false))).share)
     }
 
     @Test
@@ -163,5 +182,21 @@ class FolderCapabilitiesTest {
         assertTrue(readOnly.item.versions && readOnly.item.info)
         // What an editor trashed in someone's folder is in its owner's Trash: never put back from this one.
         assertFalse(FolderCapabilities.of(FolderPlace.Shared(editor = true)).restore)
+    }
+
+    /*
+     * Remove location and camera details in a family folder: a copy or a replacement only where this device may write now.
+     * My files is as the photo's kind allows, its own workspace loaded or not. Fails if a read-only folder, or one waiting on
+     * a key change, offers either (the original's versions would be deleted there, or the copy refused halfway).
+     */
+    @Test
+    fun cleaningAPhotoIsOfferedWhereItsCopyAndItsReplacementMayBeMade() {
+        val jpeg = com.hushos.app.data.transfers.ImageClean.Plan(com.hushos.core.ImageFormat.JPEG, replaceable = true)
+        val heic = jpeg.copy(replaceable = false)
+        assertEquals(jpeg, cleanIn(FolderPlace.Family(writable = true, waiting = false, mayShare = true), jpeg))
+        assertEquals(heic, cleanIn(FolderPlace.Family(writable = true, waiting = false, mayShare = true), heic))
+        assertEquals("read-only", null, cleanIn(FolderPlace.Family(writable = false, waiting = false, mayShare = true), jpeg))
+        assertEquals("waiting", null, cleanIn(FolderPlace.Family(writable = true, waiting = true, mayShare = true), jpeg))
+        for (mine in listOf(FolderPlace.Mine(), FolderPlace.Mine(known = false))) assertEquals(listOf(jpeg, heic), listOf(cleanIn(mine, jpeg), cleanIn(mine, heic)))
     }
 }

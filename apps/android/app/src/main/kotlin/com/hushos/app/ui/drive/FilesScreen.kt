@@ -517,7 +517,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                         // While this selection's batch runs, taps that would change it are ignored.
                         fun toggle(item: Opened) { if (!trashing) picked = if (item.id in picked) picked - item.id else picked + item.id }
                         // Offline, a file that isn't on this phone can't open: it dims and says so.
-                        fun away(item: Opened) = state.unreachable && !item.isFolder && state.offline.none { it.id == item.id }
+                        fun away(item: Opened) = state.unreachable && !item.isFolder && state.offline.none(model.keepKey(item)::names)
                         if (grid) items(items.chunked(columns), key = { "tiles:" + it.first().id }) { line ->
                             TileRow(columns, line.size) { slot ->
                                 val item = line[slot]

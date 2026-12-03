@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from './client';
 import {
     LINK_KDF_VERSION,
@@ -34,6 +34,7 @@ import {
     driveOriginDrops,
     driveRotations,
     driveShares,
+    familyRekeysDue,
     fileVersions,
     workspaces,
 } from './schema';
@@ -170,14 +171,18 @@ export type RotationWorkNode = NodeRow & {
         granteeKeysSignature: Buffer | null;
         granteeKeyVersion: number;
         granteeIdentityVersion: number;
+        /* In a family folder: the record its maker signed (docs/family-sharing-design.md 2). */
+        record: WorkRecord | null;
     }[];
     links: {
         id: string;
         hasPassword: boolean;
         secretEnvelope: Buffer | null;
         kdfVersion: number;
+        record: WorkRecord | null;
     }[];
 };
+export type WorkRecord = { statement: Buffer; signature: Buffer; mlDsaKey: Buffer };
 
 /*
  * Each node with everything sealed under its key, as the rotation re-seals it:
@@ -185,6 +190,16 @@ export type RotationWorkNode = NodeRow & {
  * links, leaving out any share or link whose granter has left the group (the
  * rotation revokes those as unsealed). Rows in `page` order.
  */
+/* A share's or link's record as the walk checks it, or null for one made without (My files, or before records). */
+function recordOf(row: {
+    record: Buffer | null;
+    recordSignature: Buffer | null;
+    recordMlDsaKey: Buffer | null;
+}) {
+    return row.record && row.recordSignature && row.recordMlDsaKey
+        ? { statement: row.record, signature: row.recordSignature, mlDsaKey: row.recordMlDsaKey }
+        : null;
+}
 async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]> {
     const ids = page.map((row) => row.id);
     const nodes = await selectNodes(tx, ids);
@@ -223,6 +238,9 @@ async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]
                   granteeKeysSignature: accountIdentities.keysSignature,
                   granteeKeyVersion: accountIdentities.keyVersion,
                   granteeIdentityVersion: accountIdentities.version,
+                  record: driveShares.record,
+                  recordSignature: driveShares.recordSignature,
+                  recordMlDsaKey: driveShares.recordMlDsaKey,
               })
               .from(driveShares)
               .innerJoin(accountIdentities, eq(accountIdentities.userId, driveShares.granteeUserId))
@@ -230,8 +248,13 @@ async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]
                   and(
                       inArray(driveShares.nodeId, ids),
                       isNull(driveShares.revokedAt),
-                      // A departed member's share is not handed on: unsealed, rotateNodeIn revokes it.
-                      grantedByMember(driveShares.granterUserId, driveShares.workspaceId),
+                      // A departed member's share is not handed on: unsealed, rotateNodeIn revokes
+                      // it; unless it carries a record, which outlives its maker
+                      // (docs/family-sharing-design.md, decision 3) and every walk checks.
+                      or(
+                          isNotNull(driveShares.record),
+                          grantedByMember(driveShares.granterUserId, driveShares.workspaceId),
+                      ),
                   ),
               )
         : [];
@@ -243,13 +266,19 @@ async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]
                   hasPassword: driveLinks.hasPassword,
                   secretEnvelope: driveLinks.secretEnvelope,
                   kdfVersion: driveLinks.kdfVersion,
+                  record: driveLinks.record,
+                  recordSignature: driveLinks.recordSignature,
+                  recordMlDsaKey: driveLinks.recordMlDsaKey,
               })
               .from(driveLinks)
               .where(
                   and(
                       inArray(driveLinks.nodeId, ids),
                       isNull(driveLinks.revokedAt),
-                      grantedByMember(driveLinks.granterUserId, driveLinks.workspaceId),
+                      or(
+                          isNotNull(driveLinks.record),
+                          grantedByMember(driveLinks.granterUserId, driveLinks.workspaceId),
+                      ),
                   ),
               )
         : [];
@@ -288,6 +317,7 @@ async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]
                         granteeKeysSignature: s.granteeKeysSignature,
                         granteeKeyVersion: s.granteeKeyVersion,
                         granteeIdentityVersion: s.granteeIdentityVersion,
+                        record: recordOf(s),
                     })),
                 links: links
                     .filter((l) => l.nodeId === row.id)
@@ -296,6 +326,7 @@ async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]
                         hasPassword: l.hasPassword,
                         secretEnvelope: l.secretEnvelope,
                         kdfVersion: l.kdfVersion,
+                        record: recordOf(l),
                     })),
             },
         ];
@@ -439,7 +470,12 @@ export type RotatedNodeInput = {
         metadataRekey?: RekeyInput | null;
         metadataDropOrigin?: boolean;
         versions: ({ id: string; contentKeyEnvelope: Buffer } & RotatedRecordSignatures)[];
-        shares: { id: string; shareEnvelope: Buffer }[];
+        /*
+         * `prevShareEnvelope`: in a family folder, the node's current key sealed again to the
+         * grantee by the walker at the node's current epoch, kept where the walker is not the
+         * share's granter (whose own previous envelope the grantee could no longer open).
+         */
+        shares: { id: string; shareEnvelope: Buffer; prevShareEnvelope?: Buffer | null }[];
         links: { id: string; linkEnvelope: Buffer; secretEnvelope: Buffer }[];
         /* Links the owner's device could not re-seal: revoked, since nobody could open them anyway. */
         unsealableLinks: string[];
@@ -829,6 +865,19 @@ export async function rotateNodeIn(
             row,
         });
     }
+    /*
+     * New keys for an item whose family share ended (family-shares.ts, rekeyDue): no longer due.
+     * Only here, once every check passed: a refused node is answered and its transaction
+     * committed (rotateNodes), and the item must stay due for the next walk.
+     */
+    await tx
+        .delete(familyRekeysDue)
+        .where(
+            and(
+                eq(familyRekeysDue.workspaceId, input.workspaceId),
+                eq(familyRekeysDue.nodeId, item.id),
+            ),
+        );
     await tx
         .update(driveNodes)
         .set({
@@ -933,27 +982,66 @@ export async function rotateNodeIn(
                 targetEpoch: input.targetEpoch,
             })),
         );
-    // Only suite 3 is written; anything else is left unsealed and revoked below.
+    /*
+     * Only suite 3 is written; anything else is left unsealed and revoked below. In a family folder
+     * a share to the walker is left too: they open the item as a member, and the walker becomes
+     * every share's granter, which no share to oneself may have (drive_shares_not_self), so
+     * sealing it would roll the whole node back. One made before they joined ends here.
+     */
     for (const share of rotated.shares.filter(
         (entry) => entry.shareEnvelope.length === SHARE_ENVELOPE_BYTES,
-    ))
+    )) {
+        // The walker's own previous envelope, sealed at the node's current epoch: taken only in
+        // suite 4 and only where the share's row stands at that epoch (what it was sealed for).
+        const resealed =
+            share.prevShareEnvelope?.length === SHARE_ENVELOPE_BYTES
+                ? share.prevShareEnvelope
+                : null;
+        const theirs = resealed
+            ? sql`when ${driveShares.keyEpoch} = ${node.keyEpoch} then ${resealed}::bytea`
+            : sql``;
+        const theirsEpoch = resealed
+            ? sql`when ${driveShares.keyEpoch} = ${node.keyEpoch} then ${driveShares.keyEpoch}`
+            : sql``;
         await tx
             .update(driveShares)
-            .set({
-                prevShareEnvelope: sql`coalesce(${driveShares.prevShareEnvelope}, ${driveShares.shareEnvelope})`,
-                prevKeyEpoch: sql`coalesce(${driveShares.prevKeyEpoch}, ${driveShares.keyEpoch})`,
-                shareEnvelope: share.shareEnvelope,
-                keyEpoch: input.targetEpoch,
-                updatedAt: now,
-            })
+            .set(
+                group
+                    ? {
+                          // In a family folder the walker seals it, under their own keys
+                          // (docs/family-sharing-design.md 3): the grantee opens it as theirs.
+                          // The previous envelope is kept where the walker sealed it; where
+                          // another member did, the walker's re-seal of the node's current key
+                          // takes its place (else none), so what is still under that key stays
+                          // open to the grantee until the walk finishes.
+                          prevShareEnvelope: sql`case when ${driveShares.granterUserId} = ${input.userId} then coalesce(${driveShares.prevShareEnvelope}, ${driveShares.shareEnvelope}) ${theirs} end`,
+                          prevKeyEpoch: sql`case when ${driveShares.granterUserId} = ${input.userId} then coalesce(${driveShares.prevKeyEpoch}, ${driveShares.keyEpoch}) ${theirsEpoch} end`,
+                          granterUserId: input.userId,
+                          shareEnvelope: share.shareEnvelope,
+                          keyEpoch: input.targetEpoch,
+                          updatedAt: now,
+                      }
+                    : {
+                          prevShareEnvelope: sql`coalesce(${driveShares.prevShareEnvelope}, ${driveShares.shareEnvelope})`,
+                          prevKeyEpoch: sql`coalesce(${driveShares.prevKeyEpoch}, ${driveShares.keyEpoch})`,
+                          shareEnvelope: share.shareEnvelope,
+                          keyEpoch: input.targetEpoch,
+                          updatedAt: now,
+                      },
+            )
             .where(
                 and(
                     eq(driveShares.id, share.id),
                     eq(driveShares.nodeId, item.id),
                     isNull(driveShares.revokedAt),
-                    grantedByMember(driveShares.granterUserId, driveShares.workspaceId),
+                    ...(group ? [ne(driveShares.granteeUserId, input.userId)] : []),
+                    or(
+                        isNotNull(driveShares.record),
+                        grantedByMember(driveShares.granterUserId, driveShares.workspaceId),
+                    ),
                 ),
             );
+    }
     for (const link of rotated.links)
         await tx
             .update(driveLinks)
@@ -967,7 +1055,10 @@ export async function rotateNodeIn(
                 and(
                     eq(driveLinks.id, link.id),
                     eq(driveLinks.nodeId, item.id),
-                    grantedByMember(driveLinks.granterUserId, driveLinks.workspaceId),
+                    or(
+                        isNotNull(driveLinks.record),
+                        grantedByMember(driveLinks.granterUserId, driveLinks.workspaceId),
+                    ),
                 ),
             );
     if (rotated.unsealableLinks.length)

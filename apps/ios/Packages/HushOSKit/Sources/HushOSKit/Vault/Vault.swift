@@ -103,6 +103,8 @@ public actor Vault {
      * closes on these (RowStanding); a row opened again (a restore, a sync) is no longer gone.
      */
     var removedRows = Set<NodeRef>()
+    /* Of those, the ones only a refill of a family folder's feed left out: off the screens, but no answer about what is kept of them. */
+    var omittedRows = Set<NodeRef>()
     /* The identity in use, and the earlier ones (newest first) that shares sealed before a succession still need; see Vault+Identity. */
     var identity: IdentityKeys?
     var earlierIdentities: [IdentityKeys]?
@@ -236,6 +238,8 @@ public actor Vault {
     var familyWorkspaces: Set<String> = []
     /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: in memory, for the session. */
     var areaIndexes: [String: AreaIndex] = [:]
+    /* Things kept from a family folder that its feed didn't name, asked about by themselves and still there (FamilyKeeps.swift). */
+    var keptAsked: Set<NodeRef> = []
     /* Tests: runs after a listing page arrives, before it is opened (a forget landing there). */
     var afterListingPage: (@Sendable () async -> Void)?
     /* The family's sync, for the forms family records are signed again with (weak: it holds this vault). */
@@ -577,7 +581,9 @@ public actor Vault {
         return try await loadWorkspace().workspaceId
     }
 
-    func parentKey(for node: NodeView) throws -> Data {
+    /* `at`: the parent epoch asked for (a node's envelope from before a key change); the one the node is wrapped under now otherwise. */
+    func parentKey(for node: NodeView, at epoch: UInt64? = nil) throws -> Data {
+        let parentEpoch = epoch ?? node.parentKeyEpoch
         // A family folder's keys come from the area ledger alone (see `open`): never under a key cached here.
         if isFamilyWorkspace(node.workspaceId) {
             throw DriveAPIError.server(500, FamilyWords.openAgain)
@@ -593,7 +599,7 @@ public actor Vault {
         // The parent in the node's own workspace, exactly: never a same-id node of another.
         let parent = NodeRef(workspaceId: node.workspaceId, nodeId: parentId)
         // A rotation here re-keyed the parent and hasn't reached this child: it is still wrapped under the previous key.
-        if let kept = rotatedKeys[parent], kept.epoch != node.parentKeyEpoch, kept.previousEpoch == node.parentKeyEpoch {
+        if let kept = rotatedKeys[parent], kept.epoch != parentEpoch, kept.previousEpoch == parentEpoch {
             return kept.previousKey
         }
         guard let key = nodeKeys[parent] else {
@@ -648,12 +654,29 @@ public actor Vault {
         // Checked again where it is kept: nothing newer is ever replaced by an older row or its key.
         if let held = opened[node.ref], node.isOlder(than: held.node) { return held }
         nodeKeys[node.ref] = key
+        if !family { keepPreviousKey(of: node, key: key) }
         let result = Opened(node: node, metadata: metadata, nodeKey: key)
         opened[node.ref] = result
         if family { ledgerOpened.insert(node.ref) } else { ledgerOpened.remove(node.ref) }
         if node.workspaceId == workspace?.workspaceId { catalogueParents[node.id] = node.parentId }
         removedRows.remove(node.ref)
         return result
+    }
+
+    /*
+     * A folder inside a share its owner's key change has reached, and what it holds hasn't been yet: the key before, served
+     * beside the new one, is kept for its children (as the share's root's is, openReceived). Only in someone else's drive:
+     * a change of this account's own keeps its own (Vault+Rotation). One that doesn't open keeps nothing.
+     */
+    private func keepPreviousKey(of node: NodeView, key: Data) {
+        guard node.isFolder, node.workspaceId.lowercased() != workspace?.workspaceId.lowercased() else { return }
+        rotatedKeys[node.ref] = nil
+        guard let envelope = node.prevKeyEnvelope.flatMap({ try? base64urlDecode(value: $0) }), let epoch = node.prevKeyEpoch,
+              let parentEpoch = node.prevParentKeyEpoch, let parentId = node.parentId else { return }
+        guard let under = try? parentKey(for: node, at: parentEpoch),
+              let previous = try? nodeOpen(ctx: NodeKeyContext(workspaceId: node.workspaceId, nodeId: node.id, parentId: parentId, parentKeyEpoch: parentEpoch, keyEpoch: epoch),
+                                           parentKey: under, keyEnvelope: envelope), previous != key else { return }
+        rotatedKeys[node.ref] = RotatedKey(root: node.id, epoch: node.keyEpoch, previousEpoch: epoch, previousKey: previous)
     }
 
     #if DEBUG
@@ -1080,7 +1103,9 @@ public actor Vault {
         var result: [(Opened, Bool)] = []
         repeat {
             let page = try await api.trashListing(workspaceId: workspace.workspaceId, after: after)
-            for entry in page.items {
+            // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would delete
+            // it there (a family's file, for everyone in it).
+            for entry in page.items where ([entry.node] + entry.ancestors).allSatisfy({ $0.workspaceId.lowercased() == workspace.workspaceId.lowercased() }) {
                 for ancestor in entry.ancestors { try? open(ancestor) }
                 forget(entry.node.id)
                 if let opened = try? open(entry.node) { result.append((opened, entry.parentTrashed)) }
@@ -1088,6 +1113,52 @@ public actor Vault {
             after = page.nextCursor
         } while after != nil
         return result.map { (item: $0.0, parentTrashed: $0.1) }
+    }
+
+    /* This account's own Trash as its screen reads it: each row with the folders above it. */
+    public func trashList() async throws -> TrashList {
+        TrashList(rows: try await trash().map { entry in
+            var above: [Opened] = []
+            var cursor = entry.item.node.parentId
+            while let id = cursor, above.count < 256, let folder = item(id) {
+                above.append(folder)
+                cursor = folder.node.parentId
+            }
+            return TrashRow(item: entry.item, parentTrashed: entry.parentTrashed, above: above)
+        })
+    }
+
+    /*
+     * A family folder's Trash, every page of it asked afresh and opened by its ledger, each row with the folders above it
+     * as the server lists them. A row that doesn't open here is said to be missing (`unread`), never left out in
+     * silence. The ledger opens nothing of a family let go of meanwhile, so a late page files nothing.
+     */
+    public func trashList(inFamily workspaceId: String) async throws -> TrashList {
+        guard isFamilyWorkspace(workspaceId) else { throw FamilyWriteError.notOpen }
+        var list = TrashList()
+        var after: String? = nil
+        repeat {
+            let page = try await api.trashListing(workspaceId: workspaceId, after: after)
+            guard areaLedger.isArea(workspaceId: workspaceId) else { throw FamilyWriteError.notOpen }
+            for entry in page.items {
+                let mine = { (node: NodeView) in node.workspaceId.lowercased() == workspaceId.lowercased() }
+                do {
+                    // The whole path is this folder's, or none of it is opened: another workspace's folder is no parent here,
+                    // and deleting it would take nothing of this one's with it.
+                    guard mine(entry.node), entry.ancestors.allSatisfy(mine) else { throw FamilyWriteError.notOpen }
+                    // Top first, as they are listed: each opens under the one before.
+                    let above = try entry.ancestors.map { try open($0) }
+                    let item = try open(entry.node)
+                    // A newer row held here says it came back or went elsewhere: not in the Trash any more.
+                    if item.node.trashedAt == nil { continue }
+                    list.rows.append(TrashRow(item: item, parentTrashed: entry.parentTrashed, above: above.reversed()))
+                } catch {
+                    list.unread.append(UnreadTrash(id: entry.node.id, above: Set(entry.ancestors.filter(mine).map(\.id))))
+                }
+            }
+            after = page.nextCursor
+        } while after != nil
+        return list
     }
 
     /* What changed lately (`Recents`); from the tail of the change feed until the catalogue can answer. */

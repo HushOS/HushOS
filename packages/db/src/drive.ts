@@ -1,6 +1,16 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db } from './client';
-import { holdsWorkspace } from './membership';
+import { grantedByMember, holdsWorkspace } from './membership';
+import {
+    checkShareRecord,
+    familySharing,
+    inFamily,
+    isRekeyDue,
+    mayEnd,
+    rekeyDue,
+    topFolders,
+    type ShareRecordInput,
+} from './family-shares';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
 import { openShareCursor, sealShareCursor } from './share-cursor';
@@ -299,7 +309,7 @@ export async function nextChangeSeq(
  * 8), and a rotation someone else started and left would otherwise stall
  * every roster that rotates the area.
  */
-export async function mayStartRotation(userId: string, workspaceId: string) {
+export async function mayStartRotation(userId: string, workspaceId: string, nodeId?: string) {
     const [row] = await db
         .select({
             ownerKind: workspaces.ownerKind,
@@ -317,7 +327,11 @@ export async function mayStartRotation(userId: string, workspaceId: string) {
         .where(eq(workspaces.id, workspaceId));
     if (!row) return false;
     if (row.ownerKind === 'personal') return true;
-    return row.state === 'active' && (row.roles ?? []).includes('members');
+    if (row.state !== 'active') return false;
+    // Any member re-keys an item whose family share ended (family-shares.ts, rekeyDue): the
+    // device that ended it starts the key change, as Stop sharing does in My files.
+    if (nodeId !== undefined && (await isRekeyDue(workspaceId, nodeId))) return true;
+    return (row.roles ?? []).includes('members');
 }
 
 /*
@@ -3573,6 +3587,76 @@ export async function purgeNodes(input: {
 }
 
 /*
+ * Removes a copy its maker made and then didn't share (a photo cleaned for a share or link that was
+ * refused, docs/editing-design.md "As built: cleaned share copies"), only while it is still nothing
+ * but that: the version the maker minted is the copy's current and only one, none is being uploaded
+ * onto it, nobody has a live share or link on it, and it is where and as it was made (its parent and
+ * its metadata's version, which a move, a rename or a tag changes and a key change's re-seal doesn't). The copy is in sight from the moment it is
+ * saved, so in a family folder or a shared one someone may have saved over it or shared it by now,
+ * and deleting it by its id would take their work. Checked under the workspace's lock, which every
+ * version, share and link takes too, and removed in the same transaction: deleted forever for who
+ * holds the workspace, put in its owner's Trash for an editor, as their clean-up always was.
+ */
+export async function removeUnsharedCopy(input: {
+    workspaceId: string;
+    nodeId: string;
+    versionId: string;
+    /* As its maker created it. */
+    parentId: string;
+    metadataVersion: number;
+    writer: string;
+}) {
+    return db.transaction(async (tx) => {
+        const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
+        const chain = await walk(tx, input.nodeId);
+        if (!chain || chain.node.workspace_id !== input.workspaceId || chain.purged)
+            return { status: 'not-found' as const };
+        // Asked again under the lock: a share ended since the route's own check no longer counts.
+        const access = await accessFor(tx, input.writer, chain);
+        if (!access) return { status: 'not-found' as const };
+        if (!atLeast(access.role, 'editor')) return { status: 'forbidden' as const };
+        if (chain.node.parent_id === null || chain.node.kind !== 'file')
+            return { status: 'changed' as const };
+        const [node] = await tx
+            .select({
+                currentVersionId: driveNodes.currentVersionId,
+                parentId: driveNodes.parentId,
+                metadataVersion: driveNodes.metadataVersion,
+            })
+            .from(driveNodes)
+            .where(eq(driveNodes.id, input.nodeId))
+            .for('update');
+        const moved =
+            node?.parentId !== input.parentId || node.metadataVersion !== input.metadataVersion;
+        const others = await tx.$count(
+            fileVersions,
+            and(
+                eq(fileVersions.nodeId, input.nodeId),
+                ne(fileVersions.id, input.versionId),
+                ne(fileVersions.status, 'purged'),
+            ),
+        );
+        const shares = await tx.$count(
+            driveShares,
+            and(eq(driveShares.nodeId, input.nodeId), isNull(driveShares.revokedAt)),
+        );
+        const links = await tx.$count(
+            driveLinks,
+            and(eq(driveLinks.nodeId, input.nodeId), isNull(driveLinks.revokedAt)),
+        );
+        if (moved || node.currentVersionId !== input.versionId || others || shares || links)
+            return { status: 'changed' as const };
+        if (access.role === 'owner') {
+            await purgeOne(tx, input.workspaceId, input.nodeId, changeSeq);
+            return { status: 'deleted' as const };
+        }
+        if (chain.node.trashed_at === null)
+            await markTrashed(tx, [input.nodeId], changeSeq, new Date());
+        return { status: 'trashed' as const };
+    });
+}
+
+/*
  * The trash roots a person can still act on: rows with their own `trashed_at`
  * and no purged ancestor, oldest first. A trashed item inside a folder that was
  * since deleted forever is not one of them: the fan-out purges it, purgeNode
@@ -4182,6 +4266,19 @@ export async function authorizeUpload(userId: string, workspaceId: string, uploa
  * granter, whose next upgrade pass re-seals it, or who revokes it.
  */
 export const SHARE_ENVELOPE_BYTES = 4565;
+
+/*
+ * The most shares, and links, not yet ended that one item may have: what a key change
+ * carries for one node in one request (the rotation batch's schema takes as
+ * many), so an item never holds more than its own key change can seal again.
+ * Counted when one is made, under the workspace's lock, which every share,
+ * link and rotation batch takes. A family's top folders count together, as one
+ * request seals all of theirs again (MAX_TOP_SHARES, MAX_TOP_LINKS in
+ * @hushos/drive/protocol are the same numbers); counted under two folders' own
+ * locks at once they may pass it by one each, which that request has room for.
+ */
+export const MAX_SHARES_PER_NODE = 1000;
+export const MAX_LINKS_PER_NODE = 1000;
 const servedShare = sql`octet_length(${driveShares.shareEnvelope}) = ${SHARE_ENVELOPE_BYTES}`;
 
 /* A share's suite, told apart by length: 72 bytes is 1, 1160 is 2 (hybrid), 1256 is 3 (signed), 4565 is 4 (hybrid signature). */
@@ -4212,16 +4309,17 @@ export type CreateShare = {
     shareEnvelope: Buffer;
     /* Only while this is the node's current version (a cleaned photo's share); null for any. */
     expectedVersionId?: string | null;
+    /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
+    record?: ShareRecordInput | null;
 };
 
 /*
- * Sharing is not offered in family folders (docs/groups-design.md 3.4): a walk
- * re-seals only the shares and links in the walker's own sharing ledger, so
- * another member's would be closed silently at the next removal, and both
- * clients' walks refuse a family-folder node that has any. A group area takes
- * no new share or link, and no new seal or expiry on one a server before this
- * refusal let in; stopping one stays open. A workspace's owner never changes,
- * so this needs no lock.
+ * A share or link made or changed in a group area: allowed only to someone the
+ * family's sharing policy allows on its latest member list
+ * (docs/family-sharing-design.md 1), and only with a record that checks
+ * (family-shares.ts). That read holds the group's row against a roster write
+ * until the share commits, so a roster that narrows the policy either comes
+ * first (and the share is refused) or ends the share in its own transaction.
  */
 async function inGroupArea(tx: Tx, workspaceId: string) {
     const [row] = await tx
@@ -4230,7 +4328,7 @@ async function inGroupArea(tx: Tx, workspaceId: string) {
         .where(eq(workspaces.id, workspaceId));
     return row?.ownerKind === 'group';
 }
-const familySharing = { status: 'family-sharing' as const };
+const familySharingRefused = { status: 'family-sharing' as const };
 
 /*
  * A share or link sealed on a node moves the node's own change sequence to the
@@ -4285,7 +4383,9 @@ export async function createShare(input: CreateShare) {
     if (input.shareEnvelope.length !== SHARE_ENVELOPE_BYTES)
         return { status: 'unsupported' as const };
     return db.transaction(async (tx) => {
-        if (await inGroupArea(tx, input.workspaceId)) return familySharing;
+        const family = await familySharing(tx, input.workspaceId, input.granterUserId);
+        if (family.kind === 'refused') return familySharingRefused;
+        if (family.kind === 'personal' && input.record) return { status: 'invalid' as const };
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.granterUserId);
         const chain = await walk(tx, input.nodeId);
         if (!chain || chain.node.workspace_id !== input.workspaceId || chain.purged)
@@ -4293,11 +4393,31 @@ export async function createShare(input: CreateShare) {
         if (chain.trashed) return { status: 'trashed' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
         if (input.granteeUserId === input.granterUserId) return { status: 'self' as const };
+        // Someone in the family opens its folder by being in it: a share would only outlive their
+        // membership, and a key change walked by them could not seal it to themselves.
+        if (family.kind === 'family' && (await inFamily(tx, family.groupId, input.granteeUserId)))
+            return { status: 'member' as const };
+        if (
+            family.kind === 'family' &&
+            (!input.record ||
+                !(await checkShareRecord(tx, {
+                    groupId: family.groupId,
+                    workspaceId: input.workspaceId,
+                    nodeId: input.nodeId,
+                    grantee: input.granteeUserId,
+                    role: input.role,
+                    granterUserId: input.granterUserId,
+                    record: input.record,
+                })))
+        )
+            return { status: 'invalid' as const };
         const moved = await versionMoved(tx, input.nodeId, input.expectedVersionId);
         if (moved) return moved;
-        await sealedOnNode(tx, input.nodeId, changeSeq);
         const [existing] = await tx
-            .select({ id: driveShares.id })
+            .select({
+                id: driveShares.id,
+                maker: sql<string>`coalesce(${driveShares.sharedBy}, ${driveShares.granterUserId})`,
+            })
             .from(driveShares)
             .where(
                 and(
@@ -4307,6 +4427,28 @@ export async function createShare(input: CreateShare) {
                 ),
             )
             .for('update');
+        /*
+         * In a family folder a live share is its maker's: only they change it by sharing again.
+         * Replacing it would make the caller its maker (the record is theirs, and recipients check
+         * it under its granter), and take End from the person who shared it; a manager who wants
+         * it changed ends it first, as they may.
+         */
+        if (family.kind === 'family' && existing && existing.maker !== input.granterUserId)
+            return { status: 'shared-by-other' as const };
+        // A new person past the cap is refused; a new role or seal for someone already there is not.
+        if (!existing) {
+            const live = await tx.$count(
+                driveShares,
+                and(
+                    family.kind === 'family' && chain.node.parent_id === null
+                        ? inArray(driveShares.nodeId, topFolders(tx, family.groupId))
+                        : eq(driveShares.nodeId, input.nodeId),
+                    isNull(driveShares.revokedAt),
+                ),
+            );
+            if (live >= MAX_SHARES_PER_NODE) return { status: 'too-many-shares' as const };
+        }
+        await sealedOnNode(tx, input.nodeId, changeSeq);
         const values = {
             workspaceId: input.workspaceId,
             nodeId: input.nodeId,
@@ -4316,6 +4458,17 @@ export async function createShare(input: CreateShare) {
             keyEpoch: input.keyEpoch,
             shareEnvelope: input.shareEnvelope,
             updatedAt: new Date(),
+            ...(family.kind === 'family' && input.record
+                ? {
+                      sharedBy: input.granterUserId,
+                      record: input.record.statement,
+                      recordSignature: input.record.signature,
+                      recordMlDsaKey: input.record.mlDsaKey,
+                      // A fresh seal by its maker: no envelope from before it stands.
+                      prevShareEnvelope: null,
+                      prevKeyEpoch: null,
+                  }
+                : {}),
         };
         const [row] = existing
             ? await tx
@@ -4328,6 +4481,34 @@ export async function createShare(input: CreateShare) {
     });
 }
 
+/*
+ * Every live share and link in a workspace, by item: who it is shared with, and each link's end
+ * date. What a family folder's Who can open column is drawn from, for any member, who sees the
+ * same of each item in its Info (docs/family-sharing-design.md, "Members see outside shares").
+ */
+export async function listWorkspaceGrants(workspaceId: string) {
+    const shares = await db
+        .select({
+            nodeId: driveShares.nodeId,
+            grantee: { id: users.id, name: users.name },
+        })
+        .from(driveShares)
+        .innerJoin(users, eq(users.id, driveShares.granteeUserId))
+        .where(and(eq(driveShares.workspaceId, workspaceId), isNull(driveShares.revokedAt)))
+        .orderBy(asc(driveShares.createdAt));
+    const links = await db
+        .select({ nodeId: driveLinks.nodeId, expiresAt: driveLinks.expiresAt })
+        .from(driveLinks)
+        .where(
+            and(
+                eq(driveLinks.workspaceId, workspaceId),
+                isNull(driveLinks.revokedAt),
+                or(isNull(driveLinks.expiresAt), sql`${driveLinks.expiresAt} > now()`),
+            ),
+        );
+    return { shares, links };
+}
+
 /* The live shares on one node, with who holds them. Owner's view. */
 export async function listNodeShares(workspaceId: string, nodeId: string) {
     return db
@@ -4338,6 +4519,10 @@ export async function listNodeShares(workspaceId: string, nodeId: string) {
             createdAt: driveShares.createdAt,
             suite: shareSuite,
             grantee: { id: users.id, name: users.name, email: users.email },
+            sharedById: driveShares.sharedBy,
+            record: driveShares.record,
+            recordSignature: driveShares.recordSignature,
+            recordMlDsaKey: driveShares.recordMlDsaKey,
         })
         .from(driveShares)
         .innerJoin(users, eq(users.id, driveShares.granteeUserId))
@@ -4388,11 +4573,19 @@ export async function listSharesForGrantee(userId: string) {
                     email: users.email,
                     ...publicIdentityColumns,
                 },
+                // A family share (docs/family-sharing-design.md 5): who made it and their record,
+                // and the family's name, which is all the recipient learns of the family.
+                sharedBy: driveShares.sharedBy,
+                record: driveShares.record,
+                recordSignature: driveShares.recordSignature,
+                recordMlDsaKey: driveShares.recordMlDsaKey,
+                familyName: groups.name,
             })
             .from(driveShares)
             .innerJoin(users, eq(users.id, driveShares.granterUserId))
             .innerJoin(accountIdentities, eq(accountIdentities.userId, driveShares.granterUserId))
             .innerJoin(workspaces, eq(workspaces.id, driveShares.workspaceId))
+            .leftJoin(groups, eq(groups.id, workspaces.groupId))
             .where(
                 and(
                     eq(driveShares.granteeUserId, userId),
@@ -4401,10 +4594,27 @@ export async function listSharesForGrantee(userId: string) {
                 ),
             )
             .orderBy(desc(driveShares.createdAt));
+        // The makers of family shares, with the identity the recipient checks their records under.
+        const makerIds = [
+            ...new Set(rows.flatMap((row) => (row.record && row.sharedBy ? [row.sharedBy] : []))),
+        ];
+        const makers = makerIds.length
+            ? await tx
+                  .select({
+                      id: users.id,
+                      name: users.name,
+                      email: users.email,
+                      ...publicIdentityColumns,
+                  })
+                  .from(users)
+                  .innerJoin(accountIdentities, eq(accountIdentities.userId, users.id))
+                  .where(inArray(users.id, makerIds))
+            : [];
         const out: (Omit<(typeof rows)[number], 'nodeId' | 'changeSeq'> & {
             /* Where the share's feed starts: the owner's sequence now, sealed. */
             feedCursor: string;
             node: NodeRow & { currentVersion: VersionRow | null };
+            maker: (typeof makers)[number] | null;
         })[] = [];
         for (const row of rows) {
             const chain = await walk(tx, row.nodeId);
@@ -4412,7 +4622,8 @@ export async function listSharesForGrantee(userId: string) {
             const [node] = await selectNodes(tx, [row.nodeId]);
             if (!node) continue;
             const { nodeId: _nodeId, changeSeq, ...rest } = row;
-            out.push({ ...rest, feedCursor: sealShareCursor(row.id, changeSeq), node });
+            const maker = row.record ? (makers.find((at) => at.id === row.sharedBy) ?? null) : null;
+            out.push({ ...rest, feedCursor: sealShareCursor(row.id, changeSeq), node, maker });
         }
         return out;
     });
@@ -4448,11 +4659,24 @@ export async function listSharesByGranter(userId: string) {
                 // The grantee's served identity, for the owner to check against the pin
                 // before re-sealing an older share in suite 4.
                 granteeIdentity: publicIdentityColumns,
+                sharedById: driveShares.sharedBy,
+                record: driveShares.record,
+                recordSignature: driveShares.recordSignature,
+                recordMlDsaKey: driveShares.recordMlDsaKey,
             })
             .from(driveShares)
             .innerJoin(users, eq(users.id, driveShares.granteeUserId))
             .innerJoin(accountIdentities, eq(accountIdentities.userId, driveShares.granteeUserId))
-            .where(and(eq(driveShares.granterUserId, userId), isNull(driveShares.revokedAt)))
+            .where(
+                and(
+                    // Who made it: a family share a key change sealed again stays its maker's.
+                    sql`coalesce(${driveShares.sharedBy}, ${driveShares.granterUserId}) = ${userId}`,
+                    isNull(driveShares.revokedAt),
+                    // A family's share outlives a maker who left (decision 3), but it is the
+                    // family's then: who it is shared with is no longer theirs to see.
+                    grantedByMember(userId, driveShares.workspaceId),
+                ),
+            )
             .orderBy(desc(driveShares.createdAt));
         const nodes = await reachableNodes(tx, [...new Set(rows.map((row) => row.nodeId))]);
         return rows.flatMap((row) => {
@@ -4479,7 +4703,8 @@ export async function resealShare(input: {
     if (input.shareEnvelope.length !== SHARE_ENVELOPE_BYTES)
         return { status: 'unsupported' as const };
     return db.transaction(async (tx) => {
-        if (await inGroupArea(tx, input.workspaceId)) return familySharing;
+        // A family share is sealed again only by a key change, which checks its record.
+        if (await inGroupArea(tx, input.workspaceId)) return familySharingRefused;
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.granterUserId);
         const [share] = await tx
             .select({
@@ -4544,10 +4769,47 @@ async function rotationDueAfterRevocation(
         .where(eq(workspaces.id, workspaceId));
 }
 
-export async function revokeShare(workspaceId: string, shareId: string) {
+/*
+ * Ends a share. In a family folder only its maker or a manager may
+ * (`forbidden` otherwise), and one that carries a record leaves the folder's
+ * keys alone, as in My files (docs/family-sharing-design.md 4); a row from
+ * before records still marks the area due.
+ */
+export async function revokeShare(workspaceId: string, shareId: string, userId: string) {
     return db.transaction(async (tx) => {
         const workspace = await lockForRevocation(tx, workspaceId);
         if (!workspace) return null;
+        const [share] = await tx
+            .select({
+                sharedBy: driveShares.sharedBy,
+                granterUserId: driveShares.granterUserId,
+                recorded: sql<boolean>`${driveShares.record} is not null`,
+                revokedAt: driveShares.revokedAt,
+                nodeId: driveShares.nodeId,
+                granteeUserId: driveShares.granteeUserId,
+            })
+            .from(driveShares)
+            .where(and(eq(driveShares.id, shareId), eq(driveShares.workspaceId, workspaceId)))
+            .for('update');
+        if (!share) return null;
+        if (!(await mayEnd(tx, workspaceId, userId, share.sharedBy, share.granterUserId)))
+            return 'forbidden' as const;
+        if (share.revokedAt) {
+            /*
+             * Ended, and since shared with the same person again: ending the old one must not be
+             * taken for ending that one, whose entry on a family folder's list is the same item's
+             * and person's. The caller is told, and ends it if they mean to.
+             */
+            const again = await tx.$count(
+                driveShares,
+                and(
+                    eq(driveShares.nodeId, share.nodeId),
+                    eq(driveShares.granteeUserId, share.granteeUserId),
+                    isNull(driveShares.revokedAt),
+                ),
+            );
+            return again ? ('shared-again' as const) : ('ended' as const);
+        }
         const [row] = await tx
             .update(driveShares)
             .set({ revokedAt: new Date(), updatedAt: new Date() })
@@ -4559,7 +4821,9 @@ export async function revokeShare(workspaceId: string, shareId: string) {
                 ),
             )
             .returning({ id: driveShares.id, nodeId: driveShares.nodeId });
-        if (row) await rotationDueAfterRevocation(tx, workspace, workspaceId);
+        if (row && !share.recorded) await rotationDueAfterRevocation(tx, workspace, workspaceId);
+        // A family share: its item gets new keys, as Stop sharing does in My files.
+        if (row && share.recorded) await rekeyDue(tx, [{ workspaceId, nodeId: row.nodeId }]);
         return row ?? null;
     });
 }
@@ -4583,12 +4847,31 @@ export type CreateLink = {
     expiresAt: Date | null;
     /* Only while this is the node's current version (a cleaned photo's link); null for any. */
     expectedVersionId?: string | null;
+    /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
+    record?: ShareRecordInput | null;
 };
 
 /* A new link on a live node, sealed under the node's current key epoch. Several links per node are fine. */
 export async function createLink(input: CreateLink) {
+    const { record, expectedVersionId: _expected, ...link } = input;
     return db.transaction(async (tx) => {
-        if (await inGroupArea(tx, input.workspaceId)) return familySharing;
+        const family = await familySharing(tx, input.workspaceId, input.granterUserId);
+        if (family.kind === 'refused') return familySharingRefused;
+        if (family.kind === 'personal' && record) return { status: 'invalid' as const };
+        if (
+            family.kind === 'family' &&
+            (!record ||
+                !(await checkShareRecord(tx, {
+                    groupId: family.groupId,
+                    workspaceId: input.workspaceId,
+                    nodeId: input.nodeId,
+                    grantee: `link:${input.id}`,
+                    role: 'viewer',
+                    granterUserId: input.granterUserId,
+                    record,
+                })))
+        )
+            return { status: 'invalid' as const };
         // The workspace lock a rotation batch takes too: in a personal workspace as well, a link
         // made on one device and a rotation applied on another are ordered, never interleaved.
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.granterUserId);
@@ -4599,8 +4882,33 @@ export async function createLink(input: CreateLink) {
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
         const moved = await versionMoved(tx, input.nodeId, input.expectedVersionId);
         if (moved) return moved;
-        const { expectedVersionId: _expected, ...values } = input;
-        const [row] = await tx.insert(driveLinks).values(values).onConflictDoNothing().returning();
+        // Counted under the workspace's lock (nextChangeSeq above): every link not stopped, one past
+        // its end date too, since a key change carries it and its end date may still be moved.
+        const live = await tx.$count(
+            driveLinks,
+            and(
+                family.kind === 'family' && chain.node.parent_id === null
+                    ? inArray(driveLinks.nodeId, topFolders(tx, family.groupId))
+                    : eq(driveLinks.nodeId, input.nodeId),
+                isNull(driveLinks.revokedAt),
+            ),
+        );
+        if (live >= MAX_LINKS_PER_NODE) return { status: 'too-many-links' as const };
+        const [row] = await tx
+            .insert(driveLinks)
+            .values({
+                ...link,
+                ...(family.kind === 'family' && record
+                    ? {
+                          sharedBy: input.granterUserId,
+                          record: record.statement,
+                          recordSignature: record.signature,
+                          recordMlDsaKey: record.mlDsaKey,
+                      }
+                    : {}),
+            })
+            .onConflictDoNothing()
+            .returning();
         if (!row) return { status: 'conflict' as const };
         await sealedOnNode(tx, input.nodeId, changeSeq);
         return { status: 'ok' as const, link: row };
@@ -4620,6 +4928,10 @@ const linkColumns = {
     lastUsedAt: driveLinks.lastUsedAt,
     createdAt: driveLinks.createdAt,
     revokedAt: driveLinks.revokedAt,
+    sharedById: driveLinks.sharedBy,
+    record: driveLinks.record,
+    recordSignature: driveLinks.recordSignature,
+    recordMlDsaKey: driveLinks.recordMlDsaKey,
 };
 
 /* The owner's view of a node's links: live ones, never the token, which was shown once. */
@@ -4642,7 +4954,14 @@ export async function listLinksByGranter(userId: string) {
         const rows = await tx
             .select(linkColumns)
             .from(driveLinks)
-            .where(and(eq(driveLinks.granterUserId, userId), isNull(driveLinks.revokedAt)))
+            .where(
+                and(
+                    sql`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId}) = ${userId}`,
+                    isNull(driveLinks.revokedAt),
+                    // A family link outlives a maker who left, but its use is no longer theirs to see.
+                    grantedByMember(userId, driveLinks.workspaceId),
+                ),
+            )
             .orderBy(desc(driveLinks.createdAt));
         const nodes = await reachableNodes(tx, [...new Set(rows.map((row) => row.nodeId))]);
         return rows.flatMap((row) => {
@@ -4668,13 +4987,31 @@ export async function updateLink(input: {
         secretEnvelope?: Buffer;
     };
     expiresAt?: Date | null;
+    /* Who asks: in a family folder, the link's maker or a manager (docs/family-sharing-design.md 4). */
+    userId: string;
 }) {
     return db.transaction(async (tx) => {
-        if (await inGroupArea(tx, input.workspaceId)) return familySharing;
-        // A new seal takes the workspace lock first, as a revocation and a rotation batch do.
-        const changeSeq = input.seal ? await nextChangeSeq(tx, input.workspaceId) : null;
+        // In a family folder, the setting as the latest member list has it, read under the lock
+        // every roster write takes (family-shares.ts familyOf), and before the workspace's lock,
+        // in the order a roster takes them.
+        if ((await familySharing(tx, input.workspaceId, input.userId)).kind === 'refused')
+            return familySharingRefused;
+        /*
+         * The workspace lock first, as a revocation and a rotation batch take it, with the writer's
+         * standing checked under it as createLink checks it: a member a manager paused (a hold) or
+         * who left changes neither a link's password nor its expiry. Ending one stays theirs
+         * (revokeLink).
+         */
+        const drawn = await nextChangeSeq(tx, input.workspaceId, input.userId);
+        const changeSeq = input.seal ? drawn : null;
         const [link] = await tx
-            .select({ id: driveLinks.id, nodeId: driveLinks.nodeId })
+            .select({
+                id: driveLinks.id,
+                nodeId: driveLinks.nodeId,
+                sharedBy: driveLinks.sharedBy,
+                granterUserId: driveLinks.granterUserId,
+                recorded: sql<boolean>`${driveLinks.record} is not null`,
+            })
             .from(driveLinks)
             .where(
                 and(
@@ -4685,6 +5022,12 @@ export async function updateLink(input: {
             )
             .for('update');
         if (!link) return { status: 'not-found' as const };
+        // A family link from before records takes no new seal or expiry; one with a record keeps
+        // its password and expiry as a link in My files does, changed by its maker or a manager.
+        if ((await inGroupArea(tx, input.workspaceId)) && !link.recorded)
+            return familySharingRefused;
+        if (!(await mayEnd(tx, input.workspaceId, input.userId, link.sharedBy, link.granterUserId)))
+            return { status: 'forbidden' as const };
         const chain = await walk(tx, link.nodeId);
         if (!chain || chain.purged) return { status: 'not-found' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
@@ -4703,11 +5046,25 @@ export async function updateLink(input: {
     });
 }
 
-/* A link stopped; in a group area the area is due for rotation (revokeShare). */
-export async function revokeLink(workspaceId: string, linkId: string) {
+/* A link stopped, by whom revokeShare says may; a family link from before records marks the area due. */
+export async function revokeLink(workspaceId: string, linkId: string, userId: string) {
     return db.transaction(async (tx) => {
         const workspace = await lockForRevocation(tx, workspaceId);
         if (!workspace) return null;
+        const [link] = await tx
+            .select({
+                sharedBy: driveLinks.sharedBy,
+                granterUserId: driveLinks.granterUserId,
+                recorded: sql<boolean>`${driveLinks.record} is not null`,
+                revokedAt: driveLinks.revokedAt,
+            })
+            .from(driveLinks)
+            .where(and(eq(driveLinks.id, linkId), eq(driveLinks.workspaceId, workspaceId)))
+            .for('update');
+        if (!link) return null;
+        if (!(await mayEnd(tx, workspaceId, userId, link.sharedBy, link.granterUserId)))
+            return 'forbidden' as const;
+        if (link.revokedAt) return 'ended' as const;
         const [row] = await tx
             .update(driveLinks)
             .set({ revokedAt: new Date() })
@@ -4719,7 +5076,8 @@ export async function revokeLink(workspaceId: string, linkId: string) {
                 ),
             )
             .returning({ id: driveLinks.id, nodeId: driveLinks.nodeId });
-        if (row) await rotationDueAfterRevocation(tx, workspace, workspaceId);
+        if (row && !link.recorded) await rotationDueAfterRevocation(tx, workspace, workspaceId);
+        if (row && link.recorded) await rekeyDue(tx, [{ workspaceId, nodeId: row.nodeId }]);
         return row ?? null;
     });
 }
@@ -4814,6 +5172,9 @@ export async function authorizeLinkVersions(tokenHash: Buffer, versionIds: strin
 /* Change feeds                                                               */
 /* ------------------------------------------------------------------------- */
 
+/* Every read of a page of a feed sees the same moment. It locks nothing and never has to retry. */
+const FEED_SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
+
 export type Change =
     | { kind: 'node'; changeSeq: number; node: NodeRow & { currentVersion: VersionRow | null } }
     | { kind: 'tombstone'; changeSeq: number; nodeId: string; parentId: string | null }
@@ -4821,56 +5182,67 @@ export type Change =
 
 /*
  * Nodes changed since a cursor, in order, tombstones included; the cursor is
- * the last sequence examined. A node without a sequence is invisible here. The
- * page ends after any row, which is sound only because no two rows of a
- * workspace share a sequence (every write takes one per node it changes, and
- * drive_nodes_change_idx is unique): a page ending between two that did would
- * have the next one, asking for what follows, skip the other.
+ * the last sequence examined. On the last page that is the workspace's own: the
+ * newest change of all can be a deletion whose tombstone has been dropped, and
+ * a device left below it would be told to start over at every sync. A node
+ * without a sequence is invisible here. The page ends after any row, which is
+ * sound only because no two rows of a workspace share a sequence (every write
+ * takes one per node it changes, and drive_nodes_change_idx is unique): a page
+ * ending between two that did would have the next one, asking for what follows,
+ * skip the other.
+ *
+ * All of it is read from one snapshot (FEED_SNAPSHOT). A tombstone dropped
+ * between reading the workspace and its nodes would be in neither: not on the
+ * page, and not what `resync` was judged by.
  */
 export async function listChanges(input: { workspaceId: string; since: number; limit?: number }) {
     const limit = Math.min(input.limit ?? 200, 500);
-    // A cursor older than the newest dropped tombstone may have missed a deletion:
-    // the client must start over. A cursor of zero is starting over already.
-    const [workspace] = await db
-        .select({ dropped: workspaces.tombstonesDroppedThrough })
-        .from(workspaces)
-        .where(eq(workspaces.id, input.workspaceId));
-    const resync = input.since > 0 && input.since < (workspace?.dropped ?? 0);
-    const ids = await db
-        .select({ id: driveNodes.id, changeSeq: driveNodes.changeSeq })
-        .from(driveNodes)
-        .where(
-            and(
-                eq(driveNodes.workspaceId, input.workspaceId),
-                sql`${driveNodes.changeSeq} > ${input.since}`,
-            ),
-        )
-        .orderBy(asc(driveNodes.changeSeq))
-        .limit(limit + 1);
-    const page = ids.slice(0, limit);
-    const nodes = await db.transaction((tx) =>
-        selectNodes(
+    return db.transaction(async (tx) => {
+        // A cursor older than the newest dropped tombstone may have missed a deletion:
+        // the client must start over. A cursor of zero is starting over already.
+        const [workspace] = await tx
+            .select({
+                changeSeq: workspaces.changeSeq,
+                dropped: workspaces.tombstonesDroppedThrough,
+            })
+            .from(workspaces)
+            .where(eq(workspaces.id, input.workspaceId));
+        const ids = await tx
+            .select({ id: driveNodes.id, changeSeq: driveNodes.changeSeq })
+            .from(driveNodes)
+            .where(
+                and(
+                    eq(driveNodes.workspaceId, input.workspaceId),
+                    sql`${driveNodes.changeSeq} > ${input.since}`,
+                ),
+            )
+            .orderBy(asc(driveNodes.changeSeq))
+            .limit(limit + 1);
+        const page = ids.slice(0, limit);
+        const nodes = await selectNodes(
             tx,
             page.map((row) => row.id),
-        ),
-    );
-    const changes: Change[] = page.map((row) => {
-        const node = nodes.find((n) => n.id === row.id)!;
-        return node.keyEnvelope
-            ? { kind: 'node', changeSeq: row.changeSeq!, node }
-            : {
-                  kind: 'tombstone',
-                  changeSeq: row.changeSeq!,
-                  nodeId: node.id,
-                  parentId: node.parentId,
-              };
-    });
-    return {
-        changes,
-        nextCursor: page.at(-1)?.changeSeq ?? input.since,
-        hasMore: ids.length > limit,
-        resync,
-    };
+        );
+        const changes: Change[] = page.map((row) => {
+            const node = nodes.find((n) => n.id === row.id)!;
+            return node.keyEnvelope
+                ? { kind: 'node', changeSeq: row.changeSeq!, node }
+                : {
+                      kind: 'tombstone',
+                      changeSeq: row.changeSeq!,
+                      nodeId: node.id,
+                      parentId: node.parentId,
+                  };
+        });
+        const hasMore = ids.length > limit;
+        const examined = page.at(-1)?.changeSeq ?? input.since;
+        return {
+            changes,
+            nextCursor: hasMore ? examined : Math.max(examined, workspace?.changeSeq ?? 0),
+            hasMore,
+            resync: input.since > 0 && input.since < (workspace?.dropped ?? 0),
+        };
+    }, FEED_SNAPSHOT);
 }
 
 /* A change as a grantee sees it: in order, but without the owner's sequence numbers. */
@@ -4925,7 +5297,7 @@ export async function listShareChanges(input: {
     }
     const limit = Math.min(input.limit ?? 200, 500);
     const scanned = await db.transaction(async (tx) => {
-        // Read before the scan: every change at or below it has committed (see nextChangeSeq).
+        // Every change at or below its sequence is in this snapshot (see nextChangeSeq).
         const [workspace] = await tx
             .select({
                 changeSeq: workspaces.changeSeq,
@@ -4981,8 +5353,6 @@ export async function listShareChanges(input: {
                 break;
             }
         }
-        // Everything up to the sequence read first has been seen once the scan ran dry.
-        if (exhausted) position = Math.max(position, workspace?.changeSeq ?? 0);
         const [more] = exhausted
             ? []
             : await tx
@@ -4995,6 +5365,9 @@ export async function listShareChanges(input: {
                       ),
                   )
                   .limit(1);
+        // Everything up to the sequence read first has been seen once nothing is left, also when
+        // the page filled on the last change of all (see listChanges).
+        if (!more) position = Math.max(position, workspace?.changeSeq ?? 0);
         const nodeIds = kept.flatMap((entry) =>
             entry.change.kind === 'node' && 'nodeId' in entry.change ? [entry.change.nodeId] : [],
         );
@@ -5027,7 +5400,7 @@ export async function listShareChanges(input: {
             hasMore: more !== undefined,
             resync: since > 0 && since < (workspace?.dropped ?? 0),
         };
-    });
+    }, FEED_SNAPSHOT);
     return {
         status: 'ok' as const,
         changes: scanned.changes,

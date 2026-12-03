@@ -127,7 +127,13 @@ export type WorkspaceView = {
 /* ------------------------------------------------------------------------- */
 
 /* `id` is served since 1c; servers before it sent only the node and the target. */
-export type RotationView = { id?: string; nodeId: string; targetEpoch: number };
+export type RotationView = {
+    id?: string;
+    nodeId: string;
+    targetEpoch: number;
+    /* In a family folder's view (route 25): who started it, null for a roster's own. */
+    startedBy?: string | null;
+};
 
 /* ------------------------------------------------------------------------- */
 /* Change feeds                                                               */
@@ -193,14 +199,35 @@ export type RotationWorkNode = NodeView & {
         /* The origin an earlier rotation kept, which this one carries. */
         rekey?: RekeyView | null;
     }[];
-    /* Each live share with the grantee's served identity, for the owner's pin check before re-sealing. */
-    shares: { id: string; granteeUserId: string; grantee: ServedIdentity }[];
+    /*
+     * Each live share with the grantee's served identity, for the owner's pin check before
+     * re-sealing; in a family folder, with the record its maker signed (null for none), which
+     * the walk checks instead (docs/family-sharing-design.md 3).
+     */
+    shares: {
+        id: string;
+        granteeUserId: string;
+        grantee: ServedIdentity;
+        record?: ShareRecordView | null;
+    }[];
     links: {
         id: string;
         hasPassword: boolean;
         secretEnvelope: string | null;
         kdfVersion: number;
+        record?: ShareRecordView | null;
     }[];
+};
+/* A family share's or link's record as stored beside it: the statement, its signature and the maker's ML-DSA key, Base64url. */
+/* Who can open each item of a workspace beyond its members (GET /drive/workspaces/:id/grants). */
+export type WorkspaceGrants = {
+    shares: { nodeId: string; grantee: { id: string; name: string } }[];
+    links: { nodeId: string; expiresAt: string | null }[];
+};
+export type ShareRecordView = {
+    statement: string;
+    signature: string;
+    granterMlDsaPublicKey: string;
 };
 export type RotationWork = {
     rotation: RotationView;
@@ -225,7 +252,7 @@ export type RotateNodeWire = {
         /* A legacy re-seal meant to drop the origin the record carries (it did not bind, or names nobody). */
         metadataDropOrigin?: boolean;
         versions: RotatedVersionWire[];
-        shares: { id: string; shareEnvelope: string }[];
+        shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
         links: { id: string; linkEnvelope: string; secretEnvelope: string }[];
         unsealableLinks: string[];
     } | null;
@@ -417,6 +444,12 @@ export type ShareView = {
      */
     suite: 1 | 2 | 3 | 4;
     grantee: { id: string; name: string; email: string };
+    /* In a family folder: who made the share (it outlives them), or null. */
+    sharedById?: string | null;
+    /* In a family folder: the SHA-256 of its record, as the folder's list holds it. */
+    recordDigest?: string | null;
+    /* In a family folder, the record itself: what a client takes it off the folder's list by. */
+    record?: ShareRecordView | null;
 };
 /* The grantee's identity as the server serves it, for the owner to check against a pin. */
 /*
@@ -450,6 +483,17 @@ export type SharedWithMeView = {
     /* The granter's current identity: the Ed25519 and ML-DSA keys a suite 4 share is checked against. */
     granter: { id: string; name: string; email: string } & ServedIdentity;
     node: NodeView;
+    /*
+     * A share from a family folder (docs/family-sharing-design.md 5): the family's name, who
+     * made the share (null when their account is gone) with the identity its record is checked
+     * under, and the record. A key change seals the share again under a manager's keys
+     * (`granter`); the record still says who shared it, and with whom.
+     */
+    family?: {
+        name: string;
+        sharedBy: ({ id: string; name: string; email: string } & ServedIdentity) | null;
+        record: ShareRecordView;
+    } | null;
 };
 
 export type LinkView = {
@@ -464,6 +508,11 @@ export type LinkView = {
     useCount: number;
     lastUsedAt: string | null;
     createdAt: string;
+    /* In a family folder: who made the link, or null. */
+    sharedById?: string | null;
+    recordDigest?: string | null;
+    /* In a family folder, the record itself: what a client takes it off the folder's list by. */
+    record?: ShareRecordView | null;
 };
 /* What a visitor holding the token receives; the fragment secret opens the envelope on their device. */
 export type OpenedLink = {
@@ -623,6 +672,19 @@ export interface DriveApi {
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;
     /*
+     * Removes a copy this device made and didn't share, only while `versionId`, the version it
+     * saved, is the copy's only one, nobody has a share or link on it, and it is still in the folder
+     * and at the metadata version it was created with (409 `stale` otherwise).
+     * Its own route (`/nodes/:id/while-only/:versionId`): a server from before has none, and
+     * nothing falls back to the plain trash and purge.
+     */
+    removeUnsharedCopy(
+        workspaceId: string,
+        nodeId: string,
+        versionId: string,
+        created: { parentId: string; metadataVersion: number },
+    ): Promise<{ removed: 'deleted' | 'trashed' }>;
+    /*
      * `whileCurrent`: only while that version is the file's current one (409 `stale` otherwise), on
      * its own route (`/versions/:id/beneath/:currentId`), which a server from before answers 404.
      */
@@ -639,6 +701,8 @@ export interface DriveApi {
             role: ShareRole;
             keyEpoch: number;
             shareEnvelope: string;
+            /* In a family folder, the record its maker signed. */
+            record?: ShareRecordView;
         },
     ): Promise<{ share: ShareView }>;
     /*
@@ -655,6 +719,8 @@ export interface DriveApi {
             role: ShareRole;
             keyEpoch: number;
             shareEnvelope: string;
+            /* In a family folder, the record its maker signed. */
+            record?: ShareRecordView;
         },
     ): Promise<{ share: ShareView }>;
     nodeShares(workspaceId: string, nodeId: string): Promise<{ shares: ShareView[] }>;
@@ -679,6 +745,7 @@ export interface DriveApi {
             secretEnvelope: string;
             hasPassword: boolean;
             expiresAt: string | null;
+            record?: ShareRecordView;
         },
     ): Promise<{ link: LinkView }>;
     /* The same link, for one version of a file, as shareVersion. */
@@ -696,6 +763,7 @@ export interface DriveApi {
             secretEnvelope: string;
             hasPassword: boolean;
             expiresAt: string | null;
+            record?: ShareRecordView;
         },
     ): Promise<{ link: LinkView }>;
     updateLink(
@@ -725,6 +793,10 @@ export interface DriveApi {
     shareChanges(shareId: string, cursor?: string): Promise<ShareChangeFeed>;
     /* Rotation: start (or learn of the one running), fetch a batch of work, apply it. */
     startRotation(workspaceId: string, nodeId: string): Promise<{ rotation: RotationView }>;
+    /* A family folder's items whose share or link ended and that still need new keys. */
+    rekeysDue(workspaceId: string): Promise<{ nodes: { nodeId: string }[] }>;
+    /* Every live share (to whom) and link (its end date) in a workspace, by item. */
+    workspaceGrants(workspaceId: string): Promise<WorkspaceGrants>;
     rotationWork(workspaceId: string, nodeId: string, after?: string | null): Promise<RotationWork>;
     rotateNodes(
         workspaceId: string,

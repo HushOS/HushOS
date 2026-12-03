@@ -12,8 +12,11 @@ import Foundation
 public enum FolderPlace: Sendable, Equatable, Hashable {
     /* In My files. */
     case mine
-    /* In a family folder, with what this device may do there now. */
-    case family(FamilyAccess)
+    /*
+     * In a family folder, with what this device may do there now. `mayShare`: the family's sharing setting allows this
+     * person (docs/family-sharing-design.md 1, `AcceptedRosters.mayShare`); off, or not known, shares nothing.
+     */
+    case family(FamilyAccess, mayShare: Bool = false)
     /*
      * Shared with this person by someone else. `editor`: an editor's share (the widest role this
      * account holds in that drive). `toolsBeside`: the nearest share above the item's own folder is
@@ -69,6 +72,17 @@ public struct FolderCapabilities: Sendable, Equatable {
      * else's folder is in its owner's Trash, never this person's.
      */
     public let restore: Bool
+    /*
+     * Who can open it, as a list's line and Info say it: one's own grants, or, in a family folder, the family's and its
+     * items' (read by any member whatever the sharing setting). Not in a folder shared with this person: others' grants.
+     */
+    public let whoCanOpen: Bool
+
+    /*
+     * Remove location and camera details, by replacing the file and deleting its earlier versions: where this device may
+     * change it and its versions now. Not in a family folder while a key change is on its way there (`editTools`).
+     */
+    public var replaceOriginal: Bool { change && versions && editTools }
 
     /* Select, for the selection bar: offered while anything it holds may be copied or changed. */
     public var select: Bool { copy || change }
@@ -90,13 +104,13 @@ public struct FolderCapabilities: Sendable, Equatable {
             saveCopy = false
             report = false
             restore = true
-        case .family(let access):
+            whoCanOpen = true
+        case .family(let access, let mayShare):
             versions = true
             // Copy stays within the place it is in; a family folder takes a paste only while this device may write there.
             copy = access.writes
-            // Not on iOS yet: a kept copy outlives the family's checks (Offline.forgetUnshared and the kept-folder sync treat
-            // every workspace but one's own as a share's) and the vault refuses it (Vault.keepDownloaded, planKeep).
-            keepOffline = false
+            // Read-only folders too: a kept copy is the family's, comes down through it alone and goes with it (FamilyKeeps).
+            keepOffline = true
             change = access.writes
             upload = access.writes
             newFolder = access == .writable
@@ -104,15 +118,18 @@ public struct FolderCapabilities: Sendable, Equatable {
             // The family folder's own tag list, sealed under its area key: a key change re-seals it with the member list,
             // not folder by folder, so a walk still on its way doesn't hold it up (as colour). Read-only: shown, not changed.
             tags = access.writes
-            // Family sharing: later, by the family's managers.
-            share = false
+            // Sharing: as the family's managers allow this person, and only where a share's record can be signed now
+            // (the folder writable here, no key change waiting: the core refuses either).
+            share = mayShare && access == .writable
             saveCopy = false
             report = false
             // Putting back or deleting forever is a write like any other: only where this device may (a key change holds up neither).
             restore = access.writes
+            whoCanOpen = true
         case .unknown:
             (versions, copy, keepOffline, change, upload, newFolder) = (false, false, false, false, false, false)
             (editTools, tags, share, saveCopy, report, restore) = (false, false, false, false, false, false)
+            whoCanOpen = false
         case .shared(let editor, let toolsBeside):
             // Earlier versions are an editor's to see; tools need an editor's share on a folder above.
             versions = editor
@@ -127,6 +144,7 @@ public struct FolderCapabilities: Sendable, Equatable {
             saveCopy = true
             report = true
             restore = false
+            whoCanOpen = false
         }
     }
 
@@ -148,10 +166,11 @@ public struct FolderCapabilities: Sendable, Equatable {
     }
 
     private init(open: Bool, info: Bool, versions: Bool, copy: Bool, keepOffline: Bool, change: Bool, upload: Bool, newFolder: Bool,
-                 editTools: Bool, tags: Bool, share: Bool, saveCopy: Bool, report: Bool, restore: Bool) {
+                 editTools: Bool, tags: Bool, share: Bool, saveCopy: Bool, report: Bool, restore: Bool, whoCanOpen: Bool) {
         (self.open, self.info, self.versions, self.copy, self.keepOffline, self.change) = (open, info, versions, copy, keepOffline, change)
         (self.upload, self.newFolder, self.editTools, self.tags, self.share, self.saveCopy, self.report) = (upload, newFolder, editTools, tags, share, saveCopy, report)
         self.restore = restore
+        self.whoCanOpen = whoCanOpen
     }
 
     private func meet(_ other: FolderCapabilities) -> FolderCapabilities {
@@ -159,7 +178,7 @@ public struct FolderCapabilities: Sendable, Equatable {
                            keepOffline: keepOffline && other.keepOffline, change: change && other.change, upload: upload && other.upload,
                            newFolder: newFolder && other.newFolder, editTools: editTools && other.editTools, tags: tags && other.tags,
                            share: share && other.share, saveCopy: saveCopy && other.saveCopy, report: report && other.report,
-                           restore: restore && other.restore)
+                           restore: restore && other.restore, whoCanOpen: whoCanOpen && other.whoCanOpen)
     }
 }
 

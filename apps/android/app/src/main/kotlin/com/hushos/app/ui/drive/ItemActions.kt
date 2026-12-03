@@ -177,14 +177,13 @@ fun receivedVia(model: DriveViewModel, state: DriveState, item: Opened): Vault.S
 /* The second line under an item's name in its sheet: who can open it, in the row's words, or who shared it. */
 fun sheetLine(model: DriveViewModel, state: DriveState, item: Opened): String {
     receivedVia(model, state, item)?.let { mount ->
-        val from = mount.share.granterName.ifEmpty { mount.share.granterEmail }.split(' ').first()
-        return "From $from · ${if (mount.share.role == "editor") "can edit" else "can view"}"
+        return "${com.hushos.app.data.families.receivedFrom(mount.share)} · ${if (mount.share.role == "editor") "can edit" else "can view"}"
     }
     // Shared, here or through a folder above: everyone, as Info says it. The row's short form
     // ("Anyone with the link", "Same as folder") leaves out the people a link sits beside.
     val who = whoCanOpen(model, state, item)
         ?: return listOfNotNull(whenText(item.modifiedMillis), item.size?.let { formatBytes(it) }).joinToString(" · ")
-    if (who == WhoCanOpen.OnlyYou) return who.label()
+    if (who == WhoCanOpen.OnlyYou || who is WhoCanOpen.Family) return who.label()
     return whoCanOpenSentence(model, state, item) ?: who.label()
 }
 
@@ -252,26 +251,27 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
             }
             if (can.share) SheetRow("Share", Icons.Outlined.PersonAdd) { sheet = ItemSheet.SHARE }
             if (can.open && !item.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { sheet = ItemSheet.SEND }
-            // The phone copy: keep it, watch it come down (and stop it), or remove it. A folder keeps everything in it,
-            // so only folders in this account's drive (a job of the queue's) offer it.
+            // The phone copy: keep it, watch it come down (and stop it), or remove it. A folder keeps everything in it.
             if (can.keepOffline) run {
                 val fetching = (state.queued + state.transfers).firstOrNull { it.kind == "keep" && it.node == item.id && !it.done }
                 // A file that came with a kept folder goes with that folder, not on its own.
-                val failure = if (item.isFolder) null else state.keepFailures.firstOrNull { it.fileId == item.id }
-                val keptWith = if (item.isFolder) null else state.keptFolders.firstOrNull { folder -> folder.id == failure?.folderId || state.offline.any { it.id == item.id && it.via == folder.id } }
+                val key = model.keepKey(item)
+                val mine = state.offline.firstOrNull(key::names)
+                val failure = if (item.isFolder) null else state.keepFailures.firstOrNull(key::failed)
+                val keptWith = if (item.isFolder) null else state.keptFolders.firstOrNull { folder -> (failure != null && folder.key.brought(failure)) || (mine != null && folder.key.brought(mine)) }
                     ?: model.keptFolderOf(item, state)
                 // A subfolder of a kept folder is kept with it, as its files are.
-                val arrived = item.isFolder || state.offline.any { it.id == item.id }
+                val arrived = item.isFolder || mine != null
                 when {
                     keptWith != null -> {
                         // The rest of the folder is kept; this one says why and can go again now.
                         if (failure != null) {
                             SheetRow("Couldn’t be kept: ${failure.reason}", Icons.Outlined.ErrorOutline, enabled = false) {}
-                            SheetRow("Retry", Icons.Outlined.Refresh) { model.retryKept(keptWith.id); dismiss() }
+                            SheetRow("Retry", Icons.Outlined.Refresh) { model.retryKept(keptWith); dismiss() }
                         } else if (arrived) SheetRow("Kept with “${keptWith.name}”", Icons.Outlined.Smartphone, enabled = false) {}
                         else SheetRow("Keeping with “${keptWith.name}”…", Icons.Outlined.DownloadForOffline, enabled = false) {}
                         SheetRow("Remove “${keptWith.name}” from this phone", Icons.Outlined.RemoveCircleOutline) {
-                            model.forgetKeptFolder(keptWith.id); model.notify("Removed “${keptWith.name}” from this phone. It’s still in HushOS."); dismiss()
+                            model.forgetKeptFolder(keptWith); model.notify("Removed “${keptWith.name}” from this phone. It’s still in HushOS."); dismiss()
                         }
                     }
                     fetching != null -> {
@@ -279,10 +279,10 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                             leading = { CircularProgressIndicator(progress = { fetching.fraction }, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp) }) {}
                         fetching.cancel?.let { cancel -> SheetRow("Stop downloading", Icons.Outlined.StopCircle) { cancel(); dismiss() } }
                     }
-                    item.isFolder && state.keptFolders.any { it.id == item.id } -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
+                    item.isFolder && state.keptFolders.any(key::names) -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
                         model.setKeptDownloaded(item, false); model.notify("Removed “${item.name}” from this phone. It’s still in HushOS."); dismiss()
                     }
-                    !item.isFolder && Offline.isKept(context, item.id) -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
+                    mine != null -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
                         // The file stays in HushOS, so this acts at once and says so.
                         model.setKeptDownloaded(item, false); model.notify("Removed from this phone. It’s still in HushOS."); dismiss()
                     }
@@ -835,7 +835,28 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
             SheetDivider()
             // Who can open it, in words (never "Same as folder"), once it is known; it opens the share sheet.
             // Who can open it, as a whole sentence with you first; it opens the share sheet.
-            if (familyName != null) Fact("Who can open", "Everyone in $familyName can open it.")
+            if (familyName != null) {
+                // The family, and everyone outside it the item (or a folder above it) is shared with, for every member to see.
+                // Said only once everyone is known: never the family alone while a share or link couldn't be read.
+                var who by remember(item.id) { mutableStateOf<com.hushos.app.ui.sharing.FamilyWho>(com.hushos.app.ui.sharing.FamilyWho.Loading) }
+                var tries by remember(item.id) { mutableStateOf(0) }
+                LaunchedEffect(item.id, item.node.keyEpoch, tries) {
+                    who = com.hushos.app.ui.sharing.familyWho(familyName, model.familyGrants(item), item.id, java.time.Instant.now())
+                }
+                when (val shown = who) {
+                    com.hushos.app.ui.sharing.FamilyWho.Loading -> {}
+                    is com.hushos.app.ui.sharing.FamilyWho.Lines -> Fact("Who can open", shown.lines.joinToString("\n"), onClick = if (can.share) onShare else null)
+                    com.hushos.app.ui.sharing.FamilyWho.Incomplete -> Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = AlpineSpace.S4, end = AlpineSpace.S2),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(vertical = AlpineSpace.S2)) {
+                            Text("Who can open", style = MaterialTheme.typography.bodyLarge)
+                            Text(com.hushos.app.ui.sharing.WHO_INCOMPLETE, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                        }
+                        androidx.compose.material3.TextButton(onClick = { who = com.hushos.app.ui.sharing.FamilyWho.Loading; tries++ },
+                            modifier = Modifier.heightIn(min = 44.dp)) { Text("Try again") }
+                    }
+                }
+            }
             else whoCanOpenSentence(model, state, item)?.let { who -> Fact("Who can open", who, onClick = if (can.share) onShare else null) }
             // A family folder's tags show wherever it opens; only where this phone may write there do they change.
             val tags = state.tagsOf(item)

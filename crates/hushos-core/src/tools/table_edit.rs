@@ -20,7 +20,7 @@
 use std::sync::{Mutex, MutexGuard};
 
 use super::text_edit::{
-    decoded_as_is, encode_in, text_open, LineEnding, TextFormat, TextOpened, TEXT_EDIT_LIMIT,
+    decoded_as_is, encode_in, text_open, LineEnding, TextEncoding, TextFormat, TextOpened, TEXT_EDIT_LIMIT,
 };
 
 /// Above this many rows the Table tab is unavailable and the Text tab edits the file.
@@ -742,6 +742,12 @@ struct Doc {
     quote: u8,
 }
 
+/* How the session writes the file a table is: what a save's size is worked out from. */
+struct Written<'a> {
+    format: TextFormat,
+    dialect: &'a TableDialect,
+}
+
 impl Doc {
     fn new(text: String, delimiter: u8, quote: u8) -> Self {
         let parsed = parse(text.as_bytes(), delimiter, quote, None);
@@ -870,13 +876,74 @@ impl Doc {
         self.apply(vec![edit])
     }
 
-    /* Blank lines are left alone by column edits: they hold no cells to move. */
+    /* The same for a move, which may give the text it started from (a blank row past a blank one): no change. */
+    fn apply_changed(&mut self, edits: Vec<(usize, usize, String)>) -> Option<TableChange> {
+        let edits =
+            edits.into_iter().filter(|(from, to, insert)| self.text[*from..*to] != **insert).collect();
+        self.apply(edits)
+    }
+
+    /*
+     * What a move of rows adds: the quote never closed of the last row moved past, and the `""` a
+     * blank row is written as where it ends a text with no final newline.
+     */
+    fn row_move_adds(&self, from: usize, to: usize) -> (String, String) {
+        let records = &self.parsed.records;
+        let last = records[from.max(to)];
+        // The row that is the last of these after the move.
+        let bottom = records[if from < to { from } else { from - 1 }];
+        let blank = last.next == last.end && bottom.start == bottom.end;
+        (self.closing(last.end), if blank { self.empty_cell() } else { String::new() })
+    }
+
+    /*
+     * Whether row `from` can be moved to `to`: not when the file a save then writes is one the editor
+     * wouldn't open again. A move adds three characters at most, but a file whose breaks were mixed
+     * is written with one kind from its first edit on.
+     */
+    fn row_move_fits(&self, from: u32, to: u32, file: Written) -> bool {
+        let (from, to) = (from as usize, to as usize);
+        let rows = self.parsed.records.len();
+        if from == to || from >= rows || to >= rows {
+            return true;
+        }
+        let (closing, kept) = self.row_move_adds(from, to);
+        self.fits((closing.len() + kept.len()) as u64, Some(file))
+    }
+
+    /*
+     * Row `from` moved so it is row `to`, its text verbatim: the rows between shift by one, every
+     * other row keeps its bytes. With no final newline none is added, whichever row is last after it;
+     * a blank row made the last one is written as `""`, where a blank line would be no row at all.
+     */
+    fn move_row(&mut self, from: u32, to: u32) -> Option<TableChange> {
+        let (from, to) = (from as usize, to as usize);
+        let records = &self.parsed.records;
+        if from == to || from >= records.len() || to >= records.len() {
+            return None;
+        }
+        let (first, last) = (records[from.min(to)], records[from.max(to)]);
+        let (closing, kept) = self.row_move_adds(from, to);
+        let rows = |a: usize, b: usize| &self.text[records[a].start..records[b].end];
+        let moved = rows(from, from);
+        let (above, below) =
+            if from < to { (rows(from + 1, to), moved) } else { (moved, rows(to, from - 1)) };
+        let end = if last.next > last.end { "\n" } else { "" };
+        let insert = format!("{above}{closing}\n{below}{kept}{end}");
+        self.apply_changed(vec![(first.start, last.next, insert)])
+    }
+
+    /*
+     * Blank lines are left alone by column edits: they hold no cells to move. Unless the table is
+     * nothing else: each is then its one empty cell, which a column is added beside.
+     */
     fn insert_column(&mut self, at: u32) -> Option<TableChange> {
         let at = at as usize;
         let delimiter = (self.delimiter as char).to_string();
         let mut edits = Vec::new();
+        let blank = self.text.bytes().all(|byte| byte == b'\n');
         for record in &self.parsed.records {
-            if record.end == record.start || record.count < at {
+            if (record.end == record.start && !blank) || record.count < at {
                 continue;
             }
             let position =
@@ -884,6 +951,140 @@ impl Doc {
             edits.push((position, position, self.closing(position) + &delimiter));
         }
         self.apply(edits)
+    }
+
+    /*
+     * What moving column `from` to `to` does to a row: how many bytes longer it gets (delimiters and
+     * a quote never closed, closed), worked out from where its cells are; nothing is written. Zero
+     * for a row the move doesn't touch. A value that lands past the row's end is the one that can
+     * make it much longer: every cell up to there is then written.
+     */
+    fn column_move_growth(&self, record: &Record, from: usize, to: usize) -> usize {
+        let count = record.count;
+        if count <= from.min(to) {
+            return 0;
+        }
+        let cells = &self.parsed.cells[record.first..record.first + count];
+        let last = cells[count - 1];
+        // The last cell's quote, closed when the cell is no longer the last.
+        let open = self.closing(last.end).len();
+        if from < to {
+            let moved = cells[from];
+            let past = if to >= count && moved.end > moved.start { to - count + 1 } else { 0 };
+            past + if from < count - 1 { open } else { 0 }
+        } else if from < count {
+            if from == count - 1 {
+                open
+            } else {
+                0
+            }
+        } else {
+            (last.end > last.start) as usize
+        }
+    }
+
+    /*
+     * Whether column `from` can be moved to `to`: not when that writes out so many short rows that the
+     * text is past TABLE_MAX_BYTES, nor, saved in the session's encoding and line breaks (`file`), a
+     * file the editor wouldn't open again. Worked out before anything of the move is made.
+     */
+    fn column_move_fits(&self, from: u32, to: u32, file: Option<Written>) -> bool {
+        let (from, to) = (from as usize, to as usize);
+        if from == to || from >= self.parsed.width || to >= self.parsed.width {
+            return true;
+        }
+        let growth: u64 =
+            self.parsed.records.iter().map(|record| self.column_move_growth(record, from, to) as u64).sum();
+        self.fits(growth, file)
+    }
+
+    /*
+     * Whether this text, `growth` ASCII characters longer, is within both limits. One no longer is as
+     * large as it was, but not its file where a save writes every break as CRLF, the LF ones too.
+     */
+    fn fits(&self, growth: u64, file: Option<Written>) -> bool {
+        let rewritten = file
+            .as_ref()
+            .is_some_and(|file| !file.dialect.breaks_kept && file.format.line_ending == LineEnding::Crlf);
+        if growth == 0 && !rewritten {
+            return true;
+        }
+        self.text.len() as u64 + growth <= TABLE_MAX_BYTES
+            && file.is_none_or(|file| self.saved_size(&file, growth) <= TEXT_EDIT_LIMIT)
+    }
+
+    /* The bytes a save writes (table_encode) of this text with `growth` ASCII characters more. */
+    fn saved_size(&self, file: &Written, growth: u64) -> u64 {
+        let breaks = self.text.bytes().filter(|byte| *byte == b'\n').count() as u64;
+        let ended = self.parsed.records.iter().filter(|record| record.next > record.end).count() as u64;
+        let written = |ending: LineEnding, count: u64| if ending == LineEnding::Crlf { count } else { 0 };
+        // Each break written as CRLF is a character more: a row's and a cell's own, or the file's one way.
+        let returns = if file.dialect.breaks_kept {
+            written(file.dialect.record_break, ended) + written(file.dialect.cell_break, breaks - ended)
+        } else {
+            written(file.format.line_ending, breaks)
+        };
+        let added = growth + returns;
+        match file.format.encoding {
+            TextEncoding::Utf8 => self.text.len() as u64 + added,
+            TextEncoding::Utf8Bom => 3 + self.text.len() as u64 + added,
+            TextEncoding::Utf16Le | TextEncoding::Utf16Be => 2 + (utf16_len(&self.text) as u64 + added) * 2,
+        }
+    }
+
+    /*
+     * Column `from` moved so it is column `to`, each cell's text verbatim. A row keeps the number of
+     * cells it has, the ones it is short of counting as empty: only where a value lands past its end
+     * is the row written out that far. So a row too short for both columns, and a blank line, keep
+     * their bytes.
+     */
+    fn move_column(&mut self, from: u32, to: u32) -> Option<TableChange> {
+        if !self.column_move_fits(from, to, None) {
+            return None;
+        }
+        let (from, to) = (from as usize, to as usize);
+        if from == to || from >= self.parsed.width || to >= self.parsed.width {
+            return None;
+        }
+        let delimiter = (self.delimiter as char).to_string();
+        let mut edits = Vec::new();
+        for record in &self.parsed.records {
+            let count = record.count;
+            if count <= from.min(to) {
+                continue;
+            }
+            let cells = &self.parsed.cells[record.first..record.first + count];
+            let (start, end) = (cells[from.min(to)].start, cells[from.max(to).min(count - 1)].end);
+            // A quote never closed ends the text: closed when its cell is no longer the last.
+            let closing = self.closing(end);
+            let insert = if from < to {
+                let moved = &self.text[cells[from].start..cells[from].end];
+                // The cells after it, up to where it goes or the row's end, as they are.
+                let passed = if from < count - 1 {
+                    format!("{}{closing}{delimiter}", &self.text[cells[from + 1].start..end])
+                } else {
+                    String::new()
+                };
+                // Past the row's end only a value is written, after the cells it is short of.
+                let past = if to >= count && !moved.is_empty() { to - count + 1 } else { 0 };
+                passed + &delimiter.repeat(past) + moved
+            } else if from < count {
+                let moved = &self.text[cells[from].start..cells[from].end];
+                format!("{moved}{closing}{delimiter}{}", &self.text[start..cells[from - 1].end])
+            } else {
+                // A cell the row doesn't have comes in empty, in the place of an empty last one if it has one.
+                let last = cells[count - 1];
+                if last.end > last.start {
+                    format!("{delimiter}{}", &self.text[start..end])
+                } else if count - 1 == to {
+                    String::new()
+                } else {
+                    format!("{delimiter}{}", &self.text[start..end - 1])
+                }
+            };
+            edits.push((start, end, insert));
+        }
+        self.apply_changed(edits)
     }
 
     fn remove_column(&mut self, column: u32) -> Option<TableChange> {
@@ -919,6 +1120,7 @@ impl Doc {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct TableDocument {
     doc: Mutex<Doc>,
+    dialect: TableDialect,
 }
 
 impl std::fmt::Debug for TableDocument {
@@ -940,7 +1142,7 @@ impl TableDocument {
     pub fn new(text: String, dialect: TableDialect) -> std::sync::Arc<Self> {
         let doc =
             Doc::new(line_feeds(&text), byte_of(&dialect.delimiter, b','), byte_of(&dialect.quote, b'"'));
-        std::sync::Arc::new(TableDocument { doc: Mutex::new(doc) })
+        std::sync::Arc::new(TableDocument { doc: Mutex::new(doc), dialect })
     }
 
     pub fn text(&self) -> String {
@@ -994,6 +1196,31 @@ impl TableDocument {
         self.doc().remove_row(row)
     }
 
+    /// Whether row `from` can be moved to `to`. Not when the file a save writes in the
+    /// session's `format` (and this table's line breaks) is one the editor wouldn't open
+    /// again. The app asks before it moves one, and says why not: `move_row` doesn't ask.
+    ///
+    /// ```
+    /// use hushos_core::{table_open, text_open, TableDocument, TextOpened};
+    /// let bytes = b"Name,Price\nApple,1\nPear,2\n".to_vec();
+    /// let TextOpened::Editable { format, text } = text_open(bytes.clone()) else { unreachable!() };
+    /// let opened = table_open("prices.csv".into(), None, bytes).unwrap();
+    /// let table = TableDocument::new(text, opened.dialect);
+    /// if table.row_move_fits(2, 1, format) {
+    ///     table.move_row(2, 1);
+    /// }
+    /// assert_eq!(table.text(), "Name,Price\nPear,2\nApple,1\n");
+    /// ```
+    pub fn row_move_fits(&self, from: u32, to: u32, format: TextFormat) -> bool {
+        self.doc().row_move_fits(from, to, Written { format, dialect: &self.dialect })
+    }
+
+    /// Row `from` moved so it is row `to`, its text verbatim, or `None` when that
+    /// changes nothing.
+    pub fn move_row(&self, from: u32, to: u32) -> Option<TableChange> {
+        self.doc().move_row(from, to)
+    }
+
     /// An empty column before column `at` (after the last for `columns`), in every
     /// row that reaches it.
     pub fn insert_column(&self, at: u32) -> Option<TableChange> {
@@ -1002,6 +1229,21 @@ impl TableDocument {
 
     pub fn remove_column(&self, column: u32) -> Option<TableChange> {
         self.doc().remove_column(column)
+    }
+
+    /// Whether column `from` can be moved to `to`. Not when so many short rows would be
+    /// written out for their values that the text is past the table's 8 MiB, or that the
+    /// file a save writes in the session's `format` (and this table's line breaks) is one
+    /// the editor wouldn't open again. The app asks before it moves one, and says why not.
+    pub fn column_move_fits(&self, from: u32, to: u32, format: TextFormat) -> bool {
+        self.doc().column_move_fits(from, to, Some(Written { format, dialect: &self.dialect }))
+    }
+
+    /// Column `from` moved so it is column `to`, each cell's text verbatim, or `None`
+    /// when that changes nothing (or its text is past 8 MiB, see `column_move_fits`). A row is
+    /// written out past its end only for a value that lands there.
+    pub fn move_column(&self, from: u32, to: u32) -> Option<TableChange> {
+        self.doc().move_column(from, to)
     }
 }
 

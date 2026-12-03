@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { appModule } from './helpers';
+import { appModule, rightClick } from './helpers';
 import {
     close,
     dialog,
@@ -11,14 +11,16 @@ import {
     row,
     slowListings,
 } from './editing';
+import { cell, choose, letterOf, menu, numberOf, save, tab, typeInto } from './editing-table';
 
 /*
  * Editing a CSV or TSV as a table (docs/editing-design.md section 1, "Tables: CSV and TSV"): a
  * file named as one opens on the Table tab over the same text as Text; a save keeps every cell the
  * person didn't touch byte for byte, the file's byte order mark, delimiter and each line break
  * (Excel's CRLF rows with an LF inside a quoted cell), quoting a changed cell only when it needs
- * it; rows and columns are added and removed; a formula-looking cell is warned of and never
- * rewritten; past 100,000 rows the Table tab is unavailable and Text edits the file. The other
+ * it; rows and columns are added and removed (editing-tables-move: added and moved in place); a
+ * formula-looking cell is warned of and never rewritten; past 100,000 rows the Table tab is
+ * unavailable and Text edits the file. The other
  * editing specs: editing-files, editing-preview, editing-conflicts and editing-access.
  */
 
@@ -44,31 +46,6 @@ test.afterAll(async () => {
     await page.context().close();
 });
 
-const tab = (p: Page, name: 'Table' | 'Text') =>
-    dialog(p).getByRole('button', { name, exact: true });
-/* A cell by its row and column as a person counts them (1 is the first; the row numbers aside). */
-const cell = (p: Page, rowAt: number, column: number) =>
-    grid(p).locator(`[aria-rowindex="${rowAt + 1}"] [aria-colindex="${column + 1}"]`);
-
-/* Types into a cell as a person does: select it, type (which opens its editor), Enter. */
-async function typeInto(p: Page, rowAt: number, column: number, text: string) {
-    await cell(p, rowAt, column).click();
-    await p.keyboard.type(text);
-    await p.keyboard.press('Enter');
-    await expect(p.getByRole('textbox', { name: 'Cell value' })).toHaveCount(0);
-}
-
-async function menu(p: Page, menuName: 'Row' | 'Column', item: string) {
-    await dialog(p).getByRole('button', { name: menuName, exact: true }).click();
-    await p.getByRole('menuitem', { name: item, exact: true }).click();
-    await expect(p.getByRole('menu')).toHaveCount(0);
-}
-
-async function save(p: Page) {
-    await p.keyboard.press('ControlOrMeta+s');
-    await expect(dialog(p).getByText('Saved', { exact: true })).toBeVisible({ timeout: 60_000 });
-}
-
 test('an Excel CSV opens as a table and saves only what was changed, line breaks and all', async () => {
     await openEditor(page, 'prices.csv');
     await expect(tab(page, 'Table')).toHaveAttribute('aria-pressed', 'true');
@@ -82,11 +59,9 @@ test('an Excel CSV opens as a table and saves only what was changed, line breaks
     // One cell, a value that now needs quotes (the delimiter), a row added below the last, and a
     // column added after the last.
     await typeInto(page, 3, 2, '2;40');
-    await cell(page, 5, 1).click();
-    await menu(page, 'Row', 'Insert row below');
+    await menu(page, numberOf(page, 5), 'Insert row below');
     await typeInto(page, 6, 1, 'Plum');
-    await cell(page, 1, 3).click();
-    await menu(page, 'Column', 'Insert column right');
+    await menu(page, letterOf(page, 3), 'Insert column right');
     await typeInto(page, 1, 4, 'Stock');
     // The Text tab is the same text.
     await tab(page, 'Text').click();
@@ -103,10 +78,12 @@ test('an Excel CSV opens as a table and saves only what was changed, line breaks
 
 test('a row and a column removed from a quoted file leave every other cell as it was', async () => {
     await openEditor(page, 'quoted.csv');
-    await cell(page, 1, 3).click();
-    await menu(page, 'Column', 'Delete column');
-    await cell(page, 4, 2).click();
-    await menu(page, 'Row', 'Delete row');
+    await menu(page, letterOf(page, 3), 'Delete column');
+    // A cell's own menu has its row's edits in one and its column's in another.
+    await rightClick(cell(page, 4, 2));
+    await expect(page.getByRole('menuitem')).toHaveText(['Row', 'Column']);
+    await page.getByRole('menuitem', { name: 'Row', exact: true }).click();
+    await choose(page, 'Delete row');
     await expect(grid(page).locator('[aria-rowindex="5"]')).toHaveCount(0);
     await save(page);
     await close(page);

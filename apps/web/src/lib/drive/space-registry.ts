@@ -41,6 +41,8 @@ type Entry<C> = {
      * the run and of its end, and this device's walk joins when it should.
      */
     refreshKeyChange?: () => Promise<void>;
+    /* Whether the family lets this person share from its folders, by its member list asked for now. */
+    mayShareNow?: () => Promise<boolean>;
     /*
      * Where the folder is, as a search hit or a Recent row says it: the family's name and the
      * folder's own, in place of "My files" (lib/drive/everywhere.ts). Null where not known yet.
@@ -69,6 +71,11 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
     const entries = new Map<string, Entry<C>>();
     const gone = new Set<string>();
     const closers = new Set<() => void>();
+    /* Families whose latest check got no answer: what is shown of them stays, and their Trash takes no write. */
+    const unanswered = new Set<string>();
+    /* How often each family, or a folder of it, was let go of or refused here: what began before one is over. */
+    const turns = new Map<string, number>();
+    const turn = (groupId: string) => void turns.set(groupId, (turns.get(groupId) ?? 0) + 1);
     /* Told when a client is registered, replaced or forgotten: search and Recent follow (lib/drive/everywhere.ts). */
     const watchers = new Set<() => void>();
     const changed = () => {
@@ -80,8 +87,16 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         entry.client.close();
         entries.delete(workspaceId);
         gone.add(workspaceId);
+        turn(entry.groupId);
         changed();
     }
+    const refuseChange = (workspaceId: string): string | null | undefined => {
+        if (gone.has(workspaceId)) return FOLDER_GONE;
+        const entry = entries.get(workspaceId);
+        if (!entry) return undefined;
+        if (unaccepted(entry)) return FAMILY_NOT_ACCEPTED;
+        return entry.refuseChange ? entry.refuseChange() : null;
+    };
     // Plain functions, never `this`: callers take them off the registry one by one.
     return {
         register: (workspaceId: string, entry: Entry<C>) => {
@@ -120,12 +135,33 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
          * Why nothing in a family folder may be changed now, `undefined` for a workspace never
          * registered here (this account's own Drive, a share, or a family folder not opened yet).
          */
-        refuseChange: (workspaceId: string): string | null | undefined => {
-            if (gone.has(workspaceId)) return FOLDER_GONE;
-            const entry = entries.get(workspaceId);
-            if (!entry) return undefined;
-            if (unaccepted(entry)) return FAMILY_NOT_ACCEPTED;
-            return entry.refuseChange ? entry.refuseChange() : null;
+        refuseChange,
+        /*
+         * The same for a write from the Trash, which can't be undone: refused too while the family's
+         * latest check got no answer, though what it last found still shows.
+         */
+        refuseTrash: (workspaceId: string) => {
+            const refused = refuseChange(workspaceId);
+            if (refused) return refused;
+            const groupId = entries.get(workspaceId)?.groupId;
+            return groupId && unanswered.has(groupId) ? FAMILY_NOT_ACCEPTED : refused;
+        },
+        /* What a family's check came to; `null` for a pass that failed before it asked about any. */
+        checked: (groupId: string | null, answer: 'accepted' | 'refused' | 'unanswered') => {
+            if (answer === 'unanswered') {
+                if (groupId !== null) unanswered.add(groupId);
+                else for (const entry of entries.values()) unanswered.add(entry.groupId);
+            } else if (groupId !== null) {
+                unanswered.delete(groupId);
+                if (answer === 'refused') turn(groupId);
+            }
+        },
+        /* The family as it stands now: another number once it, or a folder of it, was let go of or refused. */
+        turnOf: (groupId: string) => turns.get(groupId) ?? 0,
+        /* Whether this person may share what is in a workspace, asked afresh: always outside a family. */
+        mayShareNow: async (workspaceId: string) => {
+            if (gone.has(workspaceId)) return false;
+            return (await entries.get(workspaceId)?.mayShareNow?.()) ?? true;
         },
         waitsForKeyChange: (folder: WriteTarget) => {
             if (gone.has(folder.workspaceId)) return false;

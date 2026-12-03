@@ -50,6 +50,8 @@ public enum ArchiveSessions {
         var families: [UUID: String] = [:]
         /* The workspace each other archive (a share's, the account's own, a kept copy's) was opened from (lowercase). */
         var shares: [UUID: String] = [:]
+        /* What each copy kept as a family's was opened under: it serves while that stands (Scope.kept). */
+        var kept: [UUID: Offline.Hold] = [:]
         /* The node of each archive that has no workspace (a kept copy recorded before its workspace was): found by it alone. */
         var nodes: [UUID: String] = [:]
         /* Workspaces proven family folders this session (route 25): nothing opened another way serves from them. */
@@ -81,6 +83,12 @@ public enum ArchiveSessions {
         var node: String?
         /* Opened through its family's ledger (held to the family's generation), not a share or the account's own keys. */
         var family: Bool
+        /*
+         * A copy kept on this phone as a family's: the mark of its family and folder as it was opened, which
+         * their removal moves, in any process. Opened by its offline record alone (`family` false) it serves
+         * while the family can't be checked, or is refused, as any kept file does.
+         */
+        var kept: Offline.Hold?
     }
 
     /* Under the lock: nil while `scope` stands, else why not. */
@@ -91,7 +99,10 @@ public enum ArchiveSessions {
                 return ArchiveFailure.closed
             }
         }
-        if let workspace = scope.workspace {
+        if let kept = scope.kept, !kept.stands { return ArchiveFailure(code: nil, message: FamilyWords.openAgain) }
+        if scope.kept != nil, !scope.family {
+            // By its record: no proof or let-go of its folder says anything of it.
+        } else if let workspace = scope.workspace {
             // Opened another way: from a proof or a let-go of its folder on, it serves only through the family's ledger.
             if !scope.family, live.proven.contains(workspace) || live.letGo.contains(workspace) { return ArchiveFailure(code: nil, message: FamilyWords.openAgain) }
         } else if let node = scope.node, live.purged.contains(node) {
@@ -109,7 +120,9 @@ public enum ArchiveSessions {
         lock.withLock {
             if let refused = refusalLocked(scope) { return refused }
             guard live.archives[id] != nil else { return nil }
-            if let workspace = scope.workspace {
+            if let kept = scope.kept { live.kept[id] = kept }
+            if scope.kept != nil, !scope.family {
+            } else if let workspace = scope.workspace {
                 if scope.family { live.families[id] = workspace } else { live.shares[id] = workspace }
             } else if let node = scope.node {
                 live.nodes[id] = node
@@ -122,8 +135,35 @@ public enum ArchiveSessions {
      * Whether a zip kept on this phone, by its offline record (`workspace`, or only its `node`), may
      * still be handed on (Send a copy): not proven a family's, let go of or purged since.
      */
-    public static func keptMayLeave(workspace: String?, node: String?) -> Bool {
-        refusal(Scope(gate: nil, workspace: workspace?.lowercased(), node: node?.lowercased(), family: false)) == nil
+    public static func keptMayLeave(_ entry: Offline.Entry) -> Bool {
+        !Offline.isGoing(entry.keptID) && refusal(Scope(gate: nil, workspace: entry.workspaceId?.lowercased(), node: entry.id.lowercased(), family: false,
+                      kept: hold(entry.groupId, entry.workspaceId))) == nil && FileManager.default.fileExists(atPath: Offline.file(for: entry).path)
+    }
+
+    /* A kept copy's file opened, a family's together with what it is held to (`Offline.opening`). */
+    static func keptCopy(_ url: URL, family groupId: String?, workspace: String?) throws -> (KeptCopy, Offline.Hold?) {
+        guard let groupId else { return (try KeptCopy(url: url), nil) }
+        let (copy, hold) = try Offline.opening(family: groupId, workspace: workspace ?? "") { try KeptCopy(url: url) }
+        return (copy, hold)
+    }
+
+    static func hold(_ groupId: String?, _ workspaceId: String?) -> Offline.Hold? {
+        groupId.map { Offline.Hold(family: $0, workspace: workspaceId ?? "") }
+    }
+
+    /* What was kept from a family, or one of its folders, went: a zip open from a copy of it closes now, idle or not, and its screen is told. */
+    static func closeRemoved() {
+        let closes = lock.withLock { () -> [(UUID, @Sendable () -> Void)] in
+            live.kept.filter { !$0.value.stands }.map(\.key).compactMap { id in
+                live.kept[id] = nil
+                live.families[id] = nil
+                return live.archives.removeValue(forKey: id).map { (id, $0) }
+            }
+        }
+        for (id, close) in closes {
+            close()
+            DispatchQueue.main.async { NotificationCenter.default.post(name: familyClosed, object: nil, userInfo: ["archive": id]) }
+        }
     }
 
     /* Whether `scope` stands now (a call's start and end, `serves`). */
@@ -241,6 +281,7 @@ public enum ArchiveSessions {
             live.archives[id] = nil
             live.families[id] = nil
             live.shares[id] = nil
+            live.kept[id] = nil
             live.nodes[id] = nil
             live.accounts[id] = nil
         }
@@ -602,12 +643,13 @@ public final class OpenArchive: @unchecked Sendable {
         let born = ArchiveSessions.generation
         let family = await vault.isFamilyWorkspace(item.node.workspaceId)
         let gate = vault.copyGate(familyWorkspace: family ? item.node.workspaceId : nil)
-        if let url = Offline.localCopy(of: item), let copy = try? KeptCopy(url: url) {
+        let group = family ? await vault.familyGroup(of: item.node.workspaceId) : nil
+        if let url = Offline.localCopy(of: item, family: group), let (copy, hold) = try? ArchiveSessions.keptCopy(url, family: group, workspace: item.node.workspaceId) {
             // The kept copy is the version tapped: its own name, type and size choose.
             let tar = try reader(for: item, allowLarge: allowLarge)
             let archive = try await open(local: copy, tar: tar, born: born, watchdog: watchdog, poll: poll)
             archive.gate = gate
-            try archive.mark(item.node.workspaceId, node: item.id, family: family)
+            try archive.mark(item.node.workspaceId, node: item.id, family: family, kept: hold)
             try archive.stands()
             return archive
         }
@@ -663,14 +705,18 @@ public final class OpenArchive: @unchecked Sendable {
      * it, its copy's handle with it.
      */
     /* `tar`: what the kept file's name says it is (ArchiveEntries.isTar). */
-    public static func openKept(_ url: URL, workspace: String? = nil, node: String? = nil, tar: Bool = false, watchdog: Duration = .milliseconds(Int(toolWatchdogMillis())), poll: Duration = .seconds(1)) async throws -> OpenArchive {
+    /* `family`: the family it was kept as (Offline.Entry.groupId), if one. */
+    public static func openKept(_ url: URL, workspace: String? = nil, node: String? = nil, family groupId: String? = nil, tar: Bool = false, watchdog: Duration = .milliseconds(Int(toolWatchdogMillis())), poll: Duration = .seconds(1)) async throws -> OpenArchive {
         // The sign-out generation first, before the copy's file is opened: a sign-out from here on is seen as the
         // archive registers, never the old account's file registered under the next one's generation.
         let born = ArchiveSessions.generation
         let copy: KeptCopy
-        do { copy = try KeptCopy(url: url) } catch { throw ArchiveFailure(code: nil, message: ErrorWords.generic) }
+        let hold: Offline.Hold?
+        do { (copy, hold) = try ArchiveSessions.keptCopy(url, family: groupId, workspace: workspace) } catch is Offline.KeepEnded {
+            throw ArchiveFailure(code: nil, message: FamilyWords.openAgain)
+        } catch { throw ArchiveFailure(code: nil, message: ErrorWords.generic) }
         let archive = try await open(local: copy, tar: tar, born: born, watchdog: watchdog, poll: poll)
-        try archive.mark(workspace, node: node, family: false)
+        try archive.mark(workspace, node: node, family: false, kept: hold)
         try archive.stands()
         return archive
     }
@@ -705,7 +751,8 @@ public final class OpenArchive: @unchecked Sendable {
      * Marked with the workspace it came from: a family's, closed when the family is let go of; any
      * other, closed when that workspace is proven a family's (and refused here if it already is).
      */
-    func mark(_ workspace: String?, node: String? = nil, family: Bool) throws {
+    func mark(_ workspace: String?, node: String? = nil, family: Bool, kept: Offline.Hold? = nil) throws {
+        scope.kept = kept
         scope.workspace = workspace?.lowercased()
         scope.node = node?.lowercased()
         scope.family = family && workspace != nil

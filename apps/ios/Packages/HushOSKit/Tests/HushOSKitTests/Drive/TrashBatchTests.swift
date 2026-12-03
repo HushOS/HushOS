@@ -235,7 +235,7 @@ import Testing
 
     @Test func undoTakesWhatCameBackOffTheTrashListAndLeavesTheRest() {
         let trashed = [item("a"), item("b"), item("c")]
-        let result = TrashBatch.afterUndo([trashed[0], trashed[2]], folders: [:], trash: trashed.map { ($0, false) })
+        let result = TrashBatch.afterUndo([trashed[0], trashed[2]], folders: [:], trash: trashed.map { TrashRow(item: $0, parentTrashed: false) })
         #expect(result.trash.map(\.item.id) == ["b"])
     }
 

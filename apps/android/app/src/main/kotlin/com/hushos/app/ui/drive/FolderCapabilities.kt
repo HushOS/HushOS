@@ -17,9 +17,10 @@ sealed interface FolderPlace {
     /*
      * In a family folder. `writable`: this person may write there and this device could check the family's keys.
      * `waiting`: a key change has not reached the folder yet, so nothing new is wrapped under its key until it has
-     * (uploads wait it out in the queue meanwhile).
+     * (uploads wait it out in the queue meanwhile). `mayShare`: the family's sharing setting lets this person share from its
+     * folders (AcceptedRosters.mayShare, docs/family-sharing-design.md 1).
      */
-    data class Family(val writable: Boolean, val waiting: Boolean) : FolderPlace
+    data class Family(val writable: Boolean, val waiting: Boolean, val mayShare: Boolean = false) : FolderPlace
 
     /*
      * Shared with this person by someone else. `editor`: the share nearest the item makes them an editor. `besideIt`:
@@ -55,6 +56,11 @@ data class FolderCapabilities(
     val tags: Boolean,
     /* Share with people, links, and Who can open as a way into them. */
     val share: Boolean,
+    /*
+     * Who can open, on rows and in Info: in My files this account's own sharing; in a family folder its shares and links,
+     * which every member sees whatever the sharing setting; never what someone else shared.
+     */
+    val whoCanOpen: Boolean,
     /* A re-encrypted copy of someone else's item into My files. */
     val saveCopy: Boolean,
     val report: Boolean,
@@ -71,26 +77,24 @@ data class FolderCapabilities(
         fun of(place: FolderPlace): FolderCapabilities = when (place) {
             is FolderPlace.Mine -> FolderCapabilities(
                 open = true, info = true, versions = true, copy = true, keepOffline = true, change = true, add = true, newFolder = true,
-                editTools = place.known, tags = true, share = true, saveCopy = false, report = false, restore = true,
+                editTools = place.known, tags = true, share = true, whoCanOpen = true, saveCopy = false, report = false, restore = true,
             )
             is FolderPlace.Family -> FolderCapabilities(
                 open = true, info = true, versions = true,
                 // Within the same family folder only (Vault.copyInside), while this device may write there.
                 copy = place.writable,
-                // Off on Android for now (the table says yes): a removal's or a leave's wipe (FamilySync.wipe) never deletes
-                // kept copies, so a removed member would keep the files; the keep job's vault (KeepWorker) doesn't open the
-                // family's ledger; and a family's first proof in a session purges kept copies of its folders as a share's
-                // (purgeShareCopies). The vault refuses it too (keepDownloaded, keepFolder).
-                keepOffline = false,
+                // Writable here or not: kept as the family's, under its keys, and deleted with it (FamilyKeeps, Offline.Family).
+                keepOffline = true,
                 change = place.writable,
                 add = place.writable,
                 newFolder = place.writable && !place.waiting,
                 editTools = place.writable && !place.waiting,
                 // The family folder's own tag list, sealed under its area key, which a key change re-seals with the member
                 // list itself (not the walk): like colour, while this device may write there. A read-only folder still
-                // shows its tags. Family sharing comes later (docs/folder-capabilities.md).
+                // shows its tags. Sharing as the family's setting allows this person, where a share's record can be
+                // signed now: writable here, and no key change on its way to the item.
                 tags = place.writable,
-                share = false, saveCopy = false, report = false,
+                share = place.mayShare && place.writable && !place.waiting, whoCanOpen = true, saveCopy = false, report = false,
                 // Putting back or deleting forever is a write like any other (a key change holds up neither).
                 restore = place.writable,
             )
@@ -98,7 +102,7 @@ data class FolderCapabilities(
             is FolderPlace.Shared -> FolderCapabilities(
                 open = true, info = true, versions = place.editor, copy = true, keepOffline = true,
                 change = place.editor, add = place.editor, newFolder = place.editor, editTools = place.besideIt,
-                tags = false, share = false, saveCopy = true, report = true, restore = false,
+                tags = false, share = false, whoCanOpen = false, saveCopy = true, report = true, restore = false,
             )
         }
 
@@ -109,7 +113,8 @@ data class FolderCapabilities(
             return FolderCapabilities(
                 open = every { it.open }, info = every { it.info }, versions = every { it.versions }, copy = every { it.copy },
                 keepOffline = every { it.keepOffline }, change = every { it.change }, add = every { it.add }, newFolder = every { it.newFolder },
-                editTools = every { it.editTools }, tags = every { it.tags }, share = every { it.share }, saveCopy = every { it.saveCopy },
+                editTools = every { it.editTools }, tags = every { it.tags }, share = every { it.share },
+                whoCanOpen = every { it.whoCanOpen }, saveCopy = every { it.saveCopy },
                 report = every { it.report }, restore = every { it.restore },
             )
         }
@@ -132,6 +137,18 @@ fun waitsForKeyChange(targetEpoch: ULong?, folder: com.hushos.app.data.drive.Nod
 fun FolderCapabilities.Companion.forSelection(folder: FolderPlace, chosen: List<FolderPlace>): FolderCapabilities =
     if (chosen.isEmpty()) of(folder) else all(chosen)
 
+/*
+ * What Remove location and camera details offers for an image in `place`, of what its kind allows (`plan`). The cleaned copy
+ * lands beside it and is shared at once, and a replacement is a new version with the earlier ones deleted: in a family
+ * folder both need it writable here with no key change on its way, and replacing also that this device may change the file
+ * and its versions. My files is as the kind allows.
+ */
+fun cleanIn(place: FolderPlace, plan: com.hushos.app.data.transfers.ImageClean.Plan): com.hushos.app.data.transfers.ImageClean.Plan? {
+    val can = FolderCapabilities.of(place)
+    if (place is FolderPlace.Family && !can.editTools) return null
+    return plan.copy(replaceable = plan.replaceable && can.change && can.versions)
+}
+
 /* The paste bar's words for a copy that would cross between a family folder and anywhere else. */
 const val COPY_STAYS = "A copy stays where it came from. Only Move goes between your files and a family folder."
 
@@ -144,7 +161,7 @@ fun placeOf(model: DriveViewModel, state: DriveState, item: Opened, inside: Bool
     val families = model.families
     if (families.isFamilyItem(item)) {
         val folder = if (inside) item else item.node.parentId?.let { model.itemIn(item.node.workspaceId, it) } ?: item
-        return FolderPlace.Family(families.writable(item), families.waiting(folder))
+        return FolderPlace.Family(families.writable(item), families.waiting(folder), families.mayShare(item))
     }
     val own = state.rootId?.let { model.item(it) }?.node?.workspaceId
     if (own == null) return FolderPlace.Mine(known = false)

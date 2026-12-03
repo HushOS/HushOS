@@ -20,6 +20,13 @@ final class RotationStub: @unchecked Sendable {
     }
 
     var runs: [String: Run] = [:]
+    /* The feed by change sequence, as the server keeps it, so a row changed since a cursor comes again; its tombstones; and no answer. */
+    var feedBySequence = false
+    var tombstones: [(id: String, changeSeq: Int)] = []
+    var feedFails = false
+    /* The next page asked from a cursor says to start over (the server dropped the tombstones below it), and rows the feed leaves out. */
+    var resync = false
+    var unlisted: Set<String> = []
     /* The family folder's area key by key version (1 the fixture's, 2 after replaceKeys). */
     var areaKeys: [UInt64: Data] = [:]
     /* A node's key at an epoch it has left, by "id@epoch": its unreached children are still wrapped under it. */
@@ -51,6 +58,12 @@ final class RotationStub: @unchecked Sendable {
     /* Route 20: what each leave sent as `endsLapsed`, and a refusal to answer with instead of leaving. */
     var leaves: [[String]] = []
     var leaveRefusal: (Int, [String: Any])?
+    /* Links the work route serves on a node (a family item's, with its record), by node id. */
+    var workLinks: [String: [[String: Any]]] = [:]
+    var workShares: [String: [[String: Any]]] = [:]
+    /* Runs as each page of work is asked for (counted from 1), before it is answered. */
+    var beforeWork: (@Sendable (Int) -> Void)?
+    var workRequests = 0
 }
 
 extension FamilyServer {
@@ -109,8 +122,10 @@ extension FamilyServer {
 
     /* Route 25's `rotation` for the family folder: the run from its top folder while it runs. Under the lock. */
     func rotationJSON() -> Any {
-        guard let run = rotations.runs[family.rootId], !run.finished else { return NSNull() }
-        return ["id": run.id, "nodeId": family.rootId, "targetEpoch": run.target]
+        // The top folder's run first; else an item's (an ended share's key change), as the server names it.
+        if let run = rotations.runs[family.rootId], !run.finished { return ["id": run.id, "nodeId": family.rootId, "targetEpoch": run.target] }
+        guard let (nodeId, run) = rotations.runs.first(where: { !$0.value.finished }) else { return NSNull() }
+        return ["id": run.id, "nodeId": nodeId, "targetEpoch": run.target]
     }
 
     /*
@@ -121,7 +136,7 @@ extension FamilyServer {
      * key change from the top folder for any member to walk. The new chain.
      */
     @discardableResult
-    func replaceKeys(target: UInt64 = 100) throws -> [SignedGroupStatement] {
+    func replaceKeys(target: UInt64 = 100, leaving: String? = nil) throws -> [SignedGroupStatement] {
         let f = family
         let held = lock.withLock { chain }
         guard case .accepted(let accepted) = try acceptRosters(groupId: f.groupId, firstKeys: try f.firstKeys, anchor: .created, pins: [], rosters: held,
@@ -129,7 +144,17 @@ extension FamilyServer {
         else { throw FamilyFailure(message: "the creator's chain didn't accept") }
         let newArea = try randomBytes(length: 32)
         let newRoot = try randomBytes(length: 32)
-        let roster = try rosterNext(chain: accepted, members: accepted.roster().members, signerUserId: f.creator.userId,
+        // `leaving`: someone removed by this change, which is why the keys move.
+        let members = accepted.roster().members.map { member -> RosterMember in
+            var member = member
+            if member.userId == leaving {
+                member.status = .left
+                member.roles = []
+                member.sinceVersion = accepted.roster().rosterVersion + 1
+            }
+            return member
+        }
+        let roster = try rosterNext(chain: accepted, members: members, signerUserId: f.creator.userId,
                                     areaKeys: [AreaKey(workspaceId: f.workspaceId, workspaceKey: newArea, rootKey: newRoot)], retireAreas: nil, format: nil)
         let next = try rosterSign(roster: roster, groupSeed: f.groupSeed, signer: f.creator.keys)
         guard case .accepted(let chain3) = try acceptRosters(groupId: f.groupId, firstKeys: try f.firstKeys, anchor: .created, pins: [], rosters: held + [next],
@@ -266,6 +291,20 @@ extension FamilyServer {
                 let since = Int(query.first { $0.name == "since" }?.value ?? "0") ?? 0
                 let asked = Int(query.first { $0.name == "limit" }?.value ?? "500") ?? 500
                 let limit = min(asked, rotations.changesPage ?? Int.max)
+                if rotations.feedFails { return (503, ["message": "Drive is temporarily unavailable. Please try again."]) }
+                if rotations.feedBySequence {
+                    if since > 0, rotations.resync {
+                        rotations.resync = false
+                        return (200, ["changes": [Any](), "resync": true, "nextCursor": since, "hasMore": false])
+                    }
+                    let rows = tree.values.filter { !rotations.unlisted.contains($0.id) && $0.workspaceId.lowercased() == rest[1].lowercased() && ($0.changeSeq ?? 0) > since }
+                        .sorted { ($0.changeSeq ?? 0, $0.id) < ($1.changeSeq ?? 0, $1.id) }
+                    let gone = rotations.tombstones.filter { $0.changeSeq > since }
+                    let head = max(since, rows.compactMap(\.changeSeq).max() ?? 0, gone.map(\.changeSeq).max() ?? 0)
+                    return (200, ["changes": rows.map { ["kind": "node", "changeSeq": $0.changeSeq ?? 0, "node": node(json: $0)] as [String: Any] }
+                                    + gone.map { ["kind": "tombstone", "changeSeq": $0.changeSeq, "nodeId": $0.id] },
+                                  "resync": false, "nextCursor": head, "hasMore": false])
+                }
                 // State, not a log: every row of the folder in change order, a page from `since`.
                 let all = tree.values.filter { $0.workspaceId.lowercased() == rest[1].lowercased() }
                     .sorted { ($0.changeSeq ?? 0, $0.id) < ($1.changeSeq ?? 0, $1.id) }
@@ -278,6 +317,11 @@ extension FamilyServer {
         guard rest.count == 4, rest[0] == "nodes", rest[2] == "rotation" else { return nil }
         let runRoot = rest[1]
         if method == "GET", rest[3] == "work" {
+            let (request, hook) = lock.withLock { () -> (Int, (@Sendable (Int) -> Void)?) in
+                rotations.workRequests += 1
+                return (rotations.workRequests, rotations.beforeWork)
+            }
+            hook?(request)
             return lock.withLock {
                 guard var run = rotations.runs[runRoot], !run.finished else { return (404, ["code": "not-found", "message": "No rotation is running here."]) }
                 let todo = subtree(runRoot).filter { !run.applied.contains($0.id) }
@@ -294,8 +338,8 @@ extension FamilyServer {
                           "plaintextSize": NSNull(), "signer": version.signer.map { ["id": $0.id] } ?? NSNull(),
                           "signature": version.signature ?? NSNull(), "rekey": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(version.rekey))) ?? NSNull()]]
                     } ?? []
-                    json["shares"] = [Any]()
-                    json["links"] = [Any]()
+                    json["shares"] = rotations.workShares[node.id] ?? [Any]()
+                    json["links"] = rotations.workLinks[node.id] ?? [Any]()
                     return json
                 }
                 return (200, ["rotation": ["nodeId": runRoot, "targetEpoch": run.target], "nodes": work,

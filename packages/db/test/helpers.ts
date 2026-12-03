@@ -300,12 +300,18 @@ export async function createTestFamily(input: {
  * since the repository makes neither there any more. For what departures,
  * revocations and rotations still do with such rows.
  */
+/* What a server before records stored: the row without the record a family share now carries. */
+function withoutRecord<T extends { record?: unknown }>(input: T): Omit<T, 'record'> {
+    const columns = { ...input };
+    delete columns.record;
+    return columns;
+}
 export async function insertLegacyShare(input: CreateShare) {
-    const [row] = await db.insert(driveShares).values(input).returning();
+    const [row] = await db.insert(driveShares).values(withoutRecord(input)).returning();
     return row!;
 }
 export async function insertLegacyLink(input: CreateLink) {
-    const [row] = await db.insert(driveLinks).values(input).returning();
+    const [row] = await db.insert(driveLinks).values(withoutRecord(input)).returning();
     return row!;
 }
 

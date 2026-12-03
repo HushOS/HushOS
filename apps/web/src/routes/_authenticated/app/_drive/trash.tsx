@@ -1,18 +1,19 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { useEffect } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
 import { SkeletonRows } from '@/components/drive/file-list';
 import { TrashView } from '@/components/drive/trash-view';
 import { FamilySpaceScope } from '@/components/families/family-space';
-import { FamilyTrashView, PrefetchFamilyTrash } from '@/components/families/family-trash';
 import { trashQueryOptions } from '@/lib/drive/drive';
+import { useMyTrash } from '@/lib/drive/trash';
 import {
     activeFamily,
     familiesQueryOptions,
     useGroupsEnabled,
 } from '@/lib/families/families-shell';
+import { familyTrashKey, useFamilyTrash } from '@/lib/families/trash-place';
 
 export const Route = createFileRoute('/_authenticated/app/_drive/trash')({
     validateSearch: (search: Record<string, unknown>): { view?: 'family' } =>
@@ -22,14 +23,14 @@ export const Route = createFileRoute('/_authenticated/app/_drive/trash')({
 });
 
 /*
- * Trash: My files', and for someone in a family the family folders' as a tab of its own
- * beside it (docs/families-shared-pool.md 7.1), as Shared has With me and By me. Each tab is
- * a whole Trash with its own rules: My files' is yours alone; the family folders' is
- * everyone's in the family. The other tab's list is read alongside the open one, so
- * switching shows it at once. Someone in no family sees one Trash and no tabs.
+ * The one Trash view (components/drive/trash-view.tsx) with My files' place, and for someone in
+ * a family the family folders' as a tab beside it (docs/families-shared-pool.md 7.1), as Shared
+ * has With me and By me: My files' is yours alone; the family folders' is everyone's in the
+ * family. The other tab's list is read alongside the open one, so switching shows it at once.
+ * Someone in no family sees one Trash and no tabs.
  */
 function DriveTrashPage() {
-    const { userId } = useDrive();
+    const { userId, rootId } = useDrive();
     const { view } = Route.useSearch();
     const queryClient = useQueryClient();
     const groups = useGroupsEnabled();
@@ -39,9 +40,15 @@ function DriveTrashPage() {
     useEffect(() => {
         if (familyTab) void queryClient.prefetchQuery(trashQueryOptions);
     }, [queryClient, familyTab]);
+    // In no family any more: what was read of the folders' Trash goes too, not only from the screen.
+    const gone = groups && families.data !== undefined && !family;
+    useEffect(() => {
+        if (gone) queryClient.removeQueries({ queryKey: familyTrashKey });
+    }, [queryClient, gone]);
+    const mine = useMyTrash({ userId, rootId }, family !== undefined);
     // Come for the family's tab: wait for the families rather than show My files' first.
     if (view === 'family' && groups && families.isPending) return <SkeletonRows rows={3} />;
-    if (!family) return <TrashView />;
+    if (!family) return <TrashView place={mine} />;
 
     const tab = (on: boolean) =>
         cn(
@@ -81,11 +88,11 @@ function DriveTrashPage() {
 
     return familyTab ? (
         <FamilySpaceScope groupId={family.id} joinScreen={false}>
-            <FamilyTrashView tabs={tabs} />
+            <FamilyTrash tabs={tabs} />
         </FamilySpaceScope>
     ) : (
         <>
-            <TrashView tabs={tabs} />
+            <TrashView place={mine} tabs={tabs} />
             <div hidden>
                 <FamilySpaceScope groupId={family.id} joinScreen={false}>
                     <PrefetchFamilyTrash />
@@ -93,4 +100,23 @@ function DriveTrashPage() {
             </div>
         </>
     );
+}
+
+/* The family's tab, inside its space, which knows its folders and what this device may do there. */
+function FamilyTrash({ tabs }: { tabs: ReactNode }) {
+    return <TrashView place={useFamilyTrash()} tabs={tabs} />;
+}
+
+/* Read while My files' tab is open, so the family's tab shows its list at once. */
+function PrefetchFamilyTrash() {
+    const queryClient = useQueryClient();
+    const { query } = useFamilyTrash();
+    // The folders are known once the space has synced; the list follows them.
+    const key = JSON.stringify(query.queryKey);
+    useEffect(() => {
+        void queryClient.prefetchQuery(query);
+        // `query` is rebuilt each render from the same space; its key says when it differs.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [queryClient, key]);
+    return null;
 }

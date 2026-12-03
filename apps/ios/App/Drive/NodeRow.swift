@@ -24,6 +24,8 @@ struct NodeRow: View {
     var noteIsProblem = false
     /* In Recent: the date is when it changed in HushOS, which Recent is ordered by (a folder's newest change within), not the file's own. */
     var recent = false
+    /* A share from a family folder: whether its maker's record checked out here. It takes the writer mark's place (false: Unverified). */
+    var familyVerified: Bool? = nil
 
     var body: some View {
         HStack(spacing: Alpine.Space.s3) {
@@ -42,7 +44,14 @@ struct NodeRow: View {
             }
             Spacer(minLength: 0)
             // Who wrote it can't be tied to anyone checked: a small mark that explains itself on a tap.
-            if let provenance = store.provenance(of: item) { UnverifiedMark(provenance: provenance) }
+            if let familyVerified {
+                if !familyVerified {
+                    Text("\(LineIcon.text("exclamationmark.shield", colour: Alpine.warning, label: "")) \(Text("Unverified").fontWeight(.semibold))")
+                        .font(Theme.Text.footnote).foregroundStyle(Alpine.warning)
+                }
+            } else if let provenance = store.provenance(of: item) {
+                UnverifiedMark(provenance: provenance)
+            }
             if working {
                 ProgressView().controlSize(.small)
             } else if let fraction = store.opening[item.id] {

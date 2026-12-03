@@ -93,3 +93,10 @@ export type {
     RosterFork,
 } from './groups/group-trust';
 export type { GroupPin } from './trust/pins';
+export type {
+    FamilySharesMark,
+    SignedShareRecord,
+    CarryReason,
+    FamilyListEntry,
+} from './groups/family-shares';
+export type { RosterPolicy, SharingPolicy } from './groups/policies';

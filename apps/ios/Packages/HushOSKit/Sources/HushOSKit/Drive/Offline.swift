@@ -9,6 +9,10 @@ import HushOSCore
  * other drives do it. The list and the names shown offline live in JSON
  * files in the app group (`Unbacked`, out of backups like the copies), so the
  * Offline section on Home needs no round trip.
+ *
+ * What is kept from a family folder says so (`groupId`) and lives in a folder of the
+ * family's own (OfflineFamilies.swift): it goes when this account leaves the family, and
+ * is never taken for this account's own or for a share's, whatever a server says later.
  */
 private let offlineLog = Logger(subsystem: "com.hushos.app", category: "offline")
 
@@ -24,6 +28,10 @@ public enum Offline {
         public var workspaceId: String?
         /* The kept folder this file is kept with; nil when it was kept on its own. */
         public var folderId: String?
+        /* The family whose folder it was kept from (lowercase); nil for this account's own and a share's. */
+        public var groupId: String?
+
+        public var keptID: KeptID { KeptID(id: id, workspaceId: workspaceId, family: groupId) }
     }
 
     /* A folder kept on this phone: every file inside it and its subfolders, now and as they change. */
@@ -32,72 +40,127 @@ public enum Offline {
         public var name: String
         public let workspaceId: String
         public let keptAt: String
+        /* As Entry's. */
+        public var groupId: String?
+
+        public var keptID: KeptID { KeptID(id: id, workspaceId: workspaceId, family: groupId) }
     }
 
     /* Where an earlier version kept the lists, in the group's defaults; `Unbacked` moves them out. */
     static let foldersKey = "offline.folders"
     static let foldersFile = "offline-folders.json"
 
-    /* Every kept folder, newest first. */
-    public static func keptFolders() -> [KeptFolder] {
-        (Unbacked.read([KeptFolder].self, foldersFile) ?? []).sorted { $0.keptAt > $1.keptAt }
+    /*
+     * One kept thing: the family it was kept as (none for this account's own and a share's), its
+     * workspace and its id. A server picks ids, so the id alone never finds, replaces or removes
+     * anything: a share naming a family's folder is another thing, and so is the same node in another
+     * drive. No workspace (an entry from before it was recorded) is any of the same kind.
+     */
+    public struct KeptID: Hashable, Sendable {
+        public let groupId: String?
+        public let workspaceId: String?
+        public let id: String
+
+        public init(id: String, workspaceId: String?, family groupId: String? = nil) {
+            (self.id, self.workspaceId, self.groupId) = (id.lowercased(), workspaceId?.lowercased(), groupId?.lowercased())
+        }
+
+        public init(_ item: Opened, family groupId: String?) { self.init(id: item.id, workspaceId: item.node.workspaceId, family: groupId) }
+
+        func isSame(_ other: KeptID) -> Bool {
+            id == other.id && groupId == other.groupId && (workspaceId == nil || other.workspaceId == nil || workspaceId == other.workspaceId)
+        }
+
+        /* In the failures' file: the id alone as before for what is no family's. */
+        var key: String { groupId.map { "\($0)/\(workspaceId ?? "")/\(id)" } ?? id }
     }
 
-    public static func isFolderKept(_ id: String) -> Bool { keptFolders().contains { $0.id == id } }
+    /* Every kept folder, newest first; not those of a family or a family folder being removed. */
+    public static func keptFolders() -> [KeptFolder] { standing(allFolders()) { $0.keptID } }
+
+    static func allFolders() -> [KeptFolder] { (load([KeptFolder].self, foldersFile) ?? []).sorted { $0.keptAt > $1.keptAt } }
+
+    public static func keptFolder(_ at: KeptID) -> KeptFolder? { keptFolders().first { $0.keptID.isSame(at) } }
+
+    public static func isFolderKept(_ at: KeptID) -> Bool { keptFolder(at) != nil }
 
     /* The kept folder a file is kept with, if it is. */
-    public static func keptBy(_ fileId: String) -> KeptFolder? {
-        guard let folderId = entries().first(where: { $0.id == fileId })?.folderId else { return nil }
-        return keptFolders().first { $0.id == folderId }
+    public static func keptBy(_ file: KeptID) -> KeptFolder? { entry(file).flatMap { entry in keptFolders().first { holds($0, entry) } } }
+
+    /* The files kept with exactly this folder: a family's folder has no share's file, even one whose folder has its id. */
+    public static func entries(of folder: KeptFolder) -> [Entry] { entries().filter { holds(folder, $0) } }
+
+    static func holds(_ folder: KeptFolder, _ entry: Entry) -> Bool {
+        entry.folderId.map { KeptID(id: $0, workspaceId: entry.workspaceId, family: entry.groupId).isSame(folder.keptID) } ?? false
     }
 
-    /* The files kept with a folder. */
-    public static func entries(keptWith folderId: String) -> [Entry] { entries().filter { $0.folderId == folderId } }
-
-    public static func rememberFolder(_ folder: Opened) {
-        var list = keptFolders().filter { $0.id != folder.id }
-        list.append(KeptFolder(id: folder.id, name: folder.name, workspaceId: folder.node.workspaceId,
-                               keptAt: ISO8601DateFormatter().string(from: Date())))
-        Unbacked.write(list, foldersFile)
+    /* `family`: the family whose folder it is in. False when nothing could be written. */
+    @discardableResult
+    public static func rememberFolder(_ folder: Opened, family groupId: String? = nil) -> Bool {
+        changing { () -> Bool in
+            let at = KeptID(folder, family: groupId)
+            guard !isGoing(at) else { return false }
+            var list = allFolders().filter { !$0.keptID.isSame(at) }
+            list.append(KeptFolder(id: folder.id, name: folder.name, workspaceId: folder.node.workspaceId,
+                                   keptAt: ISO8601DateFormatter().string(from: Date()), groupId: groupId?.lowercased()))
+            return store(list, foldersFile)
+        } ?? false
     }
 
-    /* The folder stops being kept and every file kept with it goes; files kept on their own stay. */
     /*
-     * Everything kept on this phone from these workspaces (a share's folder proven a family's, or a
-     * family let go of): the kept folders, the files kept from them (by the workspace each recorded,
-     * or by id for an entry that recorded none) and their plaintext. Returns the file ids that went.
+     * Everything kept on this phone from these workspaces as a share's (a share's folder proven a
+     * family's, or a family let go of): the kept folders, the files kept from them (by the workspace
+     * each recorded, or by id for an entry that recorded none) and their plaintext. Never what was
+     * kept as a family's: that goes with the family alone (`forgetFamily`). Returns the file ids that went.
      */
     @discardableResult
     static func forgetWorkspaces(_ workspaces: Set<String>, ids: Set<String>) -> Set<String> {
-        var gone: Set<String> = []
-        for folder in keptFolders() where workspaces.contains(folder.workspaceId.lowercased()) {
-            gone.formUnion(entries(keptWith: folder.id).map(\.id))
-            forgetFolder(folder.id)
-        }
-        for entry in entries() where entry.workspaceId.map({ workspaces.contains($0.lowercased()) }) ?? ids.contains(entry.id.lowercased()) {
-            forget(entry.id)
-            gone.insert(entry.id)
-        }
-        return gone
+        changing { () -> Set<String> in
+            var gone: Set<String> = []
+            for folder in keptFolders() where folder.groupId == nil && workspaces.contains(folder.workspaceId.lowercased()) {
+                gone.formUnion(entries(of: folder).map(\.id))
+                forget(folder: folder)
+            }
+            for entry in entries() where entry.groupId == nil
+                && (entry.workspaceId.map({ workspaces.contains($0.lowercased()) }) ?? ids.contains(entry.id.lowercased())) {
+                forget(entry)
+                gone.insert(entry.id)
+            }
+            return gone
+        } ?? []
     }
 
-    public static func forgetFolder(_ id: String) {
-        Unbacked.write(keptFolders().filter { $0.id != id }, foldersFile)
-        for entry in entries(keptWith: id) { forget(entry.id) }
-        writeFailures(keepFailures().filter { $0.value.folderId != id })
+    /* The folder stops being kept and every file kept with it goes; files kept on their own stay. False when nothing could be changed. */
+    @discardableResult
+    public static func forgetFolder(_ at: KeptID) -> Bool {
+        changing { () -> Void in for folder in keptFolders() where folder.keptID.isSame(at) { forget(folder: folder) } } != nil
+    }
+
+    /* Its files first, then the folder: one cut short is still a kept folder, whose files come again or go with it. */
+    static func forget(folder: KeptFolder) {
+        _ = changing { () -> Void in
+            for entry in entries(of: folder) { forget(entry) }
+            store(allFolders().filter { $0 != folder }, foldersFile)
+            let left = keepFailures()
+            let mine = Set(keepFailures(in: folder.keptID).map(\.keptID.key))
+            writeFailures(left.filter { !mine.contains($0.key) })
+        }
     }
 
     /*
      * Kept copies from shares that are no longer shared with this account: the folder and
      * every file kept from that workspace go. `own` is this account's workspace; `shared`
-     * the workspaces shares still open. Returns the folders removed, for the notice.
+     * the workspaces shares still open. A family's are no share's and stay. Returns the
+     * folders removed, for the notice.
      */
     @discardableResult
     public static func forgetUnshared(own: String, shared: Set<String>) -> [KeptFolder] {
-        let gone = keptFolders().filter { $0.workspaceId != own && !shared.contains($0.workspaceId) }
-        for folder in gone { forgetFolder(folder.id) }
-        for entry in entries() where entry.workspaceId.map({ $0 != own && !shared.contains($0) }) == true { forget(entry.id) }
-        return gone
+        changing { () -> [KeptFolder] in
+            let gone = keptFolders().filter { $0.groupId == nil && $0.workspaceId != own && !shared.contains($0.workspaceId) }
+            for folder in gone { forget(folder: folder) }
+            for entry in entries() where entry.groupId == nil && entry.workspaceId.map({ $0 != own && !shared.contains($0) }) == true { forget(entry) }
+            return gone
+        } ?? []
     }
 
     /* MARK: Files in a kept folder that couldn't be kept */
@@ -109,17 +172,22 @@ public enum Offline {
         public var reason: String
         public var attempts: Int
         public var retryAt: Date
+        /* A family's file: as Entry's. */
+        public var groupId: String?
+        public var workspaceId: String?
+
+        var keptID: KeptID { KeptID(id: fileId, workspaceId: workspaceId, family: groupId) }
     }
 
     static let failuresKey = "offline.failures"
     static let failuresFile = "offline-failures.json"
 
     public static func keepFailures() -> [String: KeepFailure] {
-        Unbacked.read([String: KeepFailure].self, failuresFile) ?? [:]
+        load([String: KeepFailure].self, failuresFile) ?? [:]
     }
 
     static func writeFailures(_ map: [String: KeepFailure]) {
-        Unbacked.write(map, failuresFile)
+        store(map, failuresFile)
     }
 
     /* Half a minute after the first failure, doubling to an hour: a file that keeps failing doesn't fail every sync. */
@@ -129,31 +197,39 @@ public enum Offline {
 
     /* A file in a kept folder that couldn't be kept: the rest of the folder stays kept. */
     @discardableResult
-    public static func recordKeepFailure(_ fileId: String, folder folderId: String, reason: String, now: Date = Date()) -> KeepFailure {
-        var map = keepFailures()
-        let attempts = (map[fileId]?.attempts ?? 0) + 1
-        let failure = KeepFailure(fileId: fileId, folderId: folderId, reason: reason, attempts: attempts,
-                                  retryAt: now.addingTimeInterval(keepRetryDelay(attempts: attempts)))
-        map[fileId] = failure
-        writeFailures(map)
-        return failure
+    public static func recordKeepFailure(_ file: KeptID, folder folderId: String, reason: String, now: Date = Date()) -> KeepFailure? {
+        changing { () -> KeepFailure in
+            var map = keepFailures()
+            let attempts = (map[file.key]?.attempts ?? 0) + 1
+            var failure = KeepFailure(fileId: file.id, folderId: folderId, reason: reason, attempts: attempts,
+                                      retryAt: now.addingTimeInterval(keepRetryDelay(attempts: attempts)))
+            if file.groupId != nil { (failure.groupId, failure.workspaceId) = (file.groupId, file.workspaceId) }
+            map[file.key] = failure
+            writeFailures(map)
+            return failure
+        }
     }
 
+    public static func keepFailure(_ file: KeptID) -> KeepFailure? { keepFailures()[file.key] }
+
     /* Whether a file may be tried now: never failed, or its wait is over. */
-    public static func isKeepDue(_ fileId: String, now: Date = Date()) -> Bool {
-        guard let failure = keepFailures()[fileId] else { return true }
+    public static func isKeepDue(_ file: KeptID, now: Date = Date()) -> Bool {
+        guard let failure = keepFailure(file) else { return true }
         return failure.retryAt <= now
     }
 
     /* Retry asked for, or the file came down: it starts again from no failures. */
-    public static func clearKeepFailure(_ fileId: String) {
-        var map = keepFailures()
-        guard map.removeValue(forKey: fileId) != nil else { return }
-        writeFailures(map)
+    public static func clearKeepFailure(_ file: KeptID) {
+        guard keepFailure(file) != nil else { return }
+        _ = changing { () -> Void in
+            var map = keepFailures()
+            map[file.key] = nil
+            writeFailures(map)
+        }
     }
 
-    public static func keepFailures(in folderId: String) -> [KeepFailure] {
-        keepFailures().values.filter { $0.folderId == folderId }
+    public static func keepFailures(in folder: KeptID) -> [KeepFailure] {
+        keepFailures().values.filter { KeptID(id: $0.folderId, workspaceId: $0.workspaceId, family: $0.groupId).isSame(folder) }
     }
 
     static let group = SharedKeychain.accessGroup
@@ -162,63 +238,182 @@ public enum Offline {
 
     static var defaults: UserDefaults { UserDefaults(suiteName: group) ?? .standard }
 
-    /* Everything kept, newest first. */
-    public static func entries() -> [Entry] {
-        (Unbacked.read([Entry].self, entriesFile) ?? []).sorted { $0.keptAt > $1.keptAt }
+    /* Everything kept, newest first; not what is of a family or a family folder being removed. */
+    public static func entries() -> [Entry] { standing(allEntries()) { $0.keptID } }
+
+    static func allEntries() -> [Entry] { (load([Entry].self, entriesFile) ?? []).sorted { $0.keptAt > $1.keptAt } }
+
+    public static func entry(_ at: KeptID) -> Entry? { entries().first { $0.keptID.isSame(at) } }
+
+    public static func isKept(_ at: KeptID) -> Bool { entry(at) != nil }
+
+    @discardableResult
+    static func write(_ list: [Entry]) -> Bool {
+        store(list, entriesFile)
     }
 
-    public static func isKept(_ id: String) -> Bool { entries().contains { $0.id == id } }
+    /* A test's own folder in place of the app group's, so one suite's kept files are never another's. */
+    @TaskLocal static var home: URL?
 
-    static func write(_ list: [Entry]) {
-        Unbacked.write(list, entriesFile)
+    static var lists: URL? { home?.appendingPathComponent("state", isDirectory: true) }
+    static func load<T: Decodable>(_ type: T.Type, _ name: String) -> T? { Unbacked.read(type, name, in: lists) }
+    @discardableResult
+    static func store<T: Encodable>(_ value: T?, _ name: String) -> Bool { Unbacked.write(value, name, in: lists) }
+
+    private static let turn = NSRecursiveLock()
+    /* Whether a change already under way holds the lists (under `turn`). */
+    nonisolated(unsafe) private static var holding = false
+
+    /*
+     * One change of what is kept, whole: the app and the Files extension both make them (either can
+     * find this account removed from a family and delete what was kept from it), so each reads,
+     * decides and writes under one lock, the file's between processes. Nil, and nothing read or
+     * changed, when the lock couldn't be had: whoever asked tries again, and a removal stays noted to
+     * be finished. Taken under the copies' lock by what a session is asked of first, never the other
+     * way round. It waits on a file and may delete many, so never on the main thread (`apart`).
+     */
+    static func changing<T, Failure: Error>(_ body: () throws(Failure) -> T) throws(Failure) -> T? {
+        turn.lock()
+        defer { turn.unlock() }
+        if holding { return try body() }
+        var result: Result<T, Failure>?
+        FileLock.withLock(lockPath, activity: home == nil ? .system : .expired) {
+            holding = true
+            defer { holding = false }
+            do throws(Failure) { result = .success(try body()) } catch { result = .failure(error) }
+        }
+        return try result?.get()
     }
+
+    static var lockPath: String { (home.map { Unbacked.folder($0) } ?? Unbacked.local).appendingPathComponent("offline.lock").path }
+
+    /* A change asked for by a screen, off the main thread. */
+    public static func apart<T: Sendable>(_ change: @escaping @Sendable () -> T) async -> T { await Task.detached(operation: change).value }
+
+    /* The lists couldn't be held or written: asked again, as a busy server is. */
+    static let notRecorded = DriveAPIError.server(503, "This phone couldn’t save the copy. Try again.")
 
     static func root() -> URL {
+        if let home { return home.appendingPathComponent("offline", isDirectory: true) }
         let base = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("offline", isDirectory: true)
     }
 
+    /*
+     * An id as one path component: ids come from a server, and only a UUID is one. Anything else names
+     * a folder nothing is ever put in, so it finds, moves and deletes nothing.
+     */
+    static func component(_ id: String) -> String { UUID(uuidString: id) == nil ? noFolder : id }
+    static let noFolder = "none"
+
+    /* A kept item's folder, its versions in it: the family's own for a family's, which no share or own file is ever looked for in. */
+    static func folder(_ id: String, workspace: String, family groupId: String?) -> URL {
+        guard let groupId else { return root().appendingPathComponent(component(id), isDirectory: true) }
+        return familyFolder(groupId).appendingPathComponent(component(workspace).lowercased(), isDirectory: true).appendingPathComponent(component(id), isDirectory: true)
+    }
+
+    /* A file's name as one file in its version's folder: whoever named it, never a path out of it (or past what a removal deletes). */
+    static func leaf(_ name: String) -> String {
+        let name = name.replacingOccurrences(of: "/", with: "_")
+        return name.isEmpty || name == "." || name == ".." ? "_" : name
+    }
+
     /* Where a version's plaintext lives: one folder per version, so a replaced file never shows stale bytes. */
-    public static func file(for item: Opened) -> URL? {
-        guard let version = item.node.currentVersion else { return nil }
-        return root().appendingPathComponent(item.id, isDirectory: true).appendingPathComponent(version.id, isDirectory: true).appendingPathComponent(item.name)
+    public static func file(for item: Opened, family groupId: String? = nil) -> URL? {
+        // Nothing is kept, looked for or renamed under an id that isn't one.
+        guard let version = item.node.currentVersion, ([item.id, version.id] + (groupId.map { [$0, item.node.workspaceId] } ?? [])).allSatisfy({ UUID(uuidString: $0) != nil }) else { return nil }
+        return folder(item.id, workspace: item.node.workspaceId, family: groupId).appendingPathComponent(version.id, isDirectory: true).appendingPathComponent(leaf(item.name))
     }
 
     /* A kept entry's file, for the Offline list when the item itself is not loaded. */
     public static func file(for entry: Entry) -> URL {
-        root().appendingPathComponent(entry.id, isDirectory: true).appendingPathComponent(entry.versionId, isDirectory: true).appendingPathComponent(entry.name)
+        folder(for: entry).appendingPathComponent(component(entry.versionId), isDirectory: true).appendingPathComponent(leaf(entry.name))
     }
 
-    /* The local copy, when it is the current version. */
-    public static func localCopy(of item: Opened) -> URL? {
-        guard let url = file(for: item), FileManager.default.fileExists(atPath: url.path) else { return nil }
+    static func folder(for entry: Entry) -> URL { folder(entry.id, workspace: entry.workspaceId ?? "", family: entry.groupId) }
+
+    /* A finished copy moved to where its version lives; older versions of the same file go, only the current one is kept. */
+    static func place(_ partial: URL, at destination: URL) throws {
+        let files = FileManager.default
+        let version = destination.deletingLastPathComponent()
+        try files.createDirectory(at: version, withIntermediateDirectories: true)
+        if files.fileExists(atPath: destination.path) { try files.removeItem(at: destination) }
+        try files.moveItem(at: partial, to: destination)
+        for entry in (try? files.contentsOfDirectory(at: version.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
+            where entry.lastPathComponent != version.lastPathComponent {
+            try? files.removeItem(at: entry)
+        }
+    }
+
+    /* The local copy, when it is the current version. `family`: the family whose folder the item is in; only what was kept as that family's answers. */
+    public static func localCopy(of item: Opened, family groupId: String? = nil) -> URL? {
+        guard let url = file(for: item, family: groupId), FileManager.default.fileExists(atPath: url.path) else { return nil }
         return url
     }
 
-    /* `folder`: the kept folder it comes with. A refresh passes none and keeps what was recorded. */
-    static func remember(_ item: Opened, folder: String? = nil) {
-        let existing = entries().first { $0.id == item.id }
-        var list = entries().filter { $0.id != item.id }
-        // Kept on its own before: it stays its own, and outlives the folder.
-        let keptWith = existing.map { $0.folderId } ?? folder
-        list.append(Entry(id: item.id, name: item.name, versionId: item.node.currentVersion?.id ?? "", size: item.size, mime: item.metadata.mime,
-                          keptAt: existing?.keptAt ?? ISO8601DateFormatter().string(from: Date()), workspaceId: item.node.workspaceId,
-                          folderId: keptWith))
-        write(list)
-        clearKeepFailure(item.id)
+    /*
+     * `folder`: the kept folder it comes with. A refresh passes none and keeps what was recorded. `family`:
+     * the family whose folder it is in. False when it wasn't recorded.
+     */
+    @discardableResult
+    static func remember(_ item: Opened, folder: String? = nil, family groupId: String? = nil) -> Bool {
+        changing { () -> Bool in
+            let at = KeptID(item, family: groupId)
+            let existing = entry(at)
+            var list = allEntries().filter { !$0.keptID.isSame(at) }
+            // Kept on its own before: it stays its own, and outlives the folder.
+            let keptWith = existing.map { $0.folderId } ?? folder
+            list.append(Entry(id: item.id, name: item.name, versionId: item.node.currentVersion?.id ?? "", size: item.size, mime: item.metadata.mime,
+                              keptAt: existing?.keptAt ?? ISO8601DateFormatter().string(from: Date()), workspaceId: item.node.workspaceId,
+                              folderId: keptWith, groupId: at.groupId))
+            guard write(list) else { return false }
+            clearKeepFailure(at)
+            return true
+        } ?? false
     }
 
     /* Fills in the workspace of an entry kept before it was recorded, once the item is open. */
     static func recordWorkspace(_ item: Opened) {
-        var list = entries()
-        guard let index = list.firstIndex(where: { $0.id == item.id && $0.workspaceId == nil }) else { return }
-        list[index].workspaceId = item.node.workspaceId
-        write(list)
+        guard allEntries().contains(where: { $0.id == item.id && $0.workspaceId == nil }) else { return }
+        _ = changing { () -> Void in
+            var list = allEntries()
+            guard let index = list.firstIndex(where: { $0.id == item.id && $0.workspaceId == nil && $0.groupId == nil }) else { return }
+            list[index].workspaceId = item.node.workspaceId
+            write(list)
+        }
     }
 
-    public static func forget(_ id: String) {
-        write(entries().filter { $0.id != id })
-        try? FileManager.default.removeItem(at: root().appendingPathComponent(id, isDirectory: true))
+    /* This copy goes. False when nothing could be changed. */
+    @discardableResult
+    public static func forget(_ at: KeptID) -> Bool {
+        changing { () -> Void in
+            for entry in entries() where entry.keptID.isSame(at) { forget(entry) }
+            // What a keep that never finished left, with no entry to name it.
+            dropUnfinished(at)
+        } != nil
+    }
+
+    /* Exactly this copy: its bytes first, so an entry always names any there are. */
+    static func forget(_ entry: Entry) {
+        _ = changing { () -> Void in
+            let others = allEntries().filter { $0 != entry }
+            let place = folder(for: entry)
+            // This account's own and a share's are found by their node's folder alone: one of the same id still kept keeps it.
+            if !others.contains(where: { folder(for: $0) == place }) {
+                try? FileManager.default.removeItem(at: place)
+                guard !FileManager.default.fileExists(atPath: place.path) else { return }
+            }
+            write(others)
+        }
+    }
+
+    /* What a keep that was given up left of a file nothing else keeps. */
+    public static func dropUnfinished(_ at: KeptID) {
+        _ = changing { () -> Void in
+            let place = folder(at.id, workspace: at.workspaceId ?? "", family: at.groupId)
+            if !allEntries().contains(where: { folder(for: $0) == place }) { try? FileManager.default.removeItem(at: place) }
+            else if at.groupId != nil { try? FileManager.default.removeItem(at: staging(in: place)) }
+        }
     }
 
     /*
@@ -226,24 +421,31 @@ public enum Offline {
      * nobody else (AccountStore removes them with the rest of the account's data).
      */
     public static func forgetAll() {
-        Unbacked.write(nil as [Entry]?, entriesFile)
-        Unbacked.write(nil as [KeptFolder]?, foldersFile)
-        Unbacked.write(nil as [String: KeepFailure]?, failuresFile)
-        defaults.removeObject(forKey: key)
-        defaults.removeObject(forKey: foldersKey)
-        defaults.removeObject(forKey: failuresKey)
-        // Left by an earlier version that recorded the owner here (AccountStore records it now).
-        defaults.removeObject(forKey: "offline.owner")
-        try? FileManager.default.removeItem(at: root())
+        // The account is leaving: what it kept goes whether or not the lock is had. The Files extension adds nothing here,
+        // and a copy of the app's own on its way is refused by its session (TemporaryCopies.endAccount, before this).
+        let forget = {
+            store(nil as [Entry]?, entriesFile)
+            store(nil as [KeptFolder]?, foldersFile)
+            store(nil as [String: KeepFailure]?, failuresFile)
+            store(nil as Families?, familiesFile)
+            defaults.removeObject(forKey: key)
+            defaults.removeObject(forKey: foldersKey)
+            defaults.removeObject(forKey: failuresKey)
+            // Left by an earlier version that recorded the owner here (AccountStore records it now).
+            defaults.removeObject(forKey: "offline.owner")
+            try? FileManager.default.removeItem(at: root())
+        }
+        if changing(forget) == nil { forget() }
     }
 }
 
 extension Vault {
     /* Keeps a file: downloads its current version into the offline store and records it. */
     public func keepDownloaded(_ item: Opened, folder: String? = nil, progress: @Sendable (Double) -> Void = { _ in }) async throws {
-        // Family folders are read only in this version, and nothing of them is kept on the phone.
+        // A family folder's file comes down through its family alone (FamilyKeeps), never this path.
         try refuseFamilyWrite(item.node.workspaceId)
         guard !item.isFolder, let destination = Offline.file(for: item) else { throw DriveAPIError.server(400, "Only files can be kept downloaded.") }
+        let at = Offline.KeptID(item, family: nil)
         // The session's: a sign-out while it comes down leaves nothing kept (TemporaryCopies.copyGate).
         let gate = copyGate(familyWorkspace: nil)
         let moved = try gate.perform { () -> Bool in
@@ -261,7 +463,7 @@ extension Vault {
                 try await download(item.id, ref: item.ref, expectedVersionId: item.node.currentVersion?.id, to: destination, gate: gate, progress: progress)
             } catch {
                 // A first keep that failed is nobody's to resume: its partial goes. A kept file's stays for the next refresh.
-                if !Offline.isKept(item.id) { try? FileManager.default.removeItem(at: Offline.root().appendingPathComponent(item.id, isDirectory: true)) }
+                if !Offline.isKept(at) { Offline.dropUnfinished(at) }
                 throw error
             }
         }
@@ -273,10 +475,10 @@ extension Vault {
         // Checked again where it is recorded: a folder proven a family's while this came down keeps nothing of it (its items
         // open through its ledger alone), and the copy just made goes.
         if isFamilyWorkspace(item.node.workspaceId) {
-            Offline.forget(item.id)
+            Offline.forget(at)
             throw FamilyFailure(message: FamilyWords.couldntCheckKeys)
         }
-        try gate.perform { Offline.remember(item, folder: folder) }
+        guard try gate.perform({ Offline.remember(item, folder: folder) }) else { throw Offline.notRecorded }
     }
 
     /* Every file in a folder and its subfolders, not in the trash: what keeping the folder keeps. */
@@ -304,7 +506,8 @@ extension Vault {
     public func refreshOffline(_ ids: Set<String>, progress: @Sendable @escaping (String, Double) -> Void = { _, _ in }) async -> [String: Error] {
         var failed: [String: Error] = [:]
         let own = try? await workspaceId()
-        for entry in Offline.entries() where ids.contains(entry.id) {
+        // A family's copies follow their folder's own feed (Vault.followKept), never this account's.
+        for entry in Offline.entries() where entry.groupId == nil && ids.contains(entry.id) {
             // Entries from before the workspace was recorded count as this drive's: kept shares were rare, and a copy
             // wrongly dropped comes down again, while one of a purged file would stay readable here for good.
             let mine = own != nil && (entry.workspaceId ?? own) == own
@@ -318,15 +521,15 @@ extension Vault {
                 do {
                     item = try await resolve(entry.id)
                 } catch DriveAPIError.notFound {
-                    Offline.forget(entry.id)
+                    Offline.forget(entry.keptID)
                     continue
                 } catch {
-                    if cataloguePulled { Offline.forget(entry.id) }
+                    if cataloguePulled { Offline.forget(entry.keptID) }
                     continue
                 }
             }
             Offline.recordWorkspace(item)
-            if item.isFolder || item.node.trashedAt != nil { Offline.forget(entry.id); continue }
+            if item.isFolder || item.node.trashedAt != nil { Offline.forget(entry.keptID); continue }
             if Offline.localCopy(of: item) != nil { continue }
             do {
                 try await keepDownloaded(item) { progress(entry.id, $0) }
@@ -342,7 +545,7 @@ extension Vault {
     /* Whether a kept file's current version needs fetching: not on the phone under any name. */
     public func keptVersionMissing(_ id: String) -> Bool {
         guard let item = opened[id], let version = item.node.currentVersion, item.node.trashedAt == nil else { return false }
-        let folder = Offline.root().appendingPathComponent(id, isDirectory: true).appendingPathComponent(version.id, isDirectory: true)
+        let folder = Offline.folder(id, workspace: item.node.workspaceId, family: nil).appendingPathComponent(Offline.component(version.id), isDirectory: true)
         return !((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).contains { $0.pathExtension != "part" }
     }
 }
@@ -365,8 +568,13 @@ public struct KeepPlan: Codable, Sendable, Equatable {
 
 extension Vault {
     public func planKeep(_ item: Opened) async throws -> KeepPlan {
-        // Family folders are read only in this version, and nothing of them is kept on the phone.
+        // A family folder's file comes down through its family alone (FamilyKeeps), never this path.
         try refuseFamilyWrite(item.node.workspaceId)
+        return try await keepPlan(item)
+    }
+
+    /* The same for a row already checked to be its family's, or to be no family's. */
+    func keepPlan(_ item: Opened) async throws -> KeepPlan {
         guard !item.isFolder, let current = item.node.currentVersion else { throw DriveAPIError.server(400, "Only files can be kept downloaded.") }
         let opened = try openVersion(item)
         let url = try await api.versionURL(opened.versionId, workspaceId: item.node.workspaceId)
@@ -388,35 +596,45 @@ extension Vault {
 
     /* Decrypts the fetched `chunk-N` files in `directory` into the kept copy and records it; a replaced file is refused. */
     public func assembleKeep(_ plan: KeepPlan, from directory: URL, folder: String? = nil) async throws {
+        // The session's: a sign-out while it is decrypted leaves nothing kept.
+        let gate = copyGate(familyWorkspace: nil)
         let item = try await resolve(plan.nodeId)
+        guard !isFamilyWorkspace(item.node.workspaceId) else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
         guard item.node.currentVersion?.id == plan.versionId, let destination = Offline.file(for: item) else {
             throw DriveAPIError.server(409, "“\(plan.name)” changed while it was being kept; it will be fetched again.")
         }
-        let opened = try openVersion(item)
         let files = FileManager.default
-        Unbacked.folder(Offline.root())
-        try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         let partial = destination.appendingPathExtension("part")
-        files.createFile(atPath: partial.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: partial)
+        try gate.perform {
+            Unbacked.folder(Offline.root())
+            try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
         do {
-            for index in 0 ..< plan.chunkCount {
-                let ciphertext = try Data(contentsOf: directory.appendingPathComponent("chunk-\(index)"))
-                try handle.write(contentsOf: try chunkDecrypt(content: opened.content, index: UInt64(index), ciphertext: ciphertext))
+            try decryptKeep(plan, item, from: directory, to: partial, gate: gate) { _ = files.createFile(atPath: partial.path, contents: nil) }
+            try gate.perform {
+                guard try Offline.changing({ () throws -> Bool in
+                    try Offline.place(partial, at: destination)
+                    return Offline.remember(item, folder: folder)
+                }) == true else { throw Offline.notRecorded }
             }
-            try handle.close()
         } catch {
-            try? handle.close()
             try? files.removeItem(at: partial)
             throw error
         }
-        if files.fileExists(atPath: destination.path) { try files.removeItem(at: destination) }
-        try files.moveItem(at: partial, to: destination)
-        // Older versions of the same file go; only the current one is kept.
-        let versions = destination.deletingLastPathComponent().deletingLastPathComponent()
-        for entry in (try? files.contentsOfDirectory(at: versions, includingPropertiesForKeys: nil)) ?? [] where entry.lastPathComponent != plan.versionId {
-            try? files.removeItem(at: entry)
+    }
+
+    /* The fetched `chunk-N` files decrypted to `partial`, each piece written while the session (and a family's folder) stands. */
+    /* `making`: how the file it goes into is made (a family's only while its mark stands). */
+    func decryptKeep(_ plan: KeepPlan, _ item: Opened, from directory: URL, to partial: URL, gate: FamilyCopyGate,
+                     making: () throws -> Void) throws {
+        let opened = try openVersion(item)
+        try gate.perform(making)
+        let handle = try FileHandle(forWritingTo: partial)
+        defer { try? handle.close() }
+        for index in 0 ..< plan.chunkCount {
+            let ciphertext = try Data(contentsOf: directory.appendingPathComponent("chunk-\(index)"))
+            let plaintext = try chunkDecrypt(content: opened.content, index: UInt64(index), ciphertext: ciphertext)
+            try gate.perform { try handle.write(contentsOf: plaintext) }
         }
-        Offline.remember(item, folder: folder)
     }
 }

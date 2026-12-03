@@ -110,6 +110,11 @@ export function rosterDocument(data: Buffer) {
         members,
         areas,
         format,
+        // Format 3's policies, known and unknown; none at all reads as an empty list.
+        policies: Array.from({ length: p.consumeIntegralInRange(0, 3) }, () => ({
+            name: plausible(p, ['downloads', 'sharing', 'sharing', 'zones', 'Sharing']),
+            value: plausible(p, ['everyone', 'managers', 'off', 'none', 'Off']),
+        })),
     };
     return new TextEncoder().encode(JSON.stringify(roster));
 }

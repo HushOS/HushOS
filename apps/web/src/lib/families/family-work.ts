@@ -1,7 +1,9 @@
 import { familyContext } from '@/lib/families/families';
-import { runDue } from '@/lib/groups/removal';
+import { replaceKeys, runDue } from '@/lib/groups/removal';
 import type { SyncResult } from '@/lib/groups/sync';
-import { walkPending } from '@/lib/families/spaces';
+import { openArea, seeFamilyShares, walkArea, walkPending } from '@/lib/families/spaces';
+import { itemRunToWalk } from '@/lib/groups/walks';
+import { readPending } from '@/lib/families/family-sharing';
 import { setFamilyWork } from '@/lib/families/family-work-state';
 
 export { useFamilyWork, type FamilyWork } from '@/lib/families/family-work-state';
@@ -45,14 +47,58 @@ export function startFamilyWork(
             });
             setFamilyWork(groupId, { error: null, needsCheck: report.needsCheck });
             if (report.done.length > 0) options.onChanged();
+            // What is shared now, seen at every check, on every member's device: any of them may walk
+            // the key change after someone leaves, and carries what that person shared only if it
+            // saw it listed while they were here.
+            await seeFamilyShares(userId, groupId, result.view);
         } catch (error) {
             setFamilyWork(groupId, {
                 error: error instanceof Error ? error.message : 'Please try again.',
             });
         }
+        // A share or link this browser ended whose record a folder's list still holds (its write
+        // failed) comes off it now, before a walk carries shares by that list.
+        for (const area of result.areas) {
+            if (area.write !== 'writable' || readPending(userId, area.workspaceId).length === 0)
+                continue;
+            try {
+                const { client } = await openArea(userId, groupId, area);
+                await client.retryFamilyRemovals(area.workspaceId);
+            } catch {
+                // Kept, and tried again at the next sync or list write.
+            }
+        }
         // Everyone walks what is running (the server lets any member): a walk resumes from the
         // server's state at every sync, one tab per folder.
-        walkPending(userId, groupId, result.areas);
+        walkPending(userId, groupId, result.areas, { manager: options.manager });
+        // A manager's device gives new keys to every item whose family share ended and that
+        // still has none (the device that ended it may have stopped, or a setting ended many):
+        // a Drive key change each, and the top folder's through Replace keys.
+        if (options.manager)
+            for (const area of result.areas) {
+                if (area.write !== 'writable') continue;
+                const rotation = area.view.rotation;
+                // An item's key change that stopped part way holds every later one: finished
+                // first (joining the walk walkPending started), then the rest that is due.
+                // A member list's own key change is the roster's to finish.
+                if (rotation && !itemRunToWalk(area, { userId, manager: true })) continue;
+                try {
+                    if (rotation)
+                        await walkArea(userId, groupId, {
+                            workspaceId: area.workspaceId,
+                            rotationId: rotation.id,
+                            nodeId: rotation.nodeId,
+                            targetEpoch: rotation.targetEpoch,
+                        });
+                    const { client } = await openArea(userId, groupId, area);
+                    const done = await client.rekeyDue(area.workspaceId);
+                    if (done.some((item) => item.result === 'top'))
+                        await replaceKeys(ctx, groupId, area.workspaceId);
+                    if (done.length > 0) options.onChanged();
+                } catch {
+                    // Taken up again at the next sync.
+                }
+            }
     })().finally(() => {
         passes.delete(groupId);
         setFamilyWork(groupId, { running: false });

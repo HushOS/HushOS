@@ -184,7 +184,7 @@ export function StorageCard({ userId }: { userId: string }) {
                     <div className="flex flex-col gap-1">
                         <dt className="flex items-center gap-2 font-semibold">
                             {!pool && <Swatch kind="trash" />}
-                            Trash
+                            {pool ? 'Your trash' : 'Trash'}
                         </dt>
                         <dd className="flex items-center gap-2 text-muted-foreground tabular-nums">
                             {formatBytes(parts.trash)}

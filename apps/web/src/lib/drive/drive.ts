@@ -6,7 +6,6 @@ import {
     type DriveClient,
     type DriveNode,
     type NodeKind,
-    type TrashItem,
 } from '@hushos/drive/client';
 import { ROOT_LABEL } from '@hushos/drive/protocol';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
@@ -24,9 +23,11 @@ import {
     trustGranter,
     onGuardMovedElsewhere,
 } from '@/lib/trust/contacts';
+import { sessionNow } from '@/lib/account/device-session';
 import { driveApi, linkApi, reportApi } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
-import { purgeBatch, restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
+import { restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
+import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
 import {
     buildingAcross,
@@ -86,6 +87,9 @@ export const groupOfSpace = spaces.groupOf;
 export const refuseWrite = spaces.refuseWrite;
 /* Why nothing in a family folder may be changed now; undefined for a workspace never registered here. */
 export const refuseChange = spaces.refuseChange;
+/* Whether this person may share `node`, by its family's member list asked for now (always, outside a family). */
+export const mayShareNow = (node: Pick<DriveNode, 'workspaceId'>) =>
+    spaces.mayShareNow(node.workspaceId);
 /*
  * The client to change something in `workspaceId` through, once its write state now allows it: a
  * family folder this device may no longer write (or whose family is no longer accepted here)
@@ -119,6 +123,8 @@ export const stopSpaces = spaces.stopAll;
 /* A family wiped from this device, or a folder it no longer has: its client goes, and stays gone. */
 export const forgetSpace = spaces.forget;
 export const pruneSpaces = spaces.prune;
+/* What a family's check came to, for the runs of its Trash (lib/families/spaces.ts). */
+export const familyChecked = spaces.checked;
 /* Every family folder registered here, for search and Recent across them (lib/drive/everywhere.ts). */
 export const spaceEntries = spaces.entries;
 /* Told when a family folder's client is registered or forgotten. */
@@ -169,6 +175,19 @@ export const sharedQueryOptions = queryOptions({
     retry: 1,
 });
 
+/*
+ * An item this person shares out as its family folder's client opens it, once that folder is open here;
+ * as it is while the folder isn't, or when it can't be opened.
+ */
+export async function openOutgoing(node: DriveNode): Promise<DriveNode> {
+    if (groupOfSpace(node.workspaceId) === null) return node;
+    try {
+        return await clientFor(node.workspaceId).openShared(node);
+    } catch {
+        return node;
+    }
+}
+
 /* What this account shares out: by account and by link. */
 /*
  * Everything this person shares. Every share, link and revocation made here
@@ -177,16 +196,29 @@ export const sharedQueryOptions = queryOptions({
  */
 export const mySharingQueryOptions = queryOptions({
     queryKey: driveKeys.mine,
-    queryFn: () => driveClient.mySharing(),
+    queryFn: async () => {
+        const mine = await driveClient.mySharing();
+        // This account's own client holds no family folder's keys: what is shared from one is opened
+        // through that folder's client, or it has neither a name nor a kind here.
+        const named = new Map<string, DriveNode>();
+        for (const { node } of [...mine.shares, ...mine.links])
+            if (node.openError && !named.has(node.id)) named.set(node.id, await openOutgoing(node));
+        const as = <T extends { node: DriveNode }>(entry: T) => ({
+            ...entry,
+            node: named.get(entry.node.id) ?? entry.node,
+        });
+        return { shares: mine.shares.map(as), links: mine.links.map(as) };
+    },
     staleTime: 5 * 60_000,
 });
 
-export const trashQueryOptions = queryOptions({
+/* My files' Trash, as the one Trash view reads a place's (lib/drive/trash-place.ts). */
+export const trashQueryOptions: TrashPlace['query'] = {
     queryKey: driveKeys.trash,
-    queryFn: () => driveClient.listTrash(),
+    queryFn: async () => ({ items: await driveClient.listTrash(), unopened: false }),
     staleTime: 15_000,
     retry: 1,
-});
+};
 
 /* Recent, search and tags read the catalogue, which otherwise waits for the next feed poll. */
 function catchUpCatalogues() {
@@ -233,35 +265,22 @@ export function refreshSharing(queryClient: QueryClient) {
 }
 
 /* Trash and Undo for a selection, sent through the Drive client of each item's workspace (lib/drive/trash-batch.ts). */
-const trashParts: TrashParts = {
+const trashParts: Omit<TrashParts, 'purge'> = {
     trash: (workspaceId, nodeIds) => clientFor(workspaceId).trashMany(workspaceId, nodeIds),
     restore: (workspaceId, nodeIds) => clientFor(workspaceId).restoreMany(workspaceId, nodeIds),
-    purge: (workspaceId, nodeIds) => clientFor(workspaceId).purgeMany(workspaceId, nodeIds),
     ancestorsOf: (node) => clientFor(node.workspaceId).ancestorsOf(node.id),
     // The family folder's write state now, not when the selection was offered its menu.
     refuse: (workspaceId) => spaces.refuseChange(workspaceId) ?? null,
 };
-/* Trash rows carry their own folders: the catalogue leaves out what is in the Trash. */
-function trashRowParts(items: TrashItem[]): TrashParts {
-    const above = new Map(items.map((item) => [item.node.id, item.ancestors]));
-    return { ...trashParts, ancestorsOf: (node) => above.get(node.id) ?? [] };
-}
-/* Trash rows put back where they were, in place only (lib/drive/trash-batch.ts restoreBatch). */
-export function restoreTrashRows(items: TrashItem[], onBack?: (back: DriveNode[]) => void) {
-    return restoreBatch(
-        items.map((item) => item.node),
-        trashRowParts(items),
-        onBack,
+/* A run of one Trash's requests, held to the session now, and to the family as it stands (lib/drive/trash-place.ts): My files' (null), or a family's. */
+export const beginTrash = (groupId: string | null) =>
+    trashRun(
+        spaces,
+        groupId === null
+            ? { groupId, workspaceId: driveClient.workspace?.workspaceId ?? null }
+            : { groupId },
+        sessionNow(),
     );
-}
-/* Trash rows deleted forever (lib/drive/trash-batch.ts purgeBatch). */
-export function purgeTrashRows(items: TrashItem[], onGone?: (ids: string[]) => void) {
-    return purgeBatch(
-        items.map((item) => item.node),
-        trashRowParts(items),
-        onGone,
-    );
-}
 export function trashNodes(nodes: DriveNode[], onMoved?: (ids: string[]) => void) {
     return trashBatch(nodes, trashParts, onMoved);
 }

@@ -96,11 +96,15 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.material3.LinearProgressIndicator
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
+import com.hushos.app.ui.drive.EmptyTrashPlan
 import com.hushos.app.ui.drive.FamilyTags
 import com.hushos.app.ui.drive.ItemHeader
 import com.hushos.app.ui.drive.NodeRow
 import com.hushos.app.ui.drive.OFFERED_TAG_COLOURS
 import com.hushos.app.ui.drive.RestoreProblem
+import com.hushos.app.ui.drive.TrashPlace
+import com.hushos.app.ui.drive.TrashState
+import com.hushos.app.ui.drive.TrashWords
 import com.hushos.app.ui.drive.mimeFor
 import com.hushos.app.ui.drive.onTagColour
 import com.hushos.app.ui.drive.tagColour
@@ -317,52 +321,88 @@ fun ColourDialog(name: String, current: String, onPick: (String) -> Unit, onDism
 /*
  * Trash, as the board draws it on every client: a line saying how long things
  * stay, rows saying where each was and when it went, a tap for the item's sheet
- * (Restore, or Restore to Files when its folder is gone, and Delete forever,
+ * (Restore, or Restore to its place's top when its folder is gone, and Delete forever,
  * which asks), long press to select, and Empty Trash, which asks with the count.
+ *
+ * The one Trash: My files' and, for someone in a family, the family folders' beside it (TrashPlace). What differs is the
+ * place's: its rows, the words about the family, and the rows in folders this phone can't change, which offer nothing, take
+ * no part in a selection and stay through Empty Trash, as the line under the list says.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? = null) {
     val alpine = Alpine.colors
+    val family = model.families.trashFamily
+    var showsFamily by rememberSaveable { mutableStateOf(false) }
+    val place = family?.takeIf { showsFamily }?.let { TrashPlace.Family(it.id) } ?: TrashPlace.Mine
+    val shown = state.trashes[place] ?: TrashState()
+    val rows = shown.list.rows
+    val plan = EmptyTrashPlan.of(shown.list) { model.trashRefused(state, it) }
     var confirmEmpty by rememberSaveable { mutableStateOf(false) }
     var selected by retain { mutableStateOf<com.hushos.app.data.vault.TrashItem?>(null) }
     var deleting by retain { mutableStateOf<com.hushos.app.data.vault.TrashItem?>(null) }
     // Rows picked to restore or delete together; a long press starts it, as in Files.
     var picked by retain { mutableStateOf<Set<String>>(emptySet()) }
     var confirmMany by rememberSaveable { mutableStateOf(false) }
-    val ids = state.trash.map { it.item.id }.toSet()
-    // Rows restored or deleted, here or elsewhere, leave the selection.
+    val ids = plan.going.map { it.item.id }.toSet()
+    // Rows restored or deleted, here or elsewhere, and rows this phone can't change any more, leave the selection.
     LaunchedEffect(ids) { picked = picked intersect ids }
-    // Restore and Delete forever, as each row's place allows them (FolderCapabilities.restore, docs/folder-capabilities.md).
-    fun may(entry: com.hushos.app.data.vault.TrashItem) = com.hushos.app.ui.drive.capabilitiesOf(model, state, entry.item).restore
-    val chosen = state.trash.filter { it.item.id in picked && may(it) }
+    val chosen = plan.going.filter { it.item.id in picked }
+    // The other list, or the family gone from this phone: nothing asked for in the last one is answered in this one.
+    var was by retain { mutableStateOf<TrashPlace>(place) }
+    LaunchedEffect(place) {
+        if (was == place) return@LaunchedEffect
+        picked = emptySet(); selected = null; deleting = null; confirmMany = false; confirmEmpty = false
+        model.clearRestoreProblem(was)
+        was = place
+    }
     BackHandler(enabled = picked.isNotEmpty()) { picked = emptySet() }
-    LaunchedEffect(Unit) { model.refreshTrash() }
+    // Read again on the other list, and as the family's folders open here or stop opening; the list beside it too, so
+    // switching shows it at once.
+    val areas = family?.let { model.families.shown[it.id] }?.areas?.map { it.workspaceId to it.openable }
+    LaunchedEffect(place, areas, family?.let { model.families.states[it.id] } == null) {
+        model.refreshTrash(place).join()
+        if (family != null) model.refreshTrash(if (place == TrashPlace.Mine) TrashPlace.Family(family.id) else TrashPlace.Mine)
+    }
     // A partial restore's banner lasts while Trash is open: leaving clears it, a rotation or a theme change doesn't.
     val activity = LocalContext.current.let { generateSequence(it) { c -> (c as? android.content.ContextWrapper)?.baseContext }.filterIsInstance<android.app.Activity>().firstOrNull() }
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { if (activity?.isChangingConfigurations != true) model.clearRestoreProblem() } }
+    val leaving by androidx.compose.runtime.rememberUpdatedState(place)
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { if (activity?.isChangingConfigurations != true) model.clearRestoreProblem(leaving) } }
     Scaffold(contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0), topBar = {
         if (picked.isNotEmpty()) TopAppBar(
             title = { Text("${picked.size} selected") },
             navigationIcon = { IconButton(onClick = { picked = emptySet() }) { Icon(Icons.Outlined.Close, "Done") } },
             actions = {
-                val busy = state.trashWorking.isNotEmpty()
-                if (picked.size < state.trash.size) IconButton(enabled = !busy, onClick = { picked = ids }) { Icon(Icons.Outlined.Checklist, "Select all") }
-                IconButton(enabled = !busy && chosen.isNotEmpty(), onClick = { model.restoreMany(chosen); picked = emptySet() }) { Icon(Icons.Outlined.Restore, "Restore") }
+                val busy = shown.working.isNotEmpty()
+                if (picked.size < ids.size) IconButton(enabled = !busy, onClick = { picked = ids }) { Icon(Icons.Outlined.Checklist, "Select all") }
+                IconButton(enabled = !busy && chosen.isNotEmpty(), onClick = { model.restoreTrash(place, chosen); picked = emptySet() }) { Icon(Icons.Outlined.Restore, "Restore") }
                 IconButton(enabled = !busy && chosen.isNotEmpty(), onClick = { confirmMany = true }) { Icon(Icons.Outlined.DeleteForever, "Delete forever") }
             },
         ) else DestinationBar("Trash", onBack = onBack) {
-            if (!state.emptyingTrash && state.trash.any(::may)) TextButton(onClick = { confirmEmpty = true }) { Text("Empty Trash") }
+            if (shown.emptying == null && plan.going.isNotEmpty()) TextButton(onClick = { confirmEmpty = true }) { Text("Empty Trash") }
         }
     }) { padding ->
         Column(Modifier.padding(padding)) {
         if (state.unreachable) OfflineCapsule()
-        PullToRefreshBox(isRefreshing = state.refreshingTrash, onRefresh = { model.refreshTrash(pulled = true) }, modifier = Modifier.weight(1f)) {
-            if (state.trash.isEmpty()) EmptyState("Trash is empty", "Items you move to the Trash stay here for 30 days.",
-                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()))
+        if (family != null) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
+            SegmentedButton(selected = place == TrashPlace.Mine, onClick = { showsFamily = false },
+                shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text("My files", maxLines = 1) }
+            SegmentedButton(selected = place != TrashPlace.Mine, onClick = { showsFamily = true },
+                shape = SegmentedButtonDefaults.itemShape(1, 2)) {
+                Text(family.name.trim().ifEmpty { "Family" }, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+        }
+        PullToRefreshBox(isRefreshing = shown.refreshing, onRefresh = { model.refreshTrash(place, pulled = true) }, modifier = Modifier.weight(1f)) {
+            // Clear of the control above it, as on iOS.
+            val whole = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = AlpineSpace.S12)
+            val problem = shown.problem
+            if (rows.isEmpty() && problem != null) EmptyState("The Trash couldn’t be opened", "$problem Nothing in it has been deleted.", modifier = whole) {
+                androidx.compose.material3.FilledTonalButton(onClick = { model.refreshTrash(place, pulled = true) }) { Text("Try again") }
+            } else if (rows.isEmpty() && shown.loaded && shown.list.isEmpty) EmptyState("Trash is empty", TrashWords.empty(place), modifier = whole)
+            else if (!shown.loaded) SkeletonRows(3)
             else LazyColumn(Modifier.fillMaxSize()) {
                 // Emptying: the count and a bar under the top bar; otherwise how long things stay.
-                val emptying = state.emptying
+                val emptying = shown.emptying
                 if (emptying != null) item(key = "emptying") {
                     Column(Modifier.padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S3).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                         verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
@@ -373,28 +413,34 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
                         LinearProgressIndicator(progress = { if (emptying.second == 0) 1f else emptying.first / emptying.second.toFloat() }, modifier = Modifier.fillMaxWidth(),
                             color = alpine.primary, trackColor = alpine.tint, drawStopIndicator = {})
                     }
-                } else item(key = "retention") {
-                    Text("Items stay here for 30 days, then they’re deleted for good.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
+                } else if (rows.isNotEmpty()) item(key = "retention") {
+                    Text(TrashWords.kept(place), style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                         modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2))
                 }
-                state.restoreProblem?.let { problem ->
+                shown.restoreProblem?.let { partial ->
                     item(key = "restore-problem") {
-                        RestoreProblemBanner(problem, retry = { model.restoreMany(problem.failed.map { it.first }) }, dismiss = model::clearRestoreProblem)
+                        RestoreProblemBanner(partial, retry = { model.restoreTrash(place, partial.failed.map { it.first }) }, dismiss = { model.clearRestoreProblem(place) })
                     }
                 }
-                items(state.trash, key = { it.item.id }) { entry ->
+                items(rows, key = { it.item.id }) { entry ->
                     // Mid-way through a restore or delete, or while the whole trash empties, a row takes no second action;
                     // only the row being deleted spins.
-                    val spinning = entry.item.id in state.trashWorking
-                    val failed = state.restoreProblem?.failed?.any { it.first.item.id == entry.item.id } == true
-                    val working = state.emptyingTrash || spinning
+                    val spinning = entry.item.id in shown.working
+                    val failed = shown.restoreProblem?.failed?.any { it.first.item.id == entry.item.id } == true
+                    val idle = shown.emptying == null && !spinning && entry.item.id in ids
                     val toggle = { picked = if (entry.item.id in picked) picked - entry.item.id else picked + entry.item.id }
                     NodeRow(
                         model, state, entry.item,
-                        onClick = { if (!working) { if (picked.isNotEmpty()) toggle() else selected = entry } },
-                        onLongClick = { if (!working) toggle() },
+                        onClick = { if (idle) { if (picked.isNotEmpty()) toggle() else selected = entry } },
+                        onLongClick = { if (idle) toggle() },
                         note = if (failed) "Couldn’t be restored" else trashLine(entry), noteIsProblem = failed, working = spinning, selected = entry.item.id in picked,
                     )
+                }
+                // Why some rows offer nothing and stay, or why some folders' Trash is missing.
+                TrashWords.stays(plan)?.let { stays ->
+                    item(key = "stays") {
+                        Text(stays, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(AlpineSpace.S4))
+                    }
                 }
             }
         }
@@ -405,12 +451,12 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             Column(Modifier.padding(bottom = AlpineSpace.S4)) {
                 ItemHeader(model, state, entry.item, subtitle = trashLine(entry))
                 HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S1), color = alpine.divider)
-                if (may(entry)) {
+                if (entry.item.id in ids) {
                     TrashSheetRow(
-                        if (entry.parentTrashed) "Restore to Files" else "Restore",
+                        if (entry.parentTrashed) "Restore to ${model.trashTop(entry).second}" else "Restore",
                         if (entry.parentTrashed) "Its folder “${entry.wasIn ?: "its folder"}” is in the Trash too." else entry.wasIn?.let { "Back to $it" },
                         Icons.Outlined.Restore,
-                    ) { model.restore(entry); selected = null }
+                    ) { model.restoreTrash(place, listOf(entry)); selected = null }
                     TrashSheetRow("Delete forever", null, Icons.Outlined.DeleteForever, danger = true) { deleting = entry; selected = null }
                 }
             }
@@ -420,26 +466,26 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Delete “${entry.item.name}” forever?") },
-            text = { Text(if (entry.item.isFolder) "Everything inside goes too. It can’t be restored after this." else "It can’t be restored after this.") },
-            confirmButton = { TextButton(onClick = { model.purge(entry); deleting = null }) { Text("Delete forever", color = alpine.danger) } },
+            text = { Text(TrashWords.delete(listOf(entry), place)) },
+            confirmButton = { TextButton(onClick = { model.purgeTrash(place, listOf(entry)); deleting = null }) { Text("Delete forever", color = alpine.danger) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
     }
-    if (confirmMany) {
+    if (confirmMany && chosen.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { confirmMany = false },
             title = { Text(if (chosen.size == 1) "Delete “${chosen[0].item.name}” forever?" else "Delete ${chosen.size} items forever?") },
-            text = { Text(if (chosen.size == 1) "It can’t be restored after this." else "They can’t be restored after this.") },
-            confirmButton = { TextButton(onClick = { model.purgeMany(chosen); confirmMany = false; picked = emptySet() }) { Text("Delete forever", color = alpine.danger) } },
+            text = { Text(TrashWords.delete(chosen, place)) },
+            confirmButton = { TextButton(onClick = { model.purgeTrash(place, chosen); confirmMany = false; picked = emptySet() }) { Text("Delete forever", color = alpine.danger) } },
             dismissButton = { TextButton(onClick = { confirmMany = false }) { Text("Cancel") } },
         )
     }
-    if (confirmEmpty) {
+    if (confirmEmpty && plan.going.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
-            title = { Text("Empty the Trash?") },
-            text = { Text(if (state.trash.size == 1) "The 1 item in it is deleted for good. This can’t be undone." else "All ${state.trash.size} items are deleted for good. This can’t be undone.") },
-            confirmButton = { TextButton(onClick = { model.emptyTrash(); confirmEmpty = false }) { Text("Empty Trash", color = alpine.danger) } },
+            title = { Text(TrashWords.emptyTitle(place, inFamily = family != null)) },
+            text = { Text(TrashWords.emptying(plan, place, inFamily = family != null)) },
+            confirmButton = { TextButton(onClick = { model.emptyTrash(place); confirmEmpty = false }) { Text("Empty Trash", color = alpine.danger) } },
             dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("Cancel") } },
         )
     }
@@ -455,9 +501,9 @@ private fun RestoreProblemBanner(problem: RestoreProblem, retry: () -> Unit, dis
     val shape = RoundedCornerShape(16.dp)
     val why = if (problem.offline) " because the connection dropped. Try again once you’re back online." else ". " + (problem.failed.firstOrNull()?.second ?: "Try again.")
     val failedLine = (if (problem.failed.size == 1) "“${problem.failed[0].first.item.name}” couldn’t be restored" else "${problem.failed.size} items couldn’t be restored") + why
-    val movedLine = problem.moved.firstOrNull()?.let { (item, folder) ->
-        if (problem.moved.size == 1) "“${item.name}” went back to Files, because its folder${folder?.let { " “$it”" } ?: ""} is still in the Trash."
-        else "${problem.moved.size} items went back to Files, because their folders are still in the Trash."
+    val movedLine = problem.moved.firstOrNull()?.let { (item, folder, top) ->
+        if (problem.moved.size == 1) "“${item.name}” went back to $top, because its folder${folder?.let { " “$it”" } ?: ""} is still in the Trash."
+        else "${problem.moved.size} items went back to ${TrashWords.one(problem.moved.map { it.third })}, because their folders are still in the Trash."
     }
     Column(
         Modifier.padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2).fillMaxWidth()

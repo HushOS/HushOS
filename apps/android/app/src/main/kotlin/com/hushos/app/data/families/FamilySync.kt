@@ -3,8 +3,10 @@ package com.hushos.app.data.families
 import com.hushos.app.data.account.AuthUnreachable
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.FamilyRootsSignal
+import com.hushos.app.data.drive.KeptRemovals
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.editor.removeWorkspaceDrafts
@@ -25,6 +27,7 @@ import com.hushos.app.data.vault.heldFamilyGuard
 import com.hushos.app.data.vault.holdAsFamilyWorkspaces
 import com.hushos.app.data.vault.identityEnvelope
 import com.hushos.app.data.vault.keepFamilyGuard
+import com.hushos.app.data.vault.letGoOfKept
 import com.hushos.app.data.vault.noteFamilyWorkspaces
 import com.hushos.app.data.vault.openListed
 import com.hushos.app.data.vault.oweFamilyGuard
@@ -153,6 +156,13 @@ data class FamilyView(
     /* The member list still names this account's previous keys: a note, not a warning. */
     val ownEntryBehind: Boolean,
     val foreign: List<ForeignNotice>,
+    /*
+     * The family's sharing setting as its member list sets it (docs/family-sharing-design.md 1), whether the list carries a
+     * policy this app doesn't know (then nothing is changed here), and whether this account may share from its folders now.
+     */
+    val sharing: com.hushos.core.SharingPolicy = com.hushos.core.SharingPolicy.OFF,
+    val unknownPolicies: Boolean = false,
+    val mayShare: Boolean = false,
 )
 
 /* The hard warning's technical details: what was shown differently, at which version, and where each side came from. */
@@ -251,7 +261,13 @@ class FamilySync(
         chains[groupId]?.let { chain -> (chain.areaKeys().keys - chain.retiredAreas().toSet()).map { it.lowercase() }.sorted() }
 
     /* Route 2: the families whose ids are ids (a server's other strings never reach a path or a file name). */
-    fun list(): List<GroupSummary> = api.listGroups().filter { FamilyRecords.valid(it.id) }.onEach { names[it.id] = it.name }
+    fun list(): List<GroupSummary> = try {
+        api.listGroups().filter { FamilyRecords.valid(it.id) }.onEach { names[it.id] = it.name }
+    } catch (error: Throwable) {
+        // No family was checked: what is kept from them waits for a check that ends accepted.
+        vault.familyState.noneChecked()
+        throw error
+    }
 
     /*
      * Route 2, and every family this phone holds (a device record, or a chain accepted this session) that it no longer
@@ -264,7 +280,8 @@ class FamilySync(
         val listed = list()
         val shown = listed.map { it.id.lowercase() }.toSet()
         settledUnlisted.removeAll(shown)
-        val held = (records.groups(userId) + groupsOf.values.map { it.lowercase() }).toSet() - settledUnlisted - shown
+        // And every family something is kept from on this phone: its copies never outlive the family's record here.
+        val held = (records.groups(userId) + groupsOf.values.map { it.lowercase() } + Offline.families(vault.context)).toSet() - settledUnlisted - shown
         // Each removal with the revision it took inside the family's turn: an answer from before it never shows after it.
         val wiped = held.sorted().filter(FamilyRecords::valid).mapNotNull { id ->
             exclusive(id) { askUnlisted(id)?.let { Revised(it, revise(), id) } }
@@ -321,10 +338,12 @@ class FamilySync(
      */
     fun unsettled(listed: List<GroupSummary>): List<String> {
         val shown = listed.map { it.id.lowercase() }.toSet()
-        return records.groups(userId).filter { it !in shown }
+        return (records.groups(userId) + Offline.families(vault.context)).distinct().filter { it !in shown }
     }
 
     private fun askUnlisted(groupId: String): FamilyState? {
+        // Whatever comes of it, it is no accepted check of the family.
+        vault.familyState.checkEnded(groupId, ok = false)
         val after = records.read(userId, groupId)?.rosterVersion?.toInt() ?: 0
         return try {
             api.rosters(groupId, after)
@@ -352,6 +371,9 @@ class FamilySync(
             null
         }
     }
+
+    /* The family's name as route 2 last listed it (what a kept copy's record carries for the notice a removal leaves). */
+    internal fun nameOf(groupId: String): String? = names.entries.firstOrNull { it.key.equals(groupId, ignoreCase = true) }?.value
 
     /* Route 3 as the last sync read it. */
     fun detail(groupId: String): GroupDetail? = details[groupId]
@@ -400,8 +422,17 @@ class FamilySync(
         try { return body() } finally { lock.unlock() }
     }
 
-    /* One sync's work, inside the family's turn. */
+    /* One sync's work, inside the family's turn: an end other than accepted (afterAcceptance says that one) is the family's latest check too. */
     internal fun run(summary: GroupSummary): FamilyState {
+        var accepted = false
+        try {
+            return check(summary).also { accepted = it is FamilyState.Accepted }
+        } finally {
+            if (!accepted) vault.familyState.checkEnded(summary.id, ok = false)
+        }
+    }
+
+    private fun check(summary: GroupSummary): FamilyState {
         // The vault's writes into family folders ask this sync for the form records are signed again with.
         vault.familyJudge = this
         val groupId = summary.id
@@ -455,6 +486,7 @@ class FamilySync(
      */
     internal fun refuse(groupId: String, fork: Boolean = groupId.lowercase() in forked) {
         if (fork) forked.add(groupId.lowercase())
+        vault.familyState.checkEnded(groupId, ok = false)
         accepted.remove(groupId.lowercase())
         ledger.uncommit(groupId, fork)
         chains.remove(groupId)
@@ -500,10 +532,33 @@ class FamilySync(
                 }
                 // Read with the settings the pin was just saved into: Verified by the family only when this person vouched for it.
                 vouched[groupId] = runCatching { vault.settingsToLook().first.familyChecked(groupId) }.getOrDefault(false)
+                acceptedNow(groupId)
                 FamilyState.Accepted(view(groupId, settled.latest ?: chain, areas.map { it.first }, reset))
             }
         }
     }
+
+    /*
+     * The check ended accepted: from here it is the family's latest (what the kept copies' rule asks), and only now do the
+     * folders it found the family no longer has take what was kept from them. A leave noted and not on its way didn't land.
+     */
+    private fun acceptedNow(groupId: String) {
+        if (vault.closed) return
+        vault.familyState.checkEnded(groupId, ok = true)
+        val user = vault.api.session.userId
+        if (groupId.lowercase() !in vault.familyState.leaving) KeptRemovals.clearLeaving(vault.context, user, groupId)
+        val gone = unlisted.remove(groupId).orEmpty()
+        if (gone.isEmpty()) return
+        // One a full disk neither notes nor lets go stays until the next check, which finds it again.
+        for (ws in gone) runCatching { KeptRemovals.note(vault.context, user, vault.ledgerGeneration, groupId, ws, nameOf(groupId), tell = false) }
+        vault.letGoOfKept(groupId, gone)
+    }
+
+    /* Tests: runs right before the core is asked to forget a family (a process dying there). */
+    internal var beforeForget: (() -> Unit)? = null
+
+    /* Folders the check under way found route 25 no longer lists for the family, until it ends accepted (acceptedNow). */
+    private val unlisted = ConcurrentHashMap<String, List<String>>()
 
     /* Whether this person vouched for the family, as the last accepted sync read it. */
     fun familyChecked(groupId: String): Boolean = vouched[groupId] ?: false
@@ -537,12 +592,24 @@ class FamilySync(
      */
     fun leave(groupId: String, endsLapsed: List<String> = emptyList()): Leaving {
         if (!FamilyRecords.valid(groupId)) return Leaving.Refused("Please try again.")
+        // Noted first: whichever vault hears of it before this one does lets go of what was kept without a notice (the
+        // confirmation said it goes). A refusal takes the note back; no answer leaves it, until a check finds them a member.
+        val leaver = vault.api.session.userId
+        val leaving = vault.familyState.leaving
+        if (!vault.closed) KeptRemovals.noteLeaving(vault.context, leaver, vault.ledgerGeneration, groupId)
+        leaving.add(groupId.lowercase())
         val dissolved = try {
             api.leave(groupId, endsLapsed)
         } catch (error: GroupsApiError) {
+            if (!error.isNotMember && !transient(error)) KeptRemovals.clearLeaving(vault.context, leaver, groupId)
             if (error.code == "ends-lapsed" && error.plans.isNotEmpty()) return Leaving.EndsLapsed(error.plans)
             if (!error.isNotMember) return Leaving.Refused(leaveWords(error))
             false
+        } catch (error: NotAuthenticated) {
+            KeptRemovals.clearLeaving(vault.context, leaver, groupId)
+            throw error
+        } finally {
+            leaving.remove(groupId.lowercase())
         }
         val removed = removedNow(groupId)
         // Not asked about again from route 2's side (it no longer lists the family) unless it lists it again.
@@ -692,10 +759,14 @@ class FamilySync(
         // A folder the family no longer lists (deleted elsewhere): its rows, keys and copies go before anything lets go of
         // the tie between it and the family, so no plaintext of it outlives the last place a cleanup would find it.
         val row = records.read(userId, groupId)
-        val dropped = (areasOf[groupId].orEmpty() + row?.areas.orEmpty()).distinct()
+        val kept = Offline.workspaces(vault.context, groupId)
+        val dropped = (areasOf[groupId].orEmpty() + row?.areas.orEmpty() + kept).distinct()
             .filter { old -> proven.none { it.equals(old, ignoreCase = true) } && ownedBy(old, groupId) }
         // Let go of only once they are forgotten (never by a closed vault, which forgets nothing).
         val reconciled = if (dropped.isNotEmpty() && !vault.closed) { vault.forgetWorkspaces(dropped); dropped } else emptyList()
+        // What was kept from it goes once this very check ends accepted (acceptedNow), and only when the family doesn't list it
+        // at all (one listed with an id that doesn't check couldn't be checked, which deletes nothing).
+        unlisted[groupId] = dropped.filter { old -> listed.none { it.workspaceId.equals(old, ignoreCase = true) } }
         areasOf[groupId] = proven
         note(proven, groupId)
         // The record keeps what it held, the folders proven this family's now, less those just forgotten: merged, never
@@ -805,13 +876,34 @@ class FamilySync(
      * Only after a 404 `not-member`: the ledger's chain and keys, the device record and the folders opened here go. The
      * settings pin and the family guard stay: if the family comes back, they are still marks, and first use is refused.
      * Nothing goes until the core let go of the family, which waits for the guard it hands back to be stored.
+     * What was kept on this phone from its folders goes in the same step, noted on disk before the core forgets anything, so
+     * a stop anywhere after that is finished at the next start (KeptRemovals; a disk that takes no note has it moved aside
+     * first); the person hears of it once, unless they left.
      */
     internal fun wipe(groupId: String) {
-        val areas = knownAreas(groupId)
-        if (!forgetInCore(groupId)) return
+        vault.familyState.checkEnded(groupId, ok = false)
+        val user = vault.api.session.userId
+        val noted = if (vault.closed) null else KeptRemovals.note(vault.context, user, vault.ledgerGeneration, groupId, null, nameOf(groupId), tell = true, hold = true)
+        val areas = (knownAreas(groupId) + vault.familyAreas.filterValues { it.equals(groupId, ignoreCase = true) }.keys + Offline.workspaces(vault.context, groupId).filter { ownedBy(it, groupId) }).distinctBy { it.lowercase() }
+        // Nothing goes while the core keeps the family (its guard not stored): the note is taken back, and the next answer tries again.
+        val forgotten = try {
+            beforeForget?.invoke()
+            forgetInCore(groupId)
+        } catch (error: Exception) {
+            noted?.let { KeptRemovals.drop(vault.context, it) }
+            throw error
+        }
+        if (!forgotten) {
+            noted?.let { KeptRemovals.drop(vault.context, it) }
+            return
+        }
         // Its folders' rows, keys and copies first, then the record that ties them to the family: a stop in between
         // leaves the record, and the next cleanup finds them again.
         vault.forgetWorkspaces(areas, FamilyWords.NOT_IN_FAMILY)
+        vault.letGoOfKept(groupId)
+        // A session that ended meanwhile let go of nothing: the next start's to finish.
+        noted?.let(KeptRemovals::release)
+        if (!vault.closed) KeptRemovals.clearLeaving(vault.context, user, groupId)
         // The editor's drafts of the family's files, by the folders this checked as its own, before the record that names
         // them goes: on any wipe, a cold start's included, with or without a screen open.
         val drafts = DraftStore.of(vault.context)
@@ -939,12 +1031,15 @@ class FamilySync(
 
     private fun view(groupId: String, chain: AcceptedRosters, areas: List<FamilyArea>, reset: Boolean): FamilyView {
         val roster = chain.roster()
+        // A list whose policies don't read is shown as the default (off) and changed by nobody here.
+        val policies = runCatching { chain.policies() }.getOrElse { com.hushos.core.GroupPolicies(com.hushos.core.SharingPolicy.OFF, true) }
         val owners = ledger.foreignListings().filter { it.groupId.equals(groupId, ignoreCase = true) }.groupingBy { it.openedBy }.eachCount()
         return FamilyView(
             groupId, roster.rosterVersion, chain.rosterDigest(), chain.groupKeyVersion(),
             roster.members.filter { it.status == MemberStatus.ACTIVE }.map { FamilyMember(it.userId, it.roles.map(::role), commitment(it), it.sinceVersion) },
             areas, reset, chain.ownEntryWrongAt().isNotEmpty(), chain.ownEntryBehindAt().isNotEmpty(),
             owners.map { ForeignNotice(it.key, it.value) }.sortedBy { it.owner.orEmpty() },
+            policies.sharing, policies.unknownPolicies, runCatching { chain.mayShare(userId) }.getOrDefault(false),
         )
     }
 

@@ -34,9 +34,12 @@ open class ApiError(val status: Int, message: String, val code: String? = null, 
  * DriveAPIError.conflicted). A newer version someone else made stays an ordinary conflict.
  */
 class KeyChangeConflict(conflict: ApiError) : ApiError(conflict.status, conflict.message ?: "", conflict.code, conflict.data)
-class NotFound(message: String) : Exception(message)
-
-/* A delete held to a version (`DELETE /versions/:id/beneath/:currentId`) that the server has no route for: nothing deleted. */
+open class NotFound(message: String) : Exception(message)
+/* A share or link this person may end that is ended already (404 `ended`): an earlier end landed and its answer was lost. */
+class AlreadyEnded(message: String) : NotFound(message)
+/* An old share whose person has a newer one for the same item (409 `conflict`): nothing ended, said in the server's words. */
+class SharedAgain(message: String) : Refused("Still shared", message)
+/* A delete held to a version (`DELETE /versions/:id/beneath/:currentId`, `/nodes/:id/while-only/:versionId`) that the server has no route for: nothing deleted. */
 class HeldDeleteUnsupported : Exception("This server needs updating before it can delete earlier versions safely.")
 class Unreachable : Exception("Could not reach HushOS. Check your connection.")
 
@@ -83,6 +86,14 @@ data class Signer(val id: String) {
 
 private fun JSONObject.nullableString(key: String): String? = if (isNull(key)) null else optString(key).ifEmpty { null }
 
+private val ROW_ID = Regex("[A-Za-z0-9_-]{1,64}")
+
+/*
+ * An id of a row the server sent. The app names folders on disk by these (kept files, opened copies, the Files app's
+ * reads), the version's before its envelope was opened: one that could be a path is refused here, where every row comes in.
+ */
+internal fun JSONObject.rowId(key: String): String = getString(key).also { if (!ROW_ID.matches(it)) throw ApiError(502, "HushOS sent an answer this app couldn’t read.") }
+
 /* The Drive API's views, as the server returns them (packages/drive/src/api.ts). */
 data class VersionView(
     val id: String, val objectId: String, val contentKeyEnvelope: String, val status: String,
@@ -94,7 +105,7 @@ data class VersionView(
 ) {
     companion object {
         fun from(json: JSONObject) = VersionView(
-            json.getString("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), json.getString("status"),
+            json.rowId("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), json.getString("status"),
             json.getInt("contentSuite").toUInt(), json.getInt("chunkCount"), json.getString("contentNonce"),
             json.optString("plaintextSize").takeIf { !json.isNull("plaintextSize") },
             Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus"),
@@ -113,6 +124,21 @@ fun NodeView.olderThan(held: NodeView): Boolean {
     return metadataVersion < held.metadataVersion
 }
 
+/*
+ * A node's key from before the key change that reached it, while that change runs: its envelope under its parent's key at
+ * `parentEpoch`. What the change hasn't reached below it is still wrapped under it.
+ */
+data class PreviousKey(val envelope: String, val epoch: ULong, val parentEpoch: ULong) {
+    companion object {
+        /* All three or none, as the server keeps them. */
+        fun from(json: JSONObject): PreviousKey? {
+            val envelope = json.nullableString("prevKeyEnvelope")?.ifEmpty { null } ?: return null
+            val epoch = json.optLong("prevKeyEpoch", 0L).takeIf { it > 0 } ?: return null
+            val parentEpoch = json.optLong("prevParentKeyEpoch", 0L).takeIf { it > 0 } ?: return null
+            return PreviousKey(envelope, epoch.toULong(), parentEpoch.toULong())
+        }
+    }
+}
 data class NodeView(
     val id: String, val workspaceId: String, val parentId: String?, val kind: String,
     val keyEpoch: ULong, val parentKeyEpoch: ULong, val keyEnvelope: String,
@@ -124,12 +150,13 @@ data class NodeView(
     val envelopeSuite: Int = ENVELOPE_SUITE,
     /* Who wrote the metadata envelope and their signature; null before signatures (and the signer on link routes). */
     val metadataSigner: Signer? = null, val metadataSignature: String? = null,
+    val previousKey: PreviousKey? = null,
 ) {
     val isFolder get() = kind == "folder"
 
     companion object {
         fun from(json: JSONObject) = NodeView(
-            json.getString("id"), json.getString("workspaceId"),
+            json.rowId("id"), json.rowId("workspaceId"),
             if (json.isNull("parentId")) null else json.getString("parentId"), json.getString("kind"),
             json.getLong("keyEpoch").toULong(), json.getLong("parentKeyEpoch").toULong(), json.getString("keyEnvelope"),
             json.getLong("metadataVersion").toULong(), json.getString("metadataEnvelope"),
@@ -139,7 +166,7 @@ data class NodeView(
             if (json.isNull("changeSeq")) null else json.optInt("changeSeq"),
             json.toString(),
             if (json.isNull("envelopeSuite")) ENVELOPE_SUITE else json.getInt("envelopeSuite"),
-            Signer.from(json.optJSONObject("metadataSigner")), json.nullableString("metadataSignature"),
+            Signer.from(json.optJSONObject("metadataSigner")), json.nullableString("metadataSignature"), PreviousKey.from(json),
         )
     }
 }
@@ -169,13 +196,44 @@ data class VersionListView(
     val supersededAt: String? = null,
 )
 data class StorageBreakdown(val trashBytes: Long, val trashItems: Int, val supersededBytes: Long, val supersededVersions: Int)
+data class GrantedTo(val nodeId: String, val granteeId: String, val name: String)
+/* GET /workspaces/:id/grants: a family folder's shares, and its links as item and end date. */
+data class WorkspaceGrants(val shares: List<GrantedTo>, val links: List<Pair<String, String?>>)
 data class ShareView(
     val id: String, val workspaceId: String, val role: String, val createdAt: String, val keyEpoch: ULong, val shareEnvelope: String,
     val granterId: String, val granterName: String, val granterEmail: String, val node: NodeView,
     /* The granter's identity as served now: the Ed25519 and ML-DSA keys a suite 4 share is checked against (by the pin), and where a succession chain starts. */
     val granter: ServedIdentity,
+    /* A share made from a family folder (docs/family-sharing-design.md 5): the family, who made it, and their record. */
+    val family: ShareFamily? = null,
+    /* While a key change runs in the shared folder: its key from before, sealed by the same granter, and that key's epoch. */
+    val prevShareEnvelope: String? = null, val prevKeyEpoch: ULong? = null,
 ) {
     val isFolder get() = node.isFolder
+}
+
+/*
+ * A received share's family, as the server names it: the family's name, who in it made the share (their served identity,
+ * which the phone trusts as it trusts a granter), and the record they signed. Null `sharerId`: the server named nobody.
+ */
+data class ShareFamily(
+    val name: String, val sharerId: String?, val sharerName: String, val sharerEmail: String, val sharer: ServedIdentity?,
+    val record: com.hushos.core.SignedShareRecord?,
+) {
+    companion object {
+        fun from(json: JSONObject?): ShareFamily? {
+            json ?: return null
+            val by = json.optJSONObject("sharedBy")
+            val record = json.optJSONObject("record")?.let { r ->
+                val statement = r.optString("statement").ifEmpty { null }
+                val signature = r.optString("signature").ifEmpty { null }
+                val mlDsa = r.optString("granterMlDsaPublicKey").ifEmpty { null }
+                if (statement != null && signature != null && mlDsa != null) com.hushos.core.SignedShareRecord(statement, signature, mlDsa) else null
+            }
+            return ShareFamily(json.optString("name"), by?.optString("id")?.ifEmpty { null }, by?.optString("name").orEmpty(), by?.optString("email").orEmpty(),
+                by?.let { runCatching { ServedIdentity.from(it) }.getOrNull() }, record)
+        }
+    }
 }
 
 private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
@@ -252,7 +310,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
             val code = body?.optString("code")?.ifEmpty { null }
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported` for a
             // Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
-            if (connection.url.path.contains("/beneath/") && (status == 501 || (status == 404 && code != "not-found"))) throw HeldDeleteUnsupported()
+            if ((connection.url.path.contains("/beneath/") || connection.url.path.contains("/while-only/")) && (status == 501 || (status == 404 && code != "not-found"))) throw HeldDeleteUnsupported()
+            if (status == 404 && code == "ended") throw AlreadyEnded(message.orEmpty())
             if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message)
             if (code == "bad-signature") onBadSignature()
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data"))
@@ -285,14 +344,15 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     /* A write into `workspaceId`: the final gate, then the request. */
-    private fun write(workspaceId: String, path: String, body: JSONObject, method: String = "POST"): JSONObject {
+    private fun write(workspaceId: String, path: String, body: JSONObject, method: String = "POST", onSend: () -> Unit = {}): JSONObject {
         beforeWrite(workspaceId)
+        onSend()
         return send(path, body, method)
     }
 
     /* A write whose body names its workspace (links, shares): refused when it names none, as nothing could gate it. */
-    private fun write(path: String, body: JSONObject, method: String = "POST"): JSONObject =
-        write(body.optString("workspaceId").ifEmpty { throw ApiError(400, "This change names no drive.") }, path, body, method)
+    private fun write(path: String, body: JSONObject, method: String = "POST", onSend: () -> Unit = {}): JSONObject =
+        write(body.optString("workspaceId").ifEmpty { throw ApiError(400, "This change names no drive.") }, path, body, method, onSend)
 
     private fun q(vararg pairs: Pair<String, String?>) =
         pairs.filter { it.second != null }.joinToString("&", prefix = "?") { "${it.first}=${URLEncoder.encode(it.second, "UTF-8")}" }
@@ -328,7 +388,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     fun versions(nodeId: String, workspaceId: String): List<VersionListView> =
         get("/nodes/$nodeId/versions" + q("workspaceId" to workspaceId)).getJSONArray("versions").objects().map {
-            VersionListView(it.getString("id"), it.getString("objectId"), it.getString("contentKeyEnvelope"), it.getString("status"),
+            VersionListView(it.rowId("id"), it.getString("objectId"), it.getString("contentKeyEnvelope"), it.getString("status"),
                 it.getInt("contentSuite").toUInt(), it.getString("contentNonce"),
                 it.optString("plaintextSize").takeIf { _ -> !it.isNull("plaintextSize") }, it.getBoolean("current"), it.getString("createdAt"),
                 if (it.isNull("supersededAt")) null else it.optString("supersededAt").takeIf { s -> s.isNotEmpty() })
@@ -366,11 +426,20 @@ class DriveApi(val session: Shared.Session) : RootApi {
         write(workspaceId, "/workspaces/$workspaceId/documents/$kind", body, "PUT")
     }
 
+    /* Who a workspace's items are open to beyond its members: each live share (item, person) and each link's item and end. */
+    fun workspaceGrants(workspaceId: String): WorkspaceGrants = get("/workspaces/$workspaceId/grants").let { json ->
+        WorkspaceGrants(
+            json.getJSONArray("shares").objects().map { row -> row.getJSONObject("grantee").let { GrantedTo(row.getString("nodeId"), it.getString("id"), it.optString("name")) } },
+            json.getJSONArray("links").objects().map { row -> row.getString("nodeId") to (if (row.isNull("expiresAt")) null else row.getString("expiresAt")) },
+        )
+    }
+
     fun sharedWithMe(): List<ShareView> = get("/shares").getJSONArray("shares").objects().map {
         val granter = it.getJSONObject("granter")
         ShareView(it.getString("id"), it.getString("workspaceId"), it.getString("role"), it.getString("createdAt"), it.getLong("keyEpoch").toULong(),
             it.getString("shareEnvelope"), granter.getString("id"), granter.optString("name"), granter.optString("email"),
-            NodeView.from(it.getJSONObject("node")), ServedIdentity.from(granter))
+            NodeView.from(it.getJSONObject("node")), ServedIdentity.from(granter), ShareFamily.from(it.optJSONObject("family")),
+            it.nullableString("prevShareEnvelope")?.ifEmpty { null }, it.optLong("prevKeyEpoch", 0L).takeIf { epoch -> epoch > 0 }?.toULong())
     }
 
     fun links(nodeId: String, workspaceId: String): List<LinkView> =
@@ -379,10 +448,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /*
      * With `versionId` (a cleaned photo's), for that version alone on a route of its own: refused unless it is the file's
      * current and only readable version, and answered 404 by a server from before, which grants nothing. Never sent on the
-     * plain route, whose body that server would take without the version.
+     * plain route, whose body that server would take without the version. `onSend` runs last, past every gate, right before
+     * the request goes out: a throw there sends nothing, and after it only the answer says what was made.
      */
-    fun createLink(nodeId: String, body: JSONObject, versionId: String? = null): LinkView =
-        LinkView.from(write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/links" else "/nodes/$nodeId/links", body).getJSONObject("link"))
+    fun createLink(nodeId: String, body: JSONObject, versionId: String? = null, onSend: () -> Unit = {}): LinkView =
+        LinkView.from(write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/links" else "/nodes/$nodeId/links", body, onSend = onSend).getJSONObject("link"))
 
     /* A new password (sealed again on this device) and or end date for a link; its address stays the same. */
     fun updateLink(linkId: String, body: JSONObject): LinkView = LinkView.from(write("/links/$linkId", body, "PATCH").getJSONObject("link"))
@@ -412,6 +482,16 @@ class DriveApi(val session: Shared.Session) : RootApi {
         shares to links
     }
 
+    /* A rotation of `nodeId` started (or the one running resumed): the node it runs from, when the server says, and its target. */
+    fun startRotationRun(workspaceId: String, nodeId: String): Pair<String?, ULong> =
+        write(workspaceId, "/nodes/$nodeId/rotation", JSONObject().put("workspaceId", workspaceId)).getJSONObject("rotation").let {
+            it.optString("nodeId").ifEmpty { null } to it.getLong("targetEpoch").toULong()
+        }
+
+    /* A family folder's items whose share or link ended and that still need new keys. */
+    fun rekeysDue(workspaceId: String): List<String> =
+        get("/workspaces/$workspaceId/rekeys").optJSONArray("nodes")?.objects()?.mapNotNull { it.optString("nodeId").ifEmpty { null } }.orEmpty()
+
     fun startRotation(workspaceId: String, nodeId: String): ULong =
         write(workspaceId, "/nodes/$nodeId/rotation", JSONObject().put("workspaceId", workspaceId)).getJSONObject("rotation").getLong("targetEpoch").toULong()
 
@@ -435,8 +515,19 @@ class DriveApi(val session: Shared.Session) : RootApi {
         get("/nodes/$nodeId/shares" + q("workspaceId" to workspaceId)).getJSONArray("shares").objects().map(OwnedShare::from)
 
     /* With `versionId`, for that version alone on its own route, as createLink. */
-    fun createShare(nodeId: String, body: JSONObject, versionId: String? = null): OwnedShare =
-        OwnedShare.from(write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/shares" else "/nodes/$nodeId/shares", body).getJSONObject("share"))
+    fun createShare(nodeId: String, body: JSONObject, versionId: String? = null, onSend: () -> Unit = {}): OwnedShare =
+        OwnedShare.from(write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/shares" else "/nodes/$nodeId/shares", body, onSend = onSend).getJSONObject("share"))
+
+    /*
+     * Removes a file only while it is as it was made (a cleaned copy nobody was given): `versionId` its one version, current,
+     * nobody with a share or link on it, still in the folder it was saved into (`parentId`) and under the name it was made with
+     * (`metadataVersion`). 409 `stale` and NotFound (already gone) as they are, and HeldDeleteUnsupported from a server without
+     * the route, which removed nothing. Never the plain trash or delete, which take whatever is there.
+     */
+    fun removeWhileOnly(nodeId: String, versionId: String, workspaceId: String, parentId: String, metadataVersion: Long) {
+        write(workspaceId, "/nodes/$nodeId/while-only/$versionId",
+            JSONObject().put("workspaceId", workspaceId).put("parentId", parentId).put("metadataVersion", metadataVersion), "DELETE")
+    }
 
     /* Replaces a live share's envelope at the node's current epoch with a suite 3 one (after this account's keys were replaced). */
     fun resealShare(shareId: String, workspaceId: String, keyEpoch: ULong, envelope: String) {
@@ -444,7 +535,12 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     fun revokeShare(shareId: String, workspaceId: String) {
-        write(workspaceId, "/shares/$shareId", JSONObject().put("workspaceId", workspaceId), "DELETE")
+        try {
+            write(workspaceId, "/shares/$shareId", JSONObject().put("workspaceId", workspaceId), "DELETE")
+        } catch (refused: ApiError) {
+            if (refused.status == 409 && refused.code == "conflict") throw SharedAgain(refused.message.orEmpty())
+            throw refused
+        }
     }
 
     fun thumbnailUrl(versionId: String, workspaceId: String): String? {
@@ -614,17 +710,19 @@ class DriveApi(val session: Shared.Session) : RootApi {
         write(workspaceId, "/nodes/$nodeId/trash", JSONObject().put("workspaceId", workspaceId))
     }
 
-    fun restore(nodeId: String, workspaceId: String, toRoot: Pair<ULong, String>?): NodeView {
+    fun restore(nodeId: String, workspaceId: String, toRoot: Pair<ULong, String>?, onSend: () -> Unit = {}): NodeView {
         val body = JSONObject().put("workspaceId", workspaceId)
         if (toRoot != null) body.put("toRoot", JSONObject().put("parentKeyEpoch", toRoot.first.toLong()).put("keyEnvelope", toRoot.second))
-        return NodeView.from(write(workspaceId, "/nodes/$nodeId/restore", body).getJSONObject("node"))
+        return NodeView.from(write(workspaceId, "/nodes/$nodeId/restore", body, onSend = onSend).getJSONObject("node"))
     }
 
-    /* Sent once more when the first got no answer; that one's 404 means the first deleted it. `before`: as trashBatch's. */
+    /*
+     * Sent once more when the first got no answer; that one's 404 means the first deleted it. `before`: asked before each
+     * send, past the final gate, which can wait for a family check under way: nothing it then finds is sent through.
+     */
     fun purge(nodeId: String, workspaceId: String, before: () -> Unit = {}) {
         fun delete() {
-            before()
-            write(workspaceId, "/nodes/$nodeId", JSONObject().put("workspaceId", workspaceId), "DELETE")
+            write(workspaceId, "/nodes/$nodeId", JSONObject().put("workspaceId", workspaceId), "DELETE", onSend = before)
         }
         try {
             delete()
@@ -634,8 +732,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     /* One batch of the trash, as the server takes it; `remaining` says whether to ask again. */
-    fun emptyTrash(workspaceId: String): EmptyTrashResult =
-        write(workspaceId, "/workspaces/$workspaceId/trash/empty", JSONObject()).let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining")) }
+    fun emptyTrash(workspaceId: String, onSend: () -> Unit = {}): EmptyTrashResult =
+        write(workspaceId, "/workspaces/$workspaceId/trash/empty", JSONObject(), onSend = onSend).let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining")) }
 
     /* Removes every file's earlier version now, a batch at a time; the same shape as emptying the trash. */
     fun discardSuperseded(workspaceId: String): EmptyTrashResult =

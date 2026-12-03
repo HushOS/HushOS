@@ -174,6 +174,18 @@ pub fn roster(value: &Value) -> Option<Roster> {
         members,
         areas,
         format,
+        // Format 3 (docs/family-sharing-design.md 1): absent means none, as both twins read it.
+        policies: match value.get("policies") {
+            None | Some(Value::Null) => vec![],
+            Some(policies) => policies
+                .as_array()?
+                .iter()
+                .map(|p| {
+                    object(p)?;
+                    Some(RosterPolicy { name: text(p, "name")?, value: text(p, "value")? })
+                })
+                .collect::<Option<Vec<_>>>()?,
+        },
     })
 }
 
@@ -214,6 +226,11 @@ pub fn roster_json(roster: &Roster) -> Value {
     // A format 1 roster's shape is what it always was (the web leaves the field out).
     if roster.format != 1 {
         value["format"] = json!(roster.format);
+    }
+    // Always there on format 3 and never before it, as the web reads them.
+    if roster.format == 3 {
+        value["policies"] =
+            roster.policies.iter().map(|p| json!({ "name": p.name, "value": p.value })).collect();
     }
     value
 }

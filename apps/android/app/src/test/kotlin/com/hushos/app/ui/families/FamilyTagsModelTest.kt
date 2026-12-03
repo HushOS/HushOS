@@ -107,6 +107,31 @@ class FamilyTagsModelTest {
     }
 
     /*
+     * Who the family folder's items are open to is read when the folder opens and again when asked (a share made or ended),
+     * for its rows, and goes with the family. Fails if the rows have nothing to say, keep an ended share, or the family's
+     * grants outlive a removal.
+     */
+    @Test
+    fun aFamilyFoldersGrantsAreReadForItsRowsAndGoWithTheFamily() {
+        fun grants(vararg people: String) = JSONObject().put("shares", JSONArray(people.map { name ->
+            JSONObject().put("nodeId", family.fileId).put("grantee", JSONObject().put("id", name).put("name", "$name Ruiz")) }))
+            .put("links", JSONArray().put(JSONObject().put("nodeId", family.rootId).put("expiresAt", JSONObject.NULL)))
+        family.grants = { grants("Ana") }
+        val host = Host(vault())
+        val model = accepted(host)
+        fun people() = host.state.value.familyGrants[ws]?.get(family.fileId)?.people?.map { it.first }
+        eventually("the family folder's grants were never read") { people() == listOf("Ana") }
+        assertEquals(1, host.state.value.familyGrants[ws]?.get(family.rootId)?.links)
+        family.grants = { grants() }
+        runBlocking { model.refreshGrants() }
+        assertNull("an ended share is still said", people())
+        family.listed = false
+        family.notMember = true
+        runBlocking { model.refreshFamilies(force = true) }
+        assertNull("the family's grants outlived it", host.state.value.familyGrants[ws])
+    }
+
+    /*
      * Item 3: the account is removed from the family. Its folder's tag list goes with it, so a tag chosen on Home no
      * longer has a list to show files from. Fails if the clear leaves the family's lists in the drive state.
      */

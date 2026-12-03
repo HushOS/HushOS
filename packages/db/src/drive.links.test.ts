@@ -160,11 +160,13 @@ describe('links', () => {
         expect((await link(project, 'token-c')).status).toBe('trashed');
         await drive.restoreNode({ workspaceId: owner.workspaceId, nodeId: project.id });
         expect(await drive.resolveLink(hash('token-a'))).not.toBeNull();
-        expect(await drive.revokeLink(owner.workspaceId, made.link.id)).toMatchObject({
-            nodeId: project.id,
-        });
+        expect(await drive.revokeLink(owner.workspaceId, made.link.id, owner.userId)).toMatchObject(
+            {
+                nodeId: project.id,
+            },
+        );
         expect(await drive.resolveLink(hash('token-a'))).toBeNull();
-        expect(await drive.revokeLink(owner.workspaceId, made.link.id)).toBeNull();
+        expect(await drive.revokeLink(owner.workspaceId, made.link.id, owner.userId)).toBe('ended');
         // The owner's list shows only live links, and never the token.
         const listed = await drive.listNodeLinks(owner.workspaceId, project.id);
         expect(listed.map((row) => row.id)).toEqual([
@@ -265,6 +267,7 @@ describe('updating a link', () => {
         };
         const updated = await drive.updateLink({
             workspaceId: owner.workspaceId,
+            userId: owner.userId,
             linkId: made.link.id,
             keyEpoch: project.keyEpoch,
             seal,
@@ -282,17 +285,19 @@ describe('updating a link', () => {
             (
                 await drive.updateLink({
                     workspaceId: owner.workspaceId,
+                    userId: owner.userId,
                     linkId: made.link.id,
                     keyEpoch: project.keyEpoch + 1,
                     expiresAt: null,
                 })
             ).status,
         ).toBe('stale');
-        await drive.revokeLink(owner.workspaceId, made.link.id);
+        await drive.revokeLink(owner.workspaceId, made.link.id, owner.userId);
         expect(
             (
                 await drive.updateLink({
                     workspaceId: owner.workspaceId,
+                    userId: owner.userId,
                     linkId: made.link.id,
                     keyEpoch: project.keyEpoch,
                     expiresAt: null,
@@ -312,6 +317,7 @@ describe('the derivation a link records', () => {
         await db.update(driveLinks).set({ kdfVersion: 1 }).where(eq(driveLinks.id, made.link.id));
         const expiryOnly = await drive.updateLink({
             workspaceId: owner.workspaceId,
+            userId: owner.userId,
             linkId: made.link.id,
             keyEpoch: project.keyEpoch,
             expiresAt: null,
@@ -320,6 +326,7 @@ describe('the derivation a link records', () => {
         expect(expiryOnly.link.kdfVersion).toBe(1);
         const resealed = await drive.updateLink({
             workspaceId: owner.workspaceId,
+            userId: owner.userId,
             linkId: made.link.id,
             keyEpoch: project.keyEpoch,
             seal: { linkEnvelope: randomBytes(72), linkSalt: randomBytes(16), hasPassword: false },
@@ -349,6 +356,6 @@ describe('links and the trash', () => {
         ).toBe('ok');
         expect(await drive.listNodeLinks(owner.workspaceId, doc.id)).toEqual([]);
         expect(await mine()).toEqual([]);
-        expect(await drive.revokeLink(owner.workspaceId, made.link.id)).toBeNull();
+        expect(await drive.revokeLink(owner.workspaceId, made.link.id, owner.userId)).toBe('ended');
     });
 });

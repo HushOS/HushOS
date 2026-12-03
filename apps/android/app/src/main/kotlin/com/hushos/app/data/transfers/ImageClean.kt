@@ -2,6 +2,7 @@ package com.hushos.app.data.transfers
 
 import com.hushos.app.data.drive.VersionListView
 import com.hushos.app.data.editor.TextSave
+import com.hushos.app.data.families.requireShareableNow
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.ImageFormat
@@ -9,6 +10,7 @@ import com.hushos.core.PlannedResult
 import com.hushos.core.imageConvertLimits
 import com.hushos.core.imageConvertedName
 import com.hushos.core.toolFailedMessage
+import kotlinx.coroutines.async
 
 /*
  * Sharing a photo without where it was taken (docs/editing-design.md, "As built: cleaned share copies"), as the web's
@@ -22,6 +24,21 @@ import com.hushos.core.toolFailedMessage
  */
 object ImageClean {
     enum class Mode { COPY, REPLACE }
+
+    /* Remove location and camera details as it stands when Share or New link is pressed: frozen then. */
+    enum class Choice(val mode: Mode?) { OFF(null), COPY(Mode.COPY), REPLACE(Mode.REPLACE), CANT(null) }
+
+    /*
+     * What a share or a new link goes to. Only the option switched off (`on` false) leads to the item as it is: switched on,
+     * an item that can't be cleaned any more (`plan` null: renamed out of the only sign of its format, its object missing)
+     * or not in its place now (`offered` null) is CANT, and nothing is shared (cantWords).
+     */
+    fun choice(on: Boolean, mode: Mode, plan: Plan?, offered: Plan?): Choice = when {
+        !on -> Choice.OFF
+        plan == null || offered == null -> Choice.CANT
+        offered.replaceable && mode == Mode.REPLACE -> Choice.REPLACE
+        else -> Choice.COPY
+    }
 
     /* What the cleaned image is written as (its own format, JPEG for HEIC), and whether the original may be replaced. */
     data class Plan(val format: ImageFormat, val replaceable: Boolean)
@@ -72,6 +89,12 @@ object ImageClean {
         val subject = if (parts.size == 1) parts[0] else parts.dropLast(1).joinToString(", ") + " and " + parts.last()
         return "$subject could already have opened or kept it."
     }
+
+    /* Said of the copy, after why the share or link failed: kept for someone's change or share, or not removed. */
+    fun changedCopyWords(copy: String) = "“$copy” was changed or shared by someone else meanwhile, so it was kept."
+    fun leftCopyWords(copy: String) = "“$copy” is still in the folder. Delete it if you don’t need it."
+    fun unsureWords(copy: String) = "HushOS couldn’t tell whether “$copy” was shared, so it was kept. Check who can open it."
+    fun cantWords(name: String) = "Location and camera details can’t be removed from “$name” now, so nothing was shared. Turn the option off to share it as it is."
 
     fun unknownVersionWords(name: String) =
         "“$name” was saved without location and camera details, but HushOS couldn’t tell which version that is, so nothing was deleted or shared. Check Versions, then try again."
@@ -262,6 +285,11 @@ object ImageClean {
         fun version(bytes: ByteArray, file: Opened, folder: Opened, startedFrom: String?, sources: SaveSources, mime: String,
                     thumbnail: ByteArray?): VersionSaved
         fun end()
+        /*
+         * The new file is the folder's like any other: the run is over and its record gone, so neither a cancel, a sign-out
+         * nor the next launch's recovery deletes it by its id. False when the record couldn't be retired.
+         */
+        fun retire(): Boolean
         fun cancel(): SaveRunStopped?
         /* Asked right before the completion is sent (SaveRun.holdTo): once false, nothing lands. */
         fun holdTo(stillOn: () -> Boolean)
@@ -269,6 +297,8 @@ object ImageClean {
 
     /* The vault's side: the file in its folder as listed now, its bytes cleaned, the save path, its versions. */
     interface Drive {
+        /* Throws, in words, when `item` may not be shared as things are now (a family's setting and roles asked afresh). */
+        fun requireShareable(item: Opened)
         fun target(item: Opened): Pair<Opened, Opened?>
         /* `item` read in a tool run and cleaned (ImageClean.cleaned) as `format`; the result's room goes back through the second. */
         suspend fun clean(item: Opened, format: ImageFormat): Pair<ImageConvert.Converted, () -> Unit>
@@ -277,32 +307,93 @@ object ImageClean {
         fun versions(item: Opened): List<VersionListView>
         /* Deleted only while `whileCurrent` is the file's current version; the server's 409 `stale` is VersionMovedOn. */
         fun discard(version: VersionListView, item: Opened, whileCurrent: String)
+        /* The copy removed only while it is as it was saved, `versionId` its one version, into the folder `madeIn` (Vault.removeCopy). */
+        fun removeCopy(copy: Opened, versionId: String, madeIn: String): com.hushos.app.data.vault.CopyRemoval
     }
 
     /*
-     * What the sheet shares now (the new copy, or the original once replaced), the cleaned version as this save minted it
-     * (the grant is held to it), and what becomes of it after.
+     * What the sheet shares now (the new copy, or the original once replaced), and the cleaned version as this save minted it
+     * (the grant is held to it). `remove`: what takes a copy nobody was given away again; null for a replaced original, which
+     * stays as it now is.
      */
-    class Cleaned(val item: Opened, val versionId: String, private val run: Run?) {
-        /* The share or link was made: the copy is kept and its run's record goes. */
-        fun keep() { run?.end() }
-        /*
-         * The share or link wasn't made: the copy is deleted for good, and how that went comes back (null with no copy), so
-         * one that may still be there is said. A replaced original stays as it now is.
-         */
-        fun drop(): SaveRunStopped? = run?.cancel()
+    class Cleaned(val item: Opened, val versionId: String, private val remove: (() -> com.hushos.app.data.vault.CopyRemoval)?) {
+        val isCopy: Boolean get() = remove != null
+        /* The share or link wasn't made: the copy goes, unless someone changed or shared it since. What to say of one that stays. */
+        fun drop(): String? = when (remove?.let { it() }) {
+            null, com.hushos.app.data.vault.CopyRemoval.REMOVED -> null
+            com.hushos.app.data.vault.CopyRemoval.CHANGED -> changedCopyWords(item.name)
+            com.hushos.app.data.vault.CopyRemoval.LEFT -> leftCopyWords(item.name)
+        }
+    }
+
+    /* A share or link that wasn't made (`why`), and what became of its copy when there is something to say (`copy`). */
+    class NotShared(val why: Exception, val copy: String?) : Exception(why.message, why) {
+        val stopped: Boolean get() = why is kotlinx.coroutines.CancellationException
+        /* The reason in words, then the copy's. */
+        fun words(reason: String): String = listOfNotNull(reason, copy).joinToString(" ")
+    }
+
+    /*
+     * The share or link to what was cleaned: `send` makes it, calling `onSend` right before its request goes out. Until then a
+     * stop (the sheet closed) or a failure makes nothing, and the copy goes (NotShared). From then on only the outcome counts,
+     * whatever happens to the sheet: made is made (also when only its note failed, GrantUnrecorded), a refusal the server
+     * explained takes the copy away, and no definite answer (no network, a timeout, the server's own failure, an answer that
+     * can't be read) keeps it and says so.
+     */
+    fun <T> grant(cleaned: Cleaned, stillOn: () -> Boolean, send: (onSend: () -> Unit) -> T): T {
+        var sent = false
+        fun on() { if (!stillOn()) throw kotlinx.coroutines.CancellationException("Stopped.") }
+        return try {
+            on()
+            send { on(); sent = true }
+        } catch (made: com.hushos.app.data.vault.GrantUnrecorded) {
+            throw made
+        } catch (failure: Exception) {
+            if (sent && cleaned.isCopy && !refused(failure)) throw ImageConvertRefused(unsureWords(cleaned.item.name))
+            throw NotShared(failure, cleaned.drop())
+        }
+    }
+
+    /*
+     * `grant` for a sheet that may close while it runs: run in `scope` to its end, whatever happens to the caller, since once
+     * its request is out only its outcome says whether the copy stays (a result lost on the way back to a closed sheet would
+     * take away what someone was just given). The caller's cancel still stops one not sent yet. `after` hears the outcome, and
+     * whether the sheet has closed, in `scope` and before the caller does.
+     */
+    suspend fun <T> seeThrough(scope: kotlinx.coroutines.CoroutineScope, io: kotlinx.coroutines.CoroutineDispatcher, cleaned: Cleaned,
+                               after: (outcome: Result<T>, closed: Boolean) -> Unit, send: (onSend: () -> Unit) -> T): T {
+        val sheet = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        val stillOn = { sheet?.isActive != false }
+        return scope.async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val outcome = kotlinx.coroutines.withContext(io) { runCatching { grant(cleaned, stillOn, send) } }
+                after(outcome, !stillOn())
+                outcome
+            }
+        }.await().getOrThrow()
+    }
+
+    /* A definite refusal: the server answered, and made nothing. */
+    private fun refused(failure: Exception): Boolean = when (failure) {
+        is com.hushos.app.data.drive.ApiError -> failure.status in 400..499 && failure.status != 408
+        is com.hushos.app.data.drive.NotFound, is com.hushos.app.data.drive.NotAuthenticated, is com.hushos.app.data.drive.Refused -> true
+        else -> false
     }
 
     /*
      * Makes the cleaned image and saves it as `mode` asks; returns what to share. `startedFrom` is the version the sheet
      * opened: what is read and what a replacement saves on top of, never one a refresh brought in since. Throws when
      * nothing may be shared: a cancel, a refusal (in words), a moving image, a stale original, a version that can't be
-     * told, or earlier versions that couldn't all be deleted. On a throw, any new file it made is gone again. Blocking
+     * told, or earlier versions that couldn't all be deleted. On a throw, any new file it made is gone again; one stopped
+     * once it was published is handed back, for `grant` to take away. Blocking
      * but for the clean; call it on Dispatchers.IO.
      */
     suspend fun make(drive: Drive, item: Opened, mode: Mode, startedFrom: String): Cleaned {
         val plan = plan(item)
-        if (plan == null || (mode == Mode.REPLACE && !plan.replaceable)) throw ImageConvertRefused(toolFailedMessage())
+        if (plan == null) throw ImageConvertRefused(cantWords(item.name))
+        if (mode == Mode.REPLACE && !plan.replaceable) throw ImageConvertRefused(toolFailedMessage())
+        // Nothing is made, replaced or deleted for a share that would then be refused.
+        drive.requireShareable(item)
         val (folder, listed) = drive.target(item)
         val file = listed ?: throw ImageConvertRefused("This file isn’t in its folder any more.")
         // What is about to be read, checked as it is listed now (never only as the sheet saw it): the version the sheet
@@ -327,10 +418,16 @@ object ImageClean {
                     Mode.COPY -> {
                         val (copy, versionId) = run.file(converted.bytes, cleanedName(item.name, plan.format), ImageConvert.mime(plan.format), sources,
                             converted.thumbnail, folder)
-                        // Stopped while it uploaded: what landed goes, never handed over.
-                        if (!stillOn()) throw kotlinx.coroutines.CancellationException("Stopped.")
-                        // Its version as minted, or the grant can't be held to it: the copy goes.
-                        return Cleaned(copy, versionId ?: throw ImageConvertRefused(toolFailedMessage()), run)
+                        // Its version as minted, or the grant can't be held to it: the copy goes with its run.
+                        if (versionId == null) throw ImageConvertRefused(toolFailedMessage())
+                        // Published and known: someone may save into it from now on, so nothing takes it away by its id any
+                        // more. One that isn't shared (a stop while it uploaded included) goes by its version (Cleaned.drop).
+                        val retired = run.retire()
+                        ended = true
+                        val cleaned = Cleaned(copy, versionId) { drive.removeCopy(copy, versionId, folder.id) }
+                        // Its record couldn't be let go of: never shared, or the next launch could delete what someone was given.
+                        if (!retired) throw ImageConvertRefused(listOfNotNull(toolFailedMessage(), cleaned.drop()).joinToString(" "))
+                        return cleaned
                     }
                     Mode.REPLACE -> {
                         val saved = run.version(converted.bytes, file, folder, startedFrom, sources, ImageConvert.mime(plan.format),
@@ -343,6 +440,9 @@ object ImageClean {
                             is VersionSaved.Saved -> {
                                 // Nothing is deleted on a guess about which version this save made.
                                 val versionId = saved.versionId ?: throw ImageConvertRefused(unknownVersionWords(item.name))
+                                // Asked again, after an upload that may have taken a while: nothing is deleted for good for a
+                                // share that won't be made. The cleaned version stays.
+                                drive.requireShareable(item)
                                 Cleaned(purgeEarlier(drive, saved.item, versionId, item.name, stillOn), versionId, null)
                             }
                         }
@@ -391,6 +491,7 @@ class VaultCleanDrive(
     private val deviceMemory: Long,
     private val heapBytes: Long,
 ) : ImageClean.Drive {
+    override fun requireShareable(item: Opened) = vault.requireShareableNow(item)
     override fun target(item: Opened): Pair<Opened, Opened?> = writer.editTarget(item)
     override suspend fun clean(item: Opened, format: ImageFormat): Pair<ImageConvert.Converted, () -> Unit> {
         val lease = ImagesPdf.Lease()
@@ -416,10 +517,18 @@ class VaultCleanDrive(
             override fun version(bytes: ByteArray, file: Opened, folder: Opened, startedFrom: String?, sources: SaveSources, mime: String,
                                  thumbnail: ByteArray?) = run.version(bytes, file, folder, startedFrom, sources, mime, thumbnail)
             override fun end() { TextSave.end(run) }
+            override fun retire(): Boolean {
+                // Finished, never cancelled: a run's cancel deletes what it made by its id (a finished run refuses one).
+                for (attempt in 1..3) {
+                    try { run.finish(); return true } catch (error: Exception) { if (attempt < 3) Thread.sleep(250L * attempt) }
+                }
+                return false
+            }
             override fun cancel(): SaveRunStopped? = run.cancel()
             override fun holdTo(stillOn: () -> Boolean) = run.holdTo(stillOn)
         }
     }
+    override fun removeCopy(copy: Opened, versionId: String, madeIn: String) = vault.removeCopy(copy, versionId, madeIn)
     override fun versions(item: Opened): List<VersionListView> = vault.versions(item.id)
     override fun discard(version: VersionListView, item: Opened, whileCurrent: String) {
         // Through the vault (its family write gate first), only while the cleaned version is current.

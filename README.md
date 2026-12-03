@@ -120,7 +120,8 @@ apps/
     ios/          iPhone app, with its Files, share and widget extensions
     android/      Android app
 crates/
-    hushos-core/  The client side of the protocol in Rust, shared by both phone apps
+    hushos-client/  What a client asks for, keeps and opens, in Rust; no app uses it yet
+    hushos-core/    The client side of the protocol in Rust, shared by both phone apps
 packages/
     auth/         Accounts and sessions
     billing/      Plans, checkout and webhooks (Polar)

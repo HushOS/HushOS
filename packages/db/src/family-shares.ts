@@ -1,0 +1,410 @@
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { parseRoster, rosterEntry, type Roster } from '@hushos/crypto/groups';
+import { maySharePolicy } from '@hushos/crypto/policies';
+import { parseShareRecord, shareRecordStatement } from '@hushos/crypto/family-shares';
+import { verifyHybrid, digest } from '@hushos/crypto/signatures';
+import { db } from './client';
+import type { Tx } from './drive';
+import {
+    driveLinks,
+    driveNodes,
+    driveShares,
+    familyRekeysDue,
+    groupMemberships,
+    groups,
+    groupRosters,
+    users,
+    workspaces,
+} from './schema';
+
+/*
+ * Sharing from family folders, on the server (docs/family-sharing-design.md).
+ * The server holds no key, so it enforces what it can see: the family's
+ * sharing policy on its latest stored member list (refusing a share or link
+ * the setting does not allow this person, and ending, in the roster's own
+ * transaction, every share and link a new setting no longer allows), and
+ * the record beside each one, which it checks as clients will before storing
+ * it. Clients enforce the rest at every key change.
+ */
+
+/*
+ * The top folders of a family's live areas, to count what is shared of them
+ * together: a member list that gives them new keys seals every one of those
+ * shares and links again in a single request, which has a size.
+ */
+export function topFolders(tx: Tx, groupId: string) {
+    return tx
+        .select({ id: driveNodes.id })
+        .from(driveNodes)
+        .innerJoin(workspaces, eq(workspaces.id, driveNodes.workspaceId))
+        .where(
+            and(
+                eq(workspaces.groupId, groupId),
+                eq(workspaces.ownerKind, 'group'),
+                isNull(workspaces.deletedAt),
+                isNull(driveNodes.parentId),
+            ),
+        );
+}
+
+/* A record as a client sends it beside a share or link. */
+export type ShareRecordInput = { statement: Buffer; signature: Buffer; mlDsaKey: Buffer };
+
+/* The family whose folder a workspace is, with its latest stored member list; null for a personal workspace. */
+async function familyOf(tx: Tx, workspaceId: string) {
+    const [row] = await tx
+        .select({ ownerKind: workspaces.ownerKind, groupId: workspaces.groupId })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId));
+    if (!row || row.ownerKind !== 'group' || !row.groupId) return null;
+    /*
+     * The group's row under a key share lock before its latest member list is read: every roster
+     * write takes it `for update` (groups.ts lockGroup) until it commits, and a roster that
+     * narrows the setting ends what it no longer allows in that transaction. Without the lock a
+     * share could pass the old setting and commit after that roster's scan, and outlive it.
+     */
+    await tx
+        .select({ id: groups.id })
+        .from(groups)
+        .where(eq(groups.id, row.groupId))
+        .for('key share');
+    const [latest] = await tx
+        .select({ version: groupRosters.version, statement: groupRosters.statement })
+        .from(groupRosters)
+        .where(eq(groupRosters.groupId, row.groupId))
+        .orderBy(desc(groupRosters.version))
+        .limit(1);
+    return { groupId: row.groupId, roster: latest ? rosterOf(latest.statement) : null };
+}
+
+/*
+ * A stored roster's statement, parsed; null when it does not parse. Every
+ * roster the server stores was checked before it was stored
+ * (checkNextRoster), so that happens only with the placeholder statements
+ * this package's own tests store; refusing or ending nothing then is the
+ * cautious answer either way.
+ */
+function rosterOf(statement: Buffer) {
+    try {
+        return parseRoster(new Uint8Array(statement));
+    } catch {
+        return null;
+    }
+}
+
+export type FamilySharing =
+    | { kind: 'personal' }
+    | { kind: 'refused' }
+    | { kind: 'family'; groupId: string; roster: Roster };
+
+/*
+ * Whether `userId` may share from `workspaceId` now: always in a personal
+ * workspace; in a family folder only when the family's latest member list
+ * lists them active and its sharing policy allows them.
+ */
+export async function familySharing(
+    tx: Tx,
+    workspaceId: string,
+    userId: string,
+): Promise<FamilySharing> {
+    const family = await familyOf(tx, workspaceId);
+    if (!family) return { kind: 'personal' };
+    if (
+        !family.roster ||
+        !maySharePolicy(family.roster, rosterEntry(family.roster, userId), { active: true })
+    )
+        return { kind: 'refused' };
+    return { kind: 'family', groupId: family.groupId, roster: family.roster };
+}
+
+/*
+ * Whether a record is the one a share or link in a family folder must carry:
+ * its statement canonical and naming this family, folder, item, grantee and
+ * role, made by the caller under a member list the server stored, where the
+ * family let them share, at their entry's key version, and signed by them
+ * under that entry. The server checks only so that a member's junk never
+ * reaches other devices; every client checks again.
+ */
+export async function checkShareRecord(
+    tx: Tx,
+    input: {
+        groupId: string;
+        workspaceId: string;
+        nodeId: string;
+        grantee: string;
+        role: 'viewer' | 'editor';
+        granterUserId: string;
+        record: ShareRecordInput;
+    },
+) {
+    let record;
+    try {
+        record = parseShareRecord(new Uint8Array(input.record.statement));
+        shareRecordStatement(record);
+    } catch {
+        return false;
+    }
+    if (
+        record.groupId !== input.groupId ||
+        record.workspaceId !== input.workspaceId ||
+        record.nodeId !== input.nodeId ||
+        record.grantee !== input.grantee ||
+        record.role !== input.role ||
+        record.granterUserId !== input.granterUserId
+    )
+        return false;
+    const [stored] = await tx
+        .select({ statement: groupRosters.statement })
+        .from(groupRosters)
+        .where(
+            and(
+                eq(groupRosters.groupId, input.groupId),
+                eq(groupRosters.version, record.rosterVersion),
+            ),
+        );
+    if (!stored) return false;
+    const roster = parseRoster(new Uint8Array(stored.statement));
+    const entry = rosterEntry(roster, record.granterUserId);
+    if (
+        !maySharePolicy(roster, entry, { active: true }) ||
+        entry!.keyVersion !== record.granterKeyVersion ||
+        (await digest(new Uint8Array(input.record.mlDsaKey))) !== entry!.mlDsaPublicKeyDigest
+    )
+        return false;
+    try {
+        return await verifyHybrid(
+            new Uint8Array(input.record.statement),
+            new Uint8Array(input.record.signature),
+            {
+                signingPublicKey: new Uint8Array(Buffer.from(entry!.signingPublicKey, 'base64url')),
+                mlDsaPublicKey: new Uint8Array(input.record.mlDsaKey),
+            },
+        );
+    } catch {
+        return false;
+    }
+}
+
+/*
+ * Ends, in the transaction that stores a roster, every live share and link in
+ * the family's folders whose maker the roster's sharing policy no longer
+ * allows, judged by the roles their entry keeps (a former member's included:
+ * decision 3 keeps their shares only while the setting still allows what they
+ * were). Ending deletes nothing a recipient already opened; it stops the
+ * server serving the wrapped key. Returns how many were ended.
+ */
+export async function endDisallowedShares(tx: Tx, groupId: string, statement: Buffer) {
+    const roster = rosterOf(statement);
+    // Before format 3 sharing reads as off and no share with a record can exist; rows from before
+    // records keep what departures and rotations already do with them (docs/groups-server.md 8).
+    if (!roster || roster.format !== 3) return 0;
+    const areas = tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(and(eq(workspaces.groupId, groupId), eq(workspaces.ownerKind, 'group')));
+    const makers = new Set<string>();
+    for (const row of await tx
+        .select({
+            sharedBy: sql<string>`coalesce(${driveShares.sharedBy}, ${driveShares.granterUserId})`,
+        })
+        .from(driveShares)
+        .where(and(inArray(driveShares.workspaceId, areas), isNull(driveShares.revokedAt))))
+        makers.add(row.sharedBy);
+    for (const row of await tx
+        .select({
+            sharedBy: sql<string>`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId})`,
+        })
+        .from(driveLinks)
+        .where(and(inArray(driveLinks.workspaceId, areas), isNull(driveLinks.revokedAt))))
+        makers.add(row.sharedBy);
+    const ended = [...makers].filter(
+        (userId) => !maySharePolicy(roster, rosterEntry(roster, userId), { active: false }),
+    );
+    if (ended.length === 0) return 0;
+    const now = new Date();
+    const shares = await tx
+        .update(driveShares)
+        .set({ revokedAt: now, updatedAt: now })
+        .where(
+            and(
+                inArray(driveShares.workspaceId, areas),
+                isNull(driveShares.revokedAt),
+                inArray(
+                    sql`coalesce(${driveShares.sharedBy}, ${driveShares.granterUserId})`,
+                    ended,
+                ),
+            ),
+        )
+        .returning({ workspaceId: driveShares.workspaceId, nodeId: driveShares.nodeId });
+    const links = await tx
+        .update(driveLinks)
+        .set({ revokedAt: now })
+        .where(
+            and(
+                inArray(driveLinks.workspaceId, areas),
+                isNull(driveLinks.revokedAt),
+                inArray(sql`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId})`, ended),
+            ),
+        )
+        .returning({ workspaceId: driveLinks.workspaceId, nodeId: driveLinks.nodeId });
+    // Each item they opened gets new keys, from the manager's device that changed the setting.
+    await rekeyDue(tx, [...shares, ...links]);
+    return shares.length + links.length;
+}
+
+/* Marks items whose family share or link ended as due for new keys (once each). */
+export async function rekeyDue(tx: Tx, items: readonly { workspaceId: string; nodeId: string }[]) {
+    if (items.length === 0) return;
+    await tx
+        .insert(familyRekeysDue)
+        .values(items.map((item) => ({ workspaceId: item.workspaceId, nodeId: item.nodeId })))
+        .onConflictDoNothing();
+}
+
+/* The items of a family folder still due for new keys, oldest first; any member may ask. */
+export async function listRekeysDue(workspaceId: string) {
+    return db
+        .select({ nodeId: familyRekeysDue.nodeId })
+        .from(familyRekeysDue)
+        .innerJoin(driveNodes, eq(driveNodes.id, familyRekeysDue.nodeId))
+        .where(and(eq(familyRekeysDue.workspaceId, workspaceId), isNull(driveNodes.purgedAt)))
+        .orderBy(familyRekeysDue.dueSince);
+}
+
+/* Whether `nodeId` is due for new keys in `workspaceId`: a member may start its key change. */
+export async function isRekeyDue(workspaceId: string, nodeId: string) {
+    const [row] = await db
+        .select({ nodeId: familyRekeysDue.nodeId })
+        .from(familyRekeysDue)
+        .where(
+            and(eq(familyRekeysDue.workspaceId, workspaceId), eq(familyRekeysDue.nodeId, nodeId)),
+        );
+    return row !== undefined;
+}
+
+/*
+ * Who may end a share or link in `workspaceId`: in a personal workspace any
+ * member (its owner); in a family folder the person who made it, or anyone
+ * who manages the family (decision 3, design 4).
+ */
+export async function mayEnd(
+    tx: Tx,
+    workspaceId: string,
+    userId: string,
+    sharedBy: string | null,
+    granterUserId: string,
+) {
+    const [row] = await tx
+        .select({ ownerKind: workspaces.ownerKind, groupId: workspaces.groupId })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId));
+    if (!row || row.ownerKind !== 'group') return true;
+    if ((sharedBy ?? granterUserId) === userId) return true;
+    return isManager(tx, row.groupId!, userId);
+}
+
+/* Whether `userId` is an active member of the family: one who opens its folders as theirs. */
+export async function inFamily(tx: Tx, groupId: string, userId: string) {
+    const [member] = await tx
+        .select({ state: groupMemberships.state })
+        .from(groupMemberships)
+        .where(and(eq(groupMemberships.groupId, groupId), eq(groupMemberships.userId, userId)));
+    return member?.state === 'active';
+}
+
+async function isManager(tx: Tx | typeof db, groupId: string, userId: string) {
+    const [member] = await tx
+        .select({ roles: groupMemberships.roles, state: groupMemberships.state })
+        .from(groupMemberships)
+        .where(and(eq(groupMemberships.groupId, groupId), eq(groupMemberships.userId, userId)));
+    return member?.state === 'active' && member.roles.includes('members');
+}
+
+/*
+ * Every live share and link made from a family's folders, for its managers
+ * (design 5): the item, who made it, to whom or by link, and when. Null when
+ * `userId` does not manage the family.
+ */
+export async function listFamilyShares(groupId: string, userId: string) {
+    return db.transaction(async (tx) => {
+        if (!(await isManager(tx, groupId, userId))) return null;
+        const areas = tx
+            .select({ id: workspaces.id })
+            .from(workspaces)
+            .where(
+                and(
+                    eq(workspaces.groupId, groupId),
+                    eq(workspaces.ownerKind, 'group'),
+                    isNull(workspaces.deletedAt),
+                ),
+            );
+        const sharer = sql<string>`coalesce(${driveShares.sharedBy}, ${driveShares.granterUserId})`;
+        const shares = await tx
+            .select({
+                id: driveShares.id,
+                workspaceId: driveShares.workspaceId,
+                nodeId: driveShares.nodeId,
+                role: driveShares.role,
+                createdAt: driveShares.createdAt,
+                sharedBy: sharer,
+                granteeUserId: driveShares.granteeUserId,
+                record: driveShares.record,
+                recordSignature: driveShares.recordSignature,
+                recordMlDsaKey: driveShares.recordMlDsaKey,
+            })
+            .from(driveShares)
+            .innerJoin(driveNodes, eq(driveNodes.id, driveShares.nodeId))
+            .where(
+                and(
+                    inArray(driveShares.workspaceId, areas),
+                    isNull(driveShares.revokedAt),
+                    isNull(driveNodes.purgedAt),
+                ),
+            );
+        const linkSharer = sql<string>`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId})`;
+        const links = await tx
+            .select({
+                id: driveLinks.id,
+                workspaceId: driveLinks.workspaceId,
+                nodeId: driveLinks.nodeId,
+                createdAt: driveLinks.createdAt,
+                expiresAt: driveLinks.expiresAt,
+                hasPassword: driveLinks.hasPassword,
+                sharedBy: linkSharer,
+                record: driveLinks.record,
+                recordSignature: driveLinks.recordSignature,
+                recordMlDsaKey: driveLinks.recordMlDsaKey,
+            })
+            .from(driveLinks)
+            .innerJoin(driveNodes, eq(driveNodes.id, driveLinks.nodeId))
+            .where(
+                and(
+                    inArray(driveLinks.workspaceId, areas),
+                    isNull(driveLinks.revokedAt),
+                    isNull(driveNodes.purgedAt),
+                    or(isNull(driveLinks.expiresAt), sql`${driveLinks.expiresAt} > now()`),
+                ),
+            );
+        const people = [
+            ...new Set([
+                ...shares.flatMap((s) => [s.sharedBy, s.granteeUserId]),
+                ...links.map((l) => l.sharedBy),
+            ]),
+        ];
+        const named = people.length
+            ? await tx
+                  .select({ id: users.id, name: users.name, email: users.email })
+                  .from(users)
+                  .where(inArray(users.id, people))
+            : [];
+        const person = (id: string) => named.find((user) => user.id === id) ?? null;
+        return {
+            shares: shares.map((share) => ({
+                ...share,
+                sharedBy: person(share.sharedBy),
+                grantee: person(share.granteeUserId),
+            })),
+            links: links.map((link) => ({ ...link, sharedBy: person(link.sharedBy) })),
+        };
+    });
+}

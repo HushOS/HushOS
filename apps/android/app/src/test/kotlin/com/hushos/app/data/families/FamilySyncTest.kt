@@ -10,6 +10,7 @@ import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.editor.DraftPlace
@@ -429,9 +430,10 @@ class FamilySyncTest {
         keep.join(10_000)
         server.beforeAnswer = null
         assertNotNull("a job's keep went on after the app's vault proved the folder a family's", failure)
-        assertFalse(Offline.isKept(app, family.fileId))
+        assertFalse(Offline.entries(app).any { it.id == family.fileId })
         assertFalse("a job's partial copy stayed", File(Offline.root(app), family.fileId).exists())
-        assertThrows(FamilyUnavailable::class.java) { job.keepDownloaded(root) }
+        // The share's row again, now a family folder's: kept only under the family's keys, never under the share's.
+        assertThrows(FamilyFailure::class.java) { job.keepDownloaded(root) }
         val out = File(app.cacheDir, "opened/${family.fileId}/v/Recipes.txt")
         assertThrows(FamilyFailure::class.java) { job.download(family.fileId, out, workspaceId = family.workspaceId) }
         assertFalse(out.exists())
@@ -455,14 +457,14 @@ class FamilySyncTest {
         // This phone holds the account (a kept file is only this account's to keep).
         AccountStore.of(app).adopt(Shared.session(app)!!.userId)
         phone.vault.keepDownloaded(root)
-        val kept = Offline.file(app, root)!!
-        assertTrue(Offline.isKept(app, family.fileId))
+        val kept = phone.vault.keptCopy(root)!!
+        assertTrue(Offline.entries(app).any { it.id == family.fileId })
         assertTrue(kept.exists())
         val opened = File(app.cacheDir, "opened/${family.fileId}/${root.node.currentVersion!!.id}/${root.name}")
         phone.vault.download(family.fileId, opened, workspaceId = family.workspaceId)
         assertTrue(opened.exists())
         accepted(phone)
-        assertFalse("a share's kept file outlived its folder becoming a family's", Offline.isKept(app, family.fileId))
+        assertFalse("a share's kept file outlived its folder becoming a family's", Offline.entries(app).any { it.id == family.fileId })
         assertFalse(kept.exists())
         assertFalse(File(Offline.root(app), family.fileId).exists())
         assertFalse("a copy opened from the share outlived its folder becoming a family's", opened.exists())
@@ -1174,10 +1176,10 @@ class FamilySyncTest {
     }
 
     /*
-     * 6c: what family folders don't offer (iOS's list: sharing, links, reports, keeping on this phone, copies in or out (a
+     * 6c: what family folders don't offer (iOS's list: reports, keeping on this phone, copies in or out (a
      * copy within the folder is offered: FamilyCopyVersionsTest), a walk of its keys, and a restore under the account's own
-     * top folder) is refused before anything is sent, after a
-     * sync accepted the family (so the ledger would hand out keys). Fails if any of them reaches the server.
+     * top folder), and sharing and links while the family's setting doesn't allow them, is refused before anything is sent,
+     * after a sync accepted the family (so the ledger would hand out keys). Fails if any of them reaches the server.
      */
     @Test
     fun whatFamilyFoldersDontOfferIsRefusedBeforeAnythingIsSent() {
@@ -1190,12 +1192,16 @@ class FamilySyncTest {
         val sent = server.requests.size
         val writes: List<() -> Unit> = listOf(
             { vault.copy(file.id, server.root) }, { vault.copyAcross(file.id, server.root) },
-            { vault.keepDownloaded(file) }, { vault.keepFolder(root) },
-            { vault.createLink(file, null, null) }, { vault.report(file, "spam", "", null) }, { vault.rotate(root) },
-            { vault.share(file, ContactPin.of(family.creator.id, "sam@example.org", "Sam", com.hushos.core.PinKeys(1uL, "a", "b", null, null, ""), "", null), "viewer") },
+            { vault.report(file, "spam", "", null) }, { vault.rotate(root) },
             { vault.restore(TrashItem(file, true)) },
         )
         for (write in writes) assertThrows(FamilyUnavailable::class.java) { write() }
+        // Sharing and links while the family's setting is off (the default): refused in the family's words, nothing looked up or minted.
+        val sharing: List<() -> Unit> = listOf(
+            { vault.createLink(file, null, null) },
+            { vault.share(file, ContactPin.of(family.creator.id, "sam@example.org", "Sam", com.hushos.core.PinKeys(1uL, "a", "b", null, null, ""), "", null), "viewer") },
+        )
+        for (write in sharing) assertEquals(SHARING_OFF, assertThrows(FamilyFailure::class.java) { write() }.message)
         assertEquals("nothing was sent", emptyList<String>(), server.requests.drop(sent).filter { !it.startsWith("GET") })
     }
 
