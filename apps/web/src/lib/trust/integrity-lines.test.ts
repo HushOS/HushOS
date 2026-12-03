@@ -30,6 +30,9 @@ import {
 const ME = 'a0000000-0000-4000-8000-000000000001';
 const MAYA = 'a0000000-0000-4000-8000-000000000002';
 const STRANGER = 'a0000000-0000-4000-8000-000000000003';
+const NAMELESS = 'a0000000-0000-4000-8000-000000000009';
+/* An address longer than a name may be: its domain still tells two people apart. */
+const LONG = `${'a'.repeat(64)}@example.com`;
 const names: SignerNames = { userId: ME, checked: { [MAYA]: 'Maya Lindqvist' } };
 const issue = (
     integrity: IntegrityIssue['integrity'],
@@ -117,6 +120,58 @@ describe('a writer nobody checked', () => {
         // Verified records, and a writer nobody can name, say nothing here.
         expect(seenLine(node('verified', 'verified', MAYA), names)).toBeNull();
         expect(seenLine(node('seen', 'seen', STRANGER), names)).toBeNull();
+    });
+});
+
+/*
+ * A name is whatever its owner typed: breaks, a direction override or no end to it could turn the sentence it
+ * is in, or leave only itself on the screen (what is cut from a name is shown-name.test.ts's).
+ */
+describe('a name is its owner’s own words', () => {
+    const typed = `Maya\n\n\u202E${'x'.repeat(200)}`;
+    const shown = `Maya ${'x'.repeat(58)}…`;
+    const family: SignerNames = {
+        userId: ME,
+        checked: {
+            [MAYA]: `${typed} (maya@example.com), whom the member list of Berg family vouches for`,
+        },
+        vouched: { [MAYA]: { name: typed, email: 'maya@example.com', family: 'Berg family' } },
+        family: {
+            name: 'Berg family',
+            members: {
+                [STRANGER]: { name: typed, email: 'sam@example.com' },
+                [NAMELESS]: { name: '\u202E\n', email: LONG },
+            },
+        },
+    };
+    const node = (verdict: NodeIntegrity['metadata'], signer: string) => ({
+        integrity: { metadata: verdict, version: verdict } as NodeIntegrity,
+        metadataSigner: { id: signer },
+        currentVersion: { signer: { id: signer } },
+    });
+
+    test('who saved a copy from a link, and that nobody confirms the original', () => {
+        const contact: SignerNames = { userId: ME, checked: { [MAYA]: typed } };
+        const line = (who: string) =>
+            `Saved from a link by ${who}. HushOS can’t confirm who made the original.`;
+        expect(savedLine(node('saved-from-link', MAYA), contact)).toBe(line(shown));
+        expect(savedLine(node('saved-from-link', MAYA), family)).toBe(
+            line(`${shown} (maya@example.com), whom the member list of Berg family vouches for`),
+        );
+    });
+
+    test('who added a file, over "Not verified"', () => {
+        expect(seenLine(node('seen', STRANGER), family)?.name).toBe(`${shown} (sam@example.com)`);
+        expect(seenLine(node('seen', NAMELESS), family)?.name).toBe(LONG);
+        expect(seenLine(node('seen', MAYA), family)?.name).toBe(`${shown} (maya@example.com)`);
+        const unseen: SignerNames = { userId: ME, checked: { [MAYA]: '\u200B' } };
+        expect(seenLine(node('seen', MAYA), unseen)?.name).toBe('Someone');
+    });
+
+    test('a mark’s own words', () => {
+        const [late] = issueLines([issue('former-member', STRANGER)], family);
+        expect(late!.text).toContain(`${shown} (sam@example.com)`);
+        expect(late!.text).not.toMatch(/\u202E|\n/);
     });
 });
 

@@ -152,6 +152,8 @@ import com.hushos.app.data.drive.PhotoDetails
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.editor.EditRights
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.trust.writerName
+import com.hushos.core.shownName
 import com.hushos.app.data.trust.savedLineOf
 import com.hushos.app.data.drive.VersionListView
 import com.hushos.app.data.vault.Vault
@@ -829,8 +831,8 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
                 val groupId = model.families.familyOf(item)
                 val me = model.currentVault?.api?.session?.userId.orEmpty()
                 // Named with the address the family serves (D10), so two members named alike are told apart.
-                val named = familySeen.email?.let { "${familySeen.name} ($it)" } ?: familySeen.name
-                AddedBy(model, com.hushos.app.data.trust.SeenBy(familySeen.name, familySeen.userId, familySeen.email), label = named) {
+                val named = writerName(familySeen.name, familySeen.email)
+                AddedBy(model, com.hushos.app.data.trust.SeenBy(familySeen.name, familySeen.userId, familySeen.email), named) {
                     groupId?.let { model.families.memberCheck(it, familySeen.userId, me) }?.let { model.families.checking = it }
                         ?: familySeen.email?.let { model.contactStep = ContactStep.Check(it, familySeen.name) }
                 }
@@ -883,20 +885,21 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
  * verified" in muted text with Check it's Maya, which the app shows (Main) so it outlives Info's own state.
  */
 @Composable
-private fun AddedBy(model: DriveViewModel, seen: com.hushos.app.data.trust.SeenBy, label: String = seen.name, check: (() -> Unit)? = null) {
+private fun AddedBy(model: DriveViewModel, seen: com.hushos.app.data.trust.SeenBy, label: String = writerName(seen.name, seen.email.takeIf { shownName(seen.name) == null }), check: (() -> Unit)? = null) {
     val alpine = Alpine.colors
-    val first = com.hushos.app.data.trust.firstNameOf(seen.name)
+    val first = com.hushos.app.data.trust.firstNameOf(shownName(seen.name) ?: label)
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
         // The label keeps its width; a long name with its address wraps in the value's column, never the label.
         Text("Added by", style = MaterialTheme.typography.bodyLarge)
         Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
             Text(label, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.End)
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // Never beside what leaves it no room: the way to check goes under it first.
+            FlowRow(horizontalArrangement = Arrangement.End, itemVerticalAlignment = Alignment.CenterVertically) {
                 Text("Not verified", fontSize = 13.sp, color = alpine.inkMuted)
                 // The dot goes with the way to check, so a narrow column never strands it.
                 val open = check ?: seen.email?.let { email -> { model.contactStep = ContactStep.Check(email, seen.name) } }
                 open?.let { onCheck ->
-                    Text(" · Check it’s $first", fontSize = 13.sp, color = alpine.primary, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    Text(" · Check it’s $first", fontSize = 13.sp, color = alpine.primary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onCheck)
                             .heightIn(min = 32.dp).padding(vertical = 6.dp))
                 }

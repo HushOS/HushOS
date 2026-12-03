@@ -135,6 +135,30 @@ class IntegrityTest {
         assertNull(seenByOf(node(), trust(pin(maya.id, writerKey))))
     }
 
+    /*
+     * A contact's name is their own words: one short line in every sentence that says it, so it can neither turn the rest of
+     * it nor leave only itself on the screen. Fails if a name reaches a line as it was typed.
+     */
+    @Test
+    fun aContactsNameIsOneShortLineInWhatIsSaidOfThem() {
+        val typed = "Maya\n\n\u202E" + "x".repeat(200)
+        val shown = "Maya " + "x".repeat(58) + "…"
+        val names = trust(pin(maya.id, writerKey, name = typed))
+        assertEquals(Writer.Contact(shown), names.writer(maya.id))
+        assertEquals("Saved from a link by $shown. HushOS can’t confirm who made the original.", savedFromLinkLine(names.writer(maya.id)))
+        val replaced = unverifiedOf(node(), trust(pin(maya.id, otherKey, previous = listOf(writerKey), name = typed)))!!
+        assertEquals("Signed with keys $shown has since replaced.", replaced.explanation())
+        // Over "Not verified", a family's member with their address; by it alone where nothing of the name can be seen.
+        assertEquals(shown, writerName(typed))
+        assertEquals("$shown (maya@example.org)", writerName(typed, "maya@example.org"))
+        assertEquals("maya@example.org", writerName("\u202E\n", "maya@example.org"))
+        // An address is whole, however long: the domain tells two people apart.
+        val long = "a".repeat(64)
+        assertEquals("Maya ($long@one.example.com)", writerName("Maya", "$long@one.example\u202E.com"))
+        assertEquals("Maya@example.org", writerName("Maya@example.org", "maya@example.org"))
+        assertEquals("Someone", writerName("\u200B"))
+    }
+
     @Test
     fun aServerThatNamesSomeoneElseAsTheWriterGetsABadSignatureNotAPass() {
         // Sam is checked, with keys of his own; Maya's signature does not hold under them.

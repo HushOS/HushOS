@@ -149,12 +149,21 @@ enum FamilyLines {
         case unknown
     }
 
+    /* A name is its owner's own words: cleaned here, for every line that says it (the core's shown_name). */
     static func name(_ signer: String?, _ names: FamilyNames) -> Named {
         guard let signer else { return .unknown }
         let id = signer.lowercased()
         if id == names.userId.lowercased() { return .you }
-        if let name = names.checked[id] { return .contact(name: name, vouched: names.vouched[id]) }
-        if let member = names.members[id] { return .member(name: member.name, email: member.email) }
+        if let name = names.checked[id] {
+            let vouched = names.vouched[id].map { FamilyNames.Vouched(name: shownName(name: $0.name) ?? "Someone", email: shownAddress(address: $0.email) ?? "", family: $0.family) }
+            return .contact(name: shownName(name: name) ?? "Someone", vouched: vouched)
+        }
+        if let member = names.members[id] {
+            let email = member.email.flatMap { shownAddress(address: $0) }
+            // By their address where nothing of the name can be shown.
+            guard let name = shownName(name: member.name) else { return .member(name: email ?? "Someone", email: nil) }
+            return .member(name: name, email: email)
+        }
         return .unknown
     }
 
@@ -360,8 +369,9 @@ enum FamilyLines {
         for record in records.sorted(by: { ($0.record == .version ? 0 : 1) < ($1.record == .version ? 0 : 1) }) {
             guard record.verdict == .seen, record.note == nil, let id = record.signer?.lowercased() else { continue }
             switch name(id, names) {
-            case .member(let name, let email): return FamilySeen(name: name, userId: id, email: email)
-            case .contact(let name, let vouched): return FamilySeen(name: vouched?.name ?? name, userId: id, email: vouched?.email)
+            // As they were served: the check looks them up by the address, and SeenWriter says how they are shown.
+            case .member: return FamilySeen(name: names.members[id]?.name ?? "", userId: id, email: names.members[id]?.email)
+            case .contact(let name, _): return FamilySeen(name: names.vouched[id]?.name ?? name, userId: id, email: names.vouched[id]?.email)
             case .you, .unknown: continue
             }
         }

@@ -133,6 +133,7 @@ struct FileViewer: View {
 
     private var page: some View {
         VStack(spacing: 0) {
+            FileVerdict(item: current, version: version)
             ZStack {
                 content.offset(x: dragX)
                 // Not over an archive's list: its rows and crumbs run to the edges, and a tap there must open them.
@@ -367,24 +368,11 @@ struct FileViewer: View {
         }
     }
 
-    /* The name, and under it where you are in the folder, its size and date, or who wrote it when that can't be checked. */
+    /* The name, and under it where you are in the folder, or its size and date. */
     private var title: some View {
         VStack(spacing: 1) {
             Text(current.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
-            if let provenance = version.map({ store.provenance(of: $0, in: current) }) ?? store.provenance(of: current) {
-                // In place of the position or size: who wrote it comes first when it can't be checked, an earlier version too.
-                UnverifiedMark(provenance: provenance).frame(minHeight: 16)
-            } else if let saved = version.map({ store.savedCopy(of: $0, in: current) }) ?? store.savedCopy(of: current) {
-                // Saved from a link: where it came from, in the subtitle's place and colour.
-                Text(saved.line).font(.caption).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if version == nil, let seen = store.seenBy(of: current) {
-                // Written by someone first seen and not checked: no mark, said in the subtitle's place (Info has the way to check).
-                // Cut in the middle, so a long address never pushes "Not verified" off the line.
-                Text("Added by \(seen.shown) · Not verified").font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1).truncationMode(.middle)
-            } else {
-                Text(subtitle).font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1)
-            }
+            Text(subtitle).font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1)
         }
         .padding(.horizontal, Alpine.Space.s2)
     }
