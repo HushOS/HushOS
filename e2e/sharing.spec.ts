@@ -18,9 +18,9 @@ import {
  * Sharing to an account, end to end as two people: the owner adds the other
  * person by email (no words: their keys are pinned on first use), shares a
  * folder with a file in it, the other person opens it from "Shared with me" at
- * once (the owner's keys pinned on first open), previews the file, adds one of
- * their own as an editor, and loses everything the moment the owner stops
- * sharing.
+ * once (the owner's keys pinned on first open), previews the file, adds files,
+ * folders and a tool's result of their own as an editor, is offered none of it as
+ * a viewer, and loses everything the moment the owner stops sharing.
  */
 
 test.describe.configure({ mode: 'serial' });
@@ -134,6 +134,110 @@ test('the guest opens the share, which adds the owner as it is listed, and they 
     await expect(row(guest, 'module.ts')).toBeVisible({ timeout: 60_000 });
     await expect(row(owner, 'module.ts')).toBeVisible({ timeout: 60_000 });
     await expect(rows(owner)).toHaveCount(2);
+});
+
+test('an editor adds with the page’s own controls, beside what is there, and the owner opens it', async () => {
+    const menu = (p: Page, name: string) => p.getByRole('menuitem', { name, exact: true });
+    // A folder of their own inside the share, and a file in it.
+    await newFolder(guest);
+    await guest.getByPlaceholder('Reports/2026').fill('From Sam/Drafts');
+    await guest.keyboard.press('Enter');
+    await openFolder(guest, 'From Sam');
+    await expect(row(guest, 'Drafts')).toBeVisible({ timeout: 60_000 });
+    await newFolder(guest);
+    await guest.getByPlaceholder('Reports/2026').fill('Empty');
+    await guest.keyboard.press('Enter');
+    await expect(row(guest, 'Empty')).toBeVisible({ timeout: 60_000 });
+    await guest.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(menu(guest, 'Upload files')).toBeVisible();
+    await expect(menu(guest, 'Upload folder')).toBeVisible();
+    await guest.keyboard.press('Escape');
+    await expect(guest.getByRole('menu')).toHaveCount(0);
+    await guest.locator('input[type=file]').first().setInputFiles([samples.files.markdown]);
+    await expect(row(guest, 'notes.md')).toBeVisible({ timeout: 60_000 });
+    // The same name again: kept beside the first.
+    await guest.locator('input[type=file]').first().setInputFiles([samples.files.markdown]);
+    await expect(dialog(guest)).toContainText('“notes.md” is already here', { timeout: 60_000 });
+    await dialog(guest)
+        .getByRole('radio', { name: /^Keep both/ })
+        .click();
+    await dialog(guest).getByRole('button', { name: 'Continue' }).click();
+    await expect(row(guest, 'notes (2).md')).toBeVisible({ timeout: 60_000 });
+    // Copy picks a folder of the share, where the copy is made.
+    await guest.getByRole('button', { name: 'Close transfers' }).click();
+    await row(guest, 'notes.md').getByRole('button', { name: 'More for notes.md' }).click();
+    await guest.getByRole('menuitem', { name: /^Copy/ }).click();
+    await expect(dialog(guest).getByRole('navigation', { name: 'Location' })).toHaveText('Project');
+    await dialog(guest).getByRole('button', { name: 'From Sam', exact: true }).click();
+    await dialog(guest).getByRole('button', { name: 'Drafts', exact: true }).click();
+    await expect(dialog(guest).getByText('No folders in here.')).toBeVisible();
+    await dialog(guest).getByRole('button', { name: 'Copy here' }).click();
+    await expect(dialog(guest)).toHaveCount(0, { timeout: 60_000 });
+    // A tool's result lands beside its source.
+    await row(guest, 'Drafts').getByRole('button', { name: 'More for Drafts' }).click();
+    await menu(guest, 'Compress').click();
+    await dialog(guest).getByRole('button', { name: 'Compress', exact: true }).click();
+    await expect(row(guest, 'Drafts.zip')).toBeVisible({ timeout: 60_000 });
+
+    // None of it is of the guest's storage, and all of it opens for the owner, with nothing to check.
+    await expect(guest.getByText(/^0 B of .* used$/)).toBeVisible();
+    await openFolder(owner, 'From Sam');
+    for (const name of ['Drafts', 'Drafts.zip', 'notes.md', 'notes (2).md'])
+        await expect(row(owner, name)).toBeVisible({ timeout: 60_000 });
+    await expect(owner.locator('[data-integrity]')).toHaveCount(0);
+    await row(owner, 'notes (2).md').getByRole('link', { name: 'notes (2).md' }).click();
+    await expect(dialog(owner).locator('.rt-markdown')).toContainText('Notes', { timeout: 60_000 });
+    await owner.keyboard.press('Escape');
+    await openFolder(owner, 'Drafts');
+    await expect(row(owner, 'notes.md')).toBeVisible({ timeout: 60_000 });
+});
+
+test('someone who may only view is offered nothing that adds', async () => {
+    await owner.goto('/app/drive');
+    await row(owner, 'Project').locator('button').first().click(grip);
+    await owner.getByRole('button', { name: 'Share', exact: true }).click();
+    const theirs = dialog(owner).locator(`[data-share="${guestEmail}"]`);
+    await theirs.getByRole('combobox', { name: /can do$/ }).click();
+    await owner.getByRole('option', { name: 'Can view' }).click();
+    await expect(theirs).toContainText('Can view');
+    await owner.keyboard.press('Escape');
+    await expect(dialog(owner)).toHaveCount(0);
+    // Back inside the folder, where the next test expects the owner to be.
+    await openFolder(owner, 'Project');
+
+    await guest.goto('/app/shared');
+    await expect(guest.locator('[data-shared="Project"]')).toContainText('can view', {
+        timeout: 60_000,
+    });
+    await guest.locator('[data-shared="Project"]').getByRole('link', { name: 'Project' }).click();
+    await expect(guest.getByText('You can view and download what’s inside.')).toBeVisible({
+        timeout: 60_000,
+    });
+    await expect(row(guest, 'notes.md')).toBeVisible({ timeout: 60_000 });
+    await expect(guest.getByRole('button', { name: 'Add', exact: true })).toHaveCount(0);
+    await row(guest, 'notes.md').getByRole('button', { name: 'More for notes.md' }).click();
+    await expect(guest.getByRole('menuitem', { name: /^Download/ })).toBeVisible();
+    for (const name of [/^Compress/, /^Rename/, /^Move/])
+        await expect(guest.getByRole('menuitem', { name })).toHaveCount(0);
+    await guest.keyboard.press('Escape');
+    await expect(guest.getByRole('menu')).toHaveCount(0);
+    // Their copy goes to their own files, the one place it can.
+    await row(guest, 'notes.md').getByRole('button', { name: 'More for notes.md' }).click();
+    await guest.getByRole('menuitem', { name: /^Copy/ }).click();
+    await expect(dialog(guest).getByRole('navigation', { name: 'Location' })).toHaveText(
+        'My files',
+    );
+    await dialog(guest).getByRole('button', { name: 'Copy here' }).click();
+    await expect(dialog(guest)).toHaveCount(0, { timeout: 60_000 });
+    // An empty folder, whose page is otherwise all ways to fill it.
+    await openFolder(guest, 'From Sam');
+    await openFolder(guest, 'Empty');
+    await expect(guest.getByText('Nothing here yet')).toBeVisible({ timeout: 60_000 });
+    await expect(
+        guest.getByRole('button', { name: /^(Upload files|New folder|Add)$/ }),
+    ).toHaveCount(0);
+    await guest.goto('/app/drive');
+    await expect(row(guest, 'notes.md')).toBeVisible({ timeout: 60_000 });
 });
 
 test('a shared folder in the trash leaves both lists, without breaking either, and returns on restore', async () => {

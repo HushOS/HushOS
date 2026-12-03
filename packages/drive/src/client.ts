@@ -1295,7 +1295,19 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 cursor = page.nextCursor ?? undefined;
             }
         }
-        const chain = await decorate([...first!.ancestors, first!.folder]);
+        let chain = await decorate([...first!.ancestors, first!.folder]);
+        // Someone else's folder whose owner changed its key since the share was mounted: its top opens
+        // only by the share's own envelope, which the owner sealed again to this account with it.
+        if (
+            chain[0]!.openError &&
+            workspace &&
+            !options.view &&
+            ws !== workspace.workspaceId &&
+            !linkWorkspaces.has(ws)
+        ) {
+            await mountShares(true);
+            chain = await decorate([...first!.ancestors, first!.folder]);
+        }
         const folder = chain.at(-1)!;
         const opened = await decorate(children);
         return { folder, ancestors: chain.slice(0, -1), children: opened };

@@ -732,6 +732,16 @@ describe('another account', () => {
         });
         expect((await complete(mine.result.uploadId, mine.ciphertext)).status).toBe('conflicted');
         const other = await editor();
+        // An editor of the folder too: a file of its own goes nowhere else.
+        await drive.createShare({
+            workspaceId: account.workspaceId,
+            nodeId: rootId,
+            granterUserId: account.userId,
+            granteeUserId: other.userId,
+            role: 'editor',
+            keyEpoch: rootEpoch,
+            shareEnvelope: randomBytes(4565),
+        });
         const copyId = randomUUID();
         const copyEpoch = await epoch();
         const attached = await signed.attachUpload(account.workspaceId, mine.result.uploadId, {

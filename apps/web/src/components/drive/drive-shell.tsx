@@ -38,7 +38,7 @@ import { lockRuns as lockSaveRuns } from '@hushos/drive/save-runs-live';
 import { cancelAllToolRuns } from '@/lib/tools/active';
 import { lookForInterrupted } from '@/lib/drive/runs/interrupted-runs';
 import { forgetThumbnails } from '@/lib/viewers/thumbnails';
-import { restoreTransfers } from '@/lib/drive/transfers/transfers';
+import { restoreSharedTransfers, restoreTransfers } from '@/lib/drive/transfers/transfers';
 import { passesThrough } from '@/lib/platform/own-keys';
 import { leaveApp } from '@/lib/auth/sign-out';
 import { cue } from '@/lib/platform/sounds';
@@ -108,6 +108,7 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
     useEffect(() => {
         if (!workspaceId) return;
         void restoreTransfers(workspaceId);
+        void restoreSharedTransfers();
         // A tool's save a closed tab left behind: offered to delete or keep.
         void lookForInterrupted(queryClient);
         prepareDownloads();

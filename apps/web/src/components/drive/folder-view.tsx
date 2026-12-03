@@ -109,6 +109,7 @@ import {
 } from '@/lib/drive/drive';
 import { previewKind } from '@/lib/viewers/previews';
 import { saveCopy } from '@/lib/drive/save-copy';
+import { sharedRoles } from '@/lib/drive/shared-folder';
 import { cue } from '@/lib/platform/sounds';
 import { placeTagsQueryOptions } from '@/lib/drive/tags';
 import { folderColour, tagsOf, type TagRegistry } from '@hushos/drive/client';
@@ -883,38 +884,19 @@ export function FolderView({ folderId }: { folderId: string }) {
             : crumb.name;
     const shared = crumbs.length > 0 && crumbs[0]!.workspaceId !== workspaceId;
     const mounts = useQuery({ ...sharedQueryOptions, enabled: shared });
-    /*
-     * Who this person is in a shared folder: the grant nearest an item (its own, then each folder
-     * up) decides, with a folder's grant above it, as editableThroughShares does for editing.
-     * The grants and the path's nearest grant are worked out once, not once per selected row.
-     */
-    const shareRoles = useMemo(() => {
-        const byNode = new Map<string, ('viewer' | 'editor')[]>();
-        for (const mount of mounts.data ?? []) {
-            const key = `${mount.workspaceId}:${mount.node.id}`;
-            byNode.set(key, [...(byNode.get(key) ?? []), mount.role]);
-        }
-        const roleOf = (roles: ('viewer' | 'editor')[]) =>
-            roles.every((role) => role === 'editor') ? 'editor' : 'viewer';
-        // The nearest grant on the folder's own path, the folder on screen first.
-        const nearest = [...crumbs]
-            .reverse()
-            .map((crumb) => byNode.get(`${crumb.workspaceId}:${crumb.id}`))
-            .find((roles) => roles !== undefined);
-        return { byNode, roleOf, path: nearest ? roleOf(nearest) : null };
-    }, [mounts.data, crumbs]);
+    // Who this person is in a shared folder (lib/drive/shared-folder.ts), worked out once for its
+    // path, not once per selected row.
+    const roles = useMemo(
+        () => sharedRoles(mounts.data ?? [], [...crumbs].reverse()),
+        [mounts.data, crumbs],
+    );
     const scope = {
         family: area
             ? { writable: area.write === 'writable', waiting, mayShare: area.mayShare }
             : null,
         workspaceId,
-        // An item's own grant decides when it has one, else the path's nearest; either way only
-        // with a folder's grant above it (editableThroughShares, which editing uses).
-        editor: (node: DriveNode) => {
-            const own = shareRoles.byNode.get(`${node.workspaceId}:${node.id}`);
-            if (own) return shareRoles.roleOf(own) === 'editor' && shareRoles.path !== null;
-            return shareRoles.path === 'editor';
-        },
+        editor: roles.editor,
+        besideIt: roles.besideIt,
     };
     const capsOf = (nodes: DriveNode[]) =>
         selectionCapabilities(nodes.map((node) => placeOf(scope, node)));
@@ -954,6 +936,9 @@ export function FolderView({ folderId }: { folderId: string }) {
     const columns = useListColumns(listBox, !showAccess);
     const changedColumn = columns.changed;
     const sizeColumn = columns.size;
+    // Where a move or a copy is picked from: the top of what is shared. A viewer's copy goes to their
+    // own files, the one place it can.
+    const topId = shared ? crumbs[0]!.id : rootId;
     const canAdd = thisFolder.add;
     const canMakeFolder = thisFolder.makeFolder;
     useHotkey('Shift+N', () => canMakeFolder && setCreating(true), { enabled });
@@ -1068,7 +1053,8 @@ export function FolderView({ folderId }: { folderId: string }) {
                         nodes.length === 1 && nodes[0]!.kind === 'file'
                             ? `“${nodes[0]!.name}” copied to ${where}`
                             : `${moved} items copied to ${where}`,
-                    description: 'The copies count against your storage.',
+                    // In someone else's drive they count against its owner's.
+                    description: shared ? undefined : 'The copies count against your storage.',
                 });
                 return;
             }
@@ -1156,9 +1142,16 @@ export function FolderView({ folderId }: { folderId: string }) {
     }
     // Rows drag as themselves, or as the whole selection when they are part of it.
     // Folder rows and crumbs further up take the drop; the current folder does not.
-    const dragState = useRef({ selected, select, moveTo, moveCrumb, rows, crumbs });
+    /* Whether a folder takes what is dropped on it: one further up the path by the share over it. */
+    const takes = (destination: DriveNode) => {
+        const at = crumbs.findIndex((crumb) => crumb.id === destination.id);
+        if (at < 0) return capsOf([destination]).add;
+        const above = sharedRoles(mounts.data ?? [], crumbs.slice(0, at + 1).reverse());
+        return folderCapabilities(placeOf({ ...scope, ...above }, destination)).add;
+    };
+    const dragState = useRef({ selected, select, moveTo, moveCrumb, rows, crumbs, takes });
     useEffect(() => {
-        dragState.current = { selected, select, moveTo, moveCrumb, rows, crumbs };
+        dragState.current = { selected, select, moveTo, moveCrumb, rows, crumbs, takes };
     });
     /* A drop target for a folder row or a crumb; `destination` reads the folder as it is now. */
     const [dropTarget] = useState(
@@ -1167,7 +1160,8 @@ export function FolderView({ folderId }: { folderId: string }) {
                 element,
                 canDrop: ({ source }) => {
                     const folder = destination();
-                    if (!folder) return false;
+                    // One nothing may be added to (shared to view, a family's read here) is no target.
+                    if (!folder || !dragState.current.takes(folder)) return false;
                     if (source.data.type === 'drive-crumb') {
                         // Only upward, and past its own parent: anything else is where it already is, or inside itself.
                         const path = dragState.current.crumbs;
@@ -2065,13 +2059,13 @@ export function FolderView({ folderId }: { folderId: string }) {
             />
             <MoveDialog
                 nodes={moving ?? []}
-                rootId={rootId}
+                rootId={topId}
                 open={moving !== null}
                 onOpenChange={(open) => !open && setMoving(null)}
             />
             <MoveDialog
                 nodes={copying ?? []}
-                rootId={rootId}
+                rootId={thisFolder.add ? topId : rootId}
                 mode="copy"
                 open={copying !== null}
                 onOpenChange={(open) => !open && setCopying(null)}

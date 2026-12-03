@@ -310,35 +310,6 @@ export function editableFile(node: DriveNode, sniffed = false) {
     return sniffed && previewKindOf(node.name, node.metadata?.mime) === 'none';
 }
 
-/* A share this person received: where it is (its workspace and node) and what it lets them do. */
-export type Grant = { workspaceId: string; nodeId: string; role: 'viewer' | 'editor' };
-
-/*
- * Whether this person may change a file in someone else's folder: as the server decides it
- * (packages/db accessFor), the grant nearest the file decides the role, the file's own first, then
- * each folder up (two grants on one node: the viewer's). It must be an editor's, and a grant on a
- * folder above it must exist too: a save lists the file's folder, which a grant on the file alone
- * doesn't open. `chain`: the file, then its folders up to the top, nearest first; matched by
- * workspace and id.
- */
-export function editableThroughShares(
-    chain: readonly { id: string; workspaceId: string }[],
-    grants: readonly Grant[],
-) {
-    let role: 'viewer' | 'editor' | null = null;
-    let folderAbove = false;
-    for (const [index, node] of chain.entries()) {
-        const here = grants.filter(
-            (grant) => grant.nodeId === node.id && grant.workspaceId === node.workspaceId,
-        );
-        if (!here.length) continue;
-        role ??= here.every((grant) => grant.role === 'editor') ? 'editor' : 'viewer';
-        if (index > 0) folderAbove = true;
-        if (folderAbove) break;
-    }
-    return role === 'editor' && folderAbove;
-}
-
 /*
  * How many bytes `text` takes in UTF-8, counted without encoding it (what a size limit measures,
  * asked on every pause in typing). A surrogate without its pair counts as the three bytes of the

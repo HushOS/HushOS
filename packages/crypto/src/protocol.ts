@@ -74,6 +74,11 @@ export const GROUP_OPERATIONS = [
 export const KEY_CHANGE_PENDING =
     'This folder’s keys changed: the key change has not reached it yet.';
 /*
+ * What the crypto worker answers a write that names a key epoch other than the one it holds for the
+ * item: a listing opened another since. Nothing is sealed; an upload looks the item up again.
+ */
+export const ITEM_CHANGED = 'This item changed since it was opened. Refresh and retry.';
+/*
  * What the worker answers a walk handed a key it reached only through one the
  * rotation replaces (design 2.10, F14): the item is not carried into the new
  * tree, and the walk cannot finish while it is there.
