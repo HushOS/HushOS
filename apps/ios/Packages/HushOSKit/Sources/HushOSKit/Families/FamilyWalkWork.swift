@@ -102,10 +102,10 @@ public final class FamilyWorkHook: Sendable {
 }
 
 extension FamilySync {
-    /* Families this device holds a record of that route 2 doesn't list: their removal isn't settled until a not-member wipes them. */
+    /* Families this device holds a record of, or something kept from, that route 2 doesn't list: their removal isn't settled until a not-member wipes them. */
     func unsettled(_ listed: [GroupSummary]) -> [String] {
         let shown = Set(listed.map { $0.id.lowercased() })
-        return records.groups(userId: userId).filter { !shown.contains($0.lowercased()) }.sorted()
+        return Set(records.groups(userId: userId)).union(Offline.keptFamilies()).filter { !shown.contains($0.lowercased()) }.sorted()
     }
 
     /*

@@ -163,7 +163,7 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
     async function emptyTrash() {
         setBusy(true);
         try {
-            await emptyTrashAll(queryClient, user.id);
+            if ((await emptyTrashAll(queryClient, user.id)) === null) return;
             cue('close');
             toast.add({
                 type: 'success',

@@ -247,6 +247,8 @@ const KEYS: &[&str] = &[
 const KINDS: &[&str] = &["family", "org", "Family"];
 const ROLES: &[&str] = &["billing", "data_admin", "guardian", "members", "recovery", "owner"];
 const STATUSES: &[&str] = &["active", "left", "gone"];
+const POLICIES: &[&str] = &["downloads", "sharing", "sharing", "zones", "Sharing"];
+const POLICY_VALUES: &[&str] = &["everyone", "managers", "off", "none", "Off"];
 
 fn version(u: &mut Unstructured) -> arbitrary::Result<Value> {
     Ok(match u.int_in_range(0..=5u8)? {
@@ -295,6 +297,10 @@ pub fn roster(u: &mut Unstructured) -> arbitrary::Result<Value> {
     let format = u.int_in_range(0..=3u8)?;
     let roster_version = version(u)?;
     let previous = if u.ratio(1, 2)? { String::new() } else { plausible(u, KEYS)? };
+    // Format 3's policies, known and unknown; none at all reads as an empty list.
+    let policies = (0..u.int_in_range(0..=3u8)?)
+        .map(|_| Ok(json!({ "name": plausible(u, POLICIES)?, "value": plausible(u, POLICY_VALUES)? })))
+        .collect::<arbitrary::Result<Vec<_>>>()?;
     Ok(json!({
         "groupId": plausible(u, USERS)?,
         "kind": kind,
@@ -305,5 +311,6 @@ pub fn roster(u: &mut Unstructured) -> arbitrary::Result<Value> {
         "members": members,
         "areas": areas,
         "format": format,
+        "policies": if format == 3 || !policies.is_empty() { json!(policies) } else { Value::Null },
     }))
 }

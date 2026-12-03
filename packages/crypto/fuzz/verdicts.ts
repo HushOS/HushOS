@@ -88,6 +88,7 @@ import {
     type GroupResults,
 } from '../src/groups/session-groups';
 import { createAreaLedger } from '../src/groups/area-ledger';
+import type { RosterPolicy } from '../src/groups/policies';
 import { linksNeedingConsent } from '../src/account/consent-due';
 import { joinCheck } from '../src/groups/join-check';
 import {
@@ -318,6 +319,17 @@ function rosterOf(value: unknown): Roster | undefined {
             return undefined;
         if (value.format !== 1) format = value.format as number;
     }
+    // Format 3's policies (docs/family-sharing-design.md 1), left out when the input leaves them out:
+    // the encoder is to take that for none. An empty list before format 3 is none too, as the core has it.
+    let policies: RosterPolicy[] | undefined;
+    if (value.policies !== undefined && value.policies !== null) {
+        if (!Array.isArray(value.policies)) return undefined;
+        const rows = value.policies.map((p: unknown) =>
+            isObject(p) ? all({ name: text(p, 'name'), value: text(p, 'value') }) : undefined,
+        );
+        if (rows.includes(undefined)) return undefined;
+        policies = rows as RosterPolicy[];
+    }
     const roster = all({
         groupId: text(value, 'groupId'),
         kind: text(value, 'kind') as Roster['kind'],
@@ -329,7 +341,11 @@ function rosterOf(value: unknown): Roster | undefined {
         areas: areas as NonNullable<Roster['areas']>,
     });
     return (
-        roster && (format === undefined ? roster : { ...roster, format: format as RosterFormat })
+        roster && {
+            ...roster,
+            ...(format === undefined ? {} : { format: format as RosterFormat }),
+            ...(policies && (format === 3 || policies.length) ? { policies } : {}),
+        }
     );
 }
 
@@ -565,8 +581,11 @@ async function rosterBuild(value: Doc) {
     return either(
         () => rosterStatement(built),
         (statement) => {
+            // A format 3 roster always reads back with its policies, an empty list for none.
+            const expected =
+                built.format === 3 ? { ...built, policies: built.policies ?? [] } : built;
             invariant(
-                isDeepStrictEqual(parseRoster(statement), built),
+                isDeepStrictEqual(parseRoster(statement), expected),
                 'a roster parses back to what was encoded',
             );
             return encode(statement);

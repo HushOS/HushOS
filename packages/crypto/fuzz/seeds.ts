@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GROUP } from '../src/groups/group-testkit';
-import { parseRoster } from '../src/groups/groups';
+import { parseRoster, rosterStatement, type Roster } from '../src/groups/groups';
 import {
     core,
     coreJoin,
@@ -56,6 +56,27 @@ function unique(list: Uint8Array[]) {
 const isFormat2 = (statement: Uint8Array) =>
     new TextDecoder().decode(statement).startsWith('["hushos/group/roster",2,');
 
+const SHARING = { name: 'sharing', value: 'everyone' };
+
+/* Family rosters in format 3 (docs/family-sharing-design.md 1): no policy, the known one, and one this client doesn't know. */
+function format3(statements: Uint8Array[]): Roster[] {
+    // Only the one taken is parsed here: the rest are for the verdicts to judge.
+    const roster = parseRoster(
+        statements.find(
+            (statement) =>
+                isFormat2(statement) && new TextDecoder().decode(statement).includes(',"family",'),
+        )!,
+    );
+    return [
+        [],
+        [SHARING],
+        [
+            { name: 'downloads', value: 'none' },
+            { name: 'sharing', value: 'managers' },
+        ],
+    ].map((policies) => ({ ...roster, format: 3 as const, policies }));
+}
+
 function statementsOf(served: Json[]) {
     return served.map((s: Json) => bytes(s.statement));
 }
@@ -84,6 +105,7 @@ export function documents(target: Target): Uint8Array[] {
         case 'roster':
             // Format 2 rosters (design 2.10) first, so the cut keeps them.
             return unique([
+                ...format3(caseRosters).map(rosterStatement),
                 ...caseRosters.filter(isFormat2),
                 ...statementsOf(g.rosters),
                 ...statementsOf(wg.rosters),
@@ -103,6 +125,16 @@ export function documents(target: Target): Uint8Array[] {
                     .filter(isFormat2)
                     .slice(0, 8)
                     .map((statement: Uint8Array) => json(parseRoster(statement))),
+                ...format3(caseRosters).map(json),
+                // Format 3 with no policies named: the same roster as one with an empty list.
+                json({ ...format3(caseRosters)[0], policies: undefined }),
+                // Refused by both: a policy twice, out of order, with a value it doesn't have, and on format 2.
+                ...[
+                    { policies: [SHARING, SHARING] },
+                    { policies: [SHARING, { name: 'downloads', value: 'none' }] },
+                    { policies: [{ name: 'sharing', value: 'nobody' }] },
+                    { policies: [SHARING], format: 2 },
+                ].map((change) => json({ ...format3(caseRosters)[0], ...change })),
             ];
         case 'statements': {
             const link = c.succession.link;
