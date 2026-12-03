@@ -6,6 +6,7 @@ import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.editor.CloseStep
 import com.hushos.app.data.editor.ImageEditing
+import com.hushos.app.data.editor.ImageMarking
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.FamilyFixture
@@ -239,6 +240,61 @@ class ImageEditSaveTest {
         assertEquals(restored, version())
     }
 
+    /*
+     * Save in the middle of a drag: the redaction is asked about where the finger has it, and no finger, menu or Undo changes the
+     * edit until it is answered. Fails if it is asked about where it was, or can be moved under its own question.
+     */
+    @Test
+    fun whatIsDraggedIsInTheEditAskedAboutAndNothingChangesItAfter() {
+        val edit = editing()
+        val marking = edit.marking!!
+        edit.add(com.hushos.core.ImageEditOp.Redact(4u, 4u, 40u, 40u, 0x000000u))
+        marking.select(0)
+        marking.pressed(ImageMarking.Spot(24.0, 24.0), 1.0)
+        marking.dragged(ImageMarking.Spot(44.0, 34.0), 1.0)
+        val moved = listOf(com.hushos.core.ImageEditOp.Redact(24u, 14u, 40u, 40u, 0x000000u))
+        val answer = Held()
+        edit.save()
+        answer.waitUntilAsked()
+        fun tryAll() {
+            marking.dragged(ImageMarking.Spot(24.0, 24.0), 1.0)
+            marking.released(1.0)
+            marking.pressed(ImageMarking.Spot(44.0, 34.0), 1.0)
+            marking.dragged(ImageMarking.Spot(60.0, 60.0), 1.0)
+            marking.released(1.0)
+            marking.recolour(0xFFFFFFu)
+            marking.delete()
+            edit.undo()
+            edit.add(com.hushos.core.ImageEditOp.Rotate(1u))
+            edit.remove(false)
+            assertEquals(moved, edit.operations)
+            assertTrue(edit.removeDetails)
+        }
+        tryAll()
+        answer.letGo()
+        eventually("the save never asked") { edit.question != null }
+        tryAll()
+        assertEquals(moved, edit.question!!.edit.operations)
+        edit.answer(ImageEditing.Answer.CANCEL)
+        marking.delete()
+        assertEquals(emptyList<com.hushos.core.ImageEditOp>(), edit.operations)
+    }
+
+    /* The choices over someone else's version are about the edit as it was: held until one is taken, or they are put away. */
+    @Test
+    fun theStaleChoicesHoldTheEdit() {
+        val edit = editing()
+        server.newVersion(photo.id, "theirs".encodeToByteArray())
+        edit.save()
+        eventually("the save was never stale") { edit.stale != null && !edit.busy }
+        edit.add(com.hushos.core.ImageEditOp.Rotate(1u))
+        edit.remove(false)
+        assertEquals(edit.stale!!.edit, edit.marking!!.edit)
+        edit.cancelStale()
+        edit.add(com.hushos.core.ImageEditOp.Rotate(1u))
+        assertEquals(1, edit.operations.size)
+    }
+
     /* No answer is said as an incomplete one is: the confirmation never reads like a file only this person can open. */
     @Test
     fun noAnswerNamesThePeopleOfTheFolder() {
@@ -305,7 +361,7 @@ class ImageEditSaveTest {
         assertTrue(edit.motion)
         assertFalse(edit.removeDetails)
         assertFalse(edit.edited)
-        edit.add(com.hushos.core.ImageEditOp.Redact(4u, 4u, 8u, 8u, com.hushos.core.EditColour.BLACK))
+        edit.add(com.hushos.core.ImageEditOp.Redact(4u, 4u, 8u, 8u, 0x000000u))
         edit.save()
         eventually("the redaction never asked") { edit.question != null }
         edit.answer(ImageEditing.Answer.NEW_FILE)

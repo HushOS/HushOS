@@ -156,6 +156,11 @@ data class DriveState(
     val origin: String = "https://hushos.com",
     val rootId: String? = null,
     val folders: Map<String, List<Opened>> = emptyMap(),
+    /*
+     * What of those folders didn't open here, as served: shown as rows nothing can be done with (UnreadableRow), never among
+     * `folders`' own, which every action, picker and name check reads.
+     */
+    val unread: Map<String, List<com.hushos.app.data.drive.NodeView>> = emptyMap(),
     /* Home's Recent rows: the chip's type, a recent folder standing in for what it holds. */
     val recents: List<Opened> = emptyList(),
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
@@ -252,6 +257,10 @@ data class DriveState(
     fun tagsIn(workspaceId: String): TagRegistry? =
         if (ownWorkspace != null && workspaceId.equals(ownWorkspace, ignoreCase = true)) tags
         else (familyTags[workspaceId.lowercase()] as? FamilyTags.Ready)?.registry
+    /* With `listed` as the folder's rows. */
+    fun with(folderId: String, listed: com.hushos.app.data.vault.Listed): DriveState =
+        copy(folders = folders + (folderId to listed.rows), unread = if (listed.unread.isEmpty()) unread - folderId else unread + (folderId to listed.unread))
+
     fun tagsOf(item: Opened): List<com.hushos.app.data.drive.Tag> = tagsIn(item.node.workspaceId)?.tagsOf(item.id).orEmpty()
 }
 
@@ -1492,10 +1501,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val vault = vault ?: return
         // Family folders are listed through their family (its guards), never merged here.
         val plain = families.relist(folderIds)
-        val fresh = withContext(Dispatchers.IO) { plain.associateWith { runCatching { vault.listChildren(it) }.getOrNull() } }
+        val fresh = withContext(Dispatchers.IO) { plain.mapNotNull { id -> runCatching { id to vault.list(id) }.getOrNull() } }
         val loaded = withContext(Dispatchers.IO) { runCatching { vault.recents(families = true) }.getOrNull() }
         val own = vault.ownWorkspaceId
-        _state.update { s -> s.copy(folders = s.folders + fresh.filterValues { it != null }.mapValues { it.value!! },
+        _state.update { s -> fresh.fold(s) { now, (id, listed) -> now.with(id, listed) }.copy(
             recents = loaded?.rows?.let { families.stillShown(it, own) } ?: s.recents, latest = loaded?.latest?.let { families.stillShown(it, own) } ?: s.latest) }
     }
 
@@ -1514,7 +1523,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (pulled) refreshKeptFolders(withShares = true)
         // A failure is the folder's own state (Try again), not an alert; offline has its own line.
         var failed: String? = null
-        io({ failed = it }) { it.listChildren(folderId) }?.let { children -> _state.update { it.copy(folders = it.folders + (folderId to children)) } }
+        io({ failed = it }) { it.list(folderId) }?.let { listed -> _state.update { it.with(folderId, listed) } }
         _state.update {
             val shown = it.folders.containsKey(folderId)
             it.copy(
@@ -2698,15 +2707,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     private suspend fun writing(folder: String?, failure: ((String) -> Unit)?, restored: Boolean = false, block: (Vault) -> Unit): Boolean {
-        val ok = io(failure) { block(it); true } ?: false
+        // A copy made without what in it doesn't open says so as a failure, and what it made is in the drive all the same.
+        var inPart = false
+        val ok = io(failure) { vault ->
+            try { block(vault) } catch (part: com.hushos.app.data.vault.CopiedInPart) { inPart = true; throw part }
+            true
+        } ?: false
+        val landed = ok || inPart
         // Offline the write did not happen: say so plainly rather than failing without a word (a transfer's row says it).
         if (!ok && failure == null && state.value.unreachable) notify("You’re offline, so that didn’t happen. Try again once you’re connected.")
         // The catalogue answers listings, so pull the feed first: the write is in it already.
-        if (ok) sync(restored = restored)
-        if (ok && folder != null) families.relist(listOf(folder)).forEach { plain -> io { it.listChildren(plain) }?.let { children -> _state.update { it.copy(folders = it.folders + (plain to children)) } } }
-        if (ok) context.contentResolver.notifyChange(android.provider.DocumentsContract.buildRootsUri("${context.packageName}.documents"), null)
+        if (landed) sync(restored = restored)
+        if (landed && folder != null) families.relist(listOf(folder)).forEach { plain -> io { it.list(plain) }?.let { listed -> _state.update { it.with(plain, listed) } } }
+        if (landed) context.contentResolver.notifyChange(android.provider.DocumentsContract.buildRootsUri("${context.packageName}.documents"), null)
         // A change made here inside a kept folder of a share isn't in this drive's feed: look at those now too.
-        if (ok && Offline.folders(context).any { it.shareRoot != null }) refreshKeptFolders(withShares = true)
+        if (landed && Offline.folders(context).any { it.shareRoot != null }) refreshKeptFolders(withShares = true)
         return ok
     }
 
@@ -2770,13 +2785,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     fun trashAll(items: List<Opened>) = viewModelScope.launch { trashBatch(items) }
 
+    /* Move to Trash for a row that doesn't open here (Vault.trashUnread), in the words of any other, under the name it shows. */
+    fun trashUnread(node: com.hushos.app.data.drive.NodeView) = viewModelScope.launch {
+        trashBatch(listOf(Opened(node, com.hushos.core.NodeMetadata(com.hushos.app.data.vault.UNREADABLE_NAME, null, null, null, emptyMap()))), unread = node)
+    }
+
     /*
      * Move to Trash, one item or many (TrashBatch.kt): the batch goes through Vault.trashMany and
      * each row leaves every list as the server confirms it; then the notice says what moved, with
      * an Undo for exactly that, and the feed, the listings, the system's view and kept folders
      * follow once, in the background.
      */
-    private suspend fun trashBatch(requested: List<Opened>) {
+    private suspend fun trashBatch(requested: List<Opened>, unread: com.hushos.app.data.drive.NodeView? = null) {
         val vault = vault ?: return
         // Items already on their way to the Trash in another batch aren't sent twice.
         val items = requested.filter { it.id !in state.value.trashing }
@@ -2787,11 +2807,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             trashMany(items, TrashSteps(
                 send = { batch, moved ->
                     val byId = batch.associateBy { it.id }
-                    withContext(Dispatchers.IO) { vault.trashMany(batch.map { it.id }) { ids -> moved(ids.mapNotNull { byId[it] }) } }
+                    if (unread != null) withContext(Dispatchers.IO) {
+                        listOf(com.hushos.app.data.transfers.attempt { vault.trashUnread(unread); moved(batch); com.hushos.app.data.drive.TrashMove.TRASHED })
+                    } else withContext(Dispatchers.IO) { vault.trashMany(batch.map { it.id }) { ids -> moved(ids.mapNotNull { byId[it] }) } }
                 },
                 drop = { items -> dropRows(items.map { it.id }.toSet()) },
                 announce = { text, undo -> notify(text, undo = undo) },
-                restore = { moved -> viewModelScope.launch { undoTrash(moved) } },
+                restore = { moved -> viewModelScope.launch {
+                    if (unread == null) undoTrash(moved)
+                    // Back in its folder as it was, by its id: there is no key to open what an Undo restores.
+                    else if (write(unread.parentId, restored = true) { it.restoreUnread(unread) }) unread.parentId?.let { refresh(it) }
+                } },
                 settle = { folders -> viewModelScope.launch { settle(folders) } },
             ))
         } finally {
@@ -2803,7 +2829,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Rows the server agreed are gone: off every folder on screen and off Recent, without a listing. */
     private fun dropRows(ids: Set<String>) = _state.update { s ->
-        s.copy(folders = s.folders.mapValues { (_, rows) -> rows.filter { it.id !in ids } }, recents = s.recents.filter { it.id !in ids }, latest = s.latest.filter { it.id !in ids })
+        s.copy(folders = s.folders.mapValues { (_, rows) -> rows.filter { it.id !in ids } }, unread = s.unread.mapValues { (_, rows) -> rows.filter { it.id !in ids } }, recents = s.recents.filter { it.id !in ids }, latest = s.latest.filter { it.id !in ids })
     }
 
     /*
@@ -2813,7 +2839,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     private suspend fun settle(folders: Set<String>, restored: Boolean = false) {
         sync(quiet = true, restored = restored)
-        for (folder in families.relist(folders)) quietly { it.listChildren(folder) }?.let { children -> _state.update { it.copy(folders = it.folders + (folder to children)) } }
+        for (folder in families.relist(folders)) quietly { it.list(folder) }?.let { listed -> _state.update { it.with(folder, listed) } }
         context.contentResolver.notifyChange(android.provider.DocumentsContract.buildRootsUri("${context.packageName}.documents"), null)
         if (Offline.folders(context).any { it.shareRoot != null }) refreshKeptFolders(withShares = true)
     }
@@ -4083,10 +4109,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             suspend fun listing(id: String): List<Opened>? {
                 if (id in made) return emptyList()
                 listings[id]?.let { return it }
-                val children = io { it.listChildren(id) } ?: return null
-                listings[id] = children
-                _state.update { it.copy(folders = it.folders + (id to children)) }
-                return children
+                val listed = io { it.list(id) } ?: return null
+                listings[id] = listed.rows
+                _state.update { it.with(id, listed) }
+                return listed.rows
             }
             val places = hashMapOf<List<String>, Pair<String, String>>(emptyList<String>() to (into to intoName))
             for (path in com.hushos.app.data.drive.FolderPick.plan(files.map { it.path }, folders)) {

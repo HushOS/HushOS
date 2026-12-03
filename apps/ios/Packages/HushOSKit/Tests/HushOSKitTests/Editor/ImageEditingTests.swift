@@ -15,7 +15,7 @@ import UniformTypeIdentifiers
  * (a HEIC's new JPEG, a redaction's new file, replace and delete) against the text editor's stand-in
  * server (TextBench), which keeps versions as the server does.
  */
-private enum EditFixture {
+enum EditFixture {
     static let folder = Checkout.file("e2e/fixtures/images/edit")
 
     static func data(_ name: String) throws -> Data { try Data(contentsOf: folder.appendingPathComponent(name)) }
@@ -25,19 +25,15 @@ private enum EditFixture {
         return try! JSONSerialization.jsonObject(with: data) as! [String: Any]
     }()
 
+    /* marks.json: marks as objects, the core's own table too. */
+    nonisolated(unsafe) static let marks: [String: [[String: Any]]] = {
+        let data = try! Data(contentsOf: folder.appendingPathComponent("marks.json"))
+        return try! JSONSerialization.jsonObject(with: data) as! [String: [[String: Any]]]
+    }()
+
     static var pixels: [[String: Any]] { table["pixels"] as! [[String: Any]] }
     static var caseNames: [String] { pixels.map { $0["name"] as! String } }
     static func pixelCase(_ name: String) -> [String: Any] { pixels.first { $0["name"] as! String == name }! }
-
-    static func colour(_ name: Any?) -> EditColour {
-        switch name as? String {
-        case "red": .red
-        case "yellow": .yellow
-        case "blue": .blue
-        case "white": .white
-        default: .black
-        }
-    }
 
     /* One of the table's operations as the core's ImageEditOp. */
     static func op(_ o: [String: Any]) -> ImageEditOp {
@@ -48,15 +44,17 @@ private enum EditFixture {
         case "rotate": return .rotate(turns: u("turns"))
         case "flip": return .flip(horizontal: o["direction"] as! String == "horizontal")
         case "resize": return .resize(width: u("width"), height: u("height"))
-        case "redact": return .redact(left: u("left"), top: u("top"), width: u("width"), height: u("height"), colour: colour(o["colour"]))
-        case "arrow": return .arrow(x1: i("x1"), y1: i("y1"), x2: i("x2"), y2: i("y2"), colour: colour(o["colour"]), stroke: u("stroke"))
+        case "redact": return .redact(left: u("left"), top: u("top"), width: u("width"), height: u("height"), colour: u("colour"))
+        case "arrow": return .arrow(x1: i("x1"), y1: i("y1"), x2: i("x2"), y2: i("y2"), colour: u("colour"), stroke: u("stroke"))
         case "box":
-            return .box(left: i("left"), top: i("top"), width: u("width"), height: u("height"), colour: colour(o["colour"]), stroke: u("stroke"))
+            return .box(left: i("left"), top: i("top"), width: u("width"), height: u("height"), colour: u("colour"), stroke: u("stroke"),
+                        angle: u("angle"))
         case "highlight":
             let points = (o["points"] as! [[Int]]).map { EditPoint(x: Int32($0[0]), y: Int32($0[1])) }
-            return .highlight(points: points, colour: colour(o["colour"]), stroke: u("stroke"))
+            return .highlight(points: points, colour: u("colour"), stroke: u("stroke"), angle: u("angle"))
         default:
-            return .text(x: i("x"), y: i("y"), text: o["text"] as! String, colour: colour(o["colour"]), size: u("size"))
+            return .text(x: i("x"), y: i("y"), text: o["text"] as! String, colour: u("colour"), size: u("size"),
+                         angle: u("angle"), mirrored: o["mirrored"] as! Bool)
         }
     }
 }
@@ -128,7 +126,9 @@ private struct Decoded {
             let rgb = box["rgb"] as! [Int] + [255]
             var off = 0
             for y in top..<(top + height) {
-                for x in left..<(left + width) where out.at(x, y) != rgb { off += 1 }
+                // A JPEG's: as near as its encoding leaves it.
+                let near = box["near"] as? Int ?? 0
+                for x in left..<(left + width) where !zip(out.at(x, y), rgb).allSatisfy({ abs($0 - $1) <= near }) { off += 1 }
             }
             #expect(off == 0, "\(name): \(off) pixels of the box at (\(left), \(top)) aren't \(rgb)")
             // The thumbnail (a small JPEG at 70, so within its ringing: 24), inside the box by two of its pixels.
@@ -141,7 +141,7 @@ private struct Decoded {
                 for x in tx0..<tx1 {
                     let off = zip(thumbnail.at(x, y).prefix(3), rgb).map { abs($0 - $1) }.max()!
                     worst = max(worst, off)
-                    if off > 24 { thumbOff += 1 }
+                    if off > max(24, box["near"] as? Int ?? 0) { thumbOff += 1 }
                 }
             }
             #expect(thumbOff == 0, "\(name): \(thumbOff) thumbnail pixels in the box aren't \(rgb), \(worst) off at worst, thumbnail \(thumbnail.width) x \(thumbnail.height)")
@@ -162,7 +162,7 @@ private struct Decoded {
         #expect(imageHasLocation(bytes: source))
         let edited = try ImageEditing.edit(source, operations: [
             .crop(left: 8, top: 8, width: 200, height: 160),
-            .box(left: 20, top: 20, width: 60, height: 40, colour: .red, stroke: 4),
+            .box(left: 20, top: 20, width: 60, height: 40, colour: 0xE53935, stroke: 4, angle: 0),
         ], removeDetails: true)
         #expect(edited.kind == .jpeg)
         let out = Decoded(edited.bytes)
@@ -192,7 +192,7 @@ private struct Decoded {
 
     private static let crop = ImageEditOp.crop(left: 32, top: 16, width: 64, height: 48)
     static let detailed = [
-        Detailed(file: "details/camera.jpg", operations: [crop, .redact(left: 8, top: 8, width: 40, height: 30, colour: .black)]),
+        Detailed(file: "details/camera.jpg", operations: [crop, .redact(left: 8, top: 8, width: 40, height: 30, colour: 0x000000)]),
         Detailed(file: "details/camera-turned.jpg", operations: []),
         Detailed(file: "details/camera.png", operations: [.flip(horizontal: true)]),
         Detailed(file: "details/camera.webp", operations: [.rotate(turns: 1)]),
@@ -408,7 +408,7 @@ extension TextBench {
 extension ImageSaveState {
     /* A session on a photo opened at version "opened". */
     static func on(heic: Bool = false, motion: Bool = false, hasLocation: Bool = true) -> ImageSaveState {
-        ImageSaveState(heic: heic, motion: motion, hasLocation: hasLocation, versionId: "opened")
+        ImageSaveState(heic: heic, motion: motion, width: 256, height: 192, hasLocation: hasLocation, versionId: "opened")
     }
 
     /* How the next save goes over the newest of `versions`, the file's list as the server has it. */
@@ -436,7 +436,7 @@ extension ImageSaveState {
         #expect(heicSession.plan(ImageEdit([.rotate(turns: 1)]), shared: true) == .newFile(.none))
         #expect(heicSession.plan(ImageEdit([.rotate(turns: 1)], removeDetails: true), shared: false) == .newFile(.none))
         #expect(heicSession.plan(ImageEdit([.rotate(turns: 1)], removeDetails: true), shared: true) == .newFile(.noLocation))
-        #expect(heicSession.plan(ImageEdit([.redact(left: 0, top: 0, width: 4, height: 4, colour: .black)]), shared: false)
+        #expect(heicSession.plan(ImageEdit([.redact(left: 0, top: 0, width: 4, height: 4, colour: 0x000000)]), shared: false)
             == .newFile(.redacted))
         let bench = TextBench()
         let original = await bench.add("IMG_0001.HEIC", "heic")
@@ -455,7 +455,7 @@ extension ImageSaveState {
      * way with no redaction; an unshared one, or one that keeps it, saves a version. Fails if a redacted edit would go out as a new version by default.
      */
     @Test func aRedactedEditSavesANewFileAndLeavesTheOriginalAlone() async throws {
-        let redact = ImageEditOp.redact(left: 10, top: 10, width: 40, height: 30, colour: .black)
+        let redact = ImageEditOp.redact(left: 10, top: 10, width: 40, height: 30, colour: 0x000000)
         let session = ImageSaveState.on()
         #expect(session.plan(ImageEdit([redact]), shared: false) == .ask(.redaction))
         #expect(session.plan(ImageEdit([.rotate(turns: 1)], removeDetails: true), shared: true) == .ask(.location))
@@ -486,7 +486,7 @@ extension ImageSaveState {
         let file = await bench.add("photo.jpg", "first")
         _ = await bench.theirs(file.id, "second")
         let current = await bench.file(file.id)
-        let edited = try ImageEditing.edit(try Self.photo(), operations: [.redact(left: 0, top: 0, width: 16, height: 16, colour: .white)])
+        let edited = try ImageEditing.edit(try Self.photo(), operations: [.redact(left: 0, top: 0, width: 16, height: 16, colour: 0xFFFFFF)])
         let drawn = SessionFlag()
         drawn.off()
         await #expect(throws: CancellationError.self) {
@@ -514,7 +514,7 @@ extension ImageSaveState {
         let bench = TextBench()
         let file = await bench.add("photo.jpg", "first")
         await bench.set(theirsAfterLanding: "theirs")
-        let edited = try ImageEditing.edit(try Self.photo(), operations: [.redact(left: 0, top: 0, width: 16, height: 16, colour: .black)])
+        let edited = try ImageEditing.edit(try Self.photo(), operations: [.redact(left: 0, top: 0, width: 16, height: 16, colour: 0x000000)])
         let (saved, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"), startedFrom: file.node.currentVersion?.id,
                                                          start: start(bench), confirm: { true }, history: bench.history(file.id))
         guard case .saved(_, let versionId) = saved else { Issue.record("not saved"); return }
@@ -529,7 +529,7 @@ extension ImageSaveState {
     @Test func aVersionThatWontGoIsSaid() async throws {
         let bench = TextBench()
         let file = await bench.add("photo.jpg", "first")
-        let edited = try ImageEditing.edit(try Self.photo(), operations: [.redact(left: 0, top: 0, width: 16, height: 16, colour: .black)])
+        let edited = try ImageEditing.edit(try Self.photo(), operations: [.redact(left: 0, top: 0, width: 16, height: 16, colour: 0x000000)])
         let (_, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"), startedFrom: file.node.currentVersion?.id,
                                                      start: start(bench), confirm: { true },
                                                      history: ImageSave.History(versions: { await bench.listing(file.id) },
@@ -593,76 +593,173 @@ extension ImageSaveState {
         return try ImageConvert.write(context.makeImage()!, type: .jpeg, metadata: nil, quality: 0.9)
     }
 
-    private static let redactA = ImageEditOp.redact(left: 0, top: 0, width: 10, height: 10, colour: .black)
-    private static let redactB = ImageEditOp.redact(left: 20, top: 20, width: 10, height: 10, colour: .white)
-    private static let box = ImageEditOp.box(left: 5, top: 5, width: 30, height: 20, colour: .red, stroke: 2)
+    private static let redactA = ImageEditOp.redact(left: 0, top: 0, width: 10, height: 10, colour: 0x000000)
+    private static let redactB = ImageEditOp.redact(left: 20, top: 20, width: 10, height: 10, colour: 0xFFFFFF)
+    private static let box = ImageEditOp.box(left: 5, top: 5, width: 30, height: 20, colour: 0xE53935, stroke: 2, angle: 0)
 
-    private enum Step: CaseIterable { case details, redact, undo, share, theirs, theirsRestored, olderRestored, newFile, replace, replacePartly, cancel }
+    /* A step of a walk. The last four are Save, answered one way or another. */
+    private enum Step: Equatable {
+        case details, redact, undo, share, theirs, theirsRestored, olderRestored
+        /* Marks: a label added (the first where the redaction goes), moved under it or out, recoloured, deleted, or covered where it is in sight. */
+        case label, move, recolour, delete, cover
+        case newFile, replace, replacePartly, cancel
+        static let saves: [Step] = [.newFile, .replace, .replacePartly, .cancel]
+        static let photo: [Step] = [.details, .redact, .undo, .share, .theirs, .theirsRestored, .olderRestored] + saves
+        static let marks: [Step] = [.label, .move, .recolour, .delete, .redact, .cover, .undo, .theirsRestored] + saves
+    }
 
-    /* What a walk left behind with nobody asked, or nil. */
-    private static func walk(_ path: [Step], hasLocation: Bool, older: Bool) -> String? {
+    /* A label where the redaction goes (x 12) or out of its reach (x 60), and the redaction over each. */
+    private static func label(_ x: Int32, _ colour: UInt32 = 1) -> ImageEditOp {
+        .text(x: x, y: x == 12 ? 14 : 46, text: "Hi", colour: colour, size: 10, angle: 0, mirrored: false)
+    }
+    private static func over(_ x: Int32) -> ImageEditOp {
+        x == 12 ? .redact(left: 4, top: 4, width: 36, height: 30, colour: 0) : .redact(left: 52, top: 38, width: 36, height: 30, colour: 0)
+    }
+
+    /* A change to the marks; the same list where there is nothing to change. */
+    private static func changed(_ operations: [ImageEditOp], _ step: Step) -> [ImageEditOp] {
+        var out = operations
+        switch step {
+        case .redact: return out + [over(12)]
+        case .cover: return out + [over(60)]
+        default: break
+        }
+        let at = out.lastIndex { if case .text = $0 { true } else { false } }
+        if step == .label { return [label(at == nil ? 12 : 60)] + out }
+        guard let at, case .text(let x, _, _, let colour, _, _, _) = out[at] else { return out }
+        switch step {
+        case .move: out[at] = label(x == 12 ? 60 : 12, colour)
+        case .recolour: out[at] = label(x, colour == 1 ? 2 : 1)
+        case .delete: out.remove(at: at)
+        default: break
+        }
+        return out
+    }
+
+    /* Whether `old` shows what `now` hides, by hand: each redaction is over the whole of a label's place or clear of it. */
+    private static func shows(_ old: [ImageEditOp], _ now: [ImageEditOp]) -> Bool {
+        func picture(_ operations: [ImageEditOp]) -> (boxes: Set<UInt32>, seen: Set<String>, hidden: Set<String>) {
+            var out = (boxes: Set<UInt32>(), seen: Set<String>(), hidden: Set<String>())
+            for (index, operation) in operations.enumerated() {
+                if case .redact(let left, _, _, _, _) = operation { out.boxes.insert(left) }
+                guard case .text(let x, _, _, let colour, _, _, _) = operation else { continue }
+                if operations[(index + 1)...].contains(over(x)) { out.hidden.insert("\(x) \(colour)") } else { out.seen.insert("\(x) \(colour)") }
+            }
+            return out
+        }
+        let was = picture(old), now = picture(now)
+        return !now.boxes.isSubset(of: was.boxes) || (!now.hidden.isEmpty && !was.seen.isSubset(of: now.seen))
+    }
+
+    private struct Walk {
         struct Old { let id: String; let location: Bool; let operations: [ImageEditOp] }
-        // Newest first, as the server lists them; `older` from before the opening, with a location.
-        var history = [Old(id: "opened", location: hasLocation, operations: [])]
-        if older { history.append(Old(id: "older", location: true, operations: [])) }
+        /* Newest first, as the server lists them. */
+        var history: [Old]
         var current = "opened", startedFrom = "opened"
-        var state = ImageSaveState.on(hasLocation: hasLocation)
+        var state: ImageSaveState
         var edit = ImageEdit()
+        var past: [[ImageEditOp]] = []
         var shared = false
-        var redactions: UInt32 = 0, ids = 0
-        func id() -> String { ids += 1; return "v\(ids)" }
-        for step in path {
+        var ids = 0
+        let hasLocation: Bool
+
+        private mutating func id() -> String { ids += 1; return "v\(ids)" }
+
+        /* One step: what it left behind with nobody asked, or whether anything happened. */
+        mutating func take(_ step: Step) -> (left: String?, moved: Bool) {
             switch step {
             case .details: edit.removeDetails.toggle()
-            case .redact:
-                edit.operations.append(.redact(left: redactions, top: 0, width: 4, height: 4, colour: .black))
-                redactions += 1
-            case .undo: _ = edit.operations.popLast()
-            case .share: shared = true
+            case .undo:
+                guard let last = past.popLast() else { return (nil, false) }
+                edit.operations = last
+            case .share:
+                guard !shared else { return (nil, false) }
+                shared = true
             case .olderRestored: current = history.last!.id
             case .theirs, .theirsRestored:
                 history.insert(Old(id: id(), location: true, operations: []), at: 0)
                 if step == .theirs { current = history[0].id }
-            default: break
+            case .newFile, .replace, .replacePartly, .cancel: return save(step)
+            default:
+                let next = ImageSaveTests.changed(edit.operations, step)
+                guard next != edit.operations else { return (nil, false) }
+                past.append(edit.operations)
+                edit.operations = next
             }
-            guard [.newFile, .replace, .replacePartly, .cancel].contains(step) else { continue }
-            func plan(over version: String) -> ImageEditing.Plan {
-                state.plan(edit, shared: shared, behind: state.behind(history.map(\.id), over: version))
-            }
+            return (nil, true)
+        }
+
+        private mutating func save(_ step: Step) -> (left: String?, moved: Bool) {
+            let listed = history.map(\.id)
+            func plan(over version: String) -> ImageEditing.Plan { state.plan(edit, shared: shared, behind: state.behind(listed, over: version)) }
             var asked = plan(over: startedFrom) != .version
-            if asked, step == .cancel { continue }
+            if asked, step == .cancel { return (nil, false) }
             // Refused as stale where it would be a version of this file, then Save on top: a replacement confirmed again,
             // a plain version judged over their version.
             if current != startedFrom, !(asked && step == .newFile) {
                 asked = asked || plan(over: current) != .version
-                if asked, step == .cancel { continue }
+                if asked, step == .cancel { return (nil, false) }
             }
             let how: ImageSaveState.Landed = !asked ? .version : step == .newFile ? .newFile : .replaced(step == .replace ? .deleted : .notAll)
             if how == .newFile || (asked && step == .replace) {
                 history = []
             } else if !asked {
-                if edit.operations.contains(where: { operation in history.contains { !$0.operations.contains(operation) } }) { return "redaction" }
-                if edit.removeDetails, shared, history.contains(where: \.location) { return "location" }
+                if history.contains(where: { ImageSaveTests.shows($0.operations, edit.operations) }) { return ("what it hides", true) }
+                if edit.removeDetails, shared, history.contains(where: \.location) { return ("location", true) }
             }
             history.insert(Old(id: id(), location: hasLocation && !edit.removeDetails, operations: edit.operations), at: 0)
             current = history[0].id
             startedFrom = current
             state.landed(edit, as: current, how)
+            return (nil, true)
         }
-        return nil
+    }
+
+    /* Every order of up to five of `steps`: the first few that left something behind. */
+    private static func walks(_ steps: [Step], hasLocation: Bool, older: Bool, from start: [ImageEditOp] = []) -> [String] {
+        var left: [String] = []
+        func go(_ now: Walk, _ path: [Step]) {
+            // Only a save leaves anything behind.
+            for step in steps where left.count < 5 && (path.count < 4 || Step.saves.contains(step)) {
+                var next = now
+                let (what, moved) = next.take(step)
+                if let what { left.append("\(what): \(path + [step])") } else if moved, path.count < 4 { go(next, path + [step]) }
+            }
+        }
+        // `older` from before the opening, with a location.
+        let history = [Walk.Old(id: "opened", location: hasLocation, operations: [])] + (older ? [Walk.Old(id: "older", location: true, operations: [])] : [])
+        go(Walk(history: history, state: .on(hasLocation: hasLocation), edit: ImageEdit(start), hasLocation: hasLocation), [])
+        return left
     }
 
     /*
      * Every way a save starts or is repeated (the table in docs/editing-design.md, "As built: the photo's details"), in every
      * order of five steps, against a history that knows what each version really shows: the web's walk (edit-save.test.ts).
      * Fails if a save nobody was asked about leaves an earlier version with what the edit removes: the location where others
-     * can open the file, a redaction at all.
+     * can open the file, what is under a redaction at all.
      */
     @Test(arguments: [(true, false), (false, false), (false, true)]) func noSaveLeavesBehindWhatItsEditRemovesWithNobodyAsked(hasLocation: Bool, older: Bool) {
-        var paths: [[Step]] = [[]]
-        for _ in 0..<5 { paths = paths.flatMap { path in Step.allCases.map { path + [$0] } } }
-        let left = paths.lazy.compactMap { path in Self.walk(path, hasLocation: hasLocation, older: older).map { "\($0): \(path)" } }.prefix(5)
-        #expect(Array(left) == [])
+        #expect(Self.walks(Step.photo, hasLocation: hasLocation, older: older) == [])
+    }
+
+    /*
+     * The same with marks already there moved, recoloured, deleted and covered: from a bare photo, and from one with a label
+     * hidden and the same words plain (five steps are few to get there). Fails if the question goes by what follows the part
+     * two lists share, by the last version alone, or lets a plain label go while another is hidden.
+     */
+    @Test(arguments: [false, true]) func noMarkChangedInPlaceIsLeftBehindWithNobodyAsked(labelled: Bool) {
+        let start = labelled ? [Self.label(12), Self.over(12), Self.label(60)] : []
+        #expect(Self.walks(Step.marks, hasLocation: false, older: false, from: start) == [])
+    }
+
+    /* Any version behind the save counts, not the newest alone. */
+    @Test func everyVersionBehindASaveIsLookedAt() {
+        let edit = ImageEdit([Self.redactA, .rotate(turns: 1)])
+        func asks(_ lists: [[ImageEditOp]]) -> Bool {
+            ImageSaveState.on().plan(edit, shared: false, behind: lists.map { ImageShown(operations: $0, location: false) }) == .ask(.redaction)
+        }
+        #expect(!asks([[Self.redactA]]) && !asks([[Self.redactA], [Self.redactA]]))
+        #expect(asks([[Self.redactA], [.rotate(turns: 1)]]) && asks([[Self.redactB], [Self.redactA]]))
     }
 
     /* Settled, the next save of the same edit doesn't ask again; a save that kept the details starts it over. */
@@ -692,6 +789,43 @@ extension ImageSaveState {
     }
 
     /*
+     * The question goes by the two pictures, not by what follows the part their lists share: every row of the shared table (a
+     * redaction moved, resized, reached by another crop, drawn again over a text; one removed, recoloured, or with a mark
+     * beside it changed). Fails if a redaction moved after a save goes as a plain version, its old self's cover left in
+     * the history and what it hides now plain in it.
+     */
+    @Test func aSaveAsksWhenItHidesMoreThanAVersionBehindIt() throws {
+        let rows = EditFixture.marks["hides"]!
+        #expect(rows.count >= 88)
+        for row in rows {
+            let (width, height) = (UInt32(row["width"] as! Int), UInt32(row["height"] as! Int))
+            let saved = (row["saved"] as! [[String: Any]]).map(EditFixture.op)
+            let session = ImageSaveState(heic: false, width: width, height: height, hasLocation: false, versionId: nil)
+            let now = (row["now"] as! [[String: Any]]).map(EditFixture.op)
+            // The table's font is nobody's: its letters are where it says.
+            let inks = (row["inks"] as! [String: [Any]]).mapValues { $0.map { ink in
+                (ink as? [Double]).map { TextInk(left: $0[0], top: $0[1], right: $0[2], bottom: $0[3]) }
+            } }
+            let asks = imageEditHidesMore(width: width, height: height, saved: saved, now: now,
+                                          savedInks: inks["saved"]!, nowInks: inks["now"]!)
+            #expect(asks == row["out"] as! Bool, "\(row["name"]!)")
+            // This phone's own letters: never quieter than no letters known, and the same answer with no text in it.
+            if !now.contains(where: { if case .text = $0 { true } else { false } }) {
+                #expect(session.plan(ImageEdit(now), shared: false, behind: [ImageShown(operations: saved, location: false)]) == (asks ? .ask(.redaction) : .version), "\(row["name"]!)")
+            }
+        }
+    }
+
+    /* As many operations as were saved is not the same edit. Fails if what is unsaved is told by counting. */
+    @Test func aListAsLongAsTheSavedOneIsStillAChange() {
+        var session = ImageSaveState.on()
+        session.landed(ImageEdit([Self.box]), as: "mine", .version)
+        #expect(session.changed(ImageEdit([.box(left: 6, top: 5, width: 30, height: 20, colour: 0xE53935, stroke: 2, angle: 0)])))
+        #expect(session.close(ImageEdit([.box(left: 6, top: 5, width: 30, height: 20, colour: 0xE53935, stroke: 2, angle: 0)])) == .askDiscard)
+        #expect(!session.changed(ImageEdit([Self.box])))
+    }
+
+    /*
      * A version this session neither opened nor saved may show anything, whichever is current and however old it is. No list,
      * or one without the version the save goes over, says nothing.
      */
@@ -712,24 +846,24 @@ extension ImageSaveState {
      * The switch is a change to save of its own: on is unsaved, back off is clean; after a save with it on, off is unsaved
      * and a close asks. Undo and Redo never touch it. Fails if it doesn't count, or an Undo takes it back.
      */
-    @Test func theSwitchIsAChangeOfItsOwn() {
+    @MainActor @Test func theSwitchIsAChangeOfItsOwn() {
         var state = ImageSaveState.on()
-        var list = ImageEditList()
-        #expect(!state.changed(list.edit))
-        list.remove(true)
-        #expect(state.changed(list.edit) && state.close(list.edit) == .askDiscard)
-        list.remove(false)
-        #expect(!state.changed(list.edit) && state.close(list.edit) == .close)
-        list.remove(true)
-        list.add(.rotate(turns: 1))
-        list.undo()
-        #expect(list.edit == ImageEdit(removeDetails: true))
-        list.redo()
-        #expect(list.edit == ImageEdit([.rotate(turns: 1)], removeDetails: true))
-        state.landed(list.edit, as: "mine", .version)
-        #expect(!state.changed(list.edit))
-        list.remove(false)
-        #expect(state.changed(list.edit))
+        let marking = ImageMarking(width: 256, height: 192)
+        #expect(!state.changed(marking.edit))
+        marking.remove(true)
+        #expect(state.changed(marking.edit) && state.close(marking.edit) == .askDiscard)
+        marking.remove(false)
+        #expect(!state.changed(marking.edit) && state.close(marking.edit) == .close)
+        marking.remove(true)
+        marking.add(.rotate(turns: 1))
+        marking.undo()
+        #expect(marking.edit == ImageEdit(removeDetails: true))
+        marking.redo()
+        #expect(marking.edit == ImageEdit([.rotate(turns: 1)], removeDetails: true))
+        state.landed(marking.edit, as: "mine", .version)
+        #expect(!state.changed(marking.edit))
+        marking.remove(false)
+        #expect(state.changed(marking.edit))
     }
 
     /*
@@ -897,7 +1031,7 @@ final class VersionDeleteProtocol: URLProtocol {
         let file = await bench.add("photo.jpg", "first")
         let opened = file.node.currentVersion?.id
         let theirs = await bench.theirs(file.id, "theirs")
-        let edited = try ImageEditing.edit(try EditFixture.data("photo.jpg"), operations: [.redact(left: 0, top: 0, width: 8, height: 8, colour: .black)])
+        let edited = try ImageEditing.edit(try EditFixture.data("photo.jpg"), operations: [.redact(left: 0, top: 0, width: 8, height: 8, colour: 0x000000)])
         let render: @Sendable () async throws -> RenderedEdit = { RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }
         let first = try await ImageSave.replace(render, of: file, in: HushOSKitTests.opened("f"), startedFrom: opened, start: start(bench),
                                                 confirm: { true }, history: bench.history(file.id))
@@ -1106,7 +1240,7 @@ final class VersionDeleteProtocol: URLProtocol {
      * changes again. Fails if an Undo under "Save the redacted image" changes what the confirmed save writes.
      */
     @Test func aQuestionFreezesTheListItDescribes() {
-        let redact = ImageEditOp.redact(left: 0, top: 0, width: 8, height: 8, colour: .black)
+        let redact = ImageEditOp.redact(left: 0, top: 0, width: 8, height: 8, colour: 0x000000)
         var list = ImageEditList()
         let first = list.add(.rotate(turns: 1)), second = list.add(redact)
         #expect(first && second)
@@ -1135,7 +1269,7 @@ final class VersionDeleteProtocol: URLProtocol {
         let file = await bench.add("photo.jpg", "first")
         _ = await bench.theirs(file.id, "second")
         let current = await bench.file(file.id)
-        let operations: [ImageEditOp] = [.redact(left: 0, top: 0, width: 8, height: 8, colour: .black)]
+        let operations: [ImageEditOp] = [.redact(left: 0, top: 0, width: 8, height: 8, colour: 0x000000)]
         let edited = try ImageEditing.edit(try EditFixture.data("photo.jpg"), operations: operations)
         let rows = journal()
         let (saved, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: current,

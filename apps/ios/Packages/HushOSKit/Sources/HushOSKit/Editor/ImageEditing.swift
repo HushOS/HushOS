@@ -46,6 +46,9 @@ public enum ImageEditing {
     public static let maxOperations = 1_000
     public static let maxPoints = 10_000
     public static let maxText = 500
+    public static let maxLines = 50
+    /* From one line of a text to the next, in its sizes. */
+    public static let lineHeight = 1.2
     public static let maxStroke: UInt32 = 2_048
     public static let maxTextSize: UInt32 = 4_096
     public static let highlightAlpha = 0.4
@@ -56,6 +59,8 @@ public enum ImageEditing {
     public static let heicLine = "Saved as a new JPEG beside the original."
     public static let resultTooLarge = "This image would be too large to save."
     public static let motion = "This is a motion photo. Removing its details would lose its video."
+    public static let tooManyChanges =
+        "This edit has 1,000 changes, the most one can hold. Save it, then close and reopen the image to go on."
     public static let animated = "This image is animated, so HushOS can’t edit it without losing its frames."
 
     /* Why an image doesn't open or doesn't save, in the person's words. */
@@ -247,38 +252,54 @@ public enum ImageEditing {
      */
     static func render(_ image: CGImage, fullWidth: UInt32, fullHeight: UInt32, operations: [ImageEditOp],
                        check: () throws -> Void = {}) throws -> EditCanvas {
-        var canvas = try EditCanvas(image)
-        var full = (width: Double(fullWidth), height: Double(fullHeight))
+        let start = Drawn(canvas: try EditCanvas(image), width: Double(fullWidth), height: Double(fullHeight))
+        return try play(operations[...], on: start, check: check).canvas
+    }
+
+    /* A canvas and the full-resolution size of the image it shows. */
+    struct Drawn {
+        var canvas: EditCanvas
+        var width: Double
+        var height: Double
+    }
+
+    /* `operations` played on a canvas that is already part way through a list. */
+    static func play(_ operations: ArraySlice<ImageEditOp>, on start: Drawn, check: () throws -> Void = {}) throws -> Drawn {
+        var at = start
         for operation in operations {
             try check()
-            let sx = Double(canvas.width) / full.width, sy = Double(canvas.height) / full.height
+            let canvas = at.canvas
+            let sx = Double(canvas.width) / at.width, sy = Double(canvas.height) / at.height
             switch operation {
             case .crop(let left, let top, let width, let height):
                 let x = min(canvas.width - 1, Int((Double(left) * sx).rounded()))
                 let y = min(canvas.height - 1, Int((Double(top) * sy).rounded()))
                 let w = max(1, min(canvas.width - x, Int((Double(width) * sx).rounded())))
                 let h = max(1, min(canvas.height - y, Int((Double(height) * sy).rounded())))
-                canvas = try canvas.cropped(x: x, y: y, width: w, height: h)
-                full = (Double(width), Double(height))
+                at = Drawn(canvas: try canvas.cropped(x: x, y: y, width: w, height: h), width: Double(width), height: Double(height))
             case .rotate(let turns):
-                canvas = try canvas.rotated(turns: Int(turns))
-                if turns % 2 == 1 { full = (full.height, full.width) }
+                at.canvas = try canvas.rotated(turns: Int(turns))
+                if turns % 2 == 1 { (at.width, at.height) = (at.height, at.width) }
             case .flip(let horizontal):
                 try canvas.flip(horizontal: horizontal)
             case .resize(let width, let height):
                 let w = max(1, min(canvas.width, Int((Double(width) * sx).rounded())))
                 let h = max(1, min(canvas.height, Int((Double(height) * sy).rounded())))
-                if w != canvas.width || h != canvas.height { canvas = try canvas.resized(width: w, height: h) }
-                full = (Double(width), Double(height))
+                if w != canvas.width || h != canvas.height { at.canvas = try canvas.resized(width: w, height: h) }
+                (at.width, at.height) = (Double(width), Double(height))
+            case .redact where sx != 1 || sy != 1:
+                // On a smaller copy, exactly as large as it is: rounded out, a narrow one would look whole after a resize
+                // that leaves little of it in the file.
+                canvas.draw(operation, sx: sx, sy: sy)
             case .redact(let left, let top, let width, let height, let colour):
                 let x0 = Int((Double(left) * sx).rounded(.down)), y0 = Int((Double(top) * sy).rounded(.down))
                 let x1 = Int((Double(left + width) * sx).rounded(.up)), y1 = Int((Double(top + height) * sy).rounded(.up))
-                canvas.fill(x: x0, y: y0, width: x1 - x0, height: y1 - y0, rgb: [UInt8](imageEditRgb(colour: colour)))
+                canvas.fill(x: x0, y: y0, width: x1 - x0, height: y1 - y0, colour: colour)
             case .arrow, .box, .highlight, .text:
                 canvas.draw(operation, sx: sx, sy: sy)
             }
         }
-        return canvas
+        return at
     }
 
     // MARK: Saving
@@ -397,11 +418,6 @@ public enum ImageEditing {
 
     // MARK: Defaults
 
-    /* A tool's size at full resolution, from the image's shorter side when the tool is picked. */
-    public static func arrowStroke(shorter: UInt32) -> UInt32 { max(2, UInt32((Double(shorter) / 150).rounded())) }
-    public static func highlightStroke(shorter: UInt32) -> UInt32 { max(8, UInt32((Double(shorter) / 30).rounded())) }
-    public static func textSize(shorter: UInt32) -> UInt32 { max(16, UInt32((Double(shorter) / 18).rounded())) }
-
     /*
      * A crop ratio in the image's current orientation: width over height, a portrait image's 4:3 being 3
      * wide by 4 tall. Nil for Free.
@@ -456,12 +472,6 @@ extension ImageEditing {
         case version
         case newFile(EditedMark)
         case ask(Reason)
-    }
-
-    /* The operations recorded since the list as last saved: what follows the longest prefix the two share. */
-    public static func sinceSave(_ operations: [ImageEditOp], saved: [ImageEditOp]) -> [ImageEditOp] {
-        let shared = zip(operations, saved).prefix { $0 == $1 }.count
-        return Array(operations.dropFirst(shared))
     }
 
     public static func mark(_ reason: Reason) -> EditedMark { reason == .redaction ? .redacted : .noLocation }
@@ -574,23 +584,23 @@ public struct ImageEdit: Equatable, Sendable {
 }
 
 /*
- * What a version of the file shows, or may: the operations it has, so a redaction past these isn't in it, and whether it may
- * name a place.
+ * What a version of the file shows, or may: the photo with these operations, and whether it may name a place.
  */
 public struct ImageShown: Equatable, Sendable {
     public let operations: [ImageEditOp]
     public let location: Bool
 
-    /* A version this session never read: it may hold anything an edit removes. */
+    /* A version this session never read: the photo as it may have been, everything an edit takes away in sight. */
     public static let unread = ImageShown(operations: [], location: true)
 }
 
 /*
  * One editing session's saves and the question each asks first (docs/editing-design.md, "Redaction"; the web's
  * edit-save.ts `savePlan`). History is no hiding place: an earlier version stays for everyone who can open the file. So a
- * redaction that a version behind the save doesn't have asks, and a shared photo's location asks of a save that removes it
- * while a version behind it may still show it (`behind`). While the editor still writes to a HEIC, a save is a new JPEG
- * beside it; once it writes to that JPEG, the same rules apply.
+ * redaction asks where the save would hide anything a version behind it shows, each held against the edit as a picture
+ * (`imageEditHidesMore`: a mark moved or changed in place hides or uncovers without an operation more), and a shared photo's
+ * location asks of a save that removes it while a version behind it may still show it (`behind`). While the editor still writes
+ * to a HEIC, a save is a new JPEG beside it; once it writes to that JPEG, the same rules apply.
  */
 public struct ImageSaveState: Equatable, Sendable {
     /* The edit as last saved in this session (the image as opened before the first save). */
@@ -603,9 +613,15 @@ public struct ImageSaveState: Equatable, Sendable {
     /* The file written has a video beside its picture, which a save without its details would lose: a new file never has. */
     public private(set) var motion: Bool
 
+    /* The source's upright size at full resolution, which the operations start from. */
+    private let width: UInt32
+    private let height: UInt32
+
     /* `versionId`: the version opened. */
-    public init(heic: Bool, motion: Bool = false, hasLocation: Bool, versionId: String?) {
+    public init(heic: Bool, motion: Bool = false, width: UInt32, height: UInt32, hasLocation: Bool, versionId: String?) {
         writingHeic = heic
+        self.width = width
+        self.height = height
         self.motion = motion
         self.hasLocation = hasLocation
         known = [:]
@@ -616,30 +632,30 @@ public struct ImageSaveState: Equatable, Sendable {
     public func changed(_ edit: ImageEdit) -> Bool { edit != saved }
 
     /*
-     * What a save over the version `over` would leave in the history: what every version there shows together, from the file's
-     * list as the server has it now (docs/editing-design.md, "As built: the photo's details", the table; the web's `behind`,
-     * Android's). Any of them this session doesn't know may show anything, whatever version is current and however old it is.
-     * No list, or one without the version the save goes over, says nothing.
+     * What a save over the version `over` would leave in the history: what each version there shows, from the file's list as the
+     * server has it now (docs/editing-design.md, "As built: the photo's details", the table; the web's `behind`, Android's). Any
+     * of them this session doesn't know may show anything, whatever version is current and however old it is. No list, or one
+     * without the version the save goes over, says nothing.
      */
-    func behind(_ listed: [String]?, over: String?) -> ImageShown {
-        guard let listed, let over, listed.contains(over) else { return .unread }
-        let shown = listed.map { known[$0] ?? .unread }
-        let alike = shown.dropFirst().reduce(shown[0].operations) { all, one in
-            Array(zip(all, one.operations).prefix { $0 == $1 }.map(\.0))
-        }
-        return ImageShown(operations: alike, location: shown.contains(where: \.location))
+    func behind(_ listed: [String]?, over: String?) -> [ImageShown] {
+        guard let listed, let over, listed.contains(over) else { return [.unread] }
+        return listed.compactMap { known[$0] } + (listed.contains { known[$0] == nil } ? [.unread] : [])
     }
 
     /* Whether `edit` takes away anything a version behind it could show: only then is the server asked what is there. */
-    func removes(_ edit: ImageEdit) -> Bool { ![.version, .newFile(.none)].contains(plan(edit, shared: true, behind: .unread)) }
+    func removes(_ edit: ImageEdit) -> Bool { ![.version, .newFile(.none)].contains(plan(edit, shared: true, behind: [.unread])) }
 
     /*
      * How the next save of `edit` goes over what is `behind` it. `shared`: the file this save writes is shared now (people, a
      * link, someone else's place, a family).
      */
-    func plan(_ edit: ImageEdit, shared: Bool, behind: ImageShown) -> ImageEditing.Plan {
-        let redacts = imageEditRedacts(operations: ImageEditing.sinceSave(edit.operations, saved: behind.operations))
-        let location = edit.removeDetails && behind.location && shared
+    func plan(_ edit: ImageEdit, shared: Bool, behind: [ImageShown]) -> ImageEditing.Plan {
+        let inks = edit.operations.map(ImageMarks.ink)
+        let redacts = behind.contains { shown in
+            imageEditHidesMore(width: width, height: height, saved: shown.operations, now: edit.operations,
+                               savedInks: shown.operations.map(ImageMarks.ink), nowInks: inks)
+        }
+        let location = edit.removeDetails && behind.contains(where: \.location) && shared
         if writingHeic { return .newFile(redacts ? .redacted : location ? .noLocation : .none) }
         if redacts { return .ask(.redaction) }
         if location { return .ask(.location) }
@@ -683,65 +699,6 @@ public struct ImageSaveState: Equatable, Sendable {
         if owesPurgeNotice { return .acknowledgePurge }
         return changed(edit) ? .askDiscard : .close
     }
-}
-
-/*
- * The editor's operations, what Undo took back and Remove location and camera details (never part of Undo), with one
- * rule: while a question about them is open (the save's question, the deletion's confirmation, the stale choices) or
- * their save is on its way, nothing changes them (a gesture, Undo or Redo from the bar, the switch, a menu or a hardware
- * keyboard), and the save renders exactly the edit the question described (`asking`, taken when it opened).
- */
-public struct ImageEditList: Equatable, Sendable {
-    public private(set) var operations: [ImageEditOp]
-    public private(set) var undone: [ImageEditOp]
-    public private(set) var removeDetails: Bool
-    /* The edit a question or a save is about, frozen until it is answered; nil when nothing is asked. */
-    public private(set) var asking: ImageEdit?
-
-    public init(operations: [ImageEditOp] = [], undone: [ImageEditOp] = [], removeDetails: Bool = false) {
-        self.operations = operations
-        self.undone = undone
-        self.removeDetails = removeDetails
-    }
-
-    public var edit: ImageEdit { ImageEdit(operations, removeDetails: removeDetails) }
-    public var frozen: Bool { asking != nil }
-
-    /* Remove location and camera details turned on or off; refused while frozen. */
-    @discardableResult public mutating func remove(_ details: Bool) -> Bool {
-        guard asking == nil else { return false }
-        removeDetails = details
-        return true
-    }
-
-    /* Records `operation` (Redo's list cleared); refused while frozen. */
-    @discardableResult public mutating func add(_ operation: ImageEditOp) -> Bool {
-        guard asking == nil else { return false }
-        operations.append(operation)
-        undone = []
-        return true
-    }
-
-    @discardableResult public mutating func undo() -> Bool {
-        guard asking == nil, let last = operations.popLast() else { return false }
-        undone.append(last)
-        return true
-    }
-
-    @discardableResult public mutating func redo() -> Bool {
-        guard asking == nil, let next = undone.popLast() else { return false }
-        operations.append(next)
-        return true
-    }
-
-    /* A question about the edit opens (or its save starts): the edit as it is now, frozen until `answered`. */
-    public mutating func ask() -> ImageEdit {
-        if let asking { return asking }
-        asking = edit
-        return edit
-    }
-
-    public mutating func answered() { asking = nil }
 }
 
 // MARK: Saving through the save path
@@ -1029,10 +986,10 @@ final class EditCanvas {
     }
 
     /* A solid box, opaque whatever was under it: written into the pixels, never blended. */
-    func fill(x: Int, y: Int, width w: Int, height h: Int, rgb: [UInt8]) {
+    func fill(x: Int, y: Int, width w: Int, height h: Int, colour: UInt32) {
         let x0 = max(0, x), y0 = max(0, y), x1 = min(width, x + w), y1 = min(height, y + h)
-        guard x0 < x1, y0 < y1, rgb.count == 3 else { return }
-        let pixel = [rgb[0], rgb[1], rgb[2], 255]
+        guard x0 < x1, y0 < y1 else { return }
+        let pixel = samples(of: colour)
         for row in y0..<y1 {
             let line = pixels.advanced(by: row * rowBytes).assumingMemoryBound(to: UInt8.self)
             for column in x0..<x1 {
@@ -1045,72 +1002,25 @@ final class EditCanvas {
         }
     }
 
+    /*
+     * A colour (sRGB) as these pixels hold it: the same red in a Display P3 photo, not the same numbers. Black and
+     * white are the ends of every RGB space's scale.
+     */
+    private func samples(of colour: UInt32) -> [UInt8] {
+        let plain = [UInt8(colour >> 16 & 255), UInt8(colour >> 8 & 255), UInt8(colour & 255)]
+        guard colour != 0, colour != 0xFFFFFF,
+              let here = ImageMarks.cgColour(colour).converted(to: space, intent: .relativeColorimetric, options: nil),
+              let parts = here.components, parts.count >= 3 else { return plain }
+        return parts.prefix(3).map { UInt8((min(max($0, 0), 1) * 255).rounded()) }
+    }
+
     /* An annotation drawn over the pixels, its geometry scaled by (sx, sy) from full resolution to this canvas. */
     func draw(_ operation: ImageEditOp, sx: Double, sy: Double) {
         guard let context = try? context() else { return }
-        // Top-left origin, y down, as the operations' pixels are.
+        // Top-left origin, y down, in the image's full-resolution pixels, as the operations' are.
         context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: 1, y: -1)
-        context.setShouldAntialias(true)
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        let scale = CGFloat((sx + sy) / 2)
-        func point(_ x: Int32, _ y: Int32) -> CGPoint { CGPoint(x: Double(x) * sx, y: Double(y) * sy) }
-        switch operation {
-        case .box(let left, let top, let width, let height, let colour, let stroke):
-            context.setStrokeColor(Self.colour(colour))
-            context.setLineJoin(.miter)
-            context.setLineWidth(CGFloat(stroke) * scale)
-            context.stroke(CGRect(x: Double(left) * sx, y: Double(top) * sy, width: Double(width) * sx, height: Double(height) * sy))
-        case .arrow(let x1, let y1, let x2, let y2, let colour, let stroke):
-            let tail = point(x1, y1), tip = point(x2, y2)
-            let length = CGFloat(max(12, 4 * Double(stroke))) * scale
-            let back = atan2(tail.y - tip.y, tail.x - tip.x)
-            let spread = 28 * Double.pi / 180
-            let path = CGMutablePath()
-            path.move(to: tail)
-            path.addLine(to: tip)
-            path.move(to: CGPoint(x: tip.x + length * cos(back + spread), y: tip.y + length * sin(back + spread)))
-            path.addLine(to: tip)
-            path.addLine(to: CGPoint(x: tip.x + length * cos(back - spread), y: tip.y + length * sin(back - spread)))
-            context.setStrokeColor(Self.colour(colour))
-            context.setLineWidth(CGFloat(stroke) * scale)
-            context.addPath(path)
-            context.strokePath()
-        case .highlight(let points, let colour, let stroke):
-            guard let first = points.first else { return }
-            let path = CGMutablePath()
-            path.move(to: point(first.x, first.y))
-            // One point is a dot: a line to itself, drawn with its round caps.
-            for each in points.count == 1 ? points : Array(points.dropFirst()) { path.addLine(to: point(each.x, each.y)) }
-            // One stroke at 40 %: where the line crosses itself it is covered once, never twice.
-            context.setStrokeColor(Self.colour(colour, alpha: ImageEditing.highlightAlpha))
-            context.setLineWidth(CGFloat(stroke) * scale)
-            context.addPath(path)
-            context.strokePath()
-        case .text(let x, let y, let text, let colour, let size):
-            let px = CGFloat(size) * CGFloat(sy)
-            let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, px, nil) ?? CTFontCreateWithName("Helvetica-Bold" as CFString, px, nil)
-            let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font)
-            // The em box's top at y: the baseline an em's share of the ascent below it.
-            let baseline = Double(y) * sy + Double(px * ascent / max(1, ascent + descent))
-            let attributes: [NSAttributedString.Key: Any] = [
-                NSAttributedString.Key(kCTFontAttributeName as String): font,
-                NSAttributedString.Key(kCTForegroundColorAttributeName as String): Self.colour(colour),
-            ]
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
-            context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-            context.textPosition = CGPoint(x: Double(x) * sx, y: baseline)
-            CTLineDraw(line, context)
-        default:
-            return
-        }
-    }
-
-    static func colour(_ colour: EditColour, alpha: Double = 1) -> CGColor {
-        let rgb = imageEditRgb(colour: colour)
-        return CGColor(colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
-                       components: [CGFloat(rgb[0]) / 255, CGFloat(rgb[1]) / 255, CGFloat(rgb[2]) / 255, CGFloat(alpha)])!
+        context.scaleBy(x: sx, y: -sy)
+        ImageMarks.draw(operation, in: context)
     }
 }
 

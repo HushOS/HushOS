@@ -123,6 +123,7 @@ import com.hushos.app.data.drive.LinkView
 import com.hushos.app.data.trust.Lookup
 import com.hushos.app.data.drive.OldLink
 import com.hushos.app.data.vault.GrantUnrecorded
+import com.hushos.app.data.vault.Listed
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.trust.OwnedShare
 import com.hushos.app.data.trust.PeopleFilter
@@ -148,6 +149,7 @@ import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.Gate
 import com.hushos.app.ui.drive.Mark
 import com.hushos.app.ui.drive.SheetRow
+import com.hushos.app.ui.drive.UnreadableRow
 import com.hushos.app.ui.drive.cleanIn
 import com.hushos.app.ui.drive.formatBytes
 import com.hushos.app.ui.drive.mimeOf
@@ -1318,6 +1320,7 @@ internal enum class LinkTrouble(val title: String, val body: String) {
     INCOMPLETE("This link is incomplete", "The end of the link is missing, usually because it was cut off while copying. Paste the whole link."),
     FAILED("This link couldn’t be opened", "Check your connection and try again. If it keeps happening, ask for a new link."),
     OLD("This link can’t be opened", "This link was made by an older version of HushOS. Ask for a new link."),
+    DAMAGED("This link couldn’t be opened", "This item could not be opened. It may be damaged."),
     NEWER("Update HushOS", "This item was made by a newer version of HushOS. Update the app to open it."),
 }
 
@@ -1334,7 +1337,7 @@ internal class LinkSession(val url: String, private val origin: String, private 
     val stack = mutableStateListOf<Opened>()
     var root by mutableStateOf<Opened?>(null)
         private set
-    var children by mutableStateOf<Map<String, List<Opened>>>(emptyMap())
+    var children by mutableStateOf<Map<String, Listed>>(emptyMap())
         private set
     var needsPassword by mutableStateOf(false)
         private set
@@ -1348,6 +1351,7 @@ internal class LinkSession(val url: String, private val origin: String, private 
     private fun troubleOf(error: Throwable) = when (error) {
         is com.hushos.app.data.drive.OldLink -> LinkTrouble.OLD
         is com.hushos.app.data.drive.NewerFormat -> LinkTrouble.NEWER
+        is com.hushos.app.data.drive.ItemUnreadable -> LinkTrouble.DAMAGED
         is com.hushos.app.data.drive.Unreachable -> LinkTrouble.FAILED
         is com.hushos.app.data.drive.NotFound -> LinkTrouble.GONE
         is com.hushos.app.data.drive.ApiError -> if (error.status == 404 || error.status == 410) LinkTrouble.GONE else LinkTrouble.FAILED
@@ -1380,7 +1384,7 @@ internal class LinkSession(val url: String, private val origin: String, private 
         val v = vault.getOrNull() ?: return
         if (children.containsKey(folder.id) || !listing.add(folder.id)) return
         scope.launch {
-            com.hushos.app.data.transfers.attempt { withContext(Dispatchers.IO) { v.children(folder.id) } }
+            com.hushos.app.data.transfers.attempt { withContext(Dispatchers.IO) { v.list(folder.id) } }
                 .onSuccess { children = children + (folder.id to it) }.onFailure { trouble = troubleOf(it) }
             listing.remove(folder.id)
         }
@@ -1493,7 +1497,7 @@ internal fun LinkBrowser(model: DriveViewModel, state: DriveState, session: Link
                     if (stack.isEmpty() && top != null) item(key = "head") {
                         Column(Modifier.padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S3), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                val count = children[top.id]?.size
+                                val count = children[top.id]?.let { it.rows.size + it.unread.size }
                                 AccessText(listOfNotNull("Opened from a link", count?.let { if (it == 1) "1 item" else "$it items" }, top.size?.let { formatBytes(it) }).joinToString(" · "), linked = true)
                             }
                             Button(onClick = { vault.getOrNull()?.let { model.saveLinkCopy(it, top) } }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
@@ -1501,10 +1505,14 @@ internal fun LinkBrowser(model: DriveViewModel, state: DriveState, session: Link
                             }
                         }
                     }
-                    val items = if (current.isFolder) children[current.id] else listOf(current)
+                    val listed = if (current.isFolder) children[current.id] else Listed(listOf(current))
+                    val items = listed?.rows
                     if (items == null) item(key = "loading") { SkeletonRows(4) }
-                    else if (items.isEmpty()) item(key = "empty") { EmptyState("Nothing in this folder.", modifier = Modifier.padding(top = 48.dp)) }
-                    else items(items, key = { it.id }) { item -> LinkRow(item, opening?.takeIf { it.first == item.id }?.second) { if (item.isFolder) stack.add(item) else openFile(item) } }
+                    else if (items.isEmpty() && listed.unread.isEmpty()) item(key = "empty") { EmptyState("Nothing in this folder.", modifier = Modifier.padding(top = 48.dp)) }
+                    else {
+                        items(items, key = { it.id }) { item -> LinkRow(item, opening?.takeIf { it.first == item.id }?.second) { if (item.isFolder) stack.add(item) else openFile(item) } }
+                        items(listed.unread, key = { "unread:" + it.id }) { UnreadableRow(it) }
+                    }
                 }
             }
         }

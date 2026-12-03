@@ -192,6 +192,28 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - Select mode with copy, cut, move and trash for many.
 - A paste bar while the clipboard holds items.
 - Same-name uploads get the same replace, keep both or skip prompt the web shows.
+- An item that doesn't open here is an `UnreadableRow` after the folder's rows: the web's "Unreadable item", muted and italic, with no tap or selection. A long press offers Move to Trash where the folder may be changed (`FolderCapabilities.change`), and nothing else.
+
+#### One damaged item
+
+Anyone who can write in a shared folder can leave a row in it that no phone opens. It is that row's problem alone (`UnreadableItem.swift`).
+
+- `openChain` opens each child by itself. One whose own row doesn't open (`Damage.explains`: an envelope, or a later format) comes back as a `ClosedRow`. The core's other refusals (`CoreError.Input`: a family held back, a key this phone doesn't hold yet) still fail the listing, since every row would say them.
+- A row held from before stays, as it was.
+- `contents(of:)` is a folder's items and its `UnreadableItem`s; `children(of:)` the items alone. An `UnreadableItem` is never an `Opened`: no key and no write can take it.
+- Move to Trash alone takes one (`Vault.trash(_: UnreadableItem)`, its Undo `restore`): by its id in the workspace it was listed in, nothing sealed. Without it a damaged item can't be removed from a phone, and a key change can't finish.
+    - Only rows of the folder's own workspace are listed as unreadable, so no other drive's item is trashed by its id.
+    - This account's Trash lists only what opens here and says how many it doesn't show (`TrashList.unread`). They are counted, and Delete All takes them, offered under the list when they are all it holds (`TrashWords.empties`). A family's Trash leaves them.
+- `Damage.ofRow` turns any refusal while reading one row (a content key of the wrong length) into that row's.
+- The catalogue keeps such rows in `catalogueClosed` and tries them again at each sync that brings anything (one may have waited for its folder).
+    - Such a row still has a parent and a trashed mark. An old place is removed by the recorded parent (`recordedParent`), `descendants` visits each id once, and a trashed folder that doesn't open hides what is below it (`nearest`).
+- `resolve` throws the row's own error for one that is listed and doesn't open, never "no longer exists", which the Files app and the keeps take for a deletion.
+- What needs a whole folder:
+    - Compress refuses, as on the web.
+    - Copy, Save a copy and Keep on this phone take the rest and say how many were left out (`ItemsLeftOut`, `TransferWords.keptWithout`).
+    - A move across drives moves the rest, and the folder stays with what didn't.
+- A move across drives deletes its source, so it copies only a row as the server serves it now (`asServed`), never one held from before that a listing keeps on screen. The server checks the version alone. The source folder goes to the Trash only when all that is left in it are folders this move made at the destination.
+- Tests: `DamagedItemTests`.
 
 ### Shared
 
@@ -208,6 +230,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
     - It names that plan only while it is live (`PlanStanding`, the web's `planStanding`: not ended and active, trialing or past_due).
     - Unpaid, incomplete or paused reads Free with the lapsed plan's words (`LapsedPlan`), said and never linked. Anything ended reads Free.
 - "Not enough room" reads `StorageAllowance.free` (`availableBytes`), never quota less used.
+- An upload refused for room in someone else's shared folder says the file tools' words for it (`SaveRuns.sharedFull`) and offers Retry, never Make room: that is about this person's own storage.
 
 ### People
 
@@ -272,14 +295,15 @@ Editing 1a and 1b (docs/editing-design.md, the web's `components/drive/viewers/t
 
 Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `image_edit.rs`, held to `e2e/fixtures/images/edit/edit.json`): Edit in the viewer's bar for a JPEG, PNG, WebP or HEIC by its bytes (`ImageEditing.kind(fileAt:)` on the file the viewer fetched), at most 64 MiB, the current version, under the text editor's `mayEdit` rule.
 
-- `ImageEditorScreen` (App/Viewers/ImageEditorView.swift) reads the version into memory as the text editor does (`editTarget`, `editBytes`), opens it with `ImageEditing.open` (refused past `ImageConvert.limits.maxPixels` by the header: "This image is too large to edit here."), and records every gesture as an `ImageEditOp` at full resolution on the image as it is then. The screen's copy is drawn by the same renderer off the main actor. Gestures are read in the canvas's named coordinate space, where the image's frame is measured (a gesture's own space already carries the image's offset). No drafts. A rebuild of the screens (an unfold, a resize) keeps the work as the text editor's parking does: `DriveStore.imageWork` (`EditorParking` of `ImageEditorWork`) holds the source bytes in memory, the operations, redo list and switch (`ImageEditList`), `ImageSaveState`, session and target; the viewer presents it again (`presentHeldImageEditor`), and Close, Discard, Done, a confirmed loss of access, another session and sign-out let it go. A save on its way when the screens go is cancelled.
+- `ImageEditorScreen` (App/Viewers/ImageEditorView.swift) reads the version into memory as the text editor does (`editTarget`, `editBytes`), opens it with `ImageEditing.open` (refused past `ImageConvert.limits.maxPixels` by the header: "This image is too large to edit here."), and records every gesture as an `ImageEditOp` at full resolution on the image as it is then. The screen's copy is drawn by the same renderer off the main actor. Gestures are read in the stage's named coordinate space, where the image's frame is measured (a gesture's own space already carries the image's offset). No drafts. A rebuild of the screens (an unfold, a resize) keeps the work as the text editor's parking does: `DriveStore.imageWork` (`EditorParking` of `ImageEditorWork`) holds the source bytes in memory, the marks and switch (`ImageMarking.Saved`: the operations with Undo, the selection, a text being typed; the details' switch),`ImageSaveState`, session and target; the viewer presents it again (`presentHeldImageEditor`), and Close, Discard, Done, a confirmed loss of access, another session and sign-out let it go. A save on its way when the screens go is cancelled.
 - `ImageEditing` (HushOSKit, Editor/ImageEditing.swift) draws with Accelerate (crop, quarter turns, flips, Lanczos resize) and Core Graphics (annotations, y down), redactions written into the pixels (alpha 255), in the source's own RGB space, and encodes JPEG at 92, PNG, or WebP through the core (lossless for a VP8L source); a HEIC saves as JPEG. `bare` strips the EXIF APP1 that ImageIO writes into a JPEG even when given no metadata, then the photo's details go in as the core rebuilds them (`image_edit_exif`, `image_add_exif`), never as ImageIO copies them: its copy brings the thumbnail and the maker note, pictures of the photo before the edit. **Remove location and camera details** (`ImageEditList.removeDetails`, a Toggle in the More menu last in the tool bar (`ImageMore`: a fourth button in the top bar leaves the name no room), off each time the editor opens) keeps the colour profile alone; it is part of the edit a save renders (`ImageEdit`), a change of its own, and never Undo's.
-- Saving (`ImageSave`): rendered in a `ToolRuns` run and charged to the budget (`RenderedEdit`), then `ImageSaveState.plan` (the web's `saveQuestion`): a plain version in the text editor's `SaveSession`; a new JPEG beside a HEIC while the editor still writes to the HEIC; a redaction that a version the save would leave behind doesn't have (`ImageSaveState.behind`: every version the server lists against those this session knows; any other is `.unread`, however old) asks first (Save as a new file, or Replace and delete the original after "Delete the original for good?", `ImageSave.replace`: asked, then saved, then every earlier version deleted only while the listing's current version is the save's), and a shared photo's location asks only of a save that removes it while one of those still shows it (`ImageShown.location`). A new file that landed but can't be found where it was saved isn't counted as saved, so the next save asks again.
+- Marks stay objects (docs/editing-design.md, "As built: marks that stay objects"): `ImageMarking` (HushOSKit, `@Observable`) holds the list with Undo, the selected mark, the text being typed and what a finger does, over the core's `image_marks.rs`; a drag changes `live` alone until the finger lifts. `ImageMarks` draws a mark (the save's, the screen copy's and the moving one by the same code), measures text and makes the two layers round the selected mark. `App/Viewers/ImageStage.swift` is the picture with its outline, handles, gestures and VoiceOver elements; a mark whose change the picture doesn't show yet is drawn between the layers, and never over the finished picture, where it would show what a redaction above it hides (`ImageMarking.drawn`). VoiceOver's elements stand on `outlines`, one call to the core for a list (each call hands the whole list over). `ImageTextField` is the editors' protected `EditorTextView` with clear letters laid over the text by its transform (Return a line break, Done over the keyboard); `ImageMarkBar` takes the tools' place in the bottom bar. The way from a mark's image to the picture is asked of the core once a list and mark (`ImageMarking.map(of:)`, `size`), not at every frame. A gesture the system takes away never ends: `held` and `rotating` (`@GestureState`) say so, and the mark goes back.
+- Saving (`ImageSave`): rendered in a `ToolRuns` run and charged to the budget (`RenderedEdit`), then `ImageSaveState.plan` (the web's `saveQuestion`): a plain version in the text editor's `SaveSession`; a new JPEG beside a HEIC while the editor still writes to the HEIC; a save that hides anything a version it would leave behind shows (`ImageSaveState.behind`: every version the server lists, each against the edit by the core's `image_edit_hides_more`; one this session doesn't know is `.unread`, however old) asks first (Save as a new file, or Replace and delete the original after "Delete the original for good?", `ImageSave.replace`: asked, then saved, then every earlier version deleted only while the listing's current version is the save's), and a shared photo's location asks only of a save that removes it while one of those still shows it (`ImageShown.location`). A new file that landed but can't be found where it was saved isn't counted as saved, so the next save asks again.
 - Edit is offered by the place's edit tools (`ImageEditing.offersEdit` over `capabilities(of:).editTools`, off during a key change). An animated image (ImageIO's frame count, a WebP's VP8X animation flag or ANMF frames, a PNG's acTL) opens to "This image is animated, so HushOS can’t edit it without losing its frames." and is never saved. A WebP is lossless when its first image chunk is VP8L, walked through the whole file by declared lengths. The header shows the read row's name and mark (`ImageEditing.marked`: moved only to a row listing the version a save published), with the family verdict held as the text editor holds it. Preview renders are detached tasks cancelled when superseded or closed, checked between operations.
 - Who can open (`Vault.sharingNow(of:)`, asked of the server for each save about the file it writes, a copy made since included: the folders above it and what is shared, both fresh, never this phone's rows): private only when both answered and the folders lead to the top with none shared; anything else, someone else's place and family folders are possibly shared ("People who can open this folder"). The location question asks the core only (`ImageEditing.hasLocation`, `image_has_location`: EXIF GPS, XMP, IPTC, PNG and WebP metadata), never ImageIO's GPS dictionary.
 - Replace and delete's purge goes through the vault (`ImageSave.History.vault`, `Vault.discardVersion(_:of:whileCurrent:)`: the family guard before every request), each deletion sending the saved version as `whileCurrent`; a 409 `stale` stops it at once. Save on top after a stale Replace and delete is Replace and delete again: asked again, then saved on top and purged.
 - The sharing index counts only for the vault it was loaded under (`SharingReadiness`): `DriveStore.adopt` resets it, and a load that lands after another vault was adopted is dropped.
-- The operations live in an `ImageEditList`: a save freezes the list it is about (`ask`) when it starts or its question opens, and until it is answered (the save's question, the deletion's confirmation, the stale choices) or the save ends, nothing changes it (the bar's Undo and Redo, the tools and the gestures are off, and `add`/`undo`/`redo` refuse); the save renders that frozen list. Hardware-keyboard Undo doesn't reach it (nothing is registered with the system's undo manager).
+- The operations live in an `ImageEditList`: a save freezes the list it is about (`ask`) when it starts or its question opens, and until it is answered (the save's question, the deletion's confirmation, the stale choices) or the save ends, nothing changes it (the bar's Undo and Redo, the tools and the gestures are off, and `change`/`undo`/`redo` refuse); the save renders that frozen list. Hardware-keyboard Undo doesn't reach it (nothing is registered with the system's undo manager).
 - A Replace and delete whose version landed but whose purge left an earlier version counts as saved, and owes the person "Saved. An earlier version couldn’t be deleted: delete it from Versions." in an alert with OK (`ImageSaveState.owesPurgeNotice`, kept across a rebuild); a close asks it first (`ImageSaveState.close`).
 - Follow-ups (not done): the resize sheet keeps the dimension last typed only as the other side is worked out; after a save as a new file the header keeps naming the original's row (`marked`) while saves go to the new file.
 - `ImageDecisions` (Editor/ImageDecisions.swift) holds the list and the saves' state, and is the only way from an edit to a save or its question, Save on top's included: while the server is asked who can open the file and which versions it has (`Vault.asked(of:)`, `asking`; a 401 is thrown, and the screen ends the session) the list is frozen; `close()`, the screen going and another session let go of it, and a late answer does nothing.
@@ -298,6 +322,10 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - Without the lock it returns nil and nothing is read or changed. Signing out alone goes ahead.
     - It waits on a file and may delete many, so a screen's change goes through `Offline.apart`, never on the main thread.
 - A copy's bytes are deleted before its record, so plaintext always has a record that names it.
+- A copy goes only on the server's answer about its own file: a trashed row, its tombstone, or a 404 for it by itself (`Vault.isGone`). A row that stopped opening, or that the catalogue doesn't have, is no answer.
+    - In a kept folder, a file the walk of the folder doesn't find has left it, unless it doesn't open. When a folder inside couldn't be read it may be in there, wherever it was before: it goes only on that answer, or once it is listed outside the folder (`Vault.leftKept`).
+    - Only its own drive answers for it. An entry from before the drive was recorded (`workspaceId` nil) is asked about nowhere until a row or a tombstone says which it is: this drive's 404 is a share's file's too.
+    - Why: a damaged row left the catalogue, and the next refresh deleted the only good copy of the file.
 - A kept folder that can't be opened just now (a family or share not checked since a cold, offline start) has its files listed one by one in On this phone.
 
 ## Mirror and catalogue
@@ -721,6 +749,10 @@ See `docs/identity-pq-design.md`.
 - A parent another device re-keyed is read from the server (`adoptServedKey`) before its children are wrapped under it.
     - Test: `RotationTests.aFolderAnotherDeviceReKeysFirstNeverLeavesWhatItHoldsUnderAKeyNobodyKept`.
 - Previous keys are kept for children wrapped under them.
+- It opens the item and the folders above it (`openFolderChain`), and nothing beside it: an editor's damaged row in the same folder once kept a file from getting new keys after its share ended.
+- Below it, a node that doesn't open is left out of the batch (`OpenedWork`) and the rest go on. The work lists it first for good, so a page nothing of which was applied is passed (`WorkCursor`), and the change ends as `RotationError.stuck` once only such are left. Family walks share the cursor.
+- A row in a later format (`envelopeSuite`) waits too, in both kinds of walk, though its bytes may decode.
+- A change the app's end stopped goes on at the next start: the key before comes from the row (`prevKeyEnvelope`, `keepPreviousKey`), in this account's drive as in a share.
 - Shares are re-sealed only to keys the pins vouch for.
 - Password links without a kept password key are reported unsealable.
 
@@ -877,6 +909,7 @@ See `docs/identity-pq-design.md`.
     - Reporting `trashed` as a read error kept folders trashed on another device in Files indefinitely, retrying every few seconds, and a new folder of the same name showed up as "… 2".
 - In `enumerateChanges`, report deletions before updates. A folder replaced by a new one of the same name arrives in one batch.
 - The change feed marks a node deleted only on a verdict (gone, trashed, unopenable). A network or server failure fails the batch instead.
+    - Unopenable is the node's own row, never a sibling's. When its folder is what doesn't open, nothing is said of the node and the batch goes on: the folder's own row takes the folder out of the location.
 
 ## Families
 
@@ -1130,7 +1163,7 @@ Counterparts: the web's `walks.ts` and runRotation's family case.
 - It runs through `rotate_node`, never the start route (`FamilyWalks.swift`).
 - No batch holds a node beside its parent (`deferChildren`).
 - A batch holds the folder's key lock (`FamilyLocks.keys`) from its first fresh key until each is committed or dropped. `Vault.newKey`/`rewrap` take it, so no write wraps under a pending key.
-- A parent it needs that this vault hasn't opened is listed, or found through the folder's change feed from its start with no page cap (one under a trashed folder).
+- A parent it needs that this vault hasn't opened is opened with the folders above it (`openFolderChain`), or found through the folder's change feed from its start with no page cap (one under a trashed folder).
 - Only ok/already commit; the rest drop.
 - `FamilySync.releases` publishes every family let go of from any path (sync, reconcile, leave, join, background pass). `DriveStore.attachFamilies` shows them.
 - `FamilySync.familyWork` says whether the background check is wanted. A join wants it with nothing due.
@@ -1426,7 +1459,9 @@ Files: `FamilyFiles.swift`, `Files/FamilyFileProvider.swift`. The PR (#282) list
 - A node the listing of its named folder doesn't hold (moved or trashed after the feed was read) fails the batch as `.unavailable`, cursor kept. The retried feed carries its newer row.
     - The own drive's feed does the same (`Vault.listedNow`).
 - One the listing names that doesn't open here (an id clash) is deleted.
-- A listing that fails on some row asks the changed node's own envelope (`open`). One that can't be pinned on it fails the batch.
+- The own drive's feed settles a folder it can't list the same way (`Vault.settles`): a file that moved out before its former folder went is never deleted on that folder's answer.
+- A listing names every child, each opened by itself. One that fails because the folder's own row (or one above it) doesn't open says nothing of the changed node, and the batch goes on, as the own drive's does.
+- One that fails for another reason asks the changed node's own envelope (`open`). One that can't be pinned on it fails the batch.
 - Tests: `FamilyDomainsTests`, `FamilyFilesSourceTests`.
 
 ## Notifications

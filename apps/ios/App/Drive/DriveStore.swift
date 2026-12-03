@@ -15,8 +15,21 @@ final class DriveStore {
     private(set) var vault: Vault
     var folders: [String: [Opened]] = [:] {
         // Any change lets go of every sorted copy: a closed folder's decrypted rows are not kept.
-        didSet { sorted.removeAll() }
+        didSet {
+            sorted.removeAll()
+            // Said beside a folder's rows or not at all.
+            if !unreadable.isEmpty { unreadable = unreadable.filter { folders[$0.key] != nil } }
+        }
     }
+    /* What each listed folder holds that doesn't open here: shown after its rows, and nothing else (UnreadableItem). */
+    private(set) var unreadable: [String: [UnreadableItem]] = [:]
+
+    /* A folder's listing, as the vault just gave it: its rows and the ones that don't open, together. */
+    func show(_ contents: FolderContents, in id: String) {
+        folders[id] = contents.items
+        unreadable[id] = contents.unreadable.isEmpty ? nil : contents.unreadable
+    }
+
     /* Each folder's rows as last sorted, with the order they were sorted in; emptied whenever `folders` changes. */
     @ObservationIgnored private var sorted: [String: (key: SortKey, ascending: Bool, items: [Opened])] = [:]
 
@@ -692,7 +705,7 @@ final class DriveStore {
         for id in folders.keys where !isFamilyFolder(id) {
             // Numbered as it starts: a listing begun since that showed first is never covered by this one.
             let ticket = listingOrder.begin()
-            if let children = try? await vault.children(of: id, in: workspace(ofFolder: id)), listingOrder.admits(ticket, of: id) { folders[id] = children }
+            if let listed = try? await vault.contents(of: id, in: workspace(ofFolder: id)), listingOrder.admits(ticket, of: id) { show(listed, in: id) }
         }
         try? await loadRecents(nil)
         await reloadCatalogue()
@@ -751,10 +764,10 @@ final class DriveStore {
             let mark = familyListings.mark(familyGroup(ofFolder: id))
             let ticket = listingOrder.begin()
             let within = workspace(ofFolder: id)
-            guard let listed = try? await inSession(session, { try await $0.children(of: id, in: within) }), current(session) else { continue }
+            guard let listed = try? await inSession(session, { try await $0.contents(of: id, in: within) }), current(session) else { continue }
             // A family clear that landed meanwhile stands, and a listing begun since that showed first is never covered.
             guard familyListings.admits(mark, states: familyStates), listingOrder.admits(ticket, of: id) else { continue }
-            folders[id] = listed
+            show(listed, in: id)
         }
         guard current(session) else { return nil }
         try? await loadRecents(session)
@@ -1143,9 +1156,10 @@ final class DriveStore {
             guard current(session) else { return }
             // Kept to its session: a listing the last session asked for is never asked of, or answered into, a new one.
             let within = workspace(ofFolder: id)
-            guard let children = try await inSession(session, { try await $0.children(of: id, in: within) }) else { return }
+            guard let listed = try await inSession(session, { try await $0.contents(of: id, in: within) }) else { return }
             if removed() || cleared() || !listingOrder.admits(ticket, of: id) { return }
-            folders[id] = children
+            let children = listed.items
+            show(listed, in: id)
             folderProblems[id] = nil
             noteFamilyFolders(id, children: children)
             // With the rows, before anything below waits: a clear that lands meanwhile is never undone by a late name.
@@ -1464,9 +1478,14 @@ final class DriveStore {
             return true
         } catch {
             if ErrorWords.isCancellation(error) || staleRefusal(error) { return false }
+            // Copied but for what doesn't open here: the folder shows what came, and the row says what didn't.
+            if error is ItemsLeftOut, let folder {
+                await refresh(folder: folder)
+                signalFiles(folder: folder)
+            }
             if let failed, !isSessionEnd(error) {
                 if case DriveAPIError.transport = error { offline = true }
-                failed(reason(error))
+                if case DriveAPIError.server(402, _) = error, let folder, await isSomeoneElses(folder) { failed(TransferWords.sharedFull) } else { failed(reason(error)) }
             } else {
                 report(error)
             }
@@ -1642,8 +1661,11 @@ final class DriveStore {
             return
         }
         offlineVersion += 1
-        await fetchKeptFolder(kept)
+        let walked = await fetchKeptFolder(kept)
         signalFiles(folder: folder.id)
+        // Said once, as the folder is chosen: never kept in silence without some of what is in it.
+        let out = family == nil ? walked : await vault.familyUnreadable(under: folder.ref)
+        if out > 0 { notify(TransferWords.keptWithout(out, in: folder.name), important: true) }
     }
 
     /* Remove from this phone, for a folder: every file kept with it goes; files kept on their own stay. Said once it is done. */
@@ -1667,16 +1689,18 @@ final class DriveStore {
     }
 
     /* Brings a kept folder's files in line with the folder: what is missing or replaced comes down, what left it goes. */
-    private func fetchKeptFolder(_ asked: Offline.KeptFolder) async {
+    /* Returns how many items in it don't open here, and so aren't kept (a family's are counted from its index). */
+    @discardableResult
+    private func fetchKeptFolder(_ asked: Offline.KeptFolder) async -> Int {
         let at = asked.keptID
-        guard !keepingFolders.contains(at), let kept = Offline.keptFolder(at) else { return }
+        guard !keepingFolders.contains(at), let kept = Offline.keptFolder(at) else { return 0 }
         let (id, name) = (kept.id, kept.name)
         if let groupId = kept.groupId {
             keepingFolders.insert(at)
             offlineVersion += 1
             defer { keepingFolders.remove(at); offlineVersion += 1 }
             await followFamilyKept(groupId, pulling: true)
-            return
+            return 0
         }
         let own = myWorkspace == nil || kept.workspaceId == myWorkspace
         keepingFolders.insert(at)
@@ -1688,20 +1712,22 @@ final class DriveStore {
             await vault.hint(workspace: kept.workspaceId, for: id)
         }
         // In the Trash, or gone from the drive: nothing left to keep.
-        if let folder = await vault.item(id), folder.node.trashedAt != nil { await Offline.apart { _ = Offline.forgetFolder(at) }; return }
-        let files: [Opened]
+        if let folder = await vault.item(id), folder.node.trashedAt != nil { await Offline.apart { _ = Offline.forgetFolder(at) }; return 0 }
+        let found: Vault.FolderFiles
         do {
-            files = try await vault.filesUnder(id)
+            found = try await vault.filesUnder(id)
         } catch DriveAPIError.notFound {
             await Offline.apart { _ = Offline.forgetFolder(at) }
-            return
+            return 0
         } catch {
             // Offline: the copies already here stay; the next sync tries again.
             if case DriveAPIError.transport = error { offline = true } else { report(error) }
-            return
+            return 0
         }
-        let wanted = Set(files.map(\.id))
-        let left = Offline.entries(of: kept).filter { !wanted.contains($0.id) }.map(\.keptID)
+        let (files, out) = (found.files, found.unreadable.count)
+        let wanted = Set(files.map(\.id)).union(found.unreadable.map(\.id.nodeId))
+        // What left the folder goes; what only stopped opening keeps its copy (Vault.leftKept).
+        let left = await vault.leftKept(kept, found)
         let unkept = Offline.keepFailures(in: at).filter { !wanted.contains($0.fileId) }.map(\.fileId)
         if !left.isEmpty || !unkept.isEmpty {
             await Offline.apart {
@@ -1716,11 +1742,11 @@ final class DriveStore {
             if !isKept(file) { missing.append(file); continue }
             if await vault.keptVersionMissing(file.id) { missing.append(file) }
         }
-        guard !missing.isEmpty else { return }
+        guard !missing.isEmpty else { return out }
         if own {
             // Fetched by iOS like a single keep: it finishes with the app in the background, or closed.
             BackgroundTransfers.shared.keep(missing, folder: id, named: name)
-            return
+            return out
         }
         // A share's files come down in the foreground, as a single file from a share does.
         let ticket = begin(.keep, name)
@@ -1750,6 +1776,7 @@ final class DriveStore {
             }
         }
         finish(ticket, failed: failures > 0, message: failures == 0 ? nil : failures == 1 ? "1 file couldn’t be kept" : "\(failures) files couldn’t be kept")
+        return out
     }
 
     /* The family and family folder an item is in, as a keep records them; nil for one that is in none. */
@@ -1993,6 +2020,11 @@ final class DriveStore {
             rotation = nil
             rotationsWaiting[item.id] = item
             throw RotationError.untrusted
+        } catch RotationError.stuck {
+            // Everything that opens here has its new keys; what doesn't keeps the change open, and hides no folder.
+            rotation = nil
+            await afterRotation(stale)
+            throw RotationError.stuck
         } catch {
             rotation = nil
             // Half-rotated: what is on screen may not open any more, so those folders say so with Try again.
@@ -2000,6 +2032,10 @@ final class DriveStore {
             throw error
         }
         rotation = nil
+        await afterRotation(stale)
+    }
+
+    private func afterRotation(_ stale: Set<String>) async {
         // The vault rebuilds its catalogue from the feed; this side picks the fresh items up from it. Whatever that
         // pull brought (re-keyed items, a change from another device) is Files' news too, as after any sync.
         if let touched = try? await vault.sync(), !touched.isEmpty { FilesDomain.signal() }
@@ -2052,6 +2088,36 @@ final class DriveStore {
         reportFailures(result.failed.map(\.error), single: items.count == 1)
     }
 
+    /* The same for a row of `folder` that doesn't open here: one at a time, by its id (Vault.trash), in the words of any other. */
+    func trash(_ item: UnreadableItem, in folder: String) async {
+        guard trashingIds.insert(item.id.nodeId).inserted else { return }
+        let vault = vault
+        busy = true
+        defer { trashingIds.remove(item.id.nodeId); busy = false }
+        func dropped() {
+            unreadable[folder]?.removeAll { $0.id == item.id }
+            Task { await settle([folder]) }
+        }
+        do {
+            try await vault.trash(item)
+            dropped()
+            announceTrash("Moved “\(UnreadableItem.name)” to Trash") { [weak self] in
+                Task {
+                    guard let self else { return }
+                    do {
+                        try await vault.restore(item)
+                        await self.settle([folder], restored: true)
+                        self.notify("Restored “\(UnreadableItem.name)”")
+                    } catch { self.reportFailures([error], single: true) }
+                }
+            }
+        } catch {
+            // In the trash already (trashed elsewhere): the row goes all the same.
+            if TrashBatch.failure(of: error) == .alreadyTrashed { dropped() }
+            reportFailures([error], single: true)
+        }
+    }
+
     /* Rows the server agreed are gone: off every folder on screen, Recent and search, without a listing. */
     func dropRows(_ ids: Set<String>) {
         for (id, rows) in folders where rows.contains(where: { ids.contains($0.id) }) { folders[id] = rows.filter { !ids.contains($0.id) } }
@@ -2080,9 +2146,10 @@ final class DriveStore {
             let mark = familyListings.mark(familyGroup(ofFolder: id))
             let ticket = listingOrder.begin()
             let within = workspace(ofFolder: id)
-            if let children = try? await inSession(session, { try await $0.children(of: id, in: within) }), current(session),
+            if let listed = try? await inSession(session, { try await $0.contents(of: id, in: within) }), current(session),
                familyListings.admits(mark, states: familyStates), listingOrder.admits(ticket, of: id) {
-                folders[id] = children
+                let children = listed.items
+                show(listed, in: id)
                 for child in children { names[child.id] = child.name }
                 await judgeFamilyItems(children, session: session)
             }
@@ -2252,7 +2319,9 @@ final class DriveStore {
         if item.isFolder {
             // A visitor sees no signatures: everything saved from a link says so (the saved statement), no more.
             let made = try await vault.createFolder(in: parent, name: name, signing: .savedFromLink, attributes: item.metadata.attributes)
-            for child in try await link.children(of: item.id) { try await copy(from: link, item: child, into: made.id, ticket: ticket) }
+            try await ItemsLeftOut.copying(try await link.contents(of: item.id), of: item.name) { child in
+                try await self.copy(from: link, item: child, into: made.id, ticket: ticket)
+            }
             return
         }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("save-" + UUID().uuidString, isDirectory: true)
@@ -2404,11 +2473,13 @@ final class DriveStore {
     func emptyTrash(in place: TrashPlace = .mine) async {
         guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return }
         let plan = EmptyTrashPlan(trashes[place]?.list ?? TrashList(), refused: trashRefused)
-        trashes[place, default: TrashState()].emptying = (0, TrashRuns.tops(plan.going).count)
+        // What My files' list doesn't show goes last, with the server's batches.
+        let unseen = place == .mine ? plan.unread.count : 0
+        trashes[place, default: TrashState()].emptying = (0, TrashRuns.tops(plan.going).count + unseen)
         defer { trashes[place]?.emptying = nil }
         let result = await TrashRuns.purge(plan.going, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, allowed: $1) } }, starting: { row, done, total in
             self.trashes[place]?.working = [row.id]
-            self.trashes[place]?.emptying = (done, total)
+            self.trashes[place]?.emptying = (done, total + unseen)
         }, landed: { self.trashes[place]?.drop($0) })
         trashes[place]?.working = []
         if result.stopped { return }
@@ -2531,6 +2602,13 @@ final class DriveStore {
     func ownDrive(_ folderId: String) async -> Bool {
         guard let mine = try? await vault.workspaceId(), let theirs = try? await vault.workspaceId(of: folderId) else { return false }
         return mine == theirs
+    }
+
+    /* Whether a folder is in a drive that is neither this account's nor its family's: its room is someone else's to make. */
+    private func isSomeoneElses(_ folderId: String) async -> Bool {
+        if isFamilyFolder(folderId) { return false }
+        guard let mine = try? await vault.workspaceId(), let theirs = try? await vault.workspaceId(of: folderId) else { return false }
+        return mine != theirs
     }
 
     /* "report.pdf" becomes "report (2).pdf", then "(3)", until the name is free. */

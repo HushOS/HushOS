@@ -171,21 +171,21 @@ extension Vault {
             let epoch = target.targetEpoch
             guard try familyTarget(workspaceId) else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
             let seed = try await identityKeys().signingSeed
-            // The run's top at the target, through the ledger: a folder by its listing, a file (an item whose share ended,
-            // re-keyed on its own) through its folder's, or, one the listing refuses, found through the folder's change feed.
+            // The run's top at the target, through the ledger, with the folders above it and nothing beside it: a folder by its
+            // listing, a file (an item whose share ended, re-keyed on its own) through its folder's, or, one the listing
+            // refuses, found through the folder's change feed.
             if let held = item(NodeRef(workspaceId: workspaceId, nodeId: rootId)), !held.isFolder, let parent = held.node.parentId {
-                _ = try await listChildren(of: parent, in: workspaceId)
+                try await openFolderChain(parent, in: workspaceId)
             } else {
                 do {
-                    _ = try await listChildren(of: rootId, in: workspaceId)
+                    try await openFolderChain(rootId, in: workspaceId)
                 } catch {
                     if case DriveAPIError.notAuthenticated = error { throw error }
                     if FamilySync.transient(error) || areaLedger.nodeKey(workspaceId: workspaceId, nodeId: rootId) != nil { throw error }
                     try await openWalkParent(rootId, in: workspaceId, checkStop: checkStop)
                 }
             }
-            var cursor: String?
-            var idle = 0
+            var cursor = WorkCursor()
             var done = 0
             var shared = false
             var notCarried = false
@@ -200,13 +200,11 @@ extension Vault {
                 try checkStop()
                 // Let go of meanwhile (a refusal, a fork, a removal): stops here, never under keys it no longer holds.
                 _ = try familyTarget(workspaceId)
-                let work = try await api.rotationWork(workspaceId: workspaceId, nodeId: rootId, after: cursor)
+                let work = try await api.rotationWork(workspaceId: workspaceId, nodeId: rootId, after: cursor.after)
                 if work.done { break }
                 guard work.rotation.targetEpoch == epoch else { throw WalkStopped.couldNotFinish }
                 if work.nodes.isEmpty {
-                    cursor = nil
-                    idle += 1
-                    if idle > 3 { throw Self.stuck(shared: shared, notCarried: notCarried) }
+                    if !cursor.next(applied: 0, of: work) { throw Self.stuck(shared: shared, notCarried: notCarried) }
                     continue
                 }
                 guard work.nodes.allSatisfy({ $0.node.workspaceId.lowercased() == workspaceId }) else {
@@ -258,10 +256,7 @@ extension Vault {
                 }
                 done += kept.count
                 progress(done)
-                idle = kept.isEmpty ? idle + 1 : 0
-                if idle > 3 { throw Self.stuck(shared: shared, notCarried: notCarried) }
-                // Anything refused or held back starts again from the top, so parents come first.
-                cursor = kept.count == work.nodes.count ? work.nextCursor : nil
+                if !cursor.next(applied: kept.count, of: work) { throw Self.stuck(shared: shared, notCarried: notCarried) }
             }
             return totals
         }
@@ -338,6 +333,8 @@ extension Vault {
         }
         var batch: [[String: Any]] = []
         for entry in sending {
+            // Sealed in a format this app doesn't read: it waits, never sealed again as if it were this one.
+            if (try? entry.node.checkEnvelopeSuite()) == nil { continue }
             let rotated: RotatedNode
             do {
                 let node = Self.rotating(entry, rootId: rootId, epoch: epoch, workspaceId: workspaceId)
@@ -418,7 +415,7 @@ extension Vault {
      */
     func openWalkParent(_ parentId: String, in workspaceId: String, checkStop: @Sendable () throws -> Void) async throws {
         do {
-            _ = try await listChildren(of: parentId, in: workspaceId)
+            try await openFolderChain(parentId, in: workspaceId)
             return
         } catch {
             if case DriveAPIError.notAuthenticated = error { throw error }

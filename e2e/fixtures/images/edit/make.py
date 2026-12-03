@@ -9,20 +9,27 @@ Pillow, never by any client.
 An operation acts on the image as the operations before it left it: its coordinates are pixels of
 that image, upright (the source's EXIF orientation applied first). edit.json holds:
 
-- `palette`: the annotation colours by name, and the highlighter's opacity.
+- `palette`: the colours offered by name, in order (any other 24-bit sRGB colour may be used), and the
+  highlighter's opacity. A colour is a number, 0xRRGGBB.
 - `names`: what a save is called. A redacted image saves beside its source as "<name> (redacted)"
   in its own format, a shared one saved without its location as "<name> (no location)"; a HEIC
   always saves as a new JPEG beside it; anything else is a new version of the same file (`out`
   null).
 - `sizes`: the size a list of operations leaves, or null when the list is refused (a crop or a
-  redaction outside the image, an empty one, a resize that enlarges, a turn that isn't a quarter).
+  redaction outside the image, an empty one, a resize that enlarges, a turn that isn't a quarter, a
+  colour past 24 bits).
 - `pixels`: a source, its operations, the output size, and points whose colour each client must
   reproduce within a tolerance: only points well inside a flat area (a cell, a solid box, the
   middle of a thick stroke), so resampling filters and anti-aliasing never decide them. `solid`
   rectangles must be one colour throughout (redaction), in the output and its thumbnail.
+
+marks.json, one row to a line, is marks.py's: recorded marks as objects, where each is on the finished
+picture, which one a press takes, what a drag, a turn or a new order makes of it, and when a save hides
+more than the last one did.
 """
 
 import io
+import math
 import struct
 import json
 import os
@@ -33,6 +40,11 @@ import zlib
 from PIL import Image, ImageDraw, PngImagePlugin
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Run isolated (-I), Python leaves this folder off its path: marks.py is loaded from beside this file.
+sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True
+import marks as marks_table  # noqa: E402
+
 CONVERT = os.path.join(HERE, "..", "convert")
 P3 = "/System/Library/ColorSync/Profiles/Display P3.icc"
 
@@ -44,6 +56,19 @@ PALETTE = {
     "white": (255, 255, 255),
 }
 HIGHLIGHT_ALPHA = 0.4
+# Colours of nobody's palette, from the picker.
+PLUM = 0x7C5CBF
+TEAL = 0x00807A
+
+
+def number(name):
+    r, g, b = PALETTE[name]
+    return r << 16 | g << 8 | b
+
+
+def rgb(colour):
+    return (colour >> 16 & 255, colour >> 8 & 255, colour & 255)
+
 
 # 4 x 4 cells of 24 x 16 on a 96 x 64 image, each its own colour, far from the palette's.
 CELL_W, CELL_H = 24, 16
@@ -100,13 +125,26 @@ def apply(image, op):
         return image.resize((op["width"], op["height"]), Image.Resampling.LANCZOS)
     if kind == "redact":
         image = image.copy()
-        fill = PALETTE[op["colour"]] + ((255,) if image.mode == "RGBA" else ())
+        fill = rgb(op["colour"]) + ((255,) if image.mode == "RGBA" else ())
         image.paste(fill, (op["left"], op["top"], op["left"] + op["width"], op["top"] + op["height"]))
         return image
     image = image.copy()
     draw = ImageDraw.Draw(image, "RGBA")
-    colour = PALETTE[op["colour"]]
-    if kind == "box":
+    colour = rgb(op["colour"])
+    if kind == "box" and op["angle"]:
+        # A solid outer rectangle and its hole, each turned about the middle.
+        half = op["stroke"] / 2
+        middle = (op["left"] + op["width"] / 2, op["top"] + op["height"] / 2)
+
+        def corners(by):
+            (l, t), (r, b) = (op["left"] - by, op["top"] - by), (op["left"] + op["width"] + by, op["top"] + op["height"] + by)
+            return [spun(p, middle, op["angle"]) for p in ((l, t), (r, t), (r, b), (l, b))]
+
+        mask = Image.new("L", image.size, 0)
+        ImageDraw.Draw(mask).polygon(corners(half), fill=255)
+        ImageDraw.Draw(mask).polygon(corners(-half), fill=0)
+        image.paste(colour, (0, 0), mask)
+    elif kind == "box":
         half = op["stroke"] / 2
         draw.rectangle(
             (op["left"] - half, op["top"] - half, op["left"] + op["width"] + half - 1, op["top"] + op["height"] + half - 1),
@@ -117,13 +155,22 @@ def apply(image, op):
         draw.line((op["x1"], op["y1"], op["x2"], op["y2"]), fill=colour, width=op["stroke"])
     elif kind == "highlight":
         layer = Image.new("L", image.size, 0)
-        ImageDraw.Draw(layer).line([tuple(p) for p in op["points"]], fill=255, width=op["stroke"], joint="curve")
+        xs, ys = zip(*op["points"])
+        middle = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+        ImageDraw.Draw(layer).line([spun(p, middle, op["angle"]) for p in op["points"]], fill=255, width=op["stroke"], joint="curve")
         tint = Image.new("RGB", image.size, colour)
         mask = layer.point(lambda v: round(v * HIGHLIGHT_ALPHA))
         base = image.convert("RGB")
         base.paste(tint, (0, 0), mask)
         image = base if image.mode == "RGB" else Image.merge("RGBA", (*base.split(), image.split()[3]))
     return image
+
+
+def spun(point, middle, angle):
+    """A point turned clockwise by tenths of a degree about another."""
+    radians = math.radians(angle / 10)
+    x, y = point[0] - middle[0], point[1] - middle[1]
+    return (middle[0] + x * math.cos(radians) - y * math.sin(radians), middle[1] + x * math.sin(radians) + y * math.cos(radians))
 
 
 def move(point, op, size):
@@ -379,6 +426,30 @@ def many_chunks(png, count):
     return png[:ihdr_end] + filler + png[ihdr_end:]
 
 
+def linear_grey():
+    """A profile for grey samples in proportion to light (gamma 1.0): the four tags a version 2 grey display profile must have."""
+
+    def xyz(*values):
+        return b"XYZ " + bytes(4) + b"".join(struct.pack(">i", round(value * 65536)) for value in values)
+
+    d50 = (0.9642, 1.0, 0.8249)
+    name = b"Linear grey\0"
+    tags = [
+        (b"desc", b"desc" + bytes(4) + struct.pack(">I", len(name)) + name + bytes(78)),
+        (b"cprt", b"text" + bytes(4) + b"None\0"),
+        (b"wtpt", xyz(*d50)),
+        (b"kTRC", b"curv" + bytes(4) + struct.pack(">IH", 1, 0x0100)),
+    ]
+    at, table, data = 128 + 4 + 12 * len(tags), b"", b""
+    for tag, body in tags:
+        table += tag + struct.pack(">II", at + len(data), len(body))
+        data += body + bytes(-len(body) % 4)
+    size = at + len(data)
+    header = struct.pack(">I4sI4s4s4s", size, bytes(4), 0x02100000, b"mntr", b"GRAY", b"XYZ ")
+    header += struct.pack(">6H", 2026, 1, 1, 0, 0, 0) + b"acsp" + bytes(28) + xyz(*d50)[8:] + bytes(48)
+    return header + struct.pack(">I", len(tags)) + table + data
+
+
 def main():
     source = grid()
     source.save(os.path.join(HERE, "grid.png"))
@@ -403,6 +474,14 @@ def main():
         for x in range(16, 32):
             clear.putpixel((x, y), (20, 20, 230, 255))
     clear.save(os.path.join(HERE, "clear.png"))
+    # Flat grey, and flat CMYK (white paper, a block of black ink at the right): what a colour drawn on
+    # them makes of an image that has no such colour.
+    Image.new("L", (96, 64), 200).save(os.path.join(HERE, "grey.png"))
+    # And a grey whose profile says its numbers are the light itself: its 128 is sRGB's 188.
+    Image.new("L", (96, 64), 128).save(os.path.join(HERE, "grey-linear.png"), icc_profile=linear_grey())
+    ink = Image.new("CMYK", (96, 64), (0, 0, 0, 0))
+    ink.paste((0, 0, 0, 255), (72, 0, 96, 64))
+    ink.save(os.path.join(HERE, "cmyk.jpg"), quality=95, subsampling=0)
     # The same busy detail as a lossy WebP (the same format back) and a PNG.
     photo(96, 64).save(os.path.join(HERE, "photo.webp"), quality=90)
     if "--heic" in sys.argv:
@@ -426,8 +505,8 @@ def main():
             "redactions, black and white",
             "grid.png",
             [
-                {"op": "redact", "left": 10, "top": 6, "width": 40, "height": 30, "colour": "black"},
-                {"op": "redact", "left": 60, "top": 40, "width": 30, "height": 20, "colour": "white"},
+                {"op": "redact", "left": 10, "top": 6, "width": 40, "height": 30, "colour": number("black")},
+                {"op": "redact", "left": 60, "top": 40, "width": 30, "height": 20, "colour": number("white")},
             ],
             source,
             solid=[
@@ -438,7 +517,7 @@ def main():
     )
     redact_then = [
         {"op": "crop", "left": 8, "top": 4, "width": 80, "height": 56},
-        {"op": "redact", "left": 4, "top": 4, "width": 20, "height": 12, "colour": "black"},
+        {"op": "redact", "left": 4, "top": 4, "width": 20, "height": 12, "colour": number("black")},
         {"op": "rotate", "turns": 1},
     ]
     # The box after the turn: 56 wide stored, so x' = 56 - 1 - y, y' = x.
@@ -452,7 +531,7 @@ def main():
         )
     )
     # Annotations: points on each stroke's middle, then lattice points away from it.
-    box = {"op": "box", "left": 12, "top": 10, "width": 60, "height": 40, "colour": "red", "stroke": 6}
+    box = {"op": "box", "left": 12, "top": 10, "width": 60, "height": 40, "colour": number("red"), "stroke": 6, "angle": 0}
     drawn = case("a box", "grid.png", [box], source, marks=[(4, 2, 80, 58)])
     # On each edge, and two pixels outside it: the stroke is centred on the edge, not drawn inside it.
     drawn["points"] += stroke_points(
@@ -462,18 +541,18 @@ def main():
         PALETTE["red"],
     )
     cases.append(drawn)
-    arrow = {"op": "arrow", "x1": 10, "y1": 54, "x2": 86, "y2": 10, "colour": "blue", "stroke": 6}
+    arrow = {"op": "arrow", "x1": 10, "y1": 54, "x2": 86, "y2": 10, "colour": number("blue"), "stroke": 6}
     drawn = case("an arrow", "grid.png", [arrow], source, step=6, marks=[(0, 0, 96, 64)])
     drawn["points"] += stroke_points("an arrow", [arrow], [(29, 43), (48, 32), (58, 26)], PALETTE["blue"])
     cases.append(drawn)
-    highlight = {"op": "highlight", "points": [[6, 40], [50, 40], [90, 40]], "colour": "yellow", "stroke": 10}
+    highlight = {"op": "highlight", "points": [[6, 40], [50, 40], [90, 40]], "colour": number("yellow"), "stroke": 10, "angle": 0}
     drawn = case("a highlight", "grid.png", [highlight], source, marks=[(0, 30, 96, 50)])
     under = CELLS[2 * 4 + 1]  # the cell at (30, 40) and (40, 40): row 2, column 1
     blended = [round(HIGHLIGHT_ALPHA * c + (1 - HIGHLIGHT_ALPHA) * u) for c, u in zip(PALETTE["yellow"], under)]
     drawn["points"] += [{"x": 30, "y": 40, "rgb": blended}, {"x": 40, "y": 40, "rgb": blended}]
     cases.append(drawn)
     # Drawn, then turned: the box's left edge is the top edge afterwards.
-    turned_box = {"op": "box", "left": 20, "top": 16, "width": 40, "height": 30, "colour": "red", "stroke": 6}
+    turned_box = {"op": "box", "left": 20, "top": 16, "width": 40, "height": 30, "colour": number("red"), "stroke": 6, "angle": 0}
     turn = {"op": "rotate", "turns": 1}
     drawn = case("a box, then turned", "grid.png", [turned_box, turn], source, marks=[(10, 10, 54, 70)])
     drawn["points"] += stroke_points(
@@ -496,9 +575,9 @@ def main():
     )
     # White and black over the clear half, black over the opaque half: every box opaque.
     over_clear = [
-        {"op": "redact", "left": 2, "top": 2, "width": 12, "height": 14, "colour": "white"},
-        {"op": "redact", "left": 2, "top": 18, "width": 12, "height": 12, "colour": "black"},
-        {"op": "redact", "left": 18, "top": 2, "width": 12, "height": 28, "colour": "black"},
+        {"op": "redact", "left": 2, "top": 2, "width": 12, "height": 14, "colour": number("white")},
+        {"op": "redact", "left": 2, "top": 18, "width": 12, "height": 12, "colour": number("black")},
+        {"op": "redact", "left": 18, "top": 2, "width": 12, "height": 28, "colour": number("black")},
     ]
     cases.append(
         case(
@@ -511,6 +590,67 @@ def main():
                 {"left": 2, "top": 18, "width": 12, "height": 12, "rgb": [0, 0, 0]},
                 {"left": 18, "top": 2, "width": 12, "height": 28, "rgb": [0, 0, 0]},
             ],
+        )
+    )
+
+    # A box and a line turned about their middles: points on each side's middle and along the line, and at two
+    # corners of the box as it was before the turn, where there is nothing of it now.
+    tilted = {"op": "box", "left": 28, "top": 20, "width": 40, "height": 24, "colour": number("red"), "stroke": 6, "angle": 450}
+    drawn = case("a box turned 45 degrees", "grid.png", [tilted], source, step=14, marks=[(14, 2, 82, 62)])
+    sides = [spun(p, (48, 32), 450) for p in ((48, 20), (48, 44), (28, 32), (68, 32))]
+    drawn["points"] += stroke_points("", [], [(math.floor(x), math.floor(y)) for x, y in sides], PALETTE["red"])
+    drawn["points"] += [{"x": x, "y": y, "rgb": list(CELLS[(y // CELL_H) * 4 + x // CELL_W])} for x, y in ((68, 20), (28, 44))]
+    cases.append(drawn)
+    tilted = {"op": "highlight", "points": [[18, 32], [78, 32]], "colour": number("blue"), "stroke": 12, "angle": 200}
+    drawn = case("a highlight turned 20 degrees", "grid.png", [tilted], source, step=14, marks=[(8, 8, 88, 56)])
+    for x in (30, 60):
+        at = tuple(math.floor(v) for v in spun((x, 32), (48, 32), 200))
+        under = CELLS[(at[1] // CELL_H) * 4 + at[0] // CELL_W]
+        drawn["points"].append(
+            {"x": at[0], "y": at[1], "rgb": [round(HIGHLIGHT_ALPHA * c + (1 - HIGHLIGHT_ALPHA) * u) for c, u in zip(PALETTE["blue"], under)]}
+        )
+    cases.append(drawn)
+
+    # Colours from the picker, on the colour grid, on a grey image and on a CMYK one.
+    own = [
+        {"op": "redact", "left": 6, "top": 4, "width": 30, "height": 24, "colour": PLUM},
+        {"op": "box", "left": 48, "top": 8, "width": 36, "height": 20, "colour": TEAL, "stroke": 6, "angle": 0},
+        {"op": "highlight", "points": [[8, 48], [88, 48]], "colour": PLUM, "stroke": 12, "angle": 0},
+    ]
+
+    def over(colour, under):
+        return [round(HIGHLIGHT_ALPHA * c + (1 - HIGHLIGHT_ALPHA) * u) for c, u in zip(rgb(colour), under)]
+
+    plum_box = [{"left": 6, "top": 4, "width": 30, "height": 24, "rgb": list(rgb(PLUM))}]
+    on_box = [(66, 8), (66, 28), (48, 18), (84, 18)]
+    drawn = case("colours from the picker", "grid.png", own, source, step=14, marks=[(40, 0, 96, 64), (0, 38, 96, 58)], solid=plum_box)
+    drawn["points"] += stroke_points("", [], on_box, rgb(TEAL))
+    drawn["points"] += [{"x": x, "y": 46, "rgb": over(PLUM, CELLS[2 * 4 + x // CELL_W])} for x in (12, 36, 60)]
+    cases.append(drawn)
+    for name, file, paper in [
+        ("on a grey image", "grey.png", (200, 200, 200)),
+        ("on a grey image with a profile of its own", "grey-linear.png", (188, 188, 188)),
+        ("on a CMYK image", "cmyk.jpg", (255, 255, 255)),
+    ]:
+        flat_source = Image.new("RGB", (96, 64), paper)
+        solid = plum_box if file.endswith(".png") else [{"left": 10, "top": 8, "width": 22, "height": 16, "rgb": list(rgb(PLUM)), "near": 28}]
+        # Right of the CMYK image's block of ink nothing is stated: what black ink is in sRGB is the profile's business.
+        drawn = case(f"colours from the picker, {name}", file, own, flat_source, step=20, marks=[(42, 0, 96, 64), (0, 38, 96, 58)], solid=solid)
+        drawn["points"] += stroke_points("", [], on_box[:3], rgb(TEAL))
+        drawn["points"] += [{"x": x, "y": 48, "rgb": over(PLUM, paper)} for x in (20, 40, 60)]
+        cases.append(drawn)
+    # One redaction alone on each: the fill itself makes the colour, with no mark to have done it.
+    cases.append(
+        case("a redaction of a chosen colour on a grey image", "grey.png", own[:1], Image.new("RGB", (96, 64), (200, 200, 200)), step=20, solid=plum_box)
+    )
+    cases.append(
+        case("a redaction of a chosen colour on a grey image with a profile of its own", "grey-linear.png", own[:1], Image.new("RGB", (96, 64), (188, 188, 188)), step=20, solid=plum_box)
+    )
+    # And a plain grey, which such an image could hold, but not by the same number: 128 there is sRGB's 188.
+    cases.append(
+        case(
+            "a mid-grey redaction on a grey image with a profile of its own", "grey-linear.png", [{**own[0], "colour": 0x808080}],
+            Image.new("RGB", (96, 64), (188, 188, 188)), step=20, solid=[{**plum_box[0], "rgb": [128, 128, 128]}],
         )
     )
 
@@ -528,17 +668,35 @@ def main():
         (96, 64, [{"op": "resize", "width": 48, "height": 32}], {"width": 48, "height": 32}),
         (96, 64, [{"op": "resize", "width": 97, "height": 64}], None),
         (96, 64, [{"op": "resize", "width": 0, "height": 1}], None),
-        (96, 64, [{"op": "redact", "left": 90, "top": 60, "width": 6, "height": 4, "colour": "black"}], {"width": 96, "height": 64}),
-        (96, 64, [{"op": "redact", "left": 90, "top": 60, "width": 7, "height": 4, "colour": "black"}], None),
+        (96, 64, [{"op": "redact", "left": 90, "top": 60, "width": 6, "height": 4, "colour": number("black")}], {"width": 96, "height": 64}),
+        (96, 64, [{"op": "redact", "left": 90, "top": 60, "width": 7, "height": 4, "colour": number("black")}], None),
         (96, 64, [{"op": "flip", "direction": "vertical"}, {"op": "crop", "left": 10, "top": 10, "width": 5, "height": 6}, {"op": "rotate", "turns": 3}], {"width": 6, "height": 5}),
         # Annotations may run past the edge (they are clipped where they are drawn).
-        (96, 64, [{"op": "box", "left": -20, "top": -20, "width": 200, "height": 200, "colour": "red", "stroke": 4}], {"width": 96, "height": 64}),
-        (96, 64, [{"op": "box", "left": 0, "top": 0, "width": 10, "height": 10, "colour": "red", "stroke": 0}], None),
-        (96, 64, [{"op": "text", "x": 4, "y": 4, "text": "", "colour": "red", "size": 12}], None),
-        (96, 64, [{"op": "highlight", "points": [], "colour": "yellow", "stroke": 8}], None),
+        (96, 64, [{"op": "box", "left": -20, "top": -20, "width": 200, "height": 200, "colour": number("red"), "stroke": 4, "angle": 0}], {"width": 96, "height": 64}),
+        (96, 64, [{"op": "box", "left": 0, "top": 0, "width": 10, "height": 10, "colour": number("red"), "stroke": 0, "angle": 0}], None),
+        (96, 64, [{"op": "text", "x": 4, "y": 4, "text": "", "colour": number("red"), "size": 12, "angle": 0, "mirrored": False}], None),
+        (96, 64, [{"op": "highlight", "points": [], "colour": number("yellow"), "stroke": 8, "angle": 0}], None),
+        # Any 24-bit colour, and nothing past it: a colour that could carry an alpha is refused.
+        (96, 64, [{"op": "redact", "left": 0, "top": 0, "width": 4, "height": 4, "colour": PLUM}], {"width": 96, "height": 64}),
+        (96, 64, [{"op": "redact", "left": 0, "top": 0, "width": 4, "height": 4, "colour": 0x1000000}], None),
+        (96, 64, [{"op": "arrow", "x1": 0, "y1": 0, "x2": 9, "y2": 9, "colour": 0xFF7C5CBF, "stroke": 4}], None),
+        (96, 64, [{"op": "box", "left": 0, "top": 0, "width": 9, "height": 9, "colour": 0x1000000, "stroke": 4, "angle": 0}], None),
+        (96, 64, [{"op": "highlight", "points": [[1, 1]], "colour": 0x1000000, "stroke": 4, "angle": 0}], None),
+        (96, 64, [{"op": "text", "x": 1, "y": 1, "text": "Hi", "colour": 0x1000000, "size": 12, "angle": 0, "mirrored": False}], None),
+        # An angle is whole tenths of a degree under a turn; a text is lines, with no other control characters.
+        (96, 64, [marks_table.box(0, 0, 9, 9, angle=3599)], {"width": 96, "height": 64}),
+        (96, 64, [marks_table.box(0, 0, 9, 9, angle=3600)], None),
+        (96, 64, [marks_table.line([(1, 1)], angle=3600)], None),
+        (96, 64, [marks_table.text(1, 1, angle=3600)], None),
+        (96, 64, [marks_table.text(1, 1, "two\nlines")], {"width": 96, "height": 64}),
+        (96, 64, [marks_table.text(1, 1, "\n" * 49)], {"width": 96, "height": 64}),
+        (96, 64, [marks_table.text(1, 1, "\n" * 50)], None),
+        (96, 64, [marks_table.text(1, 1, "a\rb")], None),
+        (96, 64, [marks_table.text(1, 1, "a\tb")], None),
+        (96, 64, [marks_table.text(1, 1, "a\u0085b")], None),
     ]
     for width, height, ops, out in sizes:
-        assert size_after(width, height, ops) == out or any(op["op"] in ("box", "text", "highlight") for op in ops), ops
+        assert size_after(width, height, ops) == out or any(op["op"] in ("box", "text", "highlight") or op.get("colour", 0) > 0xFFFFFF for op in ops), ops
 
     names = [
         ("IMG_0001.HEIC", "none", "IMG_0001.jpg"),
@@ -557,7 +715,10 @@ def main():
         ("é.heic", "none", "é.jpg"),
     ]
     table = {
-        "palette": {"colours": {name: list(rgb) for name, rgb in PALETTE.items()}, "highlightAlpha": HIGHLIGHT_ALPHA},
+        "palette": {
+            "colours": [{"name": name.capitalize(), "colour": number(name)} for name in PALETTE],
+            "highlightAlpha": HIGHLIGHT_ALPHA,
+        },
         "names": [{"source": s, "kind": "heic" if s.lower().endswith((".heic", ".heif")) else "same", "mark": m, "out": o} for s, m, o in names],
         "sizes": [{"width": w, "height": h, "ops": ops, "out": out} for w, h, ops, out in sizes],
         "pixels": cases,
@@ -567,6 +728,8 @@ def main():
     with open(os.path.join(HERE, "edit.json"), "w") as file:
         json.dump(table, file, indent=1, ensure_ascii=False)
         file.write("\n")
+    # The repository's own layout, so a change shows as what changed: bunx oxfmt e2e/fixtures/images/edit/edit.json
+    marks_table.write(os.path.join(HERE, "marks.json"))
 
 
 main()

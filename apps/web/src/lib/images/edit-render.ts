@@ -1,6 +1,7 @@
 import { addExif, keptExif } from './details';
 import { RESULT_MAX_BYTES } from '@/lib/tools/protocol';
-import { EditRefused, engineOperations, onlyCrop, type DrawText } from './edit-apply';
+import { EditRefused, engineOperations, onlyCrop } from './edit-apply';
+import type { TextDrawing } from './edit-draw';
 import { editSize, type EditOp } from './edit-ops';
 import { ImageRefused, openBytes, type Opened, type Vips } from './engine';
 import { cropJpeg } from './jpeg-crop';
@@ -48,7 +49,7 @@ export function renderEdit(
         thumbnail: thumb,
         maxBytes = RESULT_MAX_BYTES,
     }: EditRender,
-    drawText?: DrawText,
+    text?: TextDrawing,
     onProgress?: (fraction: number) => void,
 ) {
     // As a cleaned copy is refused: the save would be the picture without its video.
@@ -89,7 +90,7 @@ export function renderEdit(
             }
         }
     }
-    image.apply(engineOperations(ops, image.upright, drawText));
+    image.apply(engineOperations(ops, image.upright, text));
     const made = image.encode({ format, metadata: 'profile-only', maxBytes }, onProgress);
     const small = image.thumbnail(thumb.edge, thumb.maxBytes);
     return { made: finished(made), thumbnail: small, lossless: false, size };

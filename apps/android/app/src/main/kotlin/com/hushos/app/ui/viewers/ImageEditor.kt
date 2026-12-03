@@ -4,10 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,15 +12,19 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -31,18 +32,18 @@ import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.RotateLeft
 import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.filled.Rectangle
+import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CropSquare
 import androidx.compose.material.icons.outlined.Flip
-import androidx.compose.material.icons.outlined.Highlight
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LocationOff
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NorthEast
 import androidx.compose.material.icons.outlined.PhotoSizeSelectLarge
-import androidx.compose.material.icons.outlined.Rectangle
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.AlertDialog
@@ -50,8 +51,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,17 +66,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -97,6 +95,7 @@ import com.hushos.app.data.account.Auth
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.editor.EditSession
 import com.hushos.app.data.editor.ImageEditing
+import com.hushos.app.data.editor.ImageMarking
 import com.hushos.app.data.editor.ImageRender
 import com.hushos.app.data.editor.ImageSave
 import com.hushos.app.data.editor.ImageSaved
@@ -127,12 +126,9 @@ import com.hushos.app.ui.drive.SheetRow
 import com.hushos.app.ui.drive.FolderCapabilities
 import com.hushos.app.ui.drive.FolderPlace
 import com.hushos.app.ui.drive.placeOf
-import com.hushos.core.EditColour
-import com.hushos.core.EditPoint
 import com.hushos.core.EditedMark
 import com.hushos.core.ImageEditOp
 import com.hushos.core.RunControl
-import com.hushos.core.imageEditSize
 import com.hushos.core.toolWatchdogMillis
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.CancellationException
@@ -140,6 +136,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -166,19 +163,29 @@ object ImageEditorWords {
     const val MORE = "More"
     const val REDO = "Redo"
     const val APPLY = "Apply"
-    const val ADD = "Add"
+    const val ALL_TOOLS = "All tools"
+    const val COLOUR = "Colour"
+    const val CUSTOM_COLOUR = "Custom colour"
+    const val THICKNESS = "Thickness"
+    const val SIZE = "Size"
+    const val EDIT_TEXT = "Edit text"
+    const val DUPLICATE = "Duplicate"
+    const val FRONT = "Bring to front"
+    const val FORWARD = "Bring forward"
+    const val BACKWARD = "Send backward"
+    const val BACK = "Send to back"
+    const val DELETE = "Delete"
+    const val ROTATE = "Rotate"
+    const val MOVE_UP = "Move up"
+    const val MOVE_DOWN = "Move down"
+    const val MOVE_LEFT = "Move left"
+    const val MOVE_RIGHT = "Move right"
+    const val DONE = "Done"
     const val OK = "OK"
     const val WIDTH = "Width"
     const val HEIGHT = "Height"
     const val FREE = "Free"
     const val SQUARE = "Square"
-    fun colour(colour: EditColour) = when (colour) {
-        EditColour.RED -> "Red"
-        EditColour.YELLOW -> "Yellow"
-        EditColour.BLUE -> "Blue"
-        EditColour.BLACK -> "Black"
-        EditColour.WHITE -> "White"
-    }
 }
 
 /*
@@ -239,8 +246,6 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         data object Editing : Phase
     }
 
-    enum class Tool { CROP, REDACT, ARROW, BOX, HIGHLIGHTER, TEXT }
-
     /* Someone else's version is current (null: the file is gone from its folder); `plan` the save it stopped, of `edit`. */
     data class Stale(val currentVersionId: String?, val plan: ImageEditing.Plan, val edit: PictureEdit)
 
@@ -272,59 +277,49 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     /* The screen's copy of the source, upright, never drawn on (each rendering draws on a copy). */
     @Volatile private var screenBase: Bitmap? = null
 
-    /* The operations, Undo and Redo, the checkbox, and the edit a save's question holds (ImageEditing's EditList). */
-    private var history by mutableStateOf(com.hushos.app.data.editor.EditList())
-    val operations: List<ImageEditOp> get() = history.operations
+    /*
+     * The operations with Undo and Redo, the checkbox, the edit a save's question holds, the selected mark and the text being typed; null
+     * until the image is open. Session memory, held by the view model, so a rotation or an unfold loses none of it.
+     */
+    var marking by mutableStateOf<ImageMarking?>(null); private set
+    val operations: List<ImageEditOp> get() = marking?.operations ?: emptyList()
     /*
      * What this session saved (ImageEditing.SaveRecord): the edit as last saved, so Save sends nothing and Close asks
      * nothing while it is unchanged, and the versions it knows, so a save asks only about what another may still show.
      */
-    private var record by mutableStateOf(ImageEditing.SaveRecord(null, hasLocation = false))
-    val edited: Boolean get() = history.edit != record.edit
+    private var record by mutableStateOf(ImageEditing.SaveRecord(1, 1, null, hasLocation = false))
+    val edited: Boolean get() = marking?.let { it.edit != record.edit } == true
     /* Remove location and camera details: off each time the editor opens, a change to save of its own. */
-    val removeDetails: Boolean get() = history.removeDetails
-    val canUndo: Boolean get() = history.canUndo
-    val canRedo: Boolean get() = history.canRedo
+    val removeDetails: Boolean get() = marking?.list?.removeDetails == true
+    val canUndo: Boolean get() = marking?.let { it.list.canUndo || (it.typing != null && it.list.held == null) } == true
+    val canRedo: Boolean get() = marking?.list?.canRedo == true
 
-    /* The image as edited so far, for the screen, and its pixels per full-resolution pixel. */
+    /* The image as edited so far, for the screen, and the list it shows: behind by a moment after a change. */
     var shown by mutableStateOf<ImageBitmap?>(null); private set
-    var shownScale by mutableStateOf(ImageRender.Scale.FULL); private set
-    /* The size the operations leave the image at, at full resolution. */
-    var size by mutableStateOf(IntSize(0, 0)); private set
+    var shownFor by mutableStateOf<List<ImageEditOp>>(emptyList()); private set
 
-    var tool by mutableStateOf<Tool?>(null)
-    var colour by mutableStateOf(EditColour.RED)
-    var redactColour by mutableStateOf(EditColour.BLACK)
-    /* The size a stroke or a text is drawn at, set from the image's shorter side when the tool is picked. */
-    var strokeWidth = 2u; private set
-    var textSize = 16u; private set
+    /* The picture under and over one mark, and the list they were drawn from. */
+    class Layers(val below: ImageBitmap, val above: ImageBitmap?, private val index: Int, private val others: List<ImageEditOp>) {
+        /* Whether they are still what is under and over the mark at `at` of `list`, whatever became of the mark. */
+        fun holds(list: List<ImageEditOp>, at: Int) = at == index && at in list.indices && list.filterIndexed { i, _ -> i != at } == others
+    }
+
+    var layers by mutableStateOf<Layers?>(null); private set
+    /* The finished picture's pixels in one dp, where a copy of a mark is set off by some. */
+    var unit = 1.0
+    /* The size the operations leave the image at, at full resolution. */
+    val size: IntSize get() = marking?.size?.let { IntSize(it.first, it.second) } ?: IntSize(0, 0)
+
+    var cropping by mutableStateOf(false); private set
     /* The crop box at full resolution (left, top, right, bottom), and its ratio (null: free). */
     var cropBox by mutableStateOf<List<Float>?>(null)
     var cropRatio by mutableStateOf<Pair<Int, Int>?>(null); private set
-    /*
-     * Where a text goes (full resolution), while its field is open, and what has been typed in it so far; the Resize
-     * dialog's width and height as typed. In this object (session memory, held by the view model), so a rotation or an
-     * unfold reopens either dialog as it was; never in the saved-state bundle, where annotation text would be written
-     * out in plaintext.
-     */
-    var textAt by mutableStateOf<EditPoint?>(null)
-        private set
-    var textDraft by mutableStateOf("")
+    /* The Resize dialog's width and height as typed, in session memory as the rest. */
     var resizeDraft by mutableStateOf<Pair<String, String>?>(null)
     val resizing: Boolean get() = resizeDraft != null
 
-    /* A tap with the Text tool: a new field there, empty. */
-    fun placeText(at: EditPoint) {
-        textDraft = ""
-        textAt = at
-    }
-
-    fun cancelText() {
-        textAt = null
-        textDraft = ""
-    }
-
     fun openResize() {
+        marking?.settle()
         resizeDraft = size.width.toString() to size.height.toString()
     }
 
@@ -338,7 +333,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     val busy: Boolean get() = saving || deciding
     var status by mutableStateOf<String?>(null); private set
     var failure by mutableStateOf<String?>(null); private set
-    var stale by mutableStateOf<Stale?>(null)
+    var stale by mutableStateOf<Stale?>(null); private set
     var question by mutableStateOf<Question?>(null); private set
     var confirming by mutableStateOf<Question?>(null); private set
     var closing by mutableStateOf(false); private set
@@ -351,6 +346,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     private var work: Job? = null
     private var reading: RunControl? = null
     private var renderJob: Job? = null
+    private var layerJob: Job? = null
     private var saveJob: Job? = null
     private var asking: Job? = null
 
@@ -433,11 +429,12 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             fullWidth = loaded.decoded.width
             fullHeight = loaded.decoded.height
             screenBase = loaded.decoded.bitmap
-            history = com.hushos.app.data.editor.EditList()
-            record = ImageEditing.SaveRecord(startedFrom, loaded.located)
+            marking = ImageMarking(fullWidth, fullHeight, ImageRender::textWidth)
+            record = ImageEditing.SaveRecord(fullWidth, fullHeight, startedFrom, loaded.located, ImageRender::ink)
             purgeLeft = false
-            tool = null
+            cropping = false
             cropBox = null
+            layers = null
             stale = null
             failure = null
             phase = Phase.Editing
@@ -446,53 +443,48 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     }
 
     /* The screen's copy drawn again with the operations, off the main thread; a newer list replaces one still drawing. */
-    private fun render() {
+    fun render() {
         val base = screenBase ?: return
-        val list = operations
-        size = imageEditSize(fullWidth.toUInt(), fullHeight.toUInt(), list)?.let { IntSize(it.width.toInt(), it.height.toInt()) }
-            ?: IntSize(fullWidth, fullHeight)
+        val list = marking?.list?.operations ?: return
         renderJob?.cancel()
         renderJob = scope.launch {
             val drawn = withContext(Dispatchers.Default) {
                 val job = coroutineContext.job
                 runCatching {
                     val copy = base.copy(base.config ?: Bitmap.Config.ARGB_8888, true)
-                    val scale = ImageRender.Scale(base.width.toDouble() / fullWidth, base.height.toDouble() / fullHeight)
-                    ImageRender.apply(copy, list, scale) { if (!job.isActive) throw CancellationException() }
+                    ImageRender.apply(copy, list, screenScale(base)) { if (!job.isActive) throw CancellationException() }.first
                 }.getOrNull()
             } ?: return@launch
-            if (operations !== list) return@launch
-            shown = drawn.first.asImageBitmap()
-            shownScale = drawn.second
+            if (marking?.list?.operations != list) return@launch
+            shown = drawn.asImageBitmap()
+            shownFor = list
+            layer()
         }
     }
 
-    /* The image's shorter side as it is now, at full resolution: what default sizes are worked out from. */
-    private val shorter: Int get() = min(size.width, size.height).coerceAtLeast(1)
+    private fun screenScale(base: Bitmap) = ImageRender.Scale(base.width.toDouble() / fullWidth, base.height.toDouble() / fullHeight)
 
-    fun pick(next: Tool?) {
-        tool = if (tool == next) null else next
-        when (tool) {
-            Tool.ARROW, Tool.BOX -> { strokeWidth = ImageEditing.stroke(shorter); colour = EditColour.RED }
-            Tool.HIGHLIGHTER -> { strokeWidth = ImageEditing.highlighter(shorter); colour = EditColour.YELLOW }
-            Tool.TEXT -> { textSize = ImageEditing.textSize(shorter); colour = EditColour.RED }
-            Tool.REDACT -> redactColour = EditColour.BLACK
-            Tool.CROP -> {
-                cropRatio = null
-                cropBox = listOf(0f, 0f, size.width.toFloat(), size.height.toFloat())
-            }
-            null -> {}
+    /*
+     * The picture under and over the selected mark, off the main thread, once for each place in the list: whatever becomes of
+     * the mark there, it is drawn between them, at the finger's speed (ImageStage).
+     */
+    fun layer() {
+        val base = screenBase ?: return
+        val list = marking?.list?.operations ?: return
+        val index = marking?.selected?.takeIf { it in list.indices } ?: return
+        if (layers?.holds(list, index) == true) return
+        layerJob?.cancel()
+        layerJob = scope.launch {
+            val drawn = withContext(Dispatchers.Default) {
+                val job = coroutineContext.job
+                runCatching { ImageRender.layers(base, screenScale(base), list, index) { if (!job.isActive) throw CancellationException() } }.getOrNull()
+            } ?: return@launch
+            layers = Layers(drawn.below.asImageBitmap(), drawn.above?.asImageBitmap(), index, list.filterIndexed { at, _ -> at != index })
         }
-        if (tool != Tool.CROP) cropBox = null
     }
 
-    /* One more operation, refused (dropped) when the core would refuse the list with it. */
-    fun add(op: ImageEditOp) {
-        if (phase != Phase.Editing || saving) return
-        // Refused while a question holds the list: the save it asks about renders the list it described.
-        val next = history.add(op) ?: return
-        if (imageEditSize(fullWidth.toUInt(), fullHeight.toUInt(), next.operations) == null) return
-        history = next
+    /* The list changed, whatever changed it: said once, and drawn. */
+    fun changed() {
         status = null
         failure = null
         render()
@@ -500,24 +492,35 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 
     /* The checkbox: nothing on screen changes with it. */
     fun remove(details: Boolean) {
-        if (phase != Phase.Editing || saving || motion) return
-        history = history.remove(details) ?: return
+        if (phase != Phase.Editing || busy || motion || marking?.remove(details) != true) return
         status = null
         failure = null
     }
 
+    /* An edit holds no more: said, and nothing drawn. */
+    fun tooMany() {
+        failure = ImageEditing.TOO_MANY
+        marking?.clearFull()
+    }
+
+    fun crop(on: Boolean) {
+        marking?.choose(null)
+        cropping = on
+        cropRatio = null
+        cropBox = if (on) listOf(0f, 0f, size.width.toFloat(), size.height.toFloat()) else null
+    }
+
+    /* One more operation, refused (dropped) when the core would refuse the list with it. */
+    fun add(op: ImageEditOp) {
+        if (phase == Phase.Editing && !busy) marking?.add(op)
+    }
+
     fun undo() {
-        if (saving) return
-        history = history.undo() ?: return
-        status = null
-        render()
+        if (!saving) marking?.undo()
     }
 
     fun redo() {
-        if (saving) return
-        history = history.redo() ?: return
-        status = null
-        render()
+        if (!saving) marking?.redo()
     }
 
     /* A crop ratio across by down in the image's current orientation: a portrait image's 4:3 box is 3 wide by 4 tall. */
@@ -541,49 +544,10 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             val (a, b) = if (size.height > size.width) ratio.second to ratio.first else ratio
             (top + ((right - left).toDouble() * b / a).roundToInt()).coerceIn(top + 1, size.height)
         } ?: box[3].roundToInt().coerceIn(top + 1, size.height)
-        tool = null
+        cropping = false
         cropBox = null
         if (left == 0 && top == 0 && right == size.width && bottom == size.height) return
         add(ImageEditOp.Crop(left.toUInt(), top.toUInt(), (right - left).toUInt(), (bottom - top).toUInt()))
-    }
-
-    /* A redaction must lie inside the image: the dragged box is held to it (nothing when none is left). */
-    fun redact(x1: Float, y1: Float, x2: Float, y2: Float) {
-        val left = min(x1, x2).roundToInt().coerceIn(0, size.width)
-        val top = min(y1, y2).roundToInt().coerceIn(0, size.height)
-        val right = max(x1, x2).roundToInt().coerceIn(0, size.width)
-        val bottom = max(y1, y2).roundToInt().coerceIn(0, size.height)
-        if (right - left < 1 || bottom - top < 1) return
-        add(ImageEditOp.Redact(left.toUInt(), top.toUInt(), (right - left).toUInt(), (bottom - top).toUInt(), redactColour))
-    }
-
-    fun box(x1: Float, y1: Float, x2: Float, y2: Float) {
-        val left = min(x1, x2).roundToInt()
-        val top = min(y1, y2).roundToInt()
-        val width = (max(x1, x2).roundToInt() - left)
-        val height = (max(y1, y2).roundToInt() - top)
-        if (width < 1 || height < 1) return
-        add(ImageEditOp.Box(left, top, width.toUInt(), height.toUInt(), colour, strokeWidth))
-    }
-
-    fun arrow(x1: Float, y1: Float, x2: Float, y2: Float) {
-        if (abs(x2 - x1) < 1 && abs(y2 - y1) < 1) return
-        add(ImageEditOp.Arrow(x1.roundToInt(), y1.roundToInt(), x2.roundToInt(), y2.roundToInt(), colour, strokeWidth))
-    }
-
-    fun highlight(points: List<EditPoint>) {
-        if (points.isEmpty()) return
-        add(ImageEditOp.Highlight(points.take(10_000), colour, strokeWidth))
-    }
-
-    fun text(words: String) {
-        val at = textAt ?: return
-        textAt = null
-        textDraft = ""
-        // One line, at most 500 characters (the core's limits).
-        val line = words.replace('\n', ' ').trim().take(500)
-        if (line.isEmpty()) return
-        add(ImageEditOp.Text(at.x, at.y, line, colour, textSize))
     }
 
     fun resize(width: Int, height: Int) {
@@ -605,7 +569,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         if (!deciding) return
         asking?.cancel()
         deciding = false
-        history = history.release()
+        marking?.release()
     }
 
     /* Close while saving: wait for the save to settle. */
@@ -619,6 +583,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 
     private fun settledSave(landed: Boolean) {
         saving = false
+        // Still held while someone else's version is chosen over: the choices are about this very edit.
+        if (stale == null) marking?.release()
         if (closing) {
             closing = false
             closeAfter = landed
@@ -626,25 +592,27 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     }
 
     fun save() {
-        if (edited && history.held == null) decide(history.edit)
+        if (edited && marking?.list?.held == null) decide()
     }
 
     /*
-     * How `edit` is saved (ImageEditing.mode): the only way from an edit to a save or its question. Where the edit takes
+     * How the edit (`again`: the one a stale save was of) is saved (ImageEditing.mode): the only way from an edit to a save or its question. Where the edit takes
      * something away, the server is asked first, every time: who can open the file this save writes (the one opened, or a
      * copy made since; `sharing`) and which versions it has now. The edit is held meanwhile, and what can't be told is taken
      * for a shared file, and for a version that shows everything. `onTopOf`: Save on top's version.
      */
-    private fun decide(edit: PictureEdit, onTopOf: String? = null) {
+    private fun decide(again: PictureEdit? = null, onTopOf: String? = null) {
         if (phase != Phase.Editing || busy) return
         val kind = writing ?: return
+        val marking = marking ?: return
         val token = session.take() ?: return
-        val most = ImageEditing.mode(kind, edit, ImageEditing.Shown.UNREAD, shared = true)
+        // What was typed or dragged is in it, and from here nothing changes it: the question and the save are about this very edit.
+        val edit = again ?: marking.hold()
+        val most = ImageEditing.mode(kind, edit, record, listOf(ImageEditing.Shown.UNREAD), shared = true)
         if (most == ImageEditing.SaveMode.Version || most == ImageEditing.SaveMode.NewFile(EditedMark.NONE)) {
             ImageEditing.plan(most, null, false)?.let { perform(it, onTopOf, edit) }
             return
         }
-        history = history.hold()
         deciding = true
         failure = null
         asking = scope.launch {
@@ -670,11 +638,11 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             ensureActive()
             if (!session.live(token)) return@launch
             deciding = false
-            when (val mode = ImageEditing.mode(kind, edit, record.behind(versions, over), who.shared)) {
+            when (val mode = ImageEditing.mode(kind, edit, record, record.behind(versions, over), who.shared)) {
                 // Held until answered: nothing changes the edit under the question.
                 is ImageEditing.SaveMode.Ask -> question = Question(mode, who, edit, onTopOf)
                 else -> {
-                    history = history.release()
+                    marking.release()
                     ImageEditing.plan(mode, null, false)?.let { perform(it, onTopOf, edit) }
                 }
             }
@@ -687,9 +655,9 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         question = null
         when (answer) {
             // Still held while its confirmation is open.
-            ImageEditing.Answer.REPLACE -> if (asked.sharing.purges) confirming = asked else history = history.release()
+            ImageEditing.Answer.REPLACE -> if (asked.sharing.purges) confirming = asked else marking?.release()
             else -> {
-                history = history.release()
+                marking?.release()
                 ImageEditing.plan(asked.mode, answer, false)?.let { perform(it, edit = asked.edit) }
             }
         }
@@ -699,7 +667,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     fun confirmReplace() {
         val asked = confirming ?: return
         confirming = null
-        history = history.release()
+        marking?.release()
         ImageEditing.plan(asked.mode, ImageEditing.Answer.REPLACE, true)?.let { perform(it, asked.onTopOf, asked.edit) }
     }
 
@@ -710,7 +678,13 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     fun saveOnTop(current: String) {
         val was = stale ?: return
         stale = null
-        if (was.plan == ImageEditing.Plan.Version) decide(was.edit, onTopOf = current)
+        if (was.plan == ImageEditing.Plan.Version) decide(was.edit, onTopOf = current) else marking?.release()
+    }
+
+    /* The stale choices put away: the edit is free again, and unsaved. */
+    fun cancelStale() {
+        stale = null
+        marking?.release()
     }
 
     fun saveAsCopy() {
@@ -730,10 +704,10 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     /* Put away without saving: the list is free again. */
     fun cancelConfirm() {
         confirming = null
-        history = history.release()
+        marking?.release()
     }
 
-    private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, edit: PictureEdit = history.edit) {
+    private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, edit: PictureEdit) {
         if (phase != Phase.Editing || busy) return
         val token = session.take() ?: return
         val vault = token.owner
@@ -746,6 +720,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         val signedBy = this.source
         val motion = motion
         saving = true
+        // The list this save has been given: nothing changes it until it settles.
+        marking?.hold()
         failure = null
         status = EditorWords.SAVING
         saveJob?.cancel()
@@ -887,12 +863,12 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         bytes = null
         screenBase = null
         shown = null
-        history = com.hushos.app.data.editor.EditList()
-        record = ImageEditing.SaveRecord(null, hasLocation = false)
+        layerJob?.cancel()
+        layers = null
+        // What was drawn and typed on it goes with the image.
+        marking = null
+        record = ImageEditing.SaveRecord(1, 1, null, hasLocation = false)
         purgeLeft = false
-        // What was typed into a dialog goes with the image.
-        textAt = null
-        textDraft = ""
         resizeDraft = null
         phase = Phase.Loading
     }
@@ -917,30 +893,49 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
         com.hushos.app.data.editor.CloseStep.STAY -> {}
     }
     val tryClose = { closeBy(edit.requestClose()) }
+    // Back finishes a text, then lets go of the mark or the tool; only then does it close.
+    val back = {
+        val marking = edit.marking
+        when {
+            marking?.typing != null -> marking.finishTyping()
+            marking?.selected != null || marking?.tool != null -> marking.choose(null)
+            else -> tryClose()
+        }
+    }
     LaunchedEffect(edit.closeAfter) {
         val landed = edit.closeAfter ?: return@LaunchedEffect
         edit.closeHandled()
         closeBy(com.hushos.app.data.editor.ImageClose.step(saving = false, edited = edit.edited, unacknowledged = edit.purgeLeft, landed = landed))
     }
-    Dialog(onDismissRequest = tryClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    // Every change is drawn again, whichever way it came: a finger, a menu, Undo, TalkBack.
+    edit.marking?.let { marking ->
+        LaunchedEffect(marking) { snapshotFlow { marking.list.operations }.drop(1).collect { edit.changed() } }
+        LaunchedEffect(marking) { snapshotFlow { marking.selected }.collect { edit.layer() } }
+        LaunchedEffect(marking) { snapshotFlow { marking.full }.collect { if (it) edit.tooMany() } }
+    }
+    // Room for every tool in the row under the image; else the turns, the flips and Resize are in the menu.
+    val wide = androidx.compose.ui.platform.LocalWindowInfo.current.containerDpSize.width >= 640.dp
+    Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Scaffold(
             containerColor = alpine.ground,
             topBar = {
                 Column {
                     DestinationBar(edit.target.name, onBack = tryClose) {
                         if (edit.phase == ImageEdit.Phase.Editing) {
-                            val idle = !edit.busy && edit.tool != ImageEdit.Tool.CROP
+                            val idle = !edit.busy && !edit.cropping
                             IconButton(enabled = idle && edit.canUndo, onClick = edit::undo) { Icon(Icons.AutoMirrored.Outlined.Undo, ImageEditorWords.UNDO) }
                             IconButton(enabled = idle && edit.canRedo, onClick = edit::redo) { Icon(Icons.AutoMirrored.Outlined.Redo, ImageEditorWords.REDO) }
-                            More(edit)
+                            if (edit.marking?.mark == null) More(edit, tools = !wide && !edit.cropping)
                             if (edit.busy) CircularProgressIndicator(Modifier.padding(horizontal = AlpineSpace.S4).size(22.dp), color = alpine.primary, strokeWidth = 2.5.dp)
-                            else TextButton(enabled = edit.edited && edit.tool != ImageEdit.Tool.CROP, onClick = edit::save) { Text(EditorWords.SAVE) }
+                            // Return is a line break: Done is how a text is finished, Save again once it is.
+                            else if (edit.marking?.typing != null) TextButton(onClick = { edit.marking?.finishTyping() }) { Text(ImageEditorWords.DONE) }
+                            else TextButton(enabled = edit.edited && !edit.cropping, onClick = edit::save) { Text(EditorWords.SAVE) }
                         }
                     }
                     marks(edit.marked)
                 }
             },
-            bottomBar = { if (edit.phase == ImageEdit.Phase.Editing) Tools(edit) },
+            bottomBar = { if (edit.phase == ImageEdit.Phase.Editing) Tools(edit, wide) },
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
                 when (val phase = edit.phase) {
@@ -950,7 +945,7 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
                     is ImageEdit.Phase.Failed -> EmptyState(phase.words, modifier = Modifier.padding(top = 96.dp)) {
                         if (phase.retry) Button(onClick = { edit.load() }) { Text(EditorWords.TRY_AGAIN) }
                     }
-                    ImageEdit.Phase.Editing -> Picture(edit, Modifier.weight(1f).fillMaxWidth())
+                    ImageEdit.Phase.Editing -> if (edit.cropping) Picture(edit, Modifier.weight(1f).fillMaxWidth()) else ImageStage(edit, Modifier.weight(1f).fillMaxWidth())
                 }
             }
         }
@@ -980,7 +975,7 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
             )
         }
         edit.stale?.let { stale ->
-            if (!confirmTheirs) Sheet(onDismissRequest = { edit.stale = null }) {
+            if (!confirmTheirs) Sheet(onDismissRequest = edit::cancelStale) {
                 Column(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2)) {
                     Text(if (stale.currentVersionId == null) EditorWords.GONE_TITLE else EditorWords.STALE_TITLE, style = MaterialTheme.typography.titleLarge, color = alpine.ink)
                     Text(if (stale.currentVersionId == null) EditorWords.GONE_TEXT else EditorWords.STALE_TEXT, style = MaterialTheme.typography.bodyMedium,
@@ -1002,7 +997,6 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
             confirmButton = { TextButton(onClick = { confirmTheirs = false; edit.openTheirs() }) { Text(EditorWords.DISCARD, color = alpine.danger) } },
             dismissButton = { TextButton(onClick = { confirmTheirs = false }) { Text(EditorWords.CANCEL) } },
         )
-        if (edit.textAt != null) TextDialog(edit)
         if (edit.resizing) ResizeDialog(edit)
         // Saved, but earlier versions are still in the file's history: the person says they've seen it before anything else.
         if (edit.purgeLeft) AlertDialog(
@@ -1030,16 +1024,23 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
 }
 
 /*
- * The editor's overflow, beside Save: Remove location and camera details, its check the one place that shows it is on,
- * and, for a HEIC, what Save makes, which the line after the save says again by name.
+ * The editor's overflow, beside Save: Remove location and camera details, its check the one place that shows it is on, and, for
+ * a HEIC, what Save makes, which the line after the save says again by name. Where the row under the image has no room for them
+ * (`tools`), the turns, the flips and Resize come first. One menu at a time: a selected mark's own (MarkBar) takes its place.
  */
 @Composable
-private fun More(edit: ImageEdit) {
+private fun More(edit: ImageEdit, tools: Boolean) {
     val alpine = Alpine.colors
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(enabled = !edit.busy, onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, ImageEditorWords.MORE) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
+            if (tools) {
+                for ((icon, label, act) in shapes(edit))
+                    DropdownMenuItem({ Text(label, style = MaterialTheme.typography.bodyLarge) }, { open = false; act() }, enabled = !edit.busy,
+                        leadingIcon = { Icon(icon, null, turned(label)) })
+                HorizontalDivider()
+            }
             val notes = listOfNotNull(
                 ImageEditing.HEIC_NOTE.takeIf { edit.writing == ImageEditing.Kind.HEIC },
                 ImageEditing.MOTION_NOTE.takeIf { edit.motion },
@@ -1064,13 +1065,7 @@ private fun More(edit: ImageEdit) {
     }
 }
 
-/* Where the shown image sits in the area, and how many screen pixels one full-resolution pixel takes. */
-private class Fit(val left: Float, val top: Float, val width: Float, val height: Float, val perFull: Float) {
-    fun toFull(at: Offset) = Offset((at.x - left) / perFull, (at.y - top) / perFull)
-    fun toScreen(x: Float, y: Float) = Offset(left + x * perFull, top + y * perFull)
-}
-
-/* The image as edited, fitted, with the gestures of the tool in use and what it is drawing as it is drawn. */
+/* The image as edited, fitted, under the crop box and its corners. */
 @Composable
 private fun Picture(edit: ImageEdit, modifier: Modifier) {
     val alpine = Alpine.colors
@@ -1081,110 +1076,42 @@ private fun Picture(edit: ImageEdit, modifier: Modifier) {
             return@BoxWithConstraints
         }
         val density = LocalDensity.current
-        val areaW = with(density) { maxWidth.toPx() }
-        val areaH = with(density) { maxHeight.toPx() }
-        val fit = remember(image, areaW, areaH, edit.shownScale) {
-            val scale = min(areaW / image.width, areaH / image.height)
-            val w = image.width * scale
-            val h = image.height * scale
-            Fit((areaW - w) / 2, (areaH - h) / 2, w, h, scale * edit.shownScale.x.toFloat())
-        }
-        var dragFrom by remember { mutableStateOf<Offset?>(null) }
-        var dragTo by remember { mutableStateOf<Offset?>(null) }
-        var stroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
+        val fit = Fit.of(edit.size.width to edit.size.height, with(density) { Size(maxWidth.toPx(), maxHeight.toPx()) })
         // Which part of the crop box a drag holds: 0 to 3 a corner (clockwise from the top left), 4 the whole box.
         var holding by remember { mutableStateOf<Int?>(null) }
-        val tool = edit.tool
         val handle = with(density) { 28.dp.toPx() }
-        val gestures = Modifier.pointerInput(tool, fit) {
-            when (tool) {
-                null -> {}
-                ImageEdit.Tool.TEXT -> detectTapGestures { at ->
-                    val full = fit.toFull(at)
-                    edit.placeText(EditPoint(full.x.roundToInt(), full.y.roundToInt()))
-                }
-                ImageEdit.Tool.CROP -> detectDragGestures(
-                    onDragStart = { at ->
-                        val box = edit.cropBox ?: return@detectDragGestures
-                        val corners = listOf(fit.toScreen(box[0], box[1]), fit.toScreen(box[2], box[1]), fit.toScreen(box[2], box[3]), fit.toScreen(box[0], box[3]))
-                        holding = corners.indexOfFirst { (it - at).getDistance() < handle }.takeIf { it >= 0 }
-                            ?: if (at.x in corners[0].x..corners[2].x && at.y in corners[0].y..corners[2].y) 4 else null
-                    },
-                    onDragEnd = { holding = null },
-                    onDragCancel = { holding = null },
-                    onDrag = { change, amount ->
-                        change.consume()
-                        val box = edit.cropBox ?: return@detectDragGestures
-                        val held = holding ?: return@detectDragGestures
-                        edit.cropBox = cropDragged(box, held, Offset(amount.x / fit.perFull, amount.y / fit.perFull), change.position.let(fit::toFull),
-                            edit.size, edit.cropRatio)
-                    },
-                )
-                ImageEdit.Tool.HIGHLIGHTER -> detectDragGestures(
-                    onDragStart = { at -> stroke = listOf(at) },
-                    onDragEnd = {
-                        val points = stroke.map { fit.toFull(it) }.map { EditPoint(it.x.roundToInt(), it.y.roundToInt()) }
-                            .fold(mutableListOf<EditPoint>()) { kept, p -> if (kept.lastOrNull() != p) kept += p; kept }
-                        stroke = emptyList()
-                        edit.highlight(points)
-                    },
-                    onDragCancel = { stroke = emptyList() },
-                    onDrag = { change, _ -> change.consume(); if (stroke.size < 10_000) stroke = stroke + change.position },
-                )
-                else -> detectDragGestures(
-                    onDragStart = { at -> dragFrom = at; dragTo = at },
-                    onDragEnd = {
-                        val from = dragFrom?.let(fit::toFull)
-                        val to = dragTo?.let(fit::toFull)
-                        dragFrom = null
-                        dragTo = null
-                        if (from != null && to != null) when (tool) {
-                            ImageEdit.Tool.REDACT -> edit.redact(from.x, from.y, to.x, to.y)
-                            ImageEdit.Tool.BOX -> edit.box(from.x, from.y, to.x, to.y)
-                            ImageEdit.Tool.ARROW -> edit.arrow(from.x, from.y, to.x, to.y)
-                            else -> {}
-                        }
-                    },
-                    onDragCancel = { dragFrom = null; dragTo = null },
-                    onDrag = { change, _ -> change.consume(); dragTo = change.position },
-                )
-            }
+        fun corners(box: List<Float>) = listOf(box[0] to box[1], box[2] to box[1], box[2] to box[3], box[0] to box[3]).map { (x, y) -> fit.toScreen(x.toDouble(), y.toDouble()) }
+        val gestures = Modifier.pointerInput(fit) {
+            detectDragGestures(
+                onDragStart = { at ->
+                    val corners = corners(edit.cropBox ?: return@detectDragGestures)
+                    holding = corners.indexOfFirst { (it - at).getDistance() < handle }.takeIf { it >= 0 }
+                        ?: if (at.x in corners[0].x..corners[2].x && at.y in corners[0].y..corners[2].y) 4 else null
+                },
+                onDragEnd = { holding = null },
+                onDragCancel = { holding = null },
+                onDrag = { change, amount ->
+                    change.consume()
+                    val box = edit.cropBox ?: return@detectDragGestures
+                    val held = holding ?: return@detectDragGestures
+                    val at = fit.toFull(change.position)
+                    edit.cropBox = cropDragged(box, held, Offset(amount.x / fit.perFull, amount.y / fit.perFull), Offset(at.x.toFloat(), at.y.toFloat()),
+                        edit.size, edit.cropRatio)
+                },
+            )
         }
         Canvas(Modifier.fillMaxSize().then(gestures).semantics { contentDescription = edit.target.name }) {
             drawImage(image, dstOffset = IntOffset(fit.left.roundToInt(), fit.top.roundToInt()),
                 dstSize = IntSize(fit.width.roundToInt().coerceAtLeast(1), fit.height.roundToInt().coerceAtLeast(1)))
-            val colour = Color(ImageRender.argb(edit.colour))
-            val from = dragFrom
-            val to = dragTo
-            if (from != null && to != null) {
-                val topLeft = Offset(min(from.x, to.x), min(from.y, to.y))
-                val area = Size(abs(to.x - from.x), abs(to.y - from.y))
-                val width = edit.strokeWidth.toFloat() * fit.perFull
-                when (tool) {
-                    ImageEdit.Tool.REDACT -> drawRect(Color(ImageRender.argb(edit.redactColour)), topLeft, area)
-                    ImageEdit.Tool.BOX -> drawRect(colour, topLeft, area, style = Stroke(width.coerceAtLeast(1f)))
-                    ImageEdit.Tool.ARROW -> drawLine(colour, from, to, width.coerceAtLeast(1f), cap = StrokeCap.Round)
-                    else -> {}
-                }
-            }
-            if (stroke.isNotEmpty()) {
-                val path = Path().apply {
-                    moveTo(stroke[0].x, stroke[0].y)
-                    for (p in stroke.drop(1)) lineTo(p.x, p.y)
-                    if (stroke.size == 1) lineTo(stroke[0].x, stroke[0].y)
-                }
-                drawPath(path, colour, alpha = 0.4f, style = Stroke((edit.strokeWidth.toFloat() * fit.perFull).coerceAtLeast(1f), cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
             edit.cropBox?.let { box ->
-                val tl = fit.toScreen(box[0], box[1])
-                val br = fit.toScreen(box[2], box[3])
+                val (tl, tr, br, bl) = corners(box)
                 val shade = Color.Black.copy(alpha = 0.5f)
                 drawRect(shade, Offset(fit.left, fit.top), Size(fit.width, tl.y - fit.top))
                 drawRect(shade, Offset(fit.left, br.y), Size(fit.width, fit.top + fit.height - br.y))
                 drawRect(shade, Offset(fit.left, tl.y), Size(tl.x - fit.left, br.y - tl.y))
                 drawRect(shade, Offset(br.x, tl.y), Size(fit.left + fit.width - br.x, br.y - tl.y))
                 drawRect(Color.White, tl, Size(br.x - tl.x, br.y - tl.y), style = Stroke(2.dp.toPx()))
-                for (corner in listOf(tl, Offset(br.x, tl.y), br, Offset(tl.x, br.y))) drawCircle(Color.White, 8.dp.toPx(), corner)
+                for (corner in listOf(tl, tr, br, bl)) drawCircle(Color.White, 8.dp.toPx(), corner)
             }
         }
     }
@@ -1226,75 +1153,65 @@ private fun cropDragged(box: List<Float>, held: Int, by: Offset, at: Offset, siz
     return listOf(left, top, right, bottom)
 }
 
-/* The tools under the image: what the tool in use asks (ratios, colours), then the tools. */
+/*
+ * The one row under the image: the tools, or in their place what the selected mark or the chosen tool looks like, or the crop's
+ * ratios. The same height whatever is said or picked, so the image never moves under a finger; on a phone on its side there is
+ * one line over it, so the image keeps its room.
+ */
 @Composable
-private fun Tools(edit: ImageEdit) {
+private fun Tools(edit: ImageEdit, wide: Boolean) {
     val alpine = Alpine.colors
-    Column(Modifier.fillMaxWidth().background(alpine.surface).navigationBarsPadding()) {
-        // The same height whatever is said or picked, so the image never moves under a finger: the status line is always
-        // there (empty when there is nothing to say), and so is the row of the tool's options.
-        Note(edit.failure ?: edit.status ?: "", failed = edit.failure != null)
-        Box(Modifier.fillMaxWidth().height(52.dp), contentAlignment = Alignment.CenterStart) {
-            when (edit.tool) {
-                ImageEdit.Tool.CROP -> Row(Modifier.fillMaxWidth().padding(start = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
-                    // The ratios scroll; Cancel and Apply stay in reach.
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                        for ((label, ratio) in listOf(ImageEditorWords.FREE to null, ImageEditorWords.SQUARE to (1 to 1), "4:3" to (4 to 3), "3:2" to (3 to 2), "16:9" to (16 to 9))) {
-                            FilterChip(selected = edit.cropRatio == ratio, onClick = { edit.ratio(ratio) }, label = { Text(label) })
+    Box(Modifier.fillMaxWidth().background(alpine.surface).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
+        val low = androidx.compose.ui.platform.LocalWindowInfo.current.containerDpSize.height < 480.dp
+        Column {
+            val said = edit.failure ?: edit.status
+            if (!low || said != null) Note(said ?: "", failed = edit.failure != null)
+            Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
+                val marking = edit.marking
+                when {
+                    edit.cropping -> {
+                        // The ratios scroll; Cancel and Apply stay in reach.
+                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+                            for ((label, ratio) in listOf(ImageEditorWords.FREE to null, ImageEditorWords.SQUARE to (1 to 1), "4:3" to (4 to 3), "3:2" to (3 to 2), "16:9" to (16 to 9))) {
+                                FilterChip(selected = edit.cropRatio == ratio, onClick = { edit.ratio(ratio) }, label = { Text(label) })
+                            }
                         }
+                        TextButton(onClick = { edit.crop(false) }) { Text(EditorWords.CANCEL) }
+                        TextButton(onClick = edit::applyCrop) { Text(ImageEditorWords.APPLY) }
                     }
-                    TextButton(onClick = { edit.pick(null) }) { Text(EditorWords.CANCEL) }
-                    TextButton(onClick = edit::applyCrop) { Text(ImageEditorWords.APPLY) }
+                    marking?.settings != null -> MarkBar(marking, edit.unit, enabled = !edit.busy)
+                    else -> AllTools(edit, wide)
                 }
-                ImageEdit.Tool.REDACT -> Row(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                    for (colour in ImageEditing.REDACT_COLOURS) FilterChip(selected = edit.redactColour == colour, onClick = { edit.redactColour = colour },
-                        label = { Text(ImageEditorWords.colour(colour)) })
-                }
-                ImageEdit.Tool.ARROW, ImageEdit.Tool.BOX, ImageEdit.Tool.HIGHLIGHTER, ImageEdit.Tool.TEXT ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                        for (colour in ImageEditing.COLOURS) Swatch(colour, edit.colour == colour) { edit.colour = colour }
-                    }
-                null -> {}
             }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S2, vertical = AlpineSpace.S1)) {
-            val idle = !edit.busy
-            ToolButton(Icons.Outlined.Crop, ImageEditorWords.CROP, selected = edit.tool == ImageEdit.Tool.CROP, enabled = idle) { edit.pick(ImageEdit.Tool.CROP) }
-            ToolButton(Icons.AutoMirrored.Outlined.RotateLeft, ImageEditorWords.ROTATE_LEFT, enabled = idle) { edit.add(ImageEditOp.Rotate(3u)) }
-            ToolButton(Icons.AutoMirrored.Outlined.RotateRight, ImageEditorWords.ROTATE_RIGHT, enabled = idle) { edit.add(ImageEditOp.Rotate(1u)) }
-            ToolButton(Icons.Outlined.Flip, ImageEditorWords.FLIP_HORIZONTAL, enabled = idle) { edit.add(ImageEditOp.Flip(true)) }
-            ToolButton(Icons.Outlined.Flip, ImageEditorWords.FLIP_VERTICAL, enabled = idle, turned = true) { edit.add(ImageEditOp.Flip(false)) }
-            ToolButton(Icons.Outlined.PhotoSizeSelectLarge, ImageEditorWords.RESIZE, enabled = idle) { edit.openResize() }
-            ToolButton(Icons.Outlined.Rectangle, ImageEditorWords.REDACT, selected = edit.tool == ImageEdit.Tool.REDACT, enabled = idle) { edit.pick(ImageEdit.Tool.REDACT) }
-            ToolButton(Icons.Outlined.NorthEast, ImageEditorWords.ARROW, selected = edit.tool == ImageEdit.Tool.ARROW, enabled = idle) { edit.pick(ImageEdit.Tool.ARROW) }
-            ToolButton(Icons.Outlined.CropSquare, ImageEditorWords.BOX, selected = edit.tool == ImageEdit.Tool.BOX, enabled = idle) { edit.pick(ImageEdit.Tool.BOX) }
-            ToolButton(Icons.Outlined.Highlight, ImageEditorWords.HIGHLIGHTER, selected = edit.tool == ImageEdit.Tool.HIGHLIGHTER, enabled = idle) { edit.pick(ImageEdit.Tool.HIGHLIGHTER) }
-            ToolButton(Icons.Outlined.TextFields, ImageEditorWords.TEXT, selected = edit.tool == ImageEdit.Tool.TEXT, enabled = idle) { edit.pick(ImageEdit.Tool.TEXT) }
-        }
     }
 }
 
-/* One tool: its icon (a toggle for the tools that draw) and its name under it. */
-@Composable
-private fun ToolButton(icon: ImageVector, label: String, selected: Boolean = false, enabled: Boolean = true, turned: Boolean = false, onClick: () -> Unit) {
-    val alpine = Alpine.colors
-    Column(Modifier.width(76.dp).padding(vertical = AlpineSpace.S1), horizontalAlignment = Alignment.CenterHorizontally) {
-        FilledTonalIconToggleButton(checked = selected, onCheckedChange = { onClick() }, enabled = enabled, modifier = Modifier.size(44.dp)) {
-            Icon(icon, label, modifier = if (turned) Modifier.rotate(90f) else Modifier)
-        }
-        Text(label, style = MaterialTheme.typography.labelSmall, color = if (enabled) alpine.ink else alpine.inkMuted, maxLines = 2,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-    }
-}
+/* The turns, the flips and Resize, in the row or in the menu (More). */
+private fun shapes(edit: ImageEdit) = listOf<Triple<ImageVector, String, () -> Unit>>(
+    Triple(Icons.AutoMirrored.Outlined.RotateLeft, ImageEditorWords.ROTATE_LEFT) { edit.add(ImageEditOp.Rotate(3u)) },
+    Triple(Icons.AutoMirrored.Outlined.RotateRight, ImageEditorWords.ROTATE_RIGHT) { edit.add(ImageEditOp.Rotate(1u)) },
+    Triple(Icons.Outlined.Flip, ImageEditorWords.FLIP_HORIZONTAL) { edit.add(ImageEditOp.Flip(true)) },
+    Triple(Icons.Outlined.Flip, ImageEditorWords.FLIP_VERTICAL) { edit.add(ImageEditOp.Flip(false)) },
+    Triple(Icons.Outlined.PhotoSizeSelectLarge, ImageEditorWords.RESIZE) { edit.openResize() },
+)
 
-/* A colour to draw in: a round swatch, ringed when chosen. */
+private fun turned(label: String) = if (label == ImageEditorWords.FLIP_VERTICAL) Modifier.rotate(90f) else Modifier
+
+/* Every tool as an icon, where there is room for all. */
 @Composable
-private fun Swatch(colour: EditColour, chosen: Boolean, onClick: () -> Unit) {
-    val alpine = Alpine.colors
-    Box(Modifier.size(44.dp).clickable(onClick = onClick).semantics { contentDescription = ImageEditorWords.colour(colour) }, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(32.dp).background(Color(ImageRender.argb(colour)), CircleShape)
-            .border(if (chosen) 3.dp else 1.dp, if (chosen) alpine.primary else alpine.divider, CircleShape))
-    }
+private fun androidx.compose.foundation.layout.RowScope.AllTools(edit: ImageEdit, wide: Boolean) {
+    val idle = !edit.busy
+    BarIcon(Icons.Outlined.Crop, ImageEditorWords.CROP, idle) { edit.crop(true) }
+    if (wide) for ((icon, label, act) in shapes(edit)) BarIcon(label, idle, act) { Icon(icon, label, turned(label)) }
+    Spacer(Modifier.weight(1f))
+    for ((icon, label, tool) in listOf(
+        Triple(Icons.Filled.Rectangle, ImageEditorWords.REDACT, ImageMarking.Tool.REDACT),
+        Triple(Icons.Outlined.NorthEast, ImageEditorWords.ARROW, ImageMarking.Tool.ARROW),
+        Triple(Icons.Outlined.CropSquare, ImageEditorWords.BOX, ImageMarking.Tool.BOX),
+        Triple(Icons.Outlined.BorderColor, ImageEditorWords.HIGHLIGHTER, ImageMarking.Tool.HIGHLIGHTER),
+        Triple(Icons.Outlined.TextFields, ImageEditorWords.TEXT, ImageMarking.Tool.TEXT),
+    )) BarIcon(icon, label, idle) { edit.marking?.choose(tool) }
 }
 
 @Composable
@@ -1302,27 +1219,6 @@ private fun Note(text: String, failed: Boolean = false) {
     val alpine = Alpine.colors
     Text(text, style = MaterialTheme.typography.bodySmall, color = if (failed) alpine.danger else alpine.inkMuted,
         modifier = Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S1))
-}
-
-/* The text to place where the person tapped: one field, Add. */
-@Composable
-private fun TextDialog(edit: ImageEdit) {
-    val words = edit.textDraft
-    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(focus) { focus.requestFocus() }
-    AlertDialog(
-        onDismissRequest = edit::cancelText,
-        title = { Text(ImageEditorWords.TEXT) },
-        text = {
-            // No suggestions and no keyboard learning, as the text editor's fields: what is written on a photo stays out of it.
-            EditorInput {
-                OutlinedTextField(words, { edit.textDraft = it.take(500) }, label = { Text(ImageEditorWords.TEXT) }, singleLine = true,
-                    modifier = Modifier.focusRequester(focus))
-            }
-        },
-        confirmButton = { TextButton(enabled = words.isNotBlank(), onClick = { edit.text(words) }) { Text(ImageEditorWords.ADD) } },
-        dismissButton = { TextButton(onClick = edit::cancelText) { Text(EditorWords.CANCEL) } },
-    )
 }
 
 /* Width and height in pixels, proportions kept, never larger than the image is now. */

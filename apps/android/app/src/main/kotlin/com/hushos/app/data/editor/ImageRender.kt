@@ -2,7 +2,6 @@ package com.hushos.app.data.editor
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -14,13 +13,14 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import com.hushos.app.data.transfers.ImageConvert
 import com.hushos.app.data.transfers.ImagesPdf
-import com.hushos.core.EditColour
 import com.hushos.core.ImageEditOp
 import com.hushos.core.ImageFormat
 import com.hushos.core.imageAddExif
 import com.hushos.core.imageEditExif
-import com.hushos.core.imageEditRgb
+import com.hushos.core.MarkMap
+import com.hushos.core.TextInk
 import com.hushos.core.imageEditSize
+import com.hushos.core.imageMarkUpright
 import java.nio.ByteBuffer
 import kotlin.math.atan2
 import kotlin.math.ceil
@@ -145,13 +145,10 @@ object ImageRender {
         return out
     }
 
-    /* The colour as every client draws it, in sRGB: Canvas converts it to the image's colour space. */
-    fun argb(colour: EditColour): Int {
-        val rgb = imageEditRgb(colour)
-        return Color.rgb(rgb[0].toInt() and 255, rgb[1].toInt() and 255, rgb[2].toInt() and 255)
-    }
+    /* 0xRRGGBB as every client draws it, in sRGB and opaque: Canvas converts it to the image's colour space. */
+    fun argb(colour: UInt): Int = (0xFF000000u or colour).toInt()
 
-    private fun stroked(colour: EditColour, width: Float, round: Boolean) = Paint().apply {
+    private fun stroked(colour: UInt, width: Float, round: Boolean) = Paint().apply {
         isAntiAlias = true
         style = Paint.Style.STROKE
         strokeWidth = width
@@ -160,14 +157,120 @@ object ImageRender {
         strokeJoin = if (round) Paint.Join.ROUND else Paint.Join.MITER
     }
 
-    /* The bold sans-serif text is drawn in, and where its baseline sits below the em box's top for a `size` px text. */
-    private val bold: Typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    /* The bold sans-serif text is drawn in, on screen and in the save, spaced the same at every size. */
+    val bold: Typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
 
+    private fun letters(size: Float) = Paint().apply {
+        isAntiAlias = true
+        isSubpixelText = true
+        isLinearText = true
+        typeface = bold
+        textSize = size
+    }
+
+    /* Where a line's baseline sits below its em box's top: the ascent's share of `size`. */
     fun baseline(size: Float): Float {
-        val paint = Paint().apply { typeface = bold; textSize = size }
-        val metrics = paint.fontMetrics
-        // The em box spans the ascent and descent in proportion: its top is the ascent's share of `size` above the baseline.
+        val metrics = letters(size).fontMetrics
         return size * (-metrics.ascent / (metrics.descent - metrics.ascent))
+    }
+
+    /* The widest line of a text, in its own pixels. */
+    fun textWidth(op: ImageEditOp.Text): Double {
+        val paint = letters(op.size.toFloat())
+        return op.text.split('\n').maxOf { paint.measureText(it).toDouble() }
+    }
+
+    /*
+     * Where a text's letters are, in its own upright pixels from its corner: its lines' widths, and what their glyphs draw past
+     * them (accents, colour glyphs, letters that run left).
+     */
+    fun ink(op: ImageEditOp.Text): TextInk {
+        val paint = letters(op.size.toFloat())
+        val first = baseline(op.size.toFloat())
+        val ink = RectF(0f, 0f, 0f, op.size.toFloat())
+        op.text.split('\n').forEachIndexed { at, line ->
+            val bounds = Rect()
+            paint.getTextBounds(line, 0, line.length, bounds)
+            val base = first + (at * op.size.toDouble() * ImageEditing.LINE_HEIGHT).toFloat()
+            ink.union(0f, base)
+            ink.union(paint.measureText(line), base)
+            if (!bounds.isEmpty) ink.union(bounds.left.toFloat(), base + bounds.top, bounds.right.toFloat(), base + bounds.bottom)
+        }
+        return TextInk(ink.left.toDouble(), ink.top.toDouble(), ink.right.toDouble(), ink.bottom.toDouble())
+    }
+
+    fun matrix(map: MarkMap): Matrix = Matrix().apply {
+        setValues(floatArrayOf(map.a.toFloat(), map.c.toFloat(), map.e.toFloat(), map.b.toFloat(), map.d.toFloat(), map.f.toFloat(), 0f, 0f, 1f))
+    }
+
+    /*
+     * A mark drawn on a canvas whose units are the pixels of the image it is on: the save's, the screen copy's and, while a
+     * finger moves it, the screen itself, so it looks the same in all of them. A redaction here is only the screen's: in the
+     * image it replaces whole pixels (`apply`).
+     */
+    fun draw(op: ImageEditOp, canvas: Canvas) {
+        val kept = canvas.save()
+        canvas.concat(matrix(imageMarkUpright(op)))
+        when (op) {
+            is ImageEditOp.Redact -> canvas.drawRect(op.left.toFloat(), op.top.toFloat(), (op.left + op.width).toFloat(), (op.top + op.height).toFloat(),
+                Paint().apply { color = argb(op.colour); isAntiAlias = true })
+            // The stroke centred on the rectangle's edges, square corners.
+            is ImageEditOp.Box -> canvas.drawRect(op.left.toFloat(), op.top.toFloat(), (op.left + op.width.toInt()).toFloat(), (op.top + op.height.toInt()).toFloat(),
+                stroked(op.colour, op.stroke.toFloat(), round = false))
+            is ImageEditOp.Arrow -> {
+                // Two wings at the tip, each 4 x stroke long at 28 degrees either side of the shaft, pointing back.
+                val (x2, y2) = op.x2.toDouble() to op.y2.toDouble()
+                val wing = 4.0 * op.stroke.toDouble()
+                val angle = atan2(y2 - op.y1, x2 - op.x1)
+                val spread = Math.toRadians(28.0)
+                canvas.drawPath(Path().apply {
+                    moveTo(op.x1.toFloat(), op.y1.toFloat())
+                    lineTo(x2.toFloat(), y2.toFloat())
+                    moveTo((x2 - wing * cos(angle - spread)).toFloat(), (y2 - wing * sin(angle - spread)).toFloat())
+                    lineTo(x2.toFloat(), y2.toFloat())
+                    lineTo((x2 - wing * cos(angle + spread)).toFloat(), (y2 - wing * sin(angle + spread)).toFloat())
+                }, stroked(op.colour, op.stroke.toFloat(), round = true))
+            }
+            is ImageEditOp.Highlight -> {
+                val width = op.stroke.toFloat()
+                val path = Path()
+                op.points.forEachIndexed { at, point -> if (at == 0) path.moveTo(point.x.toFloat(), point.y.toFloat()) else path.lineTo(point.x.toFloat(), point.y.toFloat()) }
+                // One point: a dot (a round cap on a line of no length).
+                if (op.points.size == 1) path.lineTo(op.points[0].x.toFloat(), op.points[0].y.toFloat())
+                // The stroke at full strength in a layer of its own, then that layer at 40 % over the image: where the
+                // stroke crosses itself it never doubles.
+                val bounds = RectF().also { path.computeBounds(it, true) }
+                bounds.inset(-width, -width)
+                val layer = canvas.saveLayerAlpha(bounds, HIGHLIGHT_ALPHA)
+                canvas.drawPath(path, stroked(op.colour, width, round = true))
+                canvas.restoreToCount(layer)
+            }
+            is ImageEditOp.Text -> {
+                val paint = letters(op.size.toFloat()).apply { color = argb(op.colour) }
+                val first = op.y + baseline(op.size.toFloat())
+                op.text.split('\n').forEachIndexed { at, line ->
+                    canvas.drawText(line, op.x.toFloat(), first + (at * op.size.toDouble() * ImageEditing.LINE_HEIGHT).toFloat(), paint)
+                }
+            }
+            else -> {}
+        }
+        canvas.restoreToCount(kept)
+    }
+
+    /* The picture as two layers round one mark: what is under it and what is over it (null with nothing), the mark on neither. */
+    class Layers(val below: Bitmap, val above: Bitmap?)
+
+    /*
+     * `base` (the screen's copy, never drawn on) with `operations` as the layers under and over the one at `index`, so it can be
+     * moved between them at the finger's speed and keep its place in the order.
+     */
+    fun layers(base: Bitmap, scale: Scale, operations: List<ImageEditOp>, index: Int, check: () -> Unit = {}): Layers {
+        val (under, here) = apply(base.copy(Bitmap.Config.ARGB_8888, true), operations.take(index), scale, check)
+        val rest = operations.drop(index + 1)
+        val clear = if (rest.any { it.isMark }) Bitmap.createBitmap(under.width, under.height, Bitmap.Config.ARGB_8888, true,
+            under.colorSpace ?: android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)) else null
+        val below = apply(under, rest.filter { !it.isMark }, here, check).first
+        return Layers(below, clear?.let { apply(it, rest, here, check).first })
     }
 
     /*
@@ -224,7 +327,14 @@ object ImageRender {
                     if (width != bitmap.width || height != bitmap.height) bitmap = resized(bitmap, width, height, check)
                     s = Scale(bitmap.width.toDouble() / op.width.toDouble(), bitmap.height.toDouble() / op.height.toDouble())
                 }
-                is ImageEditOp.Redact -> {
+                is ImageEditOp.Redact -> if (s.x != 1.0 || s.y != 1.0) {
+                    // On a smaller copy, exactly as large as it is: rounded out, a narrow one would look whole after a resize that
+                    // leaves little of it in the file.
+                    Canvas(bitmap).run {
+                        scale(s.x.toFloat(), s.y.toFloat())
+                        draw(op, this)
+                    }
+                } else {
                     val left = floor(op.left.toDouble() * s.x).toInt().coerceIn(0, bitmap.width)
                     val top = floor(op.top.toDouble() * s.y).toInt().coerceIn(0, bitmap.height)
                     val right = ceil((op.left + op.width).toDouble() * s.x).toInt().coerceIn(left, bitmap.width)
@@ -238,62 +348,11 @@ object ImageRender {
                     }
                     Canvas(bitmap).drawRect(Rect(left, top, right, bottom), fill)
                 }
-                is ImageEditOp.Box -> {
-                    // The stroke centred on the rectangle's edges, square corners.
-                    val paint = stroked(op.colour, (op.stroke.toDouble() * s.mean).toFloat(), round = false)
-                    Canvas(bitmap).drawRect(
-                        (op.left * s.x).toFloat(), (op.top * s.y).toFloat(),
-                        ((op.left + op.width.toInt()) * s.x).toFloat(), ((op.top + op.height.toInt()) * s.y).toFloat(), paint,
-                    )
-                }
-                is ImageEditOp.Arrow -> {
-                    val paint = stroked(op.colour, (op.stroke.toDouble() * s.mean).toFloat(), round = true)
-                    val (x1, y1) = op.x1 * s.x to op.y1 * s.y
-                    val (x2, y2) = op.x2 * s.x to op.y2 * s.y
-                    // Two wings at the tip, each max(12, 4 x stroke) long at 28 degrees either side of the shaft, pointing back.
-                    val wing = max(12.0, 4.0 * op.stroke.toDouble()) * s.mean
-                    val angle = atan2(y2 - y1, x2 - x1)
-                    val spread = Math.toRadians(28.0)
-                    val path = Path().apply {
-                        moveTo(x1.toFloat(), y1.toFloat())
-                        lineTo(x2.toFloat(), y2.toFloat())
-                        moveTo((x2 - wing * cos(angle - spread)).toFloat(), (y2 - wing * sin(angle - spread)).toFloat())
-                        lineTo(x2.toFloat(), y2.toFloat())
-                        lineTo((x2 - wing * cos(angle + spread)).toFloat(), (y2 - wing * sin(angle + spread)).toFloat())
+                is ImageEditOp.Box, is ImageEditOp.Arrow, is ImageEditOp.Highlight, is ImageEditOp.Text ->
+                    Canvas(bitmap).run {
+                        scale(s.x.toFloat(), s.y.toFloat())
+                        draw(op, this)
                     }
-                    Canvas(bitmap).drawPath(path, paint)
-                }
-                is ImageEditOp.Highlight -> {
-                    val width = (op.stroke.toDouble() * s.mean).toFloat()
-                    val paint = stroked(op.colour, width, round = true)
-                    val path = Path()
-                    op.points.forEachIndexed { at, point ->
-                        val (x, y) = (point.x * s.x).toFloat() to (point.y * s.y).toFloat()
-                        if (at == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                    }
-                    // One point: a dot (a round cap on a line of no length).
-                    if (op.points.size == 1) path.lineTo((op.points[0].x * s.x).toFloat(), (op.points[0].y * s.y).toFloat())
-                    // The stroke at full strength in a layer of its own, then that layer at 40 % over the image: where the
-                    // stroke crosses itself it never doubles.
-                    val bounds = RectF().also { path.computeBounds(it, true) }
-                    bounds.inset(-width, -width)
-                    if (bounds.intersect(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat())) {
-                        val canvas = Canvas(bitmap)
-                        val layer = canvas.saveLayerAlpha(bounds, HIGHLIGHT_ALPHA)
-                        canvas.drawPath(path, paint)
-                        canvas.restoreToCount(layer)
-                    }
-                }
-                is ImageEditOp.Text -> {
-                    val size = (op.size.toDouble() * s.mean).toFloat()
-                    val paint = Paint().apply {
-                        isAntiAlias = true
-                        typeface = bold
-                        textSize = size
-                        color = argb(op.colour)
-                    }
-                    Canvas(bitmap).drawText(op.text, (op.x * s.x).toFloat(), (op.y * s.y).toFloat() + baseline(size), paint)
-                }
             }
         }
         return bitmap to s

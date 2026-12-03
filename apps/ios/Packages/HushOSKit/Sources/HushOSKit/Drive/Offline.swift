@@ -481,52 +481,108 @@ extension Vault {
         guard try gate.perform({ Offline.remember(item, folder: folder) }) else { throw Offline.notRecorded }
     }
 
-    /* Every file in a folder and its subfolders, not in the trash: what keeping the folder keeps. */
-    public func filesUnder(_ folderId: String) async throws -> [Opened] {
-        var files: [Opened] = []
-        var queue = [folderId]
-        var seen: Set<String> = []
-        while let id = queue.first {
-            queue.removeFirst()
-            guard seen.insert(id).inserted else { continue }
-            for child in try await children(of: id) where child.node.trashedAt == nil {
-                if child.isFolder { queue.append(child.id) } else if child.node.currentVersion != nil { files.append(child) }
-            }
-        }
-        return files
+    /* What keeping a folder keeps: every file in it and its subfolders, not in the trash, and what in them doesn't open here. */
+    public struct FolderFiles: Sendable {
+        public var files: [Opened] = []
+        public var unreadable: [UnreadableItem] = []
+        /* The folders whose listings were read whole, lowercased. */
+        var listed: Set<String> = []
+        /* A folder inside couldn't be read: what isn't found may be in it. */
+        var partial = false
     }
 
-    /* Brings the named kept files up to their current version (replaced elsewhere: fetched again; trashed: forgotten); returns the ids that failed. */
+    public func filesUnder(_ folderId: String) async throws -> FolderFiles {
+        var found = FolderFiles()
+        var queue = [folderId]
+        while let id = queue.first {
+            queue.removeFirst()
+            guard !found.listed.contains(id.lowercased()) else { continue }
+            let contents: FolderContents
+            // One inside that went since it was listed takes what is in it, never the folder it was in.
+            do { contents = try await self.contents(of: id) } catch DriveAPIError.notFound where id != folderId {
+                found.partial = true
+                continue
+            }
+            found.listed.insert(id.lowercased())
+            found.unreadable += contents.unreadable
+            if contents.unreadable.contains(where: \.isFolder) { found.partial = true }
+            for child in contents.items where child.node.trashedAt == nil {
+                if child.isFolder { queue.append(child.id) } else if child.node.currentVersion != nil { found.files.append(child) }
+            }
+        }
+        return found
+    }
+
     /*
-     * Brings kept copies up to the current version; returns the ones that could not be, with why.
-     * A file gone from this account's drive loses its copy: trashed, or purged and so missing from
-     * a catalogue the server sent this session (its tombstone went by once, then nothing names it).
-     * A file kept out of a share this session has not opened is left alone until it is.
+     * The files kept with `folder` that left it, by the walk just made of it. Not among its files is an answer only when every
+     * folder inside was read. Otherwise it may be in the one that wasn't, wherever it was before: it goes only once the
+     * server says it is gone, or lists it now in a folder outside.
+     */
+    public func leftKept(_ folder: Offline.KeptFolder, _ found: FolderFiles) async -> [Offline.KeptID] {
+        let files = Set(found.files.map { $0.id.lowercased() }).union(found.unreadable.map(\.id.nodeId))
+        var left: [Offline.KeptID] = []
+        for entry in Offline.entries(of: folder) where !files.contains(entry.id.lowercased()) {
+            let ref = NodeRef(workspaceId: entry.workspaceId ?? folder.workspaceId, nodeId: entry.id)
+            if !found.partial { left.append(entry.keptID); continue }
+            if await isGone(ref) { left.append(entry.keptID) } else if await isOutside(ref, folder.id) { left.append(entry.keptID) }
+        }
+        return left
+    }
+
+    /* Whether the server lists this item, now, in a folder that is neither `kept` nor inside it. */
+    private func isOutside(_ ref: NodeRef, _ kept: String) async -> Bool {
+        guard let parent = (opened[ref]?.node ?? catalogueClosed[ref])?.parentId, parent.lowercased() != kept.lowercased(),
+              let now = try? await listChildren(of: parent, in: ref.workspaceId), now.children.contains(where: { $0.ref == ref }) else { return false }
+        return !(now.ancestors + [now.folder]).contains { $0.id.lowercased() == kept.lowercased() }
+    }
+
+    /*
+     * Whether the server says this very item is gone: its row in the trash, its tombstone, or a 404 for it by itself, asked of
+     * the drive it is in. A row that doesn't open says nothing of the kind, and neither does no answer.
+     */
+    private func isGone(_ ref: NodeRef) async -> Bool {
+        let own = ref.workspaceId == workspace?.workspaceId.lowercased()
+        if let row = opened[ref]?.node ?? catalogueClosed[ref] {
+            if row.trashedAt != nil { return true }
+            // This drive's rows follow its feed; a share's are only as it was last listed, so its server is asked.
+            if own { return false }
+        }
+        if own, cataloguePurged.contains(ref.nodeId) { return true }
+        do { _ = try await api.versions(of: ref.nodeId, workspaceId: ref.workspaceId) } catch DriveAPIError.notFound, DriveAPIError.trashed { return true } catch {}
+        return false
+    }
+
+    /*
+     * Brings kept copies up to the current version (replaced elsewhere: fetched again); returns the ones
+     * that could not be, with why. A copy goes only on the server's answer about its own file: a trashed
+     * row, its tombstone, or a 404 for it (`isGone`; a tombstone goes by once, then nothing names the
+     * file). One whose row doesn't open keeps the copy made while it did. A file kept out of a share
+     * this session has not opened is left alone until it is.
      */
     public func refreshOffline(_ ids: Set<String>, progress: @Sendable @escaping (String, Double) -> Void = { _, _ in }) async -> [String: Error] {
         var failed: [String: Error] = [:]
         let own = try? await workspaceId()
         // A family's copies follow their folder's own feed (Vault.followKept), never this account's.
         for entry in Offline.entries() where entry.groupId == nil && ids.contains(entry.id) {
-            // Entries from before the workspace was recorded count as this drive's: kept shares were rare, and a copy
-            // wrongly dropped comes down again, while one of a purged file would stay readable here for good.
-            let mine = own != nil && (entry.workspaceId ?? own) == own
+            // Its own row, in the drive it was kept from: another drive's of the same id says nothing about it. An entry from before
+            // the drive was recorded is whichever one's row this process holds, or this drive's once its feed has named it.
+            let at: NodeRef
+            if let workspace = entry.workspaceId { at = NodeRef(workspaceId: workspace, nodeId: entry.id) }
+            else if let held = opened.ref(for: entry.id) { at = held }
+            else if let own, case let ref = NodeRef(workspaceId: own, nodeId: entry.id), catalogueClosed[ref] != nil || cataloguePurged.contains(ref.nodeId) { at = ref }
+            // Not known to be this drive's: its 404 would be a share's file's too, so nothing is asked and the copy stays.
+            else { continue }
             let item: Opened
-            if let known = opened[entry.id] {
+            if let known = opened[at] {
                 item = known
-            } else if !mine {
-                // Only this drive's answers are proof: a share's folder asked for under this account's workspace is a 404 too.
+            } else if at.workspaceId != own?.lowercased() {
+                // Only this drive's answers are proof: a share this session hasn't opened is left alone until it is.
                 continue
+            } else if let found = try? await resolve(entry.id), found.ref == at {
+                item = found
             } else {
-                do {
-                    item = try await resolve(entry.id)
-                } catch DriveAPIError.notFound {
-                    Offline.forget(entry.keptID)
-                    continue
-                } catch {
-                    if cataloguePulled { Offline.forget(entry.keptID) }
-                    continue
-                }
+                if await isGone(at) { Offline.forget(entry.keptID) }
+                continue
             }
             Offline.recordWorkspace(item)
             if item.isFolder || item.node.trashedAt != nil { Offline.forget(entry.keptID); continue }

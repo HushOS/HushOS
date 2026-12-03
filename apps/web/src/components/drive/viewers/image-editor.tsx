@@ -1,24 +1,9 @@
 import type { DriveNode } from '@hushos/drive/client';
 import type { FileReader } from '@hushos/drive/downloads';
-import { useFormatForDisplay, useHotkey } from '@tanstack/react-hotkeys';
+import { useFormatForDisplay, useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useBlocker } from '@tanstack/react-router';
-import {
-    CropIcon,
-    FlipHorizontal2Icon,
-    FlipVertical2Icon,
-    HighlighterIcon,
-    MoveUpRightIcon,
-    Redo2Icon,
-    RotateCcwIcon,
-    RotateCwIcon,
-    SaveIcon,
-    ScalingIcon,
-    SquareIcon,
-    SquareSquareIcon,
-    TypeIcon,
-    Undo2Icon,
-} from 'lucide-react';
+import { SaveIcon, Trash2Icon } from 'lucide-react';
 import {
     useCallback,
     useEffect,
@@ -26,13 +11,27 @@ import {
     useMemo,
     useRef,
     useState,
-    type PointerEvent as ReactPointerEvent,
+    type KeyboardEvent as ReactKeyboardEvent,
     type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { cn } from 'cn';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
 import { ImageEditorMore } from '@/components/drive/viewers/image-editor-more';
+import {
+    ColourButton,
+    MarkContextMenu,
+    MarkMenu,
+    markWords,
+    SizeButton,
+} from '@/components/drive/viewers/image-mark-options';
+import { ImageStage, type StageTool as Tool } from '@/components/drive/viewers/image-stage';
+import {
+    ImageTools,
+    toolWords,
+    useRoomForTools,
+    type ToolAct,
+} from '@/components/drive/viewers/image-tools';
 import { Notice, Opening } from '@/components/drive/viewers/viewer-parts';
 import { Spinner } from '@/components/shared/motion';
 import {
@@ -81,17 +80,35 @@ import {
 import { Deciding } from '@/lib/images/deciding';
 import { IMAGE_EDIT_MAX_BYTES } from '@/lib/images/editable';
 import {
-    canRecord,
-    defaultStroke,
-    defaultTextSize,
+    changeList,
+    listFits,
+    redoList,
+    replaced,
+    startHistory,
+    stillSelected,
+    undoList,
+    type EditHistory,
+} from '@/lib/images/edit-history';
+import {
+    copyMark,
+    isMark,
+    joined,
+    markPlace,
+    markSizes,
+    nudgeMark,
+    reorderMark,
+    sameOps,
+    turnMark,
+    upright,
+    type Mark,
+    type MarkMap,
+    type MarkOrder,
+} from '@/lib/images/edit-marks';
+import {
     EDIT_MAX_OPERATIONS,
-    EDIT_COLOURS,
-    EDIT_MAX_POINTS,
-    EDIT_MAX_TEXT,
-    EDIT_RGB,
     editedName,
     editSize,
-    type EditColour,
+    heldText,
     type EditOp,
     type Rect,
     type Size,
@@ -118,10 +135,11 @@ import {
 import {
     CROP_RATIOS,
     cropOffset,
-    drawScreen,
     fitRatio,
     orientedRatio,
     snapCrop,
+    textInk,
+    textWidth,
 } from '@/lib/images/edit-screen';
 import type { ConvertFormat } from '@/lib/images/limits';
 import type { EditOpenSummary } from '@/lib/images/protocol';
@@ -164,34 +182,11 @@ export const imageEditorWords = {
     failed: 'This file couldn’t be opened for editing.',
     movedAway: 'This file was moved or deleted, so it can’t be opened here.',
     tryAgain: 'Try again',
-    crop: 'Crop',
-    rotateLeft: 'Rotate left',
-    rotateRight: 'Rotate right',
-    flipHorizontal: 'Flip horizontally',
-    flipVertical: 'Flip vertically',
-    resize: 'Resize',
-    redact: 'Redact',
-    arrow: 'Arrow',
-    box: 'Box',
-    highlighter: 'Highlighter',
-    text: 'Text',
-    undo: 'Undo',
-    redo: 'Redo',
-    colour: 'Colour',
     apply: 'Apply',
     cancel: 'Cancel',
-    add: 'Add',
     width: 'Width',
     height: 'Height',
     resizeTitle: 'Resize image',
-    textTitle: 'Add text',
-    colours: {
-        red: 'Red',
-        yellow: 'Yellow',
-        blue: 'Blue',
-        black: 'Black',
-        white: 'White',
-    } as Record<EditColour, string>,
     redactedTitle: 'Save the redacted image',
     redactedText:
         'A new version would keep the unredacted original in this file’s history, where anyone who can open the file can see it.',
@@ -229,8 +224,6 @@ export const imageEditorWords = {
         'This edit has 1,000 changes, the most one can hold. Save it, then close and reopen the image to go on.',
 };
 
-type Tool = 'none' | 'crop' | 'redact' | 'arrow' | 'box' | 'highlight' | 'text';
-
 type Phase =
     | { kind: 'loading'; progress: ReadProgress | null }
     | { kind: 'failed'; message: string; retry: boolean }
@@ -245,9 +238,17 @@ type Opened = {
 };
 
 /* What a save renders: the recorded operations, and whether the photo's details go. */
-type Edit = { ops: EditOp[]; removeDetails: boolean };
+type Edit = { ops: readonly EditOp[]; removeDetails: boolean };
 /* An opened image as it is: no operation, its details kept. */
 const UNEDITED: Edit = { ops: [], removeDetails: false };
+
+/* The arrow keys, and the way each moves the selected mark on the picture. */
+const ARROWS: Record<string, readonly [number, number]> = {
+    ArrowLeft: [-1, 0],
+    ArrowRight: [1, 0],
+    ArrowUp: [0, -1],
+    ArrowDown: [0, 1],
+};
 
 type SessionToken = { opening: number; account: number };
 type GuardRef = { readonly current: EditGuard };
@@ -269,8 +270,35 @@ function saveFailure(error: unknown) {
     return driveError(error);
 }
 
-const sameOps = (a: readonly EditOp[], b: readonly EditOp[]) =>
-    a.length === b.length && a.every((op, i) => op === b[i]);
+/* What the next mark of each tool is drawn with: its colour, and how many times the usual size (markSizes). */
+type Look = { colour: number; times: number };
+const LOOKS: Record<Mark['op'], Look> = {
+    redact: { colour: 0x000000, times: 1 },
+    arrow: { colour: 0xe53935, times: 1 },
+    box: { colour: 0xe53935, times: 1 },
+    highlight: { colour: 0xffd60a, times: 1 },
+    text: { colour: 0xe53935, times: 1 },
+};
+
+/* A text being typed on the picture: the list without it, its place there, and whether it was already one. */
+type Typing = {
+    op: Extract<EditOp, { op: 'text' }>;
+    index: number;
+    existing: boolean;
+    map: MarkMap;
+};
+
+const sameEdit = (a: Edit, b: Edit) => a.removeDetails === b.removeDetails && sameOps(a.ops, b.ops);
+
+/* The list with the text as typed so far in its place; none kept while it is blank. */
+function withTyped(ops: readonly EditOp[], typing: Typing | null) {
+    if (!typing) return ops;
+    // Line breaks after the last word hold nothing, and a blank text is none at all.
+    const text = typing.op.text.replace(/\n+$/, '');
+    const op = text.trim() ? { ...typing.op, text } : null;
+    if (typing.existing) return replaced(ops, typing.index, op);
+    return op ? [...ops, op] : ops;
+}
 
 const MIME: Record<ConvertFormat, string> = {
     jpeg: 'image/jpeg',
@@ -322,22 +350,25 @@ export function ImageEditor({
     const opening = useRef(0);
     const target = useRef<EditTarget>(openedTarget(node));
 
-    /* The recorded operations, what Redo brings back, and the edit as last saved. */
-    const [ops, setOps] = useState<EditOp[]>([]);
-    const [redo, setRedo] = useState<EditOp[]>([]);
+    /* The recorded operations with Undo and Redo, and the edit as last saved. */
+    const [history, setHistory] = useState(startHistory);
+    const historyNow = useRef<EditHistory>(history);
+    /* The text being typed on the picture: part of what is shown, saved and guarded, not yet a step. */
+    const [typing, setTyping] = useState<Typing | null>(null);
+    const typingNow = useRef<Typing | null>(null);
+    const composing = useRef(false);
+    const [selected, setSelected] = useState<number | null>(null);
+    const selectedNow = useRef<number | null>(null);
+    const ops = useMemo(() => withTyped(history.ops, typing), [history, typing]);
     const [removeDetails, setRemoveDetails] = useState(false);
     const [saved, setSaved] = useState(UNEDITED);
-    const opsNow = useRef<EditOp[]>([]);
-    useEffect(() => {
-        opsNow.current = ops;
-    }, [ops]);
     /* How many saves this session has made: a HEIC's first one makes its JPEG. */
     const [saveCount, setSaveCount] = useState(0);
     /* The versions of the file being written that this session knows, for what a save leaves behind it. */
     const known = useRef<Known>(knownOpened(null, UNREAD));
     /* Whether the file being written has a video beside its picture: the photo opened may, a new file saved from it never. */
     const [motion, setMotion] = useState(false);
-    const dirty = !sameOps(ops, saved.ops) || removeDetails !== saved.removeDetails;
+    const dirty = !sameEdit({ ops, removeDetails }, saved);
     const dirtyNow = useRef(false);
     useEffect(() => {
         dirtyNow.current = dirty;
@@ -350,19 +381,14 @@ export function ImageEditor({
         toolNow.current = tool;
     }, [tool]);
     const applyCropNow = useRef(() => {});
-    const [colours, setColours] = useState<
-        Record<'arrow' | 'box' | 'highlight' | 'text', EditColour>
-    >({
-        arrow: 'red',
-        box: 'red',
-        highlight: 'yellow',
-        text: 'red',
-    });
-    const [redactColour, setRedactColour] = useState<'black' | 'white'>('black');
+    const [looks, setLooks] = useState(LOOKS);
     const [cropBox, setCropBox] = useState<Rect | null>(null);
     const [cropRatio, setCropRatio] = useState<number | null>(null);
     const [resizing, setResizing] = useState<{ width: string; height: string } | null>(null);
-    const [texting, setTexting] = useState<{ x: number; y: number; text: string } | null>(null);
+    /* The editor's own part of the page, where the arrow keys, Delete and the rest act on the selected mark. */
+    const root = useRef<HTMLDivElement>(null);
+    const unit = useRef(1);
+    const settleDrag = useRef(() => {});
 
     const [saving, setSaving] = useState(false);
     const savingNow = useRef(false);
@@ -391,21 +417,36 @@ export function ImageEditor({
         edit: Edit;
     } | null>(null);
     const [confirmTheirs, setConfirmTheirs] = useState(false);
+    /*
+     * Whether the edit is held: a save of it is asked about or on its way, or someone else's version is being
+     * chosen over. Nothing changes it then, by hand, key or menu: what is asked is about it as it is.
+     */
+    const asking = question !== null || confirming !== null || stale !== null || confirmTheirs;
+    const askingNow = useRef(false);
+    useLayoutEffect(() => {
+        askingNow.current = asking;
+    }, [asking]);
+    const closed = useCallback(() => savingNow.current || askingNow.current, []);
     const running = useRef<Running<unknown> | null>(null);
 
-    // The screen: the opened copy with the operations played over it.
-    const screen = useMemo(
-        () =>
-            opened
-                ? drawScreen(
-                      opened.bitmap,
-                      { width: opened.summary.width, height: opened.summary.height },
-                      ops,
-                  )
-                : null,
-        [opened, ops],
+    const source: Size | null = useMemo(
+        () => opened && { width: opened.summary.width, height: opened.summary.height },
+        [opened],
     );
-    const size: Size | null = screen?.size ?? null;
+    const size = useMemo(() => source && editSize(source.width, source.height, ops), [source, ops]);
+
+    /* An opening's own list: nothing recorded, typed or selected. */
+    const startOver = useCallback(() => {
+        historyNow.current = startHistory;
+        setHistory(startHistory);
+        typingNow.current = null;
+        setTyping(null);
+        selectedNow.current = null;
+        selectedNow.current = null;
+        setSelected(null);
+        setRemoveDetails(false);
+        setSaved(UNEDITED);
+    }, []);
 
     // Read the version afresh, into memory, and open it in the image worker.
     useEffect(() => {
@@ -458,10 +499,7 @@ export function ImageEditor({
                 target.current = openedTarget(file);
                 onRead(file.currentVersion?.id ?? null, file);
                 setOpened({ file, bytes, summary, bitmap });
-                setOps([]);
-                setRedo([]);
-                setRemoveDetails(false);
-                setSaved(UNEDITED);
+                startOver();
                 setSaveCount(0);
                 known.current = knownOpened(file.currentVersion?.id ?? null, {
                     ops: [],
@@ -485,7 +523,7 @@ export function ImageEditor({
             void reader?.close();
             bitmap = null;
         };
-    }, [loadFrom, attempt, queryClient, onTarget, onRead]);
+    }, [loadFrom, attempt, queryClient, onTarget, onRead, startOver]);
 
     // The screen's copy goes with the editor (or the next opening).
     useEffect(() => () => opened?.bitmap.close(), [opened]);
@@ -592,37 +630,119 @@ export function ImageEditor({
         [guard],
     );
 
+    const select = useCallback((index: number | null) => {
+        selectedNow.current = index;
+        setSelected(index);
+    }, []);
+    const go = useCallback((next: EditHistory) => {
+        historyNow.current = next;
+        setHistory(next);
+    }, []);
+    /* `list` as the edit from here on, one step; refused, and said, when no save would take it. */
+    const change = useCallback(
+        (list: readonly EditOp[], joins: string | null = null) => {
+            if (!source || closed()) return false;
+            // The list's own bound, said rather than drawn: a mark past it would never save.
+            if (!listFits(source, list)) {
+                if (list.length > EDIT_MAX_OPERATIONS) setFailure(imageEditorWords.tooManyChanges);
+                return false;
+            }
+            go(changeList(historyNow.current, list, joins));
+            setStatus(null);
+            return true;
+        },
+        [source, closed, go],
+    );
+
+    /* The text being typed, taken into the list as it is (nothing while it is blank), and selected. */
+    const finishTyping = useCallback(() => {
+        const was = typingNow.current;
+        if (!was) return;
+        typingNow.current = null;
+        composing.current = false;
+        setTyping(null);
+        const kept = was.op.text.trim() !== '';
+        change(withTyped(historyNow.current.ops, was));
+        select(kept ? was.index : null);
+    }, [change, select]);
+    /* Everything on the picture taken into the list: what Save and the next change act on. */
+    const settle = useCallback(() => {
+        settleDrag.current();
+        finishTyping();
+        return historyNow.current.ops;
+    }, [finishTyping]);
+
     const record = useCallback(
         (op: EditOp) => {
-            if (!size) return;
-            // The list's own bound, said rather than drawn: a mark past it would never save.
-            if (!canRecord(opsNow.current, op, size)) {
-                if (opsNow.current.length >= EDIT_MAX_OPERATIONS)
-                    setFailure(imageEditorWords.tooManyChanges);
-                return;
-            }
-            setOps((list) => (canRecord(list, op, size) ? [...list, op] : list));
-            setRedo([]);
+            const list = settle();
+            if (change([...list, op])) select(isMark(op) ? list.length : selectedNow.current);
+        },
+        [settle, change, select],
+    );
+    const startTyping = useCallback(
+        (next: Omit<Typing, 'map'>) => {
+            if (!source || closed()) return;
+            const list = historyNow.current.ops;
+            if (!next.existing && list.length >= EDIT_MAX_OPERATIONS)
+                return setFailure(imageEditorWords.tooManyChanges);
+            const place = markPlace(
+                source,
+                next.existing ? list : [...list, { ...next.op, text: '.' }],
+                next.index,
+            );
+            if (!place) return;
+            const started = { ...next, map: place.map };
+            typingNow.current = started;
+            // The field must be there before the press ends, or a phone's keyboard doesn't come up.
+            flushSync(() => {
+                setTyping(started);
+                select(next.existing ? next.index : null);
+            });
+        },
+        [source, closed, select],
+    );
+    const editText = useCallback(
+        (index: number) => {
+            settle();
+            const op = historyNow.current.ops[index];
+            if (op?.op === 'text') startTyping({ op, index, existing: true });
+        },
+        [settle, startTyping],
+    );
+    const typed = useCallback(
+        (text: string) => {
+            const was = typingNow.current;
+            if (!was || closed()) return;
+            const held = heldText(was.op.text, text);
+            // None of it taken: the field goes back to what it held.
+            if (held === was.op.text) return setTyping({ ...was });
+            const next = { ...was, op: { ...was.op, text: held } };
+            typingNow.current = next;
+            setTyping(next);
             setStatus(null);
         },
-        [size],
+        [closed],
+    );
+
+    const step = useCallback(
+        (next: EditHistory) => {
+            if (closed() || toolNow.current === 'crop') return;
+            const before = historyNow.current;
+            if (next === before) return;
+            go(next);
+            select(stillSelected(selectedNow.current, before.ops, next.ops));
+            setStatus(null);
+        },
+        [closed, go, select],
     );
     const undo = useCallback(() => {
-        if (savingNow.current || tool === 'crop') return;
-        setOps((list) => {
-            if (!list.length) return list;
-            setRedo((back) => [list.at(-1)!, ...back]);
-            return list.slice(0, -1);
-        });
-    }, [tool]);
+        settle();
+        step(undoList(historyNow.current));
+    }, [settle, step]);
     const redoOne = useCallback(() => {
-        if (savingNow.current || tool === 'crop') return;
-        setRedo((back) => {
-            if (!back.length) return back;
-            setOps((list) => [...list, back[0]!]);
-            return back.slice(1);
-        });
-    }, [tool]);
+        settle();
+        step(redoList(historyNow.current));
+    }, [settle, step]);
 
     /*
      * Render and save. `mode`: a new version (from `onTopOf`, Save on top's, or the version the
@@ -635,7 +755,7 @@ export function ImageEditor({
                 | { mode: 'version'; onTopOf?: string }
                 | { mode: 'file'; mark: 'none' | 'redacted' | 'no-location'; asCopy?: boolean }
                 | { mode: 'replace'; mark: 'redacted' | 'no-location'; onTopOf?: string }
-            ) & { edit?: Edit; begun?: boolean },
+            ) & { edit: Edit; begun?: boolean },
         ) => {
             const current = opened;
             if (!current || !size || (savingNow.current && !how.begun) || askedToLeave()) {
@@ -643,8 +763,7 @@ export function ImageEditor({
                 return;
             }
             const taken = token();
-            // A confirmed save renders the edit its confirmation described, never one changed since.
-            const edit = how.edit ?? { ops, removeDetails };
+            const { edit } = how;
             const { location } = current.summary;
             const counted = () => {
                 setSaved(edit);
@@ -669,6 +788,7 @@ export function ImageEditor({
             try {
                 const render = renderImage(current.bytes, {
                     ...edit,
+                    ops: [...edit.ops],
                     format: outFormat,
                     name: newName,
                     still: !motion,
@@ -721,6 +841,7 @@ export function ImageEditor({
                 }
                 const listed = listing.file;
                 if (!listed) {
+                    askingNow.current = true;
                     setStale({ currentVersionId: null, attempt: attemptOf(how), edit });
                     return;
                 }
@@ -741,6 +862,7 @@ export function ImageEditor({
                 );
                 if (!live(taken)) return;
                 if (result.status === 'stale') {
+                    askingNow.current = true;
                     setStale({
                         currentVersionId: result.currentVersionId,
                         attempt: attemptOf(how),
@@ -797,8 +919,6 @@ export function ImageEditor({
         [
             opened,
             size,
-            ops,
-            removeDetails,
             motion,
             askedToLeave,
             token,
@@ -821,7 +941,7 @@ export function ImageEditor({
      */
     const decide = useCallback(
         async (edit: Edit, retry?: { attempt: StaleAttempt; onTopOf: string | undefined }) => {
-            if (!opened || savingNow.current) return;
+            if (!opened || !source || savingNow.current) return;
             const { file, startedFrom } = target.current;
             // A HEIC saves a new JPEG beside it until there is one to write to: never a version of the HEIC.
             const heic = opened.summary.kind === 'heif' && file.id === opened.file.id;
@@ -832,11 +952,11 @@ export function ImageEditor({
                         ? { mode: 'file', mark: decided.mark, edit, begun: true }
                         : { mode: 'version', edit, onTopOf, begun: true },
                 );
-            const plan = (left: Shown, whoCanOpen: WhoCanOpen | null) =>
-                savePlan({ heic, edit, behind: left, whoCanOpen });
+            const plan = (left: readonly Shown[], whoCanOpen: WhoCanOpen | null) =>
+                savePlan({ heic, source, textInk, edit, behind: left, whoCanOpen });
             beginSaving();
             // Nothing an edit can take away is taken away: nothing to ask, and nobody is waited for.
-            const most = plan(UNREAD, null);
+            const most = plan([UNREAD], null);
             if (most.mark === 'none' && retry?.attempt.mode !== 'replace') return go(most);
             const taken = token();
             const told = await deciding.current.ask(() =>
@@ -856,17 +976,21 @@ export function ImageEditor({
             const decided = plan(behind(known.current, listed, onTopOf ?? startedFrom), who);
             const next = nextStep(decided, retry?.attempt ?? null);
             if (next.do === 'save') return go(decided);
+            askingNow.current = true;
             endSaving(false);
             const asked = { reason: next.reason, onTopOf, edit, who };
             if (next.do === 'confirm') setConfirming(asked);
             else setQuestion(asked);
         },
-        [opened, save, token, live, beginSaving, endSaving],
+        [opened, source, save, token, live, beginSaving, endSaving],
     );
 
     const requestSave = useCallback(() => {
-        if (dirty && tool !== 'crop') void decide({ ops, removeDetails });
-    }, [dirty, tool, ops, removeDetails, decide]);
+        if (!opened || closed() || tool === 'crop') return;
+        // What was typed or dragged is in it; the question and the save are about this very edit.
+        const edit = { ops: settle(), removeDetails };
+        if (!sameEdit(edit, saved)) void decide(edit);
+    }, [opened, closed, tool, settle, removeDetails, saved, decide]);
 
     /*
      * A dialog owns the keyboard while it is open: no editor shortcut changes the operations under
@@ -879,7 +1003,6 @@ export function ImageEditor({
         stale !== null ||
         confirmTheirs ||
         resizing !== null ||
-        texting !== null ||
         purgeNote !== null;
     const keys = phase.kind === 'editing' && !dialogOpen;
     useHotkey('Mod+S', () => requestSave(), { enabled: keys });
@@ -887,14 +1010,112 @@ export function ImageEditor({
     // Escape leaves a tool first (the crop unapplied); only then is it the viewer's Close.
     useEffect(() => {
         onEscape(() => {
+            if (typingNow.current) {
+                // An input method's own Escape drops what it was composing, not the text.
+                if (!composing.current) finishTyping();
+                return true;
+            }
+            if (selectedNow.current !== null) {
+                select(null);
+                return true;
+            }
             if (toolNow.current === 'none') return false;
             setTool('none');
             setCropBox(null);
             return true;
         });
-    }, [onEscape]);
-    useHotkey('Mod+Z', () => undo(), { enabled: keys });
-    useHotkey('Mod+Shift+Z', () => redoOne(), { enabled: keys });
+    }, [onEscape, finishTyping, select]);
+    // While a text is typed, Undo and Redo are the field's own.
+    useHotkey('Mod+Z', () => undo(), { enabled: keys && !typing });
+    useHotkey('Mod+Shift+Z', () => redoOne(), { enabled: keys && !typing });
+
+    /* The selected mark changed by a key or a button: in its own place in the list. */
+    const replace = (op: Mark | null, joins: string | null = null) => {
+        const index = selectedNow.current;
+        // Only what is done to one mark joins one step.
+        if (index !== null && op)
+            change(replaced(historyNow.current.ops, index, op), joins && `${joins} of ${index}`);
+    };
+    // Whatever changes the list by a key or a button takes a drag still held into it first: what the drag
+    // has hold of is a place in the list as it was.
+    const settledMark = () => {
+        settle();
+        const index = selectedNow.current;
+        const op = index === null ? undefined : historyNow.current.ops[index];
+        return isMark(op) ? op : null;
+    };
+    const remove = () => {
+        settle();
+        const index = selectedNow.current;
+        if (index === null || !change(replaced(historyNow.current.ops, index, null))) return;
+        select(null);
+    };
+    const duplicate = () => {
+        settle();
+        const index = selectedNow.current;
+        if (index === null || !source) return;
+        const list = historyNow.current.ops;
+        const copy = copyMark(source, list, index, 16 * unit.current, textWidth);
+        // Right over the one it is a copy of, in the same image as it.
+        if (copy && change([...list.slice(0, index + 1), copy, ...list.slice(index + 1)]))
+            select(index + 1);
+    };
+    // A key held down is one step of Undo, however far it went.
+    const keyRun = useRef(0);
+    const nudge = (event: KeyboardEvent, across: number, down: number) => {
+        settle();
+        const index = selectedNow.current;
+        if (index === null || !source) return;
+        if (!event.repeat) keyRun.current++;
+        const by = unit.current * (event.shiftKey ? 10 : 1);
+        replace(
+            nudgeMark(source, historyNow.current.ops, index, across * by, down * by, textWidth),
+            `key ${keyRun.current}`,
+        );
+    };
+    const turn = (by: number, repeat: boolean) => {
+        settle();
+        const index = selectedNow.current;
+        if (index === null || !source) return;
+        if (!repeat) keyRun.current++;
+        replace(
+            turnMark(source, historyNow.current.ops, index, by, textWidth),
+            `key ${keyRun.current}`,
+        );
+    };
+    const reorder = (order: MarkOrder) => {
+        settle();
+        const index = selectedNow.current;
+        const next =
+            index !== null && source
+                ? reorderMark(source, historyNow.current.ops, index, order)
+                : null;
+        if (next && change(next.ops)) select(next.index);
+    };
+    const onMark = keys && !saving && !typing && selected !== null;
+    useHotkeys(
+        [
+            { hotkey: 'Delete', callback: remove },
+            { hotkey: 'Backspace', callback: remove },
+            { hotkey: 'Mod+D', callback: duplicate },
+            // The keys beside P, wherever a layout has its brackets.
+            { hotkey: 'Mod+[BracketRight]', callback: () => reorder('forward') },
+            { hotkey: 'Mod+[BracketLeft]', callback: () => reorder('backward') },
+            { hotkey: 'Mod+Shift+[BracketRight]', callback: () => reorder('front') },
+            { hotkey: 'Mod+Shift+[BracketLeft]', callback: () => reorder('back') },
+        ],
+        { target: root, enabled: onMark },
+    );
+    /* Here and not a hotkey: the viewer's dialog keeps the arrow keys from the page, where hotkeys listen. */
+    const arrows = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+        const way = ARROWS[event.key];
+        const at = event.target as HTMLElement;
+        if (!way || !onMark || event.ctrlKey || event.metaKey || event.altKey) return;
+        // A popover's own sliders and fields are outside the editor's part of the page.
+        if (!root.current?.contains(at) || at.closest('input, textarea, [role=slider]')) return;
+        event.preventDefault();
+        nudge(event.nativeEvent, way[0], way[1]);
+    };
 
     const openTheirs = useCallback(async () => {
         const { file } = target.current;
@@ -907,14 +1128,11 @@ export function ImageEditor({
         opening.current += 1;
         onTarget(listed);
         setOpened(null);
-        setOps([]);
-        setRedo([]);
-        setRemoveDetails(false);
-        setSaved(UNEDITED);
+        startOver();
         setTool('none');
         setPhase({ kind: 'loading', progress: null });
         setLoadFrom(listed);
-    }, [queryClient, token, live, onTarget]);
+    }, [queryClient, token, live, onTarget, startOver]);
 
     // Crop: the box starts as the whole image (or the ratio's largest), kept to a JPEG's grid where that keeps it lossless.
     const grid = useMemo(() => {
@@ -932,6 +1150,8 @@ export function ImageEditor({
     );
     const chooseTool = (next: Tool) => {
         if (!size) return;
+        settle();
+        select(null);
         setTool(next);
         if (next === 'crop') {
             setCropRatio(null);
@@ -957,6 +1177,18 @@ export function ImageEditor({
         applyCropNow.current = applyCrop;
     });
 
+    /* Turns, flips and Resize: buttons where the row has room, else in the editor's menu with Redo. */
+    const roomy = useRoomForTools();
+    const doTool = (what: ToolAct) => {
+        if (what === 'redo') redoOne();
+        else if (what !== 'resize') record(what);
+        else if (size) {
+            settle();
+            setResizing({ width: String(size.width), height: String(size.height) });
+        }
+    };
+    const editsMark = selected !== null && !typing && isMark(ops[selected]);
+
     const savable = dirty && !saving && phase.kind === 'editing' && tool !== 'crop';
     const header = actions
         ? createPortal(
@@ -981,12 +1213,16 @@ export function ImageEditor({
                           </output>
                       )
                   )}
-                  {phase.kind === 'editing' && (
+                  {/* One menu at a time: a selected mark's own takes its place (MarkMenu). */}
+                  {phase.kind === 'editing' && !editsMark && (
                       <ImageEditorMore
+                          tools={!roomy && tool !== 'crop'}
+                          redo={history.future.length > 0}
+                          onDo={doTool}
                           removeDetails={removeDetails}
                           onRemoveDetails={(remove) => {
                               // Never while a save is asked about or on its way: it is of the edit as it was.
-                              if (savingNow.current || motion) return;
+                              if (closed() || motion) return;
                               setRemoveDetails(remove);
                               setStatus(null);
                           }}
@@ -1031,15 +1267,113 @@ export function ImageEditor({
                 )}
             </Notice>
         );
-    else if (screen && size && opened) {
-        const annotating =
-            tool === 'arrow' || tool === 'box' || tool === 'highlight' || tool === 'text';
+    else if (source && size && opened) {
+        const held = selected !== null ? ops[selected] : undefined;
+        const mark = isMark(held) ? held : null;
+        // The selected mark's settings, or with a tool and nothing selected the next mark's.
+        const kind = mark?.op ?? (tool === 'none' || tool === 'crop' ? null : tool);
+        const drawnOn = mark ? markPlace(source, ops, selected!)?.here : size;
+        const sizes = kind && kind !== 'redact' && drawnOn ? markSizes(kind, drawnOn) : null;
+        /* What a tool draws the next mark with on the picture as it is. */
+        const nextLook = (of: Mark['op']) => {
+            const { colour, times } = looks[of];
+            if (of === 'redact') return { colour, stroke: 1 };
+            const [, usual] = markSizes(of, size);
+            return { colour, stroke: Math.max(1, Math.round(usual * times)) };
+        };
+        const own =
+            mark && (mark.op === 'text' ? mark.size : mark.op === 'redact' ? 1 : mark.stroke);
+        const setLook = (next: Partial<Look>) => {
+            // The chosen tool goes on drawing as what it just drew now looks.
+            if (kind && (!mark || kind === tool))
+                setLooks((was) => ({ ...was, [kind]: { ...was[kind], ...next } }));
+        };
+        const can = (to: MarkOrder) =>
+            mark !== null && reorderMark(source, history.ops, selected!, to) !== null;
+        const placed = mark && !typing ? mark : null;
+        const ways = {
+            front: can('front'),
+            forward: can('forward'),
+            backward: can('backward'),
+            back: can('back'),
+        };
+        const options = kind && (
+            <>
+                <ColourButton
+                    colour={mark?.colour ?? looks[kind].colour}
+                    disabled={saving}
+                    onStart={() => {
+                        keyRun.current++;
+                    }}
+                    onColour={(colour, last) => {
+                        setLook({ colour });
+                        const mark = settledMark();
+                        if (mark) replace({ ...mark, colour }, `look ${keyRun.current}`);
+                        // What is picked next is another change.
+                        if (last) keyRun.current++;
+                    }}
+                />
+                {sizes && (
+                    <SizeButton
+                        text={kind === 'text'}
+                        size={own ?? nextLook(kind).stroke}
+                        sizes={sizes}
+                        disabled={saving}
+                        onStart={() => {
+                            keyRun.current++;
+                        }}
+                        onSize={(value) => {
+                            setLook({ times: value / sizes[1] });
+                            const mark = settledMark();
+                            if (!mark || mark.op === 'redact') return;
+                            replace(
+                                mark.op === 'text'
+                                    ? { ...mark, size: value }
+                                    : { ...mark, stroke: value },
+                                `look ${keyRun.current}`,
+                            );
+                        }}
+                    />
+                )}
+                {placed && (
+                    <>
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={markWords.remove}
+                            title={`${markWords.remove} (${format('Delete')})`}
+                            disabled={saving}
+                            onClick={remove}
+                        >
+                            <Trash2Icon />
+                        </Button>
+                        <MarkMenu
+                            format={format}
+                            disabled={saving}
+                            can={ways}
+                            onEditText={
+                                placed.op === 'text' ? () => editText(selected!) : undefined
+                            }
+                            onDuplicate={duplicate}
+                            onOrder={reorder}
+                            onDelete={remove}
+                        />
+                    </>
+                )}
+            </>
+        );
         body = (
-            <div className="flex min-h-0 flex-1 flex-col" data-image-editor>
+            // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- the keys of the mark that has the focus inside it
+            <div
+                ref={root}
+                className="flex min-h-0 flex-1 flex-col"
+                data-image-editor
+                onKeyDown={arrows}
+            >
                 <div
                     role="toolbar"
                     aria-label="Image tools"
-                    className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-rule px-3 py-1.5"
+                    className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-rule px-2 py-1.5 pointer-coarse:gap-0 sm:px-3"
                 >
                     {tool === 'crop' ? (
                         <>
@@ -1085,150 +1419,85 @@ export function ImageEditor({
                             </Button>
                         </>
                     ) : (
-                        <>
-                            <ToolButton
-                                label={imageEditorWords.crop}
-                                onClick={() => chooseTool('crop')}
-                                disabled={saving}
-                            >
-                                <CropIcon />
-                            </ToolButton>
-                            <ToolButton
-                                label={imageEditorWords.rotateLeft}
-                                onClick={() => record({ op: 'rotate', turns: 3 })}
-                                disabled={saving}
-                            >
-                                <RotateCcwIcon />
-                            </ToolButton>
-                            <ToolButton
-                                label={imageEditorWords.rotateRight}
-                                onClick={() => record({ op: 'rotate', turns: 1 })}
-                                disabled={saving}
-                            >
-                                <RotateCwIcon />
-                            </ToolButton>
-                            <ToolButton
-                                label={imageEditorWords.flipHorizontal}
-                                onClick={() => record({ op: 'flip', direction: 'horizontal' })}
-                                disabled={saving}
-                            >
-                                <FlipHorizontal2Icon />
-                            </ToolButton>
-                            <ToolButton
-                                label={imageEditorWords.flipVertical}
-                                onClick={() => record({ op: 'flip', direction: 'vertical' })}
-                                disabled={saving}
-                            >
-                                <FlipVertical2Icon />
-                            </ToolButton>
-                            <ToolButton
-                                label={imageEditorWords.resize}
-                                onClick={() =>
-                                    setResizing({
-                                        width: String(size.width),
-                                        height: String(size.height),
-                                    })
-                                }
-                                disabled={saving}
-                            >
-                                <ScalingIcon />
-                            </ToolButton>
-                            <span className="mx-1 h-6 w-px shrink-0 bg-rule" aria-hidden="true" />
-                            <ToolButton
-                                label={imageEditorWords.redact}
-                                pressed={tool === 'redact'}
-                                onClick={() => chooseTool(tool === 'redact' ? 'none' : 'redact')}
-                                disabled={saving}
-                            >
-                                <SquareSquareIcon />
-                            </ToolButton>
-                            <ToolButton
-                                label={imageEditorWords.arrow}
-                                pressed={tool === 'arrow'}
-                                onClick={() => chooseTool(tool === 'arrow' ? 'none' : 'arrow')}
-                                disabled={saving}
-                            >
-                                <MoveUpRightIcon />
-                            </ToolButton>
-                            <ToolButton
-                                label={imageEditorWords.box}
-                                pressed={tool === 'box'}
-                                onClick={() => chooseTool(tool === 'box' ? 'none' : 'box')}
-                                disabled={saving}
-                            >
-                                <SquareIcon />
-                            </ToolButton>
-                            <ToolButton
-                                label={imageEditorWords.highlighter}
-                                pressed={tool === 'highlight'}
-                                onClick={() =>
-                                    chooseTool(tool === 'highlight' ? 'none' : 'highlight')
-                                }
-                                disabled={saving}
-                            >
-                                <HighlighterIcon />
-                            </ToolButton>
-                            {/* Text is drawn by the worker's OffscreenCanvas: offered only where there is one. */}
-                            {typeof OffscreenCanvas === 'function' && (
-                                <ToolButton
-                                    label={imageEditorWords.text}
-                                    pressed={tool === 'text'}
-                                    onClick={() => chooseTool(tool === 'text' ? 'none' : 'text')}
-                                    disabled={saving}
-                                >
-                                    <TypeIcon />
-                                </ToolButton>
-                            )}
-                            {(annotating || tool === 'redact') && (
-                                <Swatches
-                                    colours={tool === 'redact' ? ['black', 'white'] : EDIT_COLOURS}
-                                    value={
-                                        tool === 'redact'
-                                            ? redactColour
-                                            : colours[tool as keyof typeof colours]
-                                    }
-                                    onChange={(colour) =>
-                                        tool === 'redact'
-                                            ? setRedactColour(colour as 'black' | 'white')
-                                            : setColours((was) => ({ ...was, [tool]: colour }))
-                                    }
-                                />
-                            )}
-                            <span className="flex-1" />
-                            <ToolButton
-                                label={imageEditorWords.undo}
-                                onClick={undo}
-                                disabled={saving || ops.length === 0}
-                                shortcut={format('Mod+Z')}
-                            >
-                                <Undo2Icon />
-                            </ToolButton>
-                            <ToolButton
-                                label={imageEditorWords.redo}
-                                onClick={redoOne}
-                                disabled={saving || redo.length === 0}
-                                shortcut={format('Mod+Shift+Z')}
-                            >
-                                <Redo2Icon />
-                            </ToolButton>
-                        </>
+                        <ImageTools
+                            tool={tool}
+                            options={options}
+                            disabled={saving}
+                            undo={history.past.length || typing ? undo : null}
+                            redo={history.future.length ? redoOne : null}
+                            shortcuts={{ undo: format('Mod+Z'), redo: format('Mod+Shift+Z') }}
+                            onTool={chooseTool}
+                            roomy={roomy}
+                            onDo={doTool}
+                            onBack={() => chooseTool('none')}
+                        />
                     )}
                 </div>
-                <Stage
-                    screen={screen.canvas}
+                <ImageStage
+                    source={source}
+                    bitmap={opened.bitmap}
+                    ops={ops}
+                    changing={typing?.index ?? null}
                     size={size}
                     tool={tool}
+                    look={nextLook(tool === 'none' || tool === 'crop' ? 'redact' : tool)}
+                    selected={selected}
+                    typing={
+                        typing && {
+                            op: typing.op,
+                            all: joined(upright(typing.op), typing.map),
+                            label: toolWords.text,
+                        }
+                    }
                     cropBox={cropBox}
                     cropRatio={orientedRatio(cropRatio, size)}
-                    onCropBox={(box) => setCropBox(snapped(box))}
-                    colour={
-                        tool === 'redact'
-                            ? redactColour
-                            : (colours[tool as keyof typeof colours] ?? 'red')
-                    }
-                    onRecord={record}
-                    onText={(x, y) => setTexting({ x, y, text: '' })}
                     disabled={saving}
+                    menu={
+                        placed && (
+                            <MarkContextMenu
+                                format={format}
+                                can={ways}
+                                onEditText={
+                                    placed.op === 'text' ? () => editText(selected!) : undefined
+                                }
+                                onDuplicate={duplicate}
+                                onOrder={reorder}
+                                onDelete={remove}
+                            />
+                        )
+                    }
+                    unitRef={unit}
+                    settleRef={settleDrag}
+                    onSelect={select}
+                    onChange={(index, op) => change(replaced(historyNow.current.ops, index, op))}
+                    onTurn={turn}
+                    onDraw={record}
+                    onFull={() => setFailure(imageEditorWords.tooManyChanges)}
+                    onType={({ x, y }) => {
+                        const { colour, stroke: tall } = nextLook('text');
+                        startTyping({
+                            // The caret's middle where the press was.
+                            op: {
+                                op: 'text',
+                                x: Math.round(x),
+                                y: Math.round(y - tall / 2),
+                                text: '',
+                                colour,
+                                size: tall,
+                                angle: 0,
+                                mirrored: false,
+                            },
+                            index: historyNow.current.ops.length,
+                            existing: false,
+                        });
+                    }}
+                    onEditText={editText}
+                    onText={typed}
+                    onFinishText={finishTyping}
+                    onComposing={(now) => {
+                        composing.current = now;
+                    }}
+                    onCropBox={(box) => setCropBox(snapped(box))}
                 />
             </div>
         );
@@ -1328,51 +1597,7 @@ export function ImageEditor({
                             >
                                 {imageEditorWords.cancel}
                             </Button>
-                            <Button type="submit">{imageEditorWords.resize}</Button>
-                        </DialogFooter>
-                    </form>
-                </DialogContent>
-            </Dialog>
-            <Dialog open={texting !== null} onOpenChange={(open) => !open && setTexting(null)}>
-                <DialogContent className="sm:max-w-sm">
-                    <form
-                        onSubmit={(event) => {
-                            event.preventDefault();
-                            if (!texting || !size || !texting.text.trim()) return;
-                            record({
-                                op: 'text',
-                                x: texting.x,
-                                y: texting.y,
-                                text: texting.text,
-                                colour: colours.text,
-                                size: defaultTextSize(size),
-                            });
-                            setTexting(null);
-                        }}
-                    >
-                        <DialogHeader>
-                            <DialogTitle>{imageEditorWords.textTitle}</DialogTitle>
-                        </DialogHeader>
-                        <div className="my-4 grid gap-1.5">
-                            <Label htmlFor="image-text">{imageEditorWords.text}</Label>
-                            <Input
-                                id="image-text"
-                                maxLength={EDIT_MAX_TEXT}
-                                value={texting?.text ?? ''}
-                                onChange={(event) =>
-                                    setTexting((was) => was && { ...was, text: event.target.value })
-                                }
-                            />
-                        </div>
-                        <DialogFooter>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => setTexting(null)}
-                            >
-                                {imageEditorWords.cancel}
-                            </Button>
-                            <Button type="submit">{imageEditorWords.add}</Button>
+                            <Button type="submit">{toolWords.resize}</Button>
                         </DialogFooter>
                     </form>
                 </DialogContent>
@@ -1562,421 +1787,4 @@ function attemptOf(how: { mode: string; mark?: string }): StaleAttempt {
     return how.mode === 'replace' && (how.mark === 'redacted' || how.mark === 'no-location')
         ? { mode: 'replace', mark: how.mark }
         : { mode: 'version' };
-}
-
-function ToolButton({
-    label,
-    onClick,
-    pressed,
-    disabled,
-    shortcut,
-    children,
-}: {
-    label: string;
-    onClick: () => void;
-    pressed?: boolean;
-    disabled?: boolean;
-    shortcut?: string;
-    children: ReactNode;
-}) {
-    return (
-        <Button
-            variant="ghost"
-            size="icon"
-            aria-label={label}
-            title={shortcut ? `${label} (${shortcut})` : label}
-            aria-pressed={pressed}
-            disabled={disabled}
-            onClick={onClick}
-            className={cn(pressed && 'bg-foreground/10 text-foreground')}
-        >
-            {children}
-        </Button>
-    );
-}
-
-function Swatches({
-    colours,
-    value,
-    onChange,
-}: {
-    colours: readonly EditColour[];
-    value: EditColour;
-    onChange: (colour: EditColour) => void;
-}) {
-    return (
-        <fieldset className="m-0 ml-1 inline-flex shrink-0 items-center gap-1 border-0 p-0">
-            <legend className="sr-only">{imageEditorWords.colour}</legend>
-            {colours.map((colour) => (
-                <button
-                    key={colour}
-                    type="button"
-                    aria-label={imageEditorWords.colours[colour]}
-                    aria-pressed={value === colour}
-                    title={imageEditorWords.colours[colour]}
-                    onClick={() => onChange(colour)}
-                    className={cn(
-                        'size-7 cursor-pointer rounded-full border border-rule outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring pointer-coarse:size-9',
-                        value === colour &&
-                            'ring-2 ring-foreground ring-offset-2 ring-offset-background',
-                    )}
-                    style={{ backgroundColor: `rgb(${EDIT_RGB[colour].join(' ')})` }}
-                />
-            ))}
-        </fieldset>
-    );
-}
-
-type Drag =
-    | { kind: 'rect'; x0: number; y0: number; x1: number; y1: number }
-    | { kind: 'arrow'; x0: number; y0: number; x1: number; y1: number }
-    | { kind: 'line'; points: [number, number][] }
-    | { kind: 'crop'; handle: string; start: Rect; x0: number; y0: number };
-
-const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
-
-/*
- * The picture, fitted to the space, with an SVG over it in the image's full-resolution pixels: the
- * crop box and its handles, and the mark being drawn, so a gesture's coordinates are the saved
- * image's own.
- */
-function Stage({
-    screen,
-    size,
-    tool,
-    cropBox,
-    cropRatio,
-    onCropBox,
-    colour,
-    onRecord,
-    onText,
-    disabled,
-}: {
-    screen: HTMLCanvasElement;
-    size: Size;
-    tool: Tool;
-    cropBox: Rect | null;
-    cropRatio: number | null;
-    onCropBox: (box: Rect) => void;
-    colour: EditColour;
-    onRecord: (op: EditOp) => void;
-    onText: (x: number, y: number) => void;
-    disabled: boolean;
-}) {
-    const box = useRef<HTMLDivElement>(null);
-    const svg = useRef<SVGSVGElement>(null);
-    const [space, setSpace] = useState<{ width: number; height: number } | null>(null);
-    const [drag, setDrag] = useState<Drag | null>(null);
-    useLayoutEffect(() => {
-        const element = box.current;
-        if (!element) return;
-        const observer = new ResizeObserver(() =>
-            setSpace({ width: element.clientWidth, height: element.clientHeight }),
-        );
-        observer.observe(element);
-        return () => observer.disconnect();
-    }, []);
-    /*
-     * The screen's canvas drawn into the one on the page: when that canvas mounts (once the space
-     * is measured, after the first render) and whenever the screen changes. A ref, not an effect on
-     * `screen` alone, which ran before the canvas was there and left it blank until the first edit.
-     */
-    const canvas = useCallback(
-        (target: HTMLCanvasElement | null) => {
-            if (!target) return;
-            target.width = screen.width;
-            target.height = screen.height;
-            target.getContext('2d')?.drawImage(screen, 0, 0);
-        },
-        [screen],
-    );
-    const fit = space
-        ? Math.min((space.width - 32) / size.width, (space.height - 32) / size.height)
-        : 0;
-    const shown = { width: Math.max(1, size.width * fit), height: Math.max(1, size.height * fit) };
-    // One screen pixel in the image's pixels: handles and hairlines keep their size on screen.
-    const unit = fit > 0 ? 1 / fit : 1;
-
-    const point = (event: ReactPointerEvent) => {
-        const element = svg.current!;
-        const matrix = element.getScreenCTM();
-        if (!matrix) return [0, 0] as const;
-        const at = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
-        return [at.x, at.y] as const;
-    };
-
-    const down = (event: ReactPointerEvent<SVGSVGElement>, handle?: string) => {
-        if (disabled || event.button !== 0) return;
-        const [x, y] = point(event);
-        const ix = Math.round(clamp(x, 0, size.width));
-        const iy = Math.round(clamp(y, 0, size.height));
-        if (tool === 'crop' && cropBox && handle) {
-            setDrag({ kind: 'crop', handle, start: cropBox, x0: x, y0: y });
-        } else if (tool === 'redact' || tool === 'box') {
-            setDrag({ kind: 'rect', x0: ix, y0: iy, x1: ix, y1: iy });
-        } else if (tool === 'arrow') {
-            setDrag({
-                kind: 'arrow',
-                x0: Math.round(x),
-                y0: Math.round(y),
-                x1: Math.round(x),
-                y1: Math.round(y),
-            });
-        } else if (tool === 'highlight') {
-            setDrag({ kind: 'line', points: [[Math.round(x), Math.round(y)]] });
-        } else if (tool === 'text') {
-            onText(Math.round(x), Math.round(y));
-            return;
-        } else return;
-        event.currentTarget.setPointerCapture(event.pointerId);
-        event.preventDefault();
-    };
-
-    const move = (event: ReactPointerEvent<SVGSVGElement>) => {
-        if (!drag) return;
-        const [x, y] = point(event);
-        if (drag.kind === 'rect')
-            setDrag({
-                ...drag,
-                x1: Math.round(clamp(x, 0, size.width)),
-                y1: Math.round(clamp(y, 0, size.height)),
-            });
-        else if (drag.kind === 'arrow') setDrag({ ...drag, x1: Math.round(x), y1: Math.round(y) });
-        else if (drag.kind === 'line') {
-            const last = drag.points.at(-1)!;
-            const next: [number, number] = [Math.round(x), Math.round(y)];
-            // Points closer than a screen pixel add nothing a person can see.
-            if (
-                Math.hypot(next[0] - last[0], next[1] - last[1]) >= unit &&
-                drag.points.length < EDIT_MAX_POINTS
-            )
-                setDrag({ kind: 'line', points: [...drag.points, next] });
-        } else if (drag.kind === 'crop') onCropBox(dragCrop(drag, x, y, size, cropRatio));
-    };
-
-    const up = () => {
-        if (!drag) return;
-        setDrag(null);
-        if (drag.kind === 'rect') {
-            const rect = {
-                left: Math.min(drag.x0, drag.x1),
-                top: Math.min(drag.y0, drag.y1),
-                width: Math.abs(drag.x1 - drag.x0),
-                height: Math.abs(drag.y1 - drag.y0),
-            };
-            // A tap isn't a box: at least two screen pixels each way.
-            if (rect.width < 2 * unit || rect.height < 2 * unit) return;
-            if (tool === 'redact')
-                onRecord({ op: 'redact', ...rect, colour: colour === 'white' ? 'white' : 'black' });
-            else onRecord({ op: 'box', ...rect, colour, stroke: defaultStroke('box', size) });
-        } else if (drag.kind === 'arrow') {
-            if (Math.hypot(drag.x1 - drag.x0, drag.y1 - drag.y0) < 4 * unit) return;
-            onRecord({
-                op: 'arrow',
-                x1: drag.x0,
-                y1: drag.y0,
-                x2: drag.x1,
-                y2: drag.y1,
-                colour,
-                stroke: defaultStroke('arrow', size),
-            });
-        } else if (drag.kind === 'line') {
-            onRecord({
-                op: 'highlight',
-                points: drag.points,
-                colour,
-                stroke: defaultStroke('highlight', size),
-            });
-        }
-    };
-
-    const stroke = (kind: 'arrow' | 'box' | 'highlight') => defaultStroke(kind, size);
-    const ink = `rgb(${EDIT_RGB[colour].join(' ')})`;
-    const handles = cropBox
-        ? ([
-              ['nw', cropBox.left, cropBox.top],
-              ['n', cropBox.left + cropBox.width / 2, cropBox.top],
-              ['ne', cropBox.left + cropBox.width, cropBox.top],
-              ['e', cropBox.left + cropBox.width, cropBox.top + cropBox.height / 2],
-              ['se', cropBox.left + cropBox.width, cropBox.top + cropBox.height],
-              ['s', cropBox.left + cropBox.width / 2, cropBox.top + cropBox.height],
-              ['sw', cropBox.left, cropBox.top + cropBox.height],
-              ['w', cropBox.left, cropBox.top + cropBox.height / 2],
-          ] as const)
-        : [];
-    return (
-        <div
-            ref={box}
-            className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-muted"
-        >
-            {fit > 0 && (
-                <div className="relative" style={{ width: shown.width, height: shown.height }}>
-                    <canvas
-                        ref={canvas}
-                        aria-hidden="true"
-                        className="absolute inset-0 size-full"
-                        // The checkerboard shows transparency.
-                        style={{
-                            backgroundImage:
-                                'repeating-conic-gradient(var(--color-muted) 0% 25%, var(--color-background) 0% 50%)',
-                            backgroundSize: '16px 16px',
-                        }}
-                    />
-                    <svg
-                        ref={svg}
-                        role="img"
-                        aria-label="Image being edited"
-                        data-image-stage
-                        viewBox={`0 0 ${size.width} ${size.height}`}
-                        preserveAspectRatio="none"
-                        className={cn(
-                            'absolute inset-0 size-full touch-none select-none',
-                            tool !== 'none' && tool !== 'crop' && 'cursor-crosshair',
-                        )}
-                        onPointerDown={(event) => down(event, tool === 'crop' ? 'move' : undefined)}
-                        onPointerMove={move}
-                        onPointerUp={up}
-                        onPointerCancel={() => setDrag(null)}
-                    >
-                        {tool === 'crop' && cropBox && (
-                            <>
-                                <path
-                                    fill="rgb(0 0 0 / 0.5)"
-                                    fillRule="evenodd"
-                                    d={`M0 0H${size.width}V${size.height}H0Z M${cropBox.left} ${cropBox.top}h${cropBox.width}v${cropBox.height}h${-cropBox.width}Z`}
-                                    pointerEvents="none"
-                                />
-                                <rect
-                                    {...{
-                                        x: cropBox.left,
-                                        y: cropBox.top,
-                                        width: cropBox.width,
-                                        height: cropBox.height,
-                                    }}
-                                    fill="transparent"
-                                    stroke="white"
-                                    strokeWidth={2 * unit}
-                                    className="cursor-move"
-                                    data-crop-box
-                                />
-                                {handles.map(([name, x, y]) => (
-                                    <rect
-                                        key={name}
-                                        data-crop-handle={name}
-                                        x={x - 8 * unit}
-                                        y={y - 8 * unit}
-                                        width={16 * unit}
-                                        height={16 * unit}
-                                        fill="white"
-                                        stroke="black"
-                                        strokeWidth={unit}
-                                        style={{ cursor: `${name}-resize` }}
-                                        onPointerDown={(event) => {
-                                            event.stopPropagation();
-                                            down(
-                                                event as unknown as ReactPointerEvent<SVGSVGElement>,
-                                                name,
-                                            );
-                                            svg.current?.setPointerCapture(event.pointerId);
-                                        }}
-                                    />
-                                ))}
-                            </>
-                        )}
-                        {drag?.kind === 'rect' && (
-                            <rect
-                                x={Math.min(drag.x0, drag.x1)}
-                                y={Math.min(drag.y0, drag.y1)}
-                                width={Math.abs(drag.x1 - drag.x0)}
-                                height={Math.abs(drag.y1 - drag.y0)}
-                                fill={tool === 'redact' ? ink : 'none'}
-                                stroke={ink}
-                                strokeWidth={tool === 'redact' ? 0 : stroke('box')}
-                            />
-                        )}
-                        {drag?.kind === 'arrow' && (
-                            <line
-                                x1={drag.x0}
-                                y1={drag.y0}
-                                x2={drag.x1}
-                                y2={drag.y1}
-                                stroke={ink}
-                                strokeWidth={stroke('arrow')}
-                                strokeLinecap="round"
-                            />
-                        )}
-                        {drag?.kind === 'line' && (
-                            <polyline
-                                points={drag.points.map((p) => p.join(',')).join(' ')}
-                                fill="none"
-                                stroke={ink}
-                                strokeOpacity={0.4}
-                                strokeWidth={stroke('highlight')}
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                            />
-                        )}
-                    </svg>
-                </div>
-            )}
-        </div>
-    );
-}
-
-/* The crop box after a drag of its body or one of its handles, inside the image and at its ratio. */
-function dragCrop(
-    drag: Extract<Drag, { kind: 'crop' }>,
-    x: number,
-    y: number,
-    size: Size,
-    ratio: number | null,
-): Rect {
-    const dx = x - drag.x0;
-    const dy = y - drag.y0;
-    const s = drag.start;
-    if (drag.handle === 'move') {
-        return {
-            ...s,
-            left: Math.round(clamp(s.left + dx, 0, size.width - s.width)),
-            top: Math.round(clamp(s.top + dy, 0, size.height - s.height)),
-        };
-    }
-    let left = s.left;
-    let top = s.top;
-    let right = s.left + s.width;
-    let bottom = s.top + s.height;
-    if (drag.handle.includes('w')) left = clamp(s.left + dx, 0, right - 1);
-    if (drag.handle.includes('e')) right = clamp(right + dx, left + 1, size.width);
-    if (drag.handle.includes('n')) top = clamp(s.top + dy, 0, bottom - 1);
-    if (drag.handle.includes('s')) bottom = clamp(bottom + dy, top + 1, size.height);
-    if (ratio !== null) {
-        // The side dragged leads; the other follows, held inside the image.
-        let width = right - left;
-        let height = bottom - top;
-        if (drag.handle === 'n' || drag.handle === 's') width = height * ratio;
-        else height = width / ratio;
-        const maxWidth = drag.handle.includes('w') ? right : size.width - left;
-        const maxHeight = drag.handle.includes('n') ? bottom : size.height - top;
-        if (width > maxWidth) {
-            width = maxWidth;
-            height = width / ratio;
-        }
-        if (height > maxHeight) {
-            height = maxHeight;
-            width = height * ratio;
-        }
-        if (drag.handle.includes('w')) left = right - width;
-        else right = left + width;
-        if (drag.handle.includes('n')) top = bottom - height;
-        else bottom = top + height;
-    }
-    const rect = {
-        left: Math.round(left),
-        top: Math.round(top),
-        width: Math.max(1, Math.round(right - left)),
-        height: Math.max(1, Math.round(bottom - top)),
-    };
-    rect.width = Math.min(rect.width, size.width - rect.left);
-    rect.height = Math.min(rect.height, size.height - rect.top);
-    return rect;
 }
