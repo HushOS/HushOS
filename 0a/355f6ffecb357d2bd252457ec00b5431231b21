@@ -1,0 +1,27 @@
+apps/web/src/components/drive/folder-view.tsx
+  s_566b8e0c4467a4::t_f16f9ec751fa7a 67-72,963,1669
+apps/web/src/components/drive/home-view.test.tsx
+  s_566b8e0c4467a4::t_899f0729338388 64
+apps/web/src/components/drive/home-view.tsx
+  s_566b8e0c4467a4::t_ddbee4a3b9a2e0 38-43,275
+apps/web/src/components/drive/upload-controls.tsx
+  s_566b8e0c4467a4::t_82b1724a274590 7,9-13,129-185
+apps/web/src/lib/drive/transfers/dropped-files.ts
+  s_566b8e0c4467a4::t_d8f96a98d2447a 114-137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0a355f6ffecb357d2bd252457ec00b5431231b21",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
