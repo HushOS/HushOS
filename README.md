@@ -122,6 +122,7 @@ apps/
 crates/
     hushos-client/  What a client asks for, keeps and opens, in Rust; no app uses it yet
     hushos-core/    The client side of the protocol in Rust, shared by both phone apps
+    hushos-native/  The one library a native app loads, holding those two
 packages/
     auth/         Accounts and sessions
     billing/      Plans, checkout and webhooks (Polar)

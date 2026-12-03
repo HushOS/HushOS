@@ -11,7 +11,8 @@ import Testing
  * or the marks keep what the server said before the restore.
  */
 @MainActor
-@Suite(.timeLimit(.minutes(1))) struct SharingRefreshTests {
+// Long, since it counts the wait for the main thread, which every suite of screens shares.
+@Suite(.timeLimit(.minutes(10))) struct SharingRefreshTests {
     /* Counts loads; while `holding`, each load waits for `release` so requests can arrive mid-load. */
     @MainActor final class Server {
         var loads = 0

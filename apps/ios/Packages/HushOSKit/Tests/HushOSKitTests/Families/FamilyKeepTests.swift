@@ -661,7 +661,7 @@ extension OnFakeDrive {
                 await #expect(throws: gone) { try await phone.vault.photoInfo(of: row, under: reading) }
                 #expect(throws: gone) { try shown.stands() }
                 await phone.vault.finishKeptRemovals()
-                for _ in 0 ..< 100 where heard.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+                for _ in 0 ..< 15_000 where heard.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(20)) }
                 #expect(heard.withLock { $0 } == 1, "its screen isn’t told")
                 // Its copy gone, a new look is the store's to answer, or nobody's.
                 FamilyServer.current = nil

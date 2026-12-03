@@ -112,7 +112,7 @@ extension OnFakeDrive {
             try Data("Pancakes".utf8).write(to: copy)
             // The new session's copy of the folder as a share's (opened before it was proven a family's), where a vault's
             // forget looks: the process's temporary folder, under this test's own workspace id.
-            let shares = FileManager.default.temporaryDirectory.appendingPathComponent("opened/share/\(family.workspaceId.lowercased())", isDirectory: true)
+            let shares = AppGroup.temporary.appendingPathComponent("opened/share/\(family.workspaceId.lowercased())", isDirectory: true)
             defer { try? FileManager.default.removeItem(at: shares) }
             let shared = shares.appendingPathComponent("\(family.fileId)/v1/Recipes.txt")
             try FileManager.default.createDirectory(at: shared.deletingLastPathComponent(), withIntermediateDirectories: true)

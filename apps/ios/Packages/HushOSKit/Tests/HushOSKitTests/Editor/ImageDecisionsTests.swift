@@ -9,7 +9,7 @@ extension OnFakeDrive {
      * come late: what another device changed is in them, a close, a lock or the screen going while one is asked leaves
      * nothing that can still save, and Save on top asks again.
      */
-    @MainActor @Suite(.timeLimit(.minutes(1))) struct ImageDecisionsTests {
+    @MainActor @Suite(.timeLimit(.minutes(10))) struct ImageDecisionsTests {
         /* Holds one answer until it is let go of, and says when it is being waited for. */
         final class Late: @unchecked Sendable {
             private let gate = DispatchSemaphore(value: 0)

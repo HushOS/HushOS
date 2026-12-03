@@ -56,8 +56,8 @@ public struct ShareHandoff: Codable, Sendable, Equatable {
 
     /* The queue's folder in the app group, the same one BackgroundTransfers keeps. */
     public static var transfers: URL {
-        let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: SharedKeychain.accessGroup)
-            ?? FileManager.default.temporaryDirectory
+        let group = AppGroup.container
+            ?? AppGroup.temporary
         return group.appendingPathComponent("transfers", isDirectory: true)
     }
 

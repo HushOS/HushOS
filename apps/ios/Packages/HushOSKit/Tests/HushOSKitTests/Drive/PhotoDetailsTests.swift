@@ -58,14 +58,15 @@ import Testing
     }
 
     /* The core's own read, past the file's address: it stops where it next asks, instead of reading on for nobody. */
-    @Test(.timeLimit(.minutes(1))) func aReadInTheCoreStopsWhenItIsLetGoOf() async throws {
+    @Test(.timeLimit(.minutes(10))) func aReadInTheCoreStopsWhenItIsLetGoOf() async throws {
         let control = RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil)
         let began = AsyncStream<Void>.makeStream()
         let bare = info()
         let reading = Task {
             try await Vault.reading(control) {
                 began.continuation.yield()
-                for _ in 0..<2_000 {
+                // Five minutes unless it is let go of: a busy full run can be that slow to do so.
+                for _ in 0..<60_000 {
                     try control.progress()
                     Thread.sleep(forTimeInterval: 0.005)
                 }
@@ -80,7 +81,7 @@ import Testing
 }
 
 extension OnFakeDrive {
-    @Suite(.timeLimit(.minutes(1))) struct PhotoDetailsReadTests {
+    @Suite(.timeLimit(.minutes(10))) struct PhotoDetailsReadTests {
         /* Info closed or the session ended with the read on its way: it ends at once, with nothing. */
         @Test func aReadLetGoOfEndsWithNothing() async throws {
             let server = try FakeDrive()

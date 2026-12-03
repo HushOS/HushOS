@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The Rust core for Android: a shared library per ABI and the UniFFI Kotlin
-# bindings, placed in the :core Gradle module.
+# The Rust crates for Android: one shared library per ABI holding the core and the
+# client (crates/hushos-native), and the UniFFI Kotlin bindings of each, placed in
+# the :core Gradle module.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 OUT="$ROOT/apps/android/core"
@@ -28,7 +29,7 @@ done
 # without it or from another pin (checkCoreNdk in app/build.gradle.kts), since a pin change alone leaves the old ones
 # in place. Inside jniLibs, so any build that replaces the libraries (an older script's too) takes it with them.
 STAMP="$OUT/src/main/jniLibs/.ndk"
-rm -rf "$OUT/src/main/jniLibs" "$OUT/src/main/kotlin/com/hushos/core"
+rm -rf "$OUT/src/main/jniLibs" "$OUT/src/main/kotlin/com/hushos/core" "$OUT/src/main/kotlin/com/hushos/client"
 # A GNU build ID on each library: Play matches the native debug symbols a release bundle carries to a crash by it.
 # The NDK's version as a cfg: Cargo does not see the NDK change, and would call a library linked by the old one fresh;
 # flags it does see, so a new pin rebuilds the core and its C code.
@@ -42,9 +43,9 @@ elif [[ -n "${RUSTFLAGS+set}" ]]; then
 else
     TARGET_FLAGS=("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS=${FLAGS[*]}" "CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS=${FLAGS[*]}")
 fi
-env "${TARGET_FLAGS[@]}" cargo ndk -t arm64-v8a -t x86_64 -o "$OUT/src/main/jniLibs" build -p hushos-core --release
+env "${TARGET_FLAGS[@]}" cargo ndk -t arm64-v8a -t x86_64 -o "$OUT/src/main/jniLibs" build -p hushos-native --release
 cargo run -q -p hushos-bindgen -- generate \
-    --library target/aarch64-linux-android/release/libhushos_core.so \
+    --library target/aarch64-linux-android/release/libhushos_native.so \
     --language kotlin --out-dir "$OUT/src/main/kotlin"
 printf '%s\n' "$NDK" > "$STAMP"
 echo "core: $(find "$OUT/src/main/jniLibs" -name '*.so' | wc -l | tr -d ' ') libraries, $(find "$OUT/src/main/kotlin" -name '*.kt' | wc -l | tr -d ' ') Kotlin files"

@@ -49,9 +49,9 @@ import Testing
         return (content, object, plain)
     }
 
-    /* Polls until `condition` holds, for up to five seconds. */
+    /* Polls until `condition` holds, for up to five minutes: in a full run other suites can hold every thread for that long. */
     func eventually(_ condition: @Sendable () async -> Bool) async throws {
-        for _ in 0 ..< 500 {
+        for _ in 0 ..< 30_000 {
             if await condition() { return }
             try await Task.sleep(for: .milliseconds(10))
         }

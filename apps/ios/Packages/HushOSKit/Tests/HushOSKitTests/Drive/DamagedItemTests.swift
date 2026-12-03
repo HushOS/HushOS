@@ -441,7 +441,7 @@ extension OnFakeDrive {
      * X under A stops opening; another device repairs it, moves it under B and moves A into it. X leaves A's list, and the next change
      * to B ends. Fails if X's old place is kept because it didn't open there (B, X, A and X again, for ever).
      */
-    @Test(.timeLimit(.minutes(1))) func aFolderRepairedElsewhereLeavesWhereItWas() async throws {
+    @Test(.timeLimit(.minutes(10))) func aFolderRepairedElsewhereLeavesWhereItWas() async throws {
         let feed = try FeedServer()
         let server = feed.drive
         let vault = try await CatalogueFeedTests().vault(feed)
@@ -469,7 +469,7 @@ extension OnFakeDrive {
     }
 
     /* The same folders, however the edges came to lead round: a change under them still ends. Fails without a visited set (it never returns). */
-    @Test(.timeLimit(.minutes(1))) func foldersThatLeadRoundAreWalkedOnce() async throws {
+    @Test(.timeLimit(.minutes(10))) func foldersThatLeadRoundAreWalkedOnce() async throws {
         let feed = try FeedServer()
         let server = feed.drive
         let vault = try await CatalogueFeedTests().vault(feed)

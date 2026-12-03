@@ -95,7 +95,7 @@ Browsers treat localhost as a [secure context](https://developer.mozilla.org/en-
 
 ### Phone apps
 
-The iPhone and Android apps build on the Rust core in `crates/hushos-core`. Build the core once, and again after any change to it:
+The iPhone and Android apps build on the Rust crates in `crates/`, which `crates/hushos-native` joins in one library. Build it once, and again after any change to `hushos-core` or `hushos-client`:
 
 ```sh
 bun run core:apple     # then bun run ios:project and bun run ios:run
@@ -756,6 +756,7 @@ A crash lands in `crates/hushos-core/fuzz/artifacts/<target>/` or `packages/cryp
 - Every night it fuzzes each target for 10 minutes per engine, on a corpus cached from the night before (minimised before it is saved).
 - Crash and diverging inputs are uploaded as artifacts. A failing night opens a draft security advisory, "Nightly fuzzing failed on main", seen only by maintainers (or adds the night to the open draft). Triage it there; a public issue only once the cause is known not to be a vulnerability.
 - The `Rust core tests` job in `ci.yml` runs `cargo test -p hushos-core` when `crates/`, the Cargo files or `packages/crypto` change. It also lints and tests `hushos-client`, and checks that it compiles for a browser.
+- The `HushOSKit on macOS` job builds the Rust crates for a Mac, then compiles and tests HushOSKit there, when the kit, the crates or the fixtures its tests read change. Nothing in CI runs the suite in an iPhone simulator, so run that by hand (`apps/ios/AGENTS.md`, Testing).
 
 ## Component playground
 

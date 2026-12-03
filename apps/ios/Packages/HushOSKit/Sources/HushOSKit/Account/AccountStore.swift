@@ -155,9 +155,9 @@ public struct AccountStore: Sendable {
 
     /* This app's (or extension's) store: the group container, its temporary folder, and the stores behind them. */
     public static var shared: AccountStore {
-        let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: SharedKeychain.accessGroup)
-            ?? FileManager.default.temporaryDirectory.appendingPathComponent("group", isDirectory: true)
-        return AccountStore(root: group, temporary: FileManager.default.temporaryDirectory, marksFloor: .process, guardGeneration: .process,
+        let group = AppGroup.container
+            ?? AppGroup.temporary.appendingPathComponent("group", isDirectory: true)
+        return AccountStore(root: group, temporary: AppGroup.temporary, marksFloor: .process, guardGeneration: .process,
                             copies: .process, tools: .process, archives: "") {
             Offline.forgetAll()
             Places.forget()

@@ -318,7 +318,7 @@ public actor FamilySync: FamilyJudge {
     var leavingNow: Set<String> = []
 
     public init(vault: Vault, api: GroupsAPI? = nil, records: FamilyRecords = .shared, now: @escaping @Sendable () -> Date = { Date() },
-                temporary: URL = FileManager.default.temporaryDirectory, filesDomains: FamilyFilesDomains? = nil) {
+                temporary: URL = AppGroup.temporary, filesDomains: FamilyFilesDomains? = nil) {
         self.vault = vault
         // Whoever finds a family let go of (this process's sync, its reconcile, a leave), its Files location goes with it.
         let owner = AccountOwner(vault.session)

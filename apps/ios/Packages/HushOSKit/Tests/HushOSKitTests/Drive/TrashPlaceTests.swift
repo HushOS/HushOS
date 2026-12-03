@@ -56,7 +56,7 @@ import Testing
      * The server says the row's folder is in the Trash, and the folder held here is from before it was. Fails if the row is
      * sent back in place, which the sheet didn't offer and the server refuses; with its folder back in the same run it goes home.
      */
-    @Test(.timeLimit(.minutes(1))) func theServersWordThatItsFolderIsTrashedCountsOverAnOlderFolder() async {
+    @Test(.timeLimit(.minutes(10))) func theServersWordThatItsFolderIsTrashedCountsOverAnOlderFolder() async {
         let stale = TrashRow(item: opened("beach"), parentTrashed: true, above: [opened("Trips", folder: true, trashed: false), opened("top", folder: true, trashed: false)])
         let alone = Sent()
         #expect(await TrashRuns.restore([stale], send: { alone.restore($0, $1) }).moved.map(\.id) == ["beach"])

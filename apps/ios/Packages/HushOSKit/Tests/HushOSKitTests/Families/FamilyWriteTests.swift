@@ -796,7 +796,7 @@ extension OnFakeDrive {
             let ownId = UUID().uuidString.lowercased()
             let own = try copy(try #require(TemporaryCopies.openedFolder(itemId: ownId, version: "v1", familyWorkspace: nil)))
             defer { try? FileManager.default.removeItem(at: own.deletingLastPathComponent().deletingLastPathComponent()) }
-            let legacy = try copy(FileManager.default.temporaryDirectory.appendingPathComponent("opened/\(UUID().uuidString.lowercased())/v1", isDirectory: true))
+            let legacy = try copy(AppGroup.temporary.appendingPathComponent("opened/\(UUID().uuidString.lowercased())/v1", isDirectory: true))
             // The app started again: a fresh vault.
             let phone = try await family.phone(server)
             defer { phone.done() }

@@ -14,7 +14,8 @@ SwiftUI app for iOS 26 and later, on the App Store (Android is on Google Play). 
 | `Notifications/` | `HushOSNotifications` | `com.hushos.app.notifications` | Notification Service Extension: writes a push's notice                |
 
 - Everything the targets share is the Swift package `Packages/HushOSKit`: keychain, Drive API, the vault that opens keys, OPAQUE sign-in.
-- HushOSKit sits over `Packages/HushOSCore`, the UniFFI bindings of `crates/hushos-core`.
+- HushOSKit sits over `Packages/HushOSCore`, the UniFFI bindings of the Rust crates, which are built into one library (`crates/hushos-native`).
+    - `HushOSCore` is `crates/hushos-core`. `HushOSClient` is `crates/hushos-client`, which only a test uses so far (`docs/client-design.md`, section 8).
 - Feature folders:
     - HushOSKit's `Sources/HushOSKit` and `Tests/HushOSKitTests`: `Account`, `Vault`, `Trust`, `Families`, `Drive`, `Transfers`, `Editor`, `Platform`. Each suite sits in its code's folder. `Resources/` holds the BIP-39 list.
     - `App/`: `Account`, `Drive`, `Sharing`, `Viewers`, `Transfers`, `Families`. The shell (`HushOSApp`, `AppModel`, `MainView`, `TabSidebar`, `Theme`, notices, the privacy cover, quick actions, push) stays at the root, beside the plist, entitlements and xcconfig.
@@ -23,7 +24,7 @@ SwiftUI app for iOS 26 and later, on the App Store (Android is on Google Play). 
 ## Build and run
 
 ```sh
-bun run core:apple      # Rust -> Packages/HushOSCore (needed once, and after any core change)
+bun run core:apple      # Rust -> Packages/HushOSCore: iPhone, simulator and Mac (needed once, and after any change to the crates)
 bun run ios:project     # XcodeGen: project.yml -> HushOS.xcodeproj (not committed)
 bun run ios:build       # simulator build into apps/ios/DerivedData
 bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIMULATOR=<udid> to pick another)
@@ -1498,10 +1499,16 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 Run HushOSKit's tests from `Packages/HushOSKit`:
 
 ```sh
-xcodebuild -scheme HushOSKit -destination 'platform=iOS Simulator,id=<udid>' test
+TEST_RUNNER_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=6 \
+    xcodebuild -scheme HushOSKit -destination 'platform=iOS Simulator,id=<udid>' test
 ```
 
-- There is no macOS slice of the core, so `swift test` does not link.
+- Run six tests at once, as above. Without a limit the simulator's HEIC decoder can lock up: the photo tests wait on each other inside it, holding every thread, and the run stops for good or other tests run out of time (seen twice on 2026-12-03). On a Mac with `swift test` it is `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH`, and CI uses 3.
+- The kit also compiles and is tested on a Mac, for the coming Mac app. CI runs it (`HushOSKit on macOS`), and so does `swift test` here, after `apps/ios/scripts/build-core.sh macos`. The simulator's run is the iPhone's, and CI doesn't do it.
+    - `build-core.sh macos` leaves the package with that slice alone. Run `bun run core:apple` before going back to the simulator.
+    - A Mac runs the tests as the person signed in, with no sandbox. The kit reaches the shared folder and the keychain only as `AppGroup.container`, `AppGroup.defaults` and `SharedKeychain.query` give them. Those refuse a process without the app's entitlements, as iOS does, so a test never touches the person's own Library or login keychain. Never ask `containerURL(forSecurityApplicationGroupIdentifier:)` directly: macOS answers any process.
+    - The temporary folder is `AppGroup.temporary`, never `FileManager`'s: a sign-out empties it, and on a Mac that one is shared with everything the person runs. No test may walk `NSHomeDirectory()` on a Mac, where it is the person's whole home folder.
+- A time limit on a test counts its wait for the main thread, which every suite of screens shares, and a full run can hold that for a minute or two. Give one ten minutes: past it, `xcodebuild` ends the whole process and starts again for the rest.
 - A stub transport that holds a reply never blocks `startLoading`. CFNetwork loads every URLProtocol on one thread (`com.apple.CFNetwork.CustomProtocols`), so a wait there stalls every other request too. The stub holds off-thread and finishes on the loading thread.
 
 ### What the suites cover

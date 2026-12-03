@@ -87,6 +87,9 @@ public enum ImageMarks {
             let font = font(size: CGFloat(size))
             context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
             // Letters where they are, not on the nearest whole pixel: the same text turned, or under a finger, doesn't shift.
+            // macOS thickens text for its screens, by the way it happens to face; a picture is drawn as on a phone.
+            context.setAllowsFontSmoothing(false)
+            context.setShouldSmoothFonts(false)
             context.setAllowsFontSubpixelPositioning(true)
             context.setShouldSubpixelPositionFonts(true)
             context.setAllowsFontSubpixelQuantization(false)

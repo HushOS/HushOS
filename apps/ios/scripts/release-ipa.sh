@@ -62,7 +62,8 @@ NAME=HushOS-$VERSION-unsigned.ipa
 echo "Building the unsigned HushOS $VERSION ($BUILD) IPA from ${TAG:-this checkout}"
 
 IOS=$SRC/apps/ios
-[[ "${HERE:-0}" == 1 && -d "$IOS/Packages/HushOSCore/HushOSCoreFFI.xcframework" ]] || "$IOS/scripts/build-core.sh"
+# The device slice alone: nothing else goes into the IPA.
+[[ "${HERE:-0}" == 1 && -d "$IOS/Packages/HushOSCore/HushOSNative.xcframework/ios-arm64" ]] || "$IOS/scripts/build-core.sh" ios
 (cd "$IOS" && xcodegen generate --quiet)
 DERIVED=$WORK/derived
 # Release for devices, nothing signed; APP_GROUP_ID and the link host are the defaults whatever a

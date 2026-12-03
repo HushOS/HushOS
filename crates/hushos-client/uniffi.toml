@@ -1,0 +1,9 @@
+[bindings.swift]
+module_name = "HushOSClient"
+ffi_module_name = "HushOSClientFFI"
+generate_module_map = true
+
+[bindings.kotlin]
+package_name = "com.hushos.client"
+# The library both crates are built into (crates/hushos-native).
+cdylib_name = "hushos_native"

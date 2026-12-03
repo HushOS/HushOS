@@ -5,9 +5,6 @@ edition = "2021"
 publish = false
 description = "The client side of the HushOS protocol: OPAQUE, the account and workspace keys, Drive envelopes and content chunks."
 
-[lib]
-crate-type = ["lib", "staticlib", "cdylib"]
-
 [features]
 default = ["uniffi"]
 # Swift and Kotlin bindings. Off for a plain Rust or WebAssembly build.

@@ -388,12 +388,12 @@ public enum Auth {
 
     /* The model's name ("iPhone 16 Pro", see DeviceModel), never the name its owner gave it. */
     public static func deviceName() async -> String {
-        #if canImport(UIKit)
-        let pad = await MainActor.run { UIDevice.current.userInterfaceIdiom == .pad }
+        #if os(macOS)
+        return "Mac"
         #else
-        let pad = false
-        #endif
+        let pad = await MainActor.run { UIDevice.current.userInterfaceIdiom == .pad }
         return DeviceModel.name(identifier: DeviceModel.identifier(), pad: pad)
+        #endif
     }
 
     /*

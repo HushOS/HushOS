@@ -4,6 +4,7 @@
 /// Where a workspace's mirror stands. A mirror nobody has written yet is at
 /// [`MirrorState::default`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MirrorState {
     /// Moves on with every clear, so a cursor from before one is known to
     /// describe rows the mirror no longer holds.
@@ -21,6 +22,7 @@ pub struct MirrorState {
 
 /// What a row is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RowKind {
     Folder,
     File,
@@ -33,6 +35,7 @@ pub enum RowKind {
 /// The part of a row this crate reads. The store keeps it beside the body, so
 /// a tree can be built without reading the bodies back.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RowShape {
     pub id: String,
     /// None for the workspace's top folder.
@@ -48,6 +51,7 @@ pub struct RowShape {
 /// a field this version of the app doesn't know is there for one that does.
 /// A [`RowKind::Gone`] row has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MirrorRow {
     pub shape: RowShape,
     pub body: Option<String>,
@@ -56,6 +60,7 @@ pub struct MirrorRow {
 /// One transaction on the mirror. The store compares its state with `expect`
 /// inside the transaction, and writes nothing when they differ.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MirrorBatch {
     pub expect: MirrorState,
     /// Drop every row first.

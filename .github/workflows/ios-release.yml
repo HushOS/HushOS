@@ -187,7 +187,7 @@ jobs:
             # third-party code. archive.sh skips the core when the xcframework is there.
             - name: Build the Rust core
               if: steps.setup.outputs.configured == 'true' && steps.toolchain.outputs.ready == 'true'
-              run: bun run core:apple
+              run: apps/ios/scripts/build-core.sh ios
             - name: Archive, sign and upload
               if: steps.setup.outputs.configured == 'true' && steps.toolchain.outputs.ready == 'true'
               env:

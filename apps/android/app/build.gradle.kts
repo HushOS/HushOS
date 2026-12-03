@@ -237,7 +237,7 @@ dependencies {
 val repoRoot: File = rootProject.projectDir.parentFile.parentFile
 val hostCore = tasks.register<Exec>("hostCore") {
     workingDir = repoRoot
-    commandLine("cargo", "build", "-q", "-p", "hushos-core", "--release")
+    commandLine("cargo", "build", "-q", "-p", "hushos-native", "--release")
 }
 /*
  * The phone libraries in :core must be there and built with the NDK pinned above: AGP strips them and extracts their
@@ -251,7 +251,7 @@ val coreNdk = tasks.register("checkCoreNdk") {
     doLast {
         // Both ABIs the app ships (build-core.sh builds them together): one missing is the core not built.
         val abis = listOf("arm64-v8a", "x86_64")
-        if (abis.any { !File(libraries, "$it/libhushos_core.so").isFile }) {
+        if (abis.any { !File(libraries, "$it/libhushos_native.so").isFile }) {
             throw GradleException("The core's libraries aren't built. Build them: bun run core:android")
         }
         val built = stamp.takeIf { it.isFile }?.readText()?.trim()

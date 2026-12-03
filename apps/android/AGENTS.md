@@ -3,14 +3,14 @@
 - A Jetpack Compose app with Material 3 Expressive, minSdk 29.
 - Its DocumentsProvider puts HushOS in the system file picker (Storage Access Framework) and in Files by Google.
     - Samsung's My Files never lists third-party providers.
-- `:core` holds the UniFFI Kotlin bindings of `crates/hushos-core` and its shared libraries; `:app` is the app.
+- `:core` holds the UniFFI Kotlin bindings of `crates/hushos-core` (`com.hushos.core`) and `crates/hushos-client` (`com.hushos.client`, which only a test uses so far), and the one library both are in (`crates/hushos-native`); `:app` is the app.
 - The app is on Google Play (the iPhone app is on the App Store).
 - The repository's root `AGENTS.md` applies here too.
 
 ## Build and run
 
 ```sh
-bun run core:android    # Rust -> core/src/main/jniLibs and the generated Kotlin (needed once, and after any core change)
+bun run core:android    # Rust -> core/src/main/jniLibs and the generated Kotlin (needed once, and after any change to the crates)
 bun run android:build   # debug APK
 bun run android:run     # boots the Pixel_9_API_36 emulator if needed, installs, forwards ports, launches
 bun run android:device  # shrunk release APK, installed on a USB-connected phone
@@ -41,7 +41,7 @@ Toolchain on this Mac:
 - On the phone: enable Developer options and USB debugging, plug it in and accept the debugging prompt.
 - Then `bun run android:device` builds the shrunk release APK (6.6 MB against 77 MB for debug) and `adb install -r`s it.
 - `bun run android:release` only builds it. Sideload it from `apps/android/app/build/outputs/apk/release/app-release.apk`.
-- R8 needs the keep rules in `app/proguard-rules.pro`: JNA and the generated `com.hushos.core` bindings are reached by name.
+- R8 needs the keep rules in `app/proguard-rules.pro`: JNA and the generated `com.hushos.core` and `com.hushos.client` bindings are reached by name.
 - Release builds are signed with the upload key from `apps/android/keystore.properties` or the `HUSHOS_UPLOAD_*` environment variables.
     - Without a key they fall back to the debug key, so a shrunk build still installs on a phone.
     - Play refuses a debug-signed bundle, and `scripts/bundle-release.sh` refuses to build one.

@@ -26,6 +26,7 @@ const FILL_GOOD_FOR: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// What the app does next.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FeedStep {
     /// Read where the mirror stands. Answer [`FeedAnswer::State`].
     ReadState,
@@ -49,6 +50,7 @@ pub enum FeedStep {
 
 /// A row to open, as it was at this change.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct OpenRow {
     pub id: String,
     pub change_seq: u64,
@@ -56,6 +58,7 @@ pub struct OpenRow {
 
 /// How a step went.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FeedAnswer {
     State(MirrorState),
     Page(String),
@@ -78,6 +81,7 @@ pub enum FeedAnswer {
 
 /// Why a session stopped early.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Failure {
     /// The server was not reached, or can't answer now.
     Unreachable,
@@ -97,6 +101,7 @@ pub enum Failure {
 /// The app answered something the step didn't ask, or began a session while
 /// one was running. Both are faults in the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
 pub enum FeedError {
     #[error("a session is already running")]
     Busy,
@@ -108,6 +113,7 @@ pub enum FeedError {
 
 /// One item that isn't as the app last heard.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Change {
     pub id: String,
     /// None for one the app had not heard of.
@@ -118,6 +124,7 @@ pub struct Change {
 
 /// What a session came to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SyncReport {
     /// The tree was built for the first time since this object was made. There
     /// was nothing to compare it with, so `changes` is empty: list it afresh.

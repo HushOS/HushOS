@@ -315,6 +315,8 @@ final class TestFamilyDomains: FamilyDomainManaging, @unchecked Sendable {
         TemporaryCopies.endAccount(account)
         flock(held, LOCK_UN)
         close(held)
+        // Asked until it is settled, as the app asks at every use: one the system grants no time for keeps it pending.
+        for _ in 0 ..< 3_000 where domains.revocationPending(Self.group) { try await Task.sleep(for: .milliseconds(20)) }
         #expect(!domains.revocationPending(Self.group))
         #expect(records.admission(Self.group, owner: Self.maya) == .admitted, "an ended session's pending let-go took the record")
         #expect(records.generation(Self.group) == 0)

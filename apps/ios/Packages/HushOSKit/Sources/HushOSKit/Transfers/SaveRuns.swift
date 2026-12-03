@@ -191,8 +191,7 @@ public final class SaveRunJournal: @unchecked Sendable {
     }
 
     static var defaultURL: URL {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return support.appendingPathComponent("HushOS", isDirectory: true).appendingPathComponent("save-runs.json")
+        AppGroup.support.appendingPathComponent("HushOS", isDirectory: true).appendingPathComponent("save-runs.json")
     }
 
     public init(owner: AccountOwner? = AccountOwner.signedIn, signedIn: @escaping @Sendable () -> SignedInAnswer = { AccountOwner.signedInAnswer }) {
