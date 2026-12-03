@@ -1,0 +1,28 @@
+CONTRIBUTING.md
+  s_57a2867ba7dda1::t_d629b2ed18d1d0 655
+.github/workflows/ci.yml
+  s_57a2867ba7dda1::t_9b83801fe68870 216,298,326,470,567
+.github/workflows/fuzz.yml
+  s_57a2867ba7dda1::t_9b83801fe68870 99,147,208
+.github/workflows/webkit.yml
+  s_57a2867ba7dda1::t_9b83801fe68870 70-71,102-103
+  s_57a2867ba7dda1::t_9174ca285df10f 68-69
+scripts/ci-install.ts
+  s_57a2867ba7dda1::t_9b83801fe68870 1-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c2574a8c91c7b68db95c20671bec1589ba15377b",
+  "prompts": {},
+  "sessions": {
+    "s_57a2867ba7dda1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d1a09013-9190-48d1-8c38-48753d3263fb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
