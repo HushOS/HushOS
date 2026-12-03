@@ -17,6 +17,20 @@ import {
     sha256,
 } from './helpers';
 import { earlierVersions } from './editing';
+import {
+    closeEditor,
+    colour,
+    dialog,
+    download,
+    drag,
+    near,
+    openEditor,
+    read,
+    row,
+    save,
+    stage,
+    status,
+} from './editing-image';
 
 /*
  * The image editor (docs/editing-design.md, section 2; editing milestone 3), against the production
@@ -66,15 +80,14 @@ let downloads: string | undefined;
 let vips: Awaited<ReturnType<typeof Vips>>;
 /* Every path the page asked for, from before the sign-up: the post-unlock preload's included. */
 const fetched: string[] = [];
-const dialog = (p: Page) => p.locator('[data-slot=dialog-content]').first();
-const row = (p: Page, name: string) =>
-    p.locator('[data-node-id]').filter({ has: p.getByText(name, { exact: true }) });
-const stage = (p: Page) => p.locator('[data-image-stage]');
 const remove = (p: Page) =>
     p.getByRole('menuitemcheckbox', { name: 'Remove location and camera details' });
 
 /* Remove location and camera details, in the editor's overflow: turned to `on`, or left as it is. */
 async function removeDetails(p: Page, was: boolean, on = was) {
+    // A mark just drawn is selected, and its own menu is there instead: Escape lets go of it.
+    if (await dialog(p).getByRole('button', { name: 'Delete', exact: true }).isVisible())
+        await p.keyboard.press('Escape');
     await dialog(p).getByRole('button', { name: 'More', exact: true }).click();
     await expect(remove(p)).toBeChecked({ checked: was });
     if (on !== was) {
@@ -93,68 +106,6 @@ function removeMade(dir: string | undefined) {
     if (!dir || dirname(dir) !== tmpdir() || !basename(dir).startsWith('hushos-editing-images-'))
         return;
     rmSync(dir, { recursive: true, force: true });
-}
-
-async function openEditor(p: Page, name: string) {
-    await row(p, name).getByRole('link', { name, exact: true }).click();
-    await dialog(p).getByRole('button', { name: 'Edit', exact: true }).click();
-}
-
-async function closeEditor(p: Page) {
-    await dialog(p).getByRole('button', { name: 'Close preview' }).click();
-    await expect(p.locator('[data-slot=dialog-content]')).toHaveCount(0);
-}
-
-/* A drag across the picture, from and to fractions of its width and height. */
-async function drag(p: Page, from: [number, number], to: [number, number]) {
-    const box = (await stage(p).boundingBox())!;
-    const at = ([x, y]: [number, number]) =>
-        [box.x + box.width * x, box.y + box.height * y] as const;
-    await p.mouse.move(...at(from));
-    await p.mouse.down();
-    for (let step = 1; step <= 8; step++) {
-        const x = from[0] + ((to[0] - from[0]) * step) / 8;
-        const y = from[1] + ((to[1] - from[1]) * step) / 8;
-        await p.mouse.move(...at([x, y]));
-    }
-    await p.mouse.up();
-}
-
-const save = (p: Page) => p.getByRole('button', { name: 'Save', exact: true });
-const status = (p: Page) => dialog(p).locator('header');
-
-async function download(p: Page, name: string) {
-    await p.keyboard.press('Escape');
-    await row(p, name).locator('button').first().click(grip);
-    const [file] = await Promise.all([
-        p.waitForEvent('download'),
-        p.getByRole('button', { name: 'Download', exact: true }).first().click(),
-    ]);
-    expect(file.suggestedFilename()).toBe(name);
-    return new Uint8Array(readFileSync((await file.path())!));
-}
-
-function read(bytes: Uint8Array) {
-    const image = vips.Image.newFromBuffer(bytes);
-    return {
-        image,
-        format: image.getString('vips-loader'),
-        pixel: (x: number, y: number) => image.getpoint(x, y).slice(0, 3),
-        has: (name: string) => image.getTypeof(name) !== 0,
-        profile: () =>
-            image.getTypeof('icc-profile-data')
-                ? Buffer.from(image.getBlob('icc-profile-data'))
-                : null,
-    };
-}
-
-function near(actual: number[], expected: number[], tolerance = 30) {
-    actual.forEach((value, i) =>
-        expect(
-            Math.abs(value - expected[i]!),
-            `${JSON.stringify(actual)} vs ${JSON.stringify(expected)}`,
-        ).toBeLessThanOrEqual(tolerance),
-    );
 }
 
 test.beforeAll(async ({ playwright, browserName, launchOptions }) => {
@@ -235,14 +186,14 @@ test('a sideways phone photo turned and marked saves as a new version: upright, 
     await expect(stage(page)).toBeVisible({ timeout: 60_000 });
     await dialog(page).getByRole('button', { name: 'Rotate right' }).click();
     await dialog(page).getByRole('button', { name: 'Box', exact: true }).click();
-    await dialog(page).getByRole('button', { name: 'Blue' }).click();
+    await colour(page, 'Blue');
     await drag(page, [0.3, 0.3], [0.7, 0.7]);
     await save(page).click();
     await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
     await closeEditor(page);
     expect(await earlierVersions(page, 'quadrants.jpg')).toBe(1);
 
-    const out = read(await download(page, 'quadrants.jpg'));
+    const out = read(vips, await download(page, 'quadrants.jpg'));
     expect(out.format).toBe('jpegload_buffer');
     // Upright 48 x 64 turned right: 64 x 48, the upright bottom-left (yellow) now top-left.
     expect([out.image.width, out.image.height]).toEqual([64, 48]);
@@ -257,7 +208,7 @@ test('a sideways phone photo turned and marked saves as a new version: upright, 
     for (const field of ['xmp-data', 'iptc-data']) expect(out.has(field)).toBe(false);
     expect(out.image.getString('exif-ifd0-Make')).toContain('HushCanaryCam');
     expect(out.image.getString('exif-ifd2-PixelXDimension')).toContain('64');
-    const source = read(new Uint8Array(readFileSync(join(CONVERT, 'quadrants.jpg'))));
+    const source = read(vips, new Uint8Array(readFileSync(join(CONVERT, 'quadrants.jpg'))));
     expect(out.profile()?.equals(source.profile()!)).toBe(true);
 });
 
@@ -274,7 +225,7 @@ test('a crop alone of a JPEG keeps its pixels exactly', async () => {
     await closeEditor(page);
     const bytes = await download(page, 'photo.jpg');
     expect(Buffer.from(bytes).includes(CANARY)).toBe(true);
-    expect(read(bytes).image.getString('exif-ifd3-GPSLatitude')).toContain('51');
+    expect(read(vips, bytes).image.getString('exif-ifd3-GPSLatitude')).toContain('51');
     const out = vips.Image.newFromBuffer(bytes);
     expect([out.width, out.height]).toEqual([192, 192]);
     const mine = out.writeToMemory() as Uint8Array;
@@ -289,9 +240,9 @@ test('a crop alone of a JPEG keeps its pixels exactly', async () => {
                     changed++;
     expect(changed).toBe(0);
     expect(
-        read(bytes)
+        read(vips, bytes)
             .profile()
-            ?.equals(read(new Uint8Array(readFileSync(join(EDIT, 'photo.jpg')))).profile()!),
+            ?.equals(read(vips, new Uint8Array(readFileSync(join(EDIT, 'photo.jpg')))).profile()!),
     ).toBe(true);
 });
 
@@ -325,7 +276,7 @@ test('the checkbox alone is a change: off until ticked, saved without its detail
         sha256(new Uint8Array(vips.Image.newFromBuffer(bytes).writeToMemory() as Uint8Array));
     const source = new Uint8Array(readFileSync(join(EDIT, 'details/camera.jpg')));
     const kept = await download(page, 'camera.jpg');
-    const out = read(kept);
+    const out = read(vips, kept);
     expect(out.image.getString('exif-ifd2-DateTimeOriginal')).toContain('2026:11:30 16:20:05');
     expect(out.image.getString('exif-ifd3-GPSLatitude')).toContain('51');
 
@@ -338,7 +289,7 @@ test('the checkbox alone is a change: off until ticked, saved without its detail
     await closeEditor(page);
     const removed = await download(page, 'camera.jpg');
     for (const field of ['exif-data', 'xmp-data', 'iptc-data'])
-        expect(read(removed).has(field)).toBe(false);
+        expect(read(vips, removed).has(field)).toBe(false);
     expect(Buffer.from(removed).includes(CANARY)).toBe(false);
 
     const held = MARKERS.filter((marker) => Buffer.from(source).includes(marker));
@@ -392,11 +343,11 @@ test('only the original shared: the save that removes its location asks, and its
     }
     await closeEditor(page);
     const cleaned = await download(page, 'photo (no location).jpg');
-    expect(read(cleaned).has('exif-data')).toBe(false);
+    expect(read(vips, cleaned).has('exif-data')).toBe(false);
     expect(Buffer.from(cleaned).includes(CANARY)).toBe(false);
     // The photo itself: the flipped version, its place still in it.
     expect(
-        read(await download(page, 'photo.jpg')).image.getString('exif-ifd3-GPSLatitude'),
+        read(vips, await download(page, 'photo.jpg')).image.getString('exif-ifd3-GPSLatitude'),
     ).toContain('51');
 });
 
@@ -442,7 +393,7 @@ test('only the copy shared: removing its location asks about the copy, and so do
     });
     await closeEditor(page);
     expect(await earlierVersions(page, save1)).toBe(0);
-    expect(read(await download(page, save1)).has('exif-data')).toBe(false);
+    expect(read(vips, await download(page, save1)).has('exif-data')).toBe(false);
     expect(await earlierVersions(page, 'camera.webp')).toBe(0);
 });
 
@@ -451,6 +402,8 @@ test('only the copy shared: removing its location asks about the copy, and so do
  * close while it is asked lets go of it, and Save on top asks again, about where the photo is by then.
  */
 test('the question before a save holds through a close, and is asked again by Save on top', async () => {
+    // Two tabs, a share and a move: about 80 seconds on a WebKit runner, and half as long again beside a heavy spec.
+    test.setTimeout(300_000);
     const asked = page.getByRole('alertdialog');
     await page.keyboard.press('Escape');
     for (const name of ['Trip', 'Everyone']) {
@@ -555,7 +508,7 @@ test('a redaction saves a new file by default, and the original stays as it was'
     // The original: its bytes and no earlier version.
     expect(sha256(await download(page, 'grid.png'))).toBe(sha256(before));
     expect(await earlierVersions(page, 'grid.png')).toBe(0);
-    const out = read(await download(page, 'grid (redacted).png'));
+    const out = read(vips, await download(page, 'grid (redacted).png'));
     expect([out.image.width, out.image.height]).toEqual([96, 64]);
     for (let y = 2; y < 30; y += 3)
         for (let x = 26; x < 70; x += 3) expect(out.pixel(x, y)).toEqual([0, 0, 0]);
@@ -571,7 +524,7 @@ test('Replace and delete the original asks first, then leaves no earlier version
     await save(page).click();
     await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
     await dialog(page).getByRole('button', { name: 'Redact' }).click();
-    await dialog(page).getByRole('button', { name: 'White' }).click();
+    await colour(page, 'White');
     await drag(page, [0.0, 0.5], [0.5, 1.0]);
     await save(page).click();
     await page
@@ -611,7 +564,7 @@ test('Replace and delete the original asks first, then leaves no earlier version
     } finally {
         await database.close();
     }
-    const out = read(await download(page, 'grid.png'));
+    const out = read(vips, await download(page, 'grid.png'));
     // Flipped, then the lower-left quarter white.
     for (let y = 34; y < 62; y += 3)
         for (let x = 2; x < 46; x += 3) expect(out.pixel(x, y)).toEqual([255, 255, 255]);
@@ -730,7 +683,7 @@ test('a motion photo keeps its details, its redacted copy can lose them, and a v
     });
     await closeEditor(page);
     expect(await earlierVersions(page, copy)).toBe(0);
-    expect(read(await download(page, copy)).has('exif-data')).toBe(false);
+    expect(read(vips, await download(page, copy)).has('exif-data')).toBe(false);
     // The photo itself is as it was, its video with it.
     expect(sha256(await download(page, 'motion-google.jpg'))).toBe(
         sha256(readFileSync(join(CONVERT, 'motion-google.jpg'))),
@@ -758,7 +711,7 @@ test('HEIC opens for editing where the browser decodes it, and is refused in wor
     await expect(status(page)).toContainText('Saved as “photo (2).jpg”', { timeout: 60_000 });
     await closeEditor(page);
     // The HEIC's own details, in the JPEG made from it.
-    const made = read(await download(page, 'photo (2).jpg')).image;
+    const made = read(vips, await download(page, 'photo (2).jpg')).image;
     expect(made.getString('exif-ifd0-Make')).toContain('HushCanaryCam');
     expect(made.getString('exif-ifd3-GPSLatitude')).toContain('51');
 });

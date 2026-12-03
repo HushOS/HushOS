@@ -5,12 +5,12 @@ import com.hushos.app.data.transfers.SaveSources
 import com.hushos.app.data.transfers.VersionSaved
 import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
-import com.hushos.core.EditColour
 import com.hushos.core.EditedMark
 import com.hushos.core.ImageEditOp
 import com.hushos.core.PlannedResult
+import com.hushos.core.TextInk
 import com.hushos.core.imageConvertLimits
-import com.hushos.core.imageEditRedacts
+import com.hushos.core.imageEditHidesMore
 import com.hushos.core.imageEditedName
 
 /*
@@ -206,14 +206,12 @@ object ImageEditing {
         Kind.WEBP -> "image/webp"
     }
 
-    /* The colours a redaction may be, and the default of each tool (the contract's). */
-    val REDACT_COLOURS = listOf(EditColour.BLACK, EditColour.WHITE)
-    val COLOURS = listOf(EditColour.RED, EditColour.YELLOW, EditColour.BLUE, EditColour.BLACK, EditColour.WHITE)
-
-    /* Default sizes at full resolution, from the image's shorter side when the tool is picked. */
-    fun stroke(shorter: Int): UInt = maxOf(2, Math.round(shorter / 150.0).toInt()).toUInt()
-    fun highlighter(shorter: Int): UInt = maxOf(8, Math.round(shorter / 30.0).toInt()).toUInt()
-    fun textSize(shorter: Int): UInt = maxOf(16, Math.round(shorter / 18.0).toInt()).toUInt()
+    /* The core's bounds (image_edit.rs), which uniffi doesn't carry across as constants. */
+    const val MAX_OPERATIONS = 1_000
+    const val MAX_POINTS = 10_000
+    const val MAX_TEXT = 500
+    /* From one line of a text to the next, in its sizes. */
+    const val LINE_HEIGHT = 1.2
 
     /* What Save does with an edit. */
     sealed interface SaveMode {
@@ -226,38 +224,40 @@ object ImageEditing {
     }
 
     /*
-     * What a version of the file shows, or may: the operations it has, so a redaction past these isn't in it, and whether it
-     * may name a place.
+     * What a version of the file shows, or may: the photo with these operations, and whether it may name a place.
      */
     data class Shown(val operations: List<ImageEditOp>, val location: Boolean) {
         companion object {
-            /* A version this session never read: it may hold anything an edit removes. */
+            /* A version this session never read: the photo as it may have been, everything an edit takes away in sight. */
             val UNREAD = Shown(emptyList(), location = true)
         }
     }
 
-    /* How many operations two lists start with alike. */
-    private fun alike(a: List<ImageEditOp>, b: List<ImageEditOp>): Int = a.zip(b).takeWhile { (one, other) -> one == other }.size
-
     /*
      * What this editing session has saved: the edit as last saved (the image as opened before the first save), and what the
      * versions of the file written that it knows show, by id: the one it opened and every one it saved since
-     * (docs/editing-design.md, "As built: the photo's details", the table; the web's `Known`).
+     * (docs/editing-design.md, "As built: the photo's details", the table; the web's `Known`). `width` and `height`: the source's
+     * upright size at full resolution, which every list starts from. `ink`: where this phone's font puts a text's letters
+     * (ImageRender.ink), null where it can't be told.
      */
-    data class SaveRecord(val hasLocation: Boolean, val known: Map<String, Shown>, val edit: PictureEdit = PictureEdit()) {
-        constructor(versionId: String?, hasLocation: Boolean) :
-            this(hasLocation, listOfNotNull(versionId).associateWith { Shown(emptyList(), hasLocation) })
+    data class SaveRecord(val width: Int, val height: Int, val hasLocation: Boolean, val known: Map<String, Shown>, val edit: PictureEdit = PictureEdit(),
+                          private val ink: (ImageEditOp.Text) -> TextInk? = { null }) {
+        constructor(width: Int, height: Int, versionId: String?, hasLocation: Boolean, ink: (ImageEditOp.Text) -> TextInk? = { null }) :
+            this(width, height, hasLocation, listOfNotNull(versionId).associateWith { Shown(emptyList(), hasLocation) }, ink = ink)
 
         /*
-         * What a save over the version `over` would leave in the history: what every version there shows together, from the
-         * file's list as the server has it now. Any of them this session doesn't know may show anything, whatever version is
-         * current and however old it is. No list, or one without the version the save goes over, says nothing.
+         * What a save over the version `over` would leave in the history: what each version there shows, from the file's list as
+         * the server has it now. Any of them this session doesn't know may show anything, whatever version is current and however
+         * old it is. No list, or one without the version the save goes over, says nothing.
          */
-        fun behind(listed: List<String>?, over: String?): Shown {
-            if (listed == null || over !in listed) return Shown.UNREAD
-            return listed.map { known[it] ?: Shown.UNREAD }
-                .reduce { all, one -> Shown(all.operations.take(alike(all.operations, one.operations)), all.location || one.location) }
-        }
+        fun behind(listed: List<String>?, over: String?): List<Shown> =
+            if (listed == null || over !in listed) listOf(Shown.UNREAD) else listed.map { known[it] ?: Shown.UNREAD }.distinct()
+
+        /* Whether a save of `now` hides something `shown` has in sight (the core's): a version that shows it would stay in the history. */
+        fun hidesMore(shown: Shown, now: List<ImageEditOp>): Boolean =
+            imageEditHidesMore(width.toUInt(), height.toUInt(), shown.operations, now, inks(shown.operations), inks(now))
+
+        private fun inks(list: List<ImageEditOp>) = list.map { (it as? ImageEditOp.Text)?.let(ink) }
 
         /*
          * A save of `saved` landed as `versionId`, of this file or (`newFile`) a new one. One that doesn't count (a new file
@@ -273,14 +273,15 @@ object ImageEditing {
     /*
      * The save an edit gets, as the web's savePlan decides it. `shared`: the file this save writes, as things stand now.
      * While the editor writes to a HEIC: always a new JPEG beside it, never asked, whose name says what a question would be
-     * about ("(redacted)", "(no location)"). Otherwise a redaction that a version behind this save doesn't have asks, whoever
-     * can open the file; a shared photo's location asks only of a save that removes it while a version behind it may still
-     * show it; anything else is a new version.
+     * about ("(redacted)", "(no location)"). Otherwise a redaction asks, whoever can open the file, where the save would hide
+     * anything a version behind it shows, each held against the edit as a picture (a mark moved or changed in place hides or
+     * uncovers without an operation more); a shared photo's location asks only of a save that removes it while a version behind
+     * it may still show it; anything else is a new version.
      */
-    fun mode(writing: Kind, edit: PictureEdit, behind: Shown, shared: Boolean): SaveMode {
+    fun mode(writing: Kind, edit: PictureEdit, saved: SaveRecord, behind: List<Shown>, shared: Boolean): SaveMode {
         val mark = when {
-            imageEditRedacts(edit.operations.drop(alike(edit.operations, behind.operations))) -> EditedMark.REDACTED
-            edit.removeDetails && behind.location && shared -> EditedMark.NO_LOCATION
+            behind.any { saved.hidesMore(it, edit.operations) } -> EditedMark.REDACTED
+            edit.removeDetails && behind.any { it.location } && shared -> EditedMark.NO_LOCATION
             else -> EditedMark.NONE
         }
         return when {
@@ -377,6 +378,7 @@ object ImageEditing {
     const val ANIMATED = "This image is animated, so HushOS can’t edit it without losing its frames."
     const val MOTION_NOTE = "This is a motion photo. Removing its details would lose its video."
     const val REMOVE_DETAILS = "Remove location and camera details"
+    const val TOO_MANY = "This edit has 1,000 changes, the most one can hold. Save it, then close and reopen the image to go on."
     const val HEIC_NOTE = "Saved as a new JPEG beside the original."
     const val REDACTED_TITLE = "Save the redacted image"
     const val REDACTED_TEXT = "A new version would keep the unredacted original in this file’s history, where anyone who can open the file can see it."
@@ -402,33 +404,6 @@ object ImageEditing {
 
 /* What a save renders: the operations, and whether the photo's details go. An opened image as it is: none, kept. */
 data class PictureEdit(val operations: List<ImageEditOp> = emptyList(), val removeDetails: Boolean = false)
-
-/*
- * The session's operations, Undo and Redo, Remove location and camera details (off each time the editor opens, never part
- * of Undo), and the edit a save's question holds (`held`): while a question or a confirmation is open nothing changes it,
- * and the save it confirms renders exactly the edit it described.
- */
-data class EditList(val operations: List<ImageEditOp> = emptyList(), val redone: List<ImageEditOp> = emptyList(),
-                    val removeDetails: Boolean = false, val held: PictureEdit? = null) {
-    val edit: PictureEdit get() = PictureEdit(operations, removeDetails)
-    val canUndo: Boolean get() = held == null && operations.isNotEmpty()
-    val canRedo: Boolean get() = held == null && redone.isNotEmpty()
-
-    /* One more operation; null (refused) while a question holds the list. */
-    fun add(op: ImageEditOp): EditList? = if (held != null) null else copy(operations = operations + op, redone = emptyList())
-
-    fun undo(): EditList? = if (!canUndo) null else copy(operations = operations.dropLast(1), redone = redone + operations.last())
-
-    fun redo(): EditList? = if (!canRedo) null else copy(operations = operations + redone.last(), redone = redone.dropLast(1))
-
-    /* Remove location and camera details turned on or off; null (refused) while a question holds the edit. */
-    fun remove(details: Boolean): EditList? = if (held != null) null else copy(removeDetails = details)
-
-    /* A question opens: the edit it describes, held until it is answered or put away. */
-    fun hold(): EditList = copy(held = edit)
-
-    fun release(): EditList = copy(held = null)
-}
 
 /* What closing the editor does now. */
 enum class CloseStep {

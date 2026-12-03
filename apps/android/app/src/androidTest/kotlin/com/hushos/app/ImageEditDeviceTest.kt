@@ -10,7 +10,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.hushos.app.data.editor.ImageEditing
 import com.hushos.app.data.editor.ImageRender
 import com.hushos.app.data.editor.PictureEdit
-import com.hushos.core.EditColour
 import com.hushos.core.EditPoint
 import com.hushos.core.ImageEditOp
 import com.hushos.core.imageExif
@@ -45,15 +44,6 @@ class ImageEditDeviceTest {
     /* A case's source, named relative to edit/ ("../convert/quadrants.jpg" is convert/quadrants.jpg). */
     private fun source(name: String) = asset(if (name.startsWith("../")) name.removePrefix("../") else "edit/$name")
 
-    private fun colour(name: String) = when (name) {
-        "red" -> EditColour.RED
-        "yellow" -> EditColour.YELLOW
-        "blue" -> EditColour.BLUE
-        "black" -> EditColour.BLACK
-        "white" -> EditColour.WHITE
-        else -> error(name)
-    }
-
     /* The table's operations as the core's. */
     private fun ops(list: JSONArray): List<ImageEditOp> = (0 until list.length()).map { at ->
         val op = list.getJSONObject(at)
@@ -63,13 +53,13 @@ class ImageEditDeviceTest {
             "rotate" -> ImageEditOp.Rotate(u("turns"))
             "flip" -> ImageEditOp.Flip(op.getString("direction") == "horizontal")
             "resize" -> ImageEditOp.Resize(u("width"), u("height"))
-            "redact" -> ImageEditOp.Redact(u("left"), u("top"), u("width"), u("height"), colour(op.getString("colour")))
-            "box" -> ImageEditOp.Box(op.getInt("left"), op.getInt("top"), u("width"), u("height"), colour(op.getString("colour")), u("stroke"))
-            "arrow" -> ImageEditOp.Arrow(op.getInt("x1"), op.getInt("y1"), op.getInt("x2"), op.getInt("y2"), colour(op.getString("colour")), u("stroke"))
+            "redact" -> ImageEditOp.Redact(u("left"), u("top"), u("width"), u("height"), u("colour"))
+            "box" -> ImageEditOp.Box(op.getInt("left"), op.getInt("top"), u("width"), u("height"), u("colour"), u("stroke"), u("angle"))
+            "arrow" -> ImageEditOp.Arrow(op.getInt("x1"), op.getInt("y1"), op.getInt("x2"), op.getInt("y2"), u("colour"), u("stroke"))
             "highlight" -> ImageEditOp.Highlight(op.getJSONArray("points").let { points ->
                 (0 until points.length()).map { EditPoint(points.getJSONArray(it).getInt(0), points.getJSONArray(it).getInt(1)) }
-            }, colour(op.getString("colour")), u("stroke"))
-            "text" -> ImageEditOp.Text(op.getInt("x"), op.getInt("y"), op.getString("text"), colour(op.getString("colour")), u("size"))
+            }, u("colour"), u("stroke"), u("angle"))
+            "text" -> ImageEditOp.Text(op.getInt("x"), op.getInt("y"), op.getString("text"), u("colour"), u("size"), u("angle"), op.getBoolean("mirrored"))
             else -> error(op.toString())
         }
     }
@@ -110,6 +100,8 @@ class ImageEditDeviceTest {
             val bytes = source(case.getString("source"))
             val png = ImageEditing.kind(bytes) == ImageEditing.Kind.PNG
             val tolerance = if (png) 16 else 28
+            // Saved in the source's own linear greys' colours, an sRGB colour is a level off at most.
+            val exact = if (case.getString("source") == "grey-linear.png") 1 else 0
             val made = render(bytes, ops(case.getJSONArray("ops")))
             val out = read(made.bytes)
             val size = case.getJSONObject("out")
@@ -133,8 +125,8 @@ class ImageEditDeviceTest {
                 val (left, top, width, height) = listOf("left", "top", "width", "height").map(box::getInt)
                 for (y in top until top + height) for (x in left until left + width) {
                     val got = out.at(x, y)
-                    // One colour throughout, opaque: exact for a PNG.
-                    for (c in 0..2) assertTrue("$name solid ($x, $y) ${got.toList()}", Math.abs(got[c] - rgb[c]) <= if (png) 0 else tolerance)
+                    // One colour throughout, opaque: exact for a PNG in sRGB.
+                    for (c in 0..2) assertTrue("$name solid ($x, $y) ${got.toList()}", Math.abs(got[c] - rgb[c]) <= if (png) exact else tolerance)
                     assertEquals("$name solid ($x, $y) alpha", 255, got[3])
                 }
                 // The thumbnail is made from the saved pixels: the box is there too. It is a JPEG at 70 with its colour
@@ -150,6 +142,78 @@ class ImageEditDeviceTest {
             }
         }
         assertTrue(checked > 1000)
+    }
+
+    private fun white(width: Int = 400, height: Int = 300) = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { it.eraseColor(android.graphics.Color.WHITE) }
+
+    private fun drawn(operations: List<ImageEditOp>) = ImageRender.apply(white(), operations).first
+
+    /* How many pixels of two pictures differ by more than an edge's smoothing. */
+    private fun off(a: Bitmap, b: Bitmap): Int {
+        assertEquals(a.width to a.height, b.width to b.height)
+        var count = 0
+        for (y in 0 until a.height) for (x in 0 until a.width) {
+            val (p, q) = a.at(x, y) to b.at(x, y)
+            if ((0..2).any { Math.abs(p[it] - q[it]) > 60 }) count++
+        }
+        return count
+    }
+
+    private val marks = listOf(
+        ImageEditOp.Text(150, 90, "Two\nlines", 0x0071E3u, 40u, 330u, false),
+        ImageEditOp.Box(150, 110, 110u, 60u, 0xE53935u, 8u, 200u),
+        ImageEditOp.Highlight(listOf(EditPoint(120, 110), EditPoint(220, 160), EditPoint(260, 120)), 0x7C5CBFu, 20u, 2_750u),
+        ImageEditOp.Arrow(130, 90, 250, 180, 0xE53935u, 8u),
+    )
+
+    /*
+     * A mark brought to the front past a crop, turns and flips, its text's turn and mirroring with it: the picture is as it was.
+     * Fails if a text comes out upright or the right way round once the flip is under it.
+     */
+    @Test
+    fun aMarkBroughtOverAFlipLooksTheSame() {
+        val between = listOf(ImageEditOp.Crop(40u, 20u, 300u, 240u), ImageEditOp.Rotate(1u), ImageEditOp.Flip(true), ImageEditOp.Rotate(2u), ImageEditOp.Flip(false),
+            ImageEditOp.Flip(true))
+        for (mark in marks) {
+            val list = listOf(mark) + between + ImageEditOp.Redact(0u, 0u, 6u, 6u, 0x808080u)
+            val after = com.hushos.core.imageMarkReordered(400u, 300u, list, 0u, com.hushos.core.MarkOrder.FRONT)!!
+            val before = drawn(list)
+            assertTrue("nothing drawn by $mark", off(before, drawn(list.drop(1))) > 300)
+            assertTrue("$mark", off(before, drawn(after.operations)) < 40)
+        }
+    }
+
+    /*
+     * The picture with a mark between its two layers, as the screen draws it under a finger, is the picture: what is over the
+     * mark stays over it. Fails if a mark jumps to the front while it is moved, or a later crop or turn misses a layer.
+     */
+    @Test
+    fun theLayersRoundAMarkMakeThePicture() {
+        val list = listOf(marks[1], ImageEditOp.Crop(40u, 20u, 300u, 240u), marks[2], ImageEditOp.Rotate(1u),
+            ImageEditOp.Redact(100u, 100u, 60u, 60u, 0x0A7C5Cu), marks[3])
+        val whole = drawn(list)
+        for (index in listOf(0, 2, 4, 5)) {
+            val layers = ImageRender.layers(white(), ImageRender.Scale.FULL, list, index)
+            val made = layers.below.copy(Bitmap.Config.ARGB_8888, true)
+            val canvas = android.graphics.Canvas(made)
+            val kept = canvas.save()
+            canvas.concat(ImageRender.matrix(com.hushos.core.imageMarkMap(400u, 300u, list, index.toUInt())!!))
+            ImageRender.draw(list[index], canvas)
+            canvas.restoreToCount(kept)
+            layers.above?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+            assertTrue("mark $index", off(made, whole) < 40)
+        }
+    }
+
+    /* A colour chosen for a photo with a wider profile is that colour in it, not its numbers. */
+    @Test
+    fun aChosenColourIsItselfInADisplayP3Photo() {
+        val made = render(source("photo.jpg"), listOf(ImageEditOp.Redact(16u, 16u, 96u, 96u, 0xE53935u)))
+        val srgb = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(made.bytes))) { decoder, _, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+        }.at(64, 64)
+        for ((band, want) in listOf(0xE5, 0x39, 0x35).withIndex()) assertTrue("${srgb.toList()}", Math.abs(srgb[band] - want) <= 8)
     }
 
     /* What a camera leaves in a file, none of which an edit keeps once asked to remove it. */
@@ -171,7 +235,7 @@ class ImageEditDeviceTest {
         val source = source("photo.jpg")
         assertTrue(imageHasLocation(source))
         assertTrue(source.has("HushCanaryCam"))
-        val made = render(source, listOf(ImageEditOp.Crop(16u, 16u, 200u, 160u), ImageEditOp.Redact(10u, 10u, 60u, 40u, EditColour.BLACK), ImageEditOp.Rotate(1u)),
+        val made = render(source, listOf(ImageEditOp.Crop(16u, 16u, 200u, 160u), ImageEditOp.Redact(10u, 10u, 60u, 40u, 0x000000u), ImageEditOp.Rotate(1u)),
             removeDetails = true)
         assertEquals(ImageEditing.Kind.JPEG, ImageEditing.kind(made.bytes))
         assertNothingButTheProfile("photo.jpg", made.bytes)
@@ -187,7 +251,7 @@ class ImageEditDeviceTest {
     fun anEditedHeicIsAJpegWithOnlyItsProfile() {
         val source = source("photo.heic")
         assertEquals(ImageEditing.Kind.HEIC, ImageEditing.kind(source))
-        val made = render(source, listOf(ImageEditOp.Redact(0u, 0u, 20u, 20u, EditColour.WHITE)), removeDetails = true)
+        val made = render(source, listOf(ImageEditOp.Redact(0u, 0u, 20u, 20u, 0xFFFFFFu)), removeDetails = true)
         assertEquals(ImageEditing.Kind.JPEG, ImageEditing.kind(made.bytes))
         assertNothingButTheProfile("photo.heic", made.bytes)
         val out = read(made.bytes)
@@ -243,7 +307,7 @@ class ImageEditDeviceTest {
     fun anEditKeepsTheDetailsAndNoEarlierPicture() {
         val crop = ImageEditOp.Crop(32u, 16u, 64u, 48u)
         val cases = mapOf(
-            "camera.jpg" to listOf(crop, ImageEditOp.Redact(8u, 8u, 40u, 30u, EditColour.BLACK)),
+            "camera.jpg" to listOf(crop, ImageEditOp.Redact(8u, 8u, 40u, 30u, 0x000000u)),
             "camera-turned.jpg" to emptyList(),
             "camera.png" to listOf(ImageEditOp.Flip(true)),
             "camera.webp" to listOf(ImageEditOp.Rotate(1u)),
@@ -343,6 +407,61 @@ class ImageEditDeviceTest {
             fail("past the output's bound")
         } catch (refused: ImageRender.Refused) {
             assertEquals("too-large-here", refused.code)
+        }
+    }
+
+    private fun drawn(op: ImageEditOp.Text, width: Int, height: Int) = IntArray(width * height).also { pixels ->
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        ImageRender.draw(op, android.graphics.Canvas(bitmap))
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+    }
+
+    /*
+     * Where a text's letters are is where they are drawn, whatever they are: an accent over the line, an emoji, letters that run
+     * left. Fails if a redaction over part of one is taken to miss it.
+     */
+    @Test
+    fun aTextsLettersAreWhereItSaysTheyAre() {
+        for (text in listOf("Our house", "ÅÊŐ\u0301\u0301\u0301", "👩‍👩‍👧 home 🏠", "שלום עולם", "مرحبا بالعالم", "Wj\nﷺ yg")) {
+            val op = ImageEditOp.Text(600, 200, text, 0xE53935u, 60u, 0u, false)
+            val ink = ImageRender.ink(op)
+            var (inside, outside) = 0 to 0
+            drawn(op, 1_600, 600).forEachIndexed { at, pixel ->
+                if (pixel ushr 24 <= 8) return@forEachIndexed
+                val (x, y) = at % 1_600 - 600.0 to at / 1_600 - 200.0
+                if (x in ink.left - 2..ink.right + 2 && y in ink.top - 2..ink.bottom + 2) inside++ else outside++
+            }
+            assertTrue("$text: $outside of ${inside + outside} outside $ink", outside == 0 && inside > 500)
+        }
+    }
+
+    /* An emoji keeps its own colours in the saved pixels, the letters beside it theirs. */
+    @Test
+    fun anEmojiKeepsItsColours() {
+        val pixels = drawn(ImageEditOp.Text(20, 40, "🟩a", 0x0071E3u, 100u, 0u, false), 400, 200).filter { it ushr 24 > 200 }
+        fun channel(pixel: Int, shift: Int) = pixel shr shift and 255
+        val green = pixels.count { channel(it, 8) > channel(it, 0) + 60 }
+        val blue = pixels.count { channel(it, 0) > channel(it, 8) + 60 }
+        assertTrue("$green $blue", green > 2_000 && blue > 300)
+    }
+
+    /*
+     * The screen's smaller copy never shows more of a redaction than the file has: one 3 pixels wide, on a copy a quarter of the
+     * size and then a resize to a tenth, covers a third of a column in both: rounded out on the copy, it would be most of one.
+     */
+    @Test
+    fun theScreenShowsNoMoreCoverThanTheFileHas() {
+        val full = Bitmap.createBitmap(800, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(-1) }
+        val copy = Bitmap.createScaledBitmap(full, 200, 100, true)
+        val list = listOf(ImageEditOp.Redact(403u, 0u, 3u, 400u, 0u), ImageEditOp.Redact(101u, 0u, 200u, 400u, 0u), ImageEditOp.Resize(80u, 40u))
+        val file = ImageRender.apply(full.copy(Bitmap.Config.ARGB_8888, true), list).first
+        val (screen, _) = ImageRender.apply(copy.copy(Bitmap.Config.ARGB_8888, true), list, ImageRender.Scale(0.25, 0.25))
+        // How much is covered, in columns of the file: the narrow one, and the wide one with its edges.
+        fun cover(image: Bitmap, from: Int, to: Int) = (from * image.width / 80 until to * image.width / 80).sumOf { (255 - (image.getPixel(it, image.height / 2) and 255)) / 255.0 } * 80 / image.width
+        for ((from, to) in listOf(37 to 44, 6 to 34)) {
+            val (shown, saved) = cover(screen, from, to) to cover(file, from, to)
+            // Give or take what two filters make of an edge.
+            assertTrue("$from to $to: $shown on screen, $saved in the file", kotlin.math.abs(shown - saved) < 0.2)
         }
     }
 }

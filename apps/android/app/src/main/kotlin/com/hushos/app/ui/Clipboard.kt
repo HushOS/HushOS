@@ -4,7 +4,30 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import java.security.MessageDigest
+
+/* Fields of decrypted text: what their Copy and Cut put on the clipboard is a sensitive clip, gone in two minutes. Paste is the system's. */
+@Composable
+internal fun SensitiveCopies(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val system = LocalClipboard.current
+    val own = remember(system) {
+        object : Clipboard by system {
+            override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+                val text = clipEntry?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
+                if (text.isNullOrEmpty()) system.setClipEntry(clipEntry) else SensitiveClipboard.copy(context, "Text", text.toString())
+            }
+        }
+    }
+    CompositionLocalProvider(LocalClipboard provides own, content = content)
+}
 
 /*
  * Sensitive clips (a link with its key, the recovery phrase) leave the clipboard after two

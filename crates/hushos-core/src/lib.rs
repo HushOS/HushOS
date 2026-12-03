@@ -75,10 +75,18 @@ pub use tools::image_convert::{
 };
 pub use tools::image_details::image_edit_exif;
 pub use tools::image_edit::{
-    image_edit_redacts, image_edit_rgb, image_edit_size, image_edited_name, image_has_location, EditColour,
-    EditPoint, EditedMark, ImageEditOp, ImageEditSize, IMAGE_EDIT_HIGHLIGHT_PERCENT,
-    IMAGE_EDIT_MAX_OPERATIONS, IMAGE_EDIT_MAX_POINTS, IMAGE_EDIT_MAX_STROKE, IMAGE_EDIT_MAX_TEXT,
-    IMAGE_EDIT_MAX_TEXT_SIZE,
+    image_edit_presets, image_edit_size, image_edit_text, image_edited_name, image_has_location, EditPoint,
+    EditedMark, ImageEditOp, ImageEditPreset, ImageEditSize, IMAGE_EDIT_HIGHLIGHT_PERCENT,
+    IMAGE_EDIT_LINE_PERCENT, IMAGE_EDIT_MAX_COLOUR, IMAGE_EDIT_MAX_LINES, IMAGE_EDIT_MAX_OPERATIONS,
+    IMAGE_EDIT_MAX_POINTS, IMAGE_EDIT_MAX_STROKE, IMAGE_EDIT_MAX_TEXT, IMAGE_EDIT_MAX_TEXT_SIZE,
+    IMAGE_EDIT_TURN,
+};
+pub use tools::image_marks::{
+    image_edit_hides_more, image_mark_angle, image_mark_copied, image_mark_dragged, image_mark_map,
+    image_mark_name, image_mark_nudged, image_mark_outlines, image_mark_press, image_mark_reordered,
+    image_mark_shape, image_mark_sizes, image_mark_turned, image_mark_under, image_mark_upright, EditSpot,
+    MarkGrab, MarkHandle, MarkHandleSpot, MarkKind, MarkMap, MarkOrder, MarkOutline, MarkReach,
+    MarkReordered, MarkShape, TextInk,
 };
 pub use tools::images_pdf::{
     cut_jpeg, images_pdf_limits, images_pdf_max_pixels, jpeg_icc_profile, page_layout, CutJpeg, ImageRefusal,

@@ -20,5 +20,7 @@ export default defineConfig({
         'bun.lock',
         // Written by release-please in the release pull request, in its own Markdown style.
         'CHANGELOG.md',
+        // Written by marks.py beside it, a row to a line, to be read as the table it is.
+        '**/fixtures/images/edit/marks.json',
     ],
 });

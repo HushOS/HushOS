@@ -149,11 +149,14 @@ export type Operation =
     /* Clockwise quarter turns. */
     | { op: 'rotate'; turns: 1 | 2 | 3 }
     | { op: 'flip'; direction: 'horizontal' | 'vertical' }
-    /* RGBA pixels (unpremultiplied) drawn over the image at left, top: annotations. */
-    | { op: 'composite'; overlay: Pixels; left: number; top: number }
     /*
-     * A solid box, black or white, put in place of the pixels under it (a redaction): every band
-     * replaced, alpha opaque, so nothing of what was there survives in the result.
+     * RGBA pixels (unpremultiplied) drawn over the image at left, top: annotations. `colour`
+     * (0xRRGGBB, sRGB): the one colour they are, drawn as the image's own profile writes it.
+     */
+    | { op: 'composite'; overlay: Pixels; left: number; top: number; colour?: number }
+    /*
+     * A solid box of one colour (0xRRGGBB, sRGB) put in place of the pixels under it (a redaction):
+     * every band replaced, alpha opaque, so nothing of what was there survives in the result.
      */
     | {
           op: 'fill';
@@ -161,7 +164,7 @@ export type Operation =
           top: number;
           width: number;
           height: number;
-          colour: 'black' | 'white';
+          colour: number;
       };
 
 export type EncodeOptions = {
@@ -844,36 +847,21 @@ function operate(vips: Vips, scope: Scope, image: Image, operation: Operation): 
         case 'flip':
             return image.flip(operation.direction);
         case 'fill': {
-            const { left, top, width, height } = operation;
-            const max = image.format === 'ushort' ? 65_535 : 255;
-            const bands = image.bands;
-            const cmyk = image.interpretation === 'cmyk';
-            // White is no ink in CMYK and full value elsewhere; black the other way about.
-            const white = operation.colour === 'white';
-            const value = cmyk ? (white ? 0 : max) : white ? max : 0;
-            const values = Array.from({ length: bands }, () => value);
-            if (image.hasAlpha()) values[bands - 1] = max;
-            const solid = track(
-                scope,
-                vips.Image.black(width, height, { bands }).linear(
-                    values.map(() => 0),
-                    values,
-                ),
-            );
-            const cast = track(scope, solid.cast(image.format));
-            const typed = track(scope, cast.copy({ interpretation: image.interpretation }));
-            return image.insert(typed, left, top);
+            const { left, top, width, height, colour } = operation;
+            const onto = holding(scope, image, colour);
+            const max = onto.format === 'ushort' ? 65_535 : 255;
+            const values = inkOf(vips, scope, onto, colour);
+            if (onto.hasAlpha()) values.push(max);
+            const solid = track(scope, solidOf(vips, scope, width, height, values));
+            const cast = track(scope, solid.cast(onto.format));
+            const typed = track(scope, cast.copy({ interpretation: onto.interpretation }));
+            return onto.insert(typed, left, top);
         }
         case 'composite': {
-            const { overlay } = operation;
-            // A grey image takes colour once drawn on: made sRGB, its grey profile dropped with it.
-            if (image.bands < 3) {
-                const colour = track(scope, image.colourspace('srgb'));
-                const plain = track(scope, colour.copy());
-                plain.remove('icc-profile-data');
-                image = plain;
-            }
-            const layer = track(
+            const { overlay, colour } = operation;
+            const onto =
+                image.bands < 3 || image.interpretation === 'cmyk' ? toSrgb(scope, image) : image;
+            let layer = track(
                 scope,
                 vips.Image.newFromMemory(
                     overlay.data,
@@ -883,9 +871,119 @@ function operate(vips: Vips, scope: Scope, image: Image, operation: Operation): 
                     vips.BandFormat.uchar,
                 ),
             );
+            if (colour !== undefined && overlay.bands === 4 && onto.format === 'uchar') {
+                const alpha = track(scope, layer.extractBand(3));
+                const ink = inkOf(vips, scope, onto, colour);
+                const solid = track(
+                    scope,
+                    solidOf(vips, scope, overlay.width, overlay.height, ink),
+                );
+                const cast = track(scope, solid.cast('uchar'));
+                layer = track(scope, cast.bandjoin(alpha));
+            } else if (overlay.bands === 4 && onto.getTypeof('icc-profile-data'))
+                layer = inProfile(scope, onto, layer);
             const srgb = track(scope, layer.copy({ interpretation: 'srgb' }));
-            return image.composite2(srgb, 'over', { x: operation.left, y: operation.top });
+            return onto.composite2(srgb, 'over', { x: operation.left, y: operation.top });
         }
+    }
+}
+
+/*
+ * An overlay's sRGB samples as the same colours in the image's own profile, its alpha as it is: what an
+ * emoji's colours, or any on a 16-bit image, are there. A profile libvips can't use leaves the numbers.
+ */
+function inProfile(scope: Scope, onto: Image, layer: Image): Image {
+    try {
+        const rgb = track(scope, layer.extractBand(0, { n: 3 }));
+        const typed = track(scope, rgb.copy({ interpretation: 'srgb' }));
+        const lab = track(scope, typed.iccImport({ input_profile: 'srgb', intent: 'relative' }));
+        const owned = track(scope, lab.copy());
+        owned.setBlob('icc-profile-data', onto.getBlob('icc-profile-data'));
+        const made = track(scope, owned.iccExport({ depth: 8, intent: 'relative' }));
+        if (made.bands !== 3) return layer;
+        const plain = track(scope, made.copy());
+        plain.remove('icc-profile-data');
+        return track(scope, plain.bandjoin(track(scope, layer.extractBand(3))));
+    } catch {
+        return layer;
+    }
+}
+
+const solidOf = (vips: Vips, scope: Scope, width: number, height: number, values: number[]) =>
+    track(scope, vips.Image.black(width, height, { bands: values.length })).linear(
+        values.map(() => 0),
+        values,
+    );
+
+/*
+ * A grey or CMYK image as sRGB, through its profile where it has one (its numbers mean what that says, so
+ * the picture round a coloured mark stays as it was), the profile, which describes it no more, dropped.
+ */
+function toSrgb(scope: Scope, image: Image): Image {
+    const profiled = () => {
+        if (image.interpretation === 'cmyk')
+            return image.iccTransform('srgb', { embedded: true, input_profile: 'cmyk' });
+        if (!image.getTypeof('icc-profile-data')) return image.colourspace('srgb');
+        try {
+            const depth = image.format === 'ushort' ? 16 : 8;
+            return image.iccTransform('srgb', { embedded: true, depth });
+        } catch {
+            // One libvips can't use says nothing of the numbers.
+            return image.colourspace('srgb');
+        }
+    };
+    const colour = track(scope, profiled());
+    const plain = track(scope, colour.copy());
+    if (plain.getTypeof('icc-profile-data')) plain.remove('icc-profile-data');
+    return plain;
+}
+
+/* Red, green and blue alike. */
+const isGrey = (colour: number) => colour === (colour & 255) * 0x010101;
+
+/*
+ * The image, able to hold `colour` exactly: a CMYK one is made sRGB for anything but black (all its inks) or
+ * white (none), and so is a grey one whose profile says what its numbers are; any other grey one for
+ * anything but a grey.
+ */
+function holding(scope: Scope, image: Image, colour: number): Image {
+    const ends = colour === 0 || colour === 0xffffff;
+    const exact =
+        ends ||
+        (image.interpretation !== 'cmyk' &&
+            (image.bands >= 3 || (isGrey(colour) && !image.getTypeof('icc-profile-data'))));
+    return exact ? image : toSrgb(scope, image);
+}
+
+/*
+ * `colour` (sRGB) as the image's own samples, its alpha aside: through its colour profile where it has
+ * one (the same red, not the same numbers, in a Display P3 photo), black and white always the ends of
+ * its scale. A profile libvips can't use leaves the numbers as they are.
+ */
+function inkOf(vips: Vips, scope: Scope, image: Image, colour: number): number[] {
+    const deep = image.format === 'ushort';
+    const max = deep ? 65_535 : 255;
+    const rgb = [(colour >> 16) & 255, (colour >> 8) & 255, colour & 255];
+    if (image.interpretation === 'cmyk') return rgb.concat(0).map(() => (colour === 0 ? max : 0));
+    const plain = (image.bands < 3 ? rgb.slice(0, 1) : rgb).map((value) => (value / 255) * max);
+    if (colour === 0 || colour === 0xffffff || image.bands < 3) return plain;
+    if (!image.getTypeof('icc-profile-data')) return plain;
+    try {
+        const pixel = track(
+            scope,
+            vips.Image.newFromMemory(new Uint8Array(rgb), 1, 1, 3, vips.BandFormat.uchar),
+        );
+        const typed = track(scope, pixel.copy({ interpretation: 'srgb' }));
+        const lab = track(scope, typed.iccImport({ input_profile: 'srgb', intent: 'relative' }));
+        const owned = track(scope, lab.copy());
+        owned.setBlob('icc-profile-data', image.getBlob('icc-profile-data'));
+        const made = track(scope, owned.iccExport({ depth: deep ? 16 : 8, intent: 'relative' }));
+        // Copied out whole: getpoint reads a view of the heap that is stale once the heap has grown.
+        const bytes = new Uint8Array(made.writeToMemory() as Uint8Array);
+        const value = Array.from(deep ? new Uint16Array(bytes.buffer) : bytes);
+        return value.length === 3 ? value : plain;
+    } catch {
+        return plain;
     }
 }
 

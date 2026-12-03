@@ -13,8 +13,10 @@ const photo = { id: 'photo', workspaceId: 'mine', parentId: 'trip' };
 const ask = (whoCanOpen: WhoCanOpen | null) =>
     savePlan({
         heic: false,
+        source: { width: 96, height: 64 },
+        textInk: () => null,
         edit: { ops: [], removeDetails: true },
-        behind: { ops: [], location: true },
+        behind: [{ ops: [], location: true }],
         whoCanOpen,
     }).ask;
 

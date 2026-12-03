@@ -176,10 +176,14 @@ export function CustomColour({
     value,
     disabled,
     onChoose,
+    onTry,
 }: {
     value: string;
     disabled: boolean;
-    onChoose: (hex: TagColour) => void;
+    /* `keyed`: by a key on the square or the strip, which may be one of many. */
+    onChoose: (hex: TagColour, keyed: boolean) => void;
+    /* Each colour a drag passes over, before its release chooses one: for a caller that shows it. */
+    onTry?: (hex: TagColour) => void;
 }) {
     const [hsv, setHsv] = useState<Hsv>(() => hexToHsv(value));
     const [typed, setTyped] = useState(value);
@@ -199,11 +203,16 @@ export function CustomColour({
             setTyped(value);
         }
     }
-    const commit = (next: Hsv) => {
+    const commit = (next: Hsv, keyed = false) => {
         setHsv(next);
         setTyped(hsvToHex(next));
         setSent(hsvToHex(next).toLowerCase());
-        onChoose(hsvToHex(next) as TagColour);
+        onChoose(hsvToHex(next) as TagColour, keyed);
+    };
+    const pass = (next: Hsv) => {
+        setHsv(next);
+        setTyped(hsvToHex(next));
+        onTry?.(hsvToHex(next) as TagColour);
     };
     /* A press anywhere on a surface sets it; a drag keeps setting; the release chooses. */
     function surface(update: (x: number, y: number) => Hsv) {
@@ -219,14 +228,8 @@ export function CustomColour({
                         clamp((e.clientY - rect.top) / rect.height),
                     );
                 };
-                const next = at(event);
-                setHsv(next);
-                setTyped(hsvToHex(next));
-                const move = (e: globalThis.PointerEvent) => {
-                    const moved = at(e);
-                    setHsv(moved);
-                    setTyped(hsvToHex(moved));
-                };
+                pass(at(event));
+                const move = (e: globalThis.PointerEvent) => pass(at(e));
                 const up = (e: globalThis.PointerEvent) => {
                     target.removeEventListener('pointermove', move);
                     target.removeEventListener('pointerup', up);
@@ -255,7 +258,7 @@ export function CustomColour({
         }
         if (!next) return;
         event.preventDefault();
-        commit(next);
+        commit(next, true);
     }
     const pure = hsvToHex({ h: hsv.h, s: 1, v: 1 });
     return (

@@ -1,5 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { editRedacts, type EditOp } from './edit-ops';
+import { hidesMore, type TextInk } from './edit-marks';
+import type { EditOp, Size } from './edit-ops';
 import type { WhoCanOpen } from './who-can-open';
 
 /*
@@ -26,7 +27,7 @@ export type Edit = { ops: readonly EditOp[]; removeDetails: boolean };
 /* What a version shows of what an edit can take away: the operations it has, and whether it may name a place. */
 export type Shown = { ops: readonly EditOp[]; location: boolean };
 
-/* A version this session never read: it may show anything an edit takes away. */
+/* A version this session never read: the photo as it may have been, everything an edit takes away in sight. */
 export const UNREAD: Shown = { ops: [], location: true };
 
 /*
@@ -52,53 +53,49 @@ export const shownBy = (edit: Edit, location: boolean): Shown => ({
 });
 
 /*
- * What a save over the version `over` would leave in the history: what every version there shows
- * together, from the file's list as the server has it now. Any of them this session doesn't know may
- * show anything, whatever version is current and however old it is. No list, or one without the
- * version the save goes over, says nothing.
+ * What a save over the version `over` would leave in the history: what each version there shows, from
+ * the file's list as the server has it now. Any of them this session doesn't know may show anything,
+ * whatever version is current and however old it is. No list, or one without the version the save goes
+ * over, says nothing.
  */
 export function behind(
     known: Known,
     listed: readonly { id: string }[] | null,
     over: string | null,
-): Shown {
-    if (!listed?.some((version) => version.id === over)) return UNREAD;
-    return listed
-        .map((version) => known.get(version.id) ?? UNREAD)
-        .reduce((all, one) => ({
-            ops: all.ops.slice(0, shared(all.ops, one.ops)),
-            location: all.location || one.location,
-        }));
-}
-
-/* How many operations two lists start with alike. */
-function shared(a: readonly EditOp[], b: readonly EditOp[]) {
-    let i = 0;
-    while (i < a.length && i < b.length && a[i] === b[i]) i++;
-    return i;
+): readonly Shown[] {
+    if (!listed?.some((version) => version.id === over)) return [UNREAD];
+    return [...new Set(listed.map((version) => known.get(version.id) ?? UNREAD))];
 }
 
 /*
- * The question a save of `edit` asks. A redaction that a version behind it doesn't have asks, whoever
- * can open the file. A photo's location asks only when this save removes it, a version behind it may
- * still show it, and the file the save writes is shared. A HEIC is never asked: it always saves a new
- * JPEG beside the original, whose name says the same (`mark`).
+ * The question a save of `edit` asks. A redaction asks, whoever can open the file, where the save would
+ * hide anything a version behind it shows: each is compared with the edit as a picture (`hidesMore`),
+ * since a mark moved or changed in place hides or uncovers without an operation more. A photo's location
+ * asks only when this save removes it, a version behind it may still show it, and the file the save
+ * writes is shared. A HEIC is never asked: it always saves a new JPEG beside the original, whose name
+ * says the same (`mark`).
  */
 export function savePlan({
     heic,
+    source,
+    textInk,
     edit,
     behind,
     whoCanOpen,
 }: {
     heic: boolean;
+    /* The photo's upright size, which every list here starts from. */
+    source: Size;
+    /* Where this browser's font puts a text's letters. */
+    textInk: TextInk;
     edit: Edit;
-    behind: Shown;
+    behind: readonly Shown[];
     /* Of the file this save writes, now. Null where it can't be told: taken as shared. */
     whoCanOpen: WhoCanOpen | null;
 }): SavePlan {
-    const mark = editRedacts(edit.ops.slice(shared(edit.ops, behind.ops)))
+    const mark = behind.some((shown) => hidesMore(source, shown.ops, edit.ops, textInk))
         ? 'redacted'
-        : edit.removeDetails && behind.location && isShared(whoCanOpen)
+        : edit.removeDetails && behind.some((shown) => shown.location) && isShared(whoCanOpen)
           ? 'no-location'
           : 'none';
     if (heic || mark === 'none') return { ask: null, mark };
