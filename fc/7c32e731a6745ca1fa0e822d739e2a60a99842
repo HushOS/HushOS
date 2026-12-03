@@ -1,0 +1,59 @@
+apps/android/AGENTS.md
+  s_c60e24772e04af::t_474dfab0b5b2d7 137
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyLines.kt
+  s_c60e24772e04af::t_bf1fcf95a9b887 8-9,175,179-188,375-377
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Integrity.kt
+  s_c60e24772e04af::t_509315e9776684 17-18,75-76,209-220
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_c60e24772e04af::t_5ce2ac7cc8a655 155-156,834-835,888,890,896-897,902
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyLinesTest.kt
+  s_c60e24772e04af::t_481497019fe4d4 1-32
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/IntegrityTest.kt
+  s_c60e24772e04af::t_cfde3170e48217 138-161
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_736887073cbfb5 244-245
+apps/ios/App/Sharing/Unverified.swift
+  s_c60e24772e04af::t_47a4e10ee96458 72-74,98-102
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyIntegrity.swift
+  s_c60e24772e04af::t_151556ef7e6f8a 152,157-166,372-374
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Integrity.swift
+  s_c60e24772e04af::t_5de2a319141cfd 16,118-121,127,148,193
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyLinesTests.swift
+  s_c60e24772e04af::t_a23dc40ac11cb6 49-63
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/IntegrityTests.swift
+  s_c60e24772e04af::t_5bcf88df155b7f 565-567,619-631
+apps/web/src/components/drive/sharing/unverified-mark.tsx
+  s_c60e24772e04af::t_55b32e7c3b864b 103-106,306
+apps/web/src/lib/account/web-push.ts
+  s_c60e24772e04af::t_9d759f8323f39a 5,315,318
+apps/web/src/lib/trust/integrity-lines.test.ts
+  s_c60e24772e04af::t_96579aeca3cbbd 33-35,126-177
+apps/web/src/lib/trust/integrity-lines.ts
+  s_c60e24772e04af::t_91a7b14706f866 8-9,53,59-70,72-76
+apps/web/src/lib/trust/shown-name.test.ts
+  s_c60e24772e04af::t_99b62d86022ee6 1-24
+apps/web/src/lib/trust/shown-name.ts
+  s_c60e24772e04af::t_687039d5e11532 1-27
+crates/hushos-core/fixtures/shown-names.json
+  s_c60e24772e04af::t_5956f9301cbfba 1-132
+crates/hushos-core/src/account/notifications.rs
+  s_c60e24772e04af::t_1ee767d261cba2 327-336,339,347-353
+crates/hushos-core/tests/shown_names.rs
+  s_c60e24772e04af::t_c962439af417f5 1-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fc7c32e731a6745ca1fa0e822d739e2a60a99842",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
