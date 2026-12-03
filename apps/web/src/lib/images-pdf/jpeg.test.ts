@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
-import { cutJpeg, exifOrientation, iccProfile, JpegRefused } from './jpeg';
+import { cutJpeg, exifOrientation, JpegRefused } from './jpeg';
 import { contains, expected, fixture, leaks } from './pdf-reader.testkit';
 
 /*
@@ -42,11 +42,19 @@ describe('every fixture cuts as expected.json says', () => {
         });
         expect(leaks(cut.bytes)).toEqual([]);
         // The profile the PDF may draw it in, as make.py found it on its own: or none.
-        const profile = iccProfile(cut.bytes, cut.components);
-        if (!c.icc) expect(profile).toBeNull();
-        else expect(profile && sha256(profile)).toBe(c.icc.sha256);
+        if (!c.icc) expect(cut.icc).toBeNull();
+        else expect(cut.icc && sha256(cut.icc)).toBe(c.icc.sha256);
     });
 });
+
+/* The PDF keeps each profile until it is saved, so a profile never keeps the megabytes a file put after it. */
+test.each(['icc.jpg', 'icc-trailing.jpg', 'icc-trailing-chunk.jpg'])(
+    '%s: the profile is a copy of its own bytes alone',
+    (name) => {
+        const { icc } = cutJpeg(fixture(name));
+        expect(icc!.buffer.byteLength).toBe(icc!.length);
+    },
+);
 
 test('the fixtures carry what the cutter must cut', () => {
     // A fixture that stopped holding its metadata would let a cutter that keeps it pass.
@@ -60,8 +68,25 @@ test('the fixtures carry what the cutter must cut', () => {
     has('progressive.jpg', 'HUSHOS-CANARY-COM');
     has('jfif-thumbnail.jpg', 'HUSHOS-CANARY-JFIF');
     has('adobe-trailing.jpg', 'HUSHOS-CANARY-ADOBE');
-    const icc = new TextEncoder().encode('ICC_PROFILE\0');
-    expect(contains(cutJpeg(fixture('icc.jpg')).bytes, icc)).toBe(true);
+    has('icc.jpg', 'ICC_PROFILE\0');
+    for (const name of [
+        'icc-trailing.jpg',
+        'icc-trailing-chunk.jpg',
+        'icc-cut-tag.jpg',
+        'icc-tag-in-directory.jpg',
+        'icc-tag-on-itself.jpg',
+        'icc-bad-sequence.jpg',
+        'icc-between-scans.jpg',
+    ])
+        has(name, 'HUSHOS-CANARY-ICC');
+    for (const name of [
+        'padded-segments.jpg',
+        'huffman-all-ones.jpg',
+        'scan-none.jpg',
+        'scan-past-frame.jpg',
+        'scan-too-many.jpg',
+    ])
+        has(name, 'HUSHOS-CANARY-TABLE');
     expect(
         contains(cutJpeg(fixture('adobe-cmyk.jpg')).bytes, new TextEncoder().encode('Adobe')),
     ).toBe(true);

@@ -41,6 +41,8 @@ CANARY_COMMENT = b"HUSHOS-CANARY-COM-913a"
 CANARY_TRAILER = b"HUSHOS-CANARY-MPF-4e07"
 CANARY_JFIF = b"HUSHOS-CANARY-JFIF-8c2b"
 CANARY_ADOBE = b"HUSHOS-CANARY-ADOBE-51d7"
+CANARY_ICC = b"HUSHOS-CANARY-ICC-6f32"
+CANARY_TABLE = b"HUSHOS-CANARY-TABLE-b8e4"
 # The GPS latitude 51 deg 30' 26.5" as little-endian rationals, the bytes a GPS IFD carries.
 GPS_LATITUDE_LE = struct.pack("<6I", 51, 1, 30, 1, 2650, 100)
 GPS_LATITUDE_BE = struct.pack(">6I", 51, 1, 30, 1, 2650, 100)
@@ -76,8 +78,6 @@ def kept_header(segment):
     payload = segment[4:]
     if marker == 0xE0:
         return payload.startswith(b"JFIF\x00")
-    if marker == 0xE2:
-        return payload.startswith(b"ICC_PROFILE\x00")
     if marker == 0xEE:
         return payload.startswith(b"Adobe")
     if 0xE0 <= marker <= 0xEF or marker == 0xFE:
@@ -263,8 +263,9 @@ def write(name, data):
 
 def icc_of(jpeg, components):
     """The ICC profile a PDF may use as the image's colour space: every APP2 ICC_PROFILE chunk present
-    once and in sequence, its declared length and `acsp` signature right, its colour space matching
-    the image's components. None otherwise (the writers fall back to the device space)."""
+    once and in sequence, as long as its header declares with each of its tags between its directory and
+    that end and nothing after it, its `acsp` signature there, its colour space matching the image's components. None
+    otherwise (the writers fall back to the device space)."""
     segments, _ = split(jpeg)
     chunks = {}
     count = None
@@ -280,21 +281,30 @@ def icc_of(jpeg, components):
     if not chunks or sorted(chunks) != list(range(1, count + 1)):
         return None
     profile = b"".join(chunks[i] for i in range(1, count + 1))
-    if len(profile) < 128 or struct.unpack(">I", profile[:4])[0] != len(profile) or profile[36:40] != b"acsp":
+    if len(profile) < 132 or profile[36:40] != b"acsp":
         return None
+    declared, count = struct.unpack(">I", profile[:4])[0], struct.unpack(">I", profile[128:132])[0]
+    if declared > len(profile) or 132 + 12 * count > declared:
+        return None
+    directory = range(132, 132 + 12 * count, 12)
+    tags = [struct.unpack(">II", profile[at + 4 : at + 12]) for at in directory]
+    if any(start < directory.stop or start + size > declared for start, size in tags):
+        return None
+    profile = profile[:declared]
     spaces = {b"GRAY": 1, b"RGB ": 3, b"CMYK": 4}
     if spaces.get(profile[16:20]) != components:
         return None
     return profile
 
 
-def ok(name, fixture, orientation=1, adobe=False, eoi_added=False, note=""):
+def ok(name, fixture, orientation=1, adobe=False, eoi_added=False, picture=None, note=""):
     data = fixture.file()
     expected = fixture.expected() + (b"\xff\xd9" if eoi_added else b"")
     write(name, data)
-    # Cutting is lossless: the cut file decodes to the very pixels the whole file does.
+    # Cutting is lossless: the cut file decodes to the very pixels the whole file does (or `picture`, for a
+    # file libjpeg doesn't open).
     if not eoi_added:
-        assert Image.open(io.BytesIO(data)).tobytes() == Image.open(io.BytesIO(expected)).tobytes(), name
+        assert Image.open(io.BytesIO(picture or data)).tobytes() == Image.open(io.BytesIO(expected)).tobytes(), name
     width, height, components = sof(expected)
     cases.append(
         {
@@ -308,7 +318,8 @@ def ok(name, fixture, orientation=1, adobe=False, eoi_added=False, note=""):
             "orientation": orientation,
             "adobe": adobe,
             "icc": (lambda profile: profile and {"n": components, "sha256": hashlib.sha256(profile).hexdigest()})(
-                icc_of(expected, components)
+                # Without the fill bytes one fixture has between its segments.
+                icc_of(b"".join(part for part, _ in fixture.parts if part != b"\xff\xff"), components)
             ),
             "note": note,
         }
@@ -344,24 +355,81 @@ def main():
     ok(
         "icc.jpg",
         from_libjpeg(encode(photo, icc_profile=srgb), [(exif(), False)]),
-        note="ICC profile kept, EXIF dropped",
+        note="ICC profile for the PDF, not in the JPEG, EXIF dropped",
     )
 
-    # An ICC chunk numbered past its own count (2 of 1): kept as a segment, never used, never a crash.
+    # Bytes after the profile, in its last chunk and in one of their own: no part of it.
+    chunk = lambda number, count, body: seg(0xE2, b"ICC_PROFILE\x00" + bytes([number, count]) + body)
+    half = len(srgb) // 2
+    for name, chunks in (
+        ("icc-trailing.jpg", [srgb[:half], srgb[half:] + CANARY_ICC]),
+        ("icc-trailing-chunk.jpg", [srgb, CANARY_ICC]),
+    ):
+        parts = [(chunk(i, len(chunks), body), False) for i, body in enumerate(chunks, 1)]
+        ok(name, from_libjpeg(encode(photo), parts), note="a profile with bytes after its declared end: the profile, without them")
+
+    # A marker that names a profile and is too short to number a chunk, beside a whole one: passed by, and cut.
+    stubs = [(seg(0xE2, b"ICC_PROFILE\x00"), False), (chunk(1, 1, srgb), False), (seg(0xE2, b"ICC_PROFILE\x00\x01"), False)]
+    ok("icc-short-marker.jpg", from_libjpeg(encode(photo), stubs), picture=encode(photo), note="short ICC markers beside a profile: the profile")
+
+    # The same chunk twice, and one that counts them otherwise: no profile, whatever comes after.
+    for name, chunks in (
+        ("icc-duplicate.jpg", [chunk(1, 1, srgb), chunk(1, 1, srgb + CANARY_ICC)]),
+        ("icc-other-count.jpg", [chunk(1, 2, srgb[:half]), chunk(2, 3, srgb[half:] + CANARY_ICC), chunk(2, 2, srgb[half:])]),
+    ):
+        ok(name, from_libjpeg(encode(photo), [(part, False) for part in chunks]), picture=encode(photo), note="ICC chunks that don't add up: the device space instead")
+
+    # A declared length that cuts its last tag: no profile, and nothing of it.
+    short = struct.pack(">I", len(srgb) - 8) + srgb[4:] + CANARY_ICC
+    ok("icc-cut-tag.jpg", from_libjpeg(encode(photo), [(chunk(1, 1, short), False)]), note="a profile that ends inside a tag: the device space instead")
+
+    # A tag that starts inside the directory, in its last byte and over its own entry: no tag, and no profile.
+    end = 132 + 12 * struct.unpack(">I", srgb[128:132])[0]
+    for name, start in (("icc-tag-in-directory.jpg", end - 1), ("icc-tag-on-itself.jpg", 132)):
+        overlapping = srgb[:136] + struct.pack(">I", start) + srgb[140:] + CANARY_ICC
+        ok(name, from_libjpeg(encode(photo), [(chunk(1, 1, overlapping), False)]), note="a tag inside the tag directory: the device space instead")
+
+    # An ICC chunk numbered past its own count (2 of 1): never used, never a crash.
     segments, scan = split(encode(photo))
     bad_seq = Fixture().add(b"\xff\xd8", True)
     for segment in segments:
         bad_seq.add(segment, kept_header(segment))
-    bad_seq.add(seg(0xE2, b"ICC_PROFILE\x00\x02\x01" + srgb), True)
+    bad_seq.add(chunk(2, 1, srgb + CANARY_ICC), False)
     bad_seq.add(scan, True)
     ok("icc-bad-sequence.jpg", bad_seq, note="ICC chunk 2 of 1: the device space instead")
 
-    # An RGB profile on a greyscale JPEG: kept as a segment, but no use as the image's colour space.
+    # An RGB profile on a greyscale JPEG: no use as the image's colour space.
     ok(
         "icc-mismatch.jpg",
         from_libjpeg(encode(upright(120, 90, "L"), icc_profile=srgb)),
         note="an RGB profile on one component: the device space instead",
     )
+
+    # Bytes after what each of the picture's own segments holds, its length counting them in: cut, and the
+    # segment rewritten to its own. libjpeg refuses such a file.
+    segments, scan = split(encode(photo))
+    padded = Fixture().add(b"\xff\xd8", True)
+    for segment in [*segments, seg(0xDD, b"\x00\x00"), scan[: 2 + struct.unpack(">H", scan[2:4])[0]]]:
+        if segment[1] == 0xE0:
+            padded.add(segment, True)
+        else:
+            padded.add(seg(segment[1], segment[4:] + CANARY_TABLE), segment)
+    padded.add(scan[2 + struct.unpack(">H", scan[2:4])[0] :], True)
+    # After the real Huffman tables, what is laid out as one and can't be: more symbols than there are bytes, more
+    # codes of a length than it has, and all of them, the one of ones alone included (no symbol's, and libjpeg takes no table with one).
+    for name, lengths in (
+        ("huffman-too-many.jpg", [0] * 8 + [34] * 8),
+        ("huffman-too-full.jpg", [3] + [0] * 14 + [40]),
+        ("huffman-all-ones.jpg", [0] * 4 + [32] + [0] * 11),
+    ):
+        fake = b"\x00" + bytes(lengths) + (CANARY_TABLE * 20)[: sum(lengths)]
+        tables = Fixture().add(b"\xff\xd8", True)
+        for segment in split(encode(photo))[0]:
+            tables.add(seg(0xC4, segment[4:] + fake) if segment[1] == 0xC4 else segment, segment)
+        tables.add(scan, True)
+        ok(name, tables, picture=encode(photo), note="a Huffman table there can't be after the real ones: cut")
+
+    ok("padded-segments.jpg", padded, picture=encode(photo), note="bytes after a frame's, a table's and a scan's own: cut")
 
     cmyk = encode(upright(200, 120, "CMYK"))
     ok(
@@ -457,6 +525,12 @@ def main():
     thumbnailed.add(scan, True)
     ok("jfif-thumbnail.jpg", thumbnailed, note="a JFIF thumbnail: the header kept, its thumbnail cut")
 
+    # A profile between the scans: too late to be the picture's, and cut like any other segment.
+    late = Fixture()
+    for part, kept in between.parts:
+        late.add(chunk(1, 1, srgb + CANARY_ICC) if part == comment else part, kept)
+    ok("icc-between-scans.jpg", late, note="a profile after the first scan: the device space instead")
+
     # Two EXIF blocks that disagree: the first decides, as browsers decide.
     ok(
         "two-exif.jpg",
@@ -511,6 +585,22 @@ def main():
     truncated.add(base[header_length:cut], True)
     ok("truncated-scan.jpg", truncated, eoi_added=True, note="ends inside the image data: kept, end marker added")
 
+    empty_table = base.replace(split(base)[0][1], seg(split(base)[0][1][1], b""), 1)
+    refused("empty-table.jpg", empty_table, "damaged", "a table segment with nothing in it")
+    first = next(s for s in split(base)[0] if s[1] == 0xC4)
+    refused("huffman-impossible.jpg", base.replace(first, seg(0xC4, b"\x00" + bytes([3] + [0] * 15) + b"abc"), 1), "damaged", "three one-bit codes")
+    refused("huffman-full.jpg", base.replace(first, seg(0xC4, b"\x00" + bytes([2] + [0] * 15) + b"\x00\x01"), 1), "damaged", "both one-bit codes: the second is ones alone")
+    # A scan that says it has no component, more than a scan can, or more than its frame: what it would take for
+    # them is whatever comes after its header's own.
+    at = len(base) - len(scan)
+    size = struct.unpack(">H", scan[2:4])[0]
+    for name, count, note in (
+        ("scan-none.jpg", 0, "a scan of no component"),
+        ("scan-past-frame.jpg", 4, "a scan of four components in a frame of three"),
+        ("scan-too-many.jpg", 12, "a scan of twelve components"),
+    ):
+        header = seg(0xDA, bytes([count]) + scan[5 : 2 + size] + CANARY_TABLE)
+        refused(name, base[:at] + header + scan[2 + size :], "damaged", note)
     refused("arithmetic.jpg", cjpeg(photo, "-arithmetic"), "unsupported", "arithmetic coding (SOF9)")
     refused("empty.jpg", b"", "damaged", "no bytes")
     refused("soi-eoi.jpg", b"\xff\xd8\xff\xd9", "damaged", "no picture")
@@ -551,7 +641,7 @@ def main():
         json.dump(
             {
                 "canaries": {
-                    "text": [s.decode() for s in (CANARY_MAKE, CANARY_XMP, CANARY_IPTC, CANARY_COMMENT, CANARY_TRAILER, CANARY_JFIF, CANARY_ADOBE)],
+                    "text": [s.decode() for s in (CANARY_MAKE, CANARY_XMP, CANARY_IPTC, CANARY_COMMENT, CANARY_TRAILER, CANARY_JFIF, CANARY_ADOBE, CANARY_ICC, CANARY_TABLE)],
                     "gpsLatitudeHex": [GPS_LATITUDE_LE.hex(), GPS_LATITUDE_BE.hex()],
                 },
                 "cut": cases,

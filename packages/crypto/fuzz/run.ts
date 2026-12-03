@@ -47,7 +47,8 @@ import { TARGETS, type Target } from './verdicts';
  * `image_location` is the image editor's location check (location.ts against the core's
  * `image_has_location`, differential.ts --target location), seeded with the editor's fixtures, and
  * `image_details` the EXIF an edit keeps (details.ts against the core's `image_edit_exif`, --target
- * details), seeded with the photos that hide a picture of themselves everywhere one can be.
+ * details), seeded with the photos that hide a picture of themselves everywhere one can be. `jpeg_cut` is
+ * what One PDF keeps of a JPEG (images-pdf/jpeg.ts against the core's `cut_jpeg`, --target jpeg).
  */
 
 const root = repository();
@@ -70,8 +71,15 @@ if (!Number.isInteger(seconds) || seconds < 1 || seconds > cap)
     throw new Error(`--time is 1 to ${cap} seconds${process.env.CI ? '' : ' locally'}.`);
 const [engine = 'all', which = 'all'] = args;
 if (!['rust', 'js', 'all'].includes(engine)) throw new Error('The engine is rust, js or all.');
-/* Every target: the twins', and `archive`, `tar`, `heif_exif`, `image_location` and `image_details`, whose other side is a web reader. */
-const WEB_TARGETS = ['archive', 'tar', 'heif_exif', 'image_location', 'image_details'] as const;
+/* Every target: the twins', and `archive`, `tar`, `heif_exif`, `image_location`, `image_details` and `jpeg_cut`, whose other side is a web reader. */
+const WEB_TARGETS = [
+    'archive',
+    'tar',
+    'heif_exif',
+    'image_location',
+    'image_details',
+    'jpeg_cut',
+] as const;
 type RunTarget = Target | (typeof WEB_TARGETS)[number];
 const RUN_TARGETS: RunTarget[] = [...TARGETS, ...WEB_TARGETS];
 const isWeb = (target: RunTarget): target is (typeof WEB_TARGETS)[number] =>
@@ -108,6 +116,7 @@ const MAX_LEN: Record<RunTarget, number> = {
     // The editor's fixtures are small images with their metadata up front.
     image_location: 65536,
     image_details: 65536,
+    jpeg_cut: 65536,
 };
 
 /* Waits (up to two minutes) until at least a fifth of memory is free: a heavy run beside another once took the machine down. */
@@ -266,7 +275,9 @@ function seedArchive(target: (typeof WEB_TARGETS)[number]) {
                 ? 'e2e/fixtures/images/edit/location'
                 : target === 'image_details'
                   ? 'e2e/fixtures/images/edit/details'
-                  : 'e2e/fixtures/archives',
+                  : target === 'jpeg_cut'
+                    ? 'e2e/fixtures/images'
+                    : 'e2e/fixtures/archives',
     );
     const corpus = join(root, `crates/hushos-core/fuzz/corpus/${target}`);
     const seed = (file: string) =>
@@ -276,7 +287,7 @@ function seedArchive(target: (typeof WEB_TARGETS)[number]) {
               ? file.endsWith('.heic')
               : target === 'image_location' || target === 'image_details'
                 ? /\.(jpg|png|webp|heic)$/.test(file)
-                : file.endsWith('.zip');
+                : file.endsWith(target === 'jpeg_cut' ? '.jpg' : '.zip');
     mkdirSync(corpus, { recursive: true });
     for (const name of readdirSync(fixtures).filter(seed)) {
         const seed = readFileSync(join(fixtures, name));
@@ -302,7 +313,9 @@ function webArchive(target: (typeof WEB_TARGETS)[number]) {
               ? ['apps/web/src/lib/images/differential.ts', '--target', 'location']
               : target === 'image_details'
                 ? ['apps/web/src/lib/images/differential.ts', '--target', 'details']
-                : ['apps/web/src/lib/archives/differential.ts', '--target', target];
+                : target === 'jpeg_cut'
+                  ? ['apps/web/src/lib/images/differential.ts', '--target', 'jpeg']
+                  : ['apps/web/src/lib/archives/differential.ts', '--target', target];
     return run('bun', [...differential, '--time', String(replay ? 0 : seconds)], root);
 }
 

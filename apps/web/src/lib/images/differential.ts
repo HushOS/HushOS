@@ -9,6 +9,7 @@ import { heifWith } from './heif.testkit';
 import { editExif } from './details';
 import { hasLocation } from './location';
 import { readPhotoInfo } from './photo-info';
+import { cutJpeg, JpegRefused } from '@/lib/images-pdf/jpeg';
 
 /*
  * The web's HEIF reader (heif.ts) against the core's (`image_exif` in
@@ -18,7 +19,7 @@ import { readPhotoInfo } from './photo-info';
  * crates/hushos-core/fuzz (targets.rs), served by its `verdicts` example; the cargo-fuzz target
  * `heif_exif` fuzzes that verdict alone, with its invariants asserted.
  *
- *     bun apps/web/src/lib/images/differential.ts [--target location|details] [--time <seconds>] [--seed <n>] [--invert]
+ *     bun apps/web/src/lib/images/differential.ts [--target location|details|jpeg] [--time <seconds>] [--seed <n>] [--invert]
  *
  * `--target location` compares the image editor's location check instead: the web's `hasLocation`
  * (location.ts) against the core's `image_has_location` (the `image_location` verdict), on the
@@ -26,6 +27,8 @@ import { readPhotoInfo } from './photo-info';
  * `--target details` the EXIF an edit keeps: the web's `editExif` (details.ts) against the core's
  * `image_edit_exif`, and what Info says of the same photo (photo-info.ts against `photo_info`; both the
  * `image_details` verdict), on the details/ and info/ folders' photos and blocks.
+ * `--target jpeg` what One PDF keeps of a JPEG: the web's `cutJpeg` (images-pdf/jpeg.ts) against the core's
+ * `cut_jpeg` (the `jpeg_cut` verdict: the refusal, or the JPEG kept and its profile), on make.py's JPEGs.
  *
  * Inputs: the phone photo's HEIC and built files (collections whose Exif describes another
  * picture, extents past the end), the cargo-fuzz corpus (crates/hushos-core/fuzz/corpus/heif_exif,
@@ -47,12 +50,13 @@ const fixture = join(root, 'e2e/fixtures/images/convert/quadrants.heic');
 const asked = process.argv.includes('--target')
     ? process.argv[process.argv.indexOf('--target') + 1]
     : 'heif';
-if (asked !== 'heif' && asked !== 'location' && asked !== 'details')
-    throw new Error('The target is location, details or left out.');
+if (asked !== 'heif' && asked !== 'location' && asked !== 'details' && asked !== 'jpeg')
+    throw new Error('The target is location, details, jpeg or left out.');
 const coreTarget = {
     heif: 'heif_exif',
     location: 'image_location',
     details: 'image_details',
+    jpeg: 'jpeg_cut',
 }[asked];
 const corpus = join(root, `crates/hushos-core/fuzz/corpus/${coreTarget}`);
 const artifacts = join(root, `crates/hushos-core/fuzz/artifacts/${asked}-diff`);
@@ -72,7 +76,7 @@ const invert = args.includes('--invert');
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 
-/* The web's verdict: the same JSON as the core's `heif_exif` (`image_location`, `image_details`) verdict. */
+/* The web's verdict: the same JSON as the core's `heif_exif` (`image_location`, `image_details`, `jpeg_cut`) verdict. */
 async function web(bytes: Uint8Array) {
     if (asked === 'location') {
         const found = hasLocation(bytes);
@@ -85,6 +89,16 @@ async function web(bytes: Uint8Array) {
             read: async (offset, length) => bytes.slice(offset, offset + length),
         });
         return { ok: true, out: { exif: kept && hex(invert ? kept.reverse() : kept), info } };
+    }
+    if (asked === 'jpeg') {
+        try {
+            const { bytes: kept, icc, ...said } = cutJpeg(bytes);
+            const jpeg = hex(invert ? kept.slice().reverse() : kept);
+            return { ok: true, out: { jpeg, ...said, icc: icc && hex(icc) } };
+        } catch (error) {
+            if (!(error instanceof JpegRefused)) throw error;
+            return { ok: true, out: { refused: error.code } };
+        }
     }
     const block = heifExtras(bytes).exif;
     let tiff = block && block.length >= 6 ? block.subarray(6) : null;
@@ -196,6 +210,74 @@ function detailBlocks() {
             );
         });
 }
+/* Small JPEGs of the parts an edit should land in: a frame, tables and a scan, a profile in chunks. */
+function manySegments() {
+    const segment = (marker: number, body: Uint8Array | number[]) =>
+        Buffer.concat([
+            Buffer.from([0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255]),
+            Buffer.from(body),
+        ]);
+    const frame = segment(0xc0, [8, 0, 8, 0, 8, 1, 1, 0x11, 0]);
+    const quantities = segment(0xdb, [0, ...new Uint8Array(64).fill(16)]);
+    const huffman = segment(0xc4, [
+        0,
+        0,
+        1,
+        ...new Uint8Array(14),
+        5,
+        0x10,
+        0,
+        1,
+        ...new Uint8Array(14),
+        0,
+    ]);
+    const scan = Buffer.concat([
+        segment(0xda, [1, 1, 0, 0, 63, 0]),
+        Buffer.from([0x12, 0xff, 0xd9]),
+    ]);
+    // A profile of 148 bytes, its directory's one tag its last four, and two bytes after it.
+    const profile = Buffer.alloc(150);
+    profile.writeUInt32BE(148, 0);
+    profile.write('GRAY', 16);
+    profile.write('acsp', 36);
+    profile.writeUInt32BE(1, 128);
+    profile.writeUInt32BE(144, 136);
+    profile.writeUInt32BE(4, 140);
+    // The same with its tag over the directory's own entry: refused, and an edit away from it.
+    const overlapping = Buffer.from(profile);
+    overlapping.writeUInt32BE(140, 136);
+    const chunk = (seq: number, total: number, from: number, to: number, of = profile) =>
+        segment(
+            0xe2,
+            Buffer.concat([
+                Buffer.from('ICC_PROFILE\0'),
+                Buffer.from([seq, total]),
+                of.subarray(from, to),
+            ]),
+        );
+    const jpeg = (...parts: Buffer[]) =>
+        new Uint8Array(
+            Buffer.concat([
+                Buffer.from([0xff, 0xd8]),
+                ...parts,
+                quantities,
+                frame,
+                huffman,
+                segment(0xdd, [0, 4]),
+                scan,
+            ]),
+        );
+    return [
+        jpeg(),
+        jpeg(chunk(1, 1, 0, 150)),
+        jpeg(chunk(1, 1, 0, 150, overlapping)),
+        jpeg(chunk(2, 2, 100, 150), chunk(1, 2, 0, 100)),
+        jpeg(
+            segment(0xee, [...Buffer.from('Adobe'), 0, 100, 0, 0, 0, 0, 1, 7]),
+            chunk(1, 1, 0, 148),
+        ),
+    ];
+}
 /* info.json's small files of each kind, made of every part that is known and some that aren't. */
 const walks = () =>
     (
@@ -216,6 +298,10 @@ const seeds = {
         new Uint8Array(readFileSync(fixture)),
         ...detailBlocks(),
         ...walks(),
+    ],
+    jpeg: () => [
+        ...imageFiles(join(root, 'e2e/fixtures/images')).filter((bytes) => bytes[0] === 0xff),
+        ...manySegments(),
     ],
     heif: () => [
         new Uint8Array(readFileSync(fixture)),
