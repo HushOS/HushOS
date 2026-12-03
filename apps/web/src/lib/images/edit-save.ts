@@ -27,6 +27,13 @@ export type Edit = { ops: readonly EditOp[]; removeDetails: boolean };
 /* What a version shows of what an edit can take away: the operations it has, and whether it may name a place. */
 export type Shown = { ops: readonly EditOp[]; location: boolean };
 
+/*
+ * A photo this editor never writes over: it could only write a HEIC as a JPEG, and a motion photo without its
+ * video. The first save makes a new file beside it, and the session goes on with that.
+ */
+export const savedApart = ({ kind, motion }: { kind: string; motion: boolean }) =>
+    kind === 'heif' || motion;
+
 /* A version this session never read: the photo as it may have been, everything an edit takes away in sight. */
 export const UNREAD: Shown = { ops: [], location: true };
 
@@ -72,18 +79,19 @@ export function behind(
  * hide anything a version behind it shows: each is compared with the edit as a picture (`hidesMore`),
  * since a mark moved or changed in place hides or uncovers without an operation more. A photo's location
  * asks only when this save removes it, a version behind it may still show it, and the file the save
- * writes is shared. A HEIC is never asked: it always saves a new JPEG beside the original, whose name
- * says the same (`mark`).
+ * writes is shared. A HEIC or a motion photo (`apart`) is never asked: its first save always makes a new
+ * picture beside it, whose name says the same (`mark`).
  */
 export function savePlan({
-    heic,
+    apart,
     source,
     textInk,
     edit,
     behind,
     whoCanOpen,
 }: {
-    heic: boolean;
+    /* This save makes a new file beside the photo, whatever it does (`savedApart`). */
+    apart: boolean;
     /* The photo's upright size, which every list here starts from. */
     source: Size;
     /* Where this browser's font puts a text's letters. */
@@ -98,7 +106,7 @@ export function savePlan({
         : edit.removeDetails && behind.some((shown) => shown.location) && isShared(whoCanOpen)
           ? 'no-location'
           : 'none';
-    if (heic || mark === 'none') return { ask: null, mark };
+    if (apart || mark === 'none') return { ask: null, mark };
     return { ask: mark === 'redacted' ? 'redacted' : 'location', mark };
 }
 

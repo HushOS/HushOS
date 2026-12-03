@@ -383,14 +383,10 @@ object ImageRender {
     /*
      * A save's render (the work of a tool run): `source` decoded whole and upright, `operations` applied at full resolution,
      * encoded in the source's format (a HEIC's as JPEG, a lossless WebP's lossless), at most `maxOutput` bytes. Refused
-     * ("refused") when the core refuses the list. `encodeAs`: the format the file being written is in (a HEIC's new JPEG,
-     * edited again from the same source, stays JPEG). With the edit's `removeDetails` nothing but the colour profile is kept.
+     * ("refused") when the core refuses the list. With the edit's `removeDetails` nothing but the colour profile is kept.
      */
-    fun render(source: ByteArray, edit: PictureEdit, maxPixels: Long, maxOutput: Long,
-               encodeAs: ImageEditing.Kind? = null, motion: Boolean = true, check: () -> Unit = {}): Rendered {
-        val kind = encodeAs ?: ImageEditing.kind(source) ?: throw Refused("damaged")
-        // As a cleaned copy is refused: the save would be the picture without its video.
-        if (edit.removeDetails && motion && com.hushos.app.data.transfers.ImageClean.isMotionPhoto(source)) throw Refused("motion")
+    fun render(source: ByteArray, edit: PictureEdit, maxPixels: Long, maxOutput: Long, check: () -> Unit = {}): Rendered {
+        val kind = ImageEditing.kind(source) ?: throw Refused("damaged")
         val decoded = decode(source, maxPixels)
         val operations = edit.operations
         var bitmap = decoded.bitmap

@@ -225,7 +225,7 @@ extension OnFakeDrive {
         /* A HEIC's first save makes a new JPEG beside it: who can open it is asked for the name, its versions never. */
         @Test func aHeicsVersionsAreNeverAskedFor() async throws {
             let editor = ImageDecisions()
-            editor.state = .on(heic: true)
+            editor.state = .on(apart: true)
             editor.marking.remove(true)
             var asked: [Bool] = []
             var steps: [ImageDecisions.Step] = []
@@ -237,7 +237,7 @@ extension OnFakeDrive {
             #expect(asked == [false] && steps == [.newFile(.noLocation)])
             // The same photo without a location: nothing for the name to say.
             editor.marking.answered()
-            editor.state = .on(heic: true, hasLocation: false)
+            editor.state = .on(apart: true, hasLocation: false)
             editor.save(over: "opened", ask: { _ in .init(audience: .unknown, versions: nil) }) { steps.append($0) }
             try await until { steps.count == 2 }
             #expect(steps.last == .newFile(.none))

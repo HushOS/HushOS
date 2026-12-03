@@ -256,10 +256,7 @@ const text: TextDrawing = {
 };
 
 async function edit(input: EditInput, context: ToolContext): Promise<EditSummary> {
-    const { module, bytes, exif, kind, image, motion } = await openForEdit(
-        context,
-        input.maxPixels,
-    );
+    const { module, bytes, exif, kind, image } = await openForEdit(context, input.maxPixels);
     try {
         // The source's own format, a HEIC's JPEG: never another (a version that changed format).
         const format: ConvertFormat = kind === 'heif' ? 'jpeg' : kind;
@@ -273,7 +270,6 @@ async function edit(input: EditInput, context: ToolContext): Promise<EditSummary
                     exif,
                     ops: input.ops,
                     removeDetails: input.removeDetails,
-                    motion: motion && !input.still,
                     format,
                     maxPixels: input.maxPixels,
                     thumbnail: input.thumbnail,

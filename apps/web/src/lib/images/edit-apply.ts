@@ -13,7 +13,7 @@ import { editSize, type EditOp, type Rect, type Size } from './edit-ops';
 export const OVERLAY_MAX_BYTES = 128 * 1024 * 1024;
 
 export class EditRefused extends Error {
-    constructor(readonly reason: 'invalid' | 'too-much-memory' | 'text' | 'motion') {
+    constructor(readonly reason: 'invalid' | 'too-much-memory' | 'text') {
         super(reason);
     }
 }

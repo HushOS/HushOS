@@ -7,16 +7,19 @@ import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.editor.CloseStep
 import com.hushos.app.data.editor.ImageEditing
 import com.hushos.app.data.editor.ImageMarking
+import com.hushos.app.data.transfers.ImageClean
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.ui.sharing.sharingNow
 import com.hushos.app.ui.viewers.ImageEdit
+import com.hushos.core.ImageEditOp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -112,6 +115,11 @@ class ImageEditSaveTest {
         assertEquals(ImageEdit.Phase.Editing, edit.phase)
         edit.remove(true)
         return edit
+    }
+
+    private fun bytesOf(id: String): ByteArray = File.createTempFile("saved", null).let { file ->
+        vault.download(id, file)
+        file.readBytes().also { file.delete() }
     }
 
     private fun version() = server.node(photo.id).version!!.id
@@ -248,11 +256,11 @@ class ImageEditSaveTest {
     fun whatIsDraggedIsInTheEditAskedAboutAndNothingChangesItAfter() {
         val edit = editing()
         val marking = edit.marking!!
-        edit.add(com.hushos.core.ImageEditOp.Redact(4u, 4u, 40u, 40u, 0x000000u))
+        edit.add(ImageEditOp.Redact(4u, 4u, 40u, 40u, 0x000000u))
         marking.select(0)
         marking.pressed(ImageMarking.Spot(24.0, 24.0), 1.0)
         marking.dragged(ImageMarking.Spot(44.0, 34.0), 1.0)
-        val moved = listOf(com.hushos.core.ImageEditOp.Redact(24u, 14u, 40u, 40u, 0x000000u))
+        val moved = listOf(ImageEditOp.Redact(24u, 14u, 40u, 40u, 0x000000u))
         val answer = Held()
         edit.save()
         answer.waitUntilAsked()
@@ -350,40 +358,62 @@ class ImageEditSaveTest {
     }
 
     /*
-     * A photo with a video beside it: its details can't be turned off, so no save of theirs alone loses the video. A file
-     * saved from it (a redaction's) has none, and its own can.
+     * A motion photo, whatever the edit (a crop, a mark, a redaction, only its details removed): nothing is asked, the photo
+     * keeps the version and the bytes it had, and a picture without the video stands beside it, which the next save goes over.
+     * Fails if its first save is a version of it, a redaction of it offers Replace and delete, its details can't be removed, or
+     * each save makes another file.
      */
     @Test
-    fun aMotionPhotoKeepsItsDetails() {
-        server.file(trip, "motion.jpg", File("../../../e2e/fixtures/images/convert/motion-google.jpg").readBytes())
-        val motion = vault.listChildren(trip).single { it.name == "motion.jpg" }
-        val edit = editing(motion)
-        assertTrue(edit.motion)
-        assertFalse(edit.removeDetails)
-        assertFalse(edit.edited)
-        edit.add(com.hushos.core.ImageEditOp.Redact(4u, 4u, 8u, 8u, 0x000000u))
-        edit.save()
-        eventually("the redaction never asked") { edit.question != null }
-        edit.answer(ImageEditing.Answer.NEW_FILE)
-        eventually("the new file was never saved: ${edit.failure}") { edit.target.id != motion.id && !edit.busy }
-        edit.remove(true)
-        assertTrue(edit.removeDetails)
-        val before = server.node(edit.target.id).version!!.id
-        edit.save()
-        eventually("its details were never removed: ${edit.failure}") { server.node(edit.target.id).version!!.id != before && !edit.busy }
+    fun anEditedMotionPhotoIsANewPictureBesideIt() {
+        val edits = listOf<Pair<String, (ImageEdit) -> Unit>>(
+            "crop" to { it.add(ImageEditOp.Crop(0u, 0u, 16u, 16u)) },
+            "mark" to { it.add(ImageEditOp.Box(2, 2, 10u, 10u, 0xE53935u, 2u, 0u)) },
+            "redaction" to { it.add(ImageEditOp.Redact(4u, 4u, 8u, 8u, 0x000000u)) },
+            "details" to { it.remove(true) },
+        )
+        for (camera in listOf("google", "microvideo", "samsung")) for ((what, make) in edits) {
+            val photo = File("../../../e2e/fixtures/images/convert/motion-$camera.jpg").readBytes()
+            val name = "$camera $what.jpg"
+            server.file(trip, name, photo)
+            val original = vault.listChildren(trip).single { it.name == name }
+            val version = original.node.currentVersion!!.id
+            val edit = editing(original)
+            edit.remove(false)
+            val note = edit.apartNote
+            make(edit)
+            edit.save()
+            eventually("$name: no new file: ${edit.failure} ${edit.question}") { edit.target.id != original.id && !edit.busy }
+            assertNull(name, edit.question)
+            val made = edit.target
+            assertEquals(if (what == "redaction") "$camera redaction (redacted).jpg" else "$camera $what (2).jpg", made.name)
+            assertEquals(ImageEditing.MOTION_NOTE, note)
+            assertNull(edit.apartNote)
+
+            val first = server.node(made.id).version!!.id
+            edit.add(ImageEditOp.Flip(true))
+            edit.save()
+            eventually("$name: the second save never landed: ${edit.failure}") { server.node(made.id).version!!.id != first && !edit.busy }
+            assertEquals(made.id, edit.target.id)
+            assertFalse(name, ImageClean.isMotionPhoto(bytesOf(made.id)))
+
+            val after = vault.listChildren(trip).single { it.id == original.id }
+            assertEquals(name, version, after.node.currentVersion!!.id)
+            assertArrayEquals(name, photo, bytesOf(original.id))
+        }
     }
 
-    /* Saved over, it is a still: its details can go from then on. */
+    /* A still is written over as before: no new file beside it, and nothing said of one. */
     @Test
-    fun aMotionPhotoSavedOverIsAStill() {
-        server.file(trip, "motion.jpg", File("../../../e2e/fixtures/images/convert/motion-google.jpg").readBytes())
-        val edit = editing(vault.listChildren(trip).single { it.name == "motion.jpg" })
-        assertTrue(edit.motion)
-        val before = server.node(edit.target.id).version!!.id
-        edit.add(com.hushos.core.ImageEditOp.Flip(true))
+    fun aStillIsWrittenOver() {
+        server.file(trip, "still.jpg", File("../../../e2e/fixtures/images/convert/motion-off.jpg").readBytes())
+        val still = vault.listChildren(trip).single { it.name == "still.jpg" }
+        val before = server.node(still.id).version!!.id
+        val edit = editing(still)
+        edit.remove(false)
+        assertNull(edit.apartNote)
+        edit.add(ImageEditOp.Flip(true))
         edit.save()
-        eventually("the version was never saved: ${edit.failure}") { server.node(edit.target.id).version!!.id != before && !edit.busy }
-        edit.remove(true)
-        assertTrue(edit.removeDetails)
+        eventually("the version was never saved: ${edit.failure}") { server.node(still.id).version!!.id != before && !edit.busy }
+        assertEquals(still.id, edit.target.id)
     }
 }

@@ -7,9 +7,9 @@ import SwiftUI
  * editor): the file's current version read into memory, shown upright and downscaled, and every gesture
  * recorded as an operation on the full-size image (ImageEditing, HushOSKit). Save draws the operations at
  * full resolution in a tool run and saves through the save path: a new version in the text editor's
- * session, a HEIC as a new JPEG beside it, and a redaction (or a shared photo's location) asked about
- * first: a new file beside it, or replace and delete the original's history after a confirmation. No
- * drafts: leaving with changes asks "Discard your changes?".
+ * session, a HEIC or a motion photo first as a new file beside it, never written over, and a redaction (or a
+ * shared photo's location) asked about first: a new file beside it, or replace and delete the original's
+ * history after a confirmation. No drafts: leaving with changes asks "Discard your changes?".
  */
 struct ImageEditorScreen: View {
     @Environment(DriveStore.self) private var store
@@ -56,7 +56,7 @@ struct ImageEditorScreen: View {
     @State private var closeAfterNotice = false
     /*
      * The session's saves: the edit as last opened or saved (anything else is a change), whether a location is left to ask
-     * about, and whether a HEIC is still written to (ImageSaveState).
+     * about, and whether the next save is a new file beside it (ImageSaveState).
      */
     private var saveState: ImageSaveState { get { decisions.state } nonmutating set { decisions.state = newValue } }
     /* Both of them, and the one way from the edit to a save: who can open the file is asked first (ImageDecisions). */
@@ -118,7 +118,11 @@ struct ImageEditorScreen: View {
     private var shown: Opened { target ?? item }
     private var edited: Bool { saveState.changed(marking.edit) }
     private var size: (width: UInt32, height: UInt32)? { source == nil ? nil : marking.size }
-    private var heic: Bool { saveState.writingHeic }
+    /* What the first save of a photo that is never written over makes. */
+    private var apartLine: String? {
+        guard saveState.apart, let source else { return nil }
+        return source.motion ? ImageEditing.motionLine : ImageEditing.heicLine
+    }
 
     var body: some View {
         NavigationStack {
@@ -346,7 +350,7 @@ struct ImageEditorScreen: View {
         }
     }
 
-    private var more: some View { ImageMore(removeDetails: removeDetails, heic: heic, motion: saveState.motion) }
+    private var more: some View { ImageMore(removeDetails: removeDetails, note: apartLine) }
 
     @ViewBuilder private var content: some View {
         switch phase {
@@ -436,7 +440,7 @@ struct ImageEditorScreen: View {
     /* Remove location and camera details: a change to save of its own, never one Undo takes back. */
     private var removeDetails: Binding<Bool> {
         Binding(get: { marking.list.removeDetails }, set: { on in
-            guard !saveState.motion, marking.remove(on) else { return }
+            guard marking.remove(on) else { return }
             status = nil
             revision += 1
         })
@@ -570,7 +574,7 @@ struct ImageEditorScreen: View {
             previewed = []
             layers = nil
             marking = ImageMarking(width: opened.width, height: opened.height)
-            saveState = ImageSaveState(heic: opened.kind == .heic, motion: opened.motion, width: opened.width, height: opened.height,
+            saveState = ImageSaveState(apart: opened.savedApart, width: opened.width, height: opened.height,
                                        hasLocation: opened.hasLocation, versionId: file.node.currentVersion?.id)
             target = file
             read = file
@@ -677,7 +681,7 @@ struct ImageEditorScreen: View {
         defer { settled() }
         let vault = token.owner
         do {
-            let rendered = try await ImageSave.rendered(bytes, edit, name: file.name, motion: saveState.motion)
+            let rendered = try await ImageSave.rendered(bytes, edit, name: file.name)
             defer { rendered.release() }
             guard stillOn(token) else { return }
             let (folder, listed) = try await vault.editTarget(file, at: destination)
@@ -700,20 +704,20 @@ struct ImageEditorScreen: View {
         }
     }
 
-    /* A new file beside the file: a HEIC's JPEG, a redacted or location-free copy, or a copy after a stale answer. */
+    /* A new file beside the file: a HEIC's JPEG, a motion photo's picture, a redacted or location-free copy, or a copy after a stale answer. */
     private func saveNewFile(mark: EditedMark) async {
         guard let source, let from = read else { return settled() }
         guard let (token, bytes, edit, file) = starting() else { return }
         defer { settled() }
         let vault = token.owner
         do {
-            let rendered = try await ImageSave.rendered(bytes, edit, name: file.name, motion: saveState.motion)
+            let rendered = try await ImageSave.rendered(bytes, edit, name: file.name)
             defer { rendered.release() }
             guard stillOn(token) else { return }
             let (folder, _) = try await vault.editTarget(file, at: destination)
             let sources = try await vault.copySources(of: from, named: file)
             guard stillOn(token) else { return }
-            let name = imageEditedName(source: file.name, heic: saveState.writingHeic && source.kind == .heic, mark: mark) ?? file.name
+            let name = imageEditedName(source: file.name, heic: saveState.apart && source.kind == .heic, mark: mark) ?? file.name
             let made = try await ImageSave.file(rendered.edited, named: name, in: folder, sources: sources, start: TextSave.runs(vault),
                                                 stillOn: { @MainActor in stillOn(token) })
             guard stillOn(token) else { return }
@@ -746,11 +750,11 @@ struct ImageEditorScreen: View {
             guard let listed else { return showStale(nil, .replace(question.reason)) }
             let from = question.onTopOf ?? startedFrom
             let (using, send) = saveSession.save(from: from, at: Date())
-            let (name, motion) = (file.name, saveState.motion)
+            let name = file.name
             // Through the vault, as the Versions screen deletes (its family guard before every request), each deletion
             // only while this save's version is current.
             let (saved, purge) = try await ImageSave.replace(
-                { try await ImageSave.rendered(bytes, edit, name: name, motion: motion) },
+                { try await ImageSave.rendered(bytes, edit, name: name) },
                 of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault), session: send,
                 confirm: { @MainActor in await confirm(question) }, history: .vault(vault, file: listed),
                 stillOn: { @MainActor in stillOn(token) })
@@ -921,20 +925,19 @@ struct ImageEditorScreen: View {
 
 /*
  * The editor's overflow, last in the tool bar (beside Save it would leave the file's name no room): Remove location and
- * camera details, its check the one place that shows it is on, and, for a HEIC, what Save makes, which the line after
- * the save says again by name.
+ * camera details, its check the one place that shows it is on, and, for a HEIC or a motion photo, what Save makes, which the
+ * line after the save says again by name.
  */
 private struct ImageMore: View {
     @Binding var removeDetails: Bool
-    let heic: Bool
-    let motion: Bool
+    let note: String?
 
     var body: some View {
         Menu {
             Section {
-                Toggle(ImageEditing.removeDetails, systemImage: "location.slash", isOn: $removeDetails).disabled(motion)
+                Toggle(ImageEditing.removeDetails, systemImage: "location.slash", isOn: $removeDetails)
             } header: {
-                if heic, motion { Text(ImageEditing.heicLine + "\n" + ImageEditing.motion) } else if motion { Text(ImageEditing.motion) } else if heic { Text(ImageEditing.heicLine) }
+                if let note { Text(note) }
             }
         } label: { HeaderIcon(symbol: "ellipsis") }
             .accessibilityLabel(ImageWords.more)

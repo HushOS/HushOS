@@ -17,8 +17,9 @@ import UniformTypeIdentifiers
  * details: an EXIF block the core rebuilds from a list of tags (image_edit_exif: the date, the camera,
  * the place; never a thumbnail, a maker note, XMP or IPTC, which hold pictures of the original),
  * never ImageIO's own copy of the metadata. The orientation is baked into the pixels. A HEIC is saved
- * as a new JPEG beside it; a redaction, and a shared image's location being removed, ask before a new
- * version would keep the original in the file's history (ImageSaveState.plan).
+ * as a new JPEG beside it, and a motion photo, whose video no save keeps, as a new picture beside it; a
+ * redaction, and a shared image's location being removed, ask before a new version would keep the original
+ * in the file's history (ImageSaveState.plan).
  */
 public enum ImageEditing {
     /* What the editor opens, by its bytes: never GIF, SVG, RAW or AVIF. */
@@ -58,7 +59,7 @@ public enum ImageEditing {
     public static let removeDetails = "Remove location and camera details"
     public static let heicLine = "Saved as a new JPEG beside the original."
     public static let resultTooLarge = "This image would be too large to save."
-    public static let motion = "This is a motion photo. Removing its details would lose its video."
+    public static let motionLine = "Saved as a new picture beside the original, which keeps its video."
     public static let tooManyChanges =
         "This edit has 1,000 changes, the most one can hold. Save it, then close and reopen the image to go on."
     public static let animated = "This image is animated, so HushOS can’t edit it without losing its frames."
@@ -189,8 +190,10 @@ public enum ImageEditing {
         public let height: UInt32
         public let preview: CGImage
         public let hasLocation: Bool
-        /* It has a video beside its picture: its details are never removed, which would lose it (ImageClean). */
+        /* It has a video beside its picture, which no save keeps (ImageClean). */
         public let motion: Bool
+        /* Never written over: the first save is a new file beside it. The web's `savedApart`, Android's. */
+        public var savedApart: Bool { kind == .heic || motion }
     }
 
     /*
@@ -321,11 +324,9 @@ public enum ImageEditing {
      * profile and the details the core rebuilds (none of them with `removeDetails`). A list the core refuses (image_edit_size) saves
      * nothing. Synchronous: a tool run's work.
      */
-    public static func edit(_ bytes: Data, operations: [ImageEditOp], removeDetails: Bool = false, motion: Bool = true, maxPixels: UInt64 = maxPixels, maxBytes: Int = ImageConvert.resultMaxBytes,
+    public static func edit(_ bytes: Data, operations: [ImageEditOp], removeDetails: Bool = false, maxPixels: UInt64 = maxPixels, maxBytes: Int = ImageConvert.resultMaxBytes,
                             check: () throws -> Void = {}) throws -> Edited {
         guard let kind = kind(bytes) else { throw Refused(notOpened) }
-        // As a cleaned copy is refused: the save would be the picture without its video.
-        if removeDetails, motion, ImageClean.isMotionPhoto(bytes) { throw Refused(Self.motion) }
         let image = try decode(bytes, maxPixels: maxPixels)
         guard let size = imageEditSize(width: UInt32(image.width), height: UInt32(image.height), operations: operations) else {
             throw Refused(notSaved)
@@ -436,7 +437,7 @@ extension ImageEditing {
     /* Why a save asks before a new version: a redaction, or a shared image's location. */
     public enum Reason: Sendable, Equatable { case redaction, location }
 
-    /* How an edit is saved: a new version, a new file beside it (a HEIC), or asked first. */
+    /* How an edit is saved: a new version, a new file beside it (a HEIC or a motion photo), or asked first. */
     public enum Plan: Sendable, Equatable {
         case version
         case newFile(EditedMark)
@@ -569,7 +570,7 @@ public struct ImageShown: Equatable, Sendable {
  * redaction asks where the save would hide anything a version behind it shows, each held against the edit as a picture
  * (`imageEditHidesMore`: a mark moved or changed in place hides or uncovers without an operation more), and a shared photo's
  * location asks of a save that removes it while a version behind it may still show it (`behind`). While the editor still writes
- * to a HEIC, a save is a new JPEG beside it; once it writes to that JPEG, the same rules apply.
+ * to a HEIC or a motion photo, a save is a new file beside it; once it writes to that file, the same rules apply.
  */
 public struct ImageSaveState: Equatable, Sendable {
     /* The edit as last saved in this session (the image as opened before the first save). */
@@ -577,21 +578,18 @@ public struct ImageSaveState: Equatable, Sendable {
     private let hasLocation: Bool
     /* What the versions of the file written that this session knows show, by id: the one it opened and every one it saved since. */
     private var known: [String: ImageShown]
-    /* The file written is the HEIC opened: a save makes a new JPEG beside it. */
-    public private(set) var writingHeic: Bool
-    /* The file written has a video beside its picture, which a save without its details would lose: nothing saved here has. */
-    public private(set) var motion: Bool
+    /* The file written is the one opened and is never written over (`Source.savedApart`): a save makes a new file beside it. */
+    public private(set) var apart: Bool
 
     /* The source's upright size at full resolution, which the operations start from. */
     private let width: UInt32
     private let height: UInt32
 
     /* `versionId`: the version opened. */
-    public init(heic: Bool, motion: Bool = false, width: UInt32, height: UInt32, hasLocation: Bool, versionId: String?) {
-        writingHeic = heic
+    public init(apart: Bool, width: UInt32, height: UInt32, hasLocation: Bool, versionId: String?) {
+        self.apart = apart
         self.width = width
         self.height = height
-        self.motion = motion
         self.hasLocation = hasLocation
         known = [:]
         if let versionId { known[versionId] = ImageShown(operations: [], location: hasLocation) }
@@ -625,7 +623,7 @@ public struct ImageSaveState: Equatable, Sendable {
                                savedInks: shown.operations.map(ImageMarks.ink), nowInks: inks)
         }
         let location = edit.removeDetails && behind.contains(where: \.location) && shared
-        if writingHeic { return .newFile(redacts ? .redacted : location ? .noLocation : .none) }
+        if apart { return .newFile(redacts ? .redacted : location ? .noLocation : .none) }
         if redacts { return .ask(.redaction) }
         if location { return .ask(.location) }
         return .version
@@ -642,13 +640,11 @@ public struct ImageSaveState: Equatable, Sendable {
     /* A save of `edit` landed as `versionId` (nil when it can't be told: never known then), and the editor writes its result from here. */
     public mutating func landed(_ edit: ImageEdit, as versionId: String?, _ how: Landed) {
         saved = edit
-        // What was written is a still, a version over the photo as much as a new file.
-        motion = false
         switch how {
         case .version: break
         case .newFile:
             known = [:]
-            writingHeic = false
+            apart = false
         case .replaced(let purge): owesPurgeNotice = purge == .notAll || purge == .unsupported
         }
         if let versionId { known[versionId] = ImageShown(operations: edit.operations, location: hasLocation && !edit.removeDetails) }
@@ -808,14 +804,14 @@ public enum ImageSave {
      * watchdog over it, cancelled with the calling task), its bytes charged to the tools' budget until the
      * save has them (`release` once uploaded or dropped). The source stays in memory; nothing is written.
      */
-    public static func rendered(_ source: Data, _ edit: ImageEdit, name: String, motion: Bool = true,
+    public static func rendered(_ source: Data, _ edit: ImageEdit, name: String,
                                 maxPixels: UInt64 = ImageEditing.maxPixels) async throws -> RenderedEdit {
         let lease = ImagesPdf.Lease()
         let refusal = RefusalBox()
         do {
             let edited = try await ToolRuns.shared.run("Editing \(name)") { control in
                 do {
-                    let edited = try ImageEditing.edit(source, operations: edit.operations, removeDetails: edit.removeDetails, motion: motion,
+                    let edited = try ImageEditing.edit(source, operations: edit.operations, removeDetails: edit.removeDetails,
                                                           maxPixels: maxPixels) { try control.progress() }
                     lease.take(UInt64(edited.bytes.count), try ToolRuns.budget.produce(bytes: UInt64(edited.bytes.count), control: control))
                     return edited

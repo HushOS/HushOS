@@ -24,6 +24,12 @@ object ImageEditing {
     /* What the editor opens, by the bytes (never the name): anything else isn't editable here. */
     enum class Kind { JPEG, PNG, WEBP, HEIC }
 
+    /*
+     * Whether the image is never written over, its first save a new file beside it: a HEIC, which a save makes a JPEG of, and a
+     * motion photo, whose video no save keeps. The web's `savedApart`, iOS's.
+     */
+    fun savedApart(kind: Kind, motion: Boolean): Boolean = kind == Kind.HEIC || motion
+
     /* The most pixels any phone edits: the web's and iOS's cap. */
     const val MAX_PIXELS = 100_000_000L
 
@@ -217,7 +223,7 @@ object ImageEditing {
     sealed interface SaveMode {
         /* A new version of the same file, in the editing session. */
         data object Version : SaveMode
-        /* A new file beside it, always (a HEIC's JPEG), marked as the name says. */
+        /* A new file beside it, always (a HEIC's JPEG, a motion photo's picture), marked as the name says. */
         data class NewFile(val mark: EditedMark) : SaveMode
         /* The person chooses: a new file (the default) or a version with every earlier one deleted. */
         data class Ask(val mark: EditedMark) : SaveMode
@@ -272,20 +278,20 @@ object ImageEditing {
 
     /*
      * The save an edit gets, as the web's savePlan decides it. `shared`: the file this save writes, as things stand now.
-     * While the editor writes to a HEIC: always a new JPEG beside it, never asked, whose name says what a question would be
-     * about ("(redacted)", "(no location)"). Otherwise a redaction asks, whoever can open the file, where the save would hide
-     * anything a version behind it shows, each held against the edit as a picture (a mark moved or changed in place hides or
-     * uncovers without an operation more); a shared photo's location asks only of a save that removes it while a version behind
-     * it may still show it; anything else is a new version.
+     * While the editor writes to a file that is never written over (`apart`, savedApart): always a new one beside it, never
+     * asked, whose name says what a question would be about ("(redacted)", "(no location)"). Otherwise a redaction asks,
+     * whoever can open the file, where the save would hide anything a version behind it shows, each held against the edit as a
+     * picture (a mark moved or changed in place hides or uncovers without an operation more); a shared photo's location asks
+     * only of a save that removes it while a version behind it may still show it; anything else is a new version.
      */
-    fun mode(writing: Kind, edit: PictureEdit, saved: SaveRecord, behind: List<Shown>, shared: Boolean): SaveMode {
+    fun mode(apart: Boolean, edit: PictureEdit, saved: SaveRecord, behind: List<Shown>, shared: Boolean): SaveMode {
         val mark = when {
             behind.any { saved.hidesMore(it, edit.operations) } -> EditedMark.REDACTED
             edit.removeDetails && behind.any { it.location } && shared -> EditedMark.NO_LOCATION
             else -> EditedMark.NONE
         }
         return when {
-            writing == Kind.HEIC -> SaveMode.NewFile(mark)
+            apart -> SaveMode.NewFile(mark)
             mark == EditedMark.NONE -> SaveMode.Version
             else -> SaveMode.Ask(mark)
         }
@@ -308,7 +314,7 @@ object ImageEditing {
 
     /*
      * The save to make, or null while there is none yet: a question unanswered, Cancel, or Replace and delete not yet
-     * confirmed. Never Replace and delete without its confirmation, and never for a HEIC.
+     * confirmed. Never Replace and delete without its confirmation, and never for a file saved apart.
      */
     fun plan(mode: SaveMode, answer: Answer?, confirmed: Boolean): Plan? = when (mode) {
         SaveMode.Version -> Plan.Version
@@ -376,10 +382,10 @@ object ImageEditing {
     const val TOO_LARGE = "This image is too large to edit here."
     const val FAILED = "This image couldn’t be opened for editing."
     const val ANIMATED = "This image is animated, so HushOS can’t edit it without losing its frames."
-    const val MOTION_NOTE = "This is a motion photo. Removing its details would lose its video."
     const val REMOVE_DETAILS = "Remove location and camera details"
     const val TOO_MANY = "This edit has 1,000 changes, the most one can hold. Save it, then close and reopen the image to go on."
     const val HEIC_NOTE = "Saved as a new JPEG beside the original."
+    const val MOTION_NOTE = "Saved as a new picture beside the original, which keeps its video."
     const val REDACTED_TITLE = "Save the redacted image"
     const val REDACTED_TEXT = "A new version would keep the unredacted original in this file’s history, where anyone who can open the file can see it."
     const val LOCATION_TITLE = "Save without the location"

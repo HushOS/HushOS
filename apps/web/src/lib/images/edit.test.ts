@@ -32,6 +32,7 @@ import {
 import { cropJpeg, jpegGrid, onGrid } from './jpeg-crop';
 import type { ConvertFormat } from './limits';
 import { exifBlock } from './location';
+import { savedApart } from './edit-save';
 import { isMotionPhoto } from './motion';
 
 /*
@@ -131,7 +132,6 @@ function edit(
                 exif: exifBlock(source),
                 ops,
                 removeDetails,
-                motion: isMotionPhoto(source),
                 format,
                 maxPixels: MAX,
                 thumbnail: THUMB,
@@ -711,15 +711,31 @@ describe('the lossless crop of a JPEG', () => {
             }
     });
 
-    it('never removes the details of a motion photo, whose video the save would lose', () => {
-        const motion = new Uint8Array(readFileSync(join(ROOT, 'convert/motion-google.jpg')));
-        for (const ops of [[], [{ op: 'flip', direction: 'horizontal' }]] as EditOp[][])
-            expect(() => edit(motion, ops, 'jpeg', { removeDetails: true })).toThrow(
-                new EditRefused('motion'),
-            );
-        // The same file with no video in it is cleaned like any other.
+    it.each(['google', 'microvideo', 'samsung'])(
+        'a %s motion photo is never written over: a save of it is its picture, without the video',
+        (kind) => {
+            const motion = new Uint8Array(readFileSync(join(ROOT, `convert/motion-${kind}.jpg`)));
+            const apart = (bytes: Uint8Array) =>
+                savedApart({ kind: 'jpeg', motion: isMotionPhoto(bytes) });
+            expect(apart(motion)).toBe(true);
+            const crop: EditOp = { op: 'crop', left: 0, top: 0, width: 16, height: 16 };
+            for (const ops of [[], [crop], [{ op: 'flip', direction: 'horizontal' }]] as EditOp[][])
+                for (const removeDetails of [false, true]) {
+                    if (!ops.length && !removeDetails) continue;
+                    const { made } = edit(motion, ops, 'jpeg', { removeDetails });
+                    expect(isMotionPhoto(made)).toBe(false);
+                    // What is saved from then on is a file of its own, and takes versions as any other.
+                    expect(apart(made)).toBe(false);
+                    expect(exifBlock(made) === null).toBe(removeDetails);
+                }
+        },
+    );
+
+    it('a HEIC is never written over either, and a still is', () => {
+        expect(savedApart({ kind: 'heif', motion: false })).toBe(true);
+        expect(savedApart({ kind: 'heif', motion: true })).toBe(true);
         const still = new Uint8Array(readFileSync(join(ROOT, 'convert/motion-off.jpg')));
-        expect(edit(still, [], 'jpeg', { removeDetails: true }).made.length).toBeGreaterThan(0);
+        expect(savedApart({ kind: 'jpeg', motion: isMotionPhoto(still) })).toBe(false);
     });
 
     it('leaves progressive JPEGs and turned ones to the re-encode', () => {

@@ -26,8 +26,6 @@ export type EditRender = {
     ops: readonly EditOp[];
     /* Remove location and camera details: nothing but the colour profile is kept. */
     removeDetails: boolean;
-    /* The file being written has a video beside its picture (isMotionPhoto), which this save would lose. */
-    motion: boolean;
     format: ConvertFormat;
     maxPixels: number;
     thumbnail: { edge: number; maxBytes: number };
@@ -43,7 +41,6 @@ export function renderEdit(
         exif,
         ops,
         removeDetails,
-        motion,
         format,
         maxPixels,
         thumbnail: thumb,
@@ -52,8 +49,6 @@ export function renderEdit(
     text?: TextDrawing,
     onProgress?: (fraction: number) => void,
 ) {
-    // As a cleaned copy is refused: the save would be the picture without its video.
-    if (motion && removeDetails) throw new EditRefused('motion');
     const size = editSize(image.upright.width, image.upright.height, ops);
     if (!size) throw new EditRefused('invalid');
     const details = removeDetails ? null : keptExif(exif, size.width, size.height);
