@@ -113,6 +113,7 @@ bun run core:android   # then bun run android:run
 | `bun run dev`       | Run the app and the worker with live reload              |
 | `bun run build`     | Build the production app                                 |
 | `bun run start`     | Run the built app on Bun                                 |
+| `bun run verify`    | What a change needs before a push (see Tests)            |
 | `bun run check`     | Lint, format check and typecheck                         |
 | `bun run typecheck` | Typecheck the root and every package                     |
 | `bun run lint`      | Lint with Oxlint, failing on warnings                    |
@@ -594,11 +595,26 @@ Drop it and its `_test_*` databases when you remove the worktree.
 ### Before you submit
 
 ```sh
-bun run check
-bun run build
+bun run infra:up   # Postgres, Mailpit and Garage, if they are not running
+bun run verify
 ```
 
-AGENTS.md also asks for `bun run format`, `bun run lint`, `bun run typecheck` and `bun run test` before every commit.
+It compares the working tree with `origin/main` and runs what the change can have broken, stopping at the first failure:
+
+- Lint, format and typecheck, always.
+- The schema's migration, the rendered emails and the route tree, if something they come from changed.
+- The unit tests that import or read a changed file. After a change imports don't show, such as a migration or a package's test setup, it runs `bun run test`.
+- The Rust core's checks, after a change in `crates/` or `packages/crypto`.
+- The browser specs for that part of the app, against the production build on a server, a database and a bucket of its own.
+
+Most changes take two to four minutes. One to families takes longer, as its specs do.
+
+- `bun run verify --list` says what it would run. `--specs tar,links` adds specs, and `--all` runs every suite, whatever changed (about 15 minutes).
+- `e2e/areas.ts` says which specs belong to which code. Add a new spec there, or `verify` will not start.
+- It is a choice of what is likely to break. CI runs every suite on `main` before a deploy, except WebKit's, which is nightly.
+- One run at a time in a checkout. Another can go in a worktree.
+- A test listed as passing "only on a second try" found something: look at it, as a flake or as a bug.
+- It does not cover the iPhone and Android apps, or the push relay's tests on Postgres, which need `PUSH_TEST_DATABASE_URL`.
 
 ## Browser tests
 

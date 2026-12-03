@@ -35,6 +35,10 @@ CI runs each spec on a two-worker shard of a slow runner, against the production
 - **Every test owns its data.** Specs run in parallel against one database and one bucket. Make your own account (`registerAccount()`), and scope every database query to that account's own rows. Never count or delete across all users.
 - **A file is a unit of scheduling.** A spec file runs on one worker, and a serial file's tests one after another. Keep a file under about three minutes on WebKit: split a long one by area, each part with its own setup through shared helpers (`editing.ts` for the editing specs). A file in `mode: 'parallel'` with `test.describe.serial` blocks (`families.spec.ts`) has each block scheduled on its own.
 
+### Which changes run it
+
+- Add a new spec to `areas.ts`, under the code it tests: `bun run verify` picks specs from there, and refuses to start while one is missing.
+
 ### Shards
 
 - CI splits each suite into shards by measured time: `scripts/e2e-shard.ts` reads `durations.json`.
