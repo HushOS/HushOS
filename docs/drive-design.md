@@ -762,7 +762,8 @@ A copy costs quota like any other file even though the bytes are stored once. So
 A move between two workspaces (a person's own files and their family's folders) cannot be a tree move: each workspace has its own keys.
 
 - The device reads the file, encrypts it again under the destination's keys, and uploads it with `moveOf` naming the source and the version it read.
-- Its completion deletes the source in the same transaction, unless the source changed (a new version uploading on it included): then it fails `move-stale` and releases the copy.
+- It also names the source's change sequence as the device listed it. Begin refuses it `stale` if the source was renamed, moved or changed at all since, because both keep its version and completion would delete it from its new place. A client that sends none (phones released before) is held only to the version. The web ends a move refused this way for good, with no Retry: the person moves the file again from where it is.
+- Its completion deletes the source in the same transaction, unless the source changed: then it fails `move-stale` and releases the copy. A source that is as it was but has a new version uploading on it is `move-busy` (the same `stale` on the wire, with `data.move: 'busy'`): the copy is released too, but the web keeps the bytes, and Retry makes the same move once that upload has ended. A mover whom a manager paused in the source's family is refused `held` (403) in the same way.
 - Where both draw from one storage pool, the upload reserves only what the copy adds beyond what the source's versions free.
 - Across two pools it reserves the whole copy, as any upload does.
 
@@ -913,6 +914,7 @@ The client knows the ciphertext size exactly before it begins, because the thumb
 
 What the server refuses:
 
+- anyone who may not write there: asked of the new file's folder, or of the file replaced, under the workspace's lock, before anything is reserved;
 - a suite it does not accept, with 400;
 - a `ciphertextSize` that no object of `chunkCount` chunks can have:
     - every part but the last is `chunkSize + 16`;
@@ -991,7 +993,10 @@ It is that encrypting different bytes under a key and nonce that already produce
     - the node and its ancestors are not purged;
     - the node's `key_epoch` is the one the upload recorded;
     - for a new file, the node's `parent_key_epoch` is the parent's current epoch;
-    - the file's `current_version_id` is still the one the upload named.
+    - the file's `current_version_id` is still the one the upload named;
+    - the account that began the upload may still write there, whoever or whatever completes it: an editor's share still live, or a family member who hasn't left and whom no manager has paused. Otherwise the upload is released and refused as any other write would be (404, 403, `held`), and the folder's owner is charged nothing.
+
+The answer is for whoever asks. Someone who completes another's upload and lost the folder while the store worked is refused, in the same transaction, whatever became of the upload.
 
 Trash is deliberately not in that list.
 
@@ -1051,7 +1056,9 @@ Either failure leaves the upload `conflicted`, and the client tries again with f
 
 - abort the multipart upload at the store;
 - release `reserved_bytes`;
-- delete the pending version and object and, for a new file, its node, which nobody has seen.
+- delete the pending version and object and, for a new file, its node, which nobody has seen: only one never published, with no other upload on it. (Begin refuses a second upload on such a node.)
+
+Whoever began an upload may abort it while it is open or conflicted, even after their access to the folder ended or became a viewer's: the bytes it reserves are the folder owner's. Anyone else needs an editor's access and no manager's pause, and an editor's access is also needed for hearing that an upload is finishing or finished. Both are settled under the workspace's lock. The web aborts by itself an upload the server refuses for that reason.
 
 Then:
 

@@ -2342,6 +2342,10 @@ export async function placeHold(input: {
                     return { status: 'held' as const };
                 if (!roles.has(input.userId))
                     return { status: 'members-changed' as const, reason: 'hold-target' };
+                // Every Drive write reads the hold under its area's lock (requireStillWriter, and an
+                // upload's publication): placed under them all, after the group's row as a departure
+                // takes them, nothing the hold stops can still commit once this answers.
+                await lockAreas(tx, input.groupId);
                 const expiresAt = new Date(Date.now() + input.minutes * 60_000);
                 await tx
                     .insert(groupHolds)

@@ -2,7 +2,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { driveRepository, scopedId, type IdKind } from '@hushos/db';
 import { db } from '../../db/src/client';
 import { workspaceKeys } from '../../db/src/schema';
-import { createTestAccount, createTestIdentity } from '../../db/test/helpers';
+import { metadataStatement, versionStatement } from '../../db/src/signatures';
+import { createTestAccount, createTestIdentity, signerFor } from '../../db/test/helpers';
 import * as signed from '../../db/test/signed';
 
 /*
@@ -119,6 +120,70 @@ export async function file(
     const done = await driveRepository.finishCompleting(owner.workspaceId, begun.uploadId, size);
     if (done.status !== 'published') throw new Error(done.status);
     return done.node;
+}
+
+const b64 = (bytes: Buffer) => bytes.toString('base64url');
+/*
+ * What begins an upload of a new file of `size` stored bytes into `parent`, a folder of
+ * `owner`'s, as `writer` sends and signs it.
+ */
+export async function uploadInput(
+    writer: Account,
+    owner: Account,
+    parent: { id: string; keyEpoch: number },
+    size = 1n * MiB,
+    keyEpoch?: number,
+) {
+    const node = minted('node', owner.workspaceId);
+    const version = minted('version', owner.workspaceId);
+    const object = minted('object', owner.workspaceId);
+    // A metadata envelope as every client pads it: 256 bytes of plaintext, its nonce and tag.
+    const metadata = randomBytes(24 + 256 + 16);
+    const content = randomBytes(84);
+    const { sign } = signerFor(writer.userId);
+    const file = { workspaceId: owner.workspaceId, nodeId: node.id };
+    return {
+        node: {
+            existing: false as const,
+            id: node.id,
+            idSeed: node.seed,
+            parentId: parent.id,
+            keyEpoch: keyEpoch ?? (await epoch(owner.workspaceId)),
+            parentKeyEpoch: parent.keyEpoch,
+            keyEnvelope: b64(randomBytes(72)),
+            metadataEnvelope: b64(metadata),
+            metadataSignature: b64(
+                sign(
+                    metadataStatement({
+                        ...file,
+                        kind: 'file',
+                        metadataVersion: 1,
+                        metadataEnvelope: metadata,
+                    }),
+                ),
+            ),
+        },
+        versionId: version.id,
+        versionIdSeed: version.seed,
+        objectId: object.id,
+        objectIdSeed: object.seed,
+        contentKeyEnvelope: b64(content),
+        versionSignature: b64(
+            sign(
+                versionStatement({
+                    ...file,
+                    versionId: version.id,
+                    objectId: object.id,
+                    contentSuite: 3,
+                    contentKeyEnvelope: content,
+                }),
+            ),
+        ),
+        contentNonce: b64(randomBytes(16)),
+        contentSuite: 3,
+        chunkCount: 1,
+        ciphertextSize: size.toString(),
+    };
 }
 
 /* A live link on `node`; the token is what a visitor holds. */

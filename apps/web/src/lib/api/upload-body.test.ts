@@ -13,7 +13,8 @@ import { loadApi, type ApiRoute } from '@/test/api-app';
 const UUID = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
 const seed = 'A'.repeat(22);
 
-test('the begin route keeps an editing session and its amend, and refuses one that isn’t an id', async () => {
+/* A begin as the route's own body schema lets it through: the reply, and what a handler would get. */
+async function beginRoute() {
     const app = await loadApi();
     const route = (app.routes as unknown as (ApiRoute & { hooks: { body?: unknown } })[]).find(
         (r) => r.method === 'POST' && r.path === '/api/drive/uploads',
@@ -23,23 +24,15 @@ test('the begin route keeps an editing session and its amend, and refuses one th
         received = body;
         return 'ok';
     });
-    const node = {
-        existing: true,
-        id: UUID(1),
-        keyEpoch: 3,
-        expectedVersionId: UUID(2),
-        expectedParentId: UUID(3),
-        editSessionId: UUID(4),
-        amends: UUID(2),
-    };
-    const send = (sent: unknown) =>
-        check.handle(
+    return async (sent: { node?: unknown; moveOf?: unknown }) => {
+        received = undefined;
+        const reply = await check.handle(
             new Request('http://localhost/', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({
                     workspaceId: UUID(5),
-                    node: sent,
+                    node,
                     versionId: UUID(6),
                     versionIdSeed: seed,
                     objectId: UUID(7),
@@ -50,14 +43,45 @@ test('the begin route keeps an editing session and its amend, and refuses one th
                     contentSuite: 3,
                     chunkCount: 1,
                     ciphertextSize: '1048592',
+                    ...sent,
                 }),
             }),
         );
-    const reply = await send(node);
+        return { status: reply.status, body: received as Required<typeof sent> | undefined };
+    };
+}
+const node = {
+    existing: true,
+    id: UUID(1),
+    keyEpoch: 3,
+    expectedVersionId: UUID(2),
+    expectedParentId: UUID(3),
+    editSessionId: UUID(4),
+    amends: UUID(2),
+};
+
+test('the begin route keeps an editing session and its amend, and refuses one that isn’t an id', async () => {
+    const send = await beginRoute();
+    const reply = await send({ node });
     expect(reply.status).toBe(200);
-    expect((received as { node: unknown }).node).toEqual(node);
-    expect((await send({ ...node, amends: 'not-an-id' })).status).not.toBe(200);
+    expect(reply.body!.node).toEqual(node);
+    expect((await send({ node: { ...node, amends: 'not-an-id' } })).status).not.toBe(200);
     // The API app's first import compiles every route: slow on a cold run.
+}, 60_000);
+
+/*
+ * A move between drives names its source as its listing had it: dropped by the schema, a file
+ * renamed or moved since would be deleted from its new place. Released phones send none.
+ */
+test('the begin route keeps the change a move’s source was listed at, and takes a move without one', async () => {
+    const send = await beginRoute();
+    const moveOf = { workspaceId: UUID(8), nodeId: UUID(1), versionId: UUID(2) };
+    expect((await send({ moveOf: { ...moveOf, changeSeq: 41 } })).body!.moveOf).toEqual({
+        ...moveOf,
+        changeSeq: 41,
+    });
+    expect((await send({ moveOf: { ...moveOf, changeSeq: 'latest' } })).status).not.toBe(200);
+    expect((await send({ moveOf })).body!.moveOf).toEqual(moveOf);
 }, 60_000);
 
 /*

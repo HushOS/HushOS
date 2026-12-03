@@ -1251,6 +1251,168 @@ describe('a key change this device has not heard of (409 rotating)', () => {
         });
     });
 
+    /* What the server answers a move whose source changed since it was listed (server.ts moveStale). */
+    const movedOn = () =>
+        new DriveApiError(
+            'This file changed while it was being moved, so it stayed where it was. Nothing was copied.',
+            'stale',
+            409,
+            { move: true },
+        );
+    const moving = { of: { workspaceId: 'mine', nodeId: 'n-1', versionId: 'v-1', changeSeq: 7 } };
+
+    test('a move whose own file changed during the wait says so at once, never waiting out a key change that is over', async () => {
+        const f = family();
+        const begin = f.api.beginUpload.bind(f.api);
+        f.api.beginUpload = (async (ws, input) => {
+            await begin(ws, input);
+            throw movedOn();
+        }) as typeof begin;
+        f.start(5);
+        const [id] = f.manager.enqueue([
+            { file: fakeFile(CHUNK), parent: f.at(), origin: 'copy', move: moving },
+        ]);
+        await settle(1_500);
+        expect(f.item(id!).waitingFor).toBeTruthy();
+        f.walked();
+        await settle(5_000);
+        expect(f.item(id!)).toMatchObject({
+            status: 'failed',
+            error: movedOn().message,
+            waitingFor: null,
+        });
+        expect(f.server.begins).toHaveLength(1);
+    });
+
+    test.each(['begin', 'completion'])(
+        'a move refused at %s because its file changed is over: no retry, and no reload, sends it again',
+        async (when) => {
+            const stash = fakeStash();
+            stash.files.set('move-1', fakeFile(CHUNK, 'moved.bin'));
+            const h = harness({ stash });
+            const refuse = async () => {
+                throw movedOn();
+            };
+            if (when === 'begin') h.api.beginUpload = refuse;
+            else (h.api as unknown as DriveApi).completeUpload = refuse;
+            const [id] = h.manager.enqueue([
+                {
+                    file: fakeFile(CHUNK, 'moved.bin'),
+                    parent: node('root', null),
+                    origin: 'copy',
+                    stash: 'move-1',
+                    move: moving,
+                },
+            ]);
+            await settle(3_000);
+            expect(h.item(id!)).toMatchObject({
+                status: 'failed',
+                error: movedOn().message,
+                // What the list reads to offer no Retry.
+                needsFile: true,
+            });
+            expect(h.journal.queued.size + h.journal.entries.size).toBe(0);
+            expect(stash.files.size).toBe(0);
+            const calls = h.calls.length;
+            await h.manager.retry(id!);
+            await settle(3_000);
+            expect(h.item(id!).status).toBe('failed');
+            expect(h.calls).toHaveLength(calls);
+        },
+    );
+
+    /* What the server answers a move whose file has another upload running, and nothing else in its way. */
+    const inTheWay = () =>
+        new DriveApiError(
+            'Another upload of this file was still running, so it stayed where it was. Try again once that has finished.',
+            'stale',
+            409,
+            { move: 'busy' },
+        );
+
+    /* A family manager's pause on the person moving a file out of the family's folder. */
+    const paused = () =>
+        new DriveApiError('A group manager has paused changes to this folder.', 'held', 403);
+
+    test.each([
+        ['another upload of its file was in the way of', inTheWay],
+        ['a manager’s pause stopped', paused],
+    ])(
+        'a move %s keeps its bytes and its row here, and Retry makes the same move',
+        async (_how, refusal) => {
+            const stash = fakeStash();
+            stash.files.set('move-1', fakeFile(CHUNK, 'moved.bin'));
+            const h = harness({ stash });
+            const api = h.api as unknown as DriveApi;
+            const complete = api.completeUpload.bind(api);
+            let busy = true;
+            api.completeUpload = async (ws, uploadId, parts) => {
+                if (!busy) return complete(ws, uploadId, parts);
+                // Released there, as finishCompleting does.
+                h.server.uploads.get(uploadId)!.status = 'aborted';
+                throw refusal();
+            };
+            const [id] = h.manager.enqueue([
+                {
+                    file: fakeFile(CHUNK, 'moved.bin'),
+                    parent: node('root', null),
+                    origin: 'copy',
+                    stash: 'move-1',
+                    move: moving,
+                },
+            ]);
+            await settle(3_000);
+            expect(h.item(id!)).toMatchObject({
+                status: 'failed',
+                error: refusal().message,
+                needsFile: false,
+            });
+            expect(stash.files.size).toBe(1);
+            expect(h.journal.entries.size).toBe(1);
+            // The other upload was cancelled, or the pause ended.
+            busy = false;
+            await h.manager.retry(id!);
+            await settle(3_000);
+            expect(h.item(id!)).toMatchObject({ status: 'done', error: null });
+            expect(h.server.begins.map((begin) => begin.moveOf)).toEqual([moving.of, moving.of]);
+        },
+    );
+
+    test.each([
+        ['changed', movedOn],
+        ['has another upload running', inTheWay],
+    ])(
+        'the same at attach, its file %s: it stayed where it was, and is not taken for a key change',
+        async (_how, refusal) => {
+            const f = family({ conflict: true });
+            const complete = f.api.completeUpload.bind(f.api);
+            f.api.completeUpload = (async (...args: Parameters<typeof complete>) => {
+                f.start(5);
+                return complete(...args);
+            }) as typeof complete;
+            const attach = f.api.attachUpload.bind(f.api);
+            let attached = 0;
+            f.api.attachUpload = (async (...args: Parameters<typeof attach>) => {
+                await attach(...args);
+                attached += 1;
+                throw refusal();
+            }) as typeof attach;
+            const [id] = f.manager.enqueue([
+                { file: fakeFile(CHUNK), parent: f.at(), origin: 'copy', move: moving },
+            ]);
+            await settle(3_000);
+            expect(f.item(id!).waitingFor).toBeTruthy();
+            f.walked();
+            await settle(5_000);
+            expect(f.item(id!)).toMatchObject({
+                status: 'failed',
+                error: refusal().message,
+                waitingFor: null,
+            });
+            expect(attached).toBe(1);
+        },
+    );
+
     test('a stale answer before any wait is not a key change: it fails as before', async () => {
         const f = family();
         const [id] = f.manager.enqueue([{ file: fakeFile(CHUNK), parent: f.at() }]);
@@ -1419,7 +1581,8 @@ describe('queued rows and stashed copies', () => {
     test('a move waiting when the page went away is still a move: its begin names the source', async () => {
         const stash = fakeStash();
         stash.files.set('move-1', fakeFile(CHUNK, 'moved.bin'));
-        const source = { workspaceId: 'mine', nodeId: 'n-1', versionId: 'v-1' };
+        // As it was listed: a source renamed or moved while this waited is refused, not deleted.
+        const source = { workspaceId: 'mine', nodeId: 'n-1', versionId: 'v-1', changeSeq: 7 };
         const first = harness({ stash });
         const ids = first.manager.enqueue([
             { file: fakeFile(CHUNK, 'a.bin'), parent: node('root', null) },

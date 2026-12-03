@@ -5,6 +5,7 @@ import {
     closeDatabase,
     createTestAccount,
     createTestIdentity,
+    holdOwnWorkspace,
     resetDatabase,
 } from '../test/helpers';
 import * as signed from '../test/signed';
@@ -120,6 +121,7 @@ beforeEach(async () => {
     await resetDatabase();
     owner = await createTestAccount();
     await createTestIdentity(owner.userId);
+    await holdOwnWorkspace(owner);
     const created = await signed.createRoot({
         workspaceId: owner.workspaceId,
         userId: owner.userId,

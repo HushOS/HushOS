@@ -369,6 +369,17 @@ export class DriveApiError extends Error {
 }
 
 /*
+ * This person may no longer write where an upload goes, as looking its folder up found (the share
+ * ended, or is a viewer's now), in the words they are shown: what it reserved there can be let go.
+ */
+export class LostAccessError extends Error {
+    constructor(message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.name = 'LostAccessError';
+    }
+}
+
+/*
  * Every id a client makes travels with the seed it was derived from
  * (`newId` in @hushos/crypto): the server derives it again with the kind and
  * the workspace of the request and refuses anything else with one answer, 400
@@ -567,9 +578,11 @@ export type ThumbnailUrls = { urls: { versionId: string; url: string }[]; urlExp
 /*
  * A move between two of a person's workspaces that draw from one storage pool (My files and
  * their family's folders; docs/families-shared-pool.md 3.8): the file being moved, at the
- * version the device read and re-encrypted. Completing the upload deletes it.
+ * version the device read and re-encrypted. Completing the upload deletes it. `changeSeq`:
+ * the file as this device's listing had it; renamed, moved or otherwise changed since, the
+ * move is refused at begin. Absent on uploads queued before it was sent.
  */
-export type MoveOf = { workspaceId: string; nodeId: string; versionId: string };
+export type MoveOf = { workspaceId: string; nodeId: string; versionId: string; changeSeq?: number };
 
 export type PartUrl = { partNumber: number; length: number; url: string };
 export type PartUrls = { parts: PartUrl[]; urlExpiresAt: string };

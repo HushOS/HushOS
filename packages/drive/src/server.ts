@@ -19,7 +19,7 @@ import {
     partLength,
     validObjectSize,
 } from '@hushos/crypto/drive';
-import type { ShareRecordView } from './api';
+import type { MoveOf, ShareRecordView } from './api';
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
 import { storageEnv } from '@hushos/env/storage';
@@ -542,12 +542,25 @@ const badSignature = (data?: unknown) =>
 /* Company → You (docs/families-shared-pool.md 6.4): HushOS won't move it; never "it can't leave". */
 const movePolicy = () =>
     new DriveError('policy', 'Your company’s policy doesn’t let HushOS move this out.', 403);
-/* A move whose source changed before it finished: its copy was released, the source left alone. */
+/*
+ * A move whose source changed since it was listed (at begin) or before it finished, its copy
+ * released: the source is left alone. `data.move` tells a client it isn't the folder it goes to
+ * that changed, whose keys it would look up again.
+ */
 const moveStale = () =>
     new DriveError(
         'stale',
         'This file changed while it was being moved, so it stayed where it was. Nothing was copied.',
         409,
+        { move: true },
+    );
+/* Only another upload of the file was in the way: the same move goes through once that has ended. */
+const moveBusy = () =>
+    new DriveError(
+        'stale',
+        'Another upload of this file was still running, so it stayed where it was. Try again once that has finished.',
+        409,
+        { move: 'busy' },
     );
 const stale = (data?: unknown) =>
     new DriveError(
@@ -1569,9 +1582,10 @@ export type UploadBeginInput = {
      * The file this new one moves here from another of the mover's workspaces, at the
      * version read (docs/families-shared-pool.md 3.8): completing the upload deletes
      * that file in the same transaction. Within one pool it reserves only what it
-     * takes beyond what that file frees; across two, all of it.
+     * takes beyond what that file frees; across two, all of it. `changeSeq`: the file as the
+     * mover's listing had it, so one renamed or moved since is refused (absent: not asked).
      */
-    moveOf?: { workspaceId: string; nodeId: string; versionId: string };
+    moveOf?: MoveOf;
 };
 
 export type UploadView = {
@@ -1763,6 +1777,10 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
                 );
             case 'not-found':
                 throw notFound();
+            case 'forbidden':
+                throw forbidden();
+            case 'held':
+                throw new driveRepository.AccessEndedError('held');
             case 'trashed':
                 throw trashed();
             case 'rotating':
@@ -1793,6 +1811,8 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
                 throw new DriveError('invalid', 'A move makes a new file in another workspace.');
             case 'policy':
                 throw movePolicy();
+            case 'move-stale':
+                throw moveStale();
             case 'moving':
                 throw new DriveError('conflict', 'This file is already being moved.', 409);
         }
@@ -1849,19 +1869,26 @@ export async function completeUpload(
     uploadId: string,
     parts: { partNumber: number; etag: string }[],
 ) {
-    const view = viewFor(await requireUploadAccess(userId, workspaceId, uploadId));
+    await requireUploadAccess(userId, workspaceId, uploadId);
+    /* Seen as whoever asks stands when it was settled, not when they asked. */
+    const completed = (result: { node: NodeRow | null; shareId: string | null }) => ({
+        status: 'completed' as const,
+        node: result.node ? viewFor(result)(result.node) : null,
+    });
     const started = await driveRepository.startCompleting(workspaceId, uploadId, userId);
     switch (started.status) {
         case 'not-found':
             throw new DriveError('not-found', 'This upload no longer exists.', 404);
+        case 'forbidden':
+            throw forbidden();
+        case 'held':
+            throw new driveRepository.AccessEndedError('held');
         case 'aborted':
             throw new DriveError('conflict', 'This upload was cancelled.', 409);
         case 'expired':
             throw new DriveError('expired', 'This upload expired. Start it again.', 409);
-        case 'completed': {
-            const node = await driveRepository.getNode(workspaceId, started.upload.nodeId);
-            return { status: 'completed' as const, node: node ? view(node.node) : null };
-        }
+        case 'completed':
+            return completed(started);
         case 'conflicted':
             throw new DriveError('conflict', 'This file changed while it was uploading.', 409, {
                 conflicted: true,
@@ -1884,11 +1911,8 @@ export async function completeUpload(
     );
     switch (finished.status) {
         case 'published':
-            return { status: 'completed' as const, node: view(finished.node) };
-        case 'completed': {
-            const node = await driveRepository.getNode(workspaceId, finished.upload.nodeId);
-            return { status: 'completed' as const, node: node ? view(node.node) : null };
-        }
+        case 'completed':
+            return completed(finished);
         case 'conflicted':
             throw new DriveError('conflict', 'This file changed while it was uploading.', 409, {
                 conflicted: true,
@@ -1909,8 +1933,14 @@ export async function completeUpload(
             );
         case 'move-stale':
             throw moveStale();
+        case 'move-busy':
+            throw moveBusy();
         case 'parent-trashed':
             throw parentTrashed();
+        case 'forbidden':
+            throw forbidden();
+        case 'held':
+            throw new driveRepository.AccessEndedError('held');
         case 'not-found':
             throw new DriveError('not-found', 'This upload no longer exists.', 404);
         case 'not-completing':
@@ -1941,7 +1971,7 @@ export async function attachUpload(
 ) {
     if (input.mode === 'sibling')
         requireMadeFor(workspaceId, [{ kind: 'node', id: input.node.id, seed: input.node.idSeed }]);
-    const view = viewFor(await requireUploadAccess(userId, workspaceId, uploadId));
+    await requireUploadAccess(userId, workspaceId, uploadId);
     const result = await driveRepository.attachUpload(
         workspaceId,
         uploadId,
@@ -1968,11 +1998,11 @@ export async function attachUpload(
     );
     switch (result.status) {
         case 'published':
-            return { status: 'completed' as const, node: view(result.node) };
-        case 'completed': {
-            const node = await driveRepository.getNode(workspaceId, result.upload.nodeId);
-            return { status: 'completed' as const, node: node ? view(node.node) : null };
-        }
+        case 'completed':
+            return {
+                status: 'completed' as const,
+                node: result.node ? viewFor(result)(result.node) : null,
+            };
         case 'not-found':
             throw new DriveError('not-found', 'This upload no longer exists.', 404);
         case 'not-conflicted':
@@ -1997,6 +2027,8 @@ export async function attachUpload(
             throw rotating();
         case 'forbidden':
             throw forbidden();
+        case 'held':
+            throw new driveRepository.AccessEndedError('held');
         case 'parent-trashed':
             throw parentTrashed();
         case 'too-deep':
@@ -2005,6 +2037,8 @@ export async function attachUpload(
             throw stale();
         case 'move-stale':
             throw moveStale();
+        case 'move-busy':
+            throw moveBusy();
         case 'bad-signature':
             throw badSignature();
         case 'conflict':
@@ -2012,12 +2046,20 @@ export async function attachUpload(
     }
 }
 
+/*
+ * Whoever began an upload may cancel it, also once their access ended or dropped to viewer: the
+ * bytes it reserves are the folder owner's. Anyone else needs an editor's access, and so does
+ * hearing what became of one (the repository settles both under its lock).
+ */
 export async function abortUpload(userId: string, workspaceId: string, uploadId: string) {
-    await requireUploadAccess(userId, workspaceId, uploadId);
-    const result = await driveRepository.abortUpload(workspaceId, uploadId);
+    const result = await driveRepository.abortUpload(workspaceId, uploadId, { by: userId });
     switch (result.status) {
         case 'not-found':
             throw new DriveError('not-found', 'This upload no longer exists.', 404);
+        case 'forbidden':
+            throw forbidden();
+        case 'held':
+            throw new driveRepository.AccessEndedError('held');
         // `data.upload` says which, for a client cleaning up after itself (the save path): a
         // finishing upload is asked about again, a finished one is a file (or version) that landed.
         case 'completing':
