@@ -157,6 +157,9 @@ struct FolderView: View {
         return items
     }
 
+    /* What this folder holds that doesn't open here, after its rows; a search or a tag finds none of it (there is no name or tag to find). */
+    private var unreadable: [UnreadableItem] { searching || tagFilter != nil ? [] : store.unreadable[folderId] ?? [] }
+
     /* The nearest shared folder from here up, and what the banner says about it. */
     private var banner: (folder: String, text: String, link: Bool)? {
         guard let shared = store.sharedAncestor(from: folderId),
@@ -326,10 +329,11 @@ struct FolderView: View {
             problemState.bareRow(top: Alpine.Space.s12)
         } else if store.folders[folderId] == nil {
             ForEach(0 ..< 6, id: \.self) { index in SkeletonRow(index: index).itemRow() }
-        } else if children.isEmpty {
+        } else if children.isEmpty && unreadable.isEmpty {
             emptyState.bareRow(top: Alpine.Space.s12)
         } else {
             ForEach(children) { item in row(item) }
+            ForEach(unreadable) { item in UnreadableRow(item: item).contextMenu { unreadableItems(item) }.itemRow() }
         }
     }
 
@@ -341,11 +345,12 @@ struct FolderView: View {
             LazyVGrid(columns: Self.tileColumns, spacing: Self.tileGap) {
                 ForEach(0 ..< 6, id: \.self) { index in SkeletonTile(index: index) }
             }
-        } else if children.isEmpty {
+        } else if children.isEmpty && unreadable.isEmpty {
             emptyState.padding(.top, Alpine.Space.s12)
         } else {
             LazyVGrid(columns: Self.tileColumns, spacing: Self.tileGap) {
                 ForEach(children) { item in tile(item) }
+                ForEach(unreadable) { item in UnreadableTile(item: item).tilePreview().contextMenu { unreadableItems(item) } }
             }
             .padding(.bottom, Alpine.Space.s4)
         }
@@ -386,6 +391,13 @@ struct FolderView: View {
                            message: "Use + to add files, or save to HushOS from the Files app.") {
                 Button("Add files") { showingImporter = true }.buttonStyle(PrimaryCapsuleStyle())
             }
+        }
+    }
+
+    /* All that can be done with an item that doesn't open here, where this person may change what is in the folder. */
+    @ViewBuilder private func unreadableItems(_ item: UnreadableItem) -> some View {
+        if can.change && !selecting {
+            Button("Move to Trash", systemImage: "trash", role: .destructive) { Task { await store.trash(item, in: folderId) } }
         }
     }
 

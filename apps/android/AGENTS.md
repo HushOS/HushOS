@@ -178,6 +178,17 @@ The same four tabs as iOS: Home, Files, Shared and Account.
     - On this phone lists a kept folder's files as kept (one flat list, from their records) when the session can't open the folder in the tree: a family's or a share's without a connection.
     - Family folders: [Kept files of family folders](#kept-files-of-family-folders).
 
+### Items that don't open
+
+- One item whose envelope doesn't open (damaged, sealed by a changed client, a later format) is that row's problem. `Vault.list` and `LinkVault.list` open each row by itself and answer `Listed`: `rows`, and `unread`, the ones that didn't as they were served. `strict` (Compress) still refuses the whole listing.
+- `DriveState.folders` holds only opened rows, so no picker, name check or action meets an unread one. `DriveState.unread` is drawn after them (`UnreadableRow`, `UnreadableTile`: the web's "Unreadable item", no tap or selection). Where the folder on screen may be changed, its ⋮ or a long press offers Move to Trash alone (`Vault.trashUnread`: by id, in the workspace it was listed in, nothing sealed; its Undo is `restoreUnread`). My files' Trash counts it as missing (`ownTrash`), and Empty Trash takes it. Write both through `DriveState.with`.
+- `NodeCache.unread` keeps them without a key. `Vault.resolve` throws `ItemUnreadable` for one, never `NotFound`: `NotFound` drops kept copies and owed key changes. An unread row's parent and trashed mark still count when climbing the tree (`NodeCache.live`, `catalogueAll`).
+- A kept copy of this drive or a share goes only by `Vault.keptGone` (a trashed row, a tombstone, the server's 404) or once its whole kept folder lists without it (`leftFolder`); a family's by `forgetByFeed`. The workspace asked is the copy's own: an entry without one recorded is never judged by this drive's answer to a request.
+- A key change opens its item and the folders above it (`openChain`), never what is beside it, and goes past what it can't seal below (`rotateSubtree`, `walkFamilyFolder`): the rest get their keys and it ends as not finished.
+- Copies and moves of a folder do the rest and say what was left (`CopiedInPart`, `folderStayed`).
+- A move takes only the row its folder serves now, opened (`servedNow`, `list(served = true)`), never an older one held here: the server deletes the source. A source folder goes to the Trash only when every folder the last look finds was made at the destination (`onlyFolders`).
+- Tests: `DamagedItemTest`.
+
 ### Scan document
 
 - Scan document in the add menu is Google's ML Kit document scanner (`play-services-mlkit-document-scanner`).

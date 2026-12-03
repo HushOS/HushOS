@@ -2,6 +2,7 @@ package com.hushos.app.data.families
 
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.FamilyCopies
+import com.hushos.app.data.drive.NewerFormat
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.vault.Opened
@@ -766,7 +767,8 @@ fun FamilySync.rekeyDue(summary: GroupSummary, view: FamilyView, checkStop: () -
     val manages = "members" in me.roles
     val store = vault.familyShares
     val out = ArrayList<Pair<String, Rekey>>()
-    for (area in view.areas.filter { it.openable && it.write == AreaWrite.WRITABLE }) {
+    var stopped: Exception? = null
+    for (area in view.areas.filter { it.openable && it.write == AreaWrite.WRITABLE }) try {
         checkStop()
         // An item's key change that started and was cut short holds the folder: every later one is refused (busy) until
         // it ends. A manager's device walks any such run route 25 names (its node and target are the server's: a key
@@ -790,7 +792,12 @@ fun FamilySync.rekeyDue(summary: GroupSummary, view: FamilyView, checkStop: () -
             if (result == Rekey.TOP) replaceKeys(summary, area.workspaceId)
             if (result != Rekey.REKEYED) break
         }
+    } catch (stuck: Exception) {
+        // An item in this folder can't take the new keys, or doesn't open here: the other folders' are due all the same.
+        if (stuck !is WalkStopped && stuck !is NewerFormat && stuck !is com.hushos.core.CoreException) throw stuck
+        stopped = stopped ?: stuck
     }
+    stopped?.let { throw it }
     return out
 }
 

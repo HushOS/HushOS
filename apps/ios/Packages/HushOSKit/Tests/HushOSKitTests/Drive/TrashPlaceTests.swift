@@ -113,7 +113,7 @@ import Testing
         let list = TrashList(rows: [loose, row("kept"), trips])
         let plan = EmptyTrashPlan(list, refused: { $0.id == "kept" ? .keysChanged : nil })
         #expect(plan.going.map(\.id) == ["loose", "Trips"])
-        #expect(TrashWords.emptyTitle(plan) == "Delete 2 items forever?")
+        #expect(TrashWords.emptyTitle(plan, in: .family("g")) == "Delete 2 items forever?")
         #expect(TrashWords.emptying(plan, in: .family("g")) ==
             "Everything inside the folders goes too, for everyone in the family. They can’t be restored after this. 1 item in folders this phone can’t change stays.")
         #expect(TrashWords.stays(plan) ==
@@ -125,15 +125,38 @@ import Testing
     @Test func aFolderThatDidntOpenIsNeverCalledEmpty() {
         let read = TrashList.joined([TrashList(unopened: true), TrashList(rows: [loose, trips])])
         let plan = EmptyTrashPlan(read, refused: { _ in nil })
-        #expect(TrashWords.emptyTitle(plan) == "Delete 2 items forever?")
+        #expect(TrashWords.emptyTitle(plan, in: .family("g")) == "Delete 2 items forever?")
         #expect(TrashWords.emptying(plan, in: .family("g")).hasSuffix("Anything in the Trash of family folders this phone couldn’t open stays too."))
         #expect(TrashWords.emptied(plan, gone: ["loose", "Trips"]) == "Anything in the Trash of family folders this phone couldn’t open is still there.")
         #expect(TrashWords.stays(EmptyTrashPlan(TrashList(unopened: true), refused: { _ in nil })) ==
             "Some family folders couldn’t be opened on this phone, so their Trash isn’t shown here.")
         let whole = EmptyTrashPlan(TrashList(rows: [loose, trips]), refused: { _ in nil })
-        #expect(TrashWords.emptyTitle(whole) == "Delete all 2 items forever?")
+        #expect(TrashWords.emptyTitle(whole, in: .family("g")) == "Delete all 2 items forever?")
         #expect(TrashWords.emptied(whole, gone: ["loose", "Trips"]) == "Trash emptied")
         #expect(TrashWords.stays(whole) == nil)
+    }
+
+    /*
+     * My files' Trash is emptied by the server whole, so what didn't open here is counted, is deleted even when it is all there is, and is said to go.
+     * Fails if a damaged item moved to the Trash can't be deleted from this phone, or goes without a word. A family's stays, and alone offers nothing.
+     */
+    @Test func myFilesTrashDeletesWhatDidntOpen() {
+        let one = UnreadTrash(id: "x", above: []), two = UnreadTrash(id: "y", above: [])
+        func plan(_ list: TrashList) -> EmptyTrashPlan { EmptyTrashPlan(list, refused: { _ in nil }) }
+        let only = plan(TrashList(unread: [one]))
+        #expect(TrashWords.empties(only, in: .mine) && !TrashWords.empties(only, in: .family("g")) && !TrashWords.empties(plan(TrashList()), in: .mine))
+        #expect(TrashWords.emptyTitle(only, in: .mine) == "Delete this item forever?")
+        #expect(TrashWords.emptying(only, in: .mine) == "1 item this phone couldn’t open is deleted for good. This can’t be undone.")
+        let both = plan(TrashList(unread: [one, two]))
+        #expect(TrashWords.emptyTitle(both, in: .mine) == "Delete all 2 items forever?")
+        #expect(TrashWords.emptying(both, in: .mine) == "2 items this phone couldn’t open are deleted for good. This can’t be undone.")
+
+        let mixed = TrashList(rows: [loose, trips, TrashRow(item: opened("beach"), parentTrashed: true, above: [opened("Trips", folder: true)])], unread: [one, two])
+        #expect(mixed.count == 4)
+        #expect(TrashWords.emptyTitle(plan(mixed), in: .mine) == "Delete all 5 items forever?")
+        #expect(TrashWords.emptying(plan(mixed), in: .mine) == "Everything inside the folders goes too. 2 items this phone couldn’t open go too. This can’t be undone.")
+        #expect(TrashWords.emptying(plan(TrashList(rows: [loose], unread: [one])), in: .mine) == "1 item this phone couldn’t open goes too. This can’t be undone.")
+        #expect(TrashWords.emptying(plan(TrashList(rows: [loose])), in: .mine) == "It can’t be restored after this.")
     }
 
     /*
@@ -144,7 +167,7 @@ import Testing
         let inside = UnreadTrash(id: "x", above: ["Trips", "top"]), alone = UnreadTrash(id: "y", above: ["top"])
         let list = TrashList(rows: [loose, trips], unread: [inside, alone])
         let plan = EmptyTrashPlan(list, refused: { _ in nil })
-        #expect(TrashWords.emptyTitle(plan) == "Delete 2 items forever?")
+        #expect(TrashWords.emptyTitle(plan, in: .family("g")) == "Delete 2 items forever?")
         #expect(TrashWords.emptying(plan, in: .family("g")) ==
             "Everything inside the folders goes too, for everyone in the family. They can’t be restored after this. 1 item this phone couldn’t open goes with its folder. 1 item this phone couldn’t open stays.")
         #expect(TrashWords.emptied(plan, gone: ["loose", "Trips"]) == "1 item this phone couldn’t open is still there.")

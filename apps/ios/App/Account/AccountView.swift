@@ -261,9 +261,9 @@ struct AccountView: View {
         // Beside the family folders' Trash, which isn't read here: My files' count or "Empty" would speak for both.
         // Neither does it speak before this phone knows whether there is a family, nor before My files' Trash was read.
         if store.trashFamily != nil || store.familiesServed == nil || store.trashes[.mine]?.loaded != true { return "Items stay 30 days" }
-        let roots = store.trash.filter { !$0.parentTrashed }
-        guard !roots.isEmpty else { return "Empty · items stay 30 days" }
-        let count = roots.count == 1 ? "1 item" : "\(roots.count) items"
+        let number = store.trashes[.mine]?.list.count ?? 0
+        guard number > 0 else { return "Empty · items stay 30 days" }
+        let count = number == 1 ? "1 item" : "\(number) items"
         let size = store.trash.compactMap(\.item.size).reduce(0, +)
         return size > 0 ? "\(count) · \(formatBytes(Int64(size))) · removed after 30 days" : "\(count) · removed after 30 days"
     }

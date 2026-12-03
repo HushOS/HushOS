@@ -564,9 +564,10 @@ final class FeedServer: @unchecked Sendable {
     /* After this many requests every one fails: a pull that loops ends in an error, not a hung suite. */
     private let cap = 40
 
-    init() throws {
-        drive = try FakeDrive()
+    init(sibling: Bool = false) throws {
+        drive = try FakeDrive(sibling: sibling)
         seqs = [drive.root: 1, drive.a: 2, drive.b: 3, drive.f: 5, drive.g: 6]
+        if sibling { seqs[drive.f2] = 7 }
     }
 
     /* Every live node the feed serves. */
@@ -575,6 +576,8 @@ final class FeedServer: @unchecked Sendable {
     func purge(_ id: String, tombstone: Int) { lock.withLock { seqs[id] = nil; dropped = tombstone } }
     /* `id` deleted for good, its tombstone in the feed; what was inside is still served, as until the server's purge reaches it. */
     func bury(_ id: String, at seq: Int) { lock.withLock { seqs[id] = nil; buried[id] = seq; hidden.remove(id) } }
+    /* `id` changed at `seq` to a name record nobody can open, as a changed client with the right key could leave it. */
+    func damage(_ id: String, at seq: Int) { lock.withLock { drive.damage(id); seqs[id] = seq } }
     func trash(_ id: String, at seq: Int) { lock.withLock { drive.nodes[id] = drive.nodes[id]!.with(trashedAt: "2026-12-01T00:00:00.000Z"); seqs[id] = seq } }
     func hide(_ ids: Set<String>) { lock.withLock { hidden.formUnion(ids) } }
     func show(_ id: String, at seq: Int) { lock.withLock { hidden.remove(id); seqs[id] = seq } }
