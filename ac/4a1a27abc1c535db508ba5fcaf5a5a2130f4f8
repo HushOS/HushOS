@@ -1,0 +1,47 @@
+apps/web/src/lib/images-pdf/jpeg.test.ts
+  s_c60e24772e04af::t_a833d2f4bdf7a0 50-58,76-77,82-89
+apps/web/src/lib/images-pdf/jpeg.ts
+  s_566b8e0c4467a4::t_ad80c7fbce508d 66-67,75,81-83,85,89-92,275,314-325,333-337
+apps/web/src/lib/images-pdf/pdf.test.ts
+  s_c60e24772e04af::t_c130d7242620d5 72,76
+apps/web/src/lib/images/differential.ts
+  s_c60e24772e04af::t_a36aa32cad3761 238-240,244,246-249,255,272-274,277
+apps/web/src/lib/images/icc.test.ts
+  s_c60e24772e04af::t_5ab492291d9dbe 30
+apps/web/src/lib/images/icc.ts
+  s_566b8e0c4467a4::t_f35a33f6404bc3 4-5,14,17-20
+crates/hushos-core/src/tools/images_pdf.rs
+  s_c60e24772e04af::t_ee029cc6624f4d 214-215,219,225-228,234-237,292,300-303,447-448
+crates/hushos-core/src/tools/images_pdf/tests.rs
+  s_c60e24772e04af::t_4d406dac90364e 115-116,120-123,521,526
+docs/file-tools-design.md
+  s_566b8e0c4467a4::t_94faaea968eb28 568
+e2e/fixtures/images/expected.json
+  s_566b8e0c4467a4::t_33e1c0c3c14af9 175-200,253-265,580-599
+e2e/fixtures/images/make.py
+  s_c60e24772e04af::t_0aa160e11334ec 266-267,289-291,386-391,418-424,592-603
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ac4a1a27abc1c535db508ba5fcaf5a5a2130f4f8",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
