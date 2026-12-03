@@ -162,6 +162,11 @@
             "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL"],
             "outputs": []
         },
+        "@hushos/drive#test": {
+            "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/crates/*/fixtures/**"],
+            "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL"],
+            "outputs": []
+        },
         "@hushos/web#build": {
             "dependsOn": ["^build"],
             "inputs": ["$TURBO_DEFAULT$", ".env*", "$TURBO_ROOT$/package.json"],

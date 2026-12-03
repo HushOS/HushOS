@@ -1,0 +1,20 @@
+//! What a HushOS client does, decided once for every app that is not the web:
+//! which page of changes to ask for, what to keep on disk, and which rows to
+//! open in what order (`docs/client-design.md`).
+//!
+//! No I/O lives here, and no keys. A session hands the app a step
+//! ([`FeedStep`]), the app does it and answers ([`FeedAnswer`]), and the next
+//! step follows. The app may be stopped between any two steps: whatever it
+//! committed is whole, and the next session starts from there.
+//!
+//! `hushos-core`, below this crate, seals, opens and checks.
+#![forbid(unsafe_code)]
+
+mod feed;
+mod mirror;
+mod page;
+mod tree;
+
+pub use feed::{Change, Failure, Feed, FeedAnswer, FeedError, FeedStep, OpenRow, SyncReport};
+pub use mirror::{MirrorBatch, MirrorRow, MirrorState, RowKind, RowShape};
+pub use tree::{Place, Standing};
