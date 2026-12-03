@@ -1,0 +1,127 @@
+.github/workflows/ci.yml
+  s_fae533fd7639dd::t_50b2b039242f44 93-94,159,478-484
+CONTRIBUTING.md
+  s_fae533fd7639dd::t_7e1cac4f7fa65d 107-117,786
+README.md
+  s_fae533fd7639dd::t_55e04b7de10d97 122
+apps/ios/App/Account/SignInView.swift
+  s_fae533fd7639dd::t_979f639c83ffe8 260
+apps/ios/Files/FileProviderExtension.swift
+  s_fae533fd7639dd::t_fc720cbeb55a56 94-96,107-112,237-245,269-281,315,325-332,335,396
+apps/ios/Files/FileProviderItem.swift
+  s_fae533fd7639dd::t_72e8b01a590392 37,39,44-54,64-65
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountStore.swift
+  s_fae533fd7639dd::t_38f1b05bc037ac 40
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Auth.swift
+  s_fae533fd7639dd::t_7a292cf527e63b 185,187-188,228,248,275-276,278-279,408-414,420
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/ServerAddress.swift
+  s_fae533fd7639dd::t_31570c992ab4c7 1-41
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_a5be534d05cc50::t_c627492d8a7c74 100-106
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Sizes.swift
+  s_fae533fd7639dd::t_18873e55b25259 1-23
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Unbacked.swift
+  s_fae533fd7639dd::t_74d630cd950f44 20-34,223-236
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/FilesDomain.swift
+  s_a5be534d05cc50::t_f51e9ffb959d04 4,127-136,189,211-214,217-220,222,229-240
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/DeviceApprovalTests.swift
+  s_fae533fd7639dd::t_6c1c40bf7bbe5f 606-607
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageTests.swift
+  s_fae533fd7639dd::t_a46dff2ad6a290 14-20,117,409,1085
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/MacFolderTests.swift
+  s_fae533fd7639dd::t_13bb9c0d1c3062 52-67
+apps/macos/.gitignore
+  s_fae533fd7639dd::t_61d71f1137ac64 1-4
+apps/macos/AGENTS.md
+  s_fae533fd7639dd::t_ebcb124d7b07ec 1-54
+apps/macos/App/AccountView.swift
+  s_fae533fd7639dd::t_ddb3bfd5ef9f03 1-120
+apps/macos/App/AppIcon.icon/Assets/mark.svg
+  s_fae533fd7639dd::t_d5258f946621fb 1
+apps/macos/App/AppIcon.icon/icon.json
+  s_fae533fd7639dd::t_2c6598368a1546 1-19
+apps/macos/App/Assets.xcassets/AccentColor.colorset/Contents.json
+  s_fae533fd7639dd::t_fc3b8fcd9146ba 1-39
+apps/macos/App/Assets.xcassets/BrandMark.imageset/Contents.json
+  s_fae533fd7639dd::t_deb9d05f8fb487 1-4
+apps/macos/App/Assets.xcassets/Contents.json
+  s_fae533fd7639dd::t_9f006730b556cf 1
+apps/macos/App/Assets.xcassets/MenuMark.imageset/Contents.json
+  s_fae533fd7639dd::t_bcd4d0ffa50a36 1-8
+apps/macos/App/Assets.xcassets/MenuMark.imageset/mark.svg
+  s_fae533fd7639dd::t_6b6d1ec7f830a4 1
+apps/macos/App/HushOS.entitlements
+  s_fae533fd7639dd::t_df4e082db633b6 1-18
+apps/macos/App/HushOSApp.swift
+  s_fae533fd7639dd::t_b0ea663d0b4179 1-81
+apps/macos/App/Info.plist
+  s_fae533fd7639dd::t_44cbf4bb5777af 1-37
+apps/macos/App/MacModel.swift
+  s_fae533fd7639dd::t_ffb5e7ae2f45eb 1-350
+apps/macos/App/Pieces.swift
+  s_fae533fd7639dd::t_75004a18da10ec 1-50
+apps/macos/App/SignInView.swift
+  s_fae533fd7639dd::t_42f0eba26b4510 1-126
+apps/macos/App/StepView.swift
+  s_fae533fd7639dd::t_78c3bbf5c1ece5 1-102
+apps/macos/Files/Assets.xcassets/Contents.json
+  s_fe732417ee9cdb::t_f549bc51360f6a 1
+apps/macos/Files/Assets.xcassets/hushos.mark.symbolset/Contents.json
+  s_fe732417ee9cdb::t_b2569cb28b553e 1-4
+apps/macos/Files/Assets.xcassets/hushos.mark.symbolset/hushos.mark.svg
+  s_fae533fd7639dd::t_8ff0e75b8bfea7 1-33
+apps/macos/Files/HushOSFiles.entitlements
+  s_fae533fd7639dd::t_642ae989c99847 1-18
+apps/macos/Files/Info.plist
+  s_fe732417ee9cdb::t_dceeb8d0f5c74e 1-52
+apps/macos/Project.xcconfig
+  s_fae533fd7639dd::t_ea7591ffbb8423 1-2
+apps/macos/project.yml
+  s_fe732417ee9cdb::t_8a9fb79b12d165 1-120
+apps/macos/scripts/run.sh
+  s_fae533fd7639dd::t_763e9e7a586a15 1-15
+apps/web/src/content/roadmap.ts
+  s_fae533fd7639dd::t_5ab9aa3ac2f31e 287-294
+docs/client-design.md
+  s_fae533fd7639dd::t_e60b3db2a80409 215,220,227-231,244,279
+package.json
+  s_fae533fd7639dd::t_362e2c3e3923bb 38-40
+packages/tokens/generated/Alpine.swift
+  s_fae533fd7639dd::t_7a2f870c1f84b9 4,6-8,104,118-136
+packages/tokens/scripts/generate.ts
+  s_fae533fd7639dd::t_e3fb1c1a611393 104,106-108,139,153-171
+scripts/verify.ts
+  s_fae533fd7639dd::t_4f5e38c17403dc 92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fec0f8ac9171b949ba6b8ab42dd4959923f5efe6",
+  "prompts": {},
+  "sessions": {
+    "s_a5be534d05cc50": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d19-0bda-7580-ae46-a0a9d9237ec2",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fe732417ee9cdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b6666194-df82-46a7-a1ef-33e06788ffe9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
