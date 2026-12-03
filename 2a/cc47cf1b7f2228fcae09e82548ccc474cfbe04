@@ -1,0 +1,31 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_566b8e0c4467a4::t_ea5564c6a525db 273,470
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_566b8e0c4467a4::t_de19c5212386ab 130
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_566b8e0c4467a4::t_9d9f47e779cd9e 474,484,497,504,507-514
+apps/ios/AGENTS.md
+  s_566b8e0c4467a4::t_4abbc1ff067f15 1073
+apps/ios/App/Drive/BrowseView.swift
+  s_566b8e0c4467a4::t_f8d7c490b0c6ca 18-21,28,31,48-50,55,84-87,337-338
+apps/ios/App/Families/FamilyManaging.swift
+  s_566b8e0c4467a4::t_9e43c853db55cb 304,313-314,328,331
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_566b8e0c4467a4::t_58faa34ba8a1a7 1091-1113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2acc47cf1b7f2228fcae09e82548ccc474cfbe04",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
