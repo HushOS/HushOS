@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import os
 import Testing
 @testable import HushOSKit
 
@@ -607,6 +608,65 @@ extension OnFakeDrive {
                 await #expect(throws: ArchiveFailure.self) { _ = try await OpenArchive.openKept(file, workspace: workspace, node: entry.id, family: group) }
                 #expect(throws: Offline.KeepEnded.self) { _ = try ArchiveSessions.keptCopy(file, family: group, workspace: workspace) }
                 #expect(!ArchiveSessions.keptMayLeave(entry))
+            }
+        }
+
+        // MARK: Photos
+
+        /* A family's photo with a place in it, kept on the phone as the family's, and its row. */
+        private func keptPhoto(_ kit: Kit, _ body: @escaping (FamilyFixture.Phone, Opened) async throws -> Void) async throws {
+            let camera = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .appendingPathComponent("../../../../../../../e2e/fixtures/images/edit/details/camera.jpg").standardizedFileURL
+            let photo = try sealed("camera.jpg", try Data(contentsOf: camera), in: kit.family, server: kit.server)
+            kit.server.put(photo)
+            try await on(kit) { phone in
+                try await keep(photo.id, kit, phone)
+                let row = try #require(await phone.vault.item(photo.ref))
+                try #require(Offline.localCopy(of: row, family: kit.family.groupId) != nil)
+                try await ArchiveSessions.$account.withValue(UUID().uuidString) { try await body(phone, row) }
+            }
+        }
+
+        /* With no server at all. Fails if a family's photo is only ever read from the store. */
+        @Test func aKeptFamilyPhotosDetailsAreReadOffline() async throws {
+            let kit = try kit()
+            try await keptPhoto(kit) { phone, row in
+                FamilyServer.current = nil
+                defer { FamilyServer.current = kit.server }
+                let hold = try await PhotoHold(row, vault: phone.vault)
+                let info = try await phone.vault.photoInfo(of: row, under: hold)
+                #expect(info.width == 192 && info.place == .at(latitudeE6: 51_507_361, longitudeE6: -127_500))
+                try hold.stands()
+            }
+        }
+
+        /*
+         * What was kept from the family, or from its folder, goes while the photo is read (its file is already open, and reads
+         * on), once it is read and before it is shown, and while it is shown: found by another process, which tells this
+         * one's screens nothing, and then by this one, which does. Fails if the details outlive the copy they came from.
+         */
+        @Test(arguments: [false, true]) func aKeptFamilyPhotosDetailsGoWithTheFamilyOrItsFolder(folder: Bool) async throws {
+            let kit = try kit()
+            try await keptPhoto(kit) { phone, row in
+                let gone = FamilyFailure(message: FamilyWords.openAgain)
+                let reading = try await PhotoHold(row, vault: phone.vault)
+                let shown = try await PhotoHold(row, vault: phone.vault)
+                #expect(try await phone.vault.photoInfo(of: row, under: shown).width == 192)
+                let heard = OSAllocatedUnfairLock(initialState: 0)
+                let listening = NotificationCenter.default.addObserver(forName: ArchiveSessions.familyClosed, object: nil, queue: nil) { note in
+                    if note.userInfo?["archive"] as? UUID == shown.identity { heard.withLock { $0 += 1 } }
+                }
+                defer { NotificationCenter.default.removeObserver(listening) }
+                try removeElsewhere(kit, folder: folder ? kit.family.workspaceId : nil)
+                await #expect(throws: gone) { try await phone.vault.photoInfo(of: row, under: reading) }
+                #expect(throws: gone) { try shown.stands() }
+                await phone.vault.finishKeptRemovals()
+                for _ in 0 ..< 100 where heard.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+                #expect(heard.withLock { $0 } == 1, "its screen isn’t told")
+                // Its copy gone, a new look is the store's to answer, or nobody's.
+                FamilyServer.current = nil
+                defer { FamilyServer.current = kit.server }
+                await #expect(throws: (any Error).self) { try await phone.vault.photoInfo(of: row, under: PhotoHold(row, vault: phone.vault)) }
             }
         }
 

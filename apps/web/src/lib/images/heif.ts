@@ -98,7 +98,7 @@ function walk(bytes: Uint8Array): HeifExtras {
 
     let icc: Uint8Array | null = null;
     let wide = false;
-    for (const colr of primaryProperties(bytes, view, find('iprp'), primary, 'colr')) {
+    for (const colr of primaryProperties(bytes, view, find('iprp'), primary, ['colr'])) {
         if (colr.start + 4 > colr.end) continue;
         const kind = String.fromCharCode(...bytes.subarray(colr.start, colr.start + 4));
         if ((kind === 'prof' || kind === 'rICC') && !icc) {
@@ -112,16 +112,59 @@ function walk(bytes: Uint8Array): HeifExtras {
             wide ||= view.getUint16(colr.start + 4) === 12;
         }
     }
-    return { icc, wide, exif: exifBlock(bytes, view, inner, primary) };
+    return { icc, wide, exif: exifBlock(bytes) };
 }
 
-/* The `type` properties the item `primary` is associated with, in `ipma`'s order. */
+/*
+ * The primary image's size as it is shown: its `ispe`, then its crop (`clap`) and its quarter turns (`irot`)
+ * in the order `ipma` has them.
+ */
+export function heifSize(bytes: Uint8Array): { width: number; height: number } | null {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const meta = boxes(bytes, view, 0, bytes.length)?.find((box) => box.type === 'meta');
+    if (!meta || meta.start + 4 > meta.end) return null;
+    const inner = boxes(bytes, view, meta.start + 4, meta.end);
+    const pitm = inner?.find((box) => box.type === 'pitm');
+    const iprp = inner?.find((box) => box.type === 'iprp');
+    if (!pitm) return null;
+    const primary = new Fields(view, pitm.start + 4, pitm.end).uint(
+        bytes[pitm.start] === 0 ? 2 : 4,
+    );
+    if (primary === null) return null;
+    const properties = primaryProperties(bytes, view, iprp, primary, ['ispe', 'clap', 'irot']);
+    const ispe = properties.find((property) => property.type === 'ispe');
+    if (!ispe || ispe.start + 12 > ispe.end) return null;
+    let width = view.getUint32(ispe.start + 4);
+    let height = view.getUint32(ispe.start + 8);
+    for (const { type, start, end } of properties) {
+        if (type === 'irot' && start < end && (bytes[start]! & 1) === 1)
+            [width, height] = [height, width];
+        if (type !== 'clap' || start + 32 > end) continue;
+        // Four fractions, its width and height and where its middle is, all there and the whole of it inside
+        // the picture; to the nearest pixel.
+        const side = (at: number, most: number) => {
+            const [n, d] = [view.getUint32(at), view.getUint32(at + 4)];
+            // How far its middle is from the picture's, either way.
+            const [off, by] = [Math.abs(view.getInt32(at + 16)), view.getUint32(at + 20)];
+            const inside =
+                d > 0 &&
+                by > 0 &&
+                2n * BigInt(off) * BigInt(d) <= BigInt(by) * (BigInt(most) * BigInt(d) - BigInt(n));
+            return (inside && Math.floor((2 * n + d) / (2 * d))) || null;
+        };
+        const [across, down] = [side(start, width), side(start + 8, height)];
+        if (across !== null && down !== null) [width, height] = [across, down];
+    }
+    return { width, height };
+}
+
+/* The properties of `types` the item `primary` is associated with, in `ipma`'s order. */
 function primaryProperties(
     bytes: Uint8Array,
     view: DataView,
     iprp: Box | undefined,
     primary: number,
-    type: string,
+    types: readonly string[],
 ): Box[] {
     if (!iprp) return [];
     const parts = boxes(bytes, view, iprp.start, iprp.end);
@@ -145,53 +188,168 @@ function primaryProperties(
             if (association === null) return found;
             if (item !== primary) continue;
             const property = properties[(association & (wideIndex ? 0x7fff : 0x7f)) - 1];
-            if (property?.type === type) found.push(property);
+            if (property && types.includes(property.type)) found.push(property);
         }
     }
     return found;
 }
 
+/* A part of the file, from its first byte to past its last. */
+export type Span = readonly [start: number, end: number];
+
+export type HeifItem = {
+    type: string;
+    /*
+     * For an `Exif` or a `mime` item, the spans of the file it is in, in order: null when they can't be
+     * worked out, or are past the bound.
+     */
+    spans: Span[] | null;
+    /* A `mime` item that is an XMP packet as it is, not packed. */
+    isXmp: boolean;
+};
+
 /*
- * The primary image's `Exif` item (the one whose `cdsc` reference in `iref` names the primary item),
- * from `iloc` (in the file, or in `idat`), as libvips's exif-data: in a collection, another picture's
- * camera or place never comes along.
+ * What a HEIF lists: every item, and the primary image's `Exif` (the one whose `cdsc` reference in `iref`
+ * names the primary item, so in a collection another picture's camera or place never comes along).
+ * `bytes`: the file, or its `meta` box alone (photo-info.ts reads no more at first), `from` there in the
+ * file; `size`: the whole file's, which every span lies within. `whole`: the list was read to its end,
+ * every entry of it.
  */
-function exifBlock(
+export function heifMetadata(
     bytes: Uint8Array,
-    view: DataView,
-    inner: Box[],
-    primary: number,
-): Uint8Array | null {
-    const iinf = inner.find((box) => box.type === 'iinf');
-    const iloc = inner.find((box) => box.type === 'iloc');
-    if (!iinf || !iloc || iinf.start + 4 > iinf.end) return null;
-    const count = new Fields(view, iinf.start + 4, iinf.end).uint(bytes[iinf.start] === 0 ? 2 : 4);
-    if (count === null) return null;
-    const entriesStart = iinf.start + 4 + (bytes[iinf.start] === 0 ? 2 : 4);
-    const infes = boxes(bytes, view, entriesStart, iinf.end);
-    const exifItems = new Set<number>();
-    for (const infe of infes ?? []) {
-        if (infe.type !== 'infe' || infe.start + 4 > infe.end) continue;
-        const version = bytes[infe.start]!;
-        if (version < 2) continue;
+    from: number,
+    size: number,
+): { items: HeifItem[]; exif: HeifItem | null; whole: boolean } | null {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const meta = boxes(bytes, view, 0, bytes.length)?.find((box) => box.type === 'meta');
+    if (!meta || meta.start + 4 > meta.end) return null;
+    const inner = boxes(bytes, view, meta.start + 4, meta.end);
+    const find = (type: string) => inner?.find((box) => box.type === type);
+    const pitm = find('pitm');
+    const iinf = find('iinf');
+    const iloc = find('iloc');
+    if (!inner || !pitm || !iinf || !iloc || iinf.start + 4 > iinf.end) return null;
+    const primary = new Fields(view, pitm.start + 4, pitm.end).uint(
+        bytes[pitm.start] === 0 ? 2 : 4,
+    );
+    const counted = new Fields(view, iinf.start + 4, iinf.end);
+    const listed = counted.uint(bytes[iinf.start] === 0 ? 2 : 4);
+    if (primary === null || listed === null) return null;
+    const idat = find('idat');
+    const entries = boxes(bytes, view, counted.at, iinf.end);
+    let whole = entries?.length === listed;
+    const items: (HeifItem & { id: number })[] = [];
+    for (const infe of entries ?? []) {
+        // A full box: one that doesn't hold its fields names no item.
+        const version = infe.start + 4 > infe.end ? 0 : bytes[infe.start]!;
         const fields = new Fields(view, infe.start + 4, infe.end);
         const id = fields.uint(version === 2 ? 2 : 4);
-        if (id === null || fields.uint(2) === null || fields.at + 4 > infe.end) continue;
-        const type = String.fromCharCode(...bytes.subarray(fields.at, fields.at + 4));
-        if (type === 'Exif') exifItems.add(id);
+        if (
+            infe.type !== 'infe' ||
+            version < 2 ||
+            id === null ||
+            fields.uint(2) === null ||
+            fields.at + 4 > infe.end
+        ) {
+            whole = false;
+            continue;
+        }
+        const rest = bytes.subarray(fields.at, infe.end);
+        const type = latin1(rest.subarray(0, 4));
+        // Its name, its type and how it is packed, each to its NUL.
+        const [, kind, encoding] = latin1(rest.subarray(4)).split('\0');
+        items.push({
+            id,
+            type,
+            spans: null,
+            isXmp: kind === 'application/rdf+xml' && !encoding,
+        });
     }
-    const exifId = describing(bytes, view, inner, exifItems, primary);
-    if (exifId === null) return null;
-    const payload = itemBytes(
-        bytes,
-        view,
-        iloc,
-        inner.find((box) => box.type === 'idat'),
-        exifId,
+    // Where those two kinds are, all of them in one reading of the table.
+    const placed = itemSpans(bytes, view, iloc, idat, from, size);
+    for (const item of items)
+        if (item.type === 'Exif' || item.type === 'mime') item.spans = placed.get(item.id) ?? null;
+    const exif = items.filter((item) => item.type === 'Exif');
+    const id = describing(bytes, view, inner, new Set(exif.map((item) => item.id)), primary);
+    return { items, exif: exif.find((item) => item.id === id) ?? null, whole };
+}
+
+const latin1 = (bytes: Uint8Array) => {
+    let text = '';
+    for (const byte of bytes) text += String.fromCharCode(byte);
+    return text;
+};
+
+/* A HEIF's boxes in `meta`, and the properties of its pictures, that hold no words. */
+export const HEIF_PLAIN = [
+    'hdlr',
+    'pitm',
+    'iinf',
+    'iloc',
+    'iref',
+    'iprp',
+    'idat',
+    'dinf',
+    'grpl',
+    'free',
+];
+export const HEIF_PROPERTIES = [
+    'hvcC',
+    'av1C',
+    'avcC',
+    'vvcC',
+    'ispe',
+    'pixi',
+    'colr',
+    'irot',
+    'imir',
+    'clap',
+    'pasp',
+    'auxC',
+    'clli',
+    'mdcv',
+    'amve',
+    'cclv',
+    'rloc',
+    'lsel',
+    'a1lx',
+    'a1op',
+];
+
+/* Whether everything in `meta` (the box whole) is of a kind that says nothing in words. */
+export function heifBoxesKnown(meta: Uint8Array) {
+    const view = new DataView(meta.buffer, meta.byteOffset, meta.byteLength);
+    const all = (start: number, end: number, known: readonly string[]) => {
+        const found = boxes(meta, view, start, end);
+        return found?.every((box) => known.includes(box.type)) ? found : null;
+    };
+    const outer = boxes(meta, view, 0, meta.length)?.[0];
+    const inner = outer && all(outer.start + 4, outer.end, HEIF_PLAIN);
+    return (
+        inner?.every((iprp) => {
+            if (iprp.type !== 'iprp') return true;
+            const parts = all(iprp.start, iprp.end, ['ipco', 'ipma']);
+            return !!parts?.every(
+                (part) =>
+                    part.type !== 'ipco' || all(part.start, part.end, HEIF_PROPERTIES) !== null,
+            );
+        }) ?? false
     );
+}
+
+/* The primary image's `Exif` item, as libvips's exif-data. */
+function exifBlock(bytes: Uint8Array): Uint8Array | null {
+    const spans = heifMetadata(bytes, 0, bytes.length)?.exif?.spans;
+    if (!spans) return null;
+    const payload = new Uint8Array(spans.reduce((sum, [start, end]) => sum + end - start, 0));
+    let written = 0;
+    for (const [start, end] of spans) {
+        payload.set(bytes.subarray(start, end), written);
+        written += end - start;
+    }
     // The payload: a 32-bit offset from its end to the TIFF header (past any "Exif\0\0"), then the block.
-    if (!payload || payload.length < 12) return null;
-    const skip = new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0);
+    if (payload.length < 12) return null;
+    const skip = new DataView(payload.buffer).getUint32(0);
     const tiffAt = 4 + skip;
     if (tiffAt + 8 > payload.length) return null;
     const order = String.fromCharCode(payload[tiffAt]!, payload[tiffAt + 1]!);
@@ -225,67 +383,63 @@ function describing(
     return null;
 }
 
-function itemBytes(
+/*
+ * Every item `iloc` places, by its id (the first entry of one), until the table can't be read further: the
+ * spans of the file its data is in, in the file itself or in `idat`, at most BLOCK_MAX of them together;
+ * null when they can't be told. `from`: where `bytes` is in the file, `size` bytes long.
+ */
+function itemSpans(
     bytes: Uint8Array,
     view: DataView,
     iloc: Box,
     idat: Box | undefined,
-    id: number,
-): Uint8Array | null {
-    if (iloc.start + 4 > iloc.end) return null;
+    from: number,
+    size: number,
+): Map<number, Span[] | null> {
+    const out = new Map<number, Span[] | null>();
     const version = bytes[iloc.start]!;
-    if (version > 2) return null;
+    if (iloc.start + 4 > iloc.end || version > 2) return out;
     const fields = new Fields(view, iloc.start + 4, iloc.end);
     const sizes1 = fields.uint(1);
     const sizes2 = fields.uint(1);
-    if (sizes1 === null || sizes2 === null) return null;
+    if (sizes1 === null || sizes2 === null) return out;
     const offsetSize = sizes1 >> 4;
     const lengthSize = sizes1 & 15;
     const baseSize = sizes2 >> 4;
     const indexSize = version === 0 ? 0 : sizes2 & 15;
     const valid = (size: number) => size === 0 || size === 4 || size === 8;
-    if (![offsetSize, lengthSize, baseSize, indexSize].every(valid)) return null;
+    if (![offsetSize, lengthSize, baseSize, indexSize].every(valid)) return out;
     const items = fields.uint(version < 2 ? 2 : 4);
-    if (items === null || items > ITEMS_MAX) return null;
+    if (items === null || items > ITEMS_MAX) return out;
     let extentsSeen = 0;
     for (let item = 0; item < items; item++) {
-        const itemId = fields.uint(version < 2 ? 2 : 4);
+        const id = fields.uint(version < 2 ? 2 : 4);
         const method = version === 0 ? 0 : (fields.uint(2) ?? -1) & 15;
         const reference = fields.uint(2);
         const base = fields.uint(baseSize);
         const extents = fields.uint(2);
-        if (itemId === null || reference === null || base === null || extents === null) return null;
+        if (id === null || reference === null || base === null || extents === null) return out;
         extentsSeen += extents;
-        if (extentsSeen > EXTENTS_MAX) return null;
-        const wanted = itemId === id;
-        const parts: [number, number][] = [];
+        if (extentsSeen > EXTENTS_MAX) return out;
+        // In the file (0) or in `idat` (1); a reference to another file or item is not followed.
+        const here = reference === 0 && (method === 0 || (method === 1 && idat !== undefined));
+        const [origin, limit] =
+            method === 1 && idat ? [from + idat.start, from + idat.end] : [0, size];
+        let spans: Span[] | null = here ? [] : null;
+        let total = 0;
         for (let extent = 0; extent < extents; extent++) {
-            if (fields.uint(indexSize) === null) return null;
+            if (fields.uint(indexSize) === null) return out;
             const offset = fields.uint(offsetSize);
             const length = fields.uint(lengthSize);
-            if (offset === null || length === null) return null;
-            // Another item's extents are stepped over, never kept.
-            if (wanted) parts.push([base + offset, length]);
+            if (offset === null || length === null) return out;
+            const start = origin + base + offset;
+            total += length;
+            if (start + length > limit || total > BLOCK_MAX) spans = null;
+            spans?.push([start, start + length]);
         }
-        if (itemId !== id) continue;
-        // In the file (0) or in `idat` (1); a reference to another file or item is not followed.
-        if (reference !== 0 || (method !== 0 && method !== 1)) return null;
-        const [origin, limit] =
-            method === 0 ? [0, bytes.length] : idat ? [idat.start, idat.end] : [0, 0];
-        let total = 0;
-        for (const [, length] of parts) total += length;
-        if (total === 0 || total > BLOCK_MAX) return null;
-        const out = new Uint8Array(total);
-        let at = 0;
-        for (const [offset, length] of parts) {
-            const start = origin + offset;
-            if (start < origin || start + length > limit) return null;
-            out.set(bytes.subarray(start, start + length), at);
-            at += length;
-        }
-        return out;
+        if (!out.has(id)) out.set(id, spans);
     }
-    return null;
+    return out;
 }
 
 /* Whether an ICC profile's description (`desc`, v2 text or v4 multi-localised) names Display P3. */
