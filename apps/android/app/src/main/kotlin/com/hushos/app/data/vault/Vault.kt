@@ -56,6 +56,9 @@ import com.hushos.app.data.drive.catalogueTrash
 import com.hushos.app.data.drive.checkShare
 import com.hushos.app.data.drive.checkSuite
 import com.hushos.app.data.drive.checkWritten
+import com.hushos.app.data.drive.familyReading
+import com.hushos.app.data.drive.keptAsIs
+import com.hushos.app.data.drive.refreshFamilyKept
 import com.hushos.app.data.drive.ensureRoot
 import com.hushos.app.data.drive.newFileMetadata
 import com.hushos.app.data.drive.olderThan
@@ -451,6 +454,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal var afterFamilyOpen: (() -> Unit)? = null
     /* Tests: runs right before a row opened by a share's or this account's keys is kept (a family's proof landing there). */
     internal var beforeKept: ((workspaceId: String) -> Unit)? = null
+    /* Tests: runs once a kept file came down, before it is recorded (a removal landing there). */
+    internal var beforeKeptRecorded: (() -> Unit)? = null
     /* Tests: runs as a write reaches its final gate, before it is checked (a sync proving the folder meanwhile). */
     internal var beforeWriteGate: ((workspaceId: String) -> Unit)? = null
     /* Ids whose copies a family's proof deleted (VaultFamilies.purgeShareCopies): the screens drop them (drainFamilyPurged). */
@@ -1308,6 +1313,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // Everything moved: the emptied folder goes to the Trash. Refused now (no answer, a key change), it only stays empty
             // where it was; the move itself happened, and is never reported as failed.
             runCatching { trash(source.id) }
+            forgetMovedKept(source)
             return made
         }
         // A file without a version has nothing to move; one whose version changes from here on fails the move `stale`.
@@ -1337,8 +1343,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
     }
 
+    private fun forgetMovedKept(source: Opened) {
+        val key = Offline.Key(source.id, source.node.workspaceId, familyOf(source.node.workspaceId))
+        if (source.isFolder) { if (Offline.folder(context, key) != null) Offline.forgetFolder(context, key) else return }
+        else if (Offline.isKept(context, key)) Offline.forget(context, key) else return
+        Offline.changed()
+    }
+
     /* The source a move's completion deleted: out of this phone's rows and its folder's listing at once. */
     private fun sourceMoved(source: Opened) {
+        // Its kept copy was of the place it left: nothing stays recorded there (what landed is another item, kept when asked).
+        forgetMovedKept(source)
         remove(source.node.workspaceId, source.id)
         source.node.parentId?.let { catalogueChildren[it]?.remove(source.id) }
         foldersChanged(listOf(source.node.parentId))
@@ -1449,20 +1464,28 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * file that fails on its own (not the network) is recorded with a wait before its next
      * try (KeepRules) and the rest of the folder is kept. Progress is by bytes, with how
      * many files are done of how many. A folder gone from the drive takes its files with it.
+     * A family folder's is recorded as that family's and read by its own feed (FamilyKeeps).
      */
-    fun keepFolder(folder: Opened, shareRoot: String? = null, progress: (fraction: Float, done: Int, total: Int) -> Unit = { _, _, _ -> }) {
-        refuseFamilyWrite(folder.node.workspaceId)
-        if (folder.node.trashedAt != null) { Offline.forgetFolder(context, folder.id); return }
-        // Recorded under the lock a family's proof purges kept copies under: never after a proof that already ran.
-        synchronized(familyCopiesLock) {
-            refuseFamilyWrite(folder.node.workspaceId)
-            Offline.rememberFolder(context, folder, shareRoot)
-        }
-        val files = filesUnder(folder.id)
+    fun keepFolder(folder: Opened, shareRoot: String? = null, epochAt: Long? = null, progress: (fraction: Float, done: Int, total: Int) -> Unit = { _, _, _ -> }) {
+        // The family folder's invalidation count before anything was checked (a job's, before its check of the family: `epochAt`):
+        // every record below is made only while it stands.
+        val epoch = epochAt ?: familyEpoch(folder.node.workspaceId)
+        val family = keptFor(folder)
+        val key = Offline.Key(folder.id, folder.node.workspaceId, family?.groupId)
+        // A family's in the Trash leaves by its feed's word (familyFolderStale, FamilyKeeps.run), never by a row alone.
+        if (folder.node.trashedAt != null) { if (family == null) Offline.forgetFolder(context, key); return }
+        val reading = if (family != null) familyReading(folder, family.groupId) else null
+        val seq = reading?.index?.cursor ?: 0
+        // Recorded under the lock a family's proof purges kept copies under, and its removal deletes them under: never after
+        // a proof or a removal that already ran.
+        recordingKept(folder, family, epoch) { Offline.rememberFolder(context, folder, shareRoot, family, seq) }
+        // What left a family's goes first, while the check its feed was read under is the latest.
+        reading?.forgetWhatLeft(key)
+        val files = reading?.files ?: filesUnder(folder.id)
         val bytes = files.sumOf { it.size ?: 0L }.coerceAtLeast(1L).toDouble()
         var doneBytes = 0L
         var doneFiles = 0
-        val failures = Offline.failures(context).associateBy { it.fileId }
+        val failures = Offline.failures(context).filter(key::brought).associateBy { it.fileId }
         val now = System.currentTimeMillis()
         progress(0f, 0, files.size)
         for (file in files) {
@@ -1470,25 +1493,28 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val failure = failures[file.id]
             // A file still waiting after a failure is left for later; it counts as done for the bar.
             if (KeepRules.due(failure, now)) try {
-                keepDownloaded(file, via = folder.id) { f -> progress(((doneBytes + f * size) / bytes).toFloat().coerceIn(0f, 1f), doneFiles, files.size) }
-                if (failure != null) Offline.clearFailure(context, file.id)
+                keepDownloaded(file, via = folder.id, epochAt = epoch, seq = seq) { f -> progress(((doneBytes + f * size) / bytes).toFloat().coerceIn(0f, 1f), doneFiles, files.size) }
+                if (failure != null) Offline.clearFailure(context, key.copy(id = file.id))
             } catch (error: Exception) {
                 if (KeepRules.failsTheJob(error)) throw error
                 // An exception's message can carry a file name or path: only its type is logged.
                 android.util.Log.w("HushOSOffline", "keeping ${file.id} in ${folder.id} failed: ${error.javaClass.name}")
-                Offline.recordFailure(context, KeepRules.failed(failure, file.id, folder.id, file.name, error.message ?: "It didn’t download.", System.currentTimeMillis()))
+                val failed = KeepRules.failed(failure, file.id, folder.id, file.name, error.message ?: "It didn’t download.", System.currentTimeMillis())
+                    .copy(workspaceId = key.workspaceId, groupId = key.groupId)
+                recordingKept(folder, family, epoch) { Offline.recordFailure(context, failed) }
             }
             doneBytes += size
             doneFiles++
             progress((doneBytes / bytes).toFloat().coerceIn(0f, 1f), doneFiles, files.size)
         }
+        if (family != null) return
         val ids = files.map { it.id }.toSet()
-        for (entry in Offline.entries(context).filter { it.via == folder.id && it.id !in ids }) Offline.forget(context, entry.id)
-        for (gone in Offline.failures(context).filter { it.folderId == folder.id && it.fileId !in ids }) Offline.clearFailure(context, gone.fileId)
+        for (entry in Offline.entries(context).filter { key.brought(it) && it.id !in ids }) Offline.forget(context, entry.key)
+        for (gone in Offline.failures(context).filter { key.brought(it) && it.fileId !in ids }) Offline.clearFailure(context, Offline.Key(gone.fileId, gone.workspaceId))
     }
 
     /*
-     * Whether a kept folder differs from what is on the phone: a file missing or out of date
+     * Whether a kept folder differs from what is on the phone: a file missing, renamed or out of date
      * (unless it failed and is still waiting), one that left it, or the folder gone. A shared
      * folder this session hasn't opened is looked at through its share.
      */
@@ -1497,47 +1523,58 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (folder.node.trashedAt != null) return true
         val files = runCatching { filesUnder(id) }.getOrElse { return false }
         val ids = files.map { it.id }.toSet()
-        val failures = Offline.failures(context).associateBy { it.fileId }
-        val now = System.currentTimeMillis()
-        return files.any { (!Offline.hasVersion(context, it) || Offline.keptWith(context, it.id)?.id != id) && KeepRules.due(failures[it.id], now) } ||
-            Offline.entries(context).any { it.via == id && it.id !in ids }
+        val key = Offline.Key(id, folder.node.workspaceId)
+        return keptDiffers(key, files) || Offline.entries(context).any { key.brought(it) && it.id !in ids }
     }
 
-    /* Keeps a file: downloads its current version into the offline store and records it (with the kept folder it came with, if any). */
-    fun keepDownloaded(item: Opened, via: String? = null, progress: (Float) -> Unit = {}) {
-        refuseFamilyWrite(item.node.workspaceId)
-        val destination = Offline.file(context, item) ?: throw ApiError(400, "Only files can be kept downloaded.")
-        if (!destination.exists()) {
-            // Renamed elsewhere: the same version is already here under its old name, so move it rather than fetch it again.
-            val earlier = destination.parentFile?.listFiles()?.firstOrNull { it.isFile && !it.name.endsWith(".part") }
-            if (earlier == null || !earlier.renameTo(destination)) {
-                try {
-                    download(item.id, destination, null, progress = progress)
-                } catch (error: Exception) {
-                    // A first keep that failed is nobody's to resume: its partial goes. A kept file's stays for the next refresh.
-                    if (!Offline.isKept(context, item.id)) File(Offline.root(context), item.id).deleteRecursively()
-                    throw error
-                }
-            }
+    /* Whether any of a kept folder's `files` is to be kept again: not here, another version or name, and not waiting after a failure. */
+    internal fun keptDiffers(folder: Offline.Key, files: List<Opened>): Boolean {
+        val failures = Offline.failures(context).filter(folder::brought).associateBy { it.fileId }
+        val came = Offline.entries(context).filter(folder::brought).associateBy { it.id }
+        val now = System.currentTimeMillis()
+        return files.any { file -> came[file.id].let { it == null || !keptAsIs(it, file) } && KeepRules.due(failures[file.id], now) }
+    }
+
+    /*
+     * Keeps a file: downloads its current version into the offline store and records it (with the kept folder it came with, if
+     * any). `epochAt`, `seq`: the family folder's invalidation count from before its check, and how far its feed was read.
+     */
+    fun keepDownloaded(item: Opened, via: String? = null, epochAt: Long? = null, seq: Int = 0, progress: (Float) -> Unit = {}) {
+        // The family folder's invalidation count before its check, so a removal or a refusal from here on keeps nothing.
+        val epoch = epochAt ?: familyEpoch(item.node.workspaceId)
+        val family = keptFor(item)
+        val key = Offline.Key(item.id, item.node.workspaceId, family?.groupId)
+        val versionId = item.node.currentVersion?.id ?: throw ApiError(400, "Only files can be kept downloaded.")
+        val folder = Offline.versionFolder(context, key, versionId) ?: throw Refused("Couldn’t keep it", "This file can’t be kept on this phone.")
+        // Renamed elsewhere, its version is already here under its old name: recording it moves the copy, nothing comes down.
+        if (Offline.copy(context, key, item) == null) try {
+            val destination = File(folder, Offline.leaf(item.name))
+            if (family == null) download(item.id, destination, null, progress = progress)
+            else download(item.id, destination, expectedVersionId = versionId, workspaceId = item.node.workspaceId, familyEpochAt = epoch, sweptToo = false, progress = progress)
+        } catch (error: Exception) {
+            // A first keep that failed is nobody's to resume: its partial goes. A kept file's stays for the next refresh.
+            synchronized(familyCopiesLock) { if (!Offline.isKept(context, key)) Offline.dropUnrecorded(context, key, versionId) }
+            throw error
         }
         // The phone may have been wiped while this came down (signed out, or removed from the account):
         // a copy finished after that is not this phone's to keep any more, so it goes at once.
         if (!stillThisAccount()) {
-            File(Offline.root(context), item.id).deleteRecursively()
+            folder.parentFile?.deleteRecursively()
             throw NotAuthenticated()
         }
-        // Recorded under the lock a family's proof purges kept copies under: a folder proven a family's while this came
-        // down (a share's) keeps nothing of it, and a proof after this finds and purges the entry.
+        beforeKeptRecorded?.invoke()
+        // Recorded under the lock a family's proof purges kept copies under, and its removal deletes them under: a folder
+        // proven a family's while this came down (a share's) keeps nothing of it, nor does a family let go of meanwhile, and
+        // a proof or a removal after this finds the entry and the bytes.
         synchronized(familyCopiesLock) {
             try {
-                refuseFamilyWrite(item.node.workspaceId)
+                recordingKept(item, family, epoch) { Offline.remember(context, item, via, family, seq) }
             } catch (error: Exception) {
-                File(Offline.root(context), item.id).deleteRecursively()
+                // A copy already kept stays (a refusal is no removal, nor is a session's end); only what this brought goes. A
+                // share's folder proven a family's keeps nothing of it.
+                if (family == null && isFamilyWorkspace(item.node.workspaceId)) Offline.forget(context, key) else Offline.dropUnrecorded(context, key, versionId)
                 throw error
             }
-            // Older versions of the same file go; only the current one is kept.
-            destination.parentFile?.parentFile?.listFiles()?.filter { it.name != item.node.currentVersion?.id }?.forEach { it.deleteRecursively() }
-            Offline.remember(context, item, via)
         }
     }
 
@@ -1593,6 +1630,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val failed = HashMap<String, Exception>()
         val own = workspaceId
         for (entry in Offline.entries(context).filter { it.id in ids }) {
+            // A family's by its own folder's feed alone, never as this drive's or a share's (FamilyKeeps).
+            if (entry.family != null) {
+                try {
+                    refreshFamilyKept(entry) { progress(entry.id, it) }
+                } catch (error: Exception) {
+                    android.util.Log.w("HushOSOffline", "refreshing the kept copy of ${entry.id} failed: ${error.javaClass.name}")
+                    failed[entry.id] = error
+                }
+                continue
+            }
             // Entries from before the workspace was recorded count as this drive's: kept shares were rare, and a copy
             // wrongly dropped comes down again, while one of a purged file would stay readable here for good.
             val mine = (entry.workspaceId ?: own) == own
@@ -1600,18 +1647,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val item = nodes.row(entry.workspaceId ?: own, entry.id) ?: if (!mine) null else try {
                 resolve(entry.id)
             } catch (error: NotFound) {
-                Offline.forget(context, entry.id)
+                Offline.forget(context, entry.key)
                 continue
             } catch (error: Exception) {
                 null
             }
             if (item == null) {
-                if (mine && cataloguePulled) Offline.forget(context, entry.id)
+                if (mine && cataloguePulled) Offline.forget(context, entry.key)
                 continue
             }
             Offline.recordWorkspace(context, item)
-            if (item.isFolder || item.node.trashedAt != null) { Offline.forget(context, entry.id); continue }
-            if (Offline.localCopy(context, item) != null) continue
+            if (item.isFolder || item.node.trashedAt != null) { Offline.forget(context, entry.key); continue }
+            if (keptAsIs(entry, item)) continue
             try {
                 keepDownloaded(item) { progress(entry.id, it) }
             } catch (error: Exception) {
@@ -1996,7 +2043,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * the core returns only the file's own bytes.
      */
     fun download(id: String, destination: File, version: VersionListView? = null, expectedVersionId: String? = null, workspaceId: String? = null,
-                 familyEpochAt: Long? = null, progress: (Float) -> Unit = {}) {
+                 familyEpochAt: Long? = null, sweptToo: Boolean = true, progress: (Float) -> Unit = {}) {
         // A family file's folder may be let go of while this runs (a removal): what it was before anything is opened. Its
         // read copies may be swept meanwhile too (a cache clean): nothing is written after that either.
         val began = HashMap(familyEpochs)
@@ -2029,8 +2076,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     if (closed) throw SessionEnded()
                     if (family) {
                         requireFamilyEpoch(ws, epoch)
-                        // Its read copies swept meanwhile (a cache clean): nothing more is written where they were.
-                        if ((familyCopyEpochs[ws] ?: 0L) != (beganCopies[ws] ?: 0L)) throw FamilyFailure(FamilyWords.OPEN_AGAIN)
+                        // Its read copies swept meanwhile (a cache clean): nothing more is written where they were. A kept copy is
+                        // none of them (`sweptToo`).
+                        if (sweptToo && (familyCopyEpochs[ws] ?: 0L) != (beganCopies[ws] ?: 0L)) throw FamilyFailure(FamilyWords.OPEN_AGAIN)
                     }
                     // Proven a family's folder since this began (a share's): nothing more is written under the share's key.
                     else if (isFamilyWorkspace(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)

@@ -13,6 +13,8 @@ struct AreaIndex: Sendable {
     /* Replaced when the index is dropped: a pull that began before it files nothing after it. */
     let token = UUID()
     var cursor = 0
+    /* Read to its head at least once: until then what it doesn't hold is no news. */
+    var pulled = false
     /* The rows this index filed, lowercased: live or not, they are answered only while their row is held from the ledger. */
     var ids: Set<String> = []
     /* Rows that didn't open when they came (their folder not opened yet, a key the ledger holds back): tried again at each pull. */
@@ -37,7 +39,7 @@ extension Vault {
     }
 
     /* One family folder's feed from its cursor to the head, filed into its index. */
-    private func pullArea(_ workspaceId: String) async throws -> Set<String> {
+    func pullArea(_ workspaceId: String) async throws -> Set<String> {
         if areaIndexes[workspaceId] == nil { areaIndexes[workspaceId] = AreaIndex() }
         guard let start = areaIndexes[workspaceId] else { return [] }
         let token = start.token
@@ -69,6 +71,7 @@ extension Vault {
             let named = Set(arrived.compactMap { $0.node?.id.lowercased() })
             for id in index.ids where !named.contains(id) {
                 remove(NodeRef(workspaceId: workspaceId, nodeId: id))
+                omittedRows.insert(NodeRef(workspaceId: workspaceId, nodeId: id))
                 touched.insert(id)
             }
             index.ids = []
@@ -85,6 +88,7 @@ extension Vault {
                 rows[id] = nil
                 index.ids.remove(id)
                 remove(NodeRef(workspaceId: workspaceId, nodeId: id))
+                omittedRows.remove(NodeRef(workspaceId: workspaceId, nodeId: id))
                 touched.insert(id)
             default: continue
             }
@@ -96,6 +100,7 @@ extension Vault {
             let id = row.id.lowercased()
             do {
                 _ = try open(row)
+                omittedRows.remove(row.ref)
                 index.ids.insert(id)
                 touched.insert(id)
             } catch {
@@ -104,6 +109,7 @@ extension Vault {
         }
         for row in orphans { index.waiting[row.id.lowercased()] = row }
         index.cursor = cursor
+        index.pulled = true
         areaIndexes[workspaceId] = index
         return touched
     }

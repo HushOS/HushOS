@@ -1725,7 +1725,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val purged = vault.drainFamilyPurged().map { it.lowercase() }.toSet()
         if (purged.isEmpty()) return
         model.updateState { st ->
-            st.copy(offline = st.offline.filter { it.id.lowercase() !in purged }, keptFolders = st.keptFolders.filter { it.id.lowercase() !in purged },
+            // Never what is kept as the family's own, by the same ids: the proof left it.
+            st.copy(offline = st.offline.filter { it.family != null || it.id.lowercase() !in purged }, keptFolders = st.keptFolders.filter { it.family != null || it.id.lowercase() !in purged },
                 thumbnails = st.thumbnails.filterKeys { thumbnailItem(it).lowercase() !in purged })
         }
     }

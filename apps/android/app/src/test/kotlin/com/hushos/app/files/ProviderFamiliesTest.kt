@@ -239,6 +239,69 @@ class ProviderFamiliesTest {
     }
 
     /*
+     * A family file kept on this phone is read from that copy: while the family opens (nothing of it downloaded again), and by
+     * a provider started without a network, whose family has no root yet. Once Files finds the removal itself, the kept copy
+     * is gone and the document opens nothing. Fails if Files reads past a kept copy, or a removal it finds leaves one.
+     */
+    @Test
+    fun aFileKeptOnThisPhoneOpensFromItsCopyUntilTheFamilyIsLeft() {
+        com.hushos.app.data.account.AccountStore.of(app).adopt(Shared.session(app)!!.userId)
+        com.hushos.app.data.drive.FamilyKeeps.run(Vault.fromShared(app)!!, TransferQueue.Family(family.groupId, family.workspaceId), family.fileId, folder = false) { _, _, _ -> }
+        val provider = provider()
+        familyRoots(provider)
+        rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+        val fetched = server.requests.count { it.contains("/store/") || it.contains("/versions/") }
+        assertEquals("marker-family", read(provider, file))
+        assertEquals("a kept file was fetched again", fetched, server.requests.count { it.contains("/store/") || it.contains("/versions/") })
+
+        Vault.fromShared(app)!!.close()
+        server.beforeAnswer = { _, _ -> throw java.io.IOException("offline") }
+        val offline = provider()
+        assertEquals("marker-family", read(offline, file))
+        server.beforeAnswer = null
+
+        Vault.fromShared(app)!!.close()
+        family.notMember = true
+        family.listed = false
+        val after = provider()
+        familyRoots(after)
+        assertEquals(emptyList<com.hushos.app.data.drive.Offline.Entry>(), com.hushos.app.data.drive.Offline.entries(app))
+        assertThrows(FileNotFoundException::class.java) { read(after, file) }
+    }
+
+    /*
+     * Version 1 is kept; a save of version 2 from Files landed since, and the family can't be opened now (no network): the kept
+     * copy is refused, since the app would write version 1's changes over version 2; still refused once the landing was read
+     * and forgotten, until version 2 is the one kept. Fails if a read falls back to a copy older than what this phone knows.
+     */
+    @Test
+    fun aKeptCopyOlderThanALandedSaveIsNeverReadInItsPlace() {
+        com.hushos.app.data.account.AccountStore.of(app).adopt(Shared.session(app)!!.userId)
+        fun keep() = com.hushos.app.data.drive.FamilyKeeps.run(Vault.fromShared(app)!!, TransferQueue.Family(family.groupId, family.workspaceId), family.fileId, folder = false) { _, _, _ -> }
+        fun offlineStart(): HushOSDocumentsProvider {
+            Vault.fromShared(app)!!.close()
+            server.beforeAnswer = { _, _ -> throw java.io.IOException("offline") }
+            return provider()
+        }
+        keep()
+        server.newVersion(family.fileId, "version 2".toByteArray())
+        WriteBacks.noteLanding(app, slot, server.node(family.fileId).version!!.id)
+        assertThrows(FileNotFoundException::class.java) { read(offlineStart(), file) }
+        // Online again: the read catches up with the landing, and forgets it.
+        server.beforeAnswer = null
+        val online = provider()
+        familyRoots(online)
+        rows(online.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+        assertEquals("version 2", read(online, file))
+        assertEquals(null, WriteBacks.landing(app, slot))
+        assertThrows(FileNotFoundException::class.java) { read(offlineStart(), file) }
+        server.beforeAnswer = null
+        keep()
+        assertEquals("version 2", read(offlineStart(), file))
+        server.beforeAnswer = null
+    }
+
+    /*
      * Removed by the server while nothing else on the phone looked (the app closed): the provider's own load, once its
      * roots are old, asks about the family route 2 stopped listing, wipes it in its own ledger, deletes its copies and
      * tells Files. Fails if the provider keeps a root, a key or a copy of a family the server said it isn't in.

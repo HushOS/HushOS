@@ -1074,8 +1074,9 @@ final class DriveStore {
     private func refreshKept(_ touched: Set<String>) {
         // A file kept with its folder comes down with the folder's sync, never here too: both at once fetched it twice.
         let folders = Set(Offline.keptFolders().map(\.id))
+        // A family's follow their own folder's feed (followFamilyKept), not this drive's.
         let kept = Offline.entries().filter { entry in
-            touched.contains(entry.id) && !refreshingKept.contains(entry.id) && !(entry.folderId.map(folders.contains) ?? false)
+            entry.groupId == nil && touched.contains(entry.id) && !refreshingKept.contains(entry.id) && !(entry.folderId.map(folders.contains) ?? false)
         }
         guard !kept.isEmpty else { return }
         let ids = Set(kept.map(\.id))
@@ -1102,11 +1103,12 @@ final class DriveStore {
      * left. This drive's feed says when its folders change; a share's folders don't appear in
      * it, so they are listed again only when asked (`includingShares`).
      */
+    /* A family's kept folders follow their own feeds (followFamilyKept). */
     private func refreshKeptFolders(includingShares: Bool = false) {
-        for folder in Offline.keptFolders() where !keepingFolders.contains(folder.id) {
+        for folder in Offline.keptFolders() where folder.groupId == nil && !keepingFolders.contains(folder.keptID) {
             let own = myWorkspace == nil || folder.workspaceId == myWorkspace
             guard own || includingShares else { continue }
-            Task { await fetchKeptFolder(folder.id, name: folder.name) }
+            Task { await fetchKeptFolder(folder) }
         }
     }
 
@@ -1169,6 +1171,9 @@ final class DriveStore {
             // A family folder's refusal is said in the families' words, never the generic failure.
             if isFamilyFolder(id) {
                 if case DriveAPIError.transport = error {
+                    // Offline: as its feed last had it (a kept folder opens so), each file not on this phone dimmed.
+                    let held = familyIndexed.values.filter { $0.node.parentId?.lowercased() == id.lowercased() }
+                    if folders[id] == nil, !held.isEmpty { folders[id] = held.sorted(by: Opened.byName) }
                     if folders[id] == nil { folderProblems[id] = .notOnPhone }
                 } else if !isSessionEnd(error) {
                     folderProblems[id] = .family(FamilyWords.error(error))
@@ -1570,6 +1575,7 @@ final class DriveStore {
                     if ok {
                         recents.removeAll { $0.id == item.id }
                         latest.removeAll { $0.id == item.id }
+                        dropKeptCopy(movedAway: item)
                     }
                     // Refreshed even after a failure: a folder that stopped partway left some of its files at the destination.
                     if let from = item.node.parentId {
@@ -1602,16 +1608,21 @@ final class DriveStore {
     }
 
     /* Files being kept downloaded from a share, fetched in the foreground; the queue tracks its own. */
-    private var keeping: Set<String> = []
+    private var keeping: Set<Offline.KeptID> = []
     /* Folders whose files are coming down right now. */
-    private var keepingFolders: Set<String> = []
+    private var keepingFolders: Set<Offline.KeptID> = []
+
+    /* An item as what is kept names it: by its family, workspace and id (Offline.KeptID). */
+    func keptID(_ item: Opened) -> Offline.KeptID { Offline.KeptID(item, family: familyPlace(of: item)?.groupId) }
+
+    func isKept(_ item: Opened) -> Bool { Offline.isKept(keptID(item)) }
 
     /* Whether this item is on the phone: a kept file, or a kept folder (its row carries the same mark). */
     func isOnPhone(_ item: Opened) -> Bool {
         _ = offlineVersion
         // A subfolder of a kept folder is kept with it, and says so.
-        if item.isFolder { return Offline.isFolderKept(item.id) || keptFolderAbove(item) != nil }
-        return Offline.isKept(item.id)
+        if item.isFolder { return Offline.isFolderKept(keptID(item)) || keptFolderAbove(item) != nil }
+        return isKept(item)
     }
 
     /* The kept folder a file comes with, which alone can take it off the phone. */
@@ -1626,40 +1637,64 @@ final class DriveStore {
      * later comes down on sync and what leaves it goes.
      */
     func keepFolder(_ folder: Opened) async {
-        Offline.rememberFolder(folder)
+        let family = familyPlace(of: folder)?.groupId
+        guard await Offline.apart({ Offline.rememberFolder(folder, family: family) }), let kept = Offline.keptFolder(keptID(folder)) else {
+            notify(TransferWords.keep)
+            return
+        }
         offlineVersion += 1
-        await fetchKeptFolder(folder.id, name: folder.name)
+        await fetchKeptFolder(kept)
         signalFiles(folder: folder.id)
     }
 
-    /* Remove from this phone, for a folder: every file kept with it goes; files kept on their own stay. */
-    func removeKeptFolder(_ id: String) {
-        BackgroundTransfers.shared.cancelFolder(id)
-        Offline.forgetFolder(id)
+    /* Remove from this phone, for a folder: every file kept with it goes; files kept on their own stay. Said once it is done. */
+    func removeKeptFolder(_ at: Offline.KeptID, name: String) {
+        BackgroundTransfers.shared.cancelFolder(at)
+        Task {
+            let gone = await Offline.apart { Offline.forgetFolder(at) }
+            offlineVersion += 1
+            signalFiles(folder: at.id)
+            notify(gone ? "Removed “\(name)” from this phone. It’s still in HushOS." : ErrorWords.generic)
+        }
+    }
+
+    /* Remove from this phone, for one file: a newer version on its way stops too. */
+    func removeKept(_ at: Offline.KeptID, in folder: String?) async {
+        await BackgroundTransfers.shared.cancelKeep(at)
+        let gone = await Offline.apart { Offline.forget(at) }
         offlineVersion += 1
-        signalFiles(folder: id)
+        signalFiles(folder: folder)
+        notify(gone ? "Removed from this phone. It’s still in HushOS." : ErrorWords.generic)
     }
 
     /* Brings a kept folder's files in line with the folder: what is missing or replaced comes down, what left it goes. */
-    private func fetchKeptFolder(_ id: String, name: String) async {
-        guard !keepingFolders.contains(id) else { return }
-        guard let kept = Offline.keptFolders().first(where: { $0.id == id }) else { return }
+    private func fetchKeptFolder(_ asked: Offline.KeptFolder) async {
+        let at = asked.keptID
+        guard !keepingFolders.contains(at), let kept = Offline.keptFolder(at) else { return }
+        let (id, name) = (kept.id, kept.name)
+        if let groupId = kept.groupId {
+            keepingFolders.insert(at)
+            offlineVersion += 1
+            defer { keepingFolders.remove(at); offlineVersion += 1 }
+            await followFamilyKept(groupId, pulling: true)
+            return
+        }
         let own = myWorkspace == nil || kept.workspaceId == myWorkspace
-        keepingFolders.insert(id)
+        keepingFolders.insert(at)
         offlineVersion += 1
-        defer { keepingFolders.remove(id); offlineVersion += 1 }
+        defer { keepingFolders.remove(at); offlineVersion += 1 }
         if !own {
             // A share's folder lists through the share: its root must be open, and the folder found in that workspace.
             if !mountsLoaded { await refreshMounts() }
             await vault.hint(workspace: kept.workspaceId, for: id)
         }
         // In the Trash, or gone from the drive: nothing left to keep.
-        if let folder = await vault.item(id), folder.node.trashedAt != nil { Offline.forgetFolder(id); return }
+        if let folder = await vault.item(id), folder.node.trashedAt != nil { await Offline.apart { _ = Offline.forgetFolder(at) }; return }
         let files: [Opened]
         do {
             files = try await vault.filesUnder(id)
         } catch DriveAPIError.notFound {
-            Offline.forgetFolder(id)
+            await Offline.apart { _ = Offline.forgetFolder(at) }
             return
         } catch {
             // Offline: the copies already here stay; the next sync tries again.
@@ -1667,13 +1702,19 @@ final class DriveStore {
             return
         }
         let wanted = Set(files.map(\.id))
-        for entry in Offline.entries(keptWith: id) where !wanted.contains(entry.id) { Offline.forget(entry.id) }
-        for failure in Offline.keepFailures(in: id) where !wanted.contains(failure.fileId) { Offline.clearKeepFailure(failure.fileId) }
+        let left = Offline.entries(of: kept).filter { !wanted.contains($0.id) }.map(\.keptID)
+        let unkept = Offline.keepFailures(in: at).filter { !wanted.contains($0.fileId) }.map(\.fileId)
+        if !left.isEmpty || !unkept.isEmpty {
+            await Offline.apart {
+                for entry in left { Offline.forget(entry) }
+                for file in unkept { Offline.clearKeepFailure(Offline.KeptID(id: file, workspaceId: at.workspaceId)) }
+            }
+        }
         var missing: [Opened] = []
         for file in files {
             // One that failed waits its turn (half a minute, doubling to an hour) instead of failing every sync.
-            guard Offline.isKeepDue(file.id) else { continue }
-            if !Offline.isKept(file.id) { missing.append(file); continue }
+            guard Offline.isKeepDue(keptID(file)) else { continue }
+            if !isKept(file) { missing.append(file); continue }
             if await vault.keptVersionMissing(file.id) { missing.append(file) }
         }
         guard !missing.isEmpty else { return }
@@ -1704,24 +1745,64 @@ final class DriveStore {
             if !ok {
                 if offline { break }
                 // The rest of the folder stays kept; this file waits and says why.
-                Offline.recordKeepFailure(file.id, folder: id, reason: why)
+                let (failed, reason) = (keptID(file), why)
+                await Offline.apart { _ = Offline.recordKeepFailure(failed, folder: id, reason: reason) }
                 failures += 1
             }
         }
         finish(ticket, failed: failures > 0, message: failures == 0 ? nil : failures == 1 ? "1 file couldn’t be kept" : "\(failures) files couldn’t be kept")
     }
 
+    /* The family and family folder an item is in, as a keep records them; nil for one that is in none. */
+    func familyPlace(of item: Opened) -> FamilyUpload.Family? {
+        familyAreaGroups[item.node.workspaceId.lowercased()].map { FamilyUpload.Family(groupId: $0, workspaceId: item.node.workspaceId) }
+    }
+
+    /*
+     * What is kept from a family brought in line with its folders' feeds (HushOSKit's followKept), and
+     * what is missing or replaced handed to the queue, each kept folder's files as its one row. After
+     * every look at the family folders (indexFamilies); `pulling` when a folder was just chosen.
+     */
+    func followFamilyKept(_ groupId: String, pulling: Bool = false, session: Session? = nil) async {
+        guard Offline.keeps(family: groupId), let session = session ?? beginSession(),
+              let look = (try? await inFamily(session, { await $0.followKept(groupId, pulling: pulling) })) ?? nil, current(session) else { return }
+        if look.changed { offlineVersion += 1 }
+        for item in look.fetch.filter({ $0.folder == nil }).map(\.item) { BackgroundTransfers.shared.keep(item, family: familyPlace(of: item)) }
+        for (id, files) in Dictionary(grouping: look.fetch.filter { $0.folder != nil }, by: { $0.folder!.id }) {
+            guard let first = files.first, let folder = first.folder else { continue }
+            BackgroundTransfers.shared.keep(files.map(\.item), folder: id, named: folder.name, family: familyPlace(of: first.item))
+        }
+    }
+
+    /*
+     * What was removed from this phone because this account is no longer in a family, said once,
+     * whichever process found it out (the Files extension may have, or the check that runs while the
+     * app is closed): kept until HushOS is in front to say it. A removal that couldn't have the lock or
+     * the disk when it was noted is finished first: here, so every half minute while HushOS is in front.
+     */
+    func sayFamilyRemovals() {
+        guard UIApplication.shared.applicationState == .active else { return }
+        Task { [vault] in
+            await vault.finishKeptRemovals()
+            let removals = await Offline.apart { Offline.takeRemovals() }
+            guard !removals.isEmpty else { return }
+            offlineVersion += 1
+            notify(removals.map(\.words).joined(separator: " "), important: true)
+        }
+    }
+
     /* Retry, from a file of a kept folder that couldn't be kept: it goes again now. */
     func retryKeep(_ item: Opened) async {
-        Offline.clearKeepFailure(item.id)
+        let at = keptID(item)
+        await Offline.apart { Offline.clearKeepFailure(at) }
         offlineVersion += 1
-        if let folder = keptFolderAbove(item) { await fetchKeptFolder(folder.id, name: folder.name) }
+        if let folder = keptFolderAbove(item) { await fetchKeptFolder(folder) }
     }
 
     /* Why a file of a kept folder couldn't be kept, while it waits to be tried again. */
     func keepFailure(_ item: Opened) -> Offline.KeepFailure? {
         _ = offlineVersion
-        return Offline.keepFailures()[item.id]
+        return Offline.keepFailure(keptID(item))
     }
 
     /* The kept folder this item sits in, at any depth; nil when none above it is kept. */
@@ -1729,11 +1810,12 @@ final class DriveStore {
         _ = offlineVersion
         let kept = Offline.keptFolders()
         guard !kept.isEmpty else { return nil }
-        if let entry = Offline.keptBy(item.id) { return entry }
+        let at = keptID(item)
+        if let folder = Offline.keptBy(at) { return folder }
         var cursor = item.node.parentId
         var steps = 0
         while let id = cursor, steps < 256 {
-            if let folder = kept.first(where: { $0.id == id }) { return folder }
+            if let folder = kept.first(where: { $0.keptID == Offline.KeptID(id: id, workspaceId: at.workspaceId, family: at.groupId) }) { return folder }
             cursor = known(id)?.node.parentId
             steps += 1
         }
@@ -1741,20 +1823,38 @@ final class DriveStore {
     }
 
     /*
+     * Moved between My files and a family folder, or two families' (`Vault.relocate`): what is at the
+     * destination is a new item, so the copy kept of the old one goes now rather than at the next look.
+     */
+    private func dropKeptCopy(movedAway item: Opened) {
+        let at = keptID(item)
+        guard item.isFolder ? Offline.isFolderKept(at) : Offline.isKept(at) else { return }
+        if item.isFolder { BackgroundTransfers.shared.cancelFolder(at) }
+        Task {
+            if !item.isFolder { await BackgroundTransfers.shared.cancelKeep(at) }
+            await Offline.apart { _ = item.isFolder ? Offline.forgetFolder(at) : Offline.forget(at) }
+            offlineVersion += 1
+        }
+    }
+
+    /*
      * Kept folders now rather than at the next tick: when the app comes to the front, on pull
      * to refresh. Shares are asked again first, so a stopped one takes its copies with it.
      */
     func syncKeptNow() async {
-        guard !Offline.keptFolders().isEmpty || Offline.entries().contains(where: { $0.workspaceId != nil && $0.workspaceId != myWorkspace }) else { return }
+        sayFamilyRemovals()
+        guard Offline.keptFolders().contains(where: { $0.groupId == nil })
+                || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace }) else { return }
         await refreshMounts()
-        dropUnshared()
+        await dropUnshared()
         refreshKeptFolders(includingShares: true)
     }
 
     /* Copies kept from shares that are no longer shared with this account go, and the notice says so. */
-    private func dropUnshared() {
+    private func dropUnshared() async {
         guard mountsLoaded, mountsError == nil, let own = myWorkspace else { return }
-        let removed = Offline.forgetUnshared(own: own, shared: Set(mounts.map(\.share.workspaceId)))
+        let shared = Set(mounts.map(\.share.workspaceId))
+        let removed = await Offline.apart { Offline.forgetUnshared(own: own, shared: shared) }
         guard !removed.isEmpty else { return }
         offlineVersion += 1
         notify(removed.count == 1
@@ -1768,32 +1868,36 @@ final class DriveStore {
      * observes, so this reads `offlineVersion` to redraw a menu when the list changes.
      */
     enum KeptState { case none, fetching(queued: UUID?), kept }
-    func keptState(_ id: String) -> KeptState {
+    func keptState(_ at: Offline.KeptID) -> KeptState {
         _ = offlineVersion
-        if keepingFolders.contains(id) || BackgroundTransfers.shared.keepingFolder(id) { return .fetching(queued: nil) }
-        if Offline.isFolderKept(id) { return .kept }
-        if let record = BackgroundTransfers.shared.records.first(where: { $0.kind == .keep && $0.nodeId == id && $0.state != .done && $0.state != .failed }) {
+        if keepingFolders.contains(at) || BackgroundTransfers.shared.keepingFolder(at) { return .fetching(queued: nil) }
+        if Offline.isFolderKept(at) { return .kept }
+        if let record = BackgroundTransfers.shared.records.first(where: { $0.keeps(at) && $0.state != .done && $0.state != .failed }) {
             return .fetching(queued: record.id)
         }
-        if keeping.contains(id) { return .fetching(queued: nil) }
-        return Offline.isKept(id) ? .kept : .none
+        if keeping.contains(at) { return .fetching(queued: nil) }
+        return Offline.isKept(at) ? .kept : .none
     }
 
     /* Keep downloaded on or off: the local copy comes or goes, and Files follows through the extension. */
     func setKeptDownloaded(_ item: Opened, _ keep: Bool) async {
-        if keep, let parent = item.node.parentId, await ownDrive(parent) {
+        if keep, let family = familyPlace(of: item) {
+            // Queued too, and fetched through its family alone (FamilyKeeps).
+            BackgroundTransfers.shared.keep(item, family: family)
+        } else if keep, let parent = item.node.parentId, await ownDrive(parent) {
             // Queued like an upload: fetched by iOS, whether or not the app is open.
             BackgroundTransfers.shared.keep(item)
         } else if keep {
-            guard !keeping.contains(item.id) else { return }
-            keeping.insert(item.id)
-            defer { keeping.remove(item.id) }
+            let at = keptID(item)
+            guard !keeping.contains(at) else { return }
+            keeping.insert(at)
+            defer { keeping.remove(at) }
             let ticket = begin(.keep, item.name)
             var why: String?
             let ok = await perform(in: nil, failed: { why = $0 }) { try await vault.keepDownloaded(item) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
             finish(ticket, failed: !ok, message: why)
         } else {
-            Offline.forget(item.id)
+            return await removeKept(keptID(item), in: item.node.parentId)
         }
         offlineVersion += 1
         signalFiles(folder: item.node.parentId)
@@ -2085,6 +2189,7 @@ final class DriveStore {
                     moved.append(item)
                     recents.removeAll { $0.id == item.id }
                     latest.removeAll { $0.id == item.id }
+                    dropKeptCopy(movedAway: item)
                 }
                 // Refreshed even after a failure: a folder that stopped partway left some of its files at the destination.
                 if let from = item.node.parentId {
@@ -2462,7 +2567,7 @@ final class DriveStore {
      * rather than a refusal on every Try again.
      */
     func fetch(_ item: Opened, version: VersionListView? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
-        if version == nil, let kept = Offline.localCopy(of: item) { return kept }
+        if version == nil, let kept = Offline.localCopy(of: item, family: familyPlace(of: item)?.groupId) { return kept }
         guard let directory = openedFolder(item, version: version) else { throw CocoaError(.fileWriteInvalidFileName) }
         // A family file's copy is kept to the family as it stands now: a wipe while it comes down leaves nothing.
         let gate = copyGate(item)
@@ -2509,7 +2614,7 @@ final class DriveStore {
 
     /* Decrypts to a temporary file named as the user sees it, for Quick Look and the share sheet. */
     func download(_ item: Opened, version: VersionListView? = nil) async -> URL? {
-        if version == nil, let kept = Offline.localCopy(of: item) { return kept }
+        if version == nil, let kept = Offline.localCopy(of: item, family: familyPlace(of: item)?.groupId) { return kept }
         // Keyed by the version itself, so a file replaced elsewhere is fetched again rather than served from an old copy.
         guard let directory = openedFolder(item, version: version) else { return nil }
         let gate = copyGate(item)

@@ -436,6 +436,8 @@ extension DriveStore {
                                                owner: AccountOwner(vault.api.session), observed: filesGeneration, session: vault.copySession,
                                                signedIn: vault.api.session)
             familyShown[summary.id] = view
+            // Kept files that waited for the family to be accepted go now.
+            BackgroundTransfers.shared.familyAccepted(summary.id)
             for root in view.areas.compactMap({ $0.root?.id.lowercased() }) { familyRoots[root] = summary.id }
             let groupId = summary.id
             guard let detail = await sessionGate.run(session, { await FamilySync.shared(for: $0)?.detail(groupId) }), stillShown() else { return }
@@ -470,7 +472,12 @@ extension DriveStore {
             clearFamily(summary.id, roots: roots, details: state == .wiped,
                         problem: state == .wiped ? .removed : .family(FamilyWords.openAgain))
             // Removed from the family: what was queued into its folders fails now, its plaintext removed.
-            if state == .wiped { BackgroundTransfers.shared.endFamily(summary.id) }
+            if state == .wiped {
+                BackgroundTransfers.shared.endFamily(summary.id)
+                // What was kept from it went with its keys.
+                offlineVersion += 1
+                sayFamilyRemovals()
+            }
         }
     }
 
@@ -487,6 +494,9 @@ extension DriveStore {
         familyCheckedAt[groupId] = Date()
         clearFamily(groupId, roots: roots, details: true, problem: .removed)
         BackgroundTransfers.shared.endFamily(groupId)
+        // What was kept from it went with its keys.
+        offlineVersion += 1
+        sayFamilyRemovals()
     }
 
     /*
@@ -584,6 +594,8 @@ extension DriveStore {
             recents.removeAll { isFamily($0) && !shown.contains($0.node.workspaceId.lowercased()) }
             catalogueVersion += 1
             await judgeFamilyItems(recents, session: session)
+            // What is kept from each family follows the feeds just read.
+            for groupId in familyShown.keys.sorted() { await followFamilyKept(groupId, session: session) }
         } while familyIndexAgain && current(session)
     }
 
@@ -1239,7 +1251,10 @@ struct FamilyPage: View {
                 if area.openable, let root = area.root {
                     NavigationLink(value: FamilyRoute.folder(root.id, area.name ?? "Family folder")) { folderRow(area) }
                         .itemRow()
-                        .contextMenu { folderMenu(area, rootId: root.id) }
+                        .contextMenu {
+                            keepMenu(area, root: root)
+                            folderMenu(area, rootId: root.id)
+                        }
                 } else {
                     folderRow(area).itemRow()
                         .contextMenu { folderMenu(area, rootId: nil) }
@@ -1264,6 +1279,25 @@ struct FamilyPage: View {
             let clean = renamed.trimmingCharacters(in: .whitespaces)
             guard clean != name else { return }
             store.renameFamily(groupId, to: clean)
+        }
+    }
+
+    /* Keep on this phone, for a whole family folder: as a shared folder's row offers it. */
+    @ViewBuilder private func keepMenu(_ area: FamilyArea, root: NodeView) -> some View {
+        if store.capabilities(ofFolder: root.id).keepOffline {
+            let at = Offline.KeptID(id: root.id, workspaceId: root.workspaceId, family: groupId)
+            switch store.keptState(at) {
+            case .none:
+                Button("Keep on this phone", systemImage: "arrow.down.circle") {
+                    Task { if let folder = await store.vault.item(root.ref) { await store.keepFolder(folder) } }
+                }
+            case .fetching:
+                Button("Keeping on this phone…", systemImage: "arrow.down.circle.dotted") {}.disabled(true)
+            case .kept:
+                Button("Remove from this phone", systemImage: "iphone.slash") {
+                    store.removeKeptFolder(at, name: area.name ?? "Family folder")
+                }
+            }
         }
     }
 
@@ -1444,7 +1478,7 @@ struct LeaveFamilySheet: View {
         let busy = dialog?.busy == true
         VStack(alignment: .leading, spacing: Alpine.Space.s3) {
             Text("Leave \(name)?").font(Theme.Text.headline).foregroundStyle(Alpine.ink)
-            Text(FamilyLeave.body(family: name, members: members)).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
+            Text(FamilyLeave.body(family: name, members: members, kept: dialog.map { Offline.keeps(family: $0.groupId) } ?? false)).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
             if let plans = dialog?.plans, !plans.isEmpty {
                 Text(FamilyLapsedPlan.endsWhenYouLeave(family: name, plans: plans)).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
             }
