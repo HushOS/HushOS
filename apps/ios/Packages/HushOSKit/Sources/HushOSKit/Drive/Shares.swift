@@ -1,4 +1,5 @@
 import Foundation
+import HushOSCore
 
 /* A share as received, with its root opened under the key the granter sealed to this identity. */
 public struct ShareMount: Sendable, Identifiable {
@@ -7,7 +8,48 @@ public struct ShareMount: Sendable, Identifiable {
     public let error: String?
     /* Set when the granter's key is what kept it shut: not checked yet, or changed since. */
     public var trust: GranterTrust? = nil
+    /* A share from a family folder: the family, who made it, and whether their record checked out here. */
+    public var family: FamilyShareFrom? = nil
     public var id: String { share.id }
+}
+
+/*
+ * Where a family share came from, as its recipient reads it (docs/family-sharing-design.md 5):
+ * "From Maya in Lindqvist family", and Unverified only when the maker's record doesn't check out
+ * under the maker's keys as this person trusts them. A key change seals the share again under a
+ * manager's keys, so the record, not the sealer, says who shared it.
+ */
+public struct FamilyShareFrom: Sendable, Equatable {
+    public let family: String
+    public let sharer: String
+    public let verified: Bool
+
+    /* "From Maya in Lindqvist family": the sharer's first name. */
+    public var line: String { "From \(sharer) in \(family)" }
+
+    init(_ from: SharedWithMeView.FromFamily, verified: Bool) {
+        family = from.name
+        let name = from.sharedBy.map { $0.name.isEmpty ? $0.email : $0.name } ?? ""
+        sharer = name.split(separator: " ").first.map(String.init) ?? "Someone"
+        self.verified = verified
+    }
+
+    /*
+     * The record checked as its recipient can (the web's familyRecordHolds): signed by the maker under `sharer`'s
+     * keys (their pin, or one made on first sight), naming this item, this account and one of its identities' keys.
+     * Anything that can't be checked is false.
+     */
+    static func holds(_ record: SignedShareRecord, sharerUserId: String, sharer: PinnedGranter, workspaceId: String, nodeId: String,
+                      granteeUserId: String, identities: [IdentityKeys]) -> Bool {
+        let keys = identities.compactMap { identity -> GranteeKeys? in
+            guard let x25519 = try? base64urlDecode(value: identity.encryptionPublicKey),
+                  let kem = identity.kemPublicKey.flatMap({ try? base64urlDecode(value: $0) }) else { return nil }
+            return GranteeKeys(encryptionPublicKey: x25519, kemPublicKey: kem)
+        }
+        return shareRecordCheckAsGrantee(record: record, sharerUserId: sharerUserId.lowercased(),
+                                         sharer: HybridPublicKey(signingPublicKey: sharer.signingPublicKey, mlDsaPublicKey: sharer.mlDsaPublicKey),
+                                         workspaceId: workspaceId, nodeId: nodeId, granteeUserId: granteeUserId.lowercased(), granteeKeys: keys)
+    }
 }
 
 /*
@@ -116,40 +158,69 @@ extension Vault {
                 try Self.checkReceived(share, ownWorkspace: own)
                 // Never into a family folder: its items open only through its area ledger (admitShare), checked again below.
                 try admitShare(share)
-                let ctx = ShareContext(
-                    workspaceId: share.workspaceId, nodeId: share.node.id, keyEpoch: UInt64(share.keyEpoch),
-                    granteeUserId: session.userId, granterUserId: share.granter.id
-                )
                 let granter: PinnedGranter
                 do {
                     granter = try await trustGranter(share.granter, explicit: false, pass: pass)
                 } catch GuardError.unreadable {
                     throw GranterTrust.unchecked
                 }
-                let key: Data
-                do {
-                    key = try ShareOpener.open(try base64urlDecode(value: share.shareEnvelope), ctx: ctx, granter: granter, identities: identities)
-                } catch let first {
-                    // Mid-rotation the previous envelope is the one sealed to this identity.
-                    guard let prev = share.prevShareEnvelope, let prevEpoch = share.prevKeyEpoch else { throw first }
-                    var prevCtx = ctx
-                    prevCtx.keyEpoch = UInt64(prevEpoch)
-                    key = try ShareOpener.open(try base64urlDecode(value: prev), ctx: prevCtx, granter: granter, identities: identities)
+                let root = try openReceived(share, granter: granter, identities: identities)
+                var mount = ShareMount(share: share, root: root, error: nil)
+                if let from = share.family {
+                    var verified = false
+                    if let maker = from.sharedBy, let sharer = try? await trustGranter(maker, explicit: false, pass: pass) {
+                        verified = FamilyShareFrom.holds(from.record.signed, sharerUserId: maker.id, sharer: sharer, workspaceId: share.workspaceId,
+                                                         nodeId: share.node.id, granteeUserId: session.userId, identities: identities)
+                    }
+                    mount.family = FamilyShareFrom(from, verified: verified)
                 }
-                let metadata = try metadataOpen(
-                    ctx: MetadataContext(workspaceId: share.node.workspaceId, nodeId: share.node.id, metadataVersion: share.node.metadataVersion),
-                    nodeKey: key, envelope: try base64urlDecode(value: share.node.metadataEnvelope)
-                )
-                // Checked again where it is kept, with nothing awaited between: a family's proof, a forget or a barrier that landed
-                // while the granter was judged gets nothing of the share; and a share's row is never answered as the ledger's.
-                try admitShare(share)
-                let root = try adopt(share.node, nodeKey: key, metadata: metadata, in: share.workspaceId, fromShare: true)
-                mounts.append(ShareMount(share: share, root: root, error: nil))
+                mounts.append(mount)
             } catch {
                 mounts.append(ShareMount(share: share, root: nil, error: ErrorWords.say(error, otherwise: "This couldn’t be opened. Try again.") ?? "This couldn’t be opened. Try again.", trust: error as? GranterTrust))
             }
         }
         return mounts
+    }
+
+    /*
+     * A share's root opened under its granter's checked keys, and adopted as a root of its own. While a key change of
+     * it runs, the share carries the key before too: kept beside the current one (the web's rememberPrevNodeKey), since
+     * what the change hasn't reached yet is still wrapped under it. Nothing is awaited here, so what `admitShare` finds
+     * still holds when the row is kept.
+     */
+    func openReceived(_ share: SharedWithMeView, granter: PinnedGranter, identities: [IdentityKeys]) throws -> Opened {
+        // As the server sends them: one below zero is no epoch, and converting it would stop the app.
+        guard let epoch = UInt64(exactly: share.keyEpoch) else { throw ContactError.message("This share couldn’t be opened.") }
+        func open(_ envelope: String, epoch: UInt64) throws -> Data {
+            let ctx = ShareContext(workspaceId: share.workspaceId, nodeId: share.node.id, keyEpoch: epoch,
+                                   granteeUserId: session.userId, granterUserId: share.granter.id)
+            return try ShareOpener.open(try base64urlDecode(value: envelope), ctx: ctx, granter: granter, identities: identities)
+        }
+        var previous: (epoch: UInt64, key: Data)?
+        if let envelope = share.prevShareEnvelope, let epoch = share.prevKeyEpoch.flatMap({ UInt64(exactly: $0) }), let key = try? open(envelope, epoch: epoch) {
+            previous = (epoch, key)
+        }
+        let key: Data
+        do {
+            key = try open(share.shareEnvelope, epoch: epoch)
+        } catch let first {
+            // Mid-rotation the previous envelope is the one sealed to this identity.
+            guard let previous else { throw first }
+            key = previous.key
+        }
+        let metadata = try metadataOpen(
+            ctx: MetadataContext(workspaceId: share.node.workspaceId, nodeId: share.node.id, metadataVersion: share.node.metadataVersion),
+            nodeKey: key, envelope: try base64urlDecode(value: share.node.metadataEnvelope)
+        )
+        // Checked again where it is kept, with nothing awaited between: a family's proof, a forget or a barrier that landed
+        // while the granter was judged gets nothing of the share; and a share's row is never answered as the ledger's.
+        try admitShare(share)
+        let root = try adopt(share.node, nodeKey: key, metadata: metadata, in: share.workspaceId, fromShare: true)
+        // Only beside the current key; gone once the share no longer carries one (the key change finished).
+        rotatedKeys[share.node.ref] = previous.flatMap { kept in
+            kept.key == key ? nil : RotatedKey(root: share.node.id, epoch: epoch, previousEpoch: kept.epoch, previousKey: kept.key)
+        }
+        return root
     }
 
     /*

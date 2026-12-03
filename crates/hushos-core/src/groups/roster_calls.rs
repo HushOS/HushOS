@@ -47,9 +47,12 @@ use crate::groups::groups::{
     GroupKeySealContext, GroupKeySuccession, GroupRole, MemberStatus, RosterMember, SignedGroupStatement,
     SignerHistory,
 };
-use crate::groups::invitation::{invited_roles_on, sign_invitation, AdmitInvitation, GroupInvitation, SignedInvitation};
+use crate::groups::invitation::{
+    invited_roles_on, sign_invitation, AdmitInvitation, GroupInvitation, SignedInvitation,
+};
 use crate::groups::join::{admitted_at, code_at};
 use crate::groups::ledger_settings::ContactPin;
+use crate::groups::policies::{changed_policies, next_policies};
 use crate::primitives::bytes::{decode, encode, random};
 use crate::primitives::canonical::uuid;
 use crate::primitives::error::{input, CoreError, CoreResult};
@@ -78,6 +81,8 @@ pub const NOT_CHECKED: &str = "Check their words first.";
 /// docs/groups-design.md 3.2), never from the caller or the server's word. The worker's
 /// `groupStage` twin.
 pub const ADMIT_AS_MEMBER: &str = "Let them in first. Roles are given afterwards.";
+/// A policy change that changes nothing.
+pub const SETTINGS_UNCHANGED: &str = "That doesn’t change the family’s settings.";
 /// A role change that changes nothing (a grant to a holder, a take from a non-holder).
 pub const UNCHANGED: &str = "That doesn’t change their roles.";
 /// Taking `members` from oneself: the succession must be signed by someone who keeps it.
@@ -176,6 +181,9 @@ pub struct StagedCall {
     pub entry: String,
     /// The workspace documents a rotation could not open and carried on empty (Core 5b): said, never silent.
     pub replaced: Vec<ReplacedDocument>,
+    /// What each rotated folder's root did with its shares and links (docs/family-sharing-design.md 3).
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    pub carries: Vec<FamilyCarryReport>,
 }
 
 /// What a roster call builder answers: the signed call, or what this device
@@ -668,6 +676,10 @@ enum Change {
         name: String,
         account_key_version: u64,
     },
+    /* The family's policies changed by name (docs/family-sharing-design.md 1). */
+    Policies {
+        policies: HashMap<String, String>,
+    },
 }
 
 fn with_role(roles: &[GroupRole], role: GroupRole, on: bool) -> Vec<GroupRole> {
@@ -864,6 +876,8 @@ impl AreaLedger {
                 .cloned()
                 .ok_or_else(|| input(NOT_IN))
         };
+        // The policies a call changes; every other call carries the chain's as they stand.
+        let mut policies: Option<HashMap<String, String>> = None;
         let (route, admits) = match change {
             Change::Remove { user_id, ends_lapsed, rotations: named, account_key_version } => {
                 let entry = active(&members, &user_id)?;
@@ -895,6 +909,15 @@ impl AreaLedger {
                 retire = Some(workspace_id.clone());
                 (ChainRoute::Delete { workspace_id }, None)
             }
+            Change::Policies { policies: asked } => {
+                // next_policies refuses a change while the chain lists a policy this core does not know.
+                let next = next_policies(&chain.roster.policies, Some(&asked))?;
+                if changed_policies(&chain.roster.policies, &next).is_empty() {
+                    return Err(input(SETTINGS_UNCHANGED));
+                }
+                policies = Some(asked);
+                (ChainRoute::Rosters, None)
+            }
             Change::Create { name, account_key_version } => {
                 new_area = Some((new_id(IdKind::Workspace, chain.group_id.clone())?, name));
                 self_grant_version = Some(account_key_version);
@@ -915,7 +938,10 @@ impl AreaLedger {
                 // The roles the inviter's statement gives, checked on the committed chain (an
                 // active manager signed it for this family, invitation and address); one that does
                 // not hold gives none, a plain member. A new manager's seal goes in this same call.
-                let roles = invitation.as_ref().and_then(|given| invited_roles_on(&chain.roster, given)).unwrap_or_default();
+                let roles = invitation
+                    .as_ref()
+                    .and_then(|given| invited_roles_on(&chain.roster, given))
+                    .unwrap_or_default();
                 // Let in over a first-seen pin as over a verified one (docs/optional-verification.md
                 // 3.2, the worker's groupStage since #231): roster_entry_new builds from either, never
                 // from a family's word (`checked` refuses a pin trusted via a group).
@@ -1003,7 +1029,10 @@ impl AreaLedger {
             me_id.clone(),
             (!area_keys.is_empty()).then_some(area_keys),
             retire.map(|workspace_id| vec![workspace_id]),
-            Some(ROSTER_FORMAT),
+            // Never below the chain's own, and format 3 for a policy change: the first one moves a
+            // format 2 family up (asking for 2 then would be refused as a downgrade).
+            Some(ROSTER_FORMAT.max(chain.roster.format).max(if policies.is_some() { 3 } else { 0 })),
+            policies,
         )?;
         // Every one of these calls is signed with the open identity, which the entry before must name.
         if !entry_names(chain.roster.entry(&me_id), &served) {
@@ -1076,6 +1105,7 @@ impl AreaLedger {
         }
         // Core 5b: each new key to every member active on the staged roster, and the rotations.
         let mut replaced = vec![];
+        let mut carries = vec![];
         if !fresh.is_empty() {
             let account = self.served_account().ok_or_else(|| input(NO_ACCOUNT))?;
             let account_root = self.account_root().ok_or_else(|| input(NO_ACCOUNT))?;
@@ -1161,6 +1191,12 @@ impl AreaLedger {
                     self_grant,
                     &keys.signing_seed,
                     &mut replaced,
+                    RootCarry {
+                        chain: &staged,
+                        granter_user_id: &me_id,
+                        granter: &keys,
+                        carries: &mut carries,
+                    },
                 )?);
             }
             if rotate_one.is_some() {
@@ -1282,7 +1318,7 @@ impl AreaLedger {
         }
         let plaintext = Zeroizing::new(entry.to_string().into_bytes());
         let entry = seal_bytes(&store_key, &user_id, &chain.group_id, OUTBOX, &plaintext)?;
-        Ok(RosterCall::Staged { call: StagedCall { outbox_id, route, body, entry, replaced } })
+        Ok(RosterCall::Staged { call: StagedCall { outbox_id, route, body, entry, replaced, carries } })
     }
 }
 
@@ -1583,7 +1619,13 @@ impl AreaLedger {
             Ok(caller) => caller,
             Err(first) => return Ok(first),
         };
-        self.stage(caller, &group_id, expected_revision, Change::Admit { user_id, served, roles, invitation }, kems)
+        self.stage(
+            caller,
+            &group_id,
+            expected_revision,
+            Change::Admit { user_id, served, roles, invitation },
+            kems,
+        )
     }
 
     /// The roles a waiting person's invitation gives on the family's committed
@@ -1689,6 +1731,42 @@ impl AreaLedger {
             MembersRole::Take => |roles| with_role(roles, GroupRole::Members, false),
         };
         self.stage(caller, &group_id, expected_revision, Change::Roles { user_id, roles }, kems)
+    }
+
+    /// A change to the family's policies (docs/family-sharing-design.md 1),
+    /// by name and statement value (route 7): `{"sharing": "managers"}`, say,
+    /// the value from [`crate::sharing_policy_value`]. The roster moves to
+    /// format 3 and carries every other policy the chain lists unchanged.
+    /// Refused while the chain lists a policy this core does not know, or the
+    /// change names one ([`crate::UNKNOWN_POLICY`]), and for a change that
+    /// changes nothing ([`SETTINGS_UNCHANGED`]); only someone who manages the
+    /// family signs it ([`NOT_MANAGER`]), as the registry asks. Otherwise as
+    /// [`AreaLedger::roles_body`]. The twin of the worker's `groupStage` kind `policies`.
+    ///
+    /// ```
+    /// use hushos_core::*;
+    /// use std::collections::HashMap;
+    /// let ledger = AreaLedger::new();
+    /// let me = OwnIdentities { user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(), identities: vec![] };
+    /// let identity = identity_create(me.user_id.clone(), vec![7u8; 32], 1)?;
+    /// let asked = HashMap::from([("sharing".to_string(), sharing_policy_value(SharingPolicy::Managers))]);
+    /// let refused = ledger.policies_body(me, identity, "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5, asked).unwrap_err();
+    /// assert_eq!(refused.to_string(), "Unlock your account first.");
+    /// # Ok::<(), hushos_core::CoreError>(())
+    /// ```
+    pub fn policies_body(
+        &self,
+        me: OwnIdentities,
+        identity: IdentityEnvelope,
+        group_id: String,
+        expected_revision: u64,
+        policies: HashMap<String, String>,
+    ) -> CoreResult<RosterCall> {
+        let caller = match self.caller(me, identity, &group_id, true)? {
+            Ok(caller) => caller,
+            Err(first) => return Ok(first),
+        };
+        self.stage(caller, &group_id, expected_revision, Change::Policies { policies }, HashMap::new())
     }
 
     /// The organizer handover (route 18, twice), as the web hands over:

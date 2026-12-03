@@ -5,6 +5,9 @@ import com.hushos.core.LineEnding
 import com.hushos.core.TableChange
 import com.hushos.core.TableDialect
 import com.hushos.core.TableDocument
+import com.hushos.core.TextEncoding
+import com.hushos.core.TextFormat
+import com.hushos.core.tableEncode
 import com.hushos.core.tableFormula
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,6 +53,8 @@ class TableEditingTest {
             "removeRow" -> doc.removeRow(at(0))
             "insertColumn" -> doc.insertColumn(at(0))
             "removeColumn" -> doc.removeColumn(at(0))
+            "moveRow" -> doc.moveRow(at(0), at(1))
+            "moveColumn" -> doc.moveColumn(at(0), at(1))
             else -> error(op)
         }
     }
@@ -149,6 +154,64 @@ class TableEditingTest {
         val edited = state.text.replace("2,x", "2,y")
         assertArrayEquals("id,note\r\n1,\"one\r\ntwo\"\r\n2,y\r\n".toByteArray(), state.bytes(edited))
         assertArrayEquals("id,note\r\n1,\"one\ntwo\"\r\n2,y\r\n".toByteArray(), state.bytes(edited, table.dialect))
+    }
+
+    /*
+     * A drag: the line nearest the finger, and the place a row dropped there takes. Dropped at either side of itself it stays;
+     * past itself, the rows it passed have moved up. One off puts a row beside where its line was drawn.
+     */
+    @Test fun aDraggedRowDropsAtTheLineNearestTheFinger() {
+        val lines = listOf(-30f, 0f, 19f, 21f, 59f, 61f, 159f, 900f).map { TableEditing.boundary(it, 40, 4) }
+        assertEquals(listOf(0, 0, 0, 1, 1, 2, 4, 4), lines)
+        val rows = listOf("a", "b", "c", "d")
+        for (from in rows.indices) for (boundary in 0..rows.size) {
+            val to = TableEditing.dropPlace(from, boundary)
+            assertEquals(boundary == from || boundary == from + 1, to == null)
+            if (to == null) continue
+            val moved = rows.toMutableList().apply { add(to, removeAt(from)) }
+            val before = rows.take(boundary) - rows[from]
+            assertEquals(before + rows[from], moved.take(before.size + 1))
+        }
+    }
+
+    /* A drag scrolls the grid toward the edge it nears, not between them, and no faster far past one. */
+    @Test fun aDragScrollsTowardTheEdgeItNears() {
+        val speed = { at: Float -> TableEditing.edgeScroll(at, 48f, 600f, 56f, 12f) }
+        assertEquals(0f, speed(300f), 0f)
+        assertTrue(speed(590f) > speed(560f) && speed(560f) > 0)
+        assertTrue(speed(50f) < 0)
+        assertEquals(speed(600f), speed(5000f), 0f)
+        assertEquals(speed(48f), speed(-5000f), 0f)
+    }
+
+    /* A move past 8 MiB, as text or as the file a save would write, is refused: the app asks first. */
+    @Test fun everyColumnMoveFitsAsTheFixtureSays() = everyMoveFits("columnMoves", TableDocument::columnMoveFits, TableDocument::moveColumn)
+    @Test fun everyRowMoveFitsAsTheFixtureSays() = everyMoveFits("rowMoves", TableDocument::rowMoveFits, TableDocument::moveRow)
+
+    private fun everyMoveFits(section: String, asked: (TableDocument, UInt, UInt, TextFormat) -> Boolean, made: (TableDocument, UInt, UInt) -> TableChange?) {
+        val list = cases.getJSONArray(section)
+        val verdicts = mutableSetOf<Boolean>()
+        for (i in 0 until list.length()) {
+            val case = list.getJSONObject(i)
+            val name = case.getString("name")
+            val parts = case.getJSONArray("text")
+            val text = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).getString("text").repeat(parts.getJSONObject(it).optInt("repeat", 1)) }
+            val (from, to) = case.getJSONArray("args").let { it.getInt(0).toUInt() to it.getInt(1).toUInt() }
+            val file = case.getJSONObject("file")
+            val ending = { key: String -> if (file.getString(key) == "crlf") LineEnding.CRLF else LineEnding.LF }
+            val encoding = mapOf("utf-8" to TextEncoding.UTF8, "utf-8-bom" to TextEncoding.UTF8_BOM, "utf-16le" to TextEncoding.UTF16_LE,
+                "utf-16be" to TextEncoding.UTF16_BE).getValue(file.getString("encoding"))
+            val format = TextFormat(encoding, ending("lineEnding"), false)
+            val dialect = TableDialect(",", "\"", ending("recordBreak"), ending("cellBreak"), file.getBoolean("breaksKept"))
+            val doc = TableDocument(text, dialect)
+            val fits = case.getBoolean("fits").also { verdicts += it }
+            assertEquals(name, fits, asked(doc, from, to, format))
+            if (!fits) continue
+            assertNotNull(name, made(doc, from, to))
+            assertEquals(name, case.getInt("bytes"), doc.text().toByteArray().size)
+            assertEquals(name, case.getInt("saved"), tableEncode(format, dialect, doc.text()).size)
+        }
+        assertEquals(setOf(true, false), verdicts)
     }
 
     /* Whether a text, as it is after an edit, still shows as a table: rows, width and size, counted without indexing it. */

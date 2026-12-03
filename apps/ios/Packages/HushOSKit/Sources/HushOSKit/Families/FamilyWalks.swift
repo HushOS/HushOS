@@ -34,7 +34,8 @@ public struct WalkTarget: Sendable, Equatable, Hashable {
 }
 
 public enum WalkOutcome: Sendable, Equatable {
-    case walked
+    /* To its end; what it did with the folder's shares and links (docs/family-sharing-design.md 3), nothing when there were none. */
+    case walked(FamilyCarryTotals = FamilyCarryTotals())
     /* Route 25 no longer names the run: another device finished it, or it was stopped. */
     case endedElsewhere
 }
@@ -46,7 +47,7 @@ public struct WalkStopped: Error, LocalizedError, Equatable, Sendable {
 
     public static let couldNotFinish = WalkStopped(message: "The rotation could not finish. Try again.")
     public static let couldNotSign = WalkStopped(message: "The rotation could not sign what it sealed. Try again.")
-    public static let shared = WalkStopped(message: "An item in this family folder has shares or links, which family folders don’t support, so its keys weren’t changed. The key change can finish once they’re stopped.")
+    public static let shared = WalkStopped(message: "An item in this family folder has a share or link this device couldn’t check, so its keys weren’t changed. End it in Shared outside the family, then the key change finishes.")
     public static let notCarried = WalkStopped(message: "One item in this folder can’t take the new keys. A manager can move it to Trash and delete it forever, then the key change finishes.")
 }
 
@@ -123,8 +124,7 @@ extension FamilySync {
             try checkStop()
             guard Self.stillRunning(try await api.spaces(), groupId: groupId, target: target) else { return .endedElsewhere }
             do {
-                try await vault.walkFamilyFolder(target, progress: progress, checkStop: checkStop)
-                return .walked
+                return .walked(try await vault.walkFamilyFolder(target, progress: progress, checkStop: checkStop))
             } catch DriveAPIError.notFound(let words) {
                 // "No rotation is running here": finished meanwhile, unless route 25 still names it.
                 if !Self.stillRunning(try await api.spaces(), groupId: groupId, target: target) { return .endedElsewhere }
@@ -163,20 +163,39 @@ extension Vault {
      * the final gate's): under the ledger's keys only, the folder's write rules checked at every
      * batch, every batch through DriveAPI's final gate.
      */
-    func walkFamilyFolder(_ target: WalkTarget, progress: @Sendable (Int) -> Void, checkStop: @Sendable () throws -> Void) async throws {
+    @discardableResult
+    func walkFamilyFolder(_ target: WalkTarget, progress: @Sendable (Int) -> Void, checkStop: @Sendable () throws -> Void) async throws -> FamilyCarryTotals {
         try await writing {
             let workspaceId = target.workspaceId.lowercased()
             let rootId = target.nodeId
             let epoch = target.targetEpoch
             guard try familyTarget(workspaceId) else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
             let seed = try await identityKeys().signingSeed
-            // The top folder at the target, through the ledger.
-            _ = try await listChildren(of: rootId, in: workspaceId)
+            // The run's top at the target, through the ledger: a folder by its listing, a file (an item whose share ended,
+            // re-keyed on its own) through its folder's, or, one the listing refuses, found through the folder's change feed.
+            if let held = item(NodeRef(workspaceId: workspaceId, nodeId: rootId)), !held.isFolder, let parent = held.node.parentId {
+                _ = try await listChildren(of: parent, in: workspaceId)
+            } else {
+                do {
+                    _ = try await listChildren(of: rootId, in: workspaceId)
+                } catch {
+                    if case DriveAPIError.notAuthenticated = error { throw error }
+                    if FamilySync.transient(error) || areaLedger.nodeKey(workspaceId: workspaceId, nodeId: rootId) != nil { throw error }
+                    try await openWalkParent(rootId, in: workspaceId, checkStop: checkStop)
+                }
+            }
             var cursor: String?
             var idle = 0
             var done = 0
             var shared = false
             var notCarried = false
+            var totals = FamilyCarryTotals()
+            // Every batch is judged by this device's mark as it stands now, never by what the walk's own reads move it to: the
+            // same list read a second time would no longer be one after versions this device never saw, and what its gap
+            // ended (a departed person's share put back on a fork) would be carried.
+            let startMark = try sharesMarks.read(workspaceId)
+            var carry: WalkCarry?
+            var listReplaced = false
             while true {
                 try checkStop()
                 // Let go of meanwhile (a refusal, a fork, a removal): stops here, never under keys it no longer holds.
@@ -199,12 +218,43 @@ extension Vault {
                     where !inWork.contains(parent) && areaLedger.nodeKey(workspaceId: workspaceId, nodeId: parent)?.epoch != epoch {
                     try await openWalkParent(parent, in: workspaceId, checkStop: checkStop)
                 }
-                let unshared = work.nodes.filter { $0.shares.isEmpty && $0.links.isEmpty }
-                if unshared.count < work.nodes.count { shared = true }
-                let sending = deferChildren(unshared)
+                var candidates = work.nodes.filter { $0.shares.isEmpty && $0.links.isEmpty }
+                if candidates.count < work.nodes.count {
+                    // Read for every batch, once its nodes are in hand, the first included: a share or link these nodes show was
+                    // listed before them, so it is judged by a list that names it, never ended as not listed by an older read.
+                    do {
+                        carry = try await familyCarry(workspaceId, judgedBy: startMark)
+                    } catch {
+                        // No answer, or the session ended: the walk stops and is tried again, never said as shares it couldn't check.
+                        if endsSession(error) || FamilySync.transient(error) { throw error }
+                        carry = nil
+                    }
+                    // And held to the newest list this device has seen since: an older one, a fork, or one written past a gap by
+                    // someone who left stops the walk here, and ends nothing.
+                    if let carry, !carry.carry.unreadable() {
+                        _ = try areaLedger.familySharesCheck(workspaceId: workspaceId, document: carry.json, rosters: carry.rosters, mark: try sharesMarks.read(workspaceId))
+                    }
+                    // The list couldn't be read at all (no answer): those nodes wait, said as shared, never re-keyed unjudged.
+                    if carry != nil { candidates = work.nodes } else { shared = true }
+                }
+                let sending = deferChildren(candidates)
+                let walker = carry == nil ? nil : try await identityKeys()
+                var judged = false
                 let kept = try await FamilyLocks.keys.holding(workspaceId) {
-                    try await sendBatch(sending, rootId: rootId, epoch: epoch, workspaceId: workspaceId, seed: seed,
-                                        notCarried: &notCarried, shared: &shared)
+                    try await sendBatch(sending, rootId: rootId, epoch: epoch, workspaceId: workspaceId, seed: seed, carry: carry.map { ($0.carry, walker!) },
+                                        totals: &totals, judged: &judged, notCarried: &notCarried, shared: &shared)
+                }
+                // A batch the server took that the carry judged: this device's mark moves on, and a list that didn't read is
+                // written again, empty, at the version served (its shares ended with the old key); its mark kept once that lands.
+                if judged, let carry, let walker {
+                    if carry.carry.unreadable() {
+                        if !listReplaced {
+                            listReplaced = true
+                            try await replaceUnreadableList(workspaceId, carry: carry, writer: walker)
+                        }
+                    } else if let mark = carry.carry.mark() {
+                        try await keepMark(workspaceId, mark)
+                    }
                 }
                 done += kept.count
                 progress(done)
@@ -213,7 +263,52 @@ extension Vault {
                 // Anything refused or held back starts again from the top, so parents come first.
                 cursor = kept.count == work.nodes.count ? work.nextCursor : nil
             }
+            return totals
         }
+    }
+
+    /* A walk's carry, and the list document as served (its version, for writing an unreadable list again over it). */
+    struct WalkCarry {
+        let carry: FamilyCarry
+        let served: FamilyDocumentServed?
+        let json: String?
+        let rosters: [String]
+    }
+
+    /*
+     * What this walk carries the folder's shares and links by: its `family-shares` list opened under the folder's key
+     * (the key change re-sealed it; "" when it doesn't open, which the core reads as unreadable), the member lists its
+     * records name, and the mark it is judged by (the walk's at its start). A list that doesn't read carries nothing and is
+     * no refusal; the mark the carry moves to is kept only after a batch the server took (`carry.mark()`).
+     */
+    func familyCarry(_ workspaceId: String, judgedBy mark: FamilySharesMark?) async throws -> WalkCarry {
+        let document = try await api.document(workspaceId: workspaceId, kind: FamilySharingWords.documentKind)
+        var json: String?
+        var served: FamilyDocumentServed?
+        if let document {
+            let envelope = (try? base64urlDecode(value: document.envelope)) ?? Data()
+            let version = try document.listVersion
+            served = FamilyDocumentServed(version: version, envelope: envelope)
+            json = (try? areaLedger.openDocument(workspaceId: workspaceId, kind: FamilySharingWords.documentKind, version: version, envelope: envelope)) ?? ""
+        }
+        let rosters = try await servedRosters(of: workspaceId)
+        return WalkCarry(carry: try areaLedger.familyCarry(workspaceId: workspaceId, document: json, rosters: rosters, mark: mark), served: served,
+                         json: json, rosters: rosters)
+    }
+
+    /* The folder's unreadable list written again, empty and signed here, over the version served; its mark kept once that lands. */
+    func replaceUnreadableList(_ workspaceId: String, carry: WalkCarry, writer: IdentityKeys) async throws {
+        // Over the newest list this device has seen, not the one the walk began from: a version at or below it would be refused
+        // as an older list from then on, here too.
+        let newest = try areaLedger.familyCarry(workspaceId: workspaceId, document: carry.json, rosters: carry.rosters, mark: try sharesMarks.read(workspaceId))
+        guard let signed = try areaLedger.familySharesReplace(workspaceId: workspaceId, carry: newest, served: carry.served, writer: writer) else { return }
+        do {
+            try await writeList(workspaceId, base: Int(carry.served?.version ?? 0), json: signed.document)
+        } catch is FamilySharesStale {
+            // Another device wrote the list meanwhile: theirs stands.
+            return
+        }
+        try await keepMark(workspaceId, signed.mark)
     }
 
     static func stuck(shared: Bool, notCarried: Bool) -> WalkStopped {
@@ -228,10 +323,12 @@ extension Vault {
      * The ids the server kept (ok or already).
      */
     private func sendBatch(_ sending: [RotationWorkNode], rootId: String, epoch: UInt64, workspaceId: String, seed: Data,
+                           carry: (FamilyCarry, IdentityKeys)?, totals: inout FamilyCarryTotals, judged: inout Bool,
                            notCarried: inout Bool, shared: inout Bool) async throws -> Set<String> {
         var made: [String] = []
         var kept: Set<String> = []
         var sent = false
+        var carried: [String: CarriedNode] = [:]
         defer {
             let landed = made.filter { kept.contains($0.lowercased()) }
             _ = areaLedger.rotateCommit(workspaceId: workspaceId, nodeIds: landed)
@@ -243,12 +340,25 @@ extension Vault {
         for entry in sending {
             let rotated: RotatedNode
             do {
-                rotated = try areaLedger.rotateNode(workspaceId: workspaceId, node: Self.rotating(entry, rootId: rootId, epoch: epoch, workspaceId: workspaceId),
-                                                    targetEpoch: epoch, signingSeed: seed)
+                let node = Self.rotating(entry, rootId: rootId, epoch: epoch, workspaceId: workspaceId)
+                if let (judge, walker) = carry, !entry.shares.isEmpty || !entry.links.isEmpty {
+                    // Only shares and links whose record verifies and is on the folder's list are sealed again; the rest end.
+                    let outcome = try Self.kept(node) { node in
+                        try areaLedger.rotateNodeCarrying(workspaceId: workspaceId, node: node, targetEpoch: epoch, walker: walker, carry: judge)
+                    } again: {
+                        _ = areaLedger.rotateDrop(workspaceId: workspaceId, nodeIds: [node.nodeId])
+                    }
+                    carried[entry.node.id.lowercased()] = outcome
+                    rotated = outcome.node
+                } else {
+                    rotated = try areaLedger.rotateNode(workspaceId: workspaceId, node: node, targetEpoch: epoch, signingSeed: seed)
+                }
             } catch let error as CoreError {
                 let message = FamilyWords.message(of: error)
                 if message.hasPrefix("This item was added under a key the key change replaces") { notCarried = true }
-                if message.hasPrefix("This item has shares or links") { shared = true }
+                if message.hasPrefix("This item has shares or links") || message.hasPrefix("This item has a share or link") { shared = true }
+                // Its shares couldn't be judged (the folder's list older than this device has seen, or unchecked): it waits, said as shared.
+                if carry != nil, !entry.shares.isEmpty || !entry.links.isEmpty { shared = true }
                 continue
             }
             made.append(entry.node.id)
@@ -264,7 +374,30 @@ extension Vault {
             let results = try await api.rotateNodes(workspaceId: workspaceId, nodeId: rootId, nodes: part)
             kept.formUnion(results.filter { $0.status == "ok" || $0.status == "already" }.map { $0.id.lowercased() })
         }
+        for (id, outcome) in carried where kept.contains(id) {
+            totals.add(outcome)
+            judged = true
+        }
         return kept
+    }
+
+    /*
+     * A node sealed again with what its carry really keeps. A link the core couldn't seal again ends with the old key, yet its
+     * maker, if they left the family, is in the carry's count of kept ones by people gone (`fromRemoved`, a number alone):
+     * the node is sealed once more without those links (`again` first lets go of the key just made), so that count and
+     * `carried` are of what stays. The links are still named to the server as unsealable.
+     */
+    static func kept(_ node: RotatingNode, rotate: (RotatingNode) throws -> CarriedNode, again: () -> Void) throws -> CarriedNode {
+        let first = try rotate(node)
+        guard !first.node.unsealableLinks.isEmpty else { return first }
+        let gone = Set(first.node.unsealableLinks)
+        var rest = node
+        rest.links.removeAll { gone.contains($0.id) }
+        rest.linkIds.removeAll { gone.contains($0) }
+        again()
+        var outcome = try rotate(rest)
+        outcome.node.unsealableLinks += first.node.unsealableLinks
+        return outcome
     }
 
     /* Rows a walk sent: read again from the server, so nothing answers from the key before. */
@@ -341,7 +474,17 @@ extension Vault {
                                 envelope: (try? base64urlDecode(value: version.contentKeyEnvelope)) ?? Data(), signer: version.signer?.id,
                                 signature: FamilySync.signature(version.signature), rekey: FamilySync.rekey(version.rekey))
             },
-            shareIds: entry.shares.map(\.id), linkIds: entry.links.map(\.id)
+            shareIds: entry.shares.map(\.id), linkIds: entry.links.map(\.id),
+            shares: entry.shares.compactMap { share in
+                guard let key = try? base64urlDecode(value: share.grantee.encryptionPublicKey) else { return nil }
+                return RotatingShare(id: share.id, granteeUserId: share.granteeUserId, granteePublicKey: key,
+                                     granteeKemPublicKey: share.grantee.kemPublicKey.flatMap { try? base64urlDecode(value: $0) }, record: share.record?.signed)
+            },
+            links: entry.links.map { link in
+                RotatingLink(id: link.id, hasPassword: link.hasPassword, secretEnvelope: link.secretEnvelope.flatMap { try? base64urlDecode(value: $0) },
+                             // One no version can be is another derivation (the link ends), never none, which reads as the current one.
+                             kdfVersion: link.kdfVersion.map { UInt32(exactly: $0) ?? .max }, record: link.record?.signed)
+            }
         )
     }
 
@@ -369,7 +512,15 @@ extension Vault {
                 if version.record.dropOrigin { out["dropOrigin"] = true }
                 return out
             },
-            "shares": [Any](), "links": [Any](), "unsealableLinks": [Any](),
+            // What the walk carried (a family folder's verified, listed shares and links); the rest end with the old key.
+            // With the walker's re-seal of the old key, which the server keeps where the walker isn't the share's granter.
+            "shares": rotated.shares.map { share -> [String: Any] in
+                var out: [String: Any] = ["id": share.id, "shareEnvelope": base64urlEncode(bytes: share.shareEnvelope)]
+                if let prev = share.prevShareEnvelope { out["prevShareEnvelope"] = base64urlEncode(bytes: prev) }
+                return out
+            },
+            "links": rotated.links.map { ["id": $0.id, "linkEnvelope": base64urlEncode(bytes: $0.linkEnvelope), "secretEnvelope": base64urlEncode(bytes: $0.secretEnvelope)] },
+            "unsealableLinks": rotated.unsealableLinks,
         ]
         if metadata.dropOrigin { sealed["metadataDropOrigin"] = true }
         out["rotated"] = sealed

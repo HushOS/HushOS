@@ -102,10 +102,10 @@ public final class FamilyWorkHook: Sendable {
 }
 
 extension FamilySync {
-    /* Families this device holds a record of that route 2 doesn't list: their removal isn't settled until a not-member wipes them. */
+    /* Families this device holds a record of, or something kept from, that route 2 doesn't list: their removal isn't settled until a not-member wipes them. */
     func unsettled(_ listed: [GroupSummary]) -> [String] {
         let shown = Set(listed.map { $0.id.lowercased() })
-        return records.groups(userId: userId).filter { !shown.contains($0.lowercased()) }.sorted()
+        return Set(records.groups(userId: userId)).union(Offline.keptFamilies()).filter { !shown.contains($0.lowercased()) }.sorted()
     }
 
     /*
@@ -150,6 +150,12 @@ extension FamilySync {
                         }
                         guard current() else { return .signedOut }
                     }
+                    // A manager's device: items whose share or link ended get new keys (docs/family-sharing-design.md 4).
+                    try checkStop()
+                    if try await rekeyDueItems(view).values.contains(where: { $0.contains(.left) }) { again = true }
+                    // Removals from a folder's list still owed from an earlier end (FamilySharesPending).
+                    if (try? await vault.retryPendingRemovals(view)) == true { again = true }
+                    guard current() else { return .signedOut }
                 default:
                     break
                 }

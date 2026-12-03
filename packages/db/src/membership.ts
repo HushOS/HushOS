@@ -42,6 +42,6 @@ export async function holdsWorkspace(tx: Tx | typeof db, userId: string, workspa
  * what this holds for, so a departed member's grants that escaped revocation
  * die with the next rotation instead of following it.
  */
-export function grantedByMember(granter: AnyPgColumn, workspaceId: AnyPgColumn): SQL {
+export function grantedByMember(granter: AnyPgColumn | string, workspaceId: AnyPgColumn): SQL {
     return sql`exists (select 1 from ${workspaces} gw left join ${groupMemberships} gm on gm.group_id = gw.group_id and gm.user_id = ${granter} where gw.id = ${workspaceId} and (gw.owner_kind = 'personal' or gm.state = 'active'))`;
 }

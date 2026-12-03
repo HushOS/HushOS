@@ -544,6 +544,39 @@ describe('familyWalks', () => {
         await settle();
         expect([h.syncs, h.walks, h.heard]).toEqual([1, 2, 1]);
     });
+    /*
+     * An item's key change (after a family share ended) that stopped part way holds every later
+     * one in the folder: the device that started it, or a manager's, walks it again; a plain
+     * member's never does on the server's word, and a manager's retry walks it too.
+     */
+    test('an item’s stopped key change is walked by its starter or a manager, not by anyone', async () => {
+        const item = {
+            ...state,
+            view: {
+                ...state.view,
+                rotation: { id: 'run-2', nodeId: 'item', targetEpoch: 41, startedBy: 'u2' },
+            },
+        } as never;
+        const { h, walks } = harness();
+        h.syncAnswer = () => Promise.resolve([item]);
+        walks.pending('u1', GROUP, [item], { manager: false });
+        await settle();
+        expect(h.walks).toBe(0);
+        walks.pending('u2', GROUP, [item], { manager: false });
+        await settle();
+        expect(h.walks).toBe(1);
+
+        const managed = harness();
+        managed.h.syncAnswer = () => Promise.resolve([item]);
+        managed.h.outcomes.push(cutOff);
+        managed.walks.pending('u1', GROUP, [item], { manager: true });
+        await settle();
+        expect(managed.h.walks).toBe(1);
+        // Its retry goes through a sync of the family, which walks it again as a manager's.
+        managed.h.time.advance(30_000);
+        await settle();
+        expect([managed.h.syncs, managed.h.walks]).toEqual([1, 2]);
+    });
 });
 
 describe('familyWalks, round two', () => {

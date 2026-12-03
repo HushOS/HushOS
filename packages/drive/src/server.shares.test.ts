@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { db } from '../../db/src/client';
+import { MAX_LINKS_PER_NODE, MAX_SHARES_PER_NODE } from '../../db/src/drive';
 import { workspaceKeys } from '../../db/src/schema';
 import {
     closeDatabase,
@@ -23,6 +24,7 @@ import {
     share,
     type Account,
 } from '../test/fixtures';
+import { MAX_TOP_LINKS, MAX_TOP_SHARES } from './protocol';
 import * as server from './server';
 
 /*
@@ -229,6 +231,20 @@ describe('in a family folder', () => {
         expect(await server.revokeLink(owner.userId, areaId, legacyLink.id)).toEqual({
             revoked: true,
         });
+        // A second end is told so by its own code; someone who can't open the folder, and an id
+        // that never was, get the answer that says nothing.
+        for (const again of [
+            () => server.revokeShare(owner.userId, areaId, legacyShare.id),
+            () => server.revokeLink(owner.userId, areaId, legacyLink.id),
+        ])
+            await expect(again()).rejects.toMatchObject({ code: 'ended', status: 404 });
+        for (const nothing of [
+            () => server.revokeShare(guest.userId, areaId, legacyShare.id),
+            () => server.revokeLink(guest.userId, areaId, legacyLink.id),
+            () => server.revokeShare(owner.userId, areaId, randomUUID()),
+            () => server.revokeLink(owner.userId, areaId, randomUUID()),
+        ])
+            await expect(nothing()).rejects.toMatchObject({ code: 'not-found', status: 404 });
         // The same calls in the owner's own Drive go through.
         expect(
             (
@@ -240,6 +256,28 @@ describe('in a family folder', () => {
                 })
             ).share.suite,
         ).toBe(4);
+    });
+});
+
+describe('what a family’s top folders may hold', () => {
+    test('is what its member list’s request has room for', () => {
+        // The request's size is worked out from one pair of numbers, and sharing refused at the
+        // other (@hushos/db cannot import this package): apart, a removal could be too large.
+        expect([MAX_TOP_SHARES, MAX_TOP_LINKS]).toEqual([MAX_SHARES_PER_NODE, MAX_LINKS_PER_NODE]);
+    });
+});
+
+describe('ending a share that was made again since', () => {
+    test('is refused in words, and the new one stands', async () => {
+        const first = await share(owner, project, guest, 'viewer');
+        await server.revokeShare(owner.userId, owner.workspaceId, first);
+        const second = await share(owner, project, guest, 'viewer');
+        await expect(
+            server.revokeShare(owner.userId, owner.workspaceId, first),
+        ).rejects.toMatchObject({ code: 'conflict', status: 409 });
+        expect((await server.listSharedWithMe(guest.userId)).shares.map((row) => row.id)).toEqual([
+            second,
+        ]);
     });
 });
 

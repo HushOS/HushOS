@@ -75,6 +75,12 @@ public struct ShareView: Codable, Sendable, Identifiable, Hashable {
     public let createdAt: String
     public let suite: Int?
     public let grantee: Grantee
+    /* In a family folder: who made it (it outlives them), or nil. */
+    public var sharedById: String? = nil
+    /* In a family folder: its record's digest, as the folder's list holds it. */
+    public var recordDigest: String? = nil
+    /* In a family folder: its record as served, which an end or a role change derives the digest from. */
+    public var record: SharedWithMeView.Record? = nil
 }
 
 struct SharesListResponse: Codable, Sendable { let shares: [ShareView] }
@@ -98,12 +104,24 @@ public struct SharedWith: Sendable {
  * won't seal it again, so it closes then. Carries what was made, which a caller treats as granted (a cleaned copy shared
  * this way is never deleted again).
  */
-public struct GrantUnrecorded<Granted: Sendable>: LocalizedError, Sendable {
+public struct GrantUnrecorded<Granted: Sendable>: LocalizedError, GrantMade, Sendable {
     public let granted: Granted
     public let reason: String
     public var errorDescription: String? {
         "It was shared, but HushOS couldn’t note it in your settings, so it could stop opening the next time its keys change. Share it again to keep it."
     }
+}
+
+/* Thrown though the share or link was made: what it went to is never deleted over one. */
+public protocol GrantMade: Error {}
+
+/*
+ * A share or link held to a version whose request went out and got no definite answer (no network, a timeout, the server
+ * failing, an answer that doesn't read): it may have been made. `reason`: what it failed with.
+ */
+public struct GrantUnknown: WordedError {
+    public let reason: any Error
+    public var errorDescription: String? { ErrorWords.say(reason) }
 }
 
 public struct CheckedGrantee: Sendable {
@@ -256,14 +274,13 @@ extension DriveAPI {
      * is the file's current and only readable version, and answered 404 by a server from before, which grants nothing.
      * Never sent on the plain route, whose body that server would take without the version.
      */
-    public func createShare(nodeId: String, versionId: String? = nil, body: [String: Any]) async throws -> ShareView {
+    func createShare(nodeId: String, versionId: String? = nil, body: [String: Any], kept: Dispatch) async throws -> ShareView {
         let path = versionId.map { "/nodes/\(nodeId)/versions/\($0)/shares" } ?? "/nodes/\(nodeId)/shares"
-        return try await performPublic(try mutationPublic(path, body: body), as: ShareCreated.self).share
+        return try await performPublic(try mutationPublic(path, body: body), as: ShareCreated.self, kept: kept).share
     }
 
     public func revokeShare(_ shareId: String, workspaceId: String) async throws {
-        struct Revoked: Decodable { let revoked: Bool }
-        _ = try await performPublic(try mutationPublic("/shares/\(shareId)", method: "DELETE", body: ["workspaceId": workspaceId]), as: Revoked.self)
+        try await endGrant("/shares/\(shareId)", workspaceId: workspaceId)
     }
 }
 
@@ -316,13 +333,25 @@ extension Vault {
      */
     @discardableResult
     public func share(_ item: Opened, with pin: ContactPin, role: String) async throws -> SharedWith {
-        // Refused in a family folder before anyone is looked up: nothing about the share leaves the phone.
-        try refuseFamilyWrite(item.node.workspaceId)
-        return try await share(item, to: try await checkGrantee(pin), role: role)
+        // Refused in a family folder before anyone is looked up, unless its setting lets this account share.
+        try await share(item, to: try await checkGrantee(pin, for: item), role: role)
     }
 
-    /* The contact's served keys checked against the pin and the guard; a changed account throws `AccountChangedError`. */
-    public func checkGrantee(_ pin: ContactPin) async throws -> CheckedGrantee {
+    /*
+     * Whether this account may share `item` now: in a family folder, as the family's setting allows it. Asked before
+     * anything is done for a share or a link (a person looked up, a photo cleaned or its original deleted).
+     */
+    public func requireMayShare(_ item: Opened) async throws {
+        if isFamilyWorkspace(item.node.workspaceId) { return try await requireFamilySharing(item.node.workspaceId) }
+        try refuseFamilyWrite(item.node.workspaceId)
+    }
+
+    /*
+     * The contact's served keys checked against the pin and the guard, for sharing `item`; a changed account throws
+     * `AccountChangedError`. Nobody is looked up unless `item` may be shared.
+     */
+    public func checkGrantee(_ pin: ContactPin, for item: Opened) async throws -> CheckedGrantee {
+        try await requireMayShare(item)
         let contact = try await Auth.lookupContact(email: pin.email, as: session)
         guard contact.userId.lowercased() == pin.userId.lowercased() else { throw ContactError.changed }
         // Every guard write and settings save forgets the signers (moves this generation): one during the check (a legacy
@@ -336,11 +365,12 @@ extension Vault {
      * Shares `item` with someone already checked. With `expectedVersionId` (a cleaned photo's), the server grants it only
      * while that is the file's current and only readable version, under the same lock every save takes; a server from
      * before refuses it outright. A share the server made whose note in the ledger then failed throws GrantUnrecorded
-     * with the share: it was made.
+     * with the share: it was made. In a family folder the share carries a record its maker signs, as the family's setting
+     * allows them, and joins the folder's list of shares, never this account's ledger (docs/family-sharing-design.md 2, 3).
      */
     @discardableResult
     public func share(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
-        // Sharing is hidden in family folders (design 3.4): the server's list of shares there is no one's ledger.
+        if isFamilyWorkspace(item.node.workspaceId) { return try await shareInFamily(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
         try refuseFamilyWrite(item.node.workspaceId)
         guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
         let contact = grantee.contact
@@ -353,20 +383,108 @@ extension Vault {
         ]
         // The last moment a stop can still mean nothing was granted; once sent, what the server did is what comes back.
         try Task.checkCancellation()
-        let share = try await api.createShare(nodeId: item.id, versionId: expectedVersionId, body: body)
+        let kept = DriveAPI.Dispatch()
+        let share: ShareView
+        do {
+            share = try await api.createShare(nodeId: item.id, versionId: expectedVersionId, body: body, kept: kept)
+        } catch {
+            throw Self.unmade(error, kept, heldTo: expectedVersionId)
+        }
         let made = SharedWith(share: share, trustChanged: grantee.trustChanged)
         do {
-            try await updateSettings { $0.ledger.addShare(node: item.id, grantee: contact.userId) }
+            try await noteGrant { $0.addShare(node: item.id, grantee: contact.userId) }
         } catch {
             throw GrantUnrecorded(granted: made, reason: error.localizedDescription)
         }
         return made
     }
 
-    /* Out of the ledger first, so the rotation that follows never seals to them again. */
+    /*
+     * A share from a family folder: sealed under the node's key as the ledger holds it, with the record the core
+     * signs for the grantee's checked keys (refused unless the family's setting allows this account), then its
+     * digest added to the folder's list. A list that can't be written is said (`FamilySharesUnlisted`): the share
+     * stands, and the next key change ends it.
+     */
+    private func shareInFamily(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String?) async throws -> SharedWith {
+        let workspaceId = item.node.workspaceId
+        // Again, where the share is made: the setting may have changed while a photo was cleaned.
+        try await requireFamilySharing(workspaceId)
+        let contact = grantee.contact
+        let keys = try await identityKeys()
+        let (share, record) = try await writing { () async throws -> (ShareView, SignedShareRecord) in
+            guard try familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
+            let nodeKey = try writableKey(of: item)
+            let record = try areaLedger.familyShareRecord(
+                workspaceId: workspaceId, nodeId: item.id,
+                grantee: .user(userId: contact.userId.lowercased(), encryptionPublicKey: grantee.publicKey, kemPublicKey: grantee.kem),
+                role: role == "editor" ? .editor : .viewer, granter: keys
+            )
+            let ctx = ShareContext(workspaceId: workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: contact.userId, granterUserId: session.userId)
+            let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: grantee.publicKey, granteeKemPublicKey: grantee.kem)
+            try sendingIntoFamily(workspaceId)
+            // The last moment a stop can still mean nothing was granted, as in My files.
+            try Task.checkCancellation()
+            let body: [String: Any] = [
+                "workspaceId": workspaceId, "granteeUserId": contact.userId, "role": role, "keyEpoch": item.node.keyEpoch,
+                "shareEnvelope": base64urlEncode(bytes: envelope), "record": Self.wire(record),
+            ]
+            let kept = DriveAPI.Dispatch()
+            let share: ShareView
+            do {
+                share = try await api.createShare(nodeId: item.id, versionId: expectedVersionId, body: body, kept: kept)
+            } catch {
+                throw Self.unmade(error, kept, heldTo: expectedVersionId)
+            }
+            return (share, record)
+        }
+        // A role change replaces the pair's entry on the list in the same edit (FamilySharesList.granting).
+        try await listMade(record, in: workspaceId, nodeId: item.id, grantee: contact.userId)
+        return SharedWith(share: share, trustChanged: grantee.trustChanged)
+    }
+
+    /* `work` to its end, whatever becomes of the task that asks: closing the share sheet cancels its own. */
+    func toItsEnd<T: Sendable>(_ work: sending @escaping () async throws -> T) async throws -> T { try await Task { try await work() }.value }
+
+    /*
+     * Why a share or link's request failed. A closed sheet stops it up to the moment it goes out, and its outcome is kept
+     * from then on (DriveAPI.Dispatch). One held to a version that went out and got no definite answer is GrantUnknown: it
+     * may have been made, so what it went to isn't deleted over it. One that never went made nothing.
+     */
+    static func unmade(_ error: any Error, _ kept: DriveAPI.Dispatch, heldTo versionId: String?) -> any Error {
+        versionId != nil && kept.went && endMayHaveLanded(error) ? GrantUnknown(reason: error) : error
+    }
+
+    /* A share or link just made noted in this account's own ledger. */
+    func noteGrant(_ change: @escaping @Sendable (inout SharingLedger) -> Void) async throws {
+        try await Task { _ = try await updateSettings { change(&$0.ledger) } }.value
+    }
+
+    /* A share or link just made put on its folder's list: a list write stopped halfway would leave what was shared off it. */
+    func listMade(_ record: SignedShareRecord, in workspaceId: String, nodeId: String, grantee: String) async throws {
+        try await toItsEnd { try await self.listFamilyShare(record, in: workspaceId, nodeId: nodeId, grantee: grantee) }
+    }
+
+    /* Out of the ledger first, so the rotation that follows never seals to them again. In a family folder: ended, then off its list. */
     public func revokeShare(_ share: ShareView, for item: Opened) async throws {
-        try await updateSettings { $0.ledger.removeShare(node: item.id, grantee: share.grantee.id) }
-        try await api.revokeShare(share.id, workspaceId: item.node.workspaceId)
+        if isFamilyWorkspace(item.node.workspaceId) {
+            try await endFamilyShare(FamilyShareRow(id: share.id, workspaceId: item.node.workspaceId, nodeId: item.id, role: share.role,
+                                                    createdAt: share.createdAt, sharedBy: nil,
+                                                    grantee: FamilyShareRow.Person(id: share.grantee.id, name: share.grantee.name, email: share.grantee.email),
+                                                    recordDigest: share.recordDigest, record: share.record))
+            return
+        }
+        var held = false
+        try await updateSettings {
+            held = $0.ledger.holdsShare(node: item.id, grantee: share.grantee.id)
+            $0.ledger.removeShare(node: item.id, grantee: share.grantee.id)
+        }
+        do {
+            try await api.revokeShare(share.id, workspaceId: item.node.workspaceId)
+        } catch {
+            // Refused, so nothing ended (made again since, 409 `conflict`): back in, or the live share would end at the next key change.
+            if held, !Self.endMayHaveLanded(error) { _ = try? await updateSettings { $0.ledger.addShare(node: item.id, grantee: share.grantee.id) } }
+            throw error
+        }
     }
 }
 

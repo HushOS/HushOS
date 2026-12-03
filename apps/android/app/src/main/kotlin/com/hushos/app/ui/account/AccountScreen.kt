@@ -249,7 +249,9 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
             AccountRow("Your twelve words", "Read these to someone checking it’s you", Icons.Outlined.Badge) { model.openOwnWords() }
             Subheader("Your files")
             // Trash lives here, as it did before the redesign (the user's choice).
-            AccountRow("Trash", state.storage?.let { s -> trashSummary(s.trashItems, s.trashBytes) }, Icons.Outlined.Delete) { page = Page.TRASH }
+            // Beside the family folders' Trash, which isn't read here, My files' count or "Empty" would speak for both; nor does
+            // it speak before this phone knows whether there is a family.
+            AccountRow("Trash", if (model.families.trashFamily != null || model.families.served == null) "Items stay 30 days" else state.storage?.let { s -> trashSummary(s.trashItems, s.trashBytes) }, Icons.Outlined.Delete) { page = Page.TRASH }
             Subheader("This phone")
             AccountRow("HushOS in Files", "Open and save files from the Files app and other apps", Icons.Outlined.FolderOpen, onClick = null)
             BackgroundStatus()
@@ -459,7 +461,7 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
                 allowance.quotaBytes, Modifier.padding(AlpineSpace.S4))
             if (family == null) StorageRow("Files", formatSpace(files), alpine.primary, null)
             StorageRow("Earlier versions", formatSpace(versions), alpine.folderBack, if (versions > 0) "Remove" to { removing = true } else null)
-            StorageRow("Trash", "${formatSpace(trash)} · empties itself after 30 days", alpine.inkMuted, "Open trash" to { showingTrash = true })
+            StorageRow(if (family == null) "Trash" else "Your trash", "${formatSpace(trash)} · empties itself after 30 days", alpine.inkMuted, "Open trash" to { showingTrash = true })
             if (family != null) Text("Shared with $family, counted in whole GB. Your trash and earlier versions count until they’re removed.",
                 style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2))
             if (busy) Row(Modifier.padding(AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {

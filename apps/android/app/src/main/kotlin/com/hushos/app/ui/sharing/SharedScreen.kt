@@ -292,7 +292,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         Sheet(onDismissRequest = { received = null }) {
             // An editor's sheet holds up to ten rows: it scrolls, as the item sheet does.
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S4)) {
-                if (root != null) ItemHeader(model, state, root, subtitle = "From $from · ${if (mount.share.role == "editor") "can edit" else "can view"}")
+                if (root != null) ItemHeader(model, state, root, subtitle = "${com.hushos.app.data.families.receivedFrom(mount.share)} · ${if (mount.share.role == "editor") "can edit" else "can view"}")
                 HorizontalDivider(color = alpine.divider)
                 if (root != null) {
                     // What the table gives the top of a share, by the role it came with (ListCapabilities, `top`): a viewer's
@@ -304,7 +304,8 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                     if (can.item.open && !root.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { received = null; sending = root }
                     // On this phone, as for this drive's own: a shared folder is kept current through its share.
                     if (can.item.keepOffline) {
-                        val kept = if (root.isFolder) state.keptFolders.any { it.id == root.id } else state.offline.any { it.id == root.id }
+                        val key = model.keepKey(root)
+                        val kept = if (root.isFolder) state.keptFolders.any(key::names) else state.offline.any(key::names)
                         if (kept) SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
                             received = null; model.setKeptDownloaded(root, false); model.notify("Removed “${root.name}” from this phone. It’s still in HushOS.")
                         } else SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { received = null; model.setKeptDownloaded(root, true) }
@@ -368,7 +369,8 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                 scope.launch {
                     val current = model.item(item.id) ?: item
                     val ok = if (row.link != null) model.revokeLink(row.link.link!!, current) else row.shares.all { it.share?.let { share -> model.revokeShare(share, model.item(item.id) ?: current) } ?: true }
-                    model.notify(when {
+                    // A refusal was said in its own words already (the alert); the notice is for no answer at all.
+                    if (ok || model.state.value.error == null) model.notify(when {
                         !ok && row.link != null -> "Couldn’t turn the link off. Check your connection and try again."
                         !ok -> "Couldn’t stop sharing. Check your connection and try again."
                         row.link != null -> "Link turned off"
@@ -449,8 +451,12 @@ private fun ReceivedRow(model: DriveViewModel, state: DriveState, mount: Vault.S
         Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = 6.dp, bottom = 6.dp)) {
             Text(root.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                UnverifiedMark(model, state, root)
-                Text("From $from · ${if (mount.share.role == "editor") "can edit" else "can view"}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1)
+                // A family's share: its maker's record is what is checked, in place of the item's own mark.
+                if (mount.share.family != null) com.hushos.app.data.families.familyShareMark(mount.familyVerified)?.let { label ->
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = alpine.warning, maxLines = 1,
+                        modifier = Modifier.background(alpine.warningSoft, androidx.compose.foundation.shape.RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
+                } else UnverifiedMark(model, state, root)
+                Text("${com.hushos.app.data.families.receivedFrom(mount.share)} · ${if (mount.share.role == "editor") "can edit" else "can view"}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1)
             }
         }
         if (state.opening[root.id] != null) androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.padding(horizontal = 13.dp).size(22.dp), strokeWidth = 2.5.dp)

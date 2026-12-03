@@ -1,5 +1,6 @@
 package com.hushos.app.data.transfers
 
+import kotlinx.coroutines.launch
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.VersionListView
 import com.hushos.app.data.drive.VersionView
@@ -70,6 +71,17 @@ class ImageCleanTest {
             uploading()
             if (!hold()) throw IllegalStateException("This was closed before the save finished.")
         }
+        /* A family's setting that no longer lets this person share. */
+        var mayNotShare: Exception? = null
+        var retired = 0
+        var listedIn = "folder"
+        var retires = true
+        /* The copies asked to be removed by their version, and how that goes. */
+        val removed = ArrayList<Pair<String, String>>()
+        var removal = com.hushos.app.data.vault.CopyRemoval.REMOVED
+        override fun requireShareable(item: Opened) { mayNotShare?.let { throw it } }
+        val removedFrom = ArrayList<String>()
+        override fun removeCopy(copy: Opened, versionId: String, madeIn: String) = removal.also { removed += copy.id to versionId; removedFrom += madeIn }
         override fun target(item: Opened) = folder to file
         override suspend fun clean(item: Opened, format: ImageFormat): Pair<ImageConvert.Converted, () -> Unit> {
             read = true
@@ -82,7 +94,8 @@ class ImageCleanTest {
             override fun file(bytes: ByteArray, name: String, mime: String, sources: SaveSources, thumbnail: ByteArray?, folder: Opened): Pair<Opened, String?> {
                 complete()
                 files += Triple(name, folder.id, bytes)
-                return opened("copy-1", name) to (if (mints) "ver-1" else null)
+                // As listed by the time it lands: someone may have moved it already.
+                return opened("copy-1", name, parent = listedIn) to (if (mints) "ver-1" else null)
             }
             override fun version(bytes: ByteArray, file: Opened, folder: Opened, startedFrom: String?, sources: SaveSources, mime: String,
                                  thumbnail: ByteArray?): VersionSaved {
@@ -92,6 +105,7 @@ class ImageCleanTest {
                 return VersionSaved.Saved(file, if (mints) "ver-1" else null)
             }
             override fun end() { ended++ }
+            override fun retire(): Boolean { retired++; return retires }
             override fun cancel(): SaveRunStopped? { cancelled++; return cancelOutcome }
             override fun holdTo(stillOn: () -> Boolean) { hold = stillOn }
         }
@@ -173,9 +187,9 @@ class ImageCleanTest {
         // The version the grant is held to: the one this save minted.
         assertEquals("ver-1", cleaned.versionId)
         assertEquals(1, drive.released)
-        cleaned.keep()
-        assertEquals(1, drive.ended)
-        assertEquals(0, drive.cancelled)
+        // Published and known: its run is over, so nothing (a cancel, a sign-out, the next launch) deletes it by its id.
+        assertEquals(listOf(1, 0), listOf(drive.retired, drive.cancelled))
+        assertTrue(drive.removed.isEmpty())
     }
 
     @Test
@@ -186,14 +200,188 @@ class ImageCleanTest {
         assertEquals(0, drive.ended)
     }
 
+    private fun api(status: Int, code: String? = null) = com.hushos.app.data.drive.ApiError(status, "answer $status", code)
+
+    /*
+     * A share or link that fails before its request goes out, or is refused by the server, takes the copy away by its version,
+     * never by its id; with no definite answer the copy stays and that is said; made is made, its note in the settings failing
+     * included. Fails if a copy someone may have been given is removed, or one nobody was given is left without a word.
+     */
     @Test
-    fun aCopyThatIsNotSharedAfterAllIsDeletedAndSaysHow() = runBlocking {
-        val drive = FakeDrive(opened("photo", "quadrants.jpg"))
-        drive.cancelOutcome = SaveRunStopped(SaveRunStopped.Reason.CANCELLED, "Some of what was made may still be there.", SaveCleanup.LEFT)
-        val stopped = clean(drive, ImageClean.Mode.COPY).drop()
-        assertEquals(1, drive.cancelled)
-        assertEquals(SaveCleanup.LEFT, stopped?.cleanup)
-        assertEquals(0, drive.ended)
+    fun onlyACopyNobodyWasGivenIsTakenAway() = runBlocking {
+        fun outcome(sent: Boolean, failure: Exception): Pair<Throwable?, FakeDrive> {
+            val drive = FakeDrive(opened("photo", "quadrants.jpg"))
+            val cleaned = runBlocking { clean(drive, ImageClean.Mode.COPY) }
+            return runCatching { ImageClean.grant(cleaned, { true }) { onSend -> if (sent) onSend(); throw failure } }.exceptionOrNull() to drive
+        }
+        val copy = "quadrants (cleaned).jpg"
+        for (failure in listOf(com.hushos.app.data.drive.Unreachable(), api(500), IllegalStateException("sealing"))) {
+            val (said, drive) = outcome(sent = false, failure)
+            assertTrue("$failure before it was sent", said is ImageClean.NotShared && said.why === failure && said.copy == null)
+            assertEquals(listOf("copy-1" to "ver-1"), drive.removed)
+        }
+        for (refusal in listOf(api(400), api(403), api(409, "stale"), api(429), com.hushos.app.data.drive.NotFound("from before"), com.hushos.app.data.drive.NotAuthenticated(),
+            com.hushos.app.data.drive.Refused("Nothing was shared", "Too many."))) {
+            val (said, drive) = outcome(sent = true, refusal)
+            assertTrue("$refusal", said is ImageClean.NotShared)
+            assertEquals("$refusal", listOf("copy-1" to "ver-1"), drive.removed)
+        }
+        for (silence in listOf(com.hushos.app.data.drive.Unreachable(), api(408), api(500), api(503), org.json.JSONException("unreadable"))) {
+            val (said, drive) = outcome(sent = true, silence)
+            assertEquals("$silence", "HushOS couldn’t tell whether “$copy” was shared, so it was kept. Check who can open it.", said?.message)
+            assertTrue("$silence: kept", drive.removed.isEmpty())
+        }
+        val noted = com.hushos.app.data.vault.GrantUnrecorded("made", IllegalStateException("settings"))
+        val (said, drive) = outcome(sent = true, noted)
+        assertTrue("made", said === noted)
+        assertTrue(drive.removed.isEmpty() && drive.cancelled == 0)
+    }
+
+    /* Why the share failed, then the copy that stayed: someone changed or shared it, or it couldn't be removed. Fails if either goes unsaid or is said as the other. */
+    @Test
+    fun aCopyThatStaysIsSaidAfterWhyItWasNotShared() = runBlocking {
+        for ((removal, words) in listOf(
+            com.hushos.app.data.vault.CopyRemoval.CHANGED to "“quadrants (cleaned).jpg” was changed or shared by someone else meanwhile, so it was kept.",
+            com.hushos.app.data.vault.CopyRemoval.LEFT to "“quadrants (cleaned).jpg” is still in the folder. Delete it if you don’t need it.",
+            com.hushos.app.data.vault.CopyRemoval.REMOVED to null)) {
+            val drive = FakeDrive(opened("photo", "quadrants.jpg")).also { it.removal = removal }
+            val cleaned = clean(drive, ImageClean.Mode.COPY)
+            val said = runCatching { ImageClean.grant(cleaned, { true }) { onSend -> onSend(); throw com.hushos.app.data.drive.Refused("No", "They are in your family.") } }.exceptionOrNull()!!
+            assertEquals(listOfNotNull("They are in your family.", words).joinToString(" "), com.hushos.app.ui.sharing.cleanedFailure(said, "Couldn’t share."))
+            assertEquals("never by its id", 0, drive.cancelled)
+        }
+    }
+
+    /*
+     * The sheet closes while the share is on its way: one whose request is out is seen through, its outcome said and its copy
+     * left with whom it was shared; one not sent yet is stopped and its copy goes. Fails if the result is lost with the sheet,
+     * which would delete what someone was just given.
+     */
+    @Test
+    fun aSheetClosedOnceTheRequestIsOutNeverTakesTheCopyAway() = runBlocking {
+        for (sent in listOf(true, false)) {
+            val drive = FakeDrive(opened("photo", "quadrants.jpg"))
+            val cleaned = clean(drive, ImageClean.Mode.COPY)
+            val scope = kotlinx.coroutines.CoroutineScope(Job())
+            val heard = ArrayList<Pair<Result<String>, Boolean>>()
+            val sheet = kotlinx.coroutines.CoroutineScope(Job())
+            var got: String? = null
+            val press = sheet.launch {
+                got = ImageClean.seeThrough(scope, kotlinx.coroutines.Dispatchers.IO, cleaned, after = { outcome, closed -> heard += outcome to closed }) { onSend ->
+                    if (sent) { onSend(); sheet.coroutineContext[Job]!!.cancel() } else { sheet.coroutineContext[Job]!!.cancel(); onSend() }
+                    "made"
+                }
+            }
+            press.join()
+            scope.coroutineContext[Job]!!.children.forEach { it.join() }
+            assertEquals("the closed sheet hears nothing", null, got)
+            val (outcome, closed) = heard.single()
+            assertTrue(closed)
+            if (sent) {
+                assertEquals("made", outcome.getOrNull())
+                assertTrue("the copy stays", drive.removed.isEmpty())
+            } else {
+                assertTrue((outcome.exceptionOrNull() as ImageClean.NotShared).stopped)
+                assertEquals(listOf("copy-1" to "ver-1"), drive.removed)
+            }
+            assertEquals(0, drive.cancelled)
+        }
+    }
+
+    /* A copy whose save record can't be let go of is never shared (the next launch would delete it by its id) and goes by its version. */
+    @Test
+    fun aCopyWhoseRecordStaysIsNeverShared() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg")).also { it.retires = false }
+        assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.COPY) } }
+        assertEquals(listOf("copy-1" to "ver-1"), drive.removed)
+        assertEquals(0, drive.cancelled)
+    }
+
+    /*
+     * Someone moved the copy before its share was refused: what takes it away names the folder it was saved into. Fails if it
+     * names the parent the row shows now, which would let it be deleted out of the folder it was moved to.
+     */
+    @Test
+    fun aCopyIsTakenAwayOnlyFromTheFolderItWasSavedInto() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg")).also { it.listedIn = "elsewhere" }
+        val cleaned = clean(drive, ImageClean.Mode.COPY)
+        assertEquals("elsewhere", cleaned.item.node.parentId)
+        runCatching { ImageClean.grant(cleaned, { true }) { onSend -> onSend(); throw api(403) } }
+        assertEquals(listOf("folder"), drive.removedFrom)
+    }
+
+    /* A replaced original is never removed, and a failure after it is the share's own words. */
+    @Test
+    fun aReplacedOriginalStaysWhateverBecomesOfItsShare() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-original"))
+        val cleaned = clean(drive, ImageClean.Mode.REPLACE)
+        for (failure in listOf(api(500), api(403))) {
+            val said = runCatching { ImageClean.grant(cleaned, { true }) { onSend -> onSend(); throw failure } }.exceptionOrNull()
+            assertTrue(said is ImageClean.NotShared && said.why === failure && said.copy == null)
+        }
+        assertTrue(drive.removed.isEmpty())
+    }
+
+    /*
+     * Cleaning chosen for a photo typed only by its name, which another family member renames without its extension while the
+     * sheet is open: Share and New link are both stopped in words, with nothing read. Only the option switched off leads to the
+     * photo as it is. Fails if the photo no longer being cleanable is taken for the option being off: the original, with where
+     * it was taken, would be shared.
+     */
+    @Test
+    fun aPhotoThatCanNotBeCleanedAnyMoreIsNeverSharedAsItIs() = runBlocking {
+        val before = opened("photo", "photo.jpg", mime = "application/octet-stream")
+        val renamed = opened("photo", "photo", mime = "application/octet-stream")
+        fun pressed(item: Opened, on: Boolean = true, mode: ImageClean.Mode = ImageClean.Mode.COPY) = ImageClean.plan(item).let { ImageClean.choice(on, mode, it, it) }
+        assertEquals(ImageClean.Choice.COPY, pressed(before))
+        assertEquals(ImageClean.Choice.REPLACE, pressed(before, mode = ImageClean.Mode.REPLACE))
+        for (mode in ImageClean.Mode.entries) assertEquals(ImageClean.Choice.CANT, pressed(renamed, mode = mode))
+        assertEquals("its object gone", ImageClean.Choice.CANT, pressed(opened("photo", "photo.jpg", missing = true)))
+        assertEquals("not offered where it is now", ImageClean.Choice.CANT, ImageClean.choice(true, ImageClean.Mode.COPY, ImageClean.plan(before), null))
+        assertEquals("only switched off", ImageClean.Choice.OFF, pressed(renamed, on = false))
+        assertEquals("Location and camera details can’t be removed from “photo” now, so nothing was shared. Turn the option off to share it as it is.", ImageClean.cantWords("photo"))
+        // Renamed between the press and the clean: the same words, nothing read.
+        val drive = FakeDrive(renamed)
+        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.COPY) } }
+        assertEquals(ImageClean.cantWords("photo"), refused.message)
+        assertFalse(drive.read)
+    }
+
+    /*
+     * Allowed when Replace starts, and no longer once the cleaned version is saved: that version stays, no earlier one is
+     * deleted, nothing is handed over to share, and the family's refusal is what is said. Fails if it isn't asked again before
+     * the earlier versions go: the original would be deleted for good for a share that is then refused.
+     */
+    @Test
+    fun nothingIsDeletedWhenSharingIsNoLongerAllowedOnceTheVersionIsSaved() {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-original", "v-older"))
+        val refusal = com.hushos.app.data.families.FamilyFailure(com.hushos.app.data.families.SHARING_OFF)
+        drive.uploading = { drive.mayNotShare = refusal }
+        val replaced = runCatching { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
+        assertTrue("nothing to grant", replaced.exceptionOrNull() === refusal)
+        assertEquals("Your family’s managers haven’t turned on sharing for you.", com.hushos.app.ui.sharing.cleanedFailure(refusal, "Couldn’t share."))
+        assertEquals("the cleaned version was saved, and stays", listOf("photo" to "v-original"), drive.made)
+        assertTrue(drive.discarded.isEmpty())
+        assertEquals(listOf("ver-1", "v-original", "v-older"), drive.versions)
+        assertEquals(listOf(1, 0), listOf(drive.ended, drive.cancelled))
+    }
+
+    /*
+     * The family no longer lets this person share (its setting or their role changed since the sheet opened): refused before
+     * the photo is read, so no copy is made, and no original replaced or deleted. Fails if it is asked only once the photo was cleaned.
+     */
+    @Test
+    fun nothingIsMadeOrReplacedForAShareThatIsNoLongerAllowed() {
+        for (mode in ImageClean.Mode.entries) {
+            val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-original"))
+            val refusal = com.hushos.app.data.families.FamilyFailure(com.hushos.app.data.families.SHARING_OFF)
+            drive.mayNotShare = refusal
+            val said = runCatching { runBlocking { clean(drive, mode) } }.exceptionOrNull()!!
+            assertTrue(said === refusal)
+            assertEquals("Your family’s managers haven’t turned on sharing for you.", com.hushos.app.ui.sharing.cleanedFailure(said, "Couldn’t share."))
+            assertFalse(drive.read)
+            assertTrue(drive.files.isEmpty() && drive.made.isEmpty() && drive.discarded.isEmpty())
+        }
     }
 
     @Test

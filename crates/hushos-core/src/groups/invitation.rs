@@ -29,7 +29,9 @@ use crate::primitives::canonical::{
 };
 use crate::primitives::error::{input, CoreResult};
 use crate::primitives::pq::ML_DSA_PUBLIC_KEY_BYTES;
-use crate::primitives::signatures::{digest, sign_hybrid, verify_hybrid, HybridPublicKey, HYBRID_SIGNATURE_BYTES};
+use crate::primitives::signatures::{
+    digest, sign_hybrid, verify_hybrid, HybridPublicKey, HYBRID_SIGNATURE_BYTES,
+};
 use serde_json::json;
 
 const INVITE_DOMAIN: &str = "hushos/group/invite";
@@ -140,11 +142,17 @@ pub(crate) fn parse_invitation(statement: &[u8]) -> CoreResult<GroupInvitation> 
 
 /// The statement for `invitation` with `signer`'s hybrid identity signature over it.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn group_invitation_sign(invitation: GroupInvitation, signer: IdentityKeys) -> CoreResult<SignedInvitation> {
+pub fn group_invitation_sign(
+    invitation: GroupInvitation,
+    signer: IdentityKeys,
+) -> CoreResult<SignedInvitation> {
     sign_invitation(&invitation, &signer)
 }
 
-pub(crate) fn sign_invitation(invitation: &GroupInvitation, signer: &IdentityKeys) -> CoreResult<SignedInvitation> {
+pub(crate) fn sign_invitation(
+    invitation: &GroupInvitation,
+    signer: &IdentityKeys,
+) -> CoreResult<SignedInvitation> {
     if signer.ml_dsa_seed.len() != crate::primitives::pq::ML_DSA_SEED_BYTES {
         return Err(input("Your keys need upgrading first. Unlock again and retry."));
     }
@@ -168,7 +176,8 @@ pub fn group_invited_roles_on(roster: Roster, invitation: AdmitInvitation) -> Op
 pub(crate) fn invited_roles_on(roster: &Roster, given: &AdmitInvitation) -> Option<Vec<GroupRole>> {
     let statement = decode("statement", &given.statement, None).ok()?;
     let signature = decode("signature", &given.signature, Some(HYBRID_SIGNATURE_BYTES)).ok()?;
-    let ml_dsa = decode("mlDsaPublicKey", &given.inviter_ml_dsa_public_key, Some(ML_DSA_PUBLIC_KEY_BYTES)).ok()?;
+    let ml_dsa =
+        decode("mlDsaPublicKey", &given.inviter_ml_dsa_public_key, Some(ML_DSA_PUBLIC_KEY_BYTES)).ok()?;
     let invitation = parse_invitation(&statement).ok()?;
     if invitation.group_id != roster.group_id
         || invitation.invitation_id != given.invitation_id.to_lowercase()
@@ -187,7 +196,8 @@ pub(crate) fn invited_roles_on(roster: &Roster, given: &AdmitInvitation) -> Opti
         return None;
     }
     let inviter = roster.entry(&invitation.inviter_user_id)?;
-    if !inviter.active_with(Some(GroupRole::Members)) || inviter.key_version != invitation.inviter_key_version {
+    if !inviter.active_with(Some(GroupRole::Members)) || inviter.key_version != invitation.inviter_key_version
+    {
         return None;
     }
     if digest(&ml_dsa) != inviter.ml_dsa_public_key_digest {
@@ -228,7 +238,10 @@ mod tests {
         // The address is keyed as the server keys it: trimmed and lowercase.
         assert_eq!(made.email_digest, group_invitation_email_digest("sam@example.com".into()));
         let spaced = String::from_utf8(bytes).unwrap().replacen(",1,", ", 1,", 1);
-        assert!(group_invitation_parse(spaced.into_bytes()).is_err(), "another spelling of the same statement");
+        assert!(
+            group_invitation_parse(spaced.into_bytes()).is_err(),
+            "another spelling of the same statement"
+        );
     }
 
     #[test]

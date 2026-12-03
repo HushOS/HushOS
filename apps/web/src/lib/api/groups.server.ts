@@ -57,6 +57,7 @@ import {
     rostersResponse,
     selfGrantResponse,
     storedResponse,
+    familySharesResponse,
 } from '@/lib/api/groups-responses.server';
 
 /* Families (docs/groups-server.md 4): groups and invitations, served only with GROUPS_ENABLED. */
@@ -143,6 +144,11 @@ export const groupsApi = new Elysia()
                     response: { 200: chainHeadResponse },
                 },
                 async ({ user, params, body }) => groups.postRoster(user.id, params.id, body),
+            )
+            .get(
+                '/groups/:id/shares',
+                { params: groupParams, response: { 200: familySharesResponse } },
+                async ({ user, params }) => groups.familyShares(user.id, params.id),
             )
             .get(
                 '/groups/:id/key-seal',

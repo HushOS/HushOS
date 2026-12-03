@@ -104,7 +104,10 @@ export function rotationSettled(): Promise<unknown> {
 export async function currentNode(queryClient: QueryClient, node: DriveNode): Promise<DriveNode> {
     await rotationSettled();
     if (!node.parentId) return node;
-    const listing = await queryClient.fetchQuery(folderQueryOptions(node.parentId));
+    // From the folder's own client: a family folder's item is listed by its family's, never by My files'.
+    const listing = await queryClient.fetchQuery(
+        folderQueryOptions(node.parentId, node.workspaceId),
+    );
     return listing.children.find((child) => child.id === node.id) ?? node;
 }
 

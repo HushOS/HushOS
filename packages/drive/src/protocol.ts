@@ -25,8 +25,9 @@ import { DOCUMENT_ENVELOPE_MAX_BYTES } from '@hushos/crypto/drive';
  * What one workspace may keep in sealed documents (docs/drive-design.md,
  * "Sealed workspace documents"), personal or group area alike: at most 8
  * kinds, and stored envelopes of at most two documents at the largest size
- * (2 MiB and 80 bytes) between them. Every client writes one kind today, the
- * tags registry, so this is room to grow, not a squeeze. The bound matters in
+ * (2 MiB and 80 bytes) between them. Clients write two kinds today, the tags
+ * registry and, in a family folder, its list of shares (docs/family-sharing-design.md 3),
+ * so this is room to grow, not a squeeze. The bound matters in
  * a group area: every rotation of the area carries all its documents again,
  * re-sealed, in the roster call, so whatever members may store here is what a
  * roster body must make room for (docs/groups-server.md 4, "Body caps"), ten
@@ -40,7 +41,7 @@ export const WORKSPACE_DOCUMENT_KINDS = 8;
  * a client ships a new kind, before that client is released; never narrow it
  * while any workspace holds the kind. The limits above stay as the backstop.
  */
-export const DOCUMENT_KINDS: readonly string[] = ['tags'];
+export const DOCUMENT_KINDS: readonly string[] = ['tags', 'family-shares'];
 export const WORKSPACE_DOCUMENT_BYTES = 2 * DOCUMENT_ENVELOPE_MAX_BYTES;
 
 /*
@@ -88,6 +89,14 @@ export const ROTATION_REQUEST_BYTES = 4 * 1024 * 1024;
  */
 export const SHARE_SUITE = 4;
 export const SHARE_ENVELOPE_BYTES = 4565;
+
+/*
+ * The most shares, and links, not yet ended on all the top folders of one family together: a
+ * change to its member list that gives them new keys seals every one again in a single request
+ * (rosterBodyLimit in @hushos/groups/protocol), so this bounds that request.
+ */
+export const MAX_TOP_SHARES = 1000;
+export const MAX_TOP_LINKS = 1000;
 export const RETIRED_SHARE_ENVELOPE_BYTES: readonly number[] = [72, 1160, 1256];
 export const THUMBNAIL_BATCH = 100;
 
@@ -144,7 +153,16 @@ export type DriveErrorCode =
     /* A share or link made or changed in a family folder, where sharing is not offered. */
     | 'family-sharing'
     /* A move out of a company's area its policy doesn't allow (docs/families-shared-pool.md 6.4). */
-    | 'policy';
+    | 'policy'
+    /* A new share or link on an item that has as many as it can carry (MAX_SHARES_PER_NODE, MAX_LINKS_PER_NODE). */
+    | 'too-many-shares'
+    | 'too-many-links'
+    /*
+     * The share or link to end has ended already (404), said only to someone who may end it: an
+     * earlier try whose answer was lost. Never a folder they can't open or an unknown id, which
+     * stay `not-found`.
+     */
+    | 'ended';
 
 /* ------------------------------------------------------------------------- */
 /* The client header                                                          */

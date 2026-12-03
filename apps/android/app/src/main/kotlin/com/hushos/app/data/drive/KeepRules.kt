@@ -1,5 +1,8 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.families.FamilyFailure
+import com.hushos.app.data.vault.SessionEnded
+
 /*
  * The decisions behind kept folders, apart from storage and the network so a test can
  * hold them: when a file that failed is tried again, what a failure means for the
@@ -7,7 +10,9 @@ package com.hushos.app.data.drive
  */
 
 /* A file in a kept folder that couldn't be kept: why, how often, and when it is tried next. */
-data class KeepFailure(val fileId: String, val folderId: String, val name: String, val reason: String, val attempts: Int, val nextAt: Long)
+data class KeepFailure(val fileId: String, val folderId: String, val name: String, val reason: String, val attempts: Int, val nextAt: Long,
+    /* Whose it is, as the kept folder's record says (Offline.Key). */
+    val workspaceId: String? = null, val groupId: String? = null)
 
 object KeepRules {
     /* The first wait after a failure, doubling each time up to `LONGEST`. */
@@ -29,11 +34,13 @@ object KeepRules {
 
     /*
      * What a file's error means for the folder's job. No network or no session fails the
-     * whole job (WorkManager tries it again with its own backoff); anything else belongs to
-     * that file, and the rest of the folder is kept.
+     * whole job (WorkManager tries it again with its own backoff), and so does a family folder
+     * let go of meanwhile (FamilyFailure: a removal, a refusal), where every other file would
+     * fail the same way; anything else belongs to that file, and the rest of the folder is kept.
      */
     fun failsTheJob(error: Exception): Boolean =
-        error is Unreachable || error is NotAuthenticated || error is kotlin.coroutines.cancellation.CancellationException
+        error is Unreachable || error is NotAuthenticated || error is SessionEnded || error is FamilyFailure ||
+            error is kotlin.coroutines.cancellation.CancellationException
 
     /* The folder row's line when some of its files couldn't be kept. */
     fun folderLine(failures: Int): String? = when (failures) {
@@ -45,8 +52,9 @@ object KeepRules {
     /*
      * Kept folders whose share stopped: a folder kept out of a share whose root is no longer
      * among the shares this account receives. Only a list the server just sent counts;
-     * an unreachable server proves nothing and removes nothing.
+     * an unreachable server proves nothing and removes nothing. A family's goes with its family
+     * (FamilySync), whatever the shares say.
      */
     fun unshared(kept: List<Offline.Folder>, receivedRoots: Set<String>): List<Offline.Folder> =
-        kept.filter { it.shareRoot != null && it.shareRoot !in receivedRoots }
+        kept.filter { it.family == null && it.shareRoot != null && it.shareRoot !in receivedRoots }
 }

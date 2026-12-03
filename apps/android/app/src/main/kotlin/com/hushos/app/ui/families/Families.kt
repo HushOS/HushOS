@@ -244,7 +244,11 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
                                 else "HushOS finishes it on this device the next time it checks the family.")
                         }
                         KeyChanges(model, groupId, name, view)
-                        Folders(view, openFolder, delete = if (manages) { area -> families.askDeleteFolder(groupId, area.workspaceId, area.name ?: "Family folder") } else null,
+                        // What a key change did with the folders' shares and links, for the managers to look over.
+                        if (manages) for ((_, report) in families.carryReports.filterValues { it.first == groupId }) {
+                            Info("Shared outside the family", carryReportLines(report.second))
+                        }
+                        Folders(model, view, openFolder, delete = if (manages) { area -> families.askDeleteFolder(groupId, area.workspaceId, area.name ?: "Family folder") } else null,
                             rename = if (manages) { area, root, name -> families.askRenameFolder(groupId, area.workspaceId, root.id, name) } else null,
                             writable = families::writable, create = if (manages) { { families.askNewFolder(groupId) } } else null)
                         // A manager's: Invite someone, and who waits to be let in (6.8).
@@ -276,6 +280,9 @@ fun FamilyPage(model: DriveViewModel, groupId: String, openFolder: (com.hushos.a
                                 busy = families.roleBusy != null, remove = remove) { _ -> startCheck(ref, standing) }
                         }
                         if (manages) Invitations(model, groupId)
+                        // Sharing from the family's folders: the setting, and a manager's list of what is shared outside it.
+                        SharingSetting(model, groupId, view, manages)
+                        if (manages) SharedOutside(model, groupId, view.rosterDigest)
                         FamilyPlanSection(model, groupId)
                         TechnicalDetailsRow(view)
                         Leaving(model, groupId, me)
@@ -361,6 +368,9 @@ private fun Leaving(model: DriveViewModel, groupId: String, me: String) {
 private fun LeaveDialog(model: DriveViewModel, ask: LeaveAsk, family: String) {
     val alpine = Alpine.colors
     val families = model.families
+    // What this phone keeps of the family goes with it, as sign-out says of everything kept.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val kept = remember(ask.groupId) { com.hushos.app.data.drive.Offline.keepsOf(context, ask.groupId) }
     val alone = families.details[ask.groupId]?.members?.count { it.state == "active" } == 1
     val busy = ask.busy
     val plans = ask.plans
@@ -372,6 +382,7 @@ private fun LeaveDialog(model: DriveViewModel, ask: LeaveAsk, family: String) {
             Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
                 Text(if (alone) "You’re the only one in $family, so leaving ends it. You’ll lose the family folders. Your own files stay yours."
                     else "You’ll lose the family folders. Your own files stay yours.")
+                if (kept) Text("Files from $family kept on this phone are removed.")
                 if (plans.isNotEmpty()) Text(com.hushos.app.data.families.FamilyLapsedPlan.endsWhenYouLeave(family, plans))
                 error?.let { Text(it, color = alpine.danger) }
             }
@@ -632,7 +643,7 @@ private fun MemberRow(name: String, email: String?, userId: String, roles: Strin
 
 /* The family's folders: each opens as the Files list, read only; one that didn't open says why, as the web's row. */
 @Composable
-private fun Folders(view: FamilyView, open: (com.hushos.app.data.drive.NodeView) -> Unit, delete: ((com.hushos.app.data.families.FamilyArea) -> Unit)? = null,
+private fun Folders(model: DriveViewModel, view: FamilyView, open: (com.hushos.app.data.drive.NodeView) -> Unit, delete: ((com.hushos.app.data.families.FamilyArea) -> Unit)? = null,
     rename: ((com.hushos.app.data.families.FamilyArea, com.hushos.app.data.drive.NodeView, String) -> Unit)? = null,
     writable: (String) -> Boolean = { false }, create: (() -> Unit)? = null) {
     val alpine = Alpine.colors
@@ -651,16 +662,22 @@ private fun Folders(view: FamilyView, open: (com.hushos.app.data.drive.NodeView)
                 Text(area.name ?: "Family folder", style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 area.line?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 2) }
             }
-            // A manager's: the folder's menu, with Delete family folder (the web's family space row).
-            if (delete != null) Box {
+            // The folder's menu: the whole folder on this phone, and for a manager its name and Delete family folder (the
+            // web's family space row).
+            val top = root?.let { model.itemIn(area.workspaceId, it.id) }
+            if (delete != null || top != null) Box {
                 var menu by remember { mutableStateOf(false) }
-                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More for ${area.name ?: "Family folder"}", tint = alpine.inkMuted) }
+                val called = area.name ?: "Family folder"
+                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More for $called", tint = alpine.inkMuted) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
-                    // Only one whose top folder opened here, and that can be written here, has a name to change.
-                    val name = area.name
-                    // Writable by the family as last accepted here, never the read-only page shown while a sync gets no answer.
-                    if (rename != null && root != null && name != null && writable(area.workspaceId)) DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; rename(area, root, name) })
-                    DropdownMenuItem(text = { Text("Delete family folder", color = alpine.danger) }, onClick = { menu = false; delete(area) })
+                    if (top != null) KeepFolderItem(model, top, called) { menu = false }
+                    if (delete != null) {
+                        // Only one whose top folder opened here, and that can be written here, has a name to change.
+                        val name = area.name
+                        // Writable by the family as last accepted here, never the read-only page shown while a sync gets no answer.
+                        if (rename != null && root != null && name != null && writable(area.workspaceId)) DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; rename(area, root, name) })
+                        DropdownMenuItem(text = { Text("Delete family folder", color = alpine.danger) }, onClick = { menu = false; delete(area) })
+                    }
                 }
             } else if (root != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = alpine.inkMuted)
         }
@@ -670,6 +687,21 @@ private fun Folders(view: FamilyView, open: (com.hushos.app.data.drive.NodeView)
         .padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.CreateNewFolder, null, tint = alpine.primary) }
         Text("New family folder", style = MaterialTheme.typography.bodyLarge, color = alpine.primary, modifier = Modifier.padding(start = AlpineSpace.S4))
+    }
+}
+
+/* Keep on this phone for a whole family folder, as any folder's sheet offers it (ItemActions). */
+@Composable
+private fun KeepFolderItem(model: DriveViewModel, top: com.hushos.app.data.vault.Opened, name: String, close: () -> Unit) {
+    val state by model.state.collectAsStateWithLifecycle()
+    if (!com.hushos.app.ui.drive.capabilitiesOf(model, state, top).keepOffline) return
+    when {
+        (state.queued + state.transfers).any { it.kind == "keep" && it.node == top.id && !it.done } ->
+            DropdownMenuItem(text = { Text("Keeping on this phone…") }, enabled = false, onClick = {})
+        state.keptFolders.any(model.keepKey(top)::names) -> DropdownMenuItem(text = { Text("Remove from this phone") }, onClick = {
+            close(); model.setKeptDownloaded(top, false); model.notify("Removed “$name” from this phone. It’s still in HushOS.")
+        })
+        else -> DropdownMenuItem(text = { Text("Keep on this phone") }, onClick = { close(); model.setKeptDownloaded(top, true) })
     }
 }
 

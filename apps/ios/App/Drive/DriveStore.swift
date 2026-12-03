@@ -42,24 +42,35 @@ final class DriveStore {
     var recents: [Opened] = []
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     var latest: [Opened] = []
-    var trash: [(item: Opened, parentTrashed: Bool)] = []
-    /* Trash rows being restored or deleted, and the whole trash being emptied: each shows it is under way. */
-    var trashWorking: Set<String> = []
-    var emptyingTrash = false
-    /* Empty Trash going row by row: "4 of 12". */
-    var emptying: (done: Int, total: Int)?
-    /* The folder each trashed item was in, by parent id, so its row and sheet can say "Was in Work". */
-    var trashFolders: [String: String] = [:]
-    /* A batch restore where some came back and some didn't: stays on screen until dismissed or retried. */
-    var restoreProblem: RestoreProblem?
+    /*
+     * The Trash, one for My files and one for the folders of the family this person is in (TrashPlace), each with its
+     * rows and what is under way in it. A family's goes with its family (`clearFamily`, `resetFamilies`).
+     */
+    var trashes: [TrashPlace: TrashState] = [:]
+    /* My files' rows, for Account's line about them. */
+    var trash: [TrashRow] { trashes[.mine]?.list.rows ?? [] }
+
+    struct TrashState {
+        var list = TrashList()
+        /* Whether it was ever read, and why the last read of it failed: never shown as empty before either. */
+        var loaded = false
+        var problem: String?
+        /* Rows being restored or deleted, and the whole Trash being emptied ("4 of 12"): each shows it is under way. */
+        var working: Set<String> = []
+        var emptying: (done: Int, total: Int)?
+        /* A batch restore where some came back and some didn't: stays on screen until dismissed or retried. */
+        var restoreProblem: RestoreProblem?
+
+        mutating func drop(_ ids: Set<String>) { list.rows.removeAll { ids.contains($0.id) } }
+    }
 
     struct RestoreProblem {
         let restored: Int
         let total: Int
         /* What didn't come back, and why in a few words. */
-        let failed: [(entry: (item: Opened, parentTrashed: Bool), reason: String)]
-        /* What came back to Files instead of its folder, and that folder's name. */
-        let moved: [(item: Opened, folder: String?)]
+        let failed: [(row: TrashRow, reason: String)]
+        /* What came back to the top of its place instead of its folder: that folder's name, and the top's. */
+        let moved: [(item: Opened, folder: String?, top: String)]
     }
     /* A decrypted thumbnail and the version it is of: a replaced file's row shows its new picture, never the last one's. */
     struct Thumbnail: Equatable {
@@ -402,6 +413,10 @@ final class DriveStore {
     var familyWalks: [String: FamilyWalkShown] = [:]
     /* The folders a walk runs in now, and when each run may be tried again after one stopped. */
     @ObservationIgnored var walking: Set<String> = []
+    /* Each family folder's grants (GET /workspaces/:id/grants), by workspace: what its list says of who can open an item. */
+    var familyGrants: [String: WorkspaceGrants] = [:]
+    /* What each family check asks for, one pass per family at a time (startRekeys). */
+    @ObservationIgnored let familyPasses = FamilyPasses()
     @ObservationIgnored var walkEnded: [String: (attempts: Int, until: Date)] = [:]
     /* Moved as every showing of a family's check finishes (its folders listed again), whatever it found: what a family page reads its labels again on. */
     var familyRefreshed: [String: Int] = [:]
@@ -1003,6 +1018,11 @@ final class DriveStore {
      * "Anyone with the link" (the one warm signal, which wins), "Sam can edit", "Sam, Priya and Erik".
      */
     func accessLine(for item: Opened) -> (text: String, link: String?)? {
+        // A family folder's item: its own grants, from the family's grants (any member reads them), said as My files says them.
+        if isFamily(item) {
+            guard capabilities(of: item).whoCanOpen, let grants = familyGrants[item.node.workspaceId.lowercased()] else { return nil }
+            return grants.line(for: item.id)
+        }
         guard isOwn(item), let entry = sharing[item.id], !entry.people.isEmpty || entry.links > 0 else { return nil }
         if entry.links > 0 { return ("", "Anyone with the link") }
         if entry.people.count == 1, let one = entry.people.first {
@@ -1054,8 +1074,9 @@ final class DriveStore {
     private func refreshKept(_ touched: Set<String>) {
         // A file kept with its folder comes down with the folder's sync, never here too: both at once fetched it twice.
         let folders = Set(Offline.keptFolders().map(\.id))
+        // A family's follow their own folder's feed (followFamilyKept), not this drive's.
         let kept = Offline.entries().filter { entry in
-            touched.contains(entry.id) && !refreshingKept.contains(entry.id) && !(entry.folderId.map(folders.contains) ?? false)
+            entry.groupId == nil && touched.contains(entry.id) && !refreshingKept.contains(entry.id) && !(entry.folderId.map(folders.contains) ?? false)
         }
         guard !kept.isEmpty else { return }
         let ids = Set(kept.map(\.id))
@@ -1082,11 +1103,12 @@ final class DriveStore {
      * left. This drive's feed says when its folders change; a share's folders don't appear in
      * it, so they are listed again only when asked (`includingShares`).
      */
+    /* A family's kept folders follow their own feeds (followFamilyKept). */
     private func refreshKeptFolders(includingShares: Bool = false) {
-        for folder in Offline.keptFolders() where !keepingFolders.contains(folder.id) {
+        for folder in Offline.keptFolders() where folder.groupId == nil && !keepingFolders.contains(folder.keptID) {
             let own = myWorkspace == nil || folder.workspaceId == myWorkspace
             guard own || includingShares else { continue }
-            Task { await fetchKeptFolder(folder.id, name: folder.name) }
+            Task { await fetchKeptFolder(folder) }
         }
     }
 
@@ -1149,6 +1171,9 @@ final class DriveStore {
             // A family folder's refusal is said in the families' words, never the generic failure.
             if isFamilyFolder(id) {
                 if case DriveAPIError.transport = error {
+                    // Offline: as its feed last had it (a kept folder opens so), each file not on this phone dimmed.
+                    let held = familyIndexed.values.filter { $0.node.parentId?.lowercased() == id.lowercased() }
+                    if folders[id] == nil, !held.isEmpty { folders[id] = held.sorted(by: Opened.byName) }
                     if folders[id] == nil { folderProblems[id] = .notOnPhone }
                 } else if !isSessionEnd(error) {
                     folderProblems[id] = .family(FamilyWords.error(error))
@@ -1314,32 +1339,87 @@ final class DriveStore {
         recents = loaded.rows
     }
 
-    func refreshTrash() async {
+    /*
+     * A Trash read again: My files' from the catalogue, the family's from each of its folders that opened here, every one
+     * asked. It shows only in the session it was asked in and while the family stands as it did then (a clear meanwhile
+     * keeps it out), and never over a later read.
+     */
+    func refreshTrash(_ place: TrashPlace = .mine) async {
+        guard let session = beginSession() else { return }
+        let mark = familyListings.mark(place.groupId)
+        let ticket = listingOrder.begin()
+        func stands() -> Bool { current(session) && familyListings.admits(mark, states: familyStates) && listingOrder.admits(ticket, of: "trash:\(place)") }
         do {
-            let list = try await vault.trash()
-            var names: [String: String] = [:]
-            for parent in Set(list.compactMap(\.item.node.parentId)) {
-                if parent == rootId { names[parent] = "Files" } else if let folder = await vault.item(parent) { names[parent] = folder.name }
+            let list: TrashList
+            if let groupId = place.groupId {
+                guard let view = familyShown[groupId] else {
+                    // Not accepted on this phone now (a fork, keys not checked): said, never shown as an empty Trash.
+                    if let state = familyStates[groupId], current(session) { trashes[place, default: TrashState()].problem = familyProblem(state) }
+                    return
+                }
+                var lists = [TrashList(unopened: view.areas.contains { !$0.openable })]
+                for area in view.areas where area.openable {
+                    let workspace = area.workspaceId
+                    guard let read = try await inSession(session, { try await $0.trashList(inFamily: workspace) }) else { return }
+                    lists.append(read)
+                }
+                list = .joined(lists)
+            } else {
+                guard let read = try await inSession(session, { try await $0.trashList() }) else { return }
+                list = read
             }
-            trashFolders = names
-            trash = list
+            guard stands() else { return }
+            trashes[place, default: TrashState()].list = list
+            trashes[place, default: TrashState()].loaded = true
+            trashes[place, default: TrashState()].problem = nil
         } catch {
-            report(error)
+            guard stands(), !ErrorWords.isCancellation(error), !staleRefusal(error) else { return }
+            // Rows already shown stay, and the failure is said as any is; with nothing to show, the place says why.
+            if trashes[place]?.loaded != true, !isSessionEnd(error) { trashes[place, default: TrashState()].problem = FamilyWords.error(error) } else { report(error) }
         }
     }
 
-    /* "Work", or "Files" at the top; nil when the folder is not known here. */
-    func wasIn(_ item: Opened) -> String? { item.node.parentId.flatMap { trashFolders[$0] } }
+    private func familyProblem(_ state: FamilyState) -> String {
+        if case .failed(let words) = state { return words }
+        return FamilyWords.openAgain
+    }
+
+    /* The family whose folders' Trash is beside My files': the one this person is in (the web's activeFamily). */
+    var trashFamily: GroupSummary? { familyList?.first { $0.kind == "family" && $0.state == "active" } }
+
+    /* Why a row can't be restored or deleted here (FolderCapabilities.restore, docs/folder-capabilities.md); nil when it can. */
+    func trashRefused(_ row: TrashRow) -> TrashRefused? {
+        // What My files' Trash lists is this account's own, whatever of its drive has loaded.
+        guard isFamily(row.item) else { return FolderCapabilities(.mine).restore ? nil : .readOnly }
+        if capabilities(of: row.item).restore { return nil }
+        let workspace = row.item.node.workspaceId.lowercased()
+        let area = familyAreaGroups[workspace].flatMap { familyShown[$0] }?.areas.first { $0.workspaceId.lowercased() == workspace }
+        return area?.write == .keysChanged ? .keysChanged : .readOnly
+    }
+
+    /* The top of the place a row is in, where it goes while its own folder is in the Trash: Files, or its family folder. */
+    func trashTop(_ row: TrashRow) -> (id: String?, name: String) {
+        guard isFamily(row.item) else { return (nil, "Files") }
+        let workspace = row.item.node.workspaceId.lowercased()
+        let shown = familyAreaGroups[workspace].flatMap { familyShown[$0] }?.areas.first { $0.workspaceId.lowercased() == workspace }
+        return (familyWritableArea(workspace: workspace)?.root?.id, shown?.name ?? row.above.last?.name ?? "Family folder")
+    }
+
+    /* "Work", or the top's own name ("Files", "Family"); nil when the folder is not known here. */
+    func wasIn(_ row: TrashRow) -> String? {
+        let atTop = isFamily(row.item) ? row.above.count == 1 : row.item.node.parentId == rootId
+        return atTop ? trashTop(row).name : row.above.first?.name
+    }
 
     /* "Was in Work · Trashed today": where it was and when it went, so Restore isn't a guess (Android's words). */
-    func trashLine(_ item: Opened) -> String {
-        let trashed = parseDate(item.node.trashedAt).map { date -> String in
+    func trashLine(_ row: TrashRow) -> String {
+        let trashed = parseDate(row.item.node.trashedAt).map { date -> String in
             let calendar = Calendar.current
             if calendar.isDateInToday(date) { return "today" }
             if calendar.isDateInYesterday(date) { return "yesterday" }
             return changedLabel(date) ?? ""
         }
-        return [wasIn(item).map { "Was in \($0)" }, trashed.map { "Trashed \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        return [wasIn(row).map { "Was in \($0)" }, trashed.map { "Trashed \($0)" }].compactMap { $0 }.joined(separator: " · ")
     }
 
     /* Every item this session has opened, for search across folders. */
@@ -1495,6 +1575,7 @@ final class DriveStore {
                     if ok {
                         recents.removeAll { $0.id == item.id }
                         latest.removeAll { $0.id == item.id }
+                        dropKeptCopy(movedAway: item)
                     }
                     // Refreshed even after a failure: a folder that stopped partway left some of its files at the destination.
                     if let from = item.node.parentId {
@@ -1527,16 +1608,21 @@ final class DriveStore {
     }
 
     /* Files being kept downloaded from a share, fetched in the foreground; the queue tracks its own. */
-    private var keeping: Set<String> = []
+    private var keeping: Set<Offline.KeptID> = []
     /* Folders whose files are coming down right now. */
-    private var keepingFolders: Set<String> = []
+    private var keepingFolders: Set<Offline.KeptID> = []
+
+    /* An item as what is kept names it: by its family, workspace and id (Offline.KeptID). */
+    func keptID(_ item: Opened) -> Offline.KeptID { Offline.KeptID(item, family: familyPlace(of: item)?.groupId) }
+
+    func isKept(_ item: Opened) -> Bool { Offline.isKept(keptID(item)) }
 
     /* Whether this item is on the phone: a kept file, or a kept folder (its row carries the same mark). */
     func isOnPhone(_ item: Opened) -> Bool {
         _ = offlineVersion
         // A subfolder of a kept folder is kept with it, and says so.
-        if item.isFolder { return Offline.isFolderKept(item.id) || keptFolderAbove(item) != nil }
-        return Offline.isKept(item.id)
+        if item.isFolder { return Offline.isFolderKept(keptID(item)) || keptFolderAbove(item) != nil }
+        return isKept(item)
     }
 
     /* The kept folder a file comes with, which alone can take it off the phone. */
@@ -1551,40 +1637,64 @@ final class DriveStore {
      * later comes down on sync and what leaves it goes.
      */
     func keepFolder(_ folder: Opened) async {
-        Offline.rememberFolder(folder)
+        let family = familyPlace(of: folder)?.groupId
+        guard await Offline.apart({ Offline.rememberFolder(folder, family: family) }), let kept = Offline.keptFolder(keptID(folder)) else {
+            notify(TransferWords.keep)
+            return
+        }
         offlineVersion += 1
-        await fetchKeptFolder(folder.id, name: folder.name)
+        await fetchKeptFolder(kept)
         signalFiles(folder: folder.id)
     }
 
-    /* Remove from this phone, for a folder: every file kept with it goes; files kept on their own stay. */
-    func removeKeptFolder(_ id: String) {
-        BackgroundTransfers.shared.cancelFolder(id)
-        Offline.forgetFolder(id)
+    /* Remove from this phone, for a folder: every file kept with it goes; files kept on their own stay. Said once it is done. */
+    func removeKeptFolder(_ at: Offline.KeptID, name: String) {
+        BackgroundTransfers.shared.cancelFolder(at)
+        Task {
+            let gone = await Offline.apart { Offline.forgetFolder(at) }
+            offlineVersion += 1
+            signalFiles(folder: at.id)
+            notify(gone ? "Removed “\(name)” from this phone. It’s still in HushOS." : ErrorWords.generic)
+        }
+    }
+
+    /* Remove from this phone, for one file: a newer version on its way stops too. */
+    func removeKept(_ at: Offline.KeptID, in folder: String?) async {
+        await BackgroundTransfers.shared.cancelKeep(at)
+        let gone = await Offline.apart { Offline.forget(at) }
         offlineVersion += 1
-        signalFiles(folder: id)
+        signalFiles(folder: folder)
+        notify(gone ? "Removed from this phone. It’s still in HushOS." : ErrorWords.generic)
     }
 
     /* Brings a kept folder's files in line with the folder: what is missing or replaced comes down, what left it goes. */
-    private func fetchKeptFolder(_ id: String, name: String) async {
-        guard !keepingFolders.contains(id) else { return }
-        guard let kept = Offline.keptFolders().first(where: { $0.id == id }) else { return }
+    private func fetchKeptFolder(_ asked: Offline.KeptFolder) async {
+        let at = asked.keptID
+        guard !keepingFolders.contains(at), let kept = Offline.keptFolder(at) else { return }
+        let (id, name) = (kept.id, kept.name)
+        if let groupId = kept.groupId {
+            keepingFolders.insert(at)
+            offlineVersion += 1
+            defer { keepingFolders.remove(at); offlineVersion += 1 }
+            await followFamilyKept(groupId, pulling: true)
+            return
+        }
         let own = myWorkspace == nil || kept.workspaceId == myWorkspace
-        keepingFolders.insert(id)
+        keepingFolders.insert(at)
         offlineVersion += 1
-        defer { keepingFolders.remove(id); offlineVersion += 1 }
+        defer { keepingFolders.remove(at); offlineVersion += 1 }
         if !own {
             // A share's folder lists through the share: its root must be open, and the folder found in that workspace.
             if !mountsLoaded { await refreshMounts() }
             await vault.hint(workspace: kept.workspaceId, for: id)
         }
         // In the Trash, or gone from the drive: nothing left to keep.
-        if let folder = await vault.item(id), folder.node.trashedAt != nil { Offline.forgetFolder(id); return }
+        if let folder = await vault.item(id), folder.node.trashedAt != nil { await Offline.apart { _ = Offline.forgetFolder(at) }; return }
         let files: [Opened]
         do {
             files = try await vault.filesUnder(id)
         } catch DriveAPIError.notFound {
-            Offline.forgetFolder(id)
+            await Offline.apart { _ = Offline.forgetFolder(at) }
             return
         } catch {
             // Offline: the copies already here stay; the next sync tries again.
@@ -1592,13 +1702,19 @@ final class DriveStore {
             return
         }
         let wanted = Set(files.map(\.id))
-        for entry in Offline.entries(keptWith: id) where !wanted.contains(entry.id) { Offline.forget(entry.id) }
-        for failure in Offline.keepFailures(in: id) where !wanted.contains(failure.fileId) { Offline.clearKeepFailure(failure.fileId) }
+        let left = Offline.entries(of: kept).filter { !wanted.contains($0.id) }.map(\.keptID)
+        let unkept = Offline.keepFailures(in: at).filter { !wanted.contains($0.fileId) }.map(\.fileId)
+        if !left.isEmpty || !unkept.isEmpty {
+            await Offline.apart {
+                for entry in left { Offline.forget(entry) }
+                for file in unkept { Offline.clearKeepFailure(Offline.KeptID(id: file, workspaceId: at.workspaceId)) }
+            }
+        }
         var missing: [Opened] = []
         for file in files {
             // One that failed waits its turn (half a minute, doubling to an hour) instead of failing every sync.
-            guard Offline.isKeepDue(file.id) else { continue }
-            if !Offline.isKept(file.id) { missing.append(file); continue }
+            guard Offline.isKeepDue(keptID(file)) else { continue }
+            if !isKept(file) { missing.append(file); continue }
             if await vault.keptVersionMissing(file.id) { missing.append(file) }
         }
         guard !missing.isEmpty else { return }
@@ -1629,24 +1745,64 @@ final class DriveStore {
             if !ok {
                 if offline { break }
                 // The rest of the folder stays kept; this file waits and says why.
-                Offline.recordKeepFailure(file.id, folder: id, reason: why)
+                let (failed, reason) = (keptID(file), why)
+                await Offline.apart { _ = Offline.recordKeepFailure(failed, folder: id, reason: reason) }
                 failures += 1
             }
         }
         finish(ticket, failed: failures > 0, message: failures == 0 ? nil : failures == 1 ? "1 file couldn’t be kept" : "\(failures) files couldn’t be kept")
     }
 
+    /* The family and family folder an item is in, as a keep records them; nil for one that is in none. */
+    func familyPlace(of item: Opened) -> FamilyUpload.Family? {
+        familyAreaGroups[item.node.workspaceId.lowercased()].map { FamilyUpload.Family(groupId: $0, workspaceId: item.node.workspaceId) }
+    }
+
+    /*
+     * What is kept from a family brought in line with its folders' feeds (HushOSKit's followKept), and
+     * what is missing or replaced handed to the queue, each kept folder's files as its one row. After
+     * every look at the family folders (indexFamilies); `pulling` when a folder was just chosen.
+     */
+    func followFamilyKept(_ groupId: String, pulling: Bool = false, session: Session? = nil) async {
+        guard Offline.keeps(family: groupId), let session = session ?? beginSession(),
+              let look = (try? await inFamily(session, { await $0.followKept(groupId, pulling: pulling) })) ?? nil, current(session) else { return }
+        if look.changed { offlineVersion += 1 }
+        for item in look.fetch.filter({ $0.folder == nil }).map(\.item) { BackgroundTransfers.shared.keep(item, family: familyPlace(of: item)) }
+        for (id, files) in Dictionary(grouping: look.fetch.filter { $0.folder != nil }, by: { $0.folder!.id }) {
+            guard let first = files.first, let folder = first.folder else { continue }
+            BackgroundTransfers.shared.keep(files.map(\.item), folder: id, named: folder.name, family: familyPlace(of: first.item))
+        }
+    }
+
+    /*
+     * What was removed from this phone because this account is no longer in a family, said once,
+     * whichever process found it out (the Files extension may have, or the check that runs while the
+     * app is closed): kept until HushOS is in front to say it. A removal that couldn't have the lock or
+     * the disk when it was noted is finished first: here, so every half minute while HushOS is in front.
+     */
+    func sayFamilyRemovals() {
+        guard UIApplication.shared.applicationState == .active else { return }
+        Task { [vault] in
+            await vault.finishKeptRemovals()
+            let removals = await Offline.apart { Offline.takeRemovals() }
+            guard !removals.isEmpty else { return }
+            offlineVersion += 1
+            notify(removals.map(\.words).joined(separator: " "), important: true)
+        }
+    }
+
     /* Retry, from a file of a kept folder that couldn't be kept: it goes again now. */
     func retryKeep(_ item: Opened) async {
-        Offline.clearKeepFailure(item.id)
+        let at = keptID(item)
+        await Offline.apart { Offline.clearKeepFailure(at) }
         offlineVersion += 1
-        if let folder = keptFolderAbove(item) { await fetchKeptFolder(folder.id, name: folder.name) }
+        if let folder = keptFolderAbove(item) { await fetchKeptFolder(folder) }
     }
 
     /* Why a file of a kept folder couldn't be kept, while it waits to be tried again. */
     func keepFailure(_ item: Opened) -> Offline.KeepFailure? {
         _ = offlineVersion
-        return Offline.keepFailures()[item.id]
+        return Offline.keepFailure(keptID(item))
     }
 
     /* The kept folder this item sits in, at any depth; nil when none above it is kept. */
@@ -1654,11 +1810,12 @@ final class DriveStore {
         _ = offlineVersion
         let kept = Offline.keptFolders()
         guard !kept.isEmpty else { return nil }
-        if let entry = Offline.keptBy(item.id) { return entry }
+        let at = keptID(item)
+        if let folder = Offline.keptBy(at) { return folder }
         var cursor = item.node.parentId
         var steps = 0
         while let id = cursor, steps < 256 {
-            if let folder = kept.first(where: { $0.id == id }) { return folder }
+            if let folder = kept.first(where: { $0.keptID == Offline.KeptID(id: id, workspaceId: at.workspaceId, family: at.groupId) }) { return folder }
             cursor = known(id)?.node.parentId
             steps += 1
         }
@@ -1666,20 +1823,38 @@ final class DriveStore {
     }
 
     /*
+     * Moved between My files and a family folder, or two families' (`Vault.relocate`): what is at the
+     * destination is a new item, so the copy kept of the old one goes now rather than at the next look.
+     */
+    private func dropKeptCopy(movedAway item: Opened) {
+        let at = keptID(item)
+        guard item.isFolder ? Offline.isFolderKept(at) : Offline.isKept(at) else { return }
+        if item.isFolder { BackgroundTransfers.shared.cancelFolder(at) }
+        Task {
+            if !item.isFolder { await BackgroundTransfers.shared.cancelKeep(at) }
+            await Offline.apart { _ = item.isFolder ? Offline.forgetFolder(at) : Offline.forget(at) }
+            offlineVersion += 1
+        }
+    }
+
+    /*
      * Kept folders now rather than at the next tick: when the app comes to the front, on pull
      * to refresh. Shares are asked again first, so a stopped one takes its copies with it.
      */
     func syncKeptNow() async {
-        guard !Offline.keptFolders().isEmpty || Offline.entries().contains(where: { $0.workspaceId != nil && $0.workspaceId != myWorkspace }) else { return }
+        sayFamilyRemovals()
+        guard Offline.keptFolders().contains(where: { $0.groupId == nil })
+                || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace }) else { return }
         await refreshMounts()
-        dropUnshared()
+        await dropUnshared()
         refreshKeptFolders(includingShares: true)
     }
 
     /* Copies kept from shares that are no longer shared with this account go, and the notice says so. */
-    private func dropUnshared() {
+    private func dropUnshared() async {
         guard mountsLoaded, mountsError == nil, let own = myWorkspace else { return }
-        let removed = Offline.forgetUnshared(own: own, shared: Set(mounts.map(\.share.workspaceId)))
+        let shared = Set(mounts.map(\.share.workspaceId))
+        let removed = await Offline.apart { Offline.forgetUnshared(own: own, shared: shared) }
         guard !removed.isEmpty else { return }
         offlineVersion += 1
         notify(removed.count == 1
@@ -1693,32 +1868,36 @@ final class DriveStore {
      * observes, so this reads `offlineVersion` to redraw a menu when the list changes.
      */
     enum KeptState { case none, fetching(queued: UUID?), kept }
-    func keptState(_ id: String) -> KeptState {
+    func keptState(_ at: Offline.KeptID) -> KeptState {
         _ = offlineVersion
-        if keepingFolders.contains(id) || BackgroundTransfers.shared.keepingFolder(id) { return .fetching(queued: nil) }
-        if Offline.isFolderKept(id) { return .kept }
-        if let record = BackgroundTransfers.shared.records.first(where: { $0.kind == .keep && $0.nodeId == id && $0.state != .done && $0.state != .failed }) {
+        if keepingFolders.contains(at) || BackgroundTransfers.shared.keepingFolder(at) { return .fetching(queued: nil) }
+        if Offline.isFolderKept(at) { return .kept }
+        if let record = BackgroundTransfers.shared.records.first(where: { $0.keeps(at) && $0.state != .done && $0.state != .failed }) {
             return .fetching(queued: record.id)
         }
-        if keeping.contains(id) { return .fetching(queued: nil) }
-        return Offline.isKept(id) ? .kept : .none
+        if keeping.contains(at) { return .fetching(queued: nil) }
+        return Offline.isKept(at) ? .kept : .none
     }
 
     /* Keep downloaded on or off: the local copy comes or goes, and Files follows through the extension. */
     func setKeptDownloaded(_ item: Opened, _ keep: Bool) async {
-        if keep, let parent = item.node.parentId, await ownDrive(parent) {
+        if keep, let family = familyPlace(of: item) {
+            // Queued too, and fetched through its family alone (FamilyKeeps).
+            BackgroundTransfers.shared.keep(item, family: family)
+        } else if keep, let parent = item.node.parentId, await ownDrive(parent) {
             // Queued like an upload: fetched by iOS, whether or not the app is open.
             BackgroundTransfers.shared.keep(item)
         } else if keep {
-            guard !keeping.contains(item.id) else { return }
-            keeping.insert(item.id)
-            defer { keeping.remove(item.id) }
+            let at = keptID(item)
+            guard !keeping.contains(at) else { return }
+            keeping.insert(at)
+            defer { keeping.remove(at) }
             let ticket = begin(.keep, item.name)
             var why: String?
             let ok = await perform(in: nil, failed: { why = $0 }) { try await vault.keepDownloaded(item) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
             finish(ticket, failed: !ok, message: why)
         } else {
-            Offline.forget(item.id)
+            return await removeKept(keptID(item), in: item.node.parentId)
         }
         offlineVersion += 1
         signalFiles(folder: item.node.parentId)
@@ -1776,12 +1955,15 @@ final class DriveStore {
     /* Revokes a share and, as the web does, rotates the subtree so the old key opens nothing new. */
     func revokeAndRotate(_ share: ShareView, for item: Opened) async throws {
         try await vault.revokeShare(share, for: item)
+        // A family folder's keys change only by the family's key change: ending a share there replaces no key (design 4).
+        if isFamily(item) { return }
         try await rotateAfterRevoke(item)
     }
 
     /* Turns a link off and rotates the same way: whoever kept the link's key opens nothing changed after. */
     func turnOffLink(_ link: LinkView, for item: Opened) async throws {
         try await vault.revokeLink(link, for: item)
+        if isFamily(item) { return }
         try await rotateAfterRevoke(item)
     }
 
@@ -1930,13 +2112,14 @@ final class DriveStore {
         let outcomes = await vault.restoreMany(items)
         busy = false
         let back = outcomes.compactMap { try? $0.get() }
-        (folders, trash) = TrashBatch.afterUndo(back, folders: folders, trash: trash)
+        folders = TrashBatch.afterUndo(back, folders: folders, trash: []).folders
+        for place in trashes.keys { trashes[place]?.drop(Set(back.map(\.id))) }
         for item in back { catalogue[item.id] = item }
         if !back.isEmpty { catalogueVersion += 1; Task { await settle(Set(back.compactMap(\.node.parentId)), restored: true) } }
         let errors = outcomes.compactMap { outcome -> Error? in if case .failure(let error) = outcome { return error } else { return nil } }
         reportFailures(errors, single: items.count == 1)
         if errors.isEmpty {
-            notify(back.count == 1 ? "Restored “\(back[0].name)”" + (wasIn(back[0]).map { " to \($0)" } ?? "") : "Restored \(back.count) items")
+            notify(back.count == 1 ? "Restored “\(back[0].name)”" + (back[0].node.parentId.flatMap { $0 == rootId ? "Files" : known($0)?.name }.map { " to \($0)" } ?? "") : "Restored \(back.count) items")
         } else if !errors.contains(where: { endsSession($0) }), let problem = TrashBatch.undoProblem(back: back.count, tried: items.count, errors: errors) {
             notify(problem)
         }
@@ -2006,6 +2189,7 @@ final class DriveStore {
                     moved.append(item)
                     recents.removeAll { $0.id == item.id }
                     latest.removeAll { $0.id == item.id }
+                    dropKeptCopy(movedAway: item)
                 }
                 // Refreshed even after a failure: a folder that stopped partway left some of its files at the destination.
                 if let from = item.node.parentId {
@@ -2091,155 +2275,165 @@ final class DriveStore {
 
     func trash(_ item: Opened) async { await trash([item]) }
 
-    func restore(_ item: Opened, parentTrashed: Bool) async {
-        let folder = wasIn(item)
-        let ok = await onTrashRow(item, restores: true) { _ = try await vault.restore(item, parentTrashed: parentTrashed) }
-        if ok, let parent = item.node.parentId, folders[parent] != nil { await refresh(folder: parent) }
-        if ok { notify(parentTrashed ? "Restored “\(item.name)” to Files" : "Restored “\(item.name)”" + (folder.map { " to \($0)" } ?? "")) }
+    /*
+     * One request for a Trash row, through its own workspace's gate in the vault (a family folder's is asked again right
+     * there, whatever the screen offered). Nothing is sent once the session or the row's family is over, and what answers
+     * after that lands nowhere and says nothing.
+     */
+    private func sendTrash(_ row: TrashRow, _ run: TrashRun,
+                           _ work: @escaping @Sendable (Vault, @escaping @Sendable () async -> Bool) async throws -> Void) async -> TrashRuns.Sent {
+        guard stands(run) else { return .stopped }
+        guard mayWrite(row, run) else { return .failed(FamilyWords.openAgain) }
+        let allowed: @Sendable () async -> Bool = { [weak self] in await self?.mayWrite(row, run) ?? false }
+        do {
+            guard try await inSession(run.session, { try await work($0, allowed); return true }) != nil, stands(run) else { return .stopped }
+            signalFiles(folder: row.item.node.parentId)
+            return .done
+        } catch {
+            if !stands(run) || ErrorWords.isCancellation(error) || staleRefusal(error) { return .stopped }
+            if isSessionEnd(error) { report(error); return .stopped }
+            let reason = TrashWords.problem(error) ?? reason(error)
+            if case DriveAPIError.transport = error { offline = true; return .offline(reason) }
+            return .failed(reason)
+        }
     }
 
-    func purge(_ item: Opened) async {
-        _ = await onTrashRow(item) { try await vault.purge(item.id) }
+    /* What a run in a Trash began in: its session, and the family as it stood. */
+    private struct TrashRun {
+        let place: TrashPlace
+        let session: Session
+        let mark: FamilyListings.Mark
+    }
+
+    private func beginTrash(_ place: TrashPlace) -> TrashRun? {
+        beginSession().map { TrashRun(place: place, session: $0, mark: familyListings.mark(place.groupId)) }
+    }
+
+    /*
+     * Whether this run may still write `row`: asked before each request and again as it is sent. `stands` alone keeps rows
+     * on screen through a family check that got no answer; this doesn't write through one.
+     */
+    private func mayWrite(_ row: TrashRow, _ run: TrashRun) -> Bool {
+        let group = familyAreaGroups[row.item.node.workspaceId.lowercased()]
+        return stands(run) && TrashGate.mayWrite(row.item, in: run.place, group: group, own: myWorkspace, state: group.flatMap { familyStates[$0] })
+    }
+
+    private func stands(_ run: TrashRun) -> Bool { current(run.session) && familyListings.admits(run.mark, states: familyStates) }
+
+    /*
+     * After a run: the feed pulled (the catalogue My files' Trash reads from knows it too; without it the list came back as
+     * it was), the folders things went back to read again, and the list itself.
+     */
+    private func settleTrash(_ run: TrashRun, folders changed: Set<String> = [], restored: Bool = false) async {
+        guard stands(run) else { return }
+        await sync(restored: restored, session: run.session)
+        for id in changed where folders[id] != nil {
+            guard stands(run) else { return }
+            await refresh(folder: id, session: run.session)
+        }
+        guard stands(run) else { return }
+        await refreshTrash(run.place)
+    }
+
+    private func sendRestore(_ row: TrashRow, toTop: Bool, _ run: TrashRun) async -> TrashRuns.Sent {
+        let top = trashTop(row).id
+        return await sendTrash(row, run) { _ = try await $0.restore(row.item, parentTrashed: toTop, top: top, from: run.place, allowed: $1) }
+    }
+
+    /* The folders rows went back into: each one's own, or the top of its place. */
+    private func restoredFolders(_ run: TrashRuns.Restored) -> Set<String> {
+        let moved = Set(run.moved.map(\.id))
+        return Set(run.back.compactMap { moved.contains($0.id) ? trashTop($0).id ?? rootId : $0.item.node.parentId })
+    }
+
+    /* Restores one row, or several: one that fails is said in a notice; of several, those that didn't come back stay in the banner. */
+    func restore(_ rows: [TrashRow], in place: TrashPlace) async {
+        let rows = rows.filter { trashes[place]?.working.contains($0.id) != true }
+        guard !rows.isEmpty, let run = beginTrash(place) else { return }
+        trashes[place]?.restoreProblem = nil
+        trashes[place]?.working.formUnion(rows.map(\.id))
+        // Where each was and goes, as it stands now: the rows leave the list as they come back.
+        let folders = Dictionary(rows.map { ($0.id, wasIn($0)) }, uniquingKeysWith: { a, _ in a })
+        let tops = Dictionary(rows.map { ($0.id, trashTop($0).name) }, uniquingKeysWith: { a, _ in a })
+        let result = await TrashRuns.restore(rows, send: { await self.sendRestore($0, toTop: $1, run) }, landed: { row in
+            self.trashes[place]?.working.remove(row.id)
+            self.trashes[place]?.drop([row.id])
+        })
+        trashes[place]?.working.subtract(rows.map(\.id))
+        if result.stopped { return }
+        let moved = result.moved.map { (item: $0.item, folder: folders[$0.id] ?? nil, top: tops[$0.id] ?? "") }
+        // Some didn't come back: a banner that stays, saying which, why and what to do (the board's), not a passing notice.
+        if rows.count == 1, let failure = result.failed.first {
+            notify("Couldn’t restore “\(failure.row.item.name)”. \(failure.reason)")
+        } else if !result.failed.isEmpty {
+            trashes[place]?.restoreProblem = RestoreProblem(restored: result.back.count, total: rows.count, failed: result.failed, moved: moved)
+        } else if let only = rows.first, rows.count == 1 {
+            let to = moved.first?.top ?? folders[only.id] ?? nil
+            notify("Restored “\(only.item.name)”" + (to.map { " to \($0)" } ?? ""))
+        } else {
+            notify(TrashWords.restored(result.back.count, movedTo: moved.map(\.top)))
+        }
+        await settleTrash(run, folders: restoredFolders(result), restored: !result.back.isEmpty)
+    }
+
+    /* Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. */
+    func purge(_ rows: [TrashRow], in place: TrashPlace) async {
+        let rows = rows.filter { trashes[place]?.working.contains($0.id) != true }
+        guard !rows.isEmpty, let run = beginTrash(place) else { return }
+        trashes[place]?.working.formUnion(rows.map(\.id))
+        let result = await TrashRuns.purge(rows, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, allowed: $1) } }, landed: { ids in
+            self.trashes[place]?.working.subtract(ids)
+            self.trashes[place]?.drop(ids)
+        })
+        trashes[place]?.working.subtract(rows.map(\.id))
+        if result.stopped { return }
+        let failed = rows.count - result.gone.count
+        if failed == 0 {
+            notify(rows.count == 1 ? "Deleted “\(rows[0].item.name)” forever" : "\(rows.count) items deleted forever")
+        } else {
+            notify((rows.count == 1 ? "Couldn’t delete “\(rows[0].item.name)”. " : "\(failed) of \(rows.count) couldn’t be deleted. ") + (result.reason ?? "Try again."))
+        }
+        await settleTrash(run)
         await followInfo()
     }
 
     /*
-     * A trash row's action: a spinner on the row while it runs, the row gone the moment
-     * the server agrees, then the feed pulled so the catalogue the trash reads from
-     * knows it too; without the pull the list came back as it was.
+     * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
+     * bar can say "4 of 12" and only the row going spins. In My files the server's batches then take whatever the list
+     * didn't show, until nothing is left or nothing moves; in the family's nothing is asked for that isn't listed here.
      */
-    private func onTrashRow(_ item: Opened, restores: Bool = false, _ action: () async throws -> Void) async -> Bool {
-        guard !trashWorking.contains(item.id) else { return false }
-        trashWorking.insert(item.id)
-        let ok = await perform(in: nil, action)
-        trashWorking.remove(item.id)
-        if ok {
-            trash.removeAll { $0.item.id == item.id }
-            await sync(restored: restores)
-            await refreshTrash()
-        }
-        return ok
-    }
-
-    /* The folders above `item`, nearest first, as far as the catalogue knows them. */
-    private func ancestors(of item: Opened) async -> [Opened] {
-        var chain: [Opened] = []
-        var cursor = item.node.parentId
-        while let id = cursor, chain.count < 256, let parent = await vault.item(id) {
-            chain.append(parent)
-            cursor = parent.node.parentId
-        }
-        return chain
-    }
-
-    /*
-     * Restores several trash rows. Shallowest first, so a folder comes back before
-     * what was trashed inside it; a row whose trashed folders all came back in this
-     * batch goes home, one whose folder is still in the trash goes to the top.
-     */
-    func restoreMany(_ entries: [(item: Opened, parentTrashed: Bool)]) async {
-        var chains: [String: [Opened]] = [:]
-        for entry in entries { chains[entry.item.id] = await ancestors(of: entry.item) }
-        let ordered = entries.sorted { (chains[$0.item.id]?.count ?? 0) < (chains[$1.item.id]?.count ?? 0) }
-        var back: Set<String> = []
-        var failed: [(entry: (item: Opened, parentTrashed: Bool), reason: String)] = []
-        var moved: [(item: Opened, folder: String?)] = []
-        restoreProblem = nil
-        trashWorking.formUnion(entries.map(\.item.id))
-        for entry in ordered {
-            let trashedAbove = (chains[entry.item.id] ?? []).filter { $0.node.trashedAt != nil }
-            let home = trashedAbove.allSatisfy { back.contains($0.id) }
-            var why = ""
-            let ok = await perform(in: nil, failed: { why = $0 }) { _ = try await vault.restore(entry.item, parentTrashed: !home) }
-            trashWorking.remove(entry.item.id)
-            if ok {
-                back.insert(entry.item.id)
-                if !home { moved.append((entry.item, wasIn(entry.item))) }
-                trash.removeAll { $0.item.id == entry.item.id }
-            } else {
-                failed.append((entry, why))
-            }
-        }
-        await sync(restored: !back.isEmpty)
-        await refreshTrash()
-        folders.removeAll()
-        let restored = entries.count - failed.count
-        // Some didn't come back: a banner that stays, saying which, why and what to do (the board's), not a passing notice.
-        if !failed.isEmpty {
-            restoreProblem = RestoreProblem(restored: restored, total: entries.count, failed: failed, moved: moved)
-            return
-        }
-        var text = restored == 1 ? "1 item restored" : "\(restored) items restored"
-        if !moved.isEmpty { text += moved.count == 1 ? ". One went back to Files: its folder is still in the Trash." : ". \(moved.count) went back to Files: their folders are still in the Trash." }
-        notify(text)
-    }
-
-    /* Deletes several trash rows forever; what sits inside a picked folder goes with it, so it is not asked for twice. */
-    func purgeMany(_ entries: [(item: Opened, parentTrashed: Bool)]) async {
-        let picked = Set(entries.map(\.item.id))
-        var inside: Set<String> = []
-        for entry in entries where await ancestors(of: entry.item).contains(where: { picked.contains($0.id) }) { inside.insert(entry.item.id) }
-        let tops = entries.filter { !inside.contains($0.item.id) }
-        var failed = 0
-        trashWorking.formUnion(picked)
-        for entry in tops {
-            let ok = await perform(in: nil, failed: { _ in }) { try await vault.purge(entry.item.id) }
-            trashWorking.remove(entry.item.id)
-            if ok { trash.removeAll { $0.item.id == entry.item.id } } else { failed += 1 }
-        }
-        trashWorking.subtract(picked)
-        await sync()
-        await refreshTrash()
-        notify(failed > 0 ? "\(failed) of \(tops.count) could not be deleted" : entries.count == 1 ? "1 item deleted forever" : "\(entries.count) items deleted forever")
-    }
-
-    /*
-     * Empty Trash: the rows on screen go one at a time (what sits inside a trashed folder goes
-     * with it), so the bar can say "4 of 12" and only the row going spins; then the server's
-     * batches take whatever the list didn't show, until nothing is left or nothing moves.
-     */
-    func emptyTrash() async {
-        guard !emptyingTrash else { return }
-        emptyingTrash = true
-        defer { emptyingTrash = false; emptying = nil }
-        let rows = trash
-        let ids = Set(rows.map(\.item.id))
-        var inside: Set<String> = []
-        for entry in rows where await ancestors(of: entry.item).contains(where: { ids.contains($0.id) }) { inside.insert(entry.item.id) }
-        let tops = rows.filter { !inside.contains($0.item.id) }
-        emptying = (0, tops.count)
-        var failedRows = 0
-        for (index, entry) in tops.enumerated() {
-            trashWorking.insert(entry.item.id)
-            let ok = await perform(in: nil, failed: { _ in }) { try await vault.purge(entry.item.id) }
-            trashWorking.remove(entry.item.id)
-            if ok {
-                var gone: Set<String> = [entry.item.id]
-                for row in trash where inside.contains(row.item.id) {
-                    if await ancestors(of: row.item).contains(where: { $0.id == entry.item.id }) { gone.insert(row.item.id) }
+    func emptyTrash(in place: TrashPlace = .mine) async {
+        guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return }
+        let plan = EmptyTrashPlan(trashes[place]?.list ?? TrashList(), refused: trashRefused)
+        trashes[place, default: TrashState()].emptying = (0, TrashRuns.tops(plan.going).count)
+        defer { trashes[place]?.emptying = nil }
+        let result = await TrashRuns.purge(plan.going, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, allowed: $1) } }, starting: { row, done, total in
+            self.trashes[place]?.working = [row.id]
+            self.trashes[place]?.emptying = (done, total)
+        }, landed: { self.trashes[place]?.drop($0) })
+        trashes[place]?.working = []
+        if result.stopped { return }
+        var left = result.gone.count < plan.going.count
+        if place == .mine, !left {
+            left = true
+            let here: @Sendable () async -> Bool = { [weak self] in await self?.stands(run) ?? false }
+            do {
+                while let step = try await inSession(run.session, { try await $0.emptyTrash(allowed: here) }) {
+                    left = step.remaining > 0
+                    if !left || step.purged == 0 { break }
                 }
-                trash.removeAll { gone.contains($0.item.id) }
-            } else {
-                failedRows += 1
-                if offline { break }
+            } catch {
+                report(error)
             }
-            emptying = (index + 1, tops.count)
         }
-        var last: EmptyTrashResult?
-        while failedRows == 0 {
-            var step: EmptyTrashResult?
-            guard await perform(in: nil, { step = try await vault.emptyTrash() }), let step else { break }
-            last = step
-            if step.remaining == 0 || step.purged == 0 { break }
-        }
-        if last?.remaining == 0 { trash = [] }
-        await sync()
-        await refreshTrash()
-        // Android's words: done, or what is left and what to do; offline, the offline line already says why.
-        if failedRows == 0 && last?.remaining == 0 {
-            notify("Trash emptied")
-        } else if !offline && !trash.isEmpty {
-            notify("Some items are still in the Trash. Try Empty Trash again.")
+        guard stands(run) else { return }
+        await settleTrash(run)
+        guard stands(run) else { return }
+        // Done, or what is left and why; offline, the offline line already says why.
+        if place == .mine {
+            if !left { notify("Trash emptied") } else if !offline { notify("Some items are still in the Trash. Try again.") }
+        } else if !left || !offline {
+            notify(TrashWords.emptied(plan, gone: result.gone))
         }
     }
 
@@ -2373,7 +2567,7 @@ final class DriveStore {
      * rather than a refusal on every Try again.
      */
     func fetch(_ item: Opened, version: VersionListView? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
-        if version == nil, let kept = Offline.localCopy(of: item) { return kept }
+        if version == nil, let kept = Offline.localCopy(of: item, family: familyPlace(of: item)?.groupId) { return kept }
         guard let directory = openedFolder(item, version: version) else { throw CocoaError(.fileWriteInvalidFileName) }
         // A family file's copy is kept to the family as it stands now: a wipe while it comes down leaves nothing.
         let gate = copyGate(item)
@@ -2420,7 +2614,7 @@ final class DriveStore {
 
     /* Decrypts to a temporary file named as the user sees it, for Quick Look and the share sheet. */
     func download(_ item: Opened, version: VersionListView? = nil) async -> URL? {
-        if version == nil, let kept = Offline.localCopy(of: item) { return kept }
+        if version == nil, let kept = Offline.localCopy(of: item, family: familyPlace(of: item)?.groupId) { return kept }
         // Keyed by the version itself, so a file replaced elsewhere is fetched again rather than served from an old copy.
         guard let directory = openedFolder(item, version: version) else { return nil }
         let gate = copyGate(item)

@@ -6,7 +6,7 @@ import HushOSCore
  * for this account, the settings' family pins handed to it, family folder nodes opened through
  * it, and the writes a family folder takes (new folders, uploads, renames, moves within it,
  * copies within it, trash) made only with keys the ledger hands out under its write rules.
- * Sharing, links, reports, keeping and versions stay refused there.
+ * Reports, and this account's own path for a kept file, stay refused there (a family's: FamilyKeeps).
  */
 
 extension NodeView {
@@ -22,7 +22,7 @@ extension NodeView {
 }
 
 public enum FamilyWriteError: Error, LocalizedError, Equatable {
-    /* Something family folders don't offer: sharing, links, reports, keeping, earlier versions. */
+    /* Something family folders don't offer, or not this way: reports, this account's own path for a kept file. */
     case unavailable
     /* Named a family folder this session, but its family isn't open in the ledger now. */
     case notOpen
@@ -59,6 +59,10 @@ public struct UploadLanded: Error, LocalizedError {
 public protocol FamilyJudge: AnyObject, Sendable {
     func prior(of record: ServedRecord, in workspaceId: String) async throws -> Integrity
     func recheck(_ workspaceId: String) async
+    /* Whether the family's committed member list lets this account share from its folder `workspaceId` (its Sharing setting). */
+    func mayShare(in workspaceId: String) async -> Bool
+    /* The same, the family checked again first; thrown when that gets no answer. */
+    func mayShareNow(in workspaceId: String) async throws -> Bool
 }
 
 /*
@@ -287,8 +291,9 @@ extension Vault {
             areaIndexes[id] = nil
             ledgerOpened = ledgerOpened.filter { $0.workspaceId != id }
         }
-        // Their plaintext elsewhere too: what was kept on this phone from them (Offline), and the copies opened from their
-        // items outside a family's folder (a share's, before its folder was proven a family's). The screens drop the rows.
+        // Their plaintext elsewhere too: what was kept on this phone from them as a share's (Offline), and the copies opened from
+        // their items outside a family's folder (a share's, before its folder was proven a family's). The screens drop the rows.
+        // What was kept as the family's own stays through a refusal or a proof, and goes with the family (`forgetKept`).
         // Only while this vault's session stands: what is there once it ended may be the next session's.
         let kept = copySession.whileOpen { Offline.forgetWorkspaces(workspaces, ids: Set(gone.map { $0.lowercased() })) } ?? []
         TemporaryCopies.forgetShareWorkspaces(workspaces, session: copySession)
@@ -307,7 +312,28 @@ extension Vault {
         familyWorkspaces.contains(workspaceId.lowercased())
     }
 
-    /* What family folders don't offer (sharing, links, reports, keeping on the phone): refused before anything is sent. */
+    /* The family a folder was proven to be of. */
+    func familyGroup(of workspaceId: String) -> String? { familyAreaGroup[workspaceId.lowercased()] }
+
+    /*
+     * A share or link from a family folder, refused before anything is looked up or sent unless the family's setting
+     * allows this account (the core signs no record otherwise, and the server refuses one without it).
+     */
+    func requireFamilySharing(_ workspaceId: String) async throws {
+        guard let judge = familyJudge, await judge.mayShare(in: workspaceId) else { throw DriveAPIError.server(409, familySharingRefused) }
+    }
+
+    /*
+     * The same, as the family stands now: before a photo is cleaned and again once Replace and delete is confirmed, since
+     * what this phone last accepted may be older than a manager's change. Not known is no permission to delete anything.
+     */
+    public func requireMayShareNow(_ item: Opened) async throws {
+        let workspaceId = item.node.workspaceId
+        guard isFamilyWorkspace(workspaceId) else { return try refuseFamilyWrite(workspaceId) }
+        guard let judge = familyJudge, try await judge.mayShareNow(in: workspaceId) else { throw DriveAPIError.server(409, familySharingRefused) }
+    }
+
+    /* What family folders don't offer (reports), or not through this account's own path (a kept file): refused before anything is sent. */
     func refuseFamilyWrite(_ workspaceId: String) throws {
         if isFamilyWorkspace(workspaceId) { throw FamilyWriteError.unavailable }
         WriteIntent.record(workspaceId, family: false)
@@ -343,6 +369,8 @@ extension Vault {
         #if DEBUG
         if let beforeGate { await beforeGate(workspaceId) }
         #endif
+        // What the screens know of a write held to it, asked of them here and not only as the write began.
+        if let permit = SendPermit.current, !(await permit()) { throw FamilyWriteError.notOpen }
         // Nothing awaited from here to the send's start: a proof or a guard landing now is seen.
         let id = workspaceId.lowercased()
         if heldUnderOwedGuard(id) { throw GuardError.unsaved }
@@ -443,6 +471,14 @@ final class WriteEntry: @unchecked Sendable {
     }
 
     func decision(_ workspaceId: String) -> Bool? { lock.withLock { decided[workspaceId.lowercased()] } }
+}
+
+/*
+ * Leave the screens give a write that can't be undone, carried on its task to the final gate: a delete or a restore from
+ * the Trash goes only while its run still may (a session that ended, a family check that got no answer since).
+ */
+enum SendPermit {
+    @TaskLocal static var current: (@Sendable () async -> Bool)?
 }
 
 enum WriteIntent {

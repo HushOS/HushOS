@@ -13,6 +13,12 @@ public struct LinkView: Codable, Sendable, Identifiable, Hashable {
     public let createdAt: String
     /* How the link's key is derived; anything but the current version is refused (see `LinkKdf`). */
     public var kdfVersion: Int? = nil
+    /* In a family folder: who made it, or nil. */
+    public var sharedById: String? = nil
+    /* In a family folder: its record's digest, as the folder's list holds it. */
+    public var recordDigest: String? = nil
+    /* In a family folder: its record as served, which an end derives the digest from. */
+    public var record: SharedWithMeView.Record? = nil
 }
 
 /*
@@ -54,14 +60,13 @@ extension DriveAPI {
     }
 
     /* With `versionId`, for that version alone on its own route, as createShare: a server from before answers 404. */
-    public func createLink(nodeId: String, versionId: String? = nil, body: [String: Any]) async throws -> LinkView {
+    func createLink(nodeId: String, versionId: String? = nil, body: [String: Any], kept: Dispatch) async throws -> LinkView {
         let path = versionId.map { "/nodes/\(nodeId)/versions/\($0)/links" } ?? "/nodes/\(nodeId)/links"
-        return try await performPublic(try mutationPublic(path, body: body), as: LinkResponse.self).link
+        return try await performPublic(try mutationPublic(path, body: body), as: LinkResponse.self, kept: kept).link
     }
 
     public func revokeLink(_ linkId: String, workspaceId: String) async throws {
-        struct Revoked: Decodable { let revoked: Bool }
-        _ = try await performPublic(try mutationPublic("/links/\(linkId)", method: "DELETE", body: ["workspaceId": workspaceId]), as: Revoked.self)
+        try await endGrant("/links/\(linkId)", workspaceId: workspaceId)
     }
 }
 
@@ -166,52 +171,126 @@ extension Vault {
         try await api.links(of: item.id, workspaceId: item.node.workspaceId)
     }
 
-    /* Mints a link for an item this account holds the key of, and returns the URL to hand out. */
     /*
+     * Mints a link for an item this account holds the key of, and returns the URL to hand out.
      * With `expectedVersionId` (a cleaned photo's), the server makes it only while that is the file's current and only
      * readable version; a server from before refuses it outright. A link made whose note in the ledger failed throws
-     * GrantUnrecorded with the link and its URL.
+     * GrantUnrecorded with the link and its URL; from a family folder, one made but not on the folder's list throws
+     * FamilySharesUnlisted (docs/family-sharing-design.md 2).
      */
     public func createLink(for item: Opened, password: String?, expiresAt: Date?, expectedVersionId: String? = nil) async throws -> (link: LinkView, url: URL) {
-        // Sharing is hidden in family folders (design 3.4): the server's list of shares there is no one's ledger.
+        if isFamilyWorkspace(item.node.workspaceId) {
+            return try await createFamilyLink(for: item, password: password, expiresAt: expiresAt, expectedVersionId: expectedVersionId)
+        }
         try refuseFamilyWrite(item.node.workspaceId)
         guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
         let made = try mint(.link, in: item.node.workspaceId)
         let ctx = LinkContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, linkId: made.id)
         let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)
-        var body: [String: Any] = [
-            "workspaceId": item.node.workspaceId, "linkId": ctx.linkId, "linkIdSeed": made.seed, "token": created.token, "keyEpoch": item.node.keyEpoch,
-            "linkEnvelope": created.linkEnvelope, "linkSalt": created.linkSalt, "secretEnvelope": created.secretEnvelope,
-            "hasPassword": created.hasPassword, "expiresAt": NSNull(),
-        ]
-        if let expiresAt { body["expiresAt"] = ISO8601DateFormatter().string(from: expiresAt) }
+        let body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
         guard let url = URL(string: try linkUrl(origin: session.origin, token: created.token, secret: created.secret)) else {
             throw DriveAPIError.server(500, "Bad link URL")
         }
         try Task.checkCancellation()
-        let link = try await api.createLink(nodeId: item.id, versionId: expectedVersionId, body: body)
+        let kept = DriveAPI.Dispatch()
+        let link: LinkView
+        do {
+            link = try await api.createLink(nodeId: item.id, versionId: expectedVersionId, body: body, kept: kept)
+        } catch {
+            throw Self.unmade(error, kept, heldTo: expectedVersionId)
+        }
         // The ledger is what a rotation re-seals links from; one missing from it dies at the next rotation.
         do {
-            try await updateSettings { $0.ledger.addLink(ctx.linkId, node: item.id) }
+            try await noteGrant { $0.addLink(ctx.linkId, node: item.id) }
         } catch {
             throw GrantUnrecorded(granted: MadeLink(link: link, url: url), reason: error.localizedDescription)
         }
         return (link, url)
     }
 
+    private static func linkBody(_ ctx: LinkContext, seed: String, created: CreatedLink, expiresAt: Date?) -> [String: Any] {
+        var body: [String: Any] = [
+            "workspaceId": ctx.workspaceId, "linkId": ctx.linkId, "linkIdSeed": seed, "token": created.token, "keyEpoch": ctx.keyEpoch,
+            "linkEnvelope": created.linkEnvelope, "linkSalt": created.linkSalt, "secretEnvelope": created.secretEnvelope,
+            "hasPassword": created.hasPassword, "expiresAt": NSNull(),
+        ]
+        if let expiresAt { body["expiresAt"] = ISO8601DateFormatter().string(from: expiresAt) }
+        return body
+    }
+
+    /*
+     * A link from a family folder (docs/family-sharing-design.md 2): its record signed first (refused unless the
+     * family's setting allows this account), sealed under the node's key as the ledger holds it, with a password and
+     * end date as in My files; then the record's digest added to the folder's list. Held to `expectedVersionId` as theirs is.
+     */
+    private func createFamilyLink(for item: Opened, password: String?, expiresAt: Date?, expectedVersionId: String?) async throws -> (link: LinkView, url: URL) {
+        let workspaceId = item.node.workspaceId
+        try await requireFamilySharing(workspaceId)
+        let keys = try await identityKeys()
+        // All that can fail comes before the link is made: after it, only the list is left, and that is said as unlisted.
+        let (link, record, url, grantee) = try await writing { () async throws -> (LinkView, SignedShareRecord, URL, String) in
+            guard try familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
+            let made = try mint(.link, in: workspaceId)
+            let record = try areaLedger.familyShareRecord(workspaceId: workspaceId, nodeId: item.id, grantee: .link(linkId: made.id), role: .viewer, granter: keys)
+            let nodeKey = try writableKey(of: item)
+            let ctx = LinkContext(workspaceId: workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, linkId: made.id)
+            let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)
+            var body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
+            body["record"] = Self.wire(record)
+            let grantee = try linkGrantee(linkId: made.id)
+            guard let url = URL(string: try linkUrl(origin: session.origin, token: created.token, secret: created.secret)) else {
+                throw DriveAPIError.server(500, "Bad link URL")
+            }
+            try sendingIntoFamily(workspaceId)
+            // The last moment a stop can still mean nothing was granted, as in My files.
+            try Task.checkCancellation()
+            let kept = DriveAPI.Dispatch()
+            let link: LinkView
+            do {
+                link = try await api.createLink(nodeId: item.id, versionId: expectedVersionId, body: body, kept: kept)
+            } catch {
+                throw Self.unmade(error, kept, heldTo: expectedVersionId)
+            }
+            return (link, record, url, grantee)
+        }
+        try await listMade(record, in: workspaceId, nodeId: item.id, grantee: grantee)
+        return (link, url)
+    }
+
+    /* The key a link of `item` was sealed under at `epoch`: the ledger's in a family folder (no family key is kept here), else the vault's (as before). */
+    func linkKey(of item: Opened, at epoch: UInt64) -> Data? {
+        if isFamilyWorkspace(item.node.workspaceId) { return areaLedger.keyAtEpoch(workspaceId: item.node.workspaceId, nodeId: item.id, epoch: epoch) }
+        return nodeKey(of: item)
+    }
+
     /* The URL of an existing link, from the owner's sealed copy of its secret. */
     public func linkURL(_ link: LinkView, for item: Opened) throws -> URL? {
-        guard let nodeKey = nodeKey(of: item), let sealed = link.secretEnvelope else { return nil }
+        guard let nodeKey = linkKey(of: item, at: link.keyEpoch), let sealed = link.secretEnvelope else { return nil }
         try LinkKdf.check(link.kdfVersion)
         let ctx = LinkContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: link.keyEpoch, linkId: link.id)
         let owned = try linkSecretOpen(ctx: ctx, nodeKey: nodeKey, envelope: try base64urlDecode(value: sealed))
         return URL(string: try linkUrl(origin: session.origin, token: base64urlEncode(bytes: owned.token), secret: base64urlEncode(bytes: owned.secret)))
     }
 
-    /* Out of the ledger first, so the rotation that follows never seals it again. */
+    /* Out of the ledger first, so the rotation that follows never seals it again. In a family folder: ended, then off its list. */
     public func revokeLink(_ link: LinkView, for item: Opened) async throws {
-        try await updateSettings { $0.ledger.removeLink(link.id) }
-        try await api.revokeLink(link.id, workspaceId: item.node.workspaceId)
+        if isFamilyWorkspace(item.node.workspaceId) {
+            try await endFamilyShare(FamilyShareRow(id: link.id, workspaceId: item.node.workspaceId, nodeId: item.id, createdAt: link.createdAt, sharedBy: nil,
+                                                    recordDigest: link.recordDigest, record: link.record))
+            return
+        }
+        var held = false
+        try await updateSettings {
+            held = $0.ledger.holdsLink(link.id, node: item.id)
+            $0.ledger.removeLink(link.id)
+        }
+        do {
+            try await api.revokeLink(link.id, workspaceId: item.node.workspaceId)
+        } catch {
+            // Refused, so it still opens: back in, as a share is.
+            if held, !Self.endMayHaveLanded(error) { _ = try? await updateSettings { $0.ledger.addLink(link.id, node: item.id) } }
+            throw error
+        }
     }
 }
 
@@ -371,9 +450,20 @@ extension Vault {
      * so whoever already has the link keeps the same address.
      */
     public func updateLink(_ link: LinkView, for item: Opened, password: String?? = nil, expiresAt: Date?? = nil) async throws -> LinkView {
+        // In a family folder a change is a write there (its maker's or a manager's), under the key the ledger holds.
+        if isFamilyWorkspace(item.node.workspaceId) {
+            return try await writing {
+                guard try familyTarget(item.node.workspaceId) else { throw FamilyWriteError.notOpen }
+                return try await changeLink(link, for: item, password: password, expiresAt: expiresAt)
+            }
+        }
+        return try await changeLink(link, for: item, password: password, expiresAt: expiresAt)
+    }
+
+    private func changeLink(_ link: LinkView, for item: Opened, password: String??, expiresAt: Date??) async throws -> LinkView {
         var body: [String: Any] = ["workspaceId": item.node.workspaceId, "keyEpoch": link.keyEpoch]
         if let password {
-            guard let nodeKey = nodeKey(of: item), let sealed = link.secretEnvelope else {
+            guard let nodeKey = linkKey(of: item, at: link.keyEpoch), let sealed = link.secretEnvelope else {
                 throw DriveAPIError.server(400, "This link can’t be changed. Make a new one.")
             }
             try LinkKdf.check(link.kdfVersion)

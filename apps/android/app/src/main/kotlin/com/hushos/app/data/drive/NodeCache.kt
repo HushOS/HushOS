@@ -3,6 +3,9 @@ package com.hushos.app.data.drive
 import com.hushos.app.data.vault.Opened
 import java.util.concurrent.ConcurrentHashMap
 
+/* A workspace id as everything here compares and keys by it: the server's ids are UUIDs, whatever letters it sends. */
+private fun canonical(workspaceId: String) = workspaceId.lowercase()
+
 /*
  * Node keys and opened rows, by workspace and node. A share or a link brings a key for an
  * id the server chose: kept under the id alone, a share naming one of this account's own
@@ -14,6 +17,11 @@ import java.util.concurrent.ConcurrentHashMap
 class NodeCache(private val ownWorkspace: () -> String?) {
     /* node id -> workspace id -> value: an id-only lookup stays one map read. */
     private val keys = ConcurrentHashMap<String, ConcurrentHashMap<String, ByteArray>>()
+    /*
+     * The key a node had before the key change that reached it, with its epoch, while the server still serves it: what the
+     * change hasn't reached below it opens under. Replaced or dropped each time the node (or its share) is opened again.
+     */
+    private val previous = ConcurrentHashMap<String, Pair<ULong, ByteArray>>()
     private val rows = ConcurrentHashMap<String, ConcurrentHashMap<String, Opened>>()
     /*
      * Nodes the server said are gone (trashed from here, tombstoned in the feed, purged), by workspace and node as
@@ -26,14 +34,23 @@ class NodeCache(private val ownWorkspace: () -> String?) {
      * came this way: one a share mount (or anything else) put there is never answered for a family's item.
      */
     private val ledgerOpened: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private fun entry(workspaceId: String, nodeId: String) = workspaceId.lowercase() + "|" + nodeId.lowercase()
+    private fun entry(workspaceId: String, nodeId: String) = canonical(workspaceId) + "|" + nodeId.lowercase()
 
     /* Whether the row and key held for this entry came through a family's area ledger. */
     fun viaLedger(workspaceId: String, nodeId: String): Boolean = entry(workspaceId, nodeId) in ledgerOpened
 
-    fun key(workspaceId: String, nodeId: String): ByteArray? = keys[nodeId]?.get(workspaceId)
+    fun key(workspaceId: String, nodeId: String): ByteArray? = keys[nodeId]?.get(canonical(workspaceId))
+    /* The node's key at `epoch`, when that is the one it had before the key change under way. */
+    fun previousKey(workspaceId: String, nodeId: String, epoch: ULong): ByteArray? =
+        previous[entry(workspaceId, nodeId)]?.takeIf { it.first == epoch }?.second
+
+    /* As the server serves it now: null once the key change is over. */
+    fun keepPrevious(workspaceId: String, nodeId: String, key: Pair<ULong, ByteArray>?) {
+        if (key == null) previous.remove(entry(workspaceId, nodeId)) else previous[entry(workspaceId, nodeId)] = key
+    }
+
     fun key(item: Opened): ByteArray? = key(item.node.workspaceId, item.id)
-    fun row(workspaceId: String, nodeId: String): Opened? = rows[nodeId]?.get(workspaceId)
+    fun row(workspaceId: String, nodeId: String): Opened? = rows[nodeId]?.get(canonical(workspaceId))
 
     /* The workspaces this device holds a row of `nodeId` in. */
     fun workspacesOf(nodeId: String): Set<String> = rows[nodeId]?.keys?.toSet().orEmpty()
@@ -41,7 +58,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     /* By id alone: this account's own row, or another workspace's when this account has none by that id. */
     fun find(nodeId: String): Opened? {
         val byWorkspace = rows[nodeId] ?: return null
-        ownWorkspace()?.let { own -> byWorkspace[own]?.let { return it } }
+        ownWorkspace()?.let { own -> byWorkspace[canonical(own)]?.let { return it } }
         return byWorkspace.values.firstOrNull()
     }
 
@@ -73,13 +90,13 @@ class NodeCache(private val ownWorkspace: () -> String?) {
 
     /* A key alone (a rotation's): never one the ledger opened, so the entry is no longer answered as the ledger's. */
     fun putKey(workspaceId: String, nodeId: String, key: ByteArray) {
-        keys.getOrPut(nodeId) { ConcurrentHashMap() }[workspaceId] = key
+        keys.getOrPut(nodeId) { ConcurrentHashMap() }[canonical(workspaceId)] = key
         ledgerOpened.remove(entry(workspaceId, nodeId))
     }
 
     /* Drops a key this device held for no row before (a rotation's batch that never reached the server). */
     fun dropKey(workspaceId: String, nodeId: String) {
-        keys[nodeId]?.remove(workspaceId)
+        keys[nodeId]?.remove(canonical(workspaceId))
         ledgerOpened.remove(entry(workspaceId, nodeId))
     }
 
@@ -87,45 +104,49 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     fun put(row: Opened, key: ByteArray, viaLedger: Boolean = false) {
         putKey(row.node.workspaceId, row.id, key)
         if (viaLedger) ledgerOpened.add(entry(row.node.workspaceId, row.id)) else ledgerOpened.remove(entry(row.node.workspaceId, row.id))
-        rows.getOrPut(row.id) { ConcurrentHashMap() }[row.node.workspaceId] = row
-        gone[row.id]?.remove(row.node.workspaceId)
+        rows.getOrPut(row.id) { ConcurrentHashMap() }[canonical(row.node.workspaceId)] = row
+        gone[row.id]?.remove(canonical(row.node.workspaceId))
     }
 
     /* Drops the row to be read again (its key stays, for children still wrapped under it). */
     fun forget(workspaceId: String, nodeId: String) {
-        rows[nodeId]?.remove(workspaceId)
+        rows[nodeId]?.remove(canonical(workspaceId))
     }
 
     /* Drops the row because the server said it is gone: `gone` answers for it until it comes back. */
     fun remove(workspaceId: String, nodeId: String) {
-        gone.getOrPut(nodeId) { ConcurrentHashMap.newKeySet() }.add(workspaceId)
+        gone.getOrPut(nodeId) { ConcurrentHashMap.newKeySet() }.add(canonical(workspaceId))
         forget(workspaceId, nodeId)
     }
 
-    fun gone(workspaceId: String, nodeId: String): Boolean = gone[nodeId]?.contains(workspaceId) == true
+    fun gone(workspaceId: String, nodeId: String): Boolean = gone[nodeId]?.contains(canonical(workspaceId)) == true
 
     fun forgetRows() = rows.clear()
 
     /*
      * Keeps a received share's root under the share's workspace, and only when that is not `own` and the
-     * root is the share's node in it; refused, nothing is kept and this account's own entry stays as it was.
+     * root is the share's node in it; refused, nothing is kept and this account's own entry stays as it was. `before`: its
+     * key from before a key change under way, if the share carried one that opened.
      */
-    fun adoptShare(share: ShareView, own: String, row: Opened, key: ByteArray): Opened {
+    fun adoptShare(share: ShareView, own: String, row: Opened, key: ByteArray, before: Pair<ULong, ByteArray>? = null): Opened {
         checkShare(share, own)
         if (row.node.workspaceId != share.workspaceId || row.id != share.node.id) throw ShareRefused("This share does not match its folder.")
         put(row, key)
+        keepPrevious(share.workspaceId, row.id, before)
         return row
     }
 
-    fun rowsIn(workspaceId: String): List<Opened> = rows.values.mapNotNull { it[workspaceId] }
+    fun rowsIn(workspaceId: String): List<Opened> = canonical(workspaceId).let { ws -> rows.values.mapNotNull { it[ws] } }
 
     /* Every key and row of one workspace dropped (a family folder its family no longer opens here); the node ids. */
     fun forgetWorkspace(workspaceId: String): Set<String> {
         val gone = HashSet<String>()
-        for ((id, byWorkspace) in keys) if (byWorkspace.remove(workspaceId) != null) gone.add(id)
-        for ((id, byWorkspace) in rows) if (byWorkspace.remove(workspaceId) != null) gone.add(id)
-        val prefix = workspaceId.lowercase() + "|"
+        val ws = canonical(workspaceId)
+        for ((id, byWorkspace) in keys) if (byWorkspace.remove(ws) != null) gone.add(id)
+        for ((id, byWorkspace) in rows) if (byWorkspace.remove(ws) != null) gone.add(id)
+        val prefix = "$ws|"
         ledgerOpened.removeIf { it.startsWith(prefix) }
+        previous.keys.removeIf { it.startsWith(prefix) }
         return gone
     }
 }
@@ -150,7 +171,8 @@ class ShareRefused(message: String) : Refused("This share was refused", message)
  * chose beside this account's own.
  */
 fun checkShare(share: ShareView, ownWorkspace: String) {
-    if (share.workspaceId == ownWorkspace) throw ShareRefused("This share points into your own drive and was refused.")
+    // In any letters: the cache keys by the lowercase id, and so must the check in front of it.
+    if (canonical(share.workspaceId) == canonical(ownWorkspace)) throw ShareRefused("This share points into your own drive and was refused.")
     if (share.node.workspaceId != share.workspaceId) throw ShareRefused("This share does not match its folder.")
 }
 

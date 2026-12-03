@@ -1,4 +1,5 @@
 import Foundation
+import HushOSCore
 
 /* The Drive API's views, as the server returns them (packages/drive/src/api.ts). */
 
@@ -13,8 +14,34 @@ public struct Signer: Codable, Sendable, Equatable, Hashable, Identifiable {
     public init(id: String) { self.id = id }
 }
 
+/*
+ * An id of a row the server sent. The app names folders on disk by these (kept files, opened
+ * copies), the version's before its envelope was opened: one that could be a path is refused
+ * as the row is decoded, where every row comes in.
+ */
+@propertyWrapper
+public struct RowId: Codable, Sendable, Equatable, Hashable {
+    public let wrappedValue: String
+
+    public init(wrappedValue: String) { self.wrappedValue = wrappedValue }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let id = try container.decode(String.self)
+        guard (1 ... 64).contains(id.utf8.count), id.utf8.allSatisfy({ (48 ... 57).contains($0) || (65 ... 90).contains($0) || (97 ... 122).contains($0) || $0 == 45 || $0 == 95 }) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Not an id.")
+        }
+        wrappedValue = id
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(wrappedValue)
+    }
+}
+
 public struct VersionView: Codable, Sendable, Equatable, Hashable {
-    public let id: String
+    @RowId public var id: String
     public let objectId: String
     public let contentKeyEnvelope: String
     public let status: String
@@ -50,8 +77,8 @@ public struct RekeyView: Codable, Sendable, Equatable, Hashable {
 }
 
 public struct NodeView: Codable, Sendable, Equatable, Hashable {
-    public let id: String
-    public let workspaceId: String
+    @RowId public var id: String
+    @RowId public var workspaceId: String
     /* Null on the root; for key wrapping the root's parent is the workspace id. */
     public let parentId: String?
     public let kind: String
@@ -194,7 +221,7 @@ public struct ThumbnailUrls: Codable, Sendable {
 }
 
 public struct VersionListView: Codable, Sendable, Identifiable, Hashable {
-    public let id: String
+    @RowId public var id: String
     public let objectId: String
     public let contentKeyEnvelope: String
     public let status: String
@@ -249,6 +276,22 @@ public struct SharedWithMeView: Codable, Sendable, Identifiable {
     public let createdAt: String
     public let granter: Granter
     public let node: NodeView
+    /* A share from a family folder (docs/family-sharing-design.md 5): the family, who made it, and their record. */
+    public var family: FromFamily? = nil
+
+    public struct FromFamily: Codable, Sendable {
+        public let name: String
+        /* Who made it, with the identity the record is checked under; nil when their account is gone. */
+        public let sharedBy: Granter?
+        public let record: Record
+    }
+
+    public struct Record: Codable, Sendable, Hashable {
+        public let statement: String
+        public let signature: String
+        public let granterMlDsaPublicKey: String
+        var signed: SignedShareRecord { SignedShareRecord(statement: statement, signature: signature, granterMlDsaPublicKey: granterMlDsaPublicKey) }
+    }
 }
 
 public struct SharesResponse: Codable, Sendable { public let shares: [SharedWithMeView] }

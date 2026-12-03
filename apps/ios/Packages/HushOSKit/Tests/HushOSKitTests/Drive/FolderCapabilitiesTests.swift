@@ -12,6 +12,10 @@ import Testing
     private static let writable = FolderPlace.family(.writable)
     private static let readOnly = FolderPlace.family(.readOnly)
     private static let waiting = FolderPlace.family(.waiting)
+    /* The family's sharing setting allows this person (Managers for a manager, or Everyone). */
+    private static let sharer = FolderPlace.family(.writable, mayShare: true)
+    private static let sharerReadOnly = FolderPlace.family(.readOnly, mayShare: true)
+    private static let sharerWaiting = FolderPlace.family(.waiting, mayShare: true)
     private static let editor = FolderPlace.shared(editor: true, toolsBeside: true)
     /* An editor of a file shared on its own: nothing of theirs above it to put a result beside. */
     private static let editorOfAFile = FolderPlace.shared(editor: true, toolsBeside: false)
@@ -19,26 +23,29 @@ import Testing
     /* One's own drive not loaded yet, or a folder whose row isn't here: never taken for one's own. */
     private static let unknown = FolderPlace.unknown
 
-    private static let places = [mine, writable, readOnly, waiting, editor, editorOfAFile, viewer, unknown]
+    private static let places = [mine, writable, readOnly, waiting, sharer, sharerReadOnly, sharerWaiting, editor, editorOfAFile, viewer, unknown]
 
     /* Each action's row: what it offers in each of `places`, in that order. */
     private static let table: [(action: String, read: @Sendable (FolderCapabilities) -> Bool, cells: [Bool])] = [
-        //                                                       mine   writable readOnly waiting editor editorOfAFile viewer unknown
-        ("open", { $0.open },                                    [true, true,    true,    true,   true,  true,         true, true]),
-        ("info", { $0.info },                                    [true, true,    true,    true,   true,  true,         true, true]),
-        ("versions", { $0.versions },                            [true, true,    true,    true,   true,  true,         false, false]),
-        ("copy", { $0.copy },                                    [true, true,    false,   true,   true,  true,         true, false]),
-        ("keepOffline", { $0.keepOffline },                      [true, false,   false,   false,  true,  true,         true, false]),
-        ("change", { $0.change },                                [true, true,    false,   true,   true,  true,         false, false]),
-        ("upload", { $0.upload },                                [true, true,    false,   true,   true,  true,         false, false]),
-        ("newFolder", { $0.newFolder },                          [true, true,    false,   false,  true,  true,         false, false]),
-        ("editTools", { $0.editTools },                          [true, true,    false,   false,  true,  false,        false, false]),
-        ("tags", { $0.tags },                                    [true, true,    false,   true,   false, false,        false, false]),
-        ("share", { $0.share },                                  [true, false,   false,   false,  false, false,        false, false]),
-        ("saveCopy", { $0.saveCopy },                            [false, false,  false,   false,  true,  true,         true, false]),
-        ("report", { $0.report },                                [false, false,  false,   false,  true,  true,         true, false]),
-        ("select", { $0.select },                                [true, true,    false,   true,   true,  true,         true, false]),
-        ("restore", { $0.restore },                              [true, true,    false,   true,   false, false,        false, false]),
+        // mine, writable, readOnly, waiting, sharer, sharerReadOnly, sharerWaiting, editor, editorOfAFile, viewer, unknown
+        ("open", { $0.open },                                    [true, true, true, true, true, true, true, true, true, true, true]),
+        ("info", { $0.info },                                    [true, true, true, true, true, true, true, true, true, true, true]),
+        ("versions", { $0.versions },                            [true, true, true, true, true, true, true, true, true, false, false]),
+        ("copy", { $0.copy },                                    [true, true, false, true, true, false, true, true, true, true, false]),
+        ("keepOffline", { $0.keepOffline },                      [true, true, true, true, true, true, true, true, true, true, false]),
+        ("change", { $0.change },                                [true, true, false, true, true, false, true, true, true, false, false]),
+        ("upload", { $0.upload },                                [true, true, false, true, true, false, true, true, true, false, false]),
+        ("newFolder", { $0.newFolder },                          [true, true, false, false, true, false, false, true, true, false, false]),
+        ("editTools", { $0.editTools },                          [true, true, false, false, true, false, false, true, false, false, false]),
+        // Replace and delete the original (a cleaned photo): never read-only, nor while a key change is on its way there.
+        ("replaceOriginal", { $0.replaceOriginal },              [true, true, false, false, true, false, false, true, false, false, false]),
+        ("tags", { $0.tags },                                    [true, true, false, true, true, false, true, false, false, false, false]),
+        ("share", { $0.share },                                  [true, false, false, false, true, false, false, false, false, false, false]),
+        ("saveCopy", { $0.saveCopy },                            [false, false, false, false, false, false, false, true, true, true, false]),
+        ("report", { $0.report },                                [false, false, false, false, false, false, false, true, true, true, false]),
+        ("select", { $0.select },                                [true, true, false, true, true, false, true, true, true, true, false]),
+        ("restore", { $0.restore },                              [true, true, false, true, true, false, true, false, false, false, false]),
+        ("whoCanOpen", { $0.whoCanOpen },                        [true, true, true, true, true, true, true, false, false, false, false]),
     ]
 
     @Test(arguments: Array(table.indices))
@@ -83,6 +90,33 @@ import Testing
         let can = FolderCapabilities(.family(.waiting))
         #expect(can.upload && can.change && can.copy)
         #expect(!can.newFolder && !can.editTools)
+    }
+
+    // MARK: Sharing from family folders (docs/family-sharing-design.md)
+
+    /*
+     * Share with people, links, Who can open: in a family folder only where the family's setting allows this person,
+     * the folder is writable here and no key change waits; a setting that's off (the default) offers none anywhere.
+     */
+    @Test func aFamilyItemOffersShareOnlyWhenTheSettingAllowsThisPersonAndItIsWritable() {
+        #expect(FolderCapabilities(.family(.writable, mayShare: true)).share)
+        for access in FamilyAccess.allCases {
+            #expect(!FolderCapabilities(.family(access)).share, "offered with sharing off, \(access)")
+            #expect(!FolderCapabilities(.family(access, mayShare: false)).share, "offered to someone the setting doesn't allow, \(access)")
+        }
+        // Allowed, but the record can't be signed here now: never offered to fail.
+        #expect(!FolderCapabilities(.family(.readOnly, mayShare: true)).share)
+        #expect(!FolderCapabilities(.family(.waiting, mayShare: true)).share)
+        // Sharing changes nothing else a family item offers.
+        let allowed = FolderCapabilities(.family(.writable, mayShare: true))
+        #expect(!allowed.saveCopy && !allowed.report && allowed.keepOffline)
+        #expect(allowed.tags == FolderCapabilities(.family(.writable)).tags)
+    }
+
+    /* A selection with one family file the setting doesn't allow offers no Share, though the rest may. */
+    @Test func aSelectionSharesOnlyWhenEveryFamilyItemMay() throws {
+        #expect(try #require(FolderCapabilities.all([.mine, .family(.writable, mayShare: true)])).share)
+        #expect(try #require(FolderCapabilities.all([.family(.writable, mayShare: true), .family(.writable)])).share == false)
     }
 
     // MARK: Waiting, as the web's waitsForKeyChange

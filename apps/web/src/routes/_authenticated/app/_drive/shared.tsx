@@ -25,6 +25,7 @@ import { useListActions } from '@/components/drive/list-actions';
 import { NodeMoreMenu, type MenuEntry } from '@/components/drive/node-actions';
 import { ShareDialog } from '@/components/drive/sharing/share-dialog';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
+import { Badge } from '@/components/ui/badge';
 import { PageHeader } from '@/components/shared/page-header';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import {
@@ -40,13 +41,16 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { accountChangeOf, GUARD_UNREADABLE, useAccountChanges } from '@/lib/trust/contacts';
 import {
+    clientFor,
     driveClient,
     driveError,
     displayName,
     driveKeys,
     formatBytes,
     formatWhen,
+    groupOfSpace,
     mySharingQueryOptions,
+    openOutgoing,
     nodeSize,
     sharedQueryOptions,
 } from '@/lib/drive/drive';
@@ -54,6 +58,7 @@ import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { afterTrustChanged } from '@/lib/trust/integrity';
 import { rotateAfterRevoke } from '@/lib/drive/rotation';
 import { cue } from '@/lib/platform/sounds';
+import { NOT_UNLISTED } from '@/lib/families/family-share-words';
 import { copySecret } from '@/lib/platform/clipboard';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 
@@ -267,7 +272,11 @@ function WithMeRow({
     useAccountChanges();
     const openFlow = useContactFlow();
     const [opening, setOpening] = useState(false);
-    const from = firstName(share.granter.name);
+    // A family share says who made it and in which family, whoever sealed it last (a key change
+    // seals it again under a manager's keys): docs/family-sharing-design.md 5.
+    const from = share.fromFamily
+        ? `${firstName(share.fromFamily.sharer)} in ${share.fromFamily.family}`
+        : firstName(share.granter.name);
     const role = share.role === 'editor' ? 'can edit' : 'can view';
     // Who shared it and when are known without opening it. Its size is not: the exact size is
     // sealed inside it, and the stored size is padded (to 256 bytes at the least), so a file not
@@ -277,7 +286,11 @@ function WithMeRow({
     const facts = (
         <>
             <span className="flex min-w-0 items-center gap-2 text-[13px] max-md:hidden">
-                <PersonAvatar name={share.granter.name} seed={share.granter.id} size={24} />
+                <PersonAvatar
+                    name={share.fromFamily?.sharer ?? share.granter.name}
+                    seed={share.family?.sharedBy?.id ?? share.granter.id}
+                    size={24}
+                />
                 <span className="truncate" title={share.granter.email}>
                     From {from} · {role}
                 </span>
@@ -430,7 +443,16 @@ function WithMeRow({
             <span className="flex min-w-0 flex-col">
                 <span className="flex min-w-0 items-center gap-3">
                     <ItemName node={share.node} onPreview={onPreview} />
-                    <UnverifiedMark node={share.node} />
+                    {/* A family share is judged by its maker's record; anything else by its writers'. */}
+                    {share.fromFamily ? (
+                        !share.fromFamily.verified && (
+                            <Badge variant="warning" data-family-unverified>
+                                Unverified
+                            </Badge>
+                        )
+                    ) : (
+                        <UnverifiedMark node={share.node} />
+                    )}
                 </span>
                 <span className="truncate text-[13px] text-muted-foreground md:hidden">
                     From {from} · {role}
@@ -462,27 +484,41 @@ function ByMe() {
     const [stopping, setStopping] = useState<Stop | null>(null);
     const [busy, setBusy] = useState<string | null>(null);
 
+    /* Its sheet, for the item as its own folder's client opens it: a family's folder may have opened since the list was read. */
+    async function openSharing(node: DriveNode) {
+        setSharing(node.openError ? await openOutgoing(node) : node);
+    }
     async function stop(target: Stop) {
         const node = target.kind === 'share' ? target.share.node : target.link.node;
         setBusy(target.kind === 'share' ? target.share.id : target.link.id);
         try {
-            if (target.kind === 'share') await driveClient.revokeShare(node, target.share.id);
-            else await driveClient.revokeLink(node, target.link.id);
+            // Through the item's own folder's client: a family folder's keeps its list of shares.
+            const client = clientFor(node.workspaceId);
+            const ended =
+                target.kind === 'share'
+                    ? await client.revokeShare(node, target.share)
+                    : await client.revokeLink(node, target.link);
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
             cue('close');
             toast.add(
                 target.kind === 'share'
                     ? {
-                          type: 'success',
+                          type: ended.listed ? 'success' : 'warning',
                           title: `${target.share.grantee.name} can’t open “${displayName(node)}” any more`,
+                          ...(ended.listed ? {} : { description: NOT_UNLISTED }),
                       }
                     : {
-                          type: 'success',
+                          type: ended.listed ? 'success' : 'warning',
                           title: 'Link turned off',
-                          description: `“${displayName(node)}” no longer opens from it.`,
+                          description: ended.listed
+                              ? `“${displayName(node)}” no longer opens from it.`
+                              : NOT_UNLISTED,
                       },
             );
-            void rotateAfterRevoke(queryClient, node);
+            // New keys either way; in a family folder through its own client, which carries the
+            // family's other shares (family sharing, 4).
+            if (!groupOfSpace(node.workspaceId)) void rotateAfterRevoke(queryClient, node);
+            else void client.rekeyItem(node.workspaceId, node.id).catch(() => {});
         } catch (cause) {
             cue('error');
             toast.add({
@@ -564,7 +600,7 @@ function ByMe() {
                             variant="outline"
                             size="sm"
                             className="max-md:hidden"
-                            onClick={() => setSharing(share.node)}
+                            onClick={() => void openSharing(share.node)}
                         >
                             Who can open
                         </Button>
@@ -609,7 +645,7 @@ function ByMe() {
                             variant="outline"
                             size="sm"
                             className="max-md:hidden"
-                            onClick={() => setSharing(link.node)}
+                            onClick={() => void openSharing(link.node)}
                         >
                             Who can open
                         </Button>

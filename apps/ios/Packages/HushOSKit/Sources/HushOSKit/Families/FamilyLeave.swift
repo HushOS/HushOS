@@ -83,12 +83,16 @@ public enum FamilyLeave {
     /*
      * The dialog's body. That leaving ends the family is said only when a member list was read and
      * names exactly one active member; members not loaded, or a list that failed to load, never
-     * reads as alone.
+     * reads as alone. `kept`: something of the family is kept on this phone.
      */
-    public static func body(family: String, members: [GroupDetail.Member]?) -> String {
-        guard let members, members.filter({ $0.state == "active" }).count == 1 else { return whatGoes }
-        return "You’re the only one in \(family), so leaving ends it. \(whatGoes)"
+    public static func body(family: String, members: [GroupDetail.Member]?, kept: Bool = false) -> String {
+        let goes = kept ? "\(whatGoes) \(keptGoes(family))" : whatGoes
+        guard let members, members.filter({ $0.state == "active" }).count == 1 else { return goes }
+        return "You’re the only one in \(family), so leaving ends it. \(goes)"
     }
+
+    /* Said when there are any, as signing out says it of everything kept. */
+    static func keptGoes(_ family: String) -> String { "Files from \(family) kept on this iPhone are removed." }
 
     /*
      * A refusal of route 20 in the web's words: the organizer's and the last manager's say what to
@@ -126,18 +130,24 @@ extension FamilySync {
     public func leave(_ groupId: String, endsLapsed: [String]) async throws -> LeaveOutcome {
         guard FamilyRecords.valid(groupId) else { return .refused("Please try again.") }
         var dissolved = false
+        let key = groupId.lowercased()
+        // Noted before it is sent: the Files extension, or the background check, may hear of it before this answer does, and
+        // what goes with the family was said by whoever confirmed. A refusal takes it back; without an answer it stays until
+        // a check ends accepted (endedAccepted).
+        leavingNow.insert(key)
+        defer { leavingNow.remove(key) }
+        Offline.leaving(family: groupId, true)
+        func stays() { Offline.leaving(family: groupId, false) }
         do {
             dissolved = try await api.leave(groupId, endsLapsed: endsLapsed)
         } catch let error as GroupsAPIError where error.isNotMember {
             // Already out (left elsewhere, or removed): what this device holds goes as for a leave.
         } catch let error as GroupsAPIError where error.code == "ends-lapsed" && !error.plans.isEmpty {
+            stays()
             return .endsLapsed(error.plans)
-        } catch let error as GroupsAPIError {
-            return .refused(FamilyLeave.words(error))
-        } catch let error as DriveAPIError {
-            if case .notAuthenticated = error { throw error }
-            return .refused(FamilyLeave.words(error))
         } catch {
+            if !Self.transient(error) { stays() }
+            if case DriveAPIError.notAuthenticated = error { throw error }
             return .refused(FamilyLeave.words(error))
         }
         let removed = await removedNow(groupId)

@@ -134,7 +134,7 @@ class TagKeysMoved(title: String, words: String) : Refused(title, words)
 private const val KEY_CHANGED_WORDS = "HushOS is finishing a key change for this folder. Try again in a moment."
 
 /* The core's words for a family folder whose keys moved on (area_ledger.rs), and its document's (DOCUMENT_NOT_CURRENT). */
-private val KEYS_MOVED = setOf(
+internal val KEYS_MOVED = setOf(
     "This folder’s keys changed: the key change has not reached it yet.",
     "This folder’s keys changed. Reload to continue.",
     "This document is not sealed under the folder’s current key.",

@@ -9,6 +9,11 @@ import Testing
 /* Every suite that writes the shared kept-files store runs one test at a time, together. */
 @Suite(.serialized) enum OfflineStore {}
 
+/* A test's own files and folders, in no drive in particular. */
+extension Offline.KeptID: ExpressibleByStringLiteral {
+    public init(stringLiteral id: String) { self.init(id: id, workspaceId: nil) }
+}
+
 extension OfflineStore {
 @Suite struct KeptFolderTests {
     func opened(_ id: String, folder: Bool = false, workspace: String = "own") -> Opened {
@@ -18,15 +23,15 @@ extension OfflineStore {
         return Opened(node: node, metadata: NodeMetadata(name: id, mime: nil, size: 3, modified: nil, attributes: [:]), nodeKey: nil)
     }
 
-    @Test func aFailingFileWaitsLongerEachTimeUpToAnHour() {
+    @Test func aFailingFileWaitsLongerEachTimeUpToAnHour() throws {
         Offline.forgetAll()
         let start = Date(timeIntervalSince1970: 1_000_000)
-        let first = Offline.recordKeepFailure("f1", folder: "k", reason: "Couldn’t reach HushOS.", now: start)
+        let first = try #require(Offline.recordKeepFailure("f1", folder: "k", reason: "Couldn’t reach HushOS.", now: start))
         #expect(first.attempts == 1)
         #expect(first.retryAt == start.addingTimeInterval(30))
         #expect(!Offline.isKeepDue("f1", now: start.addingTimeInterval(29)))
         #expect(Offline.isKeepDue("f1", now: start.addingTimeInterval(30)))
-        let second = Offline.recordKeepFailure("f1", folder: "k", reason: "Again.", now: start)
+        let second = try #require(Offline.recordKeepFailure("f1", folder: "k", reason: "Again.", now: start))
         #expect(second.retryAt == start.addingTimeInterval(60))
         #expect(second.reason == "Again.")
         for _ in 0 ..< 20 { Offline.recordKeepFailure("f1", folder: "k", reason: "x", now: start) }

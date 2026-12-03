@@ -10,11 +10,14 @@ import {
     capabilitiesResponse,
     changesResponse,
     completedUploadResponse,
+    copyRemovedResponse,
     discardedResponse,
     documentResponse,
     downloadUrlResponse,
     drainResponse,
     epochsResponse,
+    rekeysDueResponse,
+    workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
     linkDownloadUrlResponse,
@@ -297,6 +300,9 @@ const link = {
     useCount: 4,
     lastUsedAt: iso(12),
     createdAt: iso(9),
+    sharedById: null,
+    recordDigest: null,
+    record: null,
 };
 // Made before the owner's sealed copy of the secret, under the first derivation, never opened.
 const legacyLink = {
@@ -315,6 +321,9 @@ const share = {
     createdAt: iso(9),
     suite: 4 as const,
     grantee: { id: editor, name: 'Grace', email: 'grace@example.com' },
+    sharedById: null,
+    recordDigest: null,
+    record: null,
 };
 
 /* A rotation's batch node as the repository returns it: versions, shares and links included. */
@@ -362,6 +371,7 @@ const workRow: rotationsRepository.RotationWorkNode = {
             granteeKeysSignature: bytes(3373),
             granteeKeyVersion: 3,
             granteeIdentityVersion: 2,
+            record: null,
         },
         {
             id: linkId,
@@ -373,12 +383,13 @@ const workRow: rotationsRepository.RotationWorkNode = {
             granteeKeysSignature: null,
             granteeKeyVersion: 1,
             granteeIdentityVersion: 1,
+            record: null,
         },
     ],
     links: [
-        { id: linkId, hasPassword: true, secretEnvelope: bytes(104), kdfVersion: 2 },
+        { id: linkId, hasPassword: true, secretEnvelope: bytes(104), kdfVersion: 2, record: null },
         // A link from before the current derivation: its version is sent so the client ends it.
-        { id: shareId, hasPassword: false, secretEnvelope: null, kdfVersion: 1 },
+        { id: shareId, hasPassword: false, secretEnvelope: null, kdfVersion: 1, record: null },
     ],
 };
 
@@ -514,7 +525,12 @@ const cases: Record<string, Case> = {
                                 workspaceKeyVersion: 2,
                                 changeSeq: 7,
                                 root: { ...nodes.folder, workspaceId: area, parentId: null },
-                                rotation: { id: shareId, nodeId: rootId, targetEpoch: 5 },
+                                rotation: {
+                                    id: shareId,
+                                    nodeId: rootId,
+                                    targetEpoch: 5,
+                                    startedBy: owner,
+                                },
                                 grant: {
                                     workspaceKeyVersion: 2,
                                     granteeKeyVersion: 3,
@@ -569,6 +585,7 @@ const cases: Record<string, Case> = {
                             ...identityV2,
                         },
                         node: granteeView(nodes.file),
+                        family: null,
                     },
                     {
                         id: linkId,
@@ -587,6 +604,7 @@ const cases: Record<string, Case> = {
                             ...identityV1,
                         },
                         node: granteeView(nodes.legacyFile),
+                        family: null,
                     },
                 ],
             } satisfies Reply<typeof drive.listSharedWithMe>,
@@ -1354,6 +1372,8 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/drive/reports/operators': reportOperatorsResponse,
     'POST /api/drive/reports': fileReportResponse,
     'POST /api/drive/workspaces/:id/epochs': epochsResponse,
+    'GET /api/drive/workspaces/:id/rekeys': rekeysDueResponse,
+    'GET /api/drive/workspaces/:id/grants': workspaceGrantsResponse,
     'POST /api/drive/workspaces/:id/root': rootResponse,
     'POST /api/drive/folders': foldersResponse,
     'POST /api/drive/nodes/:id/metadata': nodeResponse,
@@ -1375,6 +1395,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/versions/:id/restore': nodeResponse,
     'DELETE /api/drive/versions/:id': discardedResponse,
     'DELETE /api/drive/versions/:id/beneath/:currentId': discardedResponse,
+    'DELETE /api/drive/nodes/:id/while-only/:versionId': copyRemovedResponse,
     'POST /api/drive/nodes/:id/shares': shareResponse,
     'POST /api/drive/nodes/:id/versions/:versionId/shares': shareResponse,
     'PUT /api/drive/shares/:id/envelope': resealedResponse,

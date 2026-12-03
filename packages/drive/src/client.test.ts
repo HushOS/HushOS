@@ -873,7 +873,7 @@ describe('re-keyed records', () => {
             });
             await client.open('owner');
             const walk = client.rotate(node(A, ROOT) as never);
-            await expect(walk).rejects.toThrow(/has shares or links/);
+            await expect(walk).rejects.toThrow(/has a share or link this device couldn’t check/);
             // The message names no one to blame: the share may well be the walker’s own.
             await expect(walk).rejects.not.toThrow(/server/);
             // Bounded, and the node never reached the worker or the server, sealed to nobody.
@@ -1183,7 +1183,7 @@ describe('trash and restore', () => {
                     versions: [],
                 })),
         });
-        return { client, calls };
+        return { client, calls, api };
     }
 
     test('trashing asks nothing of the worker and keeps the opened node, taking only where it stands', async () => {
@@ -1218,6 +1218,48 @@ describe('trash and restore', () => {
         }[];
         expect(opened).toMatchObject({ parentKeyEpoch: 5, keyEnvelope: 'rewrapped' });
         expect(restored).toMatchObject({ keyEnvelope: 'rewrapped', parentKeyEpoch: 5 });
+    });
+
+    test('a restore refused while its key is wrapped for the top folder sends nothing', async () => {
+        const { client, calls, api } = setup();
+        const sent = vi.spyOn(api, 'restore');
+        const top = { ...held, id: ROOT, parentId: null, keyEpoch: 5 };
+        await expect(
+            client.restore({ ...held, trashedAt: '2026-10-20T10:00:00.000Z' }, top, () => {
+                // A family sync lands during the wrap: this device may not write there any more.
+                if (calls.length > 0) throw new Error('This folder’s keys changed.');
+            }),
+        ).rejects.toThrow('This folder’s keys changed.');
+        expect(calls.map((call) => call.operation)).toEqual(['driveRewrapNode']);
+        expect(sent).not.toHaveBeenCalled();
+    });
+
+    test('a Trash lists only its own workspace’s rows, whatever the server sends', async () => {
+        const h = harness();
+        const own = { ...node(A, ROOT), trashedAt: '2026-10-20T10:00:00.000Z' };
+        const listing = {
+            items: [
+                { node: own, ancestors: [], parentTrashed: false },
+                {
+                    node: { ...own, id: 'family-file', workspaceId: 'family' },
+                    ancestors: [],
+                    parentTrashed: false,
+                },
+                {
+                    node: { ...own, id: 'odd' },
+                    ancestors: [{ ...own, id: 'f', workspaceId: 'family' }],
+                    parentTrashed: false,
+                },
+            ],
+            nextCursor: null,
+        };
+        const client = createDriveClient(
+            h.rpc,
+            { ...h.api, trashListing: async () => listing } as unknown as DriveApi,
+            { signers: async () => ({}) },
+        );
+        await client.open('owner');
+        expect((await client.listTrash()).map((item) => item.node.id)).toEqual([own.id]);
     });
 });
 

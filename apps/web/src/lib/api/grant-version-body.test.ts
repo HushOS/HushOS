@@ -78,6 +78,15 @@ for (const [kind, body] of [
         expect(sent.status).toBe(200);
         expect(sent.received).toEqual({ params: { id: UUID(5), versionId: UUID(4) }, body });
         expect((await send(`/n/${UUID(5)}/v/not-an-id`, body)).status).not.toBe(200);
+        // A family folder's record rides in it as on the plain route: dropped by the schema, every
+        // family share of a cleaned photo would be refused.
+        const record = {
+            statement: 'A'.repeat(400),
+            signature: 'A'.repeat(4498),
+            granterMlDsaPublicKey: 'A'.repeat(2603),
+        };
+        const signed = await send(`/n/${UUID(5)}/v/${UUID(4)}`, { ...body, record });
+        expect(signed.received).toMatchObject({ body: { record } });
     }, 60_000);
 }
 
@@ -102,4 +111,28 @@ test('a delete held to the current version has a route of its own, that version 
     expect(
         (await send(`/v/${UUID(5)}/beneath/not-an-id`, { workspaceId: UUID(1) })).status,
     ).not.toBe(200);
+}, 60_000);
+
+/*
+ * A cleaned copy that wasn't shared after all is removed only while the version its maker saved is
+ * its only one, on a route of its own too: the plain trash and purge of a server from before would
+ * take what another member saved over it.
+ */
+test('a copy that wasn’t shared has a route of its own, the version it must still be in its path', async () => {
+    const all = await routes();
+    const path = '/api/drive/nodes/:id/while-only/:versionId';
+    const route = all.find((r) => r.method === 'DELETE' && r.path === path);
+    expect(route, `DELETE ${path}`).toBeDefined();
+    const send = checker(route!, '/n/:id/while-only/:versionId');
+    const body = { workspaceId: UUID(1), parentId: UUID(2), metadataVersion: 1 };
+    const sent = await send(`/n/${UUID(5)}/while-only/${UUID(4)}`, body);
+    expect(sent.status).toBe(200);
+    expect(sent.received).toEqual({
+        params: { id: UUID(5), versionId: UUID(4) },
+        body,
+    });
+    expect((await send(`/n/${UUID(5)}/while-only/not-an-id`, body)).status).not.toBe(200);
+    // Without where and as what it was made, one moved or renamed since would go.
+    const bare = { workspaceId: UUID(1) };
+    expect((await send(`/n/${UUID(5)}/while-only/${UUID(4)}`, bare)).status).not.toBe(200);
 }, 60_000);
