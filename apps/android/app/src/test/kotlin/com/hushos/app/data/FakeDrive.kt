@@ -554,15 +554,15 @@ class FakeDrive : AutoCloseable {
         settingsVersion = sealed.settingsVersion.toLong()
     }
 
-    private data class Link(val id: String, val node: String, val token: String, val created: com.hushos.core.CreatedLink, val keyEpoch: Long)
+    private data class Link(val id: String, val node: String, val token: String, val created: com.hushos.core.CreatedLink, val keyEpoch: Long, val hasPassword: Boolean)
     private val links = ArrayList<Link>()
 
-    /* A link to `nodeId` without a password; the URL a visitor opens. */
-    fun link(nodeId: String): String = synchronized(lock) {
+    /* A link to `nodeId`, with a password when one is given; the URL a visitor opens. */
+    fun link(nodeId: String, password: String? = null): String = synchronized(lock) {
         val node = node(nodeId)
         val id = UUID.randomUUID().toString()
-        val created = linkCreate(LinkContext(node.workspaceId, nodeId, node.keyEpoch.toULong(), id), keyOf(nodeId), null)
-        links.add(Link(id, nodeId, created.token, created, node.keyEpoch))
+        val created = linkCreate(LinkContext(node.workspaceId, nodeId, node.keyEpoch.toULong(), id), keyOf(nodeId), password)
+        links.add(Link(id, nodeId, created.token, created, node.keyEpoch, password != null))
         linkUrl(origin, created.token, created.secret)
     }
 
@@ -686,10 +686,20 @@ class FakeDrive : AutoCloseable {
 
     private fun ok(json: JSONObject) = 200 to json
     private fun conflict(message: String) = 409 to JSONObject().put("message", message).put("code", "conflict")
+    /* At most this many children a page of a listing (null: all at once); the cursor is where the next page starts. */
+    @Volatile var childrenPage: Int? = null
     /* The folders above are the server's to say to the account that owns them; a share's reader sees none above its root. */
-    private fun listing(folder: Node) = JSONObject().put("folder", folder.json())
-        .put("ancestors", JSONArray(if (folder.workspaceId == workspace) above(folder).reversed().map { it.json() } else emptyList<JSONObject>()))
-        .put("children", JSONArray(children(folder.id).filter { it.trashedAt == null }.map { it.json() })).put("nextCursor", JSONObject.NULL)
+    private fun listing(folder: Node, after: String?): JSONObject {
+        val all = children(folder.id).filter { it.trashedAt == null }
+        val from = after?.toInt() ?: 0
+        val page = childrenPage?.let { all.drop(from).take(it) } ?: all
+        val above = if (folder.workspaceId == workspace) above(folder).reversed().map { it.json() } else emptyList<JSONObject>()
+        return JSONObject().put("folder", folder.json()).put("ancestors", JSONArray(above)).put("children", JSONArray(page.map { it.json() }))
+            .put("nextCursor", if (from + page.size < all.size) (from + page.size).toString() else JSONObject.NULL)
+    }
+
+    /* `id`'s metadata envelope replaced by bytes no key opens, as an editor who may write it there can leave it. */
+    fun damage(id: String) = synchronized(lock) { node(id).metadataEnvelope = base64urlEncode(randomBytes(96u)); bump(node(id)) }
     private fun objectUrl(objectId: String) = "$origin/store/objects/$objectId"
     private fun versionById(id: String): Pair<Node, Version>? = nodes.values.firstNotNullOfOrNull { n -> n.version?.takeIf { it.id == id }?.let { n to it } }
     private fun bump(node: Node) { node.changeSeq = changeSeq++ }
@@ -814,7 +824,10 @@ class FakeDrive : AutoCloseable {
                 // As packages/db moveNode answers: the node's own columns, no current version joined.
                 ok(JSONObject().put("node", node.json().put("currentVersion", JSONObject.NULL)))
             }
-            post && at("drive", "nodes", "*", "trash") -> { trash(segments[2]); ok(JSONObject()) }
+            // Asked in another workspace than the node's, there is no such node (packages/db trashNode).
+            post && at("drive", "nodes", "*", "trash") ->
+                if (nodes[segments[2]]?.workspaceId != body.getString("workspaceId")) 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
+                else { trash(segments[2]); ok(JSONObject()) }
             method == "DELETE" && at("drive", "nodes", "*") -> {
                 // Asked in another workspace than the node's, there is no such node (packages/db purgeNode).
                 if (nodes[segments[2]]?.workspaceId != body.getString("workspaceId")) return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
@@ -858,7 +871,7 @@ class FakeDrive : AutoCloseable {
                 // Nothing under a trashed folder is listed (packages/db listChildren): 409 `trashed`.
                 if (above(folder).any { it.trashedAt != null } || folder.trashedAt != null)
                     return 409 to JSONObject().put("code", "trashed").put("message", "This item is in the trash. Restore it first.")
-                ok(listing(folder))
+                ok(listing(folder, query["after"]))
             }
             // As packages/db listVersions: 404 for a file that isn't there.
             get && at("drive", "nodes", "*", "versions") -> nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node ->
@@ -1015,7 +1028,9 @@ class FakeDrive : AutoCloseable {
                 while (queue.isNotEmpty()) queue.removeFirst().also { order.add(it); queue.addAll(children(it.id)) }
                 val todo = order.filter { it.id !in rotation.applied }
                 if (todo.isEmpty()) rotation.finished = true
-                val batch = rotationBatch?.let { todo.take(it) } ?: todo
+                // Past the cursor, the last node of the page before, as the server's (depth, id) goes on.
+                val rest = query["after"]?.let { last -> order.drop(order.indexOfFirst { it.id == last } + 1).filter { it in todo } } ?: todo
+                val batch = rotationBatch?.let { rest.take(it) } ?: rest
                 val work = batch.map { node ->
                     node.json().put("versions", JSONArray(listOfNotNull(node.version).map { v ->
                         JSONObject().put("id", v.id).put("objectId", v.objectId).put("contentSuite", v.suite.toInt()).put("contentKeyEnvelope", v.contentKeyEnvelope)
@@ -1023,7 +1038,7 @@ class FakeDrive : AutoCloseable {
                     })).put("shares", JSONArray(rotationShares[node.id].orEmpty())).put("links", JSONArray(rotationLinks[node.id].orEmpty()))
                 }
                 ok(JSONObject().put("rotation", JSONObject().put("targetEpoch", rotation.target)).put("nodes", JSONArray(work))
-                    .put("nextCursor", if (batch.size < todo.size) "more" else JSONObject.NULL).put("done", todo.isEmpty()))
+                    .put("nextCursor", if (batch.size < rest.size) batch.last().id else JSONObject.NULL).put("done", todo.isEmpty()))
             }
             post && at("drive", "nodes", "*", "rotation", "nodes") -> {
                 val send = ++rotationSends
@@ -1101,12 +1116,12 @@ class FakeDrive : AutoCloseable {
             get && at("drive", "links", "open") -> {
                 val link = links.firstOrNull { it.token == linkToken } ?: return 404 to JSONObject().put("message", "No link")
                 ok(JSONObject().put("link", JSONObject().put("id", link.id).put("workspaceId", node(link.node).workspaceId).put("keyEpoch", link.keyEpoch)
-                    .put("hasPassword", false).put("linkSalt", link.created.linkSalt).put("linkEnvelope", link.created.linkEnvelope)
+                    .put("hasPassword", link.hasPassword).put("linkSalt", link.created.linkSalt).put("linkEnvelope", link.created.linkEnvelope)
                     .put("expiresAt", JSONObject.NULL).put("kdfVersion", linkKdfVersion().toInt())).put("node", node(link.node).json()))
             }
             get && at("drive", "links", "nodes", "*", "children") -> {
                 if (links.none { it.token == linkToken }) return 404 to JSONObject().put("message", "No link")
-                ok(listing(node(segments[3])))
+                ok(listing(node(segments[3]), query["after"]))
             }
             get && at("drive", "links", "versions", "*", "url") -> versionById(segments[3])?.let { ok(JSONObject().put("url", objectUrl(it.second.objectId))) }
             get && at("drive", "links", "thumbnails") -> ok(JSONObject().put("urls", JSONArray()))

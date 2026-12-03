@@ -188,7 +188,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
                     // Checked as a save is: a family that's gone, refused or can't be checked now is never the place offered.
                     if (runCatching { saving.open(last) }.isSuccess) return@attempt last
                 } else if (last != null) {
-                    val found = try { vault.resolve(last.id) } catch (gone: NotFound) { null }
+                    val found = try { vault.resolve(last.id) } catch (gone: NotFound) { null } catch (shut: com.hushos.app.data.drive.ItemUnreadable) { null }
                     if (found != null && found.isFolder && found.node.trashedAt == null) return@attempt Places.Folder(found.id, if (found.node.parentId == null) "Files" else found.name)
                 }
                 top

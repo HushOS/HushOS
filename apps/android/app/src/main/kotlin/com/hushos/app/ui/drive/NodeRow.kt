@@ -1,7 +1,15 @@
 package com.hushos.app.ui.drive
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.text.font.FontStyle
+import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.vault.UNREADABLE_NAME
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.LocalInfoShown
+import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.TagDot
 import com.hushos.app.ui.sharing.UnverifiedMark
 import com.hushos.app.ui.sharing.WhoCanOpen
@@ -193,6 +201,46 @@ fun NodeRow(
         }
     }
 }
+
+/*
+ * A row that is in the folder and doesn't open here, as the web shows it: its name unread, said quietly, with when it
+ * changed. There is no key or name to act by, so it takes no tap and no selection, and its menu (`onMore`, or a long press;
+ * null where this person may not write) holds Move to Trash alone.
+ */
+@Composable
+fun UnreadableRow(node: NodeView, onMore: (() -> Unit)? = null) {
+    val alpine = Alpine.colors
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).longPress(onMore).padding(start = AlpineSpace.S4, end = if (onMore != null) AlpineSpace.S1 else AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
+        UnreadableMark(node)
+        Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = 6.dp, bottom = 6.dp).semantics(mergeDescendants = true) { disabled() }) {
+            UnreadableName()
+            changedText(node)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
+        }
+        if (onMore != null) IconButton(onClick = onMore) { Icon(Icons.Outlined.MoreVert, "More for $UNREADABLE_NAME", tint = alpine.inkMuted) }
+    }
+}
+
+/* A long press and nothing for a tap, which an unreadable row doesn't take. */
+internal fun Modifier.longPress(action: (() -> Unit)?): Modifier =
+    if (action == null) this else pointerInput(action) { detectTapGestures(onLongPress = { action() }) }
+
+/* An unreadable row's sheet: what it is called here, and the one thing that may be done with it. */
+@Composable
+fun UnreadableActions(model: DriveViewModel, node: NodeView, dismiss: () -> Unit) = Sheet(onDismissRequest = dismiss) {
+    Column(Modifier.padding(bottom = AlpineSpace.S4)) {
+        UnreadableRow(node)
+        SheetRow("Move to Trash", Icons.Outlined.Delete, danger = true) { model.trashUnread(node); dismiss() }
+    }
+}
+
+/* Its plain folder or page: the colour and the type are in the record that didn't open. */
+@Composable
+internal fun UnreadableMark(node: NodeView, box: Dp = 36.dp) = if (node.isFolder) FolderMark(box) else PageMark("", box)
+
+@Composable
+internal fun UnreadableName() = Text(UNREADABLE_NAME, style = MaterialTheme.typography.bodyLarge, fontStyle = FontStyle.Italic, color = Alpine.colors.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+private fun changedText(node: NodeView): String? = whenText(node.updatedAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() })
 
 /* Who can open it, on its line only when that differs from its folder: an item shared on its own. */
 fun shownWho(model: DriveViewModel, state: DriveState, item: Opened, note: String? = null): WhoCanOpen? =

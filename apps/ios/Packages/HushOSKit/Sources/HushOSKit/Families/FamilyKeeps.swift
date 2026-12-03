@@ -70,6 +70,25 @@ extension Vault {
         return .unknown
     }
 
+    /* How many live items in this family folder, at any depth, don't open here: what keeping it leaves out. */
+    public func familyUnreadable(under folder: NodeRef) -> Int {
+        guard let waiting = areaIndexes[folder.workspaceId]?.waiting else { return 0 }
+        func isInside(_ row: NodeView) -> Bool {
+            var above = row.parentId?.lowercased()
+            for _ in 0 ..< 256 {
+                guard let id = above else { return false }
+                if id == folder.nodeId { return true }
+                above = (trustedRow(NodeRef(workspaceId: folder.workspaceId, nodeId: id))?.node ?? waiting[id])?.parentId?.lowercased()
+            }
+            return false
+        }
+        return waiting.values.filter { row in
+            guard row.trashedAt == nil, isInside(row) else { return false }
+            // Only its own row: one that waits for a key change is on its way.
+            do { _ = try open(row); return false } catch { return Damage.explains(error) }
+        }.count
+    }
+
     /* A file of a kept folder, or one kept on its own, whose current version is to come down. */
     public struct KeptFetch: Sendable {
         public let item: Opened

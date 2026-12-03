@@ -1415,11 +1415,11 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /* My files' Trash read again, for the session it was asked in. */
     suspend fun refreshOwnTrash(session: FamilySession, failed: (Throwable) -> Unit) {
-        val rows = own(session, failed) { it.trash() } ?: return
+        val listed = own(session, failed) { it.ownTrash() } ?: return
         val place = com.hushos.app.ui.drive.TrashPlace.Mine
         model.updateState { st ->
             val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
-            st.copy(trashes = st.trashes + (place to now.copy(list = com.hushos.app.data.vault.TrashList(rows), loaded = true, problem = null)))
+            st.copy(trashes = st.trashes + (place to now.copy(list = listed, loaded = true, problem = null)))
         }
     }
 
@@ -1918,7 +1918,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 familyTags = st.familyTags.filterKeys { it !in workspaces.map(String::lowercase) },
                 familyGrants = st.familyGrants.filterKeys { it !in workspaces.map(String::lowercase) },
                 trashes = st.trashes - com.hushos.app.ui.drive.TrashPlace.Family(groupId),
-                folders = st.folders.filterKeys { it.lowercase() !in ids }, thumbnails = st.thumbnails.filterKeys { thumbnailItem(it) !in items && thumbnailItem(it) !in ids }, failedFolders = st.failedFolders - ids,
+                folders = st.folders.filterKeys { it.lowercase() !in ids }, unread = st.unread.filterKeys { it.lowercase() !in ids }, thumbnails = st.thumbnails.filterKeys { thumbnailItem(it) !in items && thumbnailItem(it) !in ids }, failedFolders = st.failedFolders - ids,
                 recents = st.recents.filterNot(theirs), latest = st.latest.filterNot(theirs),
                 // A Markdown file of the family's open in the viewer closes with the rest; its copy is deleted below.
                 reading = st.reading?.takeUnless { r -> r.workspace in workspaces || r.node?.lowercase()?.let { it in items || it in ids } == true },
@@ -1976,7 +1976,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // Listings of one folder overlap (a tick, a pull, a sync's relist): the one begun last is what shows, so an older
         // listing landing late never puts back older rows (and verdicts keyed to the newer ones).
         val listing = listings.incrementAndGet()
-        val result = gate.run(s) { vault.listChildren(id, workspace) } ?: run {
+        val result = gate.run(s) { vault.list(id, workspace) } ?: run {
             if (gate.current(s)) model.updateState { it.copy(loading = it.loading - id) }
             return
         }
@@ -1990,11 +1990,11 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             model.updateState { it.copy(loading = it.loading - id) }
             return
         }
-        result.onSuccess { children ->
-            folders.listed(id, children, ::workspaceOf)
+        result.onSuccess { listed ->
+            folders.listed(id, listed.rows, ::workspaceOf)
             problems.remove(id)
-            model.updateState { it.copy(folders = it.folders + (id to children), loading = it.loading - id, unreachable = false) }
-            judge(children, s)
+            model.updateState { it.with(id, listed).copy(loading = it.loading - id, unreachable = false) }
+            judge(listed.rows, s)
         }.onFailure { error ->
             error.rethrowIfCancelled()
             model.updateState { it.copy(loading = it.loading - id) }

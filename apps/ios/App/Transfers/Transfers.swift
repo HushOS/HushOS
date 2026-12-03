@@ -17,6 +17,14 @@ enum TransferWords {
     static let signedOut = "Sign in again to finish this."
     static let gone = "The file isn’t there any more. Pick it again."
     static let noRoom = "Not enough room for this file."
+    /* In someone else's shared folder: the room is its owner's, so no Make room goes with it (that is this person's own storage). */
+    static let sharedFull = SaveRuns.sharedFull
+
+    /* Keep on this phone, for a folder some of which doesn't open here. */
+    static func keptWithout(_ count: Int, in folder: String) -> String {
+        count == 1 ? "One item in “\(folder)” can’t be read here, so it isn’t on this phone."
+            : "\(count) items in “\(folder)” can’t be read here, so they aren’t on this phone."
+    }
 
     static func reason(_ error: Error) -> String {
         switch error {
