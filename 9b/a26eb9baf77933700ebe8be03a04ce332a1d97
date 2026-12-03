@@ -1,0 +1,19 @@
+apps/ios/scripts/release-ipa.sh
+  s_891ae9b2cf32bb::t_de7067af282f4f 143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9ba26eb9baf77933700ebe8be03a04ce332a1d97",
+  "prompts": {},
+  "sessions": {
+    "s_891ae9b2cf32bb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cc379b71-f6c3-4814-9bdc-1d85bc1168b5",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
