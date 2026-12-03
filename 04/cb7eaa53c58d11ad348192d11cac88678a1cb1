@@ -1,0 +1,19 @@
+scripts/ci-install.ts
+  s_57a2867ba7dda1::t_8bf7243f5b4d02 11,17-25,33,37,41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "04cb7eaa53c58d11ad348192d11cac88678a1cb1",
+  "prompts": {},
+  "sessions": {
+    "s_57a2867ba7dda1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d1a09013-9190-48d1-8c38-48753d3263fb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
