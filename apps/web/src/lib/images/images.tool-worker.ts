@@ -156,8 +156,15 @@ async function convert(input: ConvertInput, context: ToolContext): Promise<Conve
 
 const EDIT_KINDS: ReadonlySet<string> = new Set(['jpeg', 'png', 'webp', 'heif']);
 
-/* One image for the editor, decoded as the conversion decodes it; refused with a plain code. */
-async function openForEdit(context: ToolContext, maxPixels: number) {
+/*
+ * One image for the editor, decoded as the conversion decodes it; refused with a plain code. `look`: what the job
+ * reads of the file's own bytes, before anything is decoded.
+ */
+async function openForEdit<T>(
+    context: ToolContext,
+    maxPixels: number,
+    look: (bytes: Uint8Array) => T,
+) {
     const module = await engine(context.modules[VIPS_MODULE]);
     const source = context.sources[0];
     if (!source || context.sources.length !== 1) throw new ToolError('damaged');
@@ -168,18 +175,13 @@ async function openForEdit(context: ToolContext, maxPixels: number) {
     if (!EDIT_KINDS.has(kind)) throw new ToolError('damaged');
     // A save writes one frame: an animated image is never edited as a still.
     if (isAnimated(bytes)) throw new ToolError('animated');
-    // On the file's own bytes, before anything is decoded: any metadata an edit drops that may name a place.
-    const location = hasLocation(bytes);
-    const exif = exifBlock(bytes);
-    const motion = isMotionPhoto(bytes);
+    const found = look(bytes);
     try {
         if (kind !== 'heif')
             return {
                 module,
                 bytes,
-                location,
-                motion,
-                exif,
+                found,
                 kind: kind as EditKind,
                 image: openBytes(module, bytes, maxPixels),
             };
@@ -189,9 +191,7 @@ async function openForEdit(context: ToolContext, maxPixels: number) {
         return {
             module,
             bytes: null,
-            location,
-            motion,
-            exif,
+            found,
             kind: 'heif' as const,
             image: openPixels(module, pixels, kind, maxPixels),
         };
@@ -204,7 +204,11 @@ async function openForEdit(context: ToolContext, maxPixels: number) {
 }
 
 async function editOpen(input: EditOpenInput, context: ToolContext): Promise<EditOpenSummary> {
-    const { bytes, kind, image, location, motion } = await openForEdit(context, input.maxPixels);
+    const { bytes, kind, image, found } = await openForEdit(context, input.maxPixels, (own) => ({
+        // Any metadata an edit drops that may name a place.
+        location: hasLocation(own),
+        motion: isMotionPhoto(own),
+    }));
     try {
         const preview = guarded(() => image.preview(input.edge));
         const summary: EditOpenSummary = {
@@ -212,8 +216,7 @@ async function editOpen(input: EditOpenInput, context: ToolContext): Promise<Edi
             height: image.upright.height,
             kind,
             alpha: image.alpha,
-            location,
-            motion,
+            ...found,
             grid: kind === 'jpeg' && bytes ? jpegGrid(bytes, image.orientation) : null,
         };
         await context.produce(
@@ -256,7 +259,13 @@ const text: TextDrawing = {
 };
 
 async function edit(input: EditInput, context: ToolContext): Promise<EditSummary> {
-    const { module, bytes, exif, kind, image } = await openForEdit(context, input.maxPixels);
+    const {
+        module,
+        bytes,
+        found: exif,
+        kind,
+        image,
+    } = await openForEdit(context, input.maxPixels, exifBlock);
     try {
         // The source's own format, a HEIC's JPEG: never another (a version that changed format).
         const format: ConvertFormat = kind === 'heif' ? 'jpeg' : kind;

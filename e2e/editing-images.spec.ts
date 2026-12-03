@@ -60,7 +60,6 @@ const FILES = [
     join(EDIT, 'photo.webp'),
     join(EDIT, 'details/camera.jpg'),
     join(EDIT, 'details/camera.webp'),
-    join(CONVERT, 'motion-google.jpg'),
     join(CONVERT, 'motion-samsung.jpg'),
 ];
 /* A text in every picture camera.jpg hides of itself, and in every place a leftover could come from. */
@@ -644,13 +643,14 @@ async function versionOf(name: string) {
         await database.close();
     }
 }
-async function untouched(name: string, version: string) {
+async function untouched(name: string, version: string, source = name) {
     expect(await earlierVersions(page, name)).toBe(0);
     expect(await versionOf(name)).toBe(version);
-    expect(sha256(await download(page, name))).toBe(sha256(readFileSync(join(CONVERT, name))));
+    expect(sha256(await download(page, name))).toBe(sha256(readFileSync(join(CONVERT, source))));
 }
 
-const motionEdits: [edit: string, make: () => Promise<void>, saved: string][] = [
+/* Each on a photo of its own, from another camera. */
+const motionEdits: [edit: string, make: () => Promise<void>, source: string][] = [
     [
         'a crop',
         async () => {
@@ -658,7 +658,7 @@ const motionEdits: [edit: string, make: () => Promise<void>, saved: string][] = 
             await dialog(page).getByRole('button', { name: 'Square' }).click();
             await dialog(page).getByRole('button', { name: 'Apply', exact: true }).click();
         },
-        'motion-google (2).jpg',
+        'motion-google.jpg',
     ],
     [
         'a mark',
@@ -666,15 +666,23 @@ const motionEdits: [edit: string, make: () => Promise<void>, saved: string][] = 
             await dialog(page).getByRole('button', { name: 'Box', exact: true }).click();
             await drag(page, [0.2, 0.2], [0.7, 0.7]);
         },
-        'motion-google (3).jpg',
+        'motion-microvideo.jpg',
     ],
-    ['only its details removed', () => removeDetails(page, false, true), 'motion-google (4).jpg'],
+    ['only its details removed', () => removeDetails(page, false, true), 'motion-samsung.jpg'],
 ];
-for (const [edit, make, saved] of motionEdits)
+for (const [edit, make, source] of motionEdits)
     test(`a motion photo with ${edit} is saved as a new picture beside it, and keeps its video`, async () => {
         await page.goto('/app/drive');
-        const version = await versionOf('motion-google.jpg');
-        await openEditor(page, 'motion-google.jpg');
+        const name = `${edit.replaceAll(' ', '-')}.jpg`;
+        const saved = name.replace('.jpg', ' (2).jpg');
+        const buffer = readFileSync(join(CONVERT, source));
+        const input = page.locator('input[type=file]').first();
+        await input.setInputFiles({ name, mimeType: 'image/jpeg', buffer });
+        await expect(row(page, name)).toBeVisible({ timeout: 120_000 });
+        await expect(transfers(page)).toContainText(/uploaded/, { timeout: 120_000 });
+        await page.getByRole('button', { name: 'Clear finished' }).click();
+        const version = await versionOf(name);
+        await openEditor(page, name);
         await expect(stage(page)).toBeVisible({ timeout: 60_000 });
         await dialog(page).getByRole('button', { name: 'More', exact: true }).click();
         await expect(page.getByRole('menu')).toContainText(
@@ -701,7 +709,7 @@ for (const [edit, make, saved] of motionEdits)
         const made = await download(page, saved);
         expect(Buffer.from(made).includes('ftyp')).toBe(false);
         expect(read(vips, made).has('exif-data')).toBe(details);
-        await untouched('motion-google.jpg', version);
+        await untouched(name, version, source);
     });
 
 test('a motion photo’s redaction isn’t asked about, and a version restored away still counts in its new file', async () => {
