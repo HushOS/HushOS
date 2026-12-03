@@ -296,9 +296,10 @@ actor TextBench: SaveRunWriter {
     func versionId(of id: String, at index: Int) -> String { versions[id]![index].id }
     func file(_ id: String) -> Opened { opened(id, parent: "f", version: versions[id]!.last!.id, name: names[id]) }
     /* Someone else's save from another device. */
-    func theirs(_ id: String, _ text: String) -> String {
+    func theirs(_ id: String, _ text: String) -> String { put(Data(text.utf8), over: id) }
+    @discardableResult func put(_ bytes: Data, over id: String) -> String {
         count += 1
-        keep(id, ("v\(count)", Data(text.utf8)))
+        keep(id, ("v\(count)", bytes))
         return "v\(count)"
     }
     /*

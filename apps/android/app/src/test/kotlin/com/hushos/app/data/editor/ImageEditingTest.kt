@@ -51,24 +51,25 @@ class ImageEditingTest {
     private val arrow = ImageEditOp.Arrow(0, 0, 10, 10, 0xE53935u, 4u)
 
     /*
-     * A session's first save, every combination of kind, redaction, location, sharing and the checkbox, against the rules
-     * (the web's saveQuestion): a HEIC is never asked, its JPEG marked only by a redaction; a redaction asks; a shared
-     * photo's location asks when the save removes it; anything else is a version. Fails if a redaction ever saves as a plain
-     * version, a HEIC is ever asked (or written over), or a photo that is unshared or keeps its location is asked.
+     * A session's first save, every combination of kind, video, redaction, location, sharing and the checkbox, against the
+     * rules (the web's saveQuestion): a HEIC or a motion photo is never asked about, its new file marked only by what the edit
+     * takes away; a redaction asks; a shared photo's location asks when the save removes it; anything else is a version. Fails
+     * if a redaction ever saves as a plain version, a HEIC or a motion photo is ever asked about (or written over), or a photo
+     * that is unshared or keeps its location is asked about.
      */
     @Test fun eachFirstSaveGetsTheRulesSave() {
-        for (kind in ImageEditing.Kind.entries) for (redacts in listOf(false, true)) for (located in listOf(false, true)) for (shared in listOf(false, true))
+        for (kind in ImageEditing.Kind.entries) for (motion in listOf(false, true)) for (redacts in listOf(false, true)) for (located in listOf(false, true)) for (shared in listOf(false, true))
             for (removes in listOf(false, true)) {
             val ops = if (redacts) listOf(turn, redact) else listOf(turn, arrow)
             val expected = when {
-                kind == ImageEditing.Kind.HEIC -> ImageEditing.SaveMode.NewFile(
+                kind == ImageEditing.Kind.HEIC || motion -> ImageEditing.SaveMode.NewFile(
                     if (redacts) EditedMark.REDACTED else if (removes && located && shared) EditedMark.NO_LOCATION else EditedMark.NONE)
                 redacts -> ImageEditing.SaveMode.Ask(EditedMark.REDACTED)
                 removes && located && shared -> ImageEditing.SaveMode.Ask(EditedMark.NO_LOCATION)
                 else -> ImageEditing.SaveMode.Version
             }
-            assertEquals("$kind redacts=$redacts located=$located shared=$shared removes=$removes", expected,
-                ImageEditing.mode(kind, PictureEdit(ops, removes), opened(located), listOf(ImageEditing.Shown(emptyList(), located)), shared))
+            assertEquals("$kind motion=$motion redacts=$redacts located=$located shared=$shared removes=$removes", expected,
+                ImageEditing.mode(ImageEditing.savedApart(kind, motion), PictureEdit(ops, removes), opened(located), listOf(ImageEditing.Shown(emptyList(), located)), shared))
         }
     }
 
@@ -81,7 +82,7 @@ class ImageEditingTest {
     }
 
     private fun ask(record: ImageEditing.SaveRecord, edit: PictureEdit, behind: List<ImageEditing.Shown>, shared: Boolean = true) =
-        (ImageEditing.mode(ImageEditing.Kind.JPEG, edit, record, behind, shared) as? ImageEditing.SaveMode.Ask)?.mark
+        (ImageEditing.mode(false, edit, record, behind, shared) as? ImageEditing.SaveMode.Ask)?.mark
 
     /* What a save over `over` asks, where the server lists `versions` (newest first). */
     private fun ImageEditing.SaveRecord.asks(edit: PictureEdit, versions: List<String>?, over: String? = versions?.firstOrNull(), shared: Boolean = true) =
@@ -241,7 +242,7 @@ class ImageEditingTest {
         assertEquals(EditedMark.NO_LOCATION, opened.asks(alone, listOf("opened")))
         for ((shared, mark) in listOf(true to EditedMark.NO_LOCATION, false to EditedMark.NONE))
             assertEquals(ImageEditing.SaveMode.NewFile(mark),
-                ImageEditing.mode(ImageEditing.Kind.HEIC, alone, opened, opened.behind(listOf("opened"), "opened"), shared))
+                ImageEditing.mode(true, alone, opened, opened.behind(listOf("opened"), "opened"), shared))
     }
 
     /*
@@ -277,7 +278,7 @@ class ImageEditingTest {
             }
             val saved = ImageEditing.SaveRecord(row.getInt("width"), row.getInt("height"), null, hasLocation = false, ink = ink)
             val expected = if (row.getBoolean("out")) ImageEditing.SaveMode.Ask(EditedMark.REDACTED) else ImageEditing.SaveMode.Version
-            assertEquals(row.getString("name"), expected, ImageEditing.mode(ImageEditing.Kind.PNG, PictureEdit(now), saved, listOf(ImageEditing.Shown(before, location = false)), false))
+            assertEquals(row.getString("name"), expected, ImageEditing.mode(false, PictureEdit(now), saved, listOf(ImageEditing.Shown(before, location = false)), false))
         }
     }
 
@@ -329,7 +330,7 @@ class ImageEditingTest {
         assertEquals(ImageEditing.Plan.ReplaceAndPurge(EditedMark.NO_LOCATION), ImageEditing.plan(location, ImageEditing.Answer.REPLACE, true))
         assertEquals(ImageEditing.Plan.NewFile(EditedMark.REDACTED), ImageEditing.plan(asked, ImageEditing.Answer.NEW_FILE, false))
         // A HEIC's save is its new JPEG whatever is answered.
-        val heic = ImageEditing.mode(ImageEditing.Kind.HEIC, PictureEdit(listOf(redact)), opened(), listOf(ImageEditing.Shown.UNREAD), true)
+        val heic = ImageEditing.mode(true, PictureEdit(listOf(redact)), opened(), listOf(ImageEditing.Shown.UNREAD), true)
         assertEquals(ImageEditing.Plan.NewFile(EditedMark.REDACTED), ImageEditing.plan(heic, ImageEditing.Answer.REPLACE, true))
     }
 
@@ -581,7 +582,7 @@ class ImageEditingTest {
         val bench = Bench()
         val heic = bench.add("IMG_0001.HEIC", "heic bytes")
         bench.mimes[heic.id] = "image/heic"
-        val mode = ImageEditing.mode(ImageEditing.Kind.HEIC, PictureEdit(listOf(turn)), opened(), listOf(ImageEditing.Shown.UNREAD), shared = false)
+        val mode = ImageEditing.mode(true, PictureEdit(listOf(turn)), opened(), listOf(ImageEditing.Shown.UNREAD), shared = false)
         val plan = ImageEditing.plan(mode, null, false) as ImageEditing.Plan.NewFile
         val name = ImageEditing.name(heic.name, ImageEditing.Kind.HEIC, plan.mark)!!
         val made = ImageSave.newFile(png, thumb, name, ImageEditing.mime(ImageEditing.Kind.HEIC), folder,

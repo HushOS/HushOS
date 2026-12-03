@@ -55,10 +55,10 @@ const ask = (
     edit: Partial<Edit>,
     whoCanOpen: WhoCanOpen | null = own,
     left: Shown = opened,
-    heic = false,
+    apart = false,
 ) =>
     savePlan({
-        heic,
+        apart,
         source,
         textInk,
         edit: { ops: [turn], removeDetails: false, ...edit },
@@ -95,7 +95,7 @@ describe('the question a save asks first', () => {
         const left = (...lists: EditOp[][]) => lists.map((ops) => ({ ops, location: false }));
         const asked = (behind: readonly Shown[]) =>
             savePlan({
-                heic: false,
+                apart: false,
                 source,
                 textInk,
                 edit: { ops: [redact, turn], removeDetails: false },
@@ -123,12 +123,12 @@ describe('the question a save asks first', () => {
         expect(ask({ ops: [], removeDetails: true }, sam).ask).toBe('location');
     });
 
-    test('a HEIC never asks: it saves a new JPEG beside the original, whose name says why', () => {
-        const heic = (edit: Partial<Edit>, who = own) => ask(edit, who, opened, true);
-        expect(heic({}, sam)).toEqual({ ask: null, mark: 'none' });
-        expect(heic({ removeDetails: true }, sam)).toEqual({ ask: null, mark: 'no-location' });
-        expect(heic({ removeDetails: true })).toEqual({ ask: null, mark: 'none' });
-        expect(heic({ ops: [redact], removeDetails: true }, sam)).toEqual({
+    test('a photo that is never written over never asks: it saves a new picture beside it, whose name says why', () => {
+        const apart = (edit: Partial<Edit>, who = own) => ask(edit, who, opened, true);
+        expect(apart({}, sam)).toEqual({ ask: null, mark: 'none' });
+        expect(apart({ removeDetails: true }, sam)).toEqual({ ask: null, mark: 'no-location' });
+        expect(apart({ removeDetails: true })).toEqual({ ask: null, mark: 'none' });
+        expect(apart({ ops: [redact], removeDetails: true }, sam)).toEqual({
             ask: null,
             mark: 'redacted',
         });
@@ -288,7 +288,7 @@ describe('no save leaves behind what its edit removes with nobody asked', () => 
         }
         const plan = (over: string) =>
             savePlan({
-                heic: false,
+                apart: false,
                 source,
                 textInk,
                 edit,
@@ -395,7 +395,7 @@ describe('no save leaves behind what its edit removes with nobody asked', () => 
     const edit: Edit = { ops: [turn, redact], removeDetails: true };
     const asks = (known: Parameters<typeof behind>[0], listed: string[] | null, over = 'mine') =>
         savePlan({
-            heic: false,
+            apart: false,
             source,
             textInk,
             edit,

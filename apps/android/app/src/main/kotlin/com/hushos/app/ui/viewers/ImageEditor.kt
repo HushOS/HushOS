@@ -257,11 +257,13 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 
     /* The source's bytes, in memory only, for the whole session (a save renders from them); zeroed at the end. */
     @Volatile private var bytes: ByteArray? = null
-    /* The source's kind, and the kind the file being written is in (a HEIC's new JPEG is JPEG from then on). */
+    /* The source's kind, and whether it has a video beside its picture (ImageClean). */
     var kind by mutableStateOf<ImageEditing.Kind?>(null); private set
-    var writing by mutableStateOf<ImageEditing.Kind?>(null); private set
-    /* The file being written has a video beside its picture, which a save without its details would lose: a new file never has (ImageClean). */
-    var motion by mutableStateOf(false); private set
+    private var motion by mutableStateOf(false)
+    /* The file being written is the one opened and is never written over (ImageEditing.savedApart): the first save is a new file. */
+    var apart by mutableStateOf(false); private set
+    /* What that save makes, for the menu. */
+    val apartNote get() = if (!apart) null else if (motion) ImageEditing.MOTION_NOTE else ImageEditing.HEIC_NOTE
     /* The source's upright size at full resolution. */
     private var fullWidth = 0
     private var fullHeight = 0
@@ -414,8 +416,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             startedFrom = loaded.file.node.currentVersion?.id
             saveSession = SaveSession()
             kind = loaded.kind
-            writing = loaded.kind
             motion = loaded.motion
+            apart = ImageEditing.savedApart(loaded.kind, loaded.motion)
             fullWidth = loaded.decoded.width
             fullHeight = loaded.decoded.height
             screenBase = loaded.decoded.bitmap
@@ -481,7 +483,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 
     /* The checkbox: nothing on screen changes with it. */
     fun remove(details: Boolean) {
-        if (phase != Phase.Editing || busy || motion || marking?.remove(details) != true) return
+        if (phase != Phase.Editing || busy || marking?.remove(details) != true) return
         status = null
         failure = null
     }
@@ -569,12 +571,12 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
      */
     private fun decide(again: PictureEdit? = null, onTopOf: String? = null) {
         if (phase != Phase.Editing || busy) return
-        val kind = writing ?: return
+        val apart = apart
         val marking = marking ?: return
         val token = session.take() ?: return
         // What was typed or dragged is in it, and from here nothing changes it: the question and the save are about this very edit.
         val edit = again ?: marking.hold()
-        val most = ImageEditing.mode(kind, edit, record, listOf(ImageEditing.Shown.UNREAD), shared = true)
+        val most = ImageEditing.mode(apart, edit, record, listOf(ImageEditing.Shown.UNREAD), shared = true)
         if (most == ImageEditing.SaveMode.Version || most == ImageEditing.SaveMode.NewFile(EditedMark.NONE)) {
             ImageEditing.plan(most, null, false)?.let { perform(it, onTopOf, edit) }
             return
@@ -597,14 +599,14 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 otherwise
             }
             val who = now(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER)) { sharing(token.owner, file) }
-            // A HEIC's JPEG leaves nothing behind it but the HEIC, which its name speaks of.
-            val versions = if (kind == ImageEditing.Kind.HEIC) listOfNotNull(over)
+            // A new file leaves nothing behind it but the original it is beside, which its name speaks of.
+            val versions = if (apart) listOfNotNull(over)
                 else now(null) { withContext(Dispatchers.IO) { token.owner.api.versions(file.id, file.node.workspaceId) }.map { it.id } }
             // Let go of meanwhile, whether or not `sharing` noticed: its answer does nothing.
             ensureActive()
             if (!session.live(token)) return@launch
             deciding = false
-            when (val mode = ImageEditing.mode(kind, edit, record, record.behind(versions, over), who.shared)) {
+            when (val mode = ImageEditing.mode(apart, edit, record, record.behind(versions, over), who.shared)) {
                 // Held until answered: nothing changes the edit under the question.
                 is ImageEditing.SaveMode.Ask -> question = Question(mode, who, edit, onTopOf)
                 else -> {
@@ -678,13 +680,12 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         val token = session.take() ?: return
         val vault = token.owner
         val source = bytes ?: return
-        val writing = writing ?: return
+        val kind = kind ?: return
         val file = target
         val from = onTopOf ?: startedFrom
         val (using, send) = saveSession.save(from, System.currentTimeMillis())
         val (deviceMemory, heap) = memory
         val signedBy = this.source
-        val motion = motion
         saving = true
         // The list this save has been given: nothing changes it until it settles.
         marking?.hold()
@@ -701,7 +702,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                         val rendered = try {
                             ToolRuns.shared.run("Saving ${file.name}") { control ->
                                 try {
-                                    ImageRender.render(source, edit, ImageEditing.maxPixels(deviceMemory), heap / 6, writing, motion) { control.progress() }.also {
+                                    ImageRender.render(source, edit, ImageEditing.maxPixels(deviceMemory), heap / 6) { control.progress() }.also {
                                         lease.take(it.bytes.size.toULong(), ToolRuns.budget.produce(it.bytes.size.toULong(), control))
                                     }
                                 } catch (refused: ImageRender.Refused) {
@@ -716,14 +717,14 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                         val writer = writer(vault)
                         val (folder, listed) = writer.editTarget(file, destination)
                         val start = TextSave.runs(writer, SaveRunJournal.of(context))
-                        val mime = ImageEditing.mime(writing)
+                        val mime = ImageEditing.mime(kind)
                         when (plan) {
                             ImageEditing.Plan.Version ->
                                 Result(ImageSaved(if (listed == null) TextSaved.Stale(null)
                                     else ImageSave.version(rendered.bytes, rendered.thumbnail, mime, listed, folder, from, start, stillOn, session = send)), null, null)
                             is ImageEditing.Plan.NewFile -> {
                                 // Signed as the row read and the row its name comes from (a renamed row a save adopted).
-                                val (name, namer) = ImageEditing.copyName(signedBy, file, kind ?: writing, plan.mark)
+                                val (name, namer) = ImageEditing.copyName(signedBy, file, kind, plan.mark)
                                 val made = ImageSave.newFile(rendered.bytes, rendered.thumbnail, name, mime, folder,
                                     writer.copySources(signedBy, named = namer), start, stillOn)
                                 Result(ImageSaved(TextSaved.Saved(made.file, made.versionId)), made.file.name, made.file)
@@ -760,14 +761,12 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                             target = done.made
                             startedFrom = saved.versionId
                             saveSession = SaveSession()
-                            this@ImageEdit.writing = if (writing == ImageEditing.Kind.HEIC) ImageEditing.Kind.JPEG else writing
+                            apart = false
                         } else if (done.made == null && destination?.holds(saved.item) == true) {
                             target = saved.item
                             startedFrom = saved.versionId
                             saveSession = using.saved(saved.versionId, System.currentTimeMillis())
                         }
-                        // What is written from here on is a still: a version over the photo has no video either.
-                        if (done.made == null || located == true) this@ImageEdit.motion = false
                         if (TextEditing.speaksFor(saved.item, saved.versionId, destination)) marked = saved.item
                         record = record.after(edit, saved.versionId, newFile = done.made != null, counts = located != false)
                         status = ImageSave.status(done.saved, done.name)
@@ -804,7 +803,6 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     }
 
     private fun failureWords(error: Throwable): String = when {
-        error is ImageRender.Refused && error.code == "motion" -> ImageEditing.MOTION_NOTE
         error is ImageRender.Refused && (error.code == "too-many-pixels" || error.code == "too-large-here") -> ImageEditing.TOO_LARGE
         else -> SaveRuns.reason(error) ?: EditorWords.SAVE_FAILED
     }
@@ -992,8 +990,8 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
 
 /*
  * The editor's overflow, beside Save: Remove location and camera details, its check the one place that shows it is on, and, for
- * a HEIC, what Save makes, which the line after the save says again by name. Where the row under the image has no room for them
- * (`tools`), the turns, the flips and Resize come first. One menu at a time: a selected mark's own (MarkBar) takes its place.
+ * a HEIC or a motion photo, what Save makes, which the line after the save says again by name. Where the row under the image has
+ * no room for them (`tools`), the turns, the flips and Resize come first. One menu at a time: a selected mark's own (MarkBar) takes its place.
  */
 @Composable
 private fun More(edit: ImageEdit, tools: Boolean) {
@@ -1008,13 +1006,10 @@ private fun More(edit: ImageEdit, tools: Boolean) {
                         leadingIcon = { Icon(icon, null, turned(label)) })
                 HorizontalDivider()
             }
-            val notes = listOfNotNull(
-                ImageEditing.HEIC_NOTE.takeIf { edit.writing == ImageEditing.Kind.HEIC },
-                ImageEditing.MOTION_NOTE.takeIf { edit.motion },
-            )
-            for (note in notes)
+            edit.apartNote?.let { note ->
                 Text(note, Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2),
                     style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
+            }
             DropdownMenuItem(
                 text = { Text(ImageEditing.REMOVE_DETAILS, style = MaterialTheme.typography.bodyLarge) },
                 leadingIcon = { Icon(Icons.Outlined.LocationOff, null) },
@@ -1025,7 +1020,7 @@ private fun More(edit: ImageEdit, tools: Boolean) {
                     role = Role.Checkbox
                     toggleableState = ToggleableState(edit.removeDetails)
                 },
-                enabled = !edit.motion && !edit.busy,
+                enabled = !edit.busy,
                 onClick = { edit.remove(!edit.removeDetails) },
             )
         }

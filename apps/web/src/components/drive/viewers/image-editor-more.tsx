@@ -15,9 +15,8 @@ import { MENU_TOOLS, type ToolAct } from './image-tools';
 
 /*
  * The image editor's overflow, beside Save: Remove location and camera details, its check the one
- * place that shows it is on, and above it a line for each thing there is to say (`notes`): what Save
- * makes of a HEIC, which the message after the save says again by name, and why a motion photo's
- * details stay (`removable`). Where the row of tools is narrow, the turns, flips, Resize and Redo come first
+ * place that shows it is on, and above it what Save makes of a HEIC or a motion photo (`note`), which the
+ * message after the save says again by name. Where the row of tools is narrow, the turns, flips, Resize and Redo come first
  * (`tools`): the editor has one menu, and while a mark is selected that is the mark's own.
  */
 
@@ -30,8 +29,7 @@ export function ImageEditorMore({
     removeDetails,
     onRemoveDetails,
     disabled,
-    removable,
-    notes,
+    note,
 }: {
     tools: boolean;
     /* Whether there is anything to bring back. */
@@ -41,8 +39,7 @@ export function ImageEditorMore({
     onRemoveDetails: (remove: boolean) => void;
     /* A save is asked about or on its way: the menu closes, and its check stays as that save has it. */
     disabled: boolean;
-    removable: boolean;
-    notes: readonly string[];
+    note: string | null;
 }) {
     const [open, setOpen] = useState(false);
     if (open && disabled) setOpen(false);
@@ -75,14 +72,12 @@ export function ImageEditorMore({
                     ))}
                 {tools && <DropdownMenuSeparator />}
                 <DropdownMenuGroup>
-                    {notes.map((note) => (
-                        <DropdownMenuLabel key={note}>{note}</DropdownMenuLabel>
-                    ))}
+                    {note && <DropdownMenuLabel>{note}</DropdownMenuLabel>}
                     <DropdownMenuCheckboxItem
                         checked={removeDetails}
                         onCheckedChange={onRemoveDetails}
                         closeOnClick={false}
-                        disabled={disabled || !removable}
+                        disabled={disabled}
                     >
                         <MapPinOffIcon aria-hidden="true" />
                         {REMOVE_DETAILS}

@@ -12,7 +12,7 @@ import Observation
     /* The edit: its marks with Undo, what is being typed or dragged, and Remove location and camera details. */
     public var marking = ImageMarking(width: 1, height: 1)
     /* The session's saves. */
-    public var state = ImageSaveState(heic: false, width: 1, height: 1, hasLocation: false, versionId: nil)
+    public var state = ImageSaveState(apart: false, width: 1, height: 1, hasLocation: false, versionId: nil)
     /* The server is being asked about the file. */
     public private(set) var asking = false
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -82,14 +82,14 @@ import Observation
         // Nothing an edit can take away is taken away: nothing to ask, and nobody is waited for.
         if attempt == nil || attempt == .version, !state.removes(edit) { return go(step(Now(audience: .unknown, versions: nil))) }
         asking = true
-        // A HEIC's JPEG leaves nothing behind it but the HEIC, which its name speaks of.
-        let heic = state.writingHeic
+        // A new file leaves nothing behind it but the original it is beside, which its name speaks of.
+        let apart = state.apart
         task = Task {
-            let now = try? await ask(!heic)
+            let now = try? await ask(!apart)
             guard !Task.isCancelled else { return }
             guard let now else { return letGo() }
             asking = false
-            go(step(heic ? Now(audience: now.audience, versions: over.map { [$0] }) : now))
+            go(step(apart ? Now(audience: now.audience, versions: over.map { [$0] }) : now))
         }
     }
 

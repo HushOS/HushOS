@@ -216,23 +216,23 @@ private struct Decoded {
     }
 
     /*
-     * A motion photo's video would be lost with its details, so a save that removes them is refused, the list untouched or
-     * not; the same file with no video in it is cleaned like any other.
+     * A motion photo, whichever phone took it (an mpvd HEIF too), is never written over, and what a save of it makes is its
+     * picture alone, its details gone where the person asked: a file of its own, which takes versions as any other. A still
+     * is written over. Fails if a motion photo's edit could be a version of it, or its details couldn't be removed.
      */
-    @Test(arguments: ["motion-google.jpg", "motion-microvideo.jpg", "motion-samsung.jpg"])
-    func aMotionPhotoKeepsItsDetails(_ name: String) throws {
-        let motion = try EditFixture.data("../convert/\(name)")
-        #expect(try ImageEditing.open(motion).motion)
-        for operations in [[], [ImageEditOp.flip(horizontal: true)]] {
-            #expect(throws: ImageEditing.Refused(ImageEditing.motion)) {
-                try ImageEditing.edit(motion, operations: operations, removeDetails: true)
-            }
+    @Test(arguments: MotionPhoto.names) func aMotionPhotoIsNeverWrittenOver(_ name: String) throws {
+        let motion = try MotionPhoto.data(name)
+        let opened = try ImageEditing.open(motion)
+        #expect(opened.motion && opened.savedApart)
+        let crop = ImageEditOp.crop(left: 0, top: 0, width: 16, height: 16)
+        for (operations, removeDetails) in [([crop], false), ([crop], true), ([], true)] as [([ImageEditOp], Bool)] {
+            let made = try ImageEditing.edit(motion, operations: operations, removeDetails: removeDetails)
+            let picture = try ImageEditing.open(made.bytes)
+            #expect(picture.kind == .jpeg && !picture.motion && !picture.savedApart)
+            if removeDetails { #expect(imageExif(bytes: made.bytes) == nil) }
         }
-        // A still saved from it (a new file) is cleaned like any other: the file written has no video to lose.
-        #expect(try !ImageEditing.edit(motion, operations: [], removeDetails: true, motion: false).bytes.isEmpty)
-        let still = try EditFixture.data("../convert/motion-off.jpg")
-        #expect(try !ImageEditing.open(still).motion)
-        #expect(try !ImageEditing.edit(still, operations: [], removeDetails: true).bytes.isEmpty)
+        #expect(try !ImageEditing.open(EditFixture.data("../convert/motion-off.jpg")).savedApart)
+        #expect(try ImageEditing.open(EditFixture.data("photo.heic")).savedApart)
     }
 
     private static func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
@@ -399,10 +399,33 @@ extension TextBench {
     func discarded() -> [(id: String, whileCurrent: String?)] { discards }
 }
 
+/* The motion photos a person could have: Google's and the older MicroVideo, Samsung's trailer, and a HEIF with its video in an mpvd box. */
+enum MotionPhoto {
+    static let names = ["motion-google.jpg", "motion-microvideo.jpg", "motion-samsung.jpg", "motion.heic"]
+
+    static func data(_ name: String) throws -> Data {
+        if name != "motion.heic" { return try EditFixture.data("../convert/\(name)") }
+        return try EditFixture.data("photo.heic") + Data([0, 0, 0, 12]) + Data("mpvd".utf8) + Data([1, 2, 3, 4])
+    }
+
+    struct Edit: Sendable, CustomTestStringConvertible {
+        let name: String
+        let edit: ImageEdit
+        var testDescription: String { name }
+    }
+
+    static let edits = [
+        Edit(name: "a crop", edit: ImageEdit([.crop(left: 0, top: 0, width: 16, height: 16)])),
+        Edit(name: "a mark", edit: ImageEdit([.box(left: 2, top: 2, width: 12, height: 10, colour: 0xE53935, stroke: 2, angle: 0)])),
+        Edit(name: "a redaction", edit: ImageEdit([.redact(left: 2, top: 2, width: 12, height: 10, colour: 0x000000)])),
+        Edit(name: "only its details removed", edit: ImageEdit(removeDetails: true)),
+    ]
+}
+
 extension ImageSaveState {
     /* A session on a photo opened at version "opened". */
-    static func on(heic: Bool = false, motion: Bool = false, hasLocation: Bool = true) -> ImageSaveState {
-        ImageSaveState(heic: heic, motion: motion, width: 256, height: 192, hasLocation: hasLocation, versionId: "opened")
+    static func on(apart: Bool = false, hasLocation: Bool = true) -> ImageSaveState {
+        ImageSaveState(apart: apart, width: 256, height: 192, hasLocation: hasLocation, versionId: "opened")
     }
 
     /* How the next save goes over the newest of `versions`, the file's list as the server has it. */
@@ -426,7 +449,7 @@ extension ImageSaveState {
      */
     @Test func aHeicSavesANewJpegBesideItAndLeavesTheOriginal() async throws {
         let heic = try EditFixture.data("photo.heic")
-        let heicSession = ImageSaveState.on(heic: true)
+        let heicSession = ImageSaveState.on(apart: try ImageEditing.open(heic).savedApart)
         #expect(heicSession.plan(ImageEdit([.rotate(turns: 1)]), shared: true) == .newFile(.none))
         #expect(heicSession.plan(ImageEdit([.rotate(turns: 1)], removeDetails: true), shared: false) == .newFile(.none))
         #expect(heicSession.plan(ImageEdit([.rotate(turns: 1)], removeDetails: true), shared: true) == .newFile(.noLocation))
@@ -441,6 +464,49 @@ extension ImageSaveState {
         #expect(await bench.versions[made.file.id]?.last?.bytes.starts(with: [0xFF, 0xD8, 0xFF]) == true)
         #expect(await bench.versions[original.id]?.count == 1)
         #expect(await bench.text(original.id) == "heic")
+    }
+
+    /*
+     * A motion photo, over the real save path: whatever the edit (a crop, a mark, a redaction, only its details removed),
+     * nothing is asked, the photo keeps the version and the bytes it had, and a new file stands beside it, which the next save
+     * goes over. The photo has an earlier version, which a question about its history would go by. Fails if its first save is
+     * a version of it, if a redaction of it offers Replace and delete, or if each save makes another file.
+     */
+    @MainActor @Test(arguments: MotionPhoto.names, MotionPhoto.edits)
+    func anEditedMotionPhotoIsANewPictureBesideIt(_ name: String, _ made: MotionPhoto.Edit) async throws {
+        let photo = try MotionPhoto.data(name)
+        let source = try ImageEditing.open(photo)
+        let bench = TextBench()
+        let older = await bench.add(name, "older")
+        await bench.put(photo, over: older.id)
+        let file = await bench.file(older.id)
+        let before = await bench.versions[file.id]!
+        let decisions = ImageDecisions()
+        decisions.marking = ImageMarking(width: source.width, height: source.height)
+        decisions.state = ImageSaveState(apart: source.savedApart, width: source.width, height: source.height,
+                                         hasLocation: source.hasLocation, versionId: file.node.currentVersion?.id)
+        func step(over id: String) async -> ImageDecisions.Step {
+            let versions = await bench.listing(id).map(\.id)
+            return await withCheckedContinuation { next in
+                decisions.save(over: versions.first, ask: { _ in .init(audience: .init(shared: true, who: "Sam"), versions: versions) },
+                               go: { next.resume(returning: $0) })
+            }
+        }
+        for operation in made.edit.operations { decisions.marking.add(operation) }
+        decisions.marking.remove(made.edit.removeDetails)
+        guard case .newFile(let mark) = await step(over: file.id) else { Issue.record("not a new file"); return }
+        #expect(mark == (made.edit.operations.contains { if case .redact = $0 { true } else { false } } ? .redacted
+            : made.edit.removeDetails && source.hasLocation ? .noLocation : .none))
+        let edited = try ImageEditing.edit(photo, operations: made.edit.operations, removeDetails: made.edit.removeDetails)
+        let saved = try await ImageSave.file(edited, named: imageEditedName(source: name, heic: source.kind == .heic, mark: mark) ?? name,
+                                             in: opened("f"), sources: .ownWriting, start: start(bench))
+        #expect(saved.file.id != file.id && saved.file.name != name && saved.file.name.hasSuffix(".jpg"))
+        decisions.state.landed(decisions.marking.edit, as: saved.versionId, .newFile)
+        decisions.marking.answered()
+        decisions.marking.add(.flip(horizontal: true))
+        #expect(await step(over: saved.file.id) == .version(onTopOf: nil))
+        let after = await bench.versions[file.id]!
+        #expect(after.map(\.id) == before.map(\.id) && after.last?.bytes == photo)
     }
 
     /*
@@ -794,7 +860,7 @@ extension ImageSaveState {
         for row in rows {
             let (width, height) = (UInt32(row["width"] as! Int), UInt32(row["height"] as! Int))
             let saved = (row["saved"] as! [[String: Any]]).map(EditFixture.op)
-            let session = ImageSaveState(heic: false, width: width, height: height, hasLocation: false, versionId: nil)
+            let session = ImageSaveState(apart: false, width: width, height: height, hasLocation: false, versionId: nil)
             let now = (row["now"] as! [[String: Any]]).map(EditFixture.op)
             // The table's font is nobody's: its letters are where it says.
             let inks = (row["inks"] as! [String: [Any]]).mapValues { $0.map { ink in
@@ -865,22 +931,11 @@ extension ImageSaveState {
      * never another new file. Fails if a second save makes a second JPEG.
      */
     @Test func aHeicMakesOneJpegThenSavesVersionsOfIt() {
-        var session = ImageSaveState.on(heic: true, motion: true, hasLocation: false)
+        var session = ImageSaveState.on(apart: true, hasLocation: false)
         #expect(session.plan(ImageEdit([Self.box]), shared: false) == .newFile(.none))
         session.landed(ImageEdit([Self.box]), as: "jpeg", .newFile)
         #expect(session.plan(ImageEdit([Self.box, .rotate(turns: 1)]), shared: false, over: ["jpeg"]) == .version)
         #expect(session.plan(ImageEdit([Self.box, Self.redactA]), shared: false, over: ["jpeg"]) == .ask(.redaction))
-        // The JPEG has no video, whatever the photo had: its details can go.
-        #expect(!session.motion)
-    }
-
-    /* A motion photo saved over, or replaced, is a still: its details can go from then on. */
-    @Test(arguments: [ImageSaveState.Landed.version, .replaced(nil)])
-    func aMotionPhotoSavedOverIsAStill(how: ImageSaveState.Landed) {
-        var session = ImageSaveState.on(motion: true)
-        #expect(session.motion)
-        session.landed(ImageEdit([Self.box]), as: "still", how)
-        #expect(!session.motion)
     }
 
     /* Who could already have the original: the file's and its folders' people by first name, the link last. */

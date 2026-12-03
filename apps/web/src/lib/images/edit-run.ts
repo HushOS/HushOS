@@ -36,7 +36,6 @@ export const IMAGE_EDIT_WORDS = {
     resultTooLarge: 'This image would be too large to save.',
     invalid: 'This edit couldn’t be saved.',
     animated: 'This image is animated, so HushOS can’t edit it without losing its frames.',
-    motion: 'This is a motion photo. Removing its details would lose its video.',
     text: 'This browser can’t draw text on images, so the edit wasn’t saved.',
 };
 
@@ -49,7 +48,6 @@ const refusals: Record<string, string> = {
     'too-large': IMAGE_EDIT_WORDS.resultTooLarge,
     invalid: IMAGE_EDIT_WORDS.invalid,
     animated: IMAGE_EDIT_WORDS.animated,
-    motion: IMAGE_EDIT_WORDS.motion,
     text: IMAGE_EDIT_WORDS.text,
 };
 
@@ -113,6 +111,7 @@ function checkedOpen(summary: EditOpenSummary) {
         ['jpeg', 'png', 'webp', 'heif'].includes(summary.kind) &&
         typeof summary.alpha === 'boolean' &&
         typeof summary.location === 'boolean' &&
+        typeof summary.motion === 'boolean' &&
         (summary.grid === null ||
             (whole(summary.grid.width) &&
                 whole(summary.grid.height) &&
@@ -134,7 +133,6 @@ export function renderImage(
     edit: {
         ops: EditOp[];
         removeDetails: boolean;
-        still: boolean;
         format: ConvertFormat;
         name: string;
     },
@@ -153,7 +151,6 @@ export function renderImage(
                 mode: 'edit',
                 ops: edit.ops,
                 removeDetails: edit.removeDetails,
-                still: edit.still,
                 format: edit.format,
                 name: edit.name,
                 maxPixels: CONVERT_MAX_PIXELS,

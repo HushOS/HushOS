@@ -131,6 +131,7 @@ import {
     knownSaved,
     nextStep,
     purgeEarlierVersions,
+    savedApart,
     shownBy,
     UNREAD,
     savePlan,
@@ -161,10 +162,10 @@ import type { EditGuard } from './text-editor';
  * camera details is on: off each time the editor opens, a change of its own, never part of Undo.
  *
  * Saving is the text editor's (lib/editor/text-save.ts): a new version in the same format, one per
- * editing session, with the stale choices; a HEIC always saves a new JPEG beside it; a redaction (or
- * a shared photo's location) asks first, and its default is a new file beside the original, with
- * Replace and delete the original behind a confirmation that names what is lost and who could have
- * it (lib/images/edit-save.ts).
+ * editing session, with the stale choices; a HEIC or a motion photo is never written over, and its first
+ * save is a new picture beside it; a redaction (or a shared photo's location) asks first, and its default is
+ * a new file beside the original, with Replace and delete the original behind a confirmation that names
+ * what is lost and who could have it (lib/images/edit-save.ts).
  *
  * No drafts: what an image edit is, is a list of operations on a version, and a sealed record of
  * where someone drew redaction boxes is the one thing such an edit means to leave nowhere. Leaving
@@ -181,6 +182,7 @@ export const imageEditorWords = {
     saved: 'Saved',
     savedAs: (name: string) => `Saved as “${name}”`,
     heic: 'Saved as a new JPEG beside the original.',
+    motion: 'Saved as a new picture beside the original, which keeps its video.',
     failed: 'This file couldn’t be opened for editing.',
     movedAway: 'This file was moved or deleted, so it can’t be opened here.',
     tryAgain: 'Try again',
@@ -363,12 +365,10 @@ export function ImageEditor({
     const ops = useMemo(() => withTyped(history.ops, typing), [history, typing]);
     const [removeDetails, setRemoveDetails] = useState(false);
     const [saved, setSaved] = useState(UNEDITED);
-    /* How many saves this session has made: a HEIC's first one makes its JPEG. */
+    /* How many saves this session has made: the first of a HEIC or a motion photo makes a new file. */
     const [saveCount, setSaveCount] = useState(0);
     /* The versions of the file being written that this session knows, for what a save leaves behind it. */
     const known = useRef<Known>(knownOpened(null, UNREAD));
-    /* Whether the file being written has a video beside its picture: the photo opened may, a new file saved from it never. */
-    const [motion, setMotion] = useState(false);
     const dirty = !sameEdit({ ops, removeDetails }, saved);
     const dirtyNow = useRef(false);
     useEffect(() => {
@@ -505,7 +505,6 @@ export function ImageEditor({
                     ops: [],
                     location: summary.location,
                 });
-                setMotion(summary.motion);
                 setPhase({ kind: 'editing' });
             } catch (error) {
                 if (!still()) return;
@@ -792,7 +791,6 @@ export function ImageEditor({
                     ops: [...edit.ops],
                     format: outFormat,
                     name: newName,
-                    still: !motion,
                 });
                 running.current = render;
                 rendered = await render.result;
@@ -831,7 +829,6 @@ export function ImageEditor({
                     if (located) {
                         target.current = savedTarget(target.current, located, made.versionId);
                         known.current = knownOpened(made.versionId, shownBy(edit, location));
-                        setMotion(false);
                         onTarget(located);
                         onRead(made.versionId, located);
                         counted();
@@ -872,8 +869,6 @@ export function ImageEditor({
                     return;
                 }
                 landed = true;
-                // Written over by a still: from here on its details can go.
-                setMotion(false);
                 target.current = savedTarget(
                     target.current,
                     listed,
@@ -923,7 +918,6 @@ export function ImageEditor({
         [
             opened,
             size,
-            motion,
             askedToLeave,
             token,
             live,
@@ -947,17 +941,17 @@ export function ImageEditor({
         async (edit: Edit, retry?: { attempt: StaleAttempt; onTopOf: string | undefined }) => {
             if (!opened || !source || savingNow.current) return;
             const { file, startedFrom } = target.current;
-            // A HEIC saves a new JPEG beside it until there is one to write to: never a version of the HEIC.
-            const heic = opened.summary.kind === 'heif' && file.id === opened.file.id;
+            // Until there is a new file to write to: never a version of the HEIC or the motion photo.
+            const apart = savedApart(opened.summary) && file.id === opened.file.id;
             const onTopOf = retry?.onTopOf;
             const go = (decided: SavePlan) =>
                 save(
-                    heic
+                    apart
                         ? { mode: 'file', mark: decided.mark, edit, begun: true }
                         : { mode: 'version', edit, onTopOf, begun: true },
                 );
             const plan = (left: readonly Shown[], whoCanOpen: WhoCanOpen | null) =>
-                savePlan({ heic, source, textInk, edit, behind: left, whoCanOpen });
+                savePlan({ apart, source, textInk, edit, behind: left, whoCanOpen });
             beginSaving();
             // Nothing an edit can take away is taken away: nothing to ask, and nobody is waited for.
             const most = plan([UNREAD], null);
@@ -967,8 +961,8 @@ export function ImageEditor({
                 .ask(() =>
                     Promise.all([
                         orUnknown(audienceNow(driveClient, file)),
-                        // A HEIC's JPEG leaves nothing behind it but the HEIC, which its name speaks of.
-                        heic && startedFrom
+                        // The new file leaves nothing behind it but the photo, which its name speaks of.
+                        apart && startedFrom
                             ? [{ id: startedFrom }]
                             : orUnknown(clientFor(file.workspaceId).versionsNow(file)),
                     ]),
@@ -1245,18 +1239,18 @@ export function ImageEditor({
                           removeDetails={removeDetails}
                           onRemoveDetails={(remove) => {
                               // Never while a save is asked about or on its way: it is of the edit as it was.
-                              if (closed() || motion) return;
+                              if (closed()) return;
                               setRemoveDetails(remove);
                               setStatus(null);
                           }}
                           disabled={saving}
-                          removable={!motion}
-                          notes={[
-                              opened?.summary.kind === 'heif' && saveCount === 0
-                                  ? imageEditorWords.heic
-                                  : null,
-                              motion ? IMAGE_EDIT_WORDS.motion : null,
-                          ].filter((note) => note !== null)}
+                          note={
+                              !opened || saveCount > 0 || !savedApart(opened.summary)
+                                  ? null
+                                  : opened.summary.motion
+                                    ? imageEditorWords.motion
+                                    : imageEditorWords.heic
+                          }
                       />
                   )}
                   <Button

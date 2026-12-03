@@ -56,7 +56,7 @@ export type EditOpenSummary = {
     kind: EditKind;
     alpha: boolean;
     location: boolean;
-    /* It has a video beside its picture: its details are never removed, which would lose it. */
+    /* It has a video beside its picture, which no save of it would keep (edit-save.ts `savedApart`). */
     motion: boolean;
     /* The block grid a crop alone keeps to for a lossless JPEG crop; null where none can be. */
     grid: JpegGrid | null;
@@ -68,8 +68,6 @@ export type EditInput = {
     ops: EditOp[];
     /* Remove location and camera details; else the result keeps the EXIF details.ts rebuilds. */
     removeDetails: boolean;
-    /* The file being written has no video beside its picture, whatever the source has (a new file saved from it). */
-    still: boolean;
     /* The source's own format; a HEIC's is JPEG. */
     format: ConvertFormat;
     name: string;

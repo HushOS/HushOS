@@ -39,9 +39,10 @@ import {
  * profile and its location and camera details kept; a crop alone of a JPEG keeps its pixels exactly;
  * Remove location and camera details is off until ticked, a change to save of its own, and asks about
  * a shared photo's location only then; no save, with it or without, holds a picture of the photo
- * before the edit that a camera hid in it; a redaction saves a new file by default and leaves the original as it was; Replace and
- * delete the original asks first and then leaves no earlier version; HEIC is refused in words where
- * the browser can't decode it. Then the plaintext checks: the photo's canary is in no stored object,
+ * before the edit that a camera hid in it; a motion photo is never written over, whatever the edit; a
+ * redaction saves a new file by default and leaves the original as it was; Replace and delete the
+ * original asks first and then leaves no earlier version; HEIC is refused in words where the browser
+ * can't decode it. Then the plaintext checks: the photo's canary is in no stored object,
  * IndexedDB, Cache Storage, private file system or the browser's profile on disk. Outputs are read
  * back with the same libvips, in Node.
  */
@@ -59,7 +60,6 @@ const FILES = [
     join(EDIT, 'photo.webp'),
     join(EDIT, 'details/camera.jpg'),
     join(EDIT, 'details/camera.webp'),
-    join(CONVERT, 'motion-google.jpg'),
     join(CONVERT, 'motion-samsung.jpg'),
 ];
 /* A text in every picture camera.jpg hides of itself, and in every place a leftover could come from. */
@@ -631,26 +631,101 @@ test('an animated image is refused before anything could flatten it', async () =
     await closeEditor(page);
 });
 
-test('a motion photo keeps its details, its redacted copy can lose them, and a version restored away still counts', async () => {
-    await page.goto('/app/drive');
-    await openEditor(page, 'motion-google.jpg');
-    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
-    await dialog(page).getByRole('button', { name: 'More', exact: true }).click();
-    await expect(remove(page)).toBeDisabled();
-    await expect(page.getByRole('menu')).toContainText(
-        'This is a motion photo. Removing its details would lose its video.',
-    );
-    await page.keyboard.press('Escape');
-    await expect(save(page)).toBeDisabled();
+/* The photo as it was uploaded, version and bytes both: never written over. */
+async function versionOf(name: string) {
+    const database = new SQL(e2eDatabase().url);
+    try {
+        const id = await row(page, name).getAttribute('data-node-id');
+        const [node] = await database`
+            select current_version_id as version from drive_nodes where id = ${id}`;
+        return node.version as string;
+    } finally {
+        await database.close();
+    }
+}
+async function untouched(name: string, version: string, source = name) {
+    expect(await earlierVersions(page, name)).toBe(0);
+    expect(await versionOf(name)).toBe(version);
+    expect(sha256(await download(page, name))).toBe(sha256(readFileSync(join(CONVERT, source))));
+}
 
-    // Redacted into a new file, which has no video: from here its details come off like any other's.
+/* Each on a photo of its own, from another camera. */
+const motionEdits: [edit: string, make: () => Promise<void>, source: string][] = [
+    [
+        'a crop',
+        async () => {
+            await dialog(page).getByRole('button', { name: 'Crop', exact: true }).click();
+            await dialog(page).getByRole('button', { name: 'Square' }).click();
+            await dialog(page).getByRole('button', { name: 'Apply', exact: true }).click();
+        },
+        'motion-google.jpg',
+    ],
+    [
+        'a mark',
+        async () => {
+            await dialog(page).getByRole('button', { name: 'Box', exact: true }).click();
+            await drag(page, [0.2, 0.2], [0.7, 0.7]);
+        },
+        'motion-microvideo.jpg',
+    ],
+    ['only its details removed', () => removeDetails(page, false, true), 'motion-samsung.jpg'],
+];
+for (const [edit, make, source] of motionEdits)
+    test(`a motion photo with ${edit} is saved as a new picture beside it, and keeps its video`, async () => {
+        await page.goto('/app/drive');
+        const name = `${edit.replaceAll(' ', '-')}.jpg`;
+        const saved = name.replace('.jpg', ' (2).jpg');
+        const buffer = readFileSync(join(CONVERT, source));
+        const input = page.locator('input[type=file]').first();
+        await input.setInputFiles({ name, mimeType: 'image/jpeg', buffer });
+        await expect(row(page, name)).toBeVisible({ timeout: 120_000 });
+        await expect(transfers(page)).toContainText(/uploaded/, { timeout: 120_000 });
+        await page.getByRole('button', { name: 'Clear finished' }).click();
+        const version = await versionOf(name);
+        await openEditor(page, name);
+        await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+        await dialog(page).getByRole('button', { name: 'More', exact: true }).click();
+        await expect(page.getByRole('menu')).toContainText(
+            'Saved as a new picture beside the original, which keeps its video.',
+        );
+        await page.keyboard.press('Escape');
+        await make();
+        await save(page).click();
+        await expect(status(page)).toContainText(`Saved as “${saved}”`, { timeout: 60_000 });
+        await expect(page.getByRole('alertdialog')).toHaveCount(0);
+
+        // The session goes on with the new file, which takes versions as any other: said no more.
+        const details = edit !== 'only its details removed';
+        await removeDetails(page, !details);
+        await dialog(page).getByRole('button', { name: 'Flip vertically' }).click();
+        await dialog(page).getByRole('button', { name: 'More', exact: true }).click();
+        await expect(remove(page)).toBeVisible();
+        await expect(page.getByRole('menu')).not.toContainText('beside the original');
+        await page.keyboard.press('Escape');
+        await save(page).click();
+        await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
+        await expect(status(page)).not.toContainText('Saved as');
+        await closeEditor(page);
+        const made = await download(page, saved);
+        expect(Buffer.from(made).includes('ftyp')).toBe(false);
+        expect(read(vips, made).has('exif-data')).toBe(details);
+        await untouched(name, version, source);
+    });
+
+test('a motion photo’s redaction isn’t asked about, and a version restored away still counts in its new file', async () => {
+    await page.goto('/app/drive');
+    const version = await versionOf('motion-samsung.jpg');
+    await openEditor(page, 'motion-samsung.jpg');
+    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+
+    // The new file has nothing of the original behind it: no Replace and delete, which would lose the video.
     const asked = page.getByRole('alertdialog');
-    const copy = 'motion-google (redacted).jpg';
+    const copy = 'motion-samsung (redacted).jpg';
     await dialog(page).getByRole('button', { name: 'Redact' }).click();
     await drag(page, [0.1, 0.1], [0.4, 0.4]);
     await save(page).click();
-    await asked.getByRole('button', { name: 'Save as a new file' }).click();
     await expect(status(page)).toContainText(`Saved as “${copy}”`, { timeout: 60_000 });
+    await expect(asked).toHaveCount(0);
     await removeDetails(page, false, true);
     await save(page).click();
     await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
@@ -685,27 +760,7 @@ test('a motion photo keeps its details, its redacted copy can lose them, and a v
     await closeEditor(page);
     expect(await earlierVersions(page, copy)).toBe(0);
     expect(read(vips, await download(page, copy)).has('exif-data')).toBe(false);
-    // The photo itself is as it was, its video with it.
-    expect(sha256(await download(page, 'motion-google.jpg'))).toBe(
-        sha256(readFileSync(join(CONVERT, 'motion-google.jpg'))),
-    );
-});
-
-test('a motion photo saved over is a still from then on: its details can go', async () => {
-    await openEditor(page, 'motion-samsung.jpg');
-    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
-    await dialog(page).getByRole('button', { name: 'More', exact: true }).click();
-    await expect(remove(page)).toBeDisabled();
-    await page.keyboard.press('Escape');
-    await dialog(page).getByRole('button', { name: 'Flip horizontally' }).click();
-    await save(page).click();
-    await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
-    await removeDetails(page, false, true);
-    await save(page).click();
-    await expect(save(page)).toBeDisabled();
-    await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
-    await closeEditor(page);
-    expect(read(vips, await download(page, 'motion-samsung.jpg')).has('exif-data')).toBe(false);
+    await untouched('motion-samsung.jpg', version);
 });
 
 test('HEIC opens for editing where the browser decodes it, and is refused in words elsewhere', async ({
