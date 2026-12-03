@@ -7,7 +7,9 @@ import {
     ChevronLeftIcon,
     ChevronRightIcon,
     DownloadIcon,
+    EllipsisIcon,
     FileQuestionIcon,
+    InfoIcon,
     PencilIcon,
     RotateCcwIcon,
     UserPlusIcon,
@@ -72,6 +74,12 @@ import {
     serveMedia,
     TEXT_CEILING,
 } from '@/lib/viewers/previews';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { editableFile, TEXT_EDIT_LIMIT, viewText } from '@/lib/editor/text-edit';
 import { swipeAllowed } from '@/lib/viewers/swipe';
@@ -172,6 +180,7 @@ export function Preview({
     onChange,
     onDownload,
     onShare,
+    onInfo,
     access,
     version,
     editable,
@@ -182,6 +191,8 @@ export function Preview({
     onDownload: (node: DriveNode) => void;
     /* Where the person may share the file, Share in the header. */
     onShare?: (node: DriveNode) => void;
+    /* Where the place has Info, a photo's in the header's menu: its details are in it. */
+    onInfo?: (node: DriveNode) => void;
     /* Who can open the file, beside the actions. */
     access?: (node: DriveNode) => ReactNode;
     /* An earlier version instead of the file: no neighbours, no Share, a banner with Restore. */
@@ -553,6 +564,32 @@ export function Preview({
                                         <DownloadIcon />
                                     </Button>
                                 )}
+                                {!version &&
+                                    !editing &&
+                                    onInfo &&
+                                    current &&
+                                    editableImage(current) && (
+                                        <DropdownMenu>
+                                            <DropdownMenuTrigger
+                                                render={
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="icon"
+                                                        aria-label="More"
+                                                        title="More"
+                                                    />
+                                                }
+                                            >
+                                                <EllipsisIcon />
+                                            </DropdownMenuTrigger>
+                                            <DropdownMenuContent align="end">
+                                                <DropdownMenuItem onClick={() => onInfo(current)}>
+                                                    <InfoIcon aria-hidden="true" />
+                                                    Info
+                                                </DropdownMenuItem>
+                                            </DropdownMenuContent>
+                                        </DropdownMenu>
+                                    )}
                                 <Button
                                     variant="ghost"
                                     size="icon"

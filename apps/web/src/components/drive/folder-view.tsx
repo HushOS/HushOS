@@ -2127,6 +2127,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 onChange={(node) => showPreview(node, node !== null)}
                 onDownload={(node) => download([node])}
                 onShare={thisFolder.share ? setSharing : undefined}
+                onInfo={setInfoOf}
                 // An owner, a family folder this device may write, or in someone else's folder the
                 // grant nearest the file (its own, then each folder up) when that is an editor's.
                 editable={(node) => capsOf([node]).edit}

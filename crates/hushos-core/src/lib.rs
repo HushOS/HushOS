@@ -99,6 +99,9 @@ pub use tools::pdf_tools::{
     PDF_IMAGES_CARD_PAGES, PDF_IMAGES_MAX_PAGES, PDF_IMAGES_MAX_PIXELS, PDF_TOOLS_CARD_BYTES,
     PDF_TOOLS_MAX_FILES, PDF_TOOLS_MAX_INPUT_BYTES, PDF_TOOLS_MAX_OUTPUT_BYTES, PDF_TOOLS_MAX_PAGES,
 };
+pub use tools::photo_info::{
+    photo_coordinates, photo_info, photo_info_local, photo_map_address, PhotoInfo, PhotoPlace, PhotoPoint,
+};
 pub use tools::table_edit::{
     table_encode, table_fits, table_formula, table_kind, table_max_rows, table_open, TableCell, TableChange,
     TableDialect, TableDocument, TableOpened, TABLE_MAX_BYTES, TABLE_MAX_COLUMNS, TABLE_MAX_ROWS,
@@ -135,6 +138,11 @@ pub mod fuzzing {
     /// The EXIF an edit keeps of an image, for a result of `width` by `height` (`image_edit_exif`).
     pub fn image_details(bytes: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
         crate::tools::image_details::details_of(bytes, width, height)
+    }
+
+    /// What Info says of a photo (`photo_info`), read from `bytes` by range.
+    pub fn photo_info(bytes: &[u8]) -> crate::PhotoInfo {
+        crate::tools::photo_info::info_of(bytes)
     }
 
     /// Each entry of a zip as its central directory records it, by index: its method (inside

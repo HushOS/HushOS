@@ -5,6 +5,7 @@
 //! to e2e/fixtures/images/convert/convert.json.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use crate::tools::images_pdf::images_pdf_max_pixels;
 
@@ -310,7 +311,12 @@ pub(crate) fn exif_block(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
 /// A TIFF structure HushOS carries: within one APP1 segment, starting as TIFF does, with room for
 /// its header's first-directory offset (the web reads no shorter one).
 fn exif_fits(tiff: &[u8]) -> bool {
-    (8..=EXIF_MAX).contains(&tiff.len()) && (tiff.starts_with(b"II*\0") || tiff.starts_with(b"MM\0*"))
+    tiff.len() <= EXIF_MAX && is_tiff(tiff)
+}
+
+/// A block that starts as TIFF does, with its first directory's offset.
+pub(crate) fn is_tiff(block: &[u8]) -> bool {
+    block.len() >= 8 && (block.starts_with(b"II*\0") || block.starts_with(b"MM\0*"))
 }
 
 /// HEIF's Exif TIFF as `image_exif` reads it, before its orientation is set upright: the fuzz
@@ -415,7 +421,7 @@ fn jpeg_exif(bytes: &[u8]) -> Option<&[u8]> {
     None
 }
 
-fn png_chunks(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
+pub(crate) fn png_chunks(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
     let mut out = Vec::new();
     let mut at = 8;
     while at + 12 <= bytes.len() && out.len() < 4096 {
@@ -550,6 +556,36 @@ pub fn image_exif_resize(tiff: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
 /// HEIF's `Exif` item for the primary image: the one whose `cdsc` reference in `iref` names the
 /// item `pitm` names, so another picture's camera or place in a collection never comes along.
 fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut found = heif_metadata(bytes, 0, bytes.len() as u64)?;
+    let extents = found.items.swap_remove(found.exif?).spans?;
+    let mut payload = Vec::new();
+    for (start, end) in extents {
+        payload.extend_from_slice(bytes.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)?);
+    }
+    let skip = read_be(&payload, 0, 4, payload.len())? as usize;
+    payload.get(4usize.checked_add(skip)?..).map(<[u8]>::to_vec)
+}
+
+/// What a HEIF lists: every item, and which one is the primary image's `Exif`.
+pub(crate) struct HeifMetadata {
+    pub items: Vec<HeifItem>,
+    pub exif: Option<usize>,
+    /// The list was read to its end, every entry of it.
+    pub whole: bool,
+}
+
+pub(crate) struct HeifItem {
+    pub kind: [u8; 4],
+    /// For an `Exif` or a `mime` item, the spans of the file it is in, in order: none when they can't be
+    /// worked out, or are past the bound.
+    pub spans: Option<Vec<(u64, u64)>>,
+    /// A `mime` item that is an XMP packet as it is, not packed.
+    pub is_xmp: bool,
+}
+
+/// `bytes`: the file, or its `meta` box alone (photo_info.rs reads no more at first), `from` there in the
+/// file; `size`: the whole file's, which every span lies within.
+pub(crate) fn heif_metadata(bytes: &[u8], from: u64, size: u64) -> Option<HeifMetadata> {
     let top = heif_boxes(bytes, 0, bytes.len())?;
     let meta = top.iter().find(|b| &b.0 == b"meta")?;
     let inner = heif_boxes(bytes, meta.1 + 4, meta.2)?;
@@ -558,48 +594,72 @@ fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {
     let primary = read_be(bytes, pitm.1 + 4, if *bytes.get(pitm.1)? == 0 { 2 } else { 4 }, pitm.2)?;
     let iinf = get(b"iinf")?;
     let iloc = get(b"iloc")?;
-    let iref = get(b"iref")?;
+    let idat = get(b"idat");
     let version = *bytes.get(iinf.1)?;
-    let entries = heif_boxes(bytes, iinf.1 + 4 + if version == 0 { 2 } else { 4 }, iinf.2)?;
-    let mut exif_items = Vec::new();
-    for infe in entries.iter().filter(|b| &b.0 == b"infe") {
-        let version = *bytes.get(infe.1)?;
-        if version < 2 {
-            continue;
-        }
+    let entries_start = iinf.1 + 4 + if version == 0 { 2 } else { 4 };
+    if entries_start > iinf.2 {
+        return None;
+    }
+    let entries = heif_boxes(bytes, entries_start, iinf.2);
+    let listed = read_be(bytes, iinf.1 + 4, if version == 0 { 2 } else { 4 }, iinf.2);
+    let mut whole = entries.as_ref().is_some_and(|all| listed == Some(all.len() as u64));
+    let mut ids = Vec::new();
+    let mut items = Vec::new();
+    for &(name, start, end) in entries.iter().flatten() {
+        // A full box: one that doesn't hold its fields names no item.
+        let version = read_be(bytes, start, 4, end).map_or(0, |fields| fields >> 24);
         let width = if version == 2 { 2 } else { 4 };
-        let item = read_be(bytes, infe.1 + 4, width, infe.2)?;
-        let kind = bytes.get(infe.1 + 4 + width + 2..infe.1 + 4 + width + 6)?;
-        if kind == b"Exif" {
-            exif_items.push(item);
+        let item = read_be(bytes, start + 4, width, end);
+        let kind = read_be(bytes, start + 4 + width + 2, 4, end).map(|kind| (kind as u32).to_be_bytes());
+        let (Some(id), Some(kind), true) = (item, kind, &name == b"infe" && version >= 2) else {
+            whole = false;
+            continue;
+        };
+        // Its name, its type and how it is packed, each to its NUL.
+        let mut words = bytes[start + 4 + width + 6..end].split(|&byte| byte == 0).skip(1);
+        let is_xmp =
+            words.next() == Some(b"application/rdf+xml") && words.next().is_none_or(<[u8]>::is_empty);
+        ids.push(id);
+        items.push(HeifItem { kind, spans: None, is_xmp });
+    }
+    // Where those two kinds are, all of them in one reading of the table.
+    let mut wanted: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (index, (&id, item)) in ids.iter().zip(&items).enumerate() {
+        if matches!(&item.kind, b"Exif" | b"mime") {
+            wanted.entry(id).or_default().push(index);
         }
     }
-    // iref: a full box of references, each `from` item to `count` items, ids 16-bit (version 0) or 32.
-    let id_width = if *bytes.get(iref.1)? == 0 { 2 } else { 4 };
-    let id =
+    heif_spans(bytes, iloc, idat, (from, size), |id, spans| {
+        for index in wanted.remove(&id).unwrap_or_default() {
+            items[index].spans.clone_from(&spans);
+        }
+    });
+    let exif = get(b"iref").and_then(|iref| {
+        // A full box of references, each `from` item to `count` items, ids 16-bit (version 0) or 32.
+        let id_width = if *bytes.get(iref.1)? == 0 { 2 } else { 4 };
         heif_boxes(bytes, iref.1 + 4, iref.2)?.into_iter().filter(|r| &r.0 == b"cdsc").find_map(|r| {
             let from = read_be(bytes, r.1, id_width, r.2)?;
             let count = read_be(bytes, r.1 + id_width, 2, r.2)? as usize;
             let describes_primary = (0..count)
                 .any(|i| read_be(bytes, r.1 + id_width + 2 + i * id_width, id_width, r.2) == Some(primary));
-            (exif_items.contains(&from) && describes_primary).then_some(from)
-        })?;
-    let payload = heif_item(bytes, iloc, get(b"idat"), id)?;
-    let skip = read_be(&payload, 0, 4, payload.len())? as usize;
-    payload.get(4usize.checked_add(skip)?..).map(<[u8]>::to_vec)
+            let exif = ids.iter().zip(&items).position(|(&id, item)| id == from && &item.kind == b"Exif");
+            exif.filter(|_| describes_primary)
+        })
+    });
+    Some(HeifMetadata { items, exif, whole })
 }
 
-/// The largest `Exif` item read, as the web reads (heif.ts): carrying one on as it is
+/// The largest item read, as the web reads (heif.ts): carrying an `Exif` on as it is
 /// (`image_exif`) still takes only what fits a JPEG segment.
-const HEIF_EXIF_MAX: usize = 1024 * 1024;
+const HEIF_ITEM_MAX: u64 = 1024 * 1024;
 
 /// The most extents `iloc` may list across all its items: a table of zero-width fields could
 /// otherwise make millions of steps out of a few bytes.
 const HEIF_EXTENTS_MAX: u64 = 4096;
 
-type HeifBox = ([u8; 4], usize, usize);
+pub(crate) type HeifBox = ([u8; 4], usize, usize);
 
-fn heif_boxes(bytes: &[u8], start: usize, end: usize) -> Option<Vec<HeifBox>> {
+pub(crate) fn heif_boxes(bytes: &[u8], start: usize, end: usize) -> Option<Vec<HeifBox>> {
     let mut out = Vec::new();
     let mut at = start;
     while at < end {
@@ -623,7 +683,7 @@ fn heif_boxes(bytes: &[u8], start: usize, end: usize) -> Option<Vec<HeifBox>> {
     Some(out)
 }
 
-fn read_be(bytes: &[u8], at: usize, width: usize, end: usize) -> Option<u64> {
+pub(crate) fn read_be(bytes: &[u8], at: usize, width: usize, end: usize) -> Option<u64> {
     if width == 0 {
         return Some(0);
     }
@@ -633,7 +693,16 @@ fn read_be(bytes: &[u8], at: usize, width: usize, end: usize) -> Option<u64> {
     Some(bytes[at..at + width].iter().fold(0u64, |value, &byte| value << 8 | u64::from(byte)))
 }
 
-fn heif_item(bytes: &[u8], iloc: HeifBox, idat: Option<HeifBox>, id: u64) -> Option<Vec<u8>> {
+/// Every item `iloc` places, in its order, until the table can't be read further: its id and the spans of the
+/// file its data is in, in the file itself or in `idat`; none when they can't be worked out. `from`: where
+/// `bytes` is in the file, `size` bytes long.
+fn heif_spans(
+    bytes: &[u8],
+    iloc: HeifBox,
+    idat: Option<HeifBox>,
+    (from, size): (u64, u64),
+    mut each: impl FnMut(u64, Option<Vec<(u64, u64)>>),
+) -> Option<()> {
     let version = *bytes.get(iloc.1)?;
     if version > 2 {
         return None;
@@ -673,41 +742,33 @@ fn heif_item(bytes: &[u8], iloc: HeifBox, idat: Option<HeifBox>, id: u64) -> Opt
         if extents_seen > HEIF_EXTENTS_MAX {
             return None;
         }
-        let wanted = item == id;
-        let mut parts = Vec::new();
+        let place = match (method, idat) {
+            (0, _) if reference == 0 => Some((0, size)),
+            (1, Some(idat)) if reference == 0 => Some((from + idat.1 as u64, from + idat.2 as u64)),
+            // In another file, or made of another item.
+            _ => None,
+        };
+        let mut spans = place.map(|_| Vec::new());
+        let mut total = 0u64;
         for _ in 0..extents {
             at += index_size;
             let offset = read_be(bytes, at, offset_size, end)?;
             let length = read_be(bytes, at + offset_size, length_size, end)?;
             at += offset_size + length_size;
-            // Another item's extents are stepped over, never kept.
-            if wanted {
-                parts.push((base.checked_add(offset)?, length));
+            total = total.saturating_add(length);
+            let span = place.and_then(|(origin, limit)| {
+                let start = base.checked_add(offset)?.checked_add(origin)?;
+                let stop = start.checked_add(length)?;
+                (stop <= limit && total <= HEIF_ITEM_MAX).then_some((start, stop))
+            });
+            match (span, &mut spans) {
+                (Some(span), Some(spans)) => spans.push(span),
+                _ => spans = None,
             }
         }
-        if item != id {
-            continue;
-        }
-        if reference != 0 || method > 1 {
-            return None;
-        }
-        let (origin, limit) = match (method, idat) {
-            (0, _) => (0, bytes.len()),
-            (1, Some(idat)) => (idat.1, idat.2),
-            _ => return None,
-        };
-        let mut out = Vec::new();
-        for (offset, length) in parts {
-            let start = origin.checked_add(usize::try_from(offset).ok()?)?;
-            let stop = start.checked_add(usize::try_from(length).ok()?)?;
-            if stop > limit || out.len() + (stop - start) > HEIF_EXIF_MAX {
-                return None;
-            }
-            out.extend_from_slice(&bytes[start..stop]);
-        }
-        return Some(out);
+        each(item, spans);
     }
-    None
+    Some(())
 }
 
 #[cfg(test)]
