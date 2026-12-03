@@ -23,6 +23,8 @@ import { toast } from '@/components/ui/toast';
 import { lapsedPlan, livePlan, planStanding } from '@hushos/billing/protocol';
 import { billingQueryOptions, catalogueQueryOptions } from '@/lib/billing/billing';
 import { driveClient, driveError, formatBytes, invalidateFolders } from '@/lib/drive/drive';
+import { sessionNow } from '@/lib/account/device-session';
+import { drainTrash } from '@/lib/drive/trash-place';
 import { formatQuota, storageQueryOptions, useBillingEnabled } from '@/lib/billing/queries';
 import { cue } from '@/lib/platform/sounds';
 import { onTransferEvent, transfers, useTransfers } from '@/lib/drive/transfers/transfers';
@@ -118,12 +120,8 @@ export function StorageFullDialog() {
     async function emptyTrash() {
         setWorking('trash');
         try {
-            let purged = 0;
-            for (;;) {
-                const step = await driveClient.emptyTrash();
-                purged += step.purged;
-                if (step.remaining === 0 || step.purged === 0) break;
-            }
+            // Signed out or locked meanwhile: nothing more is deleted, and nothing is said.
+            if ((await drainTrash(() => driveClient.emptyTrash(), sessionNow())) === null) return;
             cue('close');
             toast.add({
                 type: 'success',
@@ -250,8 +248,8 @@ export function StorageFullDialog() {
                     />
                     {nothingToFree && !canUpgrade && (
                         <p className="text-sm text-muted-foreground">
-                            Nothing in the trash or earlier versions to remove. Move files you don’t
-                            need to the trash, empty it, then try again.
+                            Nothing in your trash or earlier versions to remove. Move files you
+                            don’t need to the trash, empty it, then try again.
                         </p>
                     )}
                 </div>

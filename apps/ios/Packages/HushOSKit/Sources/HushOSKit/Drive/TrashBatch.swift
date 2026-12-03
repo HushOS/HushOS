@@ -214,15 +214,15 @@ public enum TrashBatch {
      * back leaves the Trash list, which may be open under the notice.
      */
     public static func afterUndo(
-        _ back: [Opened], folders: [String: [Opened]], trash: [(item: Opened, parentTrashed: Bool)]
-    ) -> (folders: [String: [Opened]], trash: [(item: Opened, parentTrashed: Bool)]) {
+        _ back: [Opened], folders: [String: [Opened]], trash: [TrashRow]
+    ) -> (folders: [String: [Opened]], trash: [TrashRow]) {
         var rows = folders
         for item in back {
             guard let parent = item.node.parentId, let list = rows[parent], !list.contains(where: { $0.id == item.id }) else { continue }
             rows[parent] = (list + [item]).sorted(by: Opened.byName)
         }
         let backIds = Set(back.map(\.id))
-        return (rows, trash.filter { !backIds.contains($0.item.id) })
+        return (rows, trash.filter { !backIds.contains($0.id) })
     }
 
     /* What an Undo of many says when not everything came back; nil when it all did, or for one item (its error says it). */

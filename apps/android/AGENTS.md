@@ -1095,7 +1095,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 
 ### Writes in family folders
 
-- Family folders allow a new folder, an upload, a rename, a move within the folder, a move to or from one's own files, a copy within the folder (`Vault.copy`: keys from the ledger, each record signed as `FamilySync.prior` judges it), Move to Trash and its Undo (back in place only), a new version (an upload's Replace), and an earlier version restored or deleted.
+- Family folders allow a new folder, an upload, a rename, a move within the folder, a move to or from one's own files, a copy within the folder (`Vault.copy`: keys from the ledger, each record signed as `FamilySync.prior` judges it), Move to Trash and its Undo, Restore and Delete forever from the Trash, a new version (an upload's Replace), and an earlier version restored or deleted.
 - A move between one's own files and a family folder, either way, is `Vault.moveAcross` (the web's `lib/drive/move-across.ts`):
     - each file is downloaded at the version read and uploaded under the destination's keys with `moveOf` on begin (`MoveOf`, signed as a copy by `movePrior`);
     - the server deletes the source in the transaction that completes the upload. Nothing goes to the Trash; a source that changed fails `stale` and stays (`movedMeanwhile`);
@@ -1117,7 +1117,8 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 - What family folders don't offer is refused by `refuseFamilyWrite` (`FamilyUnavailable`, iOS's words):
     - reports, keeping (Keep on this phone);
     - copies in or out (a move in or out is `moveAcross`; a copy stays within its family folder), a walk;
-    - a restore under the account's top folder.
+    - a restore under the account's top folder. One whose folder is in the Trash too goes under its family folder's own (`Vault.restore`'s `top`, listed afresh, its key wrapped by the ledger).
+- `Vault.purge` deletes exactly the row given, in its own workspace: a family's or this account's, never a share's.
 
 ### The final write gate
 
@@ -1188,7 +1189,12 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - A copy pasted across a family folder's edge says `COPY_STAYS` in the paste bar; only Move crosses.
     - Shared keeps Android's answers: Versions for an editor only.
     - Move starts at the family's top folder. All places lists Files and every family folder that takes the items (`FamiliesModel.writableTops`, then `FolderCapabilities`: files where it takes uploads, folders where it takes a new folder); a share is offered only to items already in it, and items in a share never leave it.
-- The lists outside the folder screen read the same: Home and search through `ItemActions` (a family file there offers what its folder does, written through the family's gate), the Trash's Restore and Delete forever by `restore`, and Shared's received sheet by `ListCapabilities.of(place, top = true)` (an editor's top item is renamed, coloured and has its versions; never moved, copied or trashed from there). Renaming or colouring a share's top refreshes Shared, not its owner's folder (`DriveViewModel.isShareTop`).
+- The lists outside the folder screen read the same: Home and search through `ItemActions` (a family file there offers what its folder does, written through the family's gate), the Trash's Restore and Delete forever by `restore` (below), and Shared's received sheet by `ListCapabilities.of(place, top = true)` (an editor's top item is renamed, coloured and has its versions; never moved, copied or trashed from there). Renaming or colouring a share's top refreshes Shared, not its owner's folder (`DriveViewModel.isShareTop`).
+- The Trash is one screen for My files and the family folders (`TrashScreen`, `TrashPlace` in `ui/drive/TrashPlace.kt`, as iOS's and the web's); a segmented control picks, only for someone in a family.
+    - `DriveState.trashes` holds each place's rows and what is under way in it. The family's goes with the family (`FamiliesModel.clear`), and the state with the session.
+    - `FamiliesModel.refreshTrash` asks every openable folder (`Vault.familyTrash`, opened by the ledger) and says when one was left out (`TrashList.unopened`) or a row didn't open (`TrashList.unread`, with the folders above it, so the confirm knows which go with a deleted folder). It shows only while the family stands as it did when the read began (`trashMark`, `trashStands`: the session, the family's state, each folder's `familyEpoch`).
+    - Runs are `TrashRuns` (restore, purge) and `EmptyTrashPlan`; each request is `DriveViewModel.sendTrash`, which stops the run once `trashStands` says no. The vault holds it to the Trash it came from and asks `trashMayWrite` (`TrashGate`: the family's accepted check, which a check with no answer isn't) right before each time it is sent, past the final gate (`onSend`), which can wait for a family check. A listed row whose path holds another workspace's folder is not opened (`unread`). A row goes to its place's top when the server says its folder is in the Trash, whatever older folder is held here. My files' Trash is read and drained through the session gate (`FamiliesModel.refreshOwnTrash`, `drainOwnTrash`), so an ended session's 401 signs nobody out. My files' Empty Trash then drains the server's batches; the family's asks only for what is listed.
+    - Tests: `TrashPlaceTest`, `FamilyTrashTest`, `FamilyTrashModelTest`.
 - Tests: `FolderCapabilitiesTest` (the table, cell for cell), `FamilyWritesTest`, `FamilyCopyVersionsTest`.
 
 ### Sharing from family folders

@@ -272,8 +272,38 @@ internal fun sealedSize(node: NodeView, key: ByteArray): Long? {
     }.getOrNull()
 }
 
-/* A trashed node opened, whether its old folder is in the trash too, and that folder's name ("Files" for the top). */
-data class TrashItem(val item: Opened, val parentTrashed: Boolean, val wasIn: String? = null)
+/*
+ * A trashed node opened, whether its old folder is in the trash too, that folder's name ("Files" for the top; a family
+ * folder's own name for its), and the folders above it, nearest first, as far as this phone knows them.
+ */
+data class TrashItem(val item: Opened, val parentTrashed: Boolean, val wasIn: String? = null, val above: List<Opened> = emptyList())
+
+/* A trashed row that didn't open here, so isn't listed: which, and the folders the server says are above it. */
+data class UnreadTrash(val id: String, val above: Set<String>)
+
+/*
+ * A Trash as it was read: newest first. What is missing from it is of two kinds, which Empty Trash treats differently: a
+ * whole family folder that didn't open (`unopened`: nothing in it is asked for, so all of it stays), and single rows that
+ * didn't in a folder that did (`unread`: one inside a folder that is deleted goes with it).
+ */
+data class TrashList(val rows: List<TrashItem> = emptyList(), val unopened: Boolean = false, val unread: List<UnreadTrash> = emptyList()) {
+    /* Nothing in it, and nothing missing from it. */
+    val isEmpty: Boolean get() = rows.isEmpty() && !unopened && unread.isEmpty()
+
+    companion object {
+        /* Several folders' Trash as one list, newest first, with all that is missing from any of them. */
+        fun joined(lists: List<TrashList>) = TrashList(
+            lists.flatMap { it.rows }.sortedWith(compareByDescending<TrashItem> { it.item.node.trashedAt }.thenBy { it.item.id }), lists.any { it.unopened }, lists.flatMap { it.unread },
+        )
+    }
+}
+
+/*
+ * What a write from the Trash is held to: the Trash it was asked for from (`groupId` the family's, null for My files', which
+ * is this account's own drive and nothing else), and what the screens know and the ledger doesn't (a session that ended, a
+ * family check that got no answer since), asked last of all, right before each time the request goes.
+ */
+class TrashGate(val groupId: String?, val allowed: () -> Boolean = { true })
 
 data class OpenedVersion(val content: Content, val versionId: String) {
     /* The object's layout: suite 3 is padded, so it has more chunks than the file's bytes fill; the trailing ones decrypt to nothing. */
@@ -2054,13 +2084,60 @@ class Vault(internal val context: Context, val api: DriveApi) {
         do {
             val page = api.trashListing(ws, after)
             for (entry in page.items) {
+                // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would
+                // delete it there (a family's file, for everyone in it).
+                if ((entry.ancestors + entry.node).any { !it.workspaceId.equals(ws, ignoreCase = true) }) continue
                 entry.ancestors.forEach { runCatching { open(it) } }
                 forget(entry.node.workspaceId, entry.node.id)
-                runCatching { open(entry.node) }.onSuccess { result.add(TrashItem(it, entry.parentTrashed, folderName(entry.node.parentId))) }
+                runCatching { open(entry.node) }.onSuccess { result.add(TrashItem(it, entry.parentTrashed, folderName(entry.node.parentId), foldersAbove(it))) }
             }
             after = page.nextCursor
         } while (after != null)
         return result
+    }
+
+    /* The folders above an item in its own workspace, nearest first, as far as this device holds them. */
+    internal fun foldersAbove(item: Opened): List<Opened> {
+        val chain = ArrayList<Opened>()
+        var cursor = item.node.parentId
+        while (cursor != null && chain.size < 256) {
+            val folder = nodes.row(item.node.workspaceId, cursor) ?: break
+            chain.add(folder)
+            cursor = folder.node.parentId
+        }
+        return chain
+    }
+
+    /*
+     * A family folder's Trash, every page of it asked afresh and opened by its ledger, each row with the folders above it as
+     * the server lists them. A row that doesn't open here is said to be missing (`unread`), never left out in silence. A
+     * family let go of while a page is out throws the family's words, and the page opens nothing.
+     */
+    fun familyTrash(workspaceId: String): TrashList {
+        if (!isFamilyWorkspace(workspaceId)) throw com.hushos.app.data.families.FamilyFailure(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+        val epoch = familyEpoch(workspaceId)
+        val rows = ArrayList<TrashItem>()
+        val unread = ArrayList<UnreadTrash>()
+        var after: String? = null
+        do {
+            val page = api.trashListing(workspaceId, after)
+            requireFamilyEpoch(workspaceId, epoch)
+            for (entry in page.items) try {
+                // The whole path is this folder's, or none of it is opened: another workspace's folder is no parent here, and
+                // deleting it would take nothing of this one's with it.
+                if ((entry.ancestors + entry.node).any { !it.workspaceId.equals(workspaceId, ignoreCase = true) }) throw com.hushos.app.data.families.FamilyFailure(com.hushos.app.data.families.FamilyWords.COULDNT_CHECK_KEYS)
+                // Top first, as they are listed: each opens under the one before.
+                val above = entry.ancestors.map { open(it, replace = true) }.asReversed()
+                val item = open(entry.node, replace = true)
+                // A newer row held here says it came back or went elsewhere: not in the Trash any more.
+                if (item.node.trashedAt != null) rows.add(TrashItem(item, entry.parentTrashed, above.firstOrNull()?.name, above))
+            } catch (error: Exception) {
+                requireFamilyEpoch(workspaceId, epoch)
+                unread.add(UnreadTrash(entry.node.id, entry.ancestors.filter { it.workspaceId.equals(workspaceId, ignoreCase = true) }.map { it.id }.toSet()))
+            }
+            after = page.nextCursor
+        } while (after != null)
+        return TrashList(rows, unread = unread)
     }
 
     /* What changed lately (`Recents`); from the tail of the change feed until the catalogue can answer. */
@@ -2421,27 +2498,64 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return adopt(row.node.copy(trashedAt = null, changeSeq = changeSeq), key, row.metadata)
     }
 
-    fun restore(entry: TrashItem): Opened = writing {
-        // In a family folder only back where it was (a trash's Undo): under the top folder would re-wrap under the
-        // account's own root, which no family folder's item can be.
-        if (isFamilyWorkspace(entry.item.node.workspaceId) && entry.parentTrashed) throw FamilyUnavailable()
-        familyTarget(entry.item.node.workspaceId)
-        val item = nodes.row(entry.item.node.workspaceId, entry.item.id) ?: open(entry.item.node)
+    /*
+     * Back where it was, or under the root when its old folder is in the trash too. A family folder's item goes under that
+     * folder's own top folder (`top`, as its family's check names it), its key wrapped again by the ledger, which refuses a
+     * top folder that isn't the committed one or an item a key change hasn't reached; never under this account's. From the Trash, `gate` is as purge's.
+     */
+    fun restore(entry: TrashItem, top: String? = null, gate: TrashGate? = null): Opened = writing {
+        val ws = entry.item.node.workspaceId
+        gate?.let { requireIn(it, ws) }
+        val family = isFamilyWorkspace(ws)
+        if (family && entry.parentTrashed && top == null) throw FamilyUnavailable()
+        familyTarget(ws)
+        val item = nodes.row(ws, entry.item.id) ?: open(entry.item.node)
         val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
-        val toRoot = if (entry.parentTrashed) resolve(rootId).let { root -> root.node.keyEpoch to rewrap(item, root) } else null
+        val toRoot = if (entry.parentTrashed) (if (family) familyTop(top!!, ws) else resolve(rootId)).let { root -> root.node.keyEpoch to rewrap(item, root) } else null
         sendingIntoFamily(item.node.workspaceId)
-        val node = api.restore(item.id, item.node.workspaceId, toRoot)
+        val node = api.restore(item.id, item.node.workspaceId, toRoot) { gate?.let(::requireAllowed) }
         adoptWritten(node.keepingVersionOf(item), key, item.metadata, item.node.workspaceId, item.id).also { foldersChanged(listOf(it.node.parentId)) }
     }
 
-    fun purge(id: String) {
-        val ws = workspaceId
-        api.purge(id, ws)
-        cataloguePurged.add(id)
-        remove(ws, id)
+    /* The Trash a write was asked for from, held to: My files' is this account's own drive, a family's that family's folders. */
+    private fun requireIn(gate: TrashGate, ws: String) {
+        if (gate.groupId == null) {
+            if (isFamilyWorkspace(ws) || !ws.equals(workspaceId, ignoreCase = true)) throw Refused("Nothing was changed", "This isn’t in your Trash.")
+        } else if (!isFamilyWorkspace(ws) || !gate.groupId.equals(familyOf(ws), ignoreCase = true)) {
+            throw com.hushos.app.data.families.FamilyFailure(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+        }
     }
 
-    fun emptyTrash(): EmptyTrashResult = api.emptyTrash(workspaceId)
+    private fun requireAllowed(gate: TrashGate) {
+        if (!gate.allowed()) throw com.hushos.app.data.families.FamilyFailure(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+    }
+
+    /* A family folder's top folder as the server has it now, opened by the ledger: never an own folder with its id. */
+    private fun familyTop(id: String, ws: String): Opened {
+        val page = api.children(id, ws, null)
+        if (!page.folder.id.equals(id, ignoreCase = true) || !page.folder.workspaceId.equals(ws, ignoreCase = true) || page.ancestors.isNotEmpty()) {
+            throw com.hushos.app.data.families.FamilyFailure(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+        }
+        return open(page.folder, replace = true)
+    }
+
+    /*
+     * Deleted forever: exactly this row, in its own workspace, and only from the Trash it was confirmed in (`gate`). A family
+     * folder takes it only while this device may write there, asked again as it is sent (the final gate), and `gate.allowed`
+     * before each send, the one after a lost answer too.
+     */
+    fun purge(item: Opened, gate: TrashGate) = writing {
+        val ws = item.node.workspaceId
+        requireIn(gate, ws)
+        val family = familyTarget(ws)
+        sendingIntoFamily(ws)
+        api.purge(item.id, ws) { requireAllowed(gate) }
+        if (!family) cataloguePurged.add(item.id)
+        remove(ws, item.id)
+    }
+
+    /* One batch of this account's own Trash; `gate` as purge's. */
+    fun emptyTrash(gate: TrashGate): EmptyTrashResult = api.emptyTrash(workspaceId) { requireAllowed(gate) }
 
     /*
      * An earlier version made current again: one swap on the server, nothing sealed. In a family folder as the family's

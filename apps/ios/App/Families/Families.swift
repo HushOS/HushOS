@@ -114,8 +114,9 @@ extension DriveStore {
         familyGrants = [:]
         familyVersions.reset()
         familyShown = [:]
-        // Each family folder's tag list is the ended session's family's.
+        // Each family folder's tag list is the ended session's family's, and so is the family's Trash.
         familyTags = [:]
+        trashes = trashes.filter { $0.key == .mine }
         familyDetails = [:]
         familyNames = [:]
         // The family folders' rows in search and Recent were the ended session's index: the new vault indexes them again.
@@ -544,6 +545,7 @@ extension DriveStore {
         familyShown[groupId] = nil
         // Its folders' tag lists go with the rest of what this phone opened of them.
         for area in areas { familyTags[area] = nil }
+        trashes[.family(groupId)] = nil
         if details { familyDetails[groupId] = nil }
         // Off search and Recent too: nothing of a family that isn't accepted is found or listed.
         dropFamilyIndexed(areas)

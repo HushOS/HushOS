@@ -1,11 +1,10 @@
-import type { DriveNode, TrashItem } from '@hushos/drive/client';
+import type { TrashItem } from '@hushos/drive/client';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { ListChecksIcon, RotateCcwIcon, Trash2Icon } from 'lucide-react';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { useDrive } from '@/components/drive/drive-shell';
 import {
     EmptyState,
     MarqueeBox,
@@ -42,41 +41,43 @@ import {
 } from '@/components/ui/context-menu';
 import { toast } from '@/components/ui/toast';
 import {
-    driveClient,
-    driveError,
-    folderQueryOptions,
     formatBytes,
     formatWhen,
     invalidateFolders,
     nodeSize,
-    purgeTrashRows,
     refreshSharing,
-    restoreTrashRows,
-    trashQueryOptions,
 } from '@/lib/drive/drive';
-import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
-import { DriveApiError } from '@hushos/drive/api';
+import { useOpenNode } from '@/lib/drive/open-node';
 import { cue } from '@/lib/platform/sounds';
-import { emptyTrashAll } from '@/lib/drive/trash';
+import { trashError } from '@/lib/drive/trash';
+import {
+    emptyPlan,
+    emptyResult,
+    purgeRequests,
+    restoreAll,
+    restoreRequests,
+    staysLine,
+    type TrashListing,
+    type TrashPlace,
+} from '@/lib/drive/trash-place';
 
 /*
- * Everything with its own trashed_at, newest first. It reads and selects as Files
- * does: click, Mod-click, Shift-click, a box drawn on empty space, arrows. Restore
- * puts an item back where it was; when that place is itself in the Trash, it goes
- * to My files instead, which is a move and a restore in one request. Deleting
- * forever always asks first. Several go in batch requests (lib/drive/trash-batch.ts),
- * and the rows each request settles leave the list as it lands.
+ * The one Trash: My files' and the family folders', as a place given to it
+ * (lib/drive/trash-place.ts). Everything with its own trashed_at, newest first. It
+ * reads and selects as Files does: click, Mod-click, Shift-click, a box drawn on
+ * empty space, arrows. Restore puts an item back where it was; when that place is
+ * itself in the Trash, it goes to the top of its place instead (My files, or its
+ * family folder), which is a move and a restore in one request. Deleting forever
+ * always asks first. Several go in batch requests (lib/drive/trash-batch.ts), and the
+ * rows each request settles leave the list as it lands.
+ *
+ * A row in a family folder this device can't change takes no part: it isn't selected,
+ * offers nothing and stays through Empty Trash, and the line under the list says why.
  */
 
-/* Whether an ancestor of `item` is among `ids`: its fate then follows that ancestor's. */
-function underAny(item: TrashItem, ids: Set<string>) {
-    return item.ancestors.some((ancestor) => ids.has(ancestor.id));
-}
-
-/* The folder an item was in, as the person knows it: their top folder is "My files". */
-function folderName(folder: DriveNode | undefined) {
-    if (!folder) return 'My files';
-    return folder.parentId === null ? 'My files' : folder.name;
+/* The folder an item was in, as the person knows it: a top folder by its place's name for it. */
+function folderOf(place: TrashPlace, item: TrashItem, folder = item.ancestors.at(-1)) {
+    return !folder || folder.parentId === null ? place.top(item).name : folder.name;
 }
 
 type Confirm = { kind: 'one'; item: TrashItem } | { kind: 'many' } | { kind: 'empty' } | null;
@@ -85,7 +86,7 @@ type PartialRestore = {
     restored: number;
     total: number;
     failed: { item: TrashItem; reason: string }[];
-    /* Back, but in My files: their folder is still in the Trash. */
+    /* Back, but in their place's top folder: their own is still in the Trash. */
     moved: TrashItem[];
 };
 
@@ -113,11 +114,13 @@ function Progress({ label, done, total }: { label: string; done: number; total: 
  */
 function PartialBanner({
     partial,
+    place,
     busy,
     onRetry,
     onDismiss,
 }: {
     partial: PartialRestore;
+    place: TrashPlace;
     busy: boolean;
     onRetry: () => void;
     onDismiss: () => void;
@@ -140,8 +143,8 @@ function PartialBanner({
             {more > 0 && <span className="text-sm">{more} more couldn’t be restored either.</span>}
             {partial.moved.map((item) => (
                 <span key={item.node.id} className="text-sm text-muted-foreground wrap-anywhere">
-                    “{item.node.name}” went back to My files, because its folder “
-                    {folderName(item.ancestors.at(-1))}” is still in the Trash.
+                    “{item.node.name}” went back to {place.top(item).name}, because its folder “
+                    {folderOf(place, item)}” is still in the Trash.
                 </span>
             ))}
             <span className="flex gap-2 pt-1">
@@ -158,18 +161,16 @@ function PartialBanner({
 }
 
 export function TrashView({
+    place,
     tabs,
 }: {
-    /*
-     * For someone in a family, the tabs of My files' and the family folders' Trash, under the
-     * title: this view is then My files' tab, and Empty Trash says it empties only that.
-     */
+    place: TrashPlace;
+    /* For someone in a family, the tabs of My files' and the family folders' Trash, under the title. */
     tabs?: ReactNode;
-} = {}) {
-    const { rootId, userId } = useDrive();
+}) {
     const queryClient = useQueryClient();
-    const trash = useQuery(trashQueryOptions);
-    const root = useQuery(folderQueryOptions(rootId));
+    const { folderLink } = useOpenNode();
+    const trash = useQuery(place.query);
     /* The row a request is working on, so it can say so in place. */
     const [active, setActive] = useState<{ id: string; verb: 'restoring' | 'deleting' } | null>(
         null,
@@ -189,8 +190,13 @@ export function TrashView({
         total: number;
         requests: number;
     } | null>(null);
-    const rows = useMemo(() => trash.data ?? [], [trash.data]);
-    const ids = useMemo(() => rows.map((item) => item.node.id), [rows]);
+    const rows = useMemo(() => trash.data?.items ?? [], [trash.data]);
+    const mayChange = (item: TrashItem) => place.refused(item) === null;
+    // What Empty Trash deletes and what stays, from the same reading as the list and the line under it.
+    const plan = emptyPlan(rows, place.refused, trash.data?.unopened);
+    const stays = staysLine(plan);
+    // Only what may be acted on is selected, so Select all and the keys skip the rest.
+    const ids = plan.going.map((item) => item.node.id);
     const listRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();
     const {
@@ -206,8 +212,8 @@ export function TrashView({
         focusShown,
     } = useListSelection(ids, listRef);
     // Only rows still in the trash count: one restored or deleted elsewhere drops out of the selection.
-    const picked = rows.filter((item) => selected.has(item.node.id));
-    const allPicked = rows.length > 0 && picked.length === rows.length;
+    const picked = plan.going.filter((item) => selected.has(item.node.id));
+    const allPicked = picked.length > 0 && picked.length === plan.going.length;
     const working = batch !== null || active !== null || emptying !== null;
     const failedIds = useMemo(
         () => new Set(partial?.failed.map((entry) => entry.item.node.id)),
@@ -239,89 +245,76 @@ export function TrashView({
         { enabled: keys, preventDefault: false },
     );
 
-    /* Takes a finished row off the list at once, before the refetch confirms it. */
-    function drop(id: string) {
-        queryClient.setQueryData(trashQueryOptions.queryKey, (current) =>
-            current?.filter((item) => item.node.id !== id),
+    /* Takes finished rows off the list at once, before the refetch confirms it. */
+    function drop(gone: string[]) {
+        const ids = new Set(gone);
+        queryClient.setQueryData<TrashListing>(
+            place.query.queryKey,
+            (current) =>
+                current && {
+                    ...current,
+                    items: current.items.filter((item) => !ids.has(item.node.id)),
+                },
         );
-        setSelected((current) => {
-            const next = new Set(current);
-            next.delete(id);
-            return next;
-        });
+        setSelected((current) => new Set([...current].filter((id) => !ids.has(id))));
+    }
+    /* What a run changed is stale, in the background: the rows have already gone. */
+    function refresh(items: TrashItem[]) {
+        void invalidateFolders(
+            queryClient,
+            ...new Set(items.flatMap((item) => [item.node.parentId, place.top(item).id])),
+        );
     }
 
     /*
-     * Restores the picked rows. Those whose folders in the Trash are all picked
-     * too go back where they were, in batch requests that bring each folder back
-     * before what is in it. The rest, and any whose folder could not come back,
-     * go to My files, one request each, since each needs its key wrapped again.
+     * Restores the picked rows (lib/drive/trash-place.ts restoreAll): back where they were in
+     * batch requests, or to the top of their place while their own folder is in the Trash.
      */
     async function restoreMany(items: TrashItem[]) {
         if (working) return;
         setPartial(null);
-        const pickedIds = new Set(items.map((item) => item.node.id));
-        const home = (item: TrashItem) =>
-            item.ancestors.every((ancestor) => !ancestor.trashedAt || pickedIds.has(ancestor.id));
-        const inPlace = items.filter(home);
-        const toRoot = items.filter((item) => !home(item));
+        const run = place.begin();
         const total = items.length;
+        const requests = restoreRequests(items);
         let done = 0;
-        const requests = Math.ceil(inPlace.length / MAX_TRASH_BATCH) + toRoot.length;
         setBatch({ verb: 'Restoring', done, total, requests });
-        const failed: PartialRestore['failed'] = [];
-        const moved: TrashItem[] = [];
-        if (inPlace.length) {
-            const byId = new Map(inPlace.map((item) => [item.node.id, item]));
-            const result = await restoreTrashRows(inPlace, (back) => {
-                for (const node of back) drop(node.id);
-                done += back.length;
+        const { failed, moved } = await restoreAll(items, place, run, {
+            back: drop,
+            toTop: (item) => setActive({ id: item.node.id, verb: 'restoring' }),
+            done: (settled) => {
+                done += settled;
                 setBatch({ verb: 'Restoring', done, total, requests });
-            });
-            for (const { node, error } of result.failed) {
-                const item = byId.get(node.id)!;
-                // Its folder was picked but stayed in the Trash: My files, as for the rest.
-                if (error instanceof DriveApiError && error.code === 'parent-trashed')
-                    toRoot.push(item);
-                else failed.push({ item, reason: driveError(error) });
-            }
-        }
-        for (const item of toRoot) {
-            setActive({ id: item.node.id, verb: 'restoring' });
-            try {
-                const target = root.data?.folder;
-                if (!target) throw new Error('My files isn’t open yet.');
-                await driveClient.restore(item.node, target);
-                moved.push(item);
-                drop(item.node.id);
-            } catch (error) {
-                failed.push({ item, reason: driveError(error) });
-            }
-            setBatch({ verb: 'Restoring', done: ++done, total, requests });
-        }
+            },
+        });
         setActive(null);
         setBatch(null);
-        // One refresh for the whole batch, in the background: the rows have already gone.
-        void invalidateFolders(queryClient);
+        // Signed out or locked meanwhile: what came of it is nobody's here to read.
+        if (!run.stands()) return;
+        refresh(items);
         const restored = total - failed.length;
         if (restored > 0) void refreshSharing(queryClient);
         if (failed.length) {
             // Several, and some didn't come back: that stays on the page, not in a toast.
             cue('error');
-            setPartial({ restored, total, failed, moved });
+            setPartial({
+                restored,
+                total,
+                failed: failed.map(({ item, error }) => ({ item, reason: trashError(error) })),
+                moved,
+            });
             return;
         }
         cue('success');
+        const first = items[0]!;
+        const tops = [...new Set(moved.map((item) => place.top(item).name))];
         toast.add({
             type: 'success',
             title:
                 restored === 1
-                    ? moved.length
-                        ? `Restored “${items[0]!.node.name}” to My files`
-                        : `Restored “${items[0]!.node.name}” to ${folderName(items[0]!.ancestors.at(-1))}`
+                    ? `Restored “${first.node.name}” to ${moved.length ? place.top(first).name : folderOf(place, first)}`
                     : `${restored} items restored`,
             description: moved.length
-                ? `${moved.length === 1 ? 'One went' : `${moved.length} went`} to My files, because ${moved.length === 1 ? 'its folder is' : 'their folders are'} still in the Trash.`
+                ? `${moved.length === 1 ? 'One went' : `${moved.length} went`} to ${tops.length === 1 ? tops[0] : 'their family folders'}, because ${moved.length === 1 ? 'its folder is' : 'their folders are'} still in the Trash.`
                 : undefined,
         });
     }
@@ -332,21 +325,20 @@ export function TrashView({
      * picked that are gone, those inside a deleted folder included.
      */
     async function purgeMany(items: TrashItem[]) {
-        if (working) return;
-        const pickedIds = new Set(items.map((item) => item.node.id));
-        const sent = items.filter((item) => !underAny(item, pickedIds)).length;
+        if (working || items.length === 0) return;
+        const run = place.begin();
         const total = items.length;
         let done = 0;
-        const requests = Math.ceil(sent / MAX_TRASH_BATCH);
+        const requests = purgeRequests(items);
         setBatch({ verb: 'Deleting', done, total, requests });
-        const { gone, error } = await purgeTrashRows(items, (ids) => {
-            for (const id of ids) drop(id);
+        const { gone, error } = await run.purge(items, (ids) => {
+            drop(ids);
             done += ids.length;
             setBatch({ verb: 'Deleting', done, total, requests });
         });
         setBatch(null);
-        // One refresh for the whole batch, in the background: the rows have already gone.
-        void invalidateFolders(queryClient);
+        if (!run.stands()) return;
+        refresh(items);
         const all = gone.length === total;
         cue(all ? 'close' : 'error');
         toast.add({
@@ -360,69 +352,70 @@ export function TrashView({
                 : total === 1
                   ? `Deleted “${items[0]!.node.name}” forever`
                   : `${total} items deleted forever`,
-            description: all ? 'Their space frees up in a moment.' : driveError(error),
+            description: all ? 'Their space frees up in a moment.' : trashError(error),
         });
     }
 
-    /* Empties the Trash a batch at a time until the server reports nothing left. */
+    /* Empties what this device may delete, and says what is left. */
     async function emptyAll() {
         if (working) return;
         setPartial(null);
-        const total = rows.length;
+        const run = place.begin();
+        const total = plan.going.length;
         setEmptying({ gone: 0, total });
         try {
-            // A folder's contents go with it, so the server can count more than the rows.
-            await emptyTrashAll(queryClient, userId, (purged) =>
-                setEmptying({ gone: Math.min(purged, total), total }),
+            const gone = await place.empty(run, plan.going, (done) =>
+                setEmptying({ gone: done, total }),
             );
-            cue('close');
-            toast.add({
-                type: 'success',
-                title: 'Trash emptied',
-                description: 'Their space frees up in a moment.',
-            });
+            if (!run.stands()) return;
+            const result = emptyResult({ ...plan, asked: total, gone });
+            cue(result.type === 'error' ? 'error' : 'close');
+            toast.add(result);
         } catch (error) {
+            if (!run.stands()) return;
             cue('error');
             toast.add({
                 type: 'error',
                 title: 'The Trash couldn’t be emptied',
-                description: driveError(error),
+                description: trashError(error),
             });
         } finally {
             setEmptying(null);
-            await invalidateFolders(queryClient);
+            if (run.stands()) await invalidateFolders(queryClient);
         }
     }
 
     async function restore(item: TrashItem) {
         if (working) return;
         setActive({ id: item.node.id, verb: 'restoring' });
+        const run = place.begin();
+        const top = place.top(item);
         try {
-            const target = item.parentTrashed ? root.data?.folder : undefined;
-            if (item.parentTrashed && !target) throw new Error('My files isn’t open yet.');
-            const restored = await driveClient.restore(item.node, target);
+            if (item.parentTrashed)
+                await run.restoreTo(item, await run.top(item.node.workspaceId, top.id));
+            else await run.restore(item);
+            if (!run.stands()) return;
+            drop([item.node.id]);
             cue('success');
             toast.add({
                 type: 'success',
-                title: item.parentTrashed
-                    ? `Restored “${item.node.name}” to My files`
-                    : `Restored “${item.node.name}” to ${folderName(item.ancestors.at(-1))}`,
+                title: `Restored “${item.node.name}” to ${item.parentTrashed ? top.name : folderOf(place, item)}`,
                 description: item.parentTrashed
-                    ? `Its folder “${folderName(item.ancestors.at(-1))}” is in the Trash too.`
+                    ? `Its folder “${folderOf(place, item)}” is in the Trash too.`
                     : undefined,
             });
-            await invalidateFolders(queryClient, restored.parentId, item.node.parentId);
             void refreshSharing(queryClient);
         } catch (error) {
+            if (!run.stands()) return;
             cue('error');
             toast.add({
                 type: 'error',
                 title: `Couldn’t restore “${item.node.name}”`,
-                description: driveError(error),
+                description: trashError(error),
             });
-            await invalidateFolders(queryClient);
         } finally {
             setActive(null);
+            if (run.stands()) refresh([item]);
         }
     }
 
@@ -430,54 +423,48 @@ export function TrashView({
     async function purge(item: TrashItem) {
         if (working) return;
         setActive({ id: item.node.id, verb: 'deleting' });
-        try {
-            await driveClient.purge(item.node);
-            drop(item.node.id);
+        const run = place.begin();
+        const { gone, error } = await run.purge([item], drop);
+        setActive(null);
+        if (!run.stands()) return;
+        refresh([item]);
+        if (gone.length) {
             cue('close');
             toast.add({
                 type: 'success',
                 title: `Deleted “${item.node.name}” forever`,
                 description: 'Its space frees up in a moment.',
             });
-        } catch (error) {
-            cue('error');
-            toast.add({
-                type: 'error',
-                title: `Couldn’t delete “${item.node.name}”`,
-                description: driveError(error),
-            });
-        } finally {
-            setActive(null);
-            await invalidateFolders(queryClient);
+            return;
         }
+        cue('error');
+        toast.add({
+            type: 'error',
+            title: `Couldn’t delete “${item.node.name}”`,
+            description: trashError(error),
+        });
     }
 
-    const words =
-        confirm?.kind === 'one'
+    const asked = confirm?.kind === 'one' ? [confirm.item] : picked;
+    const asking =
+        confirm?.kind === 'empty'
             ? {
-                  title: `Delete “${confirm.item.node.name}” forever?`,
-                  text:
-                      confirm.item.node.kind === 'folder'
-                          ? 'Everything inside goes too. It can’t be restored after this.'
-                          : 'It can’t be restored after this.',
-                  action: 'Delete forever',
+                  title: place.words.emptyTitle,
+                  text: place.words.emptyText(plan),
+                  action: 'Empty Trash',
               }
-            : confirm?.kind === 'many'
-              ? {
-                    title:
-                        picked.length === 1
-                            ? `Delete “${picked[0]?.node.name ?? ''}” forever?`
-                            : `Delete ${picked.length} items forever?`,
-                    text: picked.some((item) => item.node.kind === 'folder')
-                        ? 'Everything inside the folders goes too. They can’t be restored after this.'
-                        : 'They can’t be restored after this.',
-                    action: 'Delete forever',
-                }
-              : {
-                    title: tabs ? 'Empty My files’ Trash?' : 'Empty the Trash?',
-                    text: `All ${rows.length} ${rows.length === 1 ? 'item' : 'items'}${tabs ? ' in My files’ Trash' : ''} ${rows.length === 1 ? 'is' : 'are'} deleted for good. This can’t be undone.`,
-                    action: 'Empty Trash',
-                };
+            : {
+                  title:
+                      asked.length === 1
+                          ? `Delete “${asked[0]!.node.name}” forever?`
+                          : `Delete ${asked.length} items forever?`,
+                  text: place.words.deleteText(asked),
+                  action: 'Delete forever',
+              };
+    // As it closes the dialog keeps what it asked, not what the answer made of it ("0 items").
+    const [said, setSaid] = useState(asking);
+    if (confirm && (said.title !== asking.title || said.text !== asking.text)) setSaid(asking);
+    const words = confirm ? asking : said;
 
     return (
         <div
@@ -489,13 +476,11 @@ export function TrashView({
                 '@container/list relative flex flex-1 flex-col',
                 marquee && 'select-none',
             )}
+            data-family-trash={place.kind === 'family' || undefined}
         >
             <MarqueeBox marquee={marquee} />
-            <PageHeader
-                title="Trash"
-                description="Items stay here for 30 days, then they’re deleted for good. They count towards your storage until then."
-            >
-                {rows.length > 0 && (
+            <PageHeader title="Trash" description={place.words.description}>
+                {plan.going.length > 0 && (
                     <Button
                         variant="outline"
                         disabled={working}
@@ -525,6 +510,7 @@ export function TrashView({
             {partial && (
                 <PartialBanner
                     partial={partial}
+                    place={place}
                     busy={working}
                     onRetry={() => void restoreMany(partial.failed.map((entry) => entry.item))}
                     onDismiss={() => setPartial(null)}
@@ -534,7 +520,7 @@ export function TrashView({
             {trash.isError && (
                 <EmptyState
                     title="The Trash couldn’t be opened"
-                    body="Check your connection and try again. Nothing in it has been deleted."
+                    body={`${trashError(trash.error)} Nothing in it has been deleted.`}
                 >
                     <Button variant="outline" onClick={() => void trash.refetch()}>
                         <RotateCcwIcon />
@@ -542,15 +528,12 @@ export function TrashView({
                     </Button>
                 </EmptyState>
             )}
-            {trash.data && rows.length === 0 && (
-                <EmptyState
-                    title="Trash is empty"
-                    body="Items you move to the Trash stay here for 30 days."
-                />
+            {trash.data && rows.length === 0 && !trash.data.unopened && (
+                <EmptyState title="Trash is empty" body={place.words.empty} />
             )}
             {rows.length > 0 && (
                 <table
-                    aria-label="Trash"
+                    aria-label={place.words.label}
                     aria-multiselectable="true"
                     className="w-full table-fixed border-collapse"
                 >
@@ -584,31 +567,35 @@ export function TrashView({
                     </thead>
                     <tbody>
                         {rows.map((item) => {
-                            const isSelected = selected.has(item.node.id);
+                            const changeable = mayChange(item);
+                            const isSelected = changeable && selected.has(item.node.id);
                             const parent = item.ancestors.at(-1);
-                            const location = item.ancestors.map(folderName).join(' › ');
+                            const parentName = folderOf(place, item);
+                            const topName = place.top(item).name;
+                            const location = item.ancestors
+                                .map((folder) => folderOf(place, item, folder))
+                                .join(' › ');
                             // The folder it was in: a link back to it, unless it is gone or in the Trash too.
                             const whereFolder =
                                 item.parentTrashed || !parent ? (
-                                    <span className="font-semibold">{folderName(parent)}</span>
+                                    <span className="font-semibold">{parentName}</span>
                                 ) : (
                                     <Link
-                                        {...(parent.id === rootId
-                                            ? ({ to: '/app/drive' } as const)
-                                            : ({
-                                                  to: '/app/drive/f/$folderId',
-                                                  params: { folderId: parent.id },
-                                              } as const))}
+                                        {...folderLink(parent.id, parent.workspaceId)}
                                         className="font-semibold text-primary underline underline-offset-2 hover:text-primary-hover"
                                     >
-                                        {folderName(parent)}
+                                        {parentName}
                                     </Link>
                                 );
                             const rowBusy = active?.id === item.node.id ? active.verb : null;
                             const rowFailed = failedIds.has(item.node.id);
+                            const mark = (
+                                <FileMark node={item.node} size={mobile ? 'row' : 'list'} />
+                            );
                             return (
                                 <ContextMenu
                                     key={item.node.id}
+                                    disabled={!changeable}
                                     onOpenChange={(open) => {
                                         // A right-click on a row outside the selection acts on that row alone.
                                         if (open && !isSelected) select(item.node.id);
@@ -617,7 +604,7 @@ export function TrashView({
                                     <ContextMenuTrigger
                                         render={
                                             <tr
-                                                aria-selected={isSelected}
+                                                aria-selected={changeable ? isSelected : undefined}
                                                 data-node-id={item.node.id}
                                             />
                                         }
@@ -636,17 +623,20 @@ export function TrashView({
                                                         !rowFailed && TRASH_COLUMN.whereSpan,
                                                     )}
                                                 >
-                                                    <SelectableMark
-                                                        name={item.node.name}
-                                                        checked={isSelected}
-                                                        revealed={coarse && picked.length > 0}
-                                                        onToggle={() => toggle(item.node.id)}
-                                                    >
-                                                        <FileMark
-                                                            node={item.node}
-                                                            size={mobile ? 'row' : 'list'}
-                                                        />
-                                                    </SelectableMark>
+                                                    {changeable ? (
+                                                        <SelectableMark
+                                                            name={item.node.name}
+                                                            checked={isSelected}
+                                                            revealed={coarse && picked.length > 0}
+                                                            onToggle={() => toggle(item.node.id)}
+                                                        >
+                                                            {mark}
+                                                        </SelectableMark>
+                                                    ) : (
+                                                        <span className="flex size-8 items-center justify-center md:size-10">
+                                                            {mark}
+                                                        </span>
+                                                    )}
                                                 </span>
                                                 <span className="truncate text-[14px] font-medium md:text-[15px]">
                                                     {item.node.name}
@@ -723,7 +713,7 @@ export function TrashView({
                                                             : 'Deleting forever…'}
                                                     </span>
                                                 </output>
-                                            ) : (
+                                            ) : !changeable ? null : (
                                                 <span
                                                     className={cn(
                                                         'flex justify-end gap-1 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100',
@@ -737,12 +727,12 @@ export function TrashView({
                                                         disabled={working}
                                                         aria-label={
                                                             item.parentTrashed
-                                                                ? `Restore “${item.node.name}” to My files`
+                                                                ? `Restore “${item.node.name}” to ${topName}`
                                                                 : `Restore “${item.node.name}”`
                                                         }
                                                         title={
                                                             item.parentTrashed
-                                                                ? `Its folder “${folderName(parent)}” is in the Trash too.`
+                                                                ? `Its folder “${parentName}” is in the Trash too.`
                                                                 : undefined
                                                         }
                                                         onClick={() => void restore(item)}
@@ -750,7 +740,7 @@ export function TrashView({
                                                         <RotateCcwIcon />
                                                         <span className={TRASH_COLUMN.actionLabel}>
                                                             {item.parentTrashed
-                                                                ? 'Restore to My files'
+                                                                ? `Restore to ${topName}`
                                                                 : 'Restore'}
                                                         </span>
                                                     </Button>
@@ -783,7 +773,7 @@ export function TrashView({
                                             {isSelected && picked.length > 1
                                                 ? `Restore ${picked.length} items`
                                                 : item.parentTrashed
-                                                  ? 'Restore to My files'
+                                                  ? `Restore to ${topName}`
                                                   : 'Restore'}
                                             <ContextMenuShortcut>
                                                 {keyLabel('Enter')}
@@ -812,6 +802,14 @@ export function TrashView({
                         })}
                     </tbody>
                 </table>
+            )}
+            {stays && (
+                <p
+                    data-family-trash-stays
+                    className="px-5 py-4 text-[13px] text-muted-foreground sm:px-8"
+                >
+                    {stays}
+                </p>
             )}
             {picked.length > 0 && (
                 <SelectionBar
@@ -879,7 +877,7 @@ export function TrashView({
  * `whereSpan`), then Size, then the action labels (the actions widen to 256px, which "Restore to
  * My files" and Delete forever need on touch), then Trashed.
  */
-export const TRASH_COLUMN = {
+const TRASH_COLUMN = {
     where: 'hidden @min-[66rem]/list:table-cell',
     whereLine: '@min-[66rem]/list:hidden',
     whereSpan: '@min-[66rem]/list:row-span-1',

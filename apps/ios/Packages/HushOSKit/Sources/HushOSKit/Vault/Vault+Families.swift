@@ -365,6 +365,8 @@ extension Vault {
         #if DEBUG
         if let beforeGate { await beforeGate(workspaceId) }
         #endif
+        // What the screens know of a write held to it, asked of them here and not only as the write began.
+        if let permit = SendPermit.current, !(await permit()) { throw FamilyWriteError.notOpen }
         // Nothing awaited from here to the send's start: a proof or a guard landing now is seen.
         let id = workspaceId.lowercased()
         if heldUnderOwedGuard(id) { throw GuardError.unsaved }
@@ -465,6 +467,14 @@ final class WriteEntry: @unchecked Sendable {
     }
 
     func decision(_ workspaceId: String) -> Bool? { lock.withLock { decided[workspaceId.lowercased()] } }
+}
+
+/*
+ * Leave the screens give a write that can't be undone, carried on its task to the final gate: a delete or a restore from
+ * the Trash goes only while its run still may (a session that ended, a family check that got no answer since).
+ */
+enum SendPermit {
+    @TaskLocal static var current: (@Sendable () async -> Bool)?
 }
 
 enum WriteIntent {

@@ -1,0 +1,303 @@
+import Foundation
+
+/*
+ * One Trash for My files and for the family folders (App/Drive/RecentsView.swift TrashView): what differs between
+ * them is the place, given to the same screen. How a run goes (what is asked for, in what order, when it stops), what
+ * Empty Trash takes and leaves, and the words that differ are here, so the tests can reach them; the requests are
+ * Vault's, through the gate of the workspace each item is in. The web's twin is lib/drive/trash-place.ts.
+ */
+public enum TrashPlace: Hashable, Sendable {
+    case mine
+    /* Every folder of this family together. */
+    case family(String)
+
+    public var groupId: String? {
+        if case .family(let id) = self { return id }
+        return nil
+    }
+}
+
+/* Why a row can't be restored or deleted on this phone. */
+public enum TrashRefused: Sendable, Equatable {
+    /* Its folder's keys changed: opening the folder checks them again. */
+    case keysChanged
+    /* They couldn't be checked here at all. */
+    case readOnly
+}
+
+public struct TrashRow: Sendable, Identifiable {
+    public let item: Opened
+    /* The folder it was in is in the Trash too: it can only go back to the top of its place. */
+    public let parentTrashed: Bool
+    /* The folders above it, nearest first, as far as this phone knows them. */
+    public let above: [Opened]
+    public var id: String { item.id }
+
+    public init(item: Opened, parentTrashed: Bool, above: [Opened] = []) {
+        self.item = item
+        self.parentTrashed = parentTrashed
+        self.above = above
+    }
+
+    func inside(_ ids: Set<String>) -> Bool { above.contains { ids.contains($0.id) } }
+}
+
+/* A trashed row that didn't open here, so isn't listed: which, and the folders the server says are above it. */
+public struct UnreadTrash: Sendable, Equatable {
+    public let id: String
+    public let above: Set<String>
+
+    public init(id: String, above: Set<String>) {
+        self.id = id
+        self.above = above
+    }
+}
+
+/*
+ * A Trash as it was read: newest first. What is missing from it is of two kinds, which Empty Trash treats differently: a
+ * whole family folder that didn't open (`unopened`: nothing in it is asked for, so all of it stays), and single rows that
+ * didn't in a folder that did (`unread`: one inside a folder that is deleted goes with it).
+ */
+public struct TrashList: Sendable {
+    public var rows: [TrashRow]
+    public var unopened: Bool
+    public var unread: [UnreadTrash]
+
+    public init(rows: [TrashRow] = [], unopened: Bool = false, unread: [UnreadTrash] = []) {
+        self.rows = rows
+        self.unopened = unopened
+        self.unread = unread
+    }
+
+    /* Nothing in it, and nothing missing from it. */
+    public var isEmpty: Bool { rows.isEmpty && !unopened && unread.isEmpty }
+
+    /* Several folders' Trash as one list, newest first, with all that is missing from any of them. */
+    public static func joined(_ lists: [TrashList]) -> TrashList {
+        TrashList(rows: lists.flatMap(\.rows).sorted { Opened.byTrashed($0.item, $1.item) }, unopened: lists.contains(where: \.unopened),
+                  unread: lists.flatMap(\.unread))
+    }
+}
+
+/*
+ * Whether a row may be restored or deleted from `place` now, as the screens know it: My files' Trash reaches this account's
+ * own drive and nothing else, the family's only that family's folders, and those only while this phone may write there. A
+ * family that gives no answer keeps its rows on screen but takes no write: `writableArea` needs an accepted check.
+ * `group`: the family the row's workspace is a folder of; `own`: this account's workspace, once known.
+ */
+public enum TrashGate {
+    public static func mayWrite(_ item: Opened, in place: TrashPlace, group: String?, own: String?, state: FamilyState?) -> Bool {
+        switch place {
+        case .mine: group == nil && (own == nil || own?.lowercased() == item.node.workspaceId.lowercased())
+        case .family(let id): group?.lowercased() == id.lowercased() && state?.writableArea(item.node.workspaceId) != nil
+        }
+    }
+}
+
+// MARK: - Runs
+
+public enum TrashRuns {
+    /* How one request went. `stopped`: the session or the family it was for is over, so nothing after it is sent or said. */
+    public enum Sent: Sendable, Equatable {
+        case done
+        case failed(String)
+        /* No network: every later request would fail the same way, so none is sent. */
+        case offline(String)
+        case stopped
+    }
+
+    public struct Restored: Sendable {
+        public var back: [TrashRow] = []
+        /* Back, but at the top of their place: their own folder is still in the Trash. */
+        public var moved: [TrashRow] = []
+        public var failed: [(row: TrashRow, reason: String)] = []
+        public var stopped = false
+    }
+
+    /*
+     * Puts rows back one after another, shallowest first, so a folder comes back before what was trashed inside it:
+     * a row whose trashed folders all came back in this run goes home, one whose folder is still in the Trash goes to
+     * the top of its place (`toTop`). The server's own word that its folder is in the Trash counts over a folder held here
+     * from before it was: the sheet offers the top on that word, and in place it would be refused.
+     */
+    @MainActor public static func restore(
+        _ rows: [TrashRow], send: (_ row: TrashRow, _ toTop: Bool) async -> Sent, landed: (TrashRow) -> Void = { _ in }
+    ) async -> Restored {
+        var run = Restored()
+        var back: Set<String> = []
+        var offline: String?
+        for row in rows.sorted(by: { $0.above.count < $1.above.count }) {
+            if let offline { run.failed.append((row, offline)); continue }
+            let known = row.above.filter { $0.node.trashedAt != nil }
+            let unseen = row.parentTrashed && known.isEmpty && !row.above.contains { back.contains($0.id) }
+            let toTop = unseen || !known.allSatisfy { back.contains($0.id) }
+            switch await send(row, toTop) {
+            case .done:
+                back.insert(row.id)
+                run.back.append(row)
+                if toTop { run.moved.append(row) }
+                landed(row)
+            case .failed(let reason): run.failed.append((row, reason))
+            case .offline(let reason):
+                run.failed.append((row, reason))
+                offline = reason
+            case .stopped:
+                run.stopped = true
+                return run
+            }
+        }
+        return run
+    }
+
+    /* What is asked for: a row inside another of them goes with it. */
+    public static func tops(_ rows: [TrashRow]) -> [TrashRow] {
+        let ids = Set(rows.map(\.id))
+        return rows.filter { !$0.inside(ids) }
+    }
+
+    public struct Purged: Sendable {
+        /* Every row given that is deleted now, those inside a deleted folder included. */
+        public var gone: Set<String> = []
+        public var reason: String?
+        public var stopped = false
+    }
+
+    /* Deletes rows forever one after another; `progress` hears each request's row before it goes, `landed` what went with it. */
+    @MainActor public static func purge(
+        _ rows: [TrashRow], send: (TrashRow) async -> Sent, starting: (TrashRow, _ done: Int, _ of: Int) -> Void = { _, _, _ in },
+        landed: (Set<String>) -> Void = { _ in }
+    ) async -> Purged {
+        var run = Purged()
+        let tops = tops(rows)
+        for (index, row) in tops.enumerated() {
+            starting(row, index, tops.count)
+            switch await send(row) {
+            case .done:
+                let went = Set(rows.filter { $0.id == row.id || $0.inside([row.id]) }.map(\.id))
+                run.gone.formUnion(went)
+                landed(went)
+            case .failed(let reason): run.reason = run.reason ?? reason
+            case .offline(let reason):
+                run.reason = run.reason ?? reason
+                return run
+            case .stopped:
+                run.stopped = true
+                return run
+            }
+        }
+        return run
+    }
+}
+
+// MARK: - Empty Trash
+
+/* What Empty Trash takes and what stays: only rows in folders this phone may write are asked for. */
+public struct EmptyTrashPlan: Sendable {
+    public let going: [TrashRow]
+    public let stays: Int
+    /* Some of what stays is in a folder whose keys changed. */
+    public let keysChanged: Bool
+    /* A whole family folder couldn't be opened here: nothing in it is asked for. */
+    public let unopened: Bool
+    public let unread: [UnreadTrash]
+
+    public init(_ listing: TrashList, refused: (TrashRow) -> TrashRefused?) {
+        unread = listing.unread
+        going = listing.rows.filter { refused($0) == nil }
+        stays = listing.rows.count - going.count
+        keysChanged = listing.rows.contains { refused($0) == .keysChanged }
+        unopened = listing.unopened
+    }
+
+    /* Rows that didn't open here and are inside one of `ids`: deleted with it. */
+    func unreadInside(_ ids: Set<String>) -> Int { unread.filter { !$0.above.isDisjoint(with: ids) }.count }
+}
+
+// MARK: - Words
+
+/* The words that differ between the two, and those about what stays (the web's, with "this phone"; Android says the same). */
+public enum TrashWords {
+    private static func items(_ n: Int) -> String { n == 1 ? "1 item" : "\(n) items" }
+    static let openToCheck = "If a folder’s keys changed, open it to check again."
+
+    public static func kept(_ place: TrashPlace) -> String {
+        let line = "Items stay here for 30 days, then they’re deleted for good."
+        return place == .mine ? line : line + " They count towards the family’s storage until then."
+    }
+
+    public static func empty(_ place: TrashPlace) -> String {
+        place == .mine ? "Items you move to the Trash stay here for 30 days."
+            : "What anyone in the family moves to the Trash from the family folders stays here for 30 days."
+    }
+
+    /* Under the list, while rows in it offer nothing or folders are missing from it; nil when there is nothing to explain. */
+    public static func stays(_ plan: EmptyTrashPlan) -> String? {
+        var parts: [String] = []
+        if plan.stays > 0 {
+            parts.append("Items in folders this phone can’t change stay until they’re deleted from a device that can, or after 30 days.")
+            if plan.keysChanged { parts.append(openToCheck) }
+        }
+        if plan.unopened { parts.append("Some family folders couldn’t be opened on this phone, so their Trash isn’t shown here.") }
+        if !plan.unread.isEmpty { parts.append("\(items(plan.unread.count)) couldn’t be opened on this phone, so \(plan.unread.count == 1 ? "it isn’t" : "they aren’t") shown here.") }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /* What Delete forever says before it deletes `rows`. */
+    public static func delete(_ rows: [TrashRow], in place: TrashPlace) -> String {
+        let one = rows.count == 1
+        let after = one ? "It can’t be restored after this." : "They can’t be restored after this."
+        let folder = rows.contains(where: \.item.isFolder)
+        if place == .mine {
+            return folder ? "Everything inside\(one ? "" : " the folders") goes too. \(after)" : after
+        }
+        return (folder ? "Everything inside\(one ? "" : " the folders") goes too, for everyone in the family. "
+            : one ? "It goes for everyone in the family. " : "They go for everyone in the family. ") + after
+    }
+
+    public static func emptyTitle(_ plan: EmptyTrashPlan) -> String {
+        let count = plan.going.count
+        if count == 1 { return "Delete this item forever?" }
+        return plan.stays == 0 && !plan.unopened && plan.unread.isEmpty ? "Delete all \(count) items forever?" : "Delete \(count) items forever?"
+    }
+
+    /* What Delete All says: what goes and for whom, and what stays. */
+    public static func emptying(_ plan: EmptyTrashPlan, in place: TrashPlace) -> String {
+        var parts = [delete(plan.going, in: place)]
+        if plan.stays > 0 { parts.append("\(items(plan.stays)) in folders this phone can’t change \(plan.stays == 1 ? "stays" : "stay").") }
+        let inside = plan.unreadInside(Set(plan.going.map(\.id))), left = plan.unread.count - inside
+        if inside > 0 { parts.append("\(items(inside)) this phone couldn’t open \(inside == 1 ? "goes with its folder" : "go with their folders").") }
+        if left > 0 { parts.append("\(items(left)) this phone couldn’t open \(left == 1 ? "stays" : "stay").") }
+        if plan.unopened { parts.append("Anything in the Trash of family folders this phone couldn’t open stays too.") }
+        return parts.joined(separator: " ")
+    }
+
+    /*
+     * What is said once Delete All has run: "Trash emptied" only when nothing can be left, so never with something
+     * this phone can't change or couldn't open, nor after a deletion that failed.
+     */
+    public static func emptied(_ plan: EmptyTrashPlan, gone: Set<String>) -> String {
+        let failed = plan.going.filter { !gone.contains($0.id) }.count
+        var left: [String] = []
+        if plan.stays > 0 { left.append("\(items(plan.stays)) in folders this phone can’t change \(plan.stays == 1 ? "is" : "are") still there.") }
+        let unread = plan.unread.count - plan.unreadInside(gone)
+        if unread > 0 { left.append("\(items(unread)) this phone couldn’t open \(unread == 1 ? "is" : "are") still there.") }
+        if plan.unopened { left.append("Anything in the Trash of family folders this phone couldn’t open is still there.") }
+        if failed > 0 { return (["\(failed) of \(items(plan.going.count)) couldn’t be deleted. Try again."] + left).joined(separator: " ") }
+        return left.isEmpty ? "Trash emptied" : left.joined(separator: " ")
+    }
+
+    /* "One went back to Family: its folder is still in the Trash." `tops`: where each went. */
+    public static func restored(_ count: Int, movedTo tops: [String]) -> String {
+        let text = "\(items(count)) restored"
+        if tops.isEmpty { return text }
+        let top = Set(tops).count == 1 ? tops[0] : "their family folders"
+        return text + (tops.count == 1 ? ". One went back to \(top): its folder is still in the Trash."
+            : ". \(tops.count) went back to \(top): their folders are still in the Trash.")
+    }
+
+    /* A failure the general words say badly: a key change that hasn't reached the folder. Nil for any other. */
+    public static func problem(_ error: Error) -> String? {
+        if case DriveAPIError.rotating = error { return FamilyWords.keyChangeWait }
+        return nil
+    }
+}

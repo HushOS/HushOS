@@ -1359,6 +1359,122 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
     }
 
+    /*
+     * The family whose folders' Trash is beside My files': the one this person is in (the web's activeFamily); null for
+     * someone in no family, who sees one Trash.
+     */
+    val trashFamily: GroupSummary? get() = list?.firstOrNull { it.kind == "family" && it.state == "active" }
+
+    /* Why a family folder's row can't be restored or deleted here: what stays, stays for this. */
+    fun trashRefusal(item: Opened): com.hushos.app.ui.drive.TrashRefused {
+        val area = folders.groupOfWorkspace(item.node.workspaceId)?.let { shown[it] }?.areas?.firstOrNull { it.workspaceId.equals(item.node.workspaceId, ignoreCase = true) }
+        return if (area?.write == com.hushos.app.data.families.AreaWrite.KEYS_CHANGED) com.hushos.app.ui.drive.TrashRefused.KEYS_CHANGED else com.hushos.app.ui.drive.TrashRefused.READ_ONLY
+    }
+
+    /* A family folder's top folder, by id as its family's check names it, and its name; a null id where it may not be written. */
+    fun trashTop(workspaceId: String): Pair<String?, String> {
+        val area = folders.groupOfWorkspace(workspaceId)?.let { shown[it] }?.areas?.firstOrNull { it.workspaceId.equals(workspaceId, ignoreCase = true) }
+        return area?.root?.id?.takeIf { writable(workspaceId) } to (area?.name ?: "Family folder")
+    }
+
+    /* What a family's folders stand at as something begins, for `trashStands`. */
+    class TrashMark internal constructor(val groupId: String?, internal val epochs: Map<String, Long>)
+
+    fun trashMark(groupId: String?, session: FamilySession): TrashMark =
+        TrashMark(groupId, groupId?.let { id -> folders.workspacesOf(id).associateWith(session.owner::familyEpoch) }.orEmpty())
+
+    /*
+     * Whether what began in `session` with `mark` may still show or send anything: the session is the one now, and the family
+     * wasn't let go of, refused or shown differently meanwhile. A family cleared and accepted again doesn't count.
+     */
+    fun trashStands(mark: TrashMark, session: FamilySession): Boolean = gate.current(session) &&
+        (mark.groupId == null || (shown.containsKey(mark.groupId) && admits(states[mark.groupId]) && mark.epochs.all { (ws, epoch) -> session.owner.familyEpoch(ws) == epoch }))
+
+    /*
+     * Whether a Trash run may still write `item`: asked before each request and again as it goes. `trashStands` alone keeps
+     * rows on screen through a family check that got no answer; this doesn't write through one (`writable` needs an accepted
+     * check). My files' Trash reaches no family folder, and a family's only its own.
+     */
+    fun trashMayWrite(mark: TrashMark, session: FamilySession, item: Opened): Boolean = trashStands(mark, session) &&
+        (if (mark.groupId == null) !isFamilyItem(item) else familyOf(item).equals(mark.groupId, ignoreCase = true) && writable(item))
+
+    /* A block of `session` against its own vault, off the main thread; null when the session ended or changed meanwhile. */
+    suspend fun <T> inVault(session: FamilySession, block: (Vault) -> T): Result<T>? = gate.run(session) { block(session.owner) }
+
+    /*
+     * A request of this account's own drive, held to `session` as the families' are: what it answers, a failure and a 401
+     * included, counts only while that session is the one in use, so an old one's 401 never signs a new one out.
+     */
+    private suspend fun <T : Any> own(session: FamilySession, failed: (Throwable) -> Unit, block: (Vault) -> T): T? {
+        val result = inVault(session, block) ?: return null
+        val error = result.exceptionOrNull() ?: return result.getOrThrow()
+        error.rethrowIfCancelled()
+        if (error is NotAuthenticated) model.lostSession() else failed(error)
+        return null
+    }
+
+    /* My files' Trash read again, for the session it was asked in. */
+    suspend fun refreshOwnTrash(session: FamilySession, failed: (Throwable) -> Unit) {
+        val rows = own(session, failed) { it.trash() } ?: return
+        val place = com.hushos.app.ui.drive.TrashPlace.Mine
+        model.updateState { st ->
+            val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
+            st.copy(trashes = st.trashes + (place to now.copy(list = com.hushos.app.data.vault.TrashList(rows), loaded = true, problem = null)))
+        }
+    }
+
+    /*
+     * My files' Trash emptied by the server in batches, until nothing is left or nothing moves; whether something is. Each
+     * batch is asked for only while `session` is the one in use, and again as it goes.
+     */
+    suspend fun drainOwnTrash(session: FamilySession, failed: (Throwable) -> Unit): Boolean {
+        while (true) {
+            val step = own(session, failed) { it.emptyTrash(com.hushos.app.data.vault.TrashGate(null) { gate.current(session) }) } ?: return true
+            if (step.remaining <= 0) return false
+            if (step.purged == 0) return true
+        }
+    }
+
+    private val trashReads = java.util.concurrent.atomic.AtomicLong()
+    private var trashShown = 0L
+
+    /*
+     * The Trash of a family's folders, each one that opened here asked afresh, newest first, and whether one was left out.
+     * Shown only while the family stands as it did when the read began, and never over a later read. A family not accepted
+     * here says why, never an empty Trash.
+     */
+    suspend fun refreshTrash(groupId: String, session: FamilySession? = null) {
+        val s = session ?: begin() ?: return
+        val place = com.hushos.app.ui.drive.TrashPlace.Family(groupId)
+        fun update(change: (com.hushos.app.ui.drive.TrashState) -> com.hushos.app.ui.drive.TrashState) =
+            model.updateState { st -> st.copy(trashes = st.trashes + (place to change(st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()))) }
+        val view = shown[groupId]
+        if (view == null) {
+            val state = states[groupId] ?: return
+            if (gate.current(s)) update { it.copy(problem = FamilySync.checkWordsOf(state)) }
+            return
+        }
+        val mark = trashMark(groupId, s)
+        val read = trashReads.incrementAndGet()
+        val result = gate.run(s) {
+            com.hushos.app.data.vault.TrashList.joined(
+                listOf(com.hushos.app.data.vault.TrashList(unopened = view.areas.any { !it.openable })) +
+                    view.areas.filter { it.openable }.map { s.owner.familyTrash(it.workspaceId) },
+            )
+        } ?: return
+        if (!trashStands(mark, s) || read < trashShown) return
+        trashShown = read
+        result.onSuccess { list -> update { it.copy(list = list, loaded = true, problem = null) }; model.updateState { it.copy(unreachable = false) } }
+            .onFailure { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) return model.lostSession()
+                if (FamilySync.unanswered(error)) model.updateState { it.copy(unreachable = true) }
+                // Rows already shown stay, and the failure is said; with nothing to show, the place says why.
+                if (model.state.value.trashes[place]?.loaded != true) update { it.copy(problem = FamilyWords.error(error)) }
+                else if (!FamilySync.unanswered(error)) model.notice(FamilyWords.error(error), untilRead = false)
+            }
+    }
+
     /* The places with tag lists changed (a family accepted, a folder opened or let go of): their lists are read again. */
     private fun tagPlacesMoved(s: FamilySession) {
         val places = tagPlaces().map { it.workspaceId.lowercase() }.toSet()
@@ -1800,6 +1916,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 // The family's tag lists go with it: a tag chosen on Home stops showing its files.
                 familyTags = st.familyTags.filterKeys { it !in workspaces.map(String::lowercase) },
                 familyGrants = st.familyGrants.filterKeys { it !in workspaces.map(String::lowercase) },
+                trashes = st.trashes - com.hushos.app.ui.drive.TrashPlace.Family(groupId),
                 folders = st.folders.filterKeys { it.lowercase() !in ids }, thumbnails = st.thumbnails.filterKeys { thumbnailItem(it) !in items && thumbnailItem(it) !in ids }, failedFolders = st.failedFolders - ids,
                 recents = st.recents.filterNot(theirs), latest = st.latest.filterNot(theirs),
                 // A Markdown file of the family's open in the viewer closes with the rest; its copy is deleted below.
