@@ -1,0 +1,59 @@
+DESIGN.md
+  s_566b8e0c4467a4::t_4f9daa6bc16b8a 332,720-723
+apps/android/AGENTS.md
+  s_566b8e0c4467a4::t_88883e6a98e214 228,1201-1204
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_566b8e0c4467a4::t_f6b376df1a734e 55,305-307,461
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_566b8e0c4467a4::t_4118068e24787b 113,171,210-215,239
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_566b8e0c4467a4::t_ad2614a840a28a 107-110,112,125,135-158,166,273-282,458,469-470
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_891ae9b2cf32bb::t_584c9af2c04614 12,21,30,54-57,93,95-96,100-104,109-110,119-154,169,183-185,187-189,194-195,268,274-277,279,304-314,316-344,351,382-393
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_566b8e0c4467a4::t_ea03e98a1e7352 489-507
+apps/ios/AGENTS.md
+  s_566b8e0c4467a4::t_bec6f46e00e08d 1070-1075,1081-1082,1094
+apps/ios/App/Account/AccountView.swift
+  s_566b8e0c4467a4::t_65dca771286c3a 49-50,52,143-144,180
+apps/ios/App/Drive/BrowseView.swift
+  s_566b8e0c4467a4::t_19a7fe4674d542 11-12,29,42-50,76-77,197,204-212,216,238,307-314,327-354
+apps/ios/App/Drive/DriveStore.swift
+  s_566b8e0c4467a4::t_46e92ddb815442 313-315,427-428
+apps/ios/App/Families/Families.swift
+  s_566b8e0c4467a4::t_4f7d1ea903d23c 690-694,697-698,702-720,803,927,935,957,964-1010,1075-1078,1081-1082,1085-1089,1136-1147,1154,1161-1173,1176-1177,1188-1189,1205,1208-1209,1336-1349
+apps/ios/App/Families/FamilyManaging.swift
+  s_566b8e0c4467a4::t_7f25318f4bee37 115-119,320-335,659,663,996,1010,1029-1035,1038-1039,1042,1046,1054,1062,1069,1077,1087,1124
+apps/ios/App/Families/Join.swift
+  s_566b8e0c4467a4::t_a5f48b54511bf0 93,95
+apps/ios/App/MainView.swift
+  s_566b8e0c4467a4::t_bd30ab583c5a51 127-133
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_566b8e0c4467a4::t_0814ec12908307 1088-1090
+docs/folder-capabilities.md
+  s_566b8e0c4467a4::t_22a7255731823d 34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2da35791b4168e435cfeb6efac90ec7c9b6c1937",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_891ae9b2cf32bb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cc379b71-f6c3-4814-9bdc-1d85bc1168b5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
