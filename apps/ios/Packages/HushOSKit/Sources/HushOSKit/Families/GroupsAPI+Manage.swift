@@ -338,6 +338,35 @@ extension FamilyRecords {
         return operation
     }
 
+    /*
+     * The roles Let them in last showed for `person`, as the manager confirmed them: written before anything is asked of the
+     * server, and what any admission of theirs kept here is held to before it goes, whoever sends it and whenever.
+     */
+    func confirmRoles(userId: String, groupId: String, person: String, _ roles: [GroupRole]?) throws {
+        guard let url = confirmedFile(userId, groupId, person) else { throw GuardError.unsaved }
+        Unbacked.folder(folder)
+        try underLock {
+            guard let roles else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            try FileManager.default.createDirectory(at: outboxFolder, withIntermediateDirectories: true)
+            do { try JSONEncoder().encode(roles.map(FamilySync.role)).write(to: url, options: .atomic) } catch { throw GuardError.unsaved }
+        }
+    }
+
+    /* Nil when nothing was confirmed since this phone keeps it. One that can't be read throws: nothing is sent on a guess. */
+    func confirmedRoles(userId: String, groupId: String, person: String) throws -> Set<String>? {
+        guard let url = confirmedFile(userId, groupId, person), FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard let data = try? Data(contentsOf: url), let roles = try? JSONDecoder().decode(Set<String>.self, from: data) else { throw GuardError.unreadable }
+        return roles
+    }
+
+    /* Beside the family's entries, and named as they are, so it goes with them (outboxDeleteAll). */
+    private func confirmedFile(_ userId: String, _ groupId: String, _ person: String) -> URL? {
+        outboxFile(userId, groupId, person)?.deletingPathExtension().appendingPathExtension("confirmed")
+    }
+
     /* Every entry of the family kept for this account, oldest first. A folder or entry that can't be read throws. */
     func outboxList(userId: String, groupId: String) throws -> [(outboxId: String, entry: String)] {
         guard Self.valid(userId.lowercased()), Self.valid(groupId) else { return [] }

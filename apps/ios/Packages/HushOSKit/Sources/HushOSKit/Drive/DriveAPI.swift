@@ -163,6 +163,8 @@ public final class DriveAPI: Sendable {
      * routes are the families' own.
      */
     private func gate(_ request: URLRequest) async throws {
+        // Nothing goes out under a session that is over or suspended, whichever process heard so (SessionVerdicts).
+        guard !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
         guard let method = request.httpMethod, method != "GET", let url = request.url, url.path.contains("/api/drive/"),
               url.lastPathComponent != "abort", let workspaceId = Self.workspace(of: request) else { return }
         try await writeGate.check(workspaceId)
@@ -207,7 +209,7 @@ public final class DriveAPI: Sendable {
             }
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        SessionVerdicts.heard(status, data, session)
+        SessionVerdicts.heard(status, session)
         if status == 401 { throw DriveAPIError.notAuthenticated(session: session.tag) }
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -278,7 +280,7 @@ public final class DriveAPI: Sendable {
         do {
             let (data, response) = try await http.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            SessionVerdicts.heard(status, data, session)
+            SessionVerdicts.heard(status, session)
             return (status, data)
         } catch {
             throw DriveAPI.noAnswer(error)

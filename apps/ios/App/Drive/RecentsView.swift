@@ -875,7 +875,7 @@ struct OnThisPhoneView: View {
         .nodeActionSheets(action: $action, store: store)
         .quickLookPreview(Binding(get: { preview.map(Offline.file(for:)) }, set: { if $0 == nil { preview = nil } }))
         .fullScreenCover(item: $keptArchive) { entry in KeptArchiveViewer(entry: entry).environment(store) }
-        .fileViewer($viewing, among: entries.compactMap { items[$0.keptID] }.filter { $0.id != viewing?.id || $0.ref == viewing?.ref }, store: store)
+        .fileViewer($viewing, among: entries.compactMap { items[$0.keptID] }, store: store)
         .task(id: "\(store.offlineVersion)-\(store.catalogueVersion)") {
             var shut: Set<Offline.KeptID> = []
             for folder in keptFolders where await store.vault.row(of: folder.keptID) == nil && store.known(folder.id, in: folder.workspaceId) == nil { shut.insert(folder.keptID) }

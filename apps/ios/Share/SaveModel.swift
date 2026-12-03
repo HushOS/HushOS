@@ -51,6 +51,8 @@ final class SaveModel {
     // MARK: - Opening
 
     func open(_ extensionItems: [NSExtensionItem]) async {
+        // Suspended by a 401 somewhere: the server is asked before anyone is told to sign in.
+        if let session = SharedKeychain.session { _ = await Auth.settled(session) }
         // The session's own family sync, none once that session ended: the gate every family call here goes through.
         guard let vault = Vault.fromKeychain(), let sync = FamilySync.shared(for: vault) else { phase = .signedOut; return }
         self.vault = vault

@@ -1676,6 +1676,57 @@ extension OnFakeDrive {
         }
 
         /*
+         * Docs, with two files, is on its way to one's own files; while the first comes down another device moves both out of it, and
+         * this phone hears of it. Neither is the row that was listed any more: both stay where they were put, and so does
+         * Docs. Fails if the newer row this phone holds stands in for the listed one (its new change number let the server delete
+         * the file from the folder it had just been moved to).
+         */
+        @Test func aFileMovedOutOfAFolderBeingMovedStaysWhereItWentThoughThisPhoneHeard() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            func file(_ name: String) throws -> (NodeView, Data) {
+                let (id, key) = (try newId(kind: .node, scopeId: family.workspaceId).id, try randomBytes(length: 32))
+                let (version, object) = try sealVersion(Data(name.utf8), of: id, family, nodeKey: key)
+                let node = try FamilyFixture.node(id: id, in: family.workspaceId, parent: family.docs.id, parentKey: family.docsKey, key: key, kind: .file,
+                                                  name: name, writer: family.creator, parentKeyEpoch: 2)
+                server.objects[version.id] = object
+                return (node.with(version: version), object)
+            }
+            let files = [try file("One.txt").0, try file("Two.txt").0]
+            server.put(family.docs, files[0], files[1])
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let vault = phone.vault
+            _ = try await vault.children(of: family.rootId)
+            // Moved to the top of the family folder, wrapped under its key.
+            let moved = try files.map { node in
+                let key = try nodeOpen(ctx: NodeKeyContext(workspaceId: family.workspaceId, nodeId: node.id, parentId: family.docs.id, parentKeyEpoch: 2, keyEpoch: 1),
+                                       parentKey: family.docsKey, keyEnvelope: try base64urlDecode(value: node.keyEnvelope))
+                let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: family.workspaceId, nodeId: node.id, parentId: family.rootId, parentKeyEpoch: 1, keyEpoch: 1),
+                                           parentKey: family.rootKey, nodeKey: key)
+                return node.with(parentId: family.rootId, parentKeyEpoch: 1, keyEnvelope: base64urlEncode(bytes: wrapped))
+            }
+            server.onVersionURL = {
+                for node in moved { server.put(node) }
+                let heard = DispatchSemaphore(value: 0)
+                Task.detached {
+                    for node in moved { _ = try? await vault.open(node) }
+                    heard.signal()
+                }
+                _ = heard.wait(timeout: .now() + 20)
+            }
+            do {
+                _ = try await vault.relocate(family.docs.id, to: family.personalRoot.id)
+                Issue.record("a folder whose files left it meanwhile was moved as if they hadn't")
+            } catch {}
+            for node in moved { #expect(await vault.item(node.ref)?.node.parentId == family.rootId, "the phone didn't hear: not the case tested") }
+            #expect(files.allSatisfy { server.node($0.id)?.parentId == family.rootId && server.node($0.id)?.trashedAt == nil })
+            #expect(server.allBegins.isEmpty)
+            #expect(server.node(family.docs.id)?.trashedAt == nil)
+        }
+
+        /*
          * The photo gets a new version on another device after the move's begin: the server fails the
          * completion `stale` and keeps the photo. The move says so in plain words and the photo stays
          * where it was, live and untrashed, on the server and on this phone. Fails if a stale move is

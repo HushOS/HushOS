@@ -1179,6 +1179,7 @@ public final class SignInAsks: @unchecked Sendable {
     public static let shared = SignInAsks()
     private let lock = NSLock()
     private var asked: Set<String> = []
+    private var settling: [String: Date] = [:]
 
     public init() {}
 
@@ -1187,4 +1188,19 @@ public final class SignInAsks: @unchecked Sendable {
 
     /* Someone signed in: every location may ask again. */
     public func reset() { lock.withLock { asked = [] } }
+
+    /*
+     * How long `domain` waits before the server is asked about a session a 401 suspended, nil when it waits already: once a
+     * minute, signed in again or not. Something in front of the server that keeps refusing is otherwise met again, and asked
+     * about again, as fast as Files tries.
+     */
+    public func wait(_ domain: String, now: Date = Date()) -> TimeInterval? {
+        lock.withLock {
+            let last = settling[domain] ?? .distantPast
+            guard last <= now else { return nil }
+            let next = max(now, last + 60)
+            settling[domain] = next
+            return next.timeIntervalSince(now)
+        }
+    }
 }

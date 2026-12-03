@@ -157,6 +157,47 @@ extension OfflineStore {
     }
 
     /*
+     * The two old records claim one version of one name as well, so one path, and its bytes may be either's: they go, neither shows
+     * the other's, and each is kept again as its own. Fails if whichever is looked at first takes them (a shared file opened, and
+     * was sent, with a personal file's contents).
+     */
+    @Test func aPathTwoDrivesClaimIsNobodysAndGoes() throws {
+        try Offline.$home.withValue(FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)) {
+            let (id, version) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+            let mine = file(id, version, drive: UUID().uuidString.lowercased(), name: "Tax.pdf")
+            let theirs = file(id, version, drive: UUID().uuidString.lowercased(), name: "Tax.pdf")
+            let place = try #require(Offline.file(for: mine, byDrive: false))
+            #expect(place == Offline.file(for: theirs, byDrive: false))
+            for item in [theirs, mine] { #expect(Offline.remember(item, byDrive: false)) }
+            try FileManager.default.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("mine".utf8).write(to: place)
+            Offline.separate()
+            #expect(try kept(mine) == nil && kept(theirs) == nil)
+            #expect(!FileManager.default.fileExists(atPath: place.path) && Offline.entries().count == 2)
+            try keep(mine, "mine")
+            try keep(theirs, "theirs")
+            #expect(try kept(mine) == "mine" && kept(theirs) == "theirs")
+        }
+    }
+
+    /*
+     * Three files the viewer pages through, two of them of one id from two drives: each is a page of its own, found by its drive, and
+     * what is fetched for one is never taken for the other's. Fails if pages or fetches go by the id (the first file's bytes stayed
+     * on screen under the second's name and menu).
+     */
+    @Test func twoDrivesFilesOfOneIdAreTwoPages() {
+        let id = UUID().uuidString.lowercased()
+        let mine = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Tax.pdf")
+        let theirs = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Trip.pdf")
+        let third = file(UUID().uuidString.lowercased(), UUID().uuidString.lowercased(), drive: mine.node.workspaceId, name: "Plan.pdf")
+        let pages = [third, mine, theirs]
+        #expect(pages.map { $0.page(in: pages) } == [0, 1, 2])
+        #expect(Set(pages.map(\.pageKey)).count == 3)
+        // A newer row of the same file is the same page.
+        #expect(file(id, UUID().uuidString.lowercased(), drive: theirs.node.workspaceId, name: "Trip 2.pdf").page(in: pages) == 2)
+    }
+
+    /*
      * An own file and a share's of one id, both kept and both open here: On this phone has a row for each, and each opens its own.
      * Fails if a kept file is looked up by its id alone (both rows showed, opened and acted on the own one).
      */

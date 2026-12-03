@@ -907,6 +907,24 @@ final class TestFamilyDomains: FamilyDomainManaging, @unchecked Sendable {
     }
 
     /*
+     * Something in front of the server refuses every request while the session route says the session is good: Files asks at
+     * once the first time, then once a minute, with one question waiting. Fails if a good answer lets it ask again at once (it
+     * asked some fifty times a second), if refusals meanwhile queue up, or if it never asks again.
+     */
+    @Test func aRefusalThatStaysIsAskedAboutOnceAMinute() {
+        let asks = SignInAsks()
+        let drive = "com.hushos.app.drive", start = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(asks.wait(drive, now: start) == 0)
+        asks.reset()
+        #expect(asks.wait(drive, now: start + 1) == 59)
+        asks.reset()
+        #expect(asks.wait(drive, now: start + 2) == nil)
+        #expect(asks.wait(FamilyFileIds.domain(Self.group), now: start + 2) == 0, "another location waits for its own")
+        #expect(asks.wait(drive, now: start + 60) == 60)
+        #expect(asks.wait(drive, now: start + 600) == 0)
+    }
+
+    /*
      * Account isolation: Maya's family location is never answered for Sam, an acceptance of Sam's
      * never takes over Maya's record, and Sam signing in removes Maya's location and then her
      * record, while Maya's own stay for Maya. Fails if a record of one account admits another.

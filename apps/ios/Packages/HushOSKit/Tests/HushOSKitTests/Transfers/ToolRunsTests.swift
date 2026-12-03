@@ -244,7 +244,7 @@ import Testing
         StoreStub.reset(object)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StoreStub.self]
-        return DriveAPI(session: SharedKeychain.Session(origin: "https://drive.test", token: "t", userId: "u"), configuration: configuration)
+        return DriveAPI(session: SharedKeychain.Session(origin: "https://drive.test", token: UUID().uuidString, userId: "u"), configuration: configuration)
     }
 
     @Test func toolReadersReadRangesAndRenewAnExpiredAddress() async throws {

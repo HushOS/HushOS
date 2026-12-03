@@ -90,12 +90,12 @@ final class DriveStore {
         let version: String?
         let data: Data
     }
-    /* By item id; read through `thumbnailData(for:)`, which only answers for the version a row shows. */
-    var thumbnails: [String: Thumbnail] = [:]
+    /* By its drive and id; read through `thumbnailData(for:)`, which only answers for the version a row shows. */
+    var thumbnails: [NodeRef: Thumbnail] = [:]
 
     /* The thumbnail for exactly the version `item` shows; nil while it is loading or for another version. */
     func thumbnailData(for item: Opened) -> Data? {
-        guard let held = thumbnails[item.id], held.version == item.node.currentVersion?.id else { return nil }
+        guard let held = thumbnails[item.ref], held.version == item.node.currentVersion?.id else { return nil }
         return held.data
     }
     var rootId: String?
@@ -486,8 +486,8 @@ final class DriveStore {
         // The Live Activity follows every transfer, this session's and the background queue's.
         didSet { TransferLive.shared.foreground = transfers }
     }
-    /* Files being fetched to open, by node id, with progress: a spinner on the row, not a banner. */
-    var opening: [String: Double] = [:]
+    /* Files being fetched to open, by drive and node id, with progress: a spinner on the row, not a banner. */
+    var opening: [NodeRef: Double] = [:]
     private var thumbnailTasks: Set<String> = []
 
     @discardableResult
@@ -1429,7 +1429,7 @@ final class DriveStore {
     func thumbnail(for item: Opened) {
         let version = item.node.currentVersion?.id
         // By session too: one the last session left in flight never holds back its replacement.
-        let task = "\(item.id)@\(version ?? "")@\(sessionKey.hashValue)"
+        let task = "\(item.pageKey)@\(version ?? "")@\(sessionKey.hashValue)"
         guard item.hasThumbnail, thumbnailData(for: item) == nil, !thumbnailTasks.contains(task), let session = beginSession() else { return }
         thumbnailTasks.insert(task)
         // A family item's picture is kept to the family as it stands now: one decrypted before a clear never lands after.
@@ -1446,7 +1446,7 @@ final class DriveStore {
             // vault answered keeps its picture out.
             guard current(session), (try? gate.check()) != nil, familyListings.admits(mark, states: familyStates),
                   (held?.node.currentVersion?.id ?? version) == version else { return }
-            thumbnails[item.id] = Thumbnail(version: version, data: data)
+            thumbnails[item.ref] = Thumbnail(version: version, data: data)
         }
     }
 
@@ -2196,8 +2196,12 @@ final class DriveStore {
         // Coming to the front: kept folders are brought up to date at once, not at the next tick.
         await syncKeptNow()
         var tick = 0
-        // A dead session gets no more requests: every one would be another 401.
-        while !Task.isCancelled && error != Self.sessionEnded {
+        while !Task.isCancelled {
+            // A session that is out gets no more requests; one the server says stands after all goes on from here.
+            guard error != Self.sessionEnded else {
+                try? await Task.sleep(for: .seconds(2))
+                continue
+            }
             await sync()
             // Families too, about once a minute (refreshFamilies reuses a pass under a minute old), on a server
             // that serves them: a removal on another device reaches an open app without a relaunch.
@@ -2640,10 +2644,10 @@ final class DriveStore {
             try gate.check()
             return file
         }
-        opening[item.id] = 0
+        opening[item.ref] = 0
         holdBackground()
         defer {
-            opening[item.id] = nil
+            opening[item.ref] = nil
             releaseBackground()
         }
         do {
@@ -2653,13 +2657,13 @@ final class DriveStore {
             if version == nil {
                 // The version the path is named after, and no other; a newer one the vault holds comes down to its own path.
                 let (row, copied) = try await vault.downloadCurrent(item, gate: gate, to: { row in try await self.copyPath(row, gate: gate) }) { fraction in
-                    Task { @MainActor in self.opening[item.id] = fraction }
+                    Task { @MainActor in self.opening[item.ref] = fraction }
                 }
                 try gate.check()
                 if row.node != item.node { adopted?(row) }
                 return copied
             }
-            try await vault.download(item.id, ref: item.ref, version: version, to: file, gate: gate) { fraction in Task { @MainActor in self.opening[item.id] = fraction } }
+            try await vault.download(item.id, ref: item.ref, version: version, to: file, gate: gate) { fraction in Task { @MainActor in self.opening[item.ref] = fraction } }
             // Nothing is handed on (the viewer, Send a copy, Open in) once its family was forgotten.
             try gate.check()
         } catch {
@@ -2685,21 +2689,21 @@ final class DriveStore {
         let file = directory.appendingPathComponent(item.name)
         if FileManager.default.fileExists(atPath: file.path) { return (try? gate.check()) == nil ? nil : file }
         // Opening a file is not a transfer to announce: the row shows a small ring while it comes down.
-        opening[item.id] = 0
+        opening[item.ref] = 0
         holdBackground()
         defer {
-            opening[item.id] = nil
+            opening[item.ref] = nil
             releaseBackground()
         }
         do {
             if version == nil {
                 let (_, copied) = try await vault.downloadCurrent(item, gate: gate, to: { row in try await self.copyPath(row, gate: gate) }) { fraction in
-                    Task { @MainActor in self.opening[item.id] = fraction }
+                    Task { @MainActor in self.opening[item.ref] = fraction }
                 }
                 try gate.check()
                 return copied
             }
-            try await vault.download(item.id, ref: item.ref, version: version, to: file, gate: gate) { fraction in Task { @MainActor in self.opening[item.id] = fraction } }
+            try await vault.download(item.id, ref: item.ref, version: version, to: file, gate: gate) { fraction in Task { @MainActor in self.opening[item.ref] = fraction } }
             try gate.check()
             return file
         } catch {

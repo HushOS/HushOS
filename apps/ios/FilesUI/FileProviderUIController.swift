@@ -31,7 +31,8 @@ final class FileProviderUIController: FPUIActionExtensionViewController {
         // until the folder is opened again. Signed in already (from this sheet, or in the app): the
         // location is told so and the sheet ends at once, rather than asking for the password twice.
         Task { @MainActor [weak self] in
-            guard let session = SharedKeychain.sessionInUse,
+            // A suspended one too: this is the question that lifts it. One that is over answers so at once.
+            guard let session = SharedKeychain.session,
                   FilesDomainOwner.admit(recorded: FilesDomainOwner.shared.read(), session: session) != nil,
                   case .signedIn = try? await Auth.checkSession(session)
             else { return }

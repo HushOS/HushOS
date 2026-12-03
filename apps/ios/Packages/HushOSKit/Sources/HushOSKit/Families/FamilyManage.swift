@@ -434,11 +434,10 @@ extension FamilySync {
      * One kept call, in the family's turn: the settings read afresh, the core's judgement of it,
      * then sent (as the same bytes, a few times on no answer) and its answer followed. `only`: a
      * call on that route (a person's admission, a change of their roles) looks only at its own;
-     * anyone else's is `other`, untouched. `sendable`: asked of its bytes before they go; one it
-     * refuses is dropped unsent, `stale`.
+     * anyone else's is `other`, untouched. An admission giving other roles than Let them in last
+     * showed for its person (`confirmRoles`) never goes: it is dropped unsent, `stale`.
      */
-    func sendKept(_ groupId: String, outboxId: String, entry: String, only: ChainRoute?, saysLater: Bool = false,
-                  sendable: (String) -> Bool = { _ in true }) async throws -> CallEnd {
+    func sendKept(_ groupId: String, outboxId: String, entry: String, only: ChainRoute?, saysLater: Bool = false) async throws -> CallEnd {
         var sends = 0
         var fixes = 0
         // `saysLater`: a call nobody waits on for its own answer (the resume, the gate) keeps what it came to to be said,
@@ -503,7 +502,8 @@ extension FamilySync {
                 try await drop(.stale, route)
                 return .stale
             case .send(_, _, let body):
-                guard sendable(body) else {
+                if case .admit(let person) = route, let confirmed = try records.confirmedRoles(userId: userId, groupId: groupId, person: person),
+                   Set((Self.admittedRoles(body: body, userId: person) ?? []).map(Self.role)) != confirmed {
                     try await drop(.stale, route)
                     return .stale
                 }
@@ -645,6 +645,10 @@ extension FamilySync {
                       trustMoved: (@Sendable () async -> Void)? = nil) async throws -> LetIn {
         families[summary.id] = summary.name
         summaries[summary.id] = summary
+        // First of all, before anything is asked of the server: whatever becomes of this press, an admission of theirs kept
+        // here from an earlier one never goes with roles other than these (sendKept, the next launch's too).
+        let me = userId
+        try await exclusive(summary.id) { try self.records.confirmRoles(userId: me, groupId: summary.id, person: person.userId, expected) }
         // Pinning them can move trust (a new pin, a followed succession): told before anything else, as the Contacts
         // screen's add is, so whose signatures count is judged again however the admission then ends.
         switch try await vault.addContact(email: person.email, writer: person.userId, firstSeen: "family") {
@@ -666,8 +670,7 @@ extension FamilySync {
         let groupId = summary.id
         let first = person.name.split(whereSeparator: \.isWhitespace).first.map(String.init)
         for kept in try records.outboxList(userId: userId, groupId: groupId) {
-            switch try await sendKept(groupId, outboxId: kept.outboxId, entry: kept.entry, only: .admit(userId: person.userId.lowercased()),
-                                      sendable: { body in expected.map { Self.gives(body, to: person.userId, exactly: $0) } ?? true }) {
+            switch try await sendKept(groupId, outboxId: kept.outboxId, entry: kept.entry, only: .admit(userId: person.userId.lowercased())) {
             case .other: continue
             // Dropped, overtaken or giving other roles than these: it may have landed with its answer lost, so the member
             // list says whether they are in before anyone says they aren't waiting any more.

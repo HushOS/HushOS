@@ -93,54 +93,52 @@ final class AppModel {
     }
 
     /*
-     * The stored session's drive, or sign-in, by what the server last said of that very session (SessionVerdicts). One it
-     * said is signed in opens what is on the phone at once, as a start without a network does, and is asked about behind it:
-     * a connection that takes a request and never answers held a blank screen for the whole wait. One it refused, in
-     * whichever process, opens nothing, network or not. One it said nothing of yet is asked about first.
+     * The stored session's drive, or sign-in (SessionLaunch). One the server last said is signed in opens what is on the phone
+     * at once, as a start without a network does, and is asked about behind it: a connection that takes a request and never
+     * answers held a blank screen for the whole wait. A suspended one is asked about first, for a few seconds. The drive only
+     * shows with a vault in hand: a session that went out meanwhile is looked at again.
      */
     func start() async {
         defer { if let url = deferredSignup { deferredSignup = nil; open(url) } }
-        guard let session = SharedKeychain.session else { state = .signedOut; return }
-        switch SessionVerdicts.of(session) {
-        case .removed:
-            await forgetRemovedDevice()
-            removedNotice = true
-        case .refused, .ended:
-            startedOver(session)
-        case .good:
-            openDrive(as: SessionUser(id: session.userId, name: "", email: lastEmail, credentialVersion: 0, role: "member"))
-            Task { await sessionWatch.ask(session) }
-        case nil:
-            do {
-                switch try await Auth.checkSession(session) {
-                case let .signedIn(user, device):
-                    // Signed in before the store recorded owners: what is on the phone is this account's (another's goes).
-                    AccountStore.shared.adopt(AccountOwner(session))
-                    signedIn(user)
-                    // A session from before devices describes this phone and gets its key.
-                    if let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
-                case .removed:
-                    await forgetRemovedDevice()
-                    removedNotice = true
-                case .ended:
-                    startedOver(session)
+        while true {
+            switch await SessionLaunch.decide(stored: { SharedKeychain.session }, check: { try await Auth.checkSession($0, within: $1) }) {
+            case .signIn(let session):
+                guard let session else { state = .signedOut; return }
+                lastOwner = AccountOwner(session)
+                sessionLost(ended: session)
+                // Whatever this phone's own change of keys keeps quiet, a launch ends somewhere.
+                if state == .checking {
+                    declinedToken = session.token
+                    state = .signedOut
                 }
-            } catch {
-                // Offline: the stored session's drive all the same, asked about once there is an answer to be had.
-                openDrive(as: SessionUser(id: session.userId, name: "", email: "", credentialVersion: 0, role: "member"))
-                sessionWatch.keep(session)
+                return
+            case .wipe(let session):
+                guard SharedKeychain.session == session else { continue }
+                await forgetRemovedDevice()
+                removedNotice = true
+                return
+            case let .open(session, user, device):
+                guard SharedKeychain.session == session else { continue }
+                guard let user else {
+                    guard openDrive(as: SessionUser(id: session.userId, name: "", email: SessionVerdicts.of(session) == .good ? lastEmail : "", credentialVersion: 0, role: "member")) else { continue }
+                    if SessionVerdicts.of(session) == .good { Task { await sessionWatch.ask(session) } } else { sessionWatch.keep(session) }
+                    return
+                }
+                guard enter(session, user, device) else { continue }
+                return
             }
         }
     }
 
-    /* A launch on a session that is over: sign-in, whatever this phone's own change of keys keeps quiet. */
-    private func startedOver(_ session: SharedKeychain.Session) {
-        lastOwner = AccountOwner(session)
-        sessionLost(ended: session)
-        if state == .checking {
-            declinedToken = session.token
-            state = .signedOut
-        }
+    /* `session` as the server just said it is: its drive. False, and nothing done, when it isn't the stored one in use any more. */
+    private func enter(_ session: SharedKeychain.Session, _ user: SessionUser, _ device: SessionDevice?) -> Bool {
+        guard SharedKeychain.sessionInUse == session else { return false }
+        // Signed in before the store recorded owners: what is on the phone is this account's (another's goes).
+        AccountStore.shared.adopt(AccountOwner(session))
+        guard signedIn(user) else { return false }
+        // A session from before devices describes this phone and gets its key.
+        if let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
+        return true
     }
 
     /* Whether the session in use still stands, asked until the server answers (SessionWatch). */
@@ -148,19 +146,16 @@ final class AppModel {
 
     init() {
         sessionWatch = SessionWatch(.init(
-            check: { try await Auth.checkSession($0) },
+            check: { try await Auth.checkSession($0, within: SessionVerdicts.of($0) == .suspended ? SessionLaunch.patience : 20) },
             stored: { SharedKeychain.session },
             signIns: { [weak self] in self?.signInGeneration ?? 0 },
             editorOpen: { [weak self] in self?.driveStore?.editorOpen == true },
             stands: { [weak self] session, user, device in
-                guard let self, state == .signedIn, vault?.api.session == session else { return }
-                AccountStore.shared.adopt(AccountOwner(session))
-                confirmed(user)
-                if let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
+                self?.stands(session, user, device)
             },
             ended: { [weak self] session in
-                // "You've been signed out" is up, or about to be: its Sign in closes the drive.
-                guard let self, state != .signedIn || driveStore?.error != DriveStore.sessionEnded else { return }
+                // Over for good while the drive shows what a 401 did: "You've been signed out", whose Sign in closes the drive.
+                guard let self, state != .signedIn || driveStore?.error != DriveStore.sessionEnded || SessionVerdicts.of(session) != .ended else { return }
                 sessionLost(ended: session)
             },
             removed: { [weak self] session in await self?.forgetRemoved(session) }
@@ -168,6 +163,25 @@ final class AppModel {
         NetworkWatch.shared.observe { [weak self] online in
             if online { Task { @MainActor [weak self] in await self?.sessionWatch.again() } }
         }
+    }
+
+    /*
+     * The server said the session stands. The drive that shows goes on, a 401 that something in front of the server answered
+     * taken back. One closed meanwhile for want of an answer opens again, unless someone is on their way in or making an account.
+     */
+    private func stands(_ session: SharedKeychain.Session, _ user: SessionUser, _ device: SessionDevice?) {
+        guard SharedKeychain.sessionInUse == session else { return }
+        if state == .signedIn, vault?.api.session == session {
+            AccountStore.shared.adopt(AccountOwner(session))
+            confirmed(user)
+            if let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
+            if driveStore?.error == DriveStore.sessionEnded { driveStore?.error = nil }
+            sessionCheck = .none
+        } else if state == .signedOut, wiping == nil, pendingStep == nil, !recovering, !signingUp, !creatingAccount {
+            declinedToken = nil
+            _ = enter(session, user, device)
+        }
+        Task { await BackgroundTransfers.shared.pump() }
     }
 
     /* A sign-up link that arrived while `start` was still checking the stored session. */
@@ -289,18 +303,21 @@ final class AppModel {
         TransferNotices.shared.clear()
     }
 
-    private func signedIn(_ user: SessionUser) {
-        openDrive(as: user)
+    /* False when the stored session isn't one in use (refused since it was made): the launch looks again, or sign-in stays. */
+    @discardableResult
+    private func signedIn(_ user: SessionUser) -> Bool {
+        guard openDrive(as: user) else { return false }
         // Words checked with no session to say so (a rotation's, a reset's): recorded now, if they were this sign-in's.
         // Best effort: unrecorded, they are only asked about again. The server refuses any version but the current one.
         if let version = ownChange.signedIn(userId: user.id, origin: origin) {
             Task { try? await Auth.confirmRecovery(recoveryVersion: version) }
         }
         confirmed(user)
+        return true
     }
 
-    /* The stored session's drive on screen, for `user` as far as they are known. */
-    private func openDrive(as user: SessionUser) {
+    /* The stored session's drive on screen, for `user` as far as they are known: only with a vault for it in hand. */
+    private func openDrive(as user: SessionUser) -> Bool {
         // A step left waiting (answered now, or passed over by a sign-in from the Files sheet) is done with.
         pendingStep = nil
         stepNotice = ""
@@ -314,9 +331,11 @@ final class AppModel {
         // vault is made: a claim ends the copies' session, and a vault keeps to the session it was made in.
         TemporaryCopies.claim(owner)
         vault = Vault.fromKeychain()
+        guard vault != nil else { return false }
         // A new account (or a recovery) whose words this phone made and nobody checked yet: they come before the drive.
         wordsWaiting = WordsWaiting.isWaiting(for: user.id)
         state = .signedIn
+        return true
     }
 
     /* The server said who the stored session is. */
@@ -348,9 +367,14 @@ final class AppModel {
         change.forgetLastSession()
         switch change {
         case .none:
-            // Refused while the app was away (Files met the 401): the drive closes now. Else what is still unanswered is asked again.
+            // Heard of while the app was away (Files met a 401): over, the drive closes now; suspended, the server is asked.
+            // Else what is still unanswered is asked again.
             if let shown, !ownChange.mutesSessionEnd, driveStore?.error != DriveStore.sessionEnded, let verdict = SessionVerdicts.of(shown), verdict != .good {
-                if verdict == .removed { await forgetRemoved(shown) } else { sessionWatch.end(shown) }
+                switch verdict {
+                case .removed: await forgetRemoved(shown)
+                case .ended: sessionWatch.end(shown)
+                default: await settle(shown)
+                }
             } else {
                 Task { await sessionWatch.again() }
             }
@@ -359,8 +383,10 @@ final class AppModel {
             // The drive takes the new session (DriveStore.adopt, through MainView) and keeps what it shows, with the
             // account as the new session describes it. No vault for it, or a session already over: start again instead.
             guard let next = Vault.fromKeychain() else { break }
-            let check = try? await Auth.checkSession()
-            if check == .ended || check == .removed { break }
+            let check = try? await Auth.checkSession(next.api.session)
+            // Read again after the wait: another session stored since is followed instead, and this one may be out.
+            guard SharedKeychain.session == next.api.session else { return await checkAccount() }
+            if SharedKeychain.sessionInUse == nil { break }
             if case let .signedIn(fresh, _)? = check { setUser(fresh) } else { sessionWatch.keep(next.api.session) }
             vault = next
             if let owner { await FilesDomain.register(for: owner) }
@@ -445,10 +471,10 @@ final class AppModel {
     func leaveDeleted() { state = .signedOut }
 
     /*
-     * The session is over (a 401, or the server's word at a launch): back to sign-in with the address filled, Files location
-     * left until then. If it is over because this phone was removed from the account, everything of the account on the phone
-     * goes as well, as on sign-out. While that isn't known the session stays stored, refused (nothing opens under it), and is
-     * asked about until it is: here, and at the next launches.
+     * The session is out: back to sign-in with the address filled, Files location left until then. Over because this phone was
+     * removed from the account, everything of the account on the phone goes as well, as on sign-out. Only suspended (a 401
+     * and no word from the server on the session itself), nothing goes: it stays stored, and is asked about when the network
+     * is back, when the app comes to the front, and at the next launch. Its drive opens again if it stands.
      */
     func sessionLost(ended: SharedKeychain.Session? = nil) {
         guard !ownChange.mutesSessionEnd else { return }
@@ -474,18 +500,22 @@ final class AppModel {
         case .removed:
             Task { await forgetRemoved(over) }
         default:
-            SessionVerdicts.record(.refused, over)
-            // Coming back on screen never follows it.
+            // Coming back on screen never follows it by itself.
             declinedToken = over.token
-            Task { await sessionWatch.ask(over) }
+            sessionWatch.keep(over)
+            if SessionVerdicts.of(over) != .suspended {
+                // Said to be over by a screen of its own: asked now.
+                SessionVerdicts.suspend(over)
+                Task { await sessionWatch.again() }
+            }
         }
     }
 
     /*
-     * A request just answered 401: ask at once, with the session still stored, whether this phone
-     * was removed rather than signed out. Removed, everything of the account on the phone goes and
-     * sign-in says why; otherwise the "signed out" alert stays for the person to act on, and the
-     * question stays open if nothing answered. Nothing is cleared if anyone signed in meanwhile.
+     * A request just answered 401: the session is suspended, and the server asked at once, on the route that decides. Over,
+     * "You've been signed out" is the person's to act on; removed, everything of the account on the phone goes and sign-in says
+     * why; still signed in (something in front of the server had answered), the drive goes on. Without an answer it closes to
+     * sign-in, nothing on the phone touched, and the question stays open.
      */
     func sessionEnded() async {
         // A rotation of this phone's own is under way, or its new words are on screen (ownChange): "You've been signed out" would take them away, and the
@@ -498,8 +528,15 @@ final class AppModel {
         }
         checkingRemoval = true
         defer { checkingRemoval = false }
-        await sessionWatch.ask(ended)
-        sessionCheck = state == .signedIn ? .kept : .none
+        if !SessionVerdicts.isOut(ended) { SessionVerdicts.suspend(ended) }
+        await settle(ended)
+        sessionCheck = state == .signedIn && SessionVerdicts.of(ended) == .ended ? .kept : .none
+    }
+
+    /* A suspended session whose drive shows, asked about: without an answer its drive closes (as the editor over it leaves). */
+    private func settle(_ session: SharedKeychain.Session) async {
+        await sessionWatch.ask(session)
+        if state == .signedIn, SharedKeychain.session == session, SessionVerdicts.of(session) == .suspended { sessionWatch.end(session) }
     }
 
     /*

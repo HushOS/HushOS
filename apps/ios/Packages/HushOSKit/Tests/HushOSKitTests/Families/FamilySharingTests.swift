@@ -1819,6 +1819,8 @@ extension OnFakeDrive {
             }
             #expect(unlisted?.localizedDescription == "Shared, but your family’s list of shares didn’t update, so a key change may end it. Share it again to fix it.")
             #expect(m.server.node(cleaned.item.id) != nil, "the shared copy was deleted")
+            // The 401 suspended the session; signed in as it was again, the share is there.
+            SessionVerdicts.lift(SessionVerdicts.suspensions(vault.api.session), vault.api.session)
             #expect(try await vault.shares(of: cleaned.item).count == 1)
             #expect(drive.journal.list().isEmpty)
         }

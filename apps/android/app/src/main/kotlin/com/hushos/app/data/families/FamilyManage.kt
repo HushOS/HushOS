@@ -48,8 +48,8 @@ import java.io.File
  */
 class FamilyOutbox(private val folder: File, private val open: () -> Boolean = { true }) {
     /* `operation`: what a role call does (RoleOperation's wire name), kept in the entry's own file; null for any other call or an earlier entry. */
-    /* `withheld`: never sent again (`withhold`). */
-    data class Kept(val outboxId: String, val entry: String, val operation: String? = null, val withheld: Boolean = false)
+    /* `confirmed`: the roles Let them in last showed for an admission's person (`confirm`); none when nobody confirmed again. */
+    data class Kept(val outboxId: String, val entry: String, val operation: String? = null, val confirmed: Set<String>? = null)
 
     private fun file(userId: String, groupId: String, outboxId: String): File? {
         val ids = listOf(userId.lowercase(), groupId.lowercase(), outboxId.lowercase())
@@ -62,7 +62,7 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
      * and moved over in one rename, so no crash leaves a marker or notes describing another version of the call than the one
      * on disk. An entry from before (5a: the sealed entry alone) reads as that entry, settled, with no notes.
      */
-    private data class Stored(val entry: String, val recheck: Recheck?, val cleared: List<Pair<String, String>>, val operation: String? = null, val withheld: Boolean = false)
+    private data class Stored(val entry: String, val recheck: Recheck?, val cleared: List<Pair<String, String>>, val operation: String? = null, val confirmed: Set<String>? = null)
 
     private fun read(target: File): Stored? {
         if (!target.exists()) return null
@@ -77,7 +77,8 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
             }
             val cleared = json.optJSONArray("cleared")?.let { a -> (0 until a.length()).map { a.getJSONArray(it).let { row -> row.getString(0) to row.getString(1) } } }.orEmpty()
             val operation = if (json.isNull("operation")) null else json.optString("operation").takeIf { it.isNotEmpty() }
-            Stored(json.getString("entry"), recheck, cleared, operation, json.optBoolean("withheld"))
+            Stored(json.getString("entry"), recheck, cleared, operation,
+                json.optJSONArray("confirmed")?.let { roles -> (0 until roles.length()).map(roles::getString).toSet() })
         } catch (_: Exception) {
             throw OutboxUnreadable()
         }
@@ -89,7 +90,7 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
             val json = JSONObject().put("entry", stored.entry)
                 .put("cleared", org.json.JSONArray(stored.cleared.map { org.json.JSONArray(listOf(it.first, it.second)) }))
             stored.operation?.let { json.put("operation", it) }
-            if (stored.withheld) json.put("withheld", true)
+            stored.confirmed?.let { json.put("confirmed", org.json.JSONArray(it.sorted())) }
             stored.recheck?.let { r ->
                 json.put("recheck", JSONObject().put("areas", org.json.JSONArray(r.areas.map { it.lowercase() }.sorted()))
                     .put("replaced", org.json.JSONArray(r.replaced.map { org.json.JSONArray(listOf(it.workspaceId.lowercase(), it.kind)) })))
@@ -112,19 +113,19 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
         if (!open()) throw OutboxUnsaved()
         val target = file(userId, groupId, outboxId) ?: throw OutboxUnsaved()
         val before = try { read(target) } catch (_: OutboxUnreadable) { throw OutboxUnsaved() }
-        write(outboxId, target, Stored(entry, recheck, before?.cleared.orEmpty(), operation ?: before?.operation, before?.withheld == true))
+        write(outboxId, target, Stored(entry, recheck, before?.cleared.orEmpty(), operation ?: before?.operation, before?.confirmed))
     }
 
     /*
-     * Never sent again, whoever finds it: the person has confirmed something else in its place (an admission with other
-     * roles). On disk before anything more is asked of the server, so no failure or stop after it leaves the old bytes to a
-     * resume; a mark that can't be written throws. What the entry came to is still read: it may have landed unheard.
+     * What was confirmed since for the person an admission lets in: from here on whoever finds the entry sends it only if its
+     * body gives exactly these roles. On disk before anything is asked of the server, so no failure or stop after it leaves
+     * the old bytes to a resume; one that can't be written throws.
      */
-    fun withhold(userId: String, groupId: String, outboxId: String) = synchronized(FamilyCopies.LOCK) {
+    fun confirm(userId: String, groupId: String, outboxId: String, roles: Set<String>) = synchronized(FamilyCopies.LOCK) {
         if (!open()) throw OutboxUnsaved()
         val target = file(userId, groupId, outboxId) ?: throw OutboxUnsaved()
         val stored = read(target) ?: return@synchronized
-        if (!stored.withheld) write(outboxId, target, stored.copy(withheld = true))
+        if (stored.confirmed != roles) write(outboxId, target, stored.copy(confirmed = roles))
     }
 
     /*
@@ -164,7 +165,7 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
         val rebuilt = (areas + replaced.map { it.workspaceId }).map { it.lowercase() }.toSet()
         val kept = before?.cleared.orEmpty().filter { (ws, _) -> ws !in rebuilt }
         val all = (kept + replaced.map { it.workspaceId.lowercase() to it.kind }).distinct().sortedBy { it.first + " " + it.second }
-        write(outboxId, target, Stored(entry, null, all, before?.operation, before?.withheld == true))
+        write(outboxId, target, Stored(entry, null, all, before?.operation, before?.confirmed))
     }
 
     /*
@@ -455,7 +456,7 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
         return entries(userId, groupId).sortedBy { it.lastModified() }.map { file ->
             val id = file.name.removePrefix(prefix).removeSuffix(".call")
             val stored = read(file) ?: throw OutboxUnreadable()
-            Kept(id, stored.entry, stored.operation, stored.withheld)
+            Kept(id, stored.entry, stored.operation, stored.confirmed)
         }
     }
 
@@ -502,7 +503,7 @@ sealed interface CallEnd {
     data object Wiped : CallEnd
     /* Kept for someone other than the person asked about: left as it is, nothing sent. */
     data object Other : CallEnd
-    /* Withheld (FamilyOutbox.withhold), and the server hasn't said whether it landed before: never sent, asked about again. */
+    /* An admission with other roles than confirmed since (FamilyOutbox.confirm), and the server hasn't said whether it landed before: never sent, asked about again. */
     data object Withheld : CallEnd
 }
 
@@ -576,14 +577,13 @@ internal fun callWords(answer: CallAnswer, first: String?, family: String = "thi
  * `only`: a call on that route (an admission of that person, a change of their roles), else `Other` and nothing is
  * touched. `names` gives a person's first name. `told` is handed every outcome that drops the entry, with the call's
  * route (none for one that couldn't be read), before the entry is deleted: what a call came to is never lost with its
- * entry (a page left meanwhile, a later entry that throws). `shown`: the roles Let them in showed; an admission whose very
- * body gives others is withheld right before it would go (`CallEnd.Withheld`). One withheld already is never sent by anyone:
- * it ends as landed or overtaken when that is what it came to, and is dropped otherwise.
+ * entry (a page left meanwhile, a later entry that throws). An admission whose very body gives other roles than were
+ * confirmed since (`Kept.confirmed`) is never sent, by anyone: it ends as landed or overtaken when that is what it came to,
+ * and is dropped otherwise (`settleWithheld`).
  */
 internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept, only: ChainRoute? = null, names: (String) -> String? = { null },
-    told: (ChainRoute?, CallEnd) -> Unit = { _, _ -> }, saysLater: Boolean = false, shown: List<GroupRole>? = null): CallEnd {
+    told: (ChainRoute?, CallEnd) -> Unit = { _, _ -> }, saysLater: Boolean = false): CallEnd {
     val groupId = summary.id
-    var withheld = kept.withheld
     var resends = 0
     var fixes = 0
     var on: ChainRoute? = null
@@ -634,10 +634,10 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
             // Pending only for the caller's own call: whose it is read from the entry (the settings as last read), and one
             // of anyone else, or that doesn't open, is left alone, never said as kept for them.
             if (only != null) {
-                val whose = try { ledger.outboxOpen(groupId, current.outboxId, userId, current.entry).route() } catch (_: CoreException) { null }
-                if (whose == null || !sameRoute(whose, only)) return CallEnd.Other
+                val last = try { ledger.outboxOpen(groupId, current.outboxId, userId, current.entry) } catch (_: CoreException) { null }
+                if (last == null || !sameRoute(last.route(), only)) return CallEnd.Other
+                if (withheld(last, kept.confirmed)) return CallEnd.Withheld
             }
-            if (withheld) return CallEnd.Withheld
             return CallEnd.Pending(GroupsApiError.NO_ANSWER)
         }
         val read = try {
@@ -652,11 +652,7 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
         // again (a refusal resent could land, and the person would be told it was refused).
         outbox.endOf(userId, groupId, current.outboxId)?.let { return finish(it.end()) }
         val first = personOf(read.route())?.let(names)
-        if (read is OutboxCall.Send && !withheld && shown != null && givesOtherRoles(read, shown)) {
-            outbox.withhold(userId, groupId, current.outboxId)
-            withheld = true
-        }
-        if (read is OutboxCall.Send && withheld) return settleWithheld(summary, read.route)?.let { finish(it) } ?: CallEnd.Withheld
+        if (withheld(read, kept.confirmed)) return settleWithheld(summary, read.route())?.let { finish(it) } ?: CallEnd.Withheld
         // Documents still to be read again: done first (read, rebuilt, noted), and the entry read again before anything is sent.
         if (read is OutboxCall.Send) {
             val recheck = outbox.recheck(userId, groupId, current.outboxId)
@@ -743,7 +739,7 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
 }
 
 /*
- * What a withheld entry came to, without sending it: its person still waits, so it never landed and is dropped; or they
+ * What an admission withheld from the server came to, without sending it: its person still waits, so it never landed and is dropped; or they
  * don't, and the member list says whether it had (retireOrphan). Null while a read gets no answer: it stays, withheld.
  */
 private fun FamilySync.settleWithheld(summary: GroupSummary, route: ChainRoute): CallEnd? {
@@ -987,13 +983,14 @@ internal fun <T> FamilySync.notMemberLetsGo(groupId: String, wiped: () -> T, bod
 fun FamilySync.letIn(summary: GroupSummary, person: PendingPerson, shown: List<GroupRole>? = null): LetIn {
     val groupId = summary.id
     val first = firstNameOf(person.name)
-    // What is kept for them with other roles than shown now is withheld on disk before anything is asked of the server: a
-    // failure from here on leaves nothing a resume would send.
+    // Written against everything kept for them before anything is asked of the server: one held for now too (their contact was
+    // removed, so it is sealed to keys this account doesn't hold), which adding them below makes sendable. A failure or a stop
+    // from here on leaves nothing a resume sends with other roles.
     if (shown != null) exclusive(groupId) {
         for (kept in outbox.list(userId, groupId)) {
-            val read = try { ledger.outboxOpen(groupId, kept.outboxId, userId, kept.entry) } catch (_: CoreException) { null }
-            if (!kept.withheld && read is OutboxCall.Send && sameRoute(read.route, ChainRoute.Admit(person.userId.lowercase())) && givesOtherRoles(read, shown))
-                outbox.withhold(userId, groupId, kept.outboxId)
+            // One the core can't open is never sent (sendKept says it lost); any other failure stops here, nothing asked.
+            val read = try { ledger.outboxOpen(groupId, kept.outboxId, userId, kept.entry) } catch (_: CoreException.Sealed) { continue }
+            if (sameRoute(read.route(), ChainRoute.Admit(person.userId.lowercase()))) outbox.confirm(userId, groupId, kept.outboxId, shown.mapTo(HashSet()) { it.name })
         }
     }
     // Pinned first, outside the family's turn (it saves the settings): first-seen, or the pin held already.
@@ -1020,7 +1017,7 @@ private fun FamilySync.admitInTurn(summary: GroupSummary, person: PendingPerson,
     // An earlier Let them in for them, kept: sent as it is, or held, before anything new is signed. Only a definite
     // `stale` (or its roster overtaken) lets a new one be signed; one still unanswered stays the only one.
     for (kept in outbox.list(userId, groupId)) {
-        when (val end = sendKept(summary, kept, only = ChainRoute.Admit(person.userId.lowercase()), names = { first }, shown = shown)) {
+        when (val end = sendKept(summary, kept, only = ChainRoute.Admit(person.userId.lowercase()), names = { first })) {
             CallEnd.Other, CallEnd.Stale -> {}
             CallEnd.Withheld -> return LetIn.Refused("Couldn’t check ${summary.name}. Try again.")
             CallEnd.Landed -> if (!waiting(groupId, person.userId)) return LetIn.Landed
@@ -1061,9 +1058,11 @@ private fun FamilySync.admitInTurn(summary: GroupSummary, person: PendingPerson,
     return LetIn.Refused("${summary.name} keeps changing. Try again in a moment.")
 }
 
-/* Whether an admission's member list, as it would be sent, gives its person other roles than `shown`. */
-private fun givesOtherRoles(send: OutboxCall.Send, shown: List<GroupRole>): Boolean =
-    (send.route as? ChainRoute.Admit)?.let { stagedRoles(send.body, it.userId) != shown.toSet() } == true
+/* Whether an admission may not be sent: its member list, as it would go, gives its person other roles than were confirmed since. */
+private fun withheld(read: OutboxCall, confirmed: Set<String>?): Boolean {
+    val person = ((read as? OutboxCall.Send)?.route as? ChainRoute.Admit)?.userId ?: return false
+    return confirmed != null && stagedRoles((read as OutboxCall.Send).body, person).mapTo(HashSet()) { it.name } != confirmed
+}
 
 /* Whether they are in the family now, as a sync read it: only a member list read whole says yes or no. */
 private sealed interface Admitted {

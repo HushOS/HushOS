@@ -330,7 +330,8 @@ public enum Offline {
     /*
      * Two files an earlier version kept in one folder, a share's and an own one (or two shares') of one id: each version goes to
      * its own drive's folder, and the list says so, before anything is put or pruned there. Whichever copy the other had already
-     * taken the place of is missing, and is fetched again as any missing one is. Nothing else moves.
+     * taken the place of is missing, and is fetched again as any missing one is. A version both claim is nobody's (a server picks
+     * ids, and the bytes there may be either's): it goes, and each is fetched again under its own key. Nothing else moves.
      */
     static func separate() {
         func clashing(_ list: [Entry]) -> [Entry] {
@@ -346,6 +347,7 @@ public enum Offline {
                 let version = component(entry.versionId)
                 let to = folder(entry.id, workspace: entry.workspaceId ?? "", family: nil, byDrive: true)
                 let from = folder(for: entry).appendingPathComponent(version, isDirectory: true)
+                if both.contains(where: { $0 != entry && $0.id.lowercased() == entry.id.lowercased() && $0.versionId.lowercased() == entry.versionId.lowercased() }) { continue }
                 // Moved by a run stopped before its list was written: there already.
                 if files.fileExists(atPath: from.path), !files.fileExists(atPath: to.appendingPathComponent(version).path) {
                     try? files.createDirectory(at: to, withIntermediateDirectories: true)

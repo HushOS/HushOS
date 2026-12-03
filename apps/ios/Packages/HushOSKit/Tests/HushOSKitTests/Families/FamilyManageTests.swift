@@ -282,6 +282,38 @@ extension OnFakeDrive {
         }
 
         /*
+         * Grace's admission as a manager was never answered, and her invitation has run out. Let them in is confirmed for a plain
+         * member, and this time not even the settings can be read: nothing goes, and the app stops there. At the next launch the kept
+         * call is held to what was confirmed last and never goes; asked again, she joins as a plain member. Fails if the roles
+         * are only checked by the press itself (the next launch made her a manager nobody confirmed).
+         */
+        @Test func theRolesConfirmedLastHoldAKeptAdmissionAtTheNextLaunchToo() async throws {
+            let m = try await Self.managed()
+            defer { m.phone.done() }
+            m.server.accepted(m.grace.userId, invitation: Self.served(m, try await Self.inviteGrace(m, manages: true)))
+            m.server.lock.withLock { m.server.manage.admitAnswers = [Self.noAnswer, Self.noAnswer, Self.noAnswer] }
+            let person = try await m.waitingGrace()
+            guard case .pending = try await Self.quickly({ try await m.phone.sync.letIn(m.summary, person, expected: [.members]) }) else {
+                Issue.record("no answer wasn't pending"); return
+            }
+            let sends = m.server.callBodies.count
+            let later: @Sendable () -> Date = { Date().addingTimeInterval(8 * 86_400) }
+            m.server.lock.withLock { m.server.manage.failSettingsReads = true }
+            _ = try? await FamilySync.$clock.withValue(later) { try await Self.quickly { try await m.phone.sync.letIn(m.summary, person, expected: []) } }
+            #expect(try m.server.callBodies.count == sends && m.kept.count == 1)
+
+            m.server.lock.withLock { m.server.manage.failSettingsReads = false }
+            let next = try await m.family.phone(m.server, records: m.phone.records, guards: m.phone.guards)
+            guard case .accepted = await next.sync.sync(m.summary) else { Issue.record("not accepted after the relaunch"); return }
+            _ = try await Self.quickly { try await next.sync.resumeOutbox(m.family.groupId) }
+            #expect(m.server.callBodies.count == sends, "an admission giving roles nobody confirmed last was sent")
+            let end = try await FamilySync.$clock.withValue(later) { try await Self.quickly { try await next.sync.letIn(m.summary, person, expected: []) } }
+            #expect(end == .landed)
+            guard case .accepted(let view) = await next.sync.sync(m.summary) else { Issue.record("not accepted after the admission"); return }
+            #expect(view.members.first { $0.userId.lowercased() == m.grace.userId.lowercased() }?.roles == [])
+        }
+
+        /*
          * An admission the server refuses as needing a newer HushOS (426 `unsupported`) is said in the
          * app's update words and dropped, never resent. Fails if it is retried as no answer, or said as
          * something else.
@@ -1143,8 +1175,8 @@ extension OnFakeDrive {
                     try await body()
                     return false
                 } catch {
-                    if case DriveAPIError.notAuthenticated = error { return true }
-                    return false
+                    // The settings' read says so in its own words, as the app takes both (endsSession).
+                    return endsSession(error)
                 }
             }
             #expect(await ended { _ = try await m.phone.sync.waitingToJoin(m.family.groupId) })

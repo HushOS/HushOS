@@ -44,7 +44,7 @@ struct FileViewer: View {
     /* The file on screen (id and version) read as text although its name says nothing: offered Edit too. */
     @State private var readAsText: String?
     /* The file on screen, once a loaded listing of its folder showed it: only then can that listing say it's gone. */
-    @State private var seenListed: String?
+    @State private var seenListed: NodeRef?
 
     init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil) {
         self.items = items.isEmpty ? [start] : items
@@ -54,7 +54,7 @@ struct FileViewer: View {
         _current = State(initialValue: start)
     }
 
-    private var index: Int { items.firstIndex { $0.id == current.id } ?? 0 }
+    private var index: Int { current.page(in: items) ?? 0 }
 
     /* A zip's current version opens as its list (ArchiveScreen); an earlier version still comes down to QuickLook. */
     private var isArchive: Bool { version == nil && ArchiveEntries.handles(name: current.name, mime: current.metadata.mime) }
@@ -104,7 +104,7 @@ struct FileViewer: View {
             ToolbarItem(placement: .bottomBar) {
                 HStack(spacing: Alpine.Space.s2) {
                     access.font(Theme.Text.footnote).lineLimit(1)
-                        .task(id: "who-\(current.id)-\(familyTries)-\(store.sessionKey.hashValue)") { familyWho = nil; familyWho = await store.familyWhoCanOpen(current) }
+                        .task(id: "who-\(current.pageKey)-\(familyTries)-\(store.sessionKey.hashValue)") { familyWho = nil; familyWho = await store.familyWhoCanOpen(current) }
                     if familyWho == .incomplete { Button("Try again") { familyTries += 1 }.font(Theme.Text.footnote).foregroundStyle(Alpine.primary) }
                     Spacer(minLength: 0)
                     Text([current.size.map { formatBytes(Int64($0)) }, changedLabel(current.modified)].compactMap { $0 }.joined(separator: " · "))
@@ -175,7 +175,7 @@ struct FileViewer: View {
         }
         // Keyed on the session's vault too: a new session (the same account signed in again from Files) cancels a copy
         // under way, and the copy starts again under the new one rather than waiting on a cancelled one.
-        .task(id: "\(current.id)-\(attempt)-\(ObjectIdentifier(store.vault).hashValue)") {
+        .task(id: "\(current.pageKey)-\(attempt)-\(ObjectIdentifier(store.vault).hashValue)") {
             url = nil
             if isArchive { return }
             // Paged past before it came down: the next page's task is the one that counts. A newer version the vault learned
@@ -248,7 +248,7 @@ struct FileViewer: View {
             ArchiveScreen(item: current, adopted: { current = $0 })
                 // A view of its own per file: paging from one zip to another never carries its failure,
                 // listing or download rows over (a newer row of the same file keeps its id, and its view).
-                .id(current.id)
+                .id(current.ref)
         } else if let url {
             // Markdown as a document (MarkdownView); QuickLook shows it as raw text. Past the limit, QuickLook.
             // The limit is the opened file's own size: an earlier version's isn't the current one's.
@@ -273,7 +273,7 @@ struct FileViewer: View {
             VStack(spacing: Alpine.Space.s3) {
                 FileMark(item: current, box: 72)
                 Text(current.name).font(Theme.Text.headline).foregroundStyle(Alpine.ink).multilineTextAlignment(.center)
-                ProgressView(value: store.opening[current.id] ?? 0).tint(Alpine.primary).frame(maxWidth: 200)
+                ProgressView(value: store.opening[current.ref] ?? 0).tint(Alpine.primary).frame(maxWidth: 200)
             }
             .padding(Alpine.Space.s8)
         }
@@ -312,7 +312,7 @@ struct FileViewer: View {
         return true
     }
 
-    private func sniffKey(_ item: Opened) -> String { "\(item.id)-\(item.node.currentVersion?.id ?? "")" }
+    private func sniffKey(_ item: Opened) -> String { "\(item.pageKey)-\(item.node.currentVersion?.id ?? "")" }
 
     /* Whether the file on screen offers Edit: text by its name and type, small enough, and this person may change it. */
     private var editable: Bool {
@@ -336,9 +336,9 @@ struct FileViewer: View {
     }
 
     /* The file on screen's id while its folder's loaded listing shows it. */
-    private var listedHere: String? {
-        guard let listed = store.folders[current.node.parentId ?? ""], listed.contains(where: { $0.id == current.id }) else { return nil }
-        return current.id
+    private var listedHere: NodeRef? {
+        guard let listed = store.folders[current.node.parentId ?? ""], listed.contains(where: { $0.ref == current.ref }) else { return nil }
+        return current.ref
     }
 
     /*
@@ -353,7 +353,7 @@ struct FileViewer: View {
     /* Moved or deleted by someone (its folder's listing no longer shows it): the editor, if open, keeps its text. */
     private var movedAway: Bool {
         guard version == nil else { return false }
-        return seenListed == current.id && store.folders[current.node.parentId ?? ""] != nil && listedHere == nil
+        return seenListed == current.ref && store.folders[current.node.parentId ?? ""] != nil && listedHere == nil
     }
 
     /* Its family removed, forked or refused: nothing of it stays on screen, an editor's text included. */
@@ -509,7 +509,7 @@ struct QuickLookView: UIViewControllerRepresentable {
 @MainActor
 enum Opener {
     static func open(_ item: Opened, store: DriveStore, show: @escaping (Opened) -> Void) {
-        guard store.opening[item.id] == nil else { return }
+        guard store.opening[item.ref] == nil else { return }
         // A zip is never fetched whole: the viewer reads its list and the entries asked for by range.
         if ArchiveEntries.handles(name: item.name, mime: item.metadata.mime) {
             show(item)
