@@ -14,6 +14,8 @@ import com.hushos.core.metadataCopySign
 import com.hushos.core.metadataIntegrity
 import com.hushos.core.metadataResealSign
 import com.hushos.core.metadataSign
+import com.hushos.core.shownAddress
+import com.hushos.core.shownName
 import com.hushos.core.versionCopySign
 import com.hushos.core.versionIntegrity
 import com.hushos.core.versionResealSign
@@ -70,7 +72,8 @@ class Trust private constructor(
                 val current = if (pin.held) runCatching { base64urlDecode(pin.signingPublicKey) }.getOrNull() else null
                 if (current == null) { if (pin.email.isNotEmpty()) unchecked[id] = pin.email to pin.name; continue }
                 contacts[id] = TrustedKeys(current, pin.previousSigningKeys.mapNotNull { runCatching { base64urlDecode(it) }.getOrNull() }, seen = !pin.verified)
-                names[id] = pin.displayName
+                // Their own words: what every line that names them says (the core's shown_name).
+                names[id] = shownName(pin.name) ?: shownAddress(pin.email) ?: "Someone"
                 emails[id] = pin.email
             }
             return Trust(userId, TrustedKeys(ownCurrent, ownEarlier.filter { !it.contentEquals(ownCurrent) }), contacts, names, unchecked, emails)
@@ -202,6 +205,18 @@ fun savedFromLinkOf(node: NodeView, trust: Trust?): Writer? {
  * nobody can be named. The content's writer first: who added what is there now.
  */
 data class SeenBy(val name: String, val id: String, val email: String?)
+
+/*
+ * How a writer is named in a line about what they wrote. The name is their own words: one line of at most 64 characters,
+ * without what is invisible or turns what follows it (the core's shown_name). `email`: the address to say beside it, for a
+ * family's member, whose name the server serves (D10); cleaned the same and whole, as it tells two people of one name apart,
+ * and alone where nothing of the name can be shown.
+ */
+fun writerName(name: String, email: String? = null): String {
+    val address = email?.let(::shownAddress)
+    val shown = shownName(name) ?: return address ?: "Someone"
+    return if (address == null || address.equals(shown, ignoreCase = true)) shown else "$shown ($address)"
+}
 
 fun seenByOf(node: NodeView, trust: Trust?): SeenBy? {
     trust ?: return null

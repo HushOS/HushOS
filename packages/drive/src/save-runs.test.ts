@@ -577,7 +577,7 @@ function world(
         });
     }
     /* Published with the node and version id the queue reports (a lost answer: no node). */
-    function landAs(id: string, item: Pick<UploadItem, 'node' | 'versionId'>) {
+    function landAs(id: string, item: Pick<UploadItem, 'node' | 'versionId'> & { name?: string }) {
         const held = queued.get(id)!;
         held.item.status = 'done';
         Object.assign(held.item, item);
@@ -2978,17 +2978,17 @@ describe('a save run', () => {
         expect(w.locks.held.has(run.id)).toBe(false);
     });
 
-    test('a new file says which version it published, as minted', async () => {
+    test('a new file says which version it published, as minted, and the name it took', async () => {
         const w = world();
         const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
-        let heard: string | null | undefined;
+        let heard: unknown[] = [];
         const saved = run.file({
             name: 'a',
             bytes: bytes(),
             mime: null,
             ...own,
-            onVersion: (versionId) => {
-                heard = versionId;
+            onVersion: (...told) => {
+                heard = told;
             },
         });
         await tick();
@@ -3000,9 +3000,11 @@ describe('a save run', () => {
                 currentVersion: { id: 'v-newer' },
             } as NodeView,
             versionId: 'v-mine',
+            // `a` was taken: the queue keeps it beside that one.
+            name: 'a (2)',
         });
         await saved;
-        expect(heard).toBe('v-mine');
+        expect(heard).toEqual(['v-mine', 'a (2)']);
         await run.finish();
     });
 

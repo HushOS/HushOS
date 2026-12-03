@@ -13,5 +13,13 @@ export function answerSince(
     return 'answered';
 }
 
+/* What a query answered `since` then; undefined for anything older it kept, which may name people who are gone. */
+export function dataSince<T>(
+    query: Parameters<typeof answerSince>[0] & { data: T | undefined },
+    since: number,
+): T | undefined {
+    return answerSince(query, since) === 'answered' ? query.data : undefined;
+}
+
 /* Asked for again as it mounts, however recent the answer kept. */
 export const ASK_AGAIN = { staleTime: 0, refetchOnMount: 'always' } as const;

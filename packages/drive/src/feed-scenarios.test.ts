@@ -218,8 +218,6 @@ async function run({ page, steps }: Scenario) {
  * until it is taken off the list.
  */
 const WRONG: Record<string, string> = {
-    'a folder moved out keeps what is inside when the sync breaks off before its move comes':
-        'dropBelow drops the contents with the deleted folder, and they never come again',
     'a deletion the server forgets halfway through a sync is not missed':
         'pullFeed heeds `resync` on the first page only',
 };

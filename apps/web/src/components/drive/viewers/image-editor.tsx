@@ -54,7 +54,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { deviceSession } from '@/lib/account/device-session';
+import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { unlockedNow } from '@/lib/auth/auth-view';
 import { sessionKeys } from '@/lib/auth/session';
 import {
@@ -762,6 +762,7 @@ export function ImageEditor({
                 return;
             }
             const taken = token();
+            const stands = sessionNow();
             const { edit } = how;
             const { location } = current.summary;
             const counted = () => {
@@ -888,6 +889,7 @@ export function ImageEditor({
                           clientFor(listed.workspaceId),
                           listed,
                           result.versionId,
+                          stands,
                       ).catch(() => null)
                     : null;
                 if (!live(taken)) return;

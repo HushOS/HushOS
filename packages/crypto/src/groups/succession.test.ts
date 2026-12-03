@@ -638,6 +638,7 @@ describe('succession in the worker', () => {
             workspaceId: C,
             nodeId: A,
             kind: 'folder',
+            keyEpoch: 1,
             metadataVersion: 2,
             metadata: meta('Drive'),
         })) as { metadataEnvelope: string; metadataSignature: string };

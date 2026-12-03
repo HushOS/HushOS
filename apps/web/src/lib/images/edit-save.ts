@@ -140,6 +140,8 @@ export type Purged =
     | { status: 'partial'; deleted: number; left: number; moved?: boolean }
     /* The current version isn't the one this save made: nothing was deleted. */
     | { status: 'not-current' }
+    /* A sign-out started, or the device locked, part way: nothing more was asked, and nobody is told. */
+    | { status: 'over' }
     /*
      * The server is from before deletes held to a version (it has no such route, 404): nothing was
      * deleted, and nothing is tried on the plain route, which it would serve under any version.
@@ -154,14 +156,19 @@ export type Purged =
  * server from before such deletes (404 on their route) stops it too, nothing deleted. Each earlier
  * version is deleted on its own; one that fails for any other reason leaves the rest to go on, and
  * then the history is read again: a delete that landed with its answer lost counts as done, so
- * only `saved` left, and current, is a purge. `stop`, once aborted, ends it before the next request.
+ * only `saved` left, and current, is a purge. `stands` is asked before every request, the listings
+ * included (lib/account/device-session.ts `sessionNow`, taken as the save began): a confirmed deletion
+ * never goes on into a sign-out, or for whoever signs in next. `stop`, once aborted, ends it before the
+ * next deletion.
  */
 export async function purgeEarlierVersions(
     client: VersionsClient,
     file: DriveNode,
     saved: string,
+    stands: () => boolean,
     stop?: AbortSignal,
 ): Promise<Purged> {
+    if (!stands()) return { status: 'over' };
     const listed = await client.versions(file);
     const current = listed.find((version) => version.current);
     if (!current || current.id !== saved) return { status: 'not-current' };
@@ -169,6 +176,7 @@ export async function purgeEarlierVersions(
     let deleted = 0;
     let left = 0;
     for (const version of earlier) {
+        if (!stands()) return { status: 'over' };
         if (stop?.aborted) return { status: 'partial', deleted, left: earlier.length - deleted };
         try {
             await client.discardVersion(file, version.id, saved);
@@ -185,6 +193,7 @@ export async function purgeEarlierVersions(
     }
     if (!left) return { status: 'purged', deleted };
     if (stop?.aborted) return { status: 'partial', deleted, left };
+    if (!stands()) return { status: 'over' };
     // A failure may be a delete that landed and lost its answer: what the history holds now decides.
     const now = await client.versions(file).catch(() => null);
     if (now?.length === 1 && now[0]!.id === saved && now[0]!.current)

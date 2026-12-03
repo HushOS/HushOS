@@ -247,6 +247,9 @@ export function notificationIsFor(groupId: string, letInGroup: string | undefine
     return letInGroup === undefined || letInGroup.toLowerCase() === groupId.toLowerCase();
 }
 
+/* How long after a read of who waits that got no answer a notification's ask reads again. */
+const ASK_AGAIN_MS = 10_000;
+
 /* "Waiting to join": accepted, not let in. */
 export function PendingList({
     userId,
@@ -278,17 +281,23 @@ export function PendingList({
     // Nobody of that id in the list held here: route 16 is asked again before that is believed
     // (the list may be from before they accepted).
     const [refetched, setRefetched] = useState<string | null>(null);
+    // One that gets no answer says nothing about who waits: asked again in a while, the ask kept.
+    const [attempt, setAttempt] = useState(0);
     useEffect(() => {
         if (!opening || target !== null || refetched === opening) return;
         let live = true;
-        void queryClient
-            .fetchQuery({ ...pendingQueryOptions(userId, groupId), staleTime: 0 })
-            .catch(() => null)
-            .finally(() => live && setRefetched(opening));
+        let again: ReturnType<typeof setTimeout> | undefined;
+        void queryClient.fetchQuery({ ...pendingQueryOptions(userId, groupId), staleTime: 0 }).then(
+            () => live && setRefetched(opening),
+            () => {
+                if (live) again = setTimeout(() => setAttempt((n) => n + 1), ASK_AGAIN_MS);
+            },
+        );
         return () => {
             live = false;
+            clearTimeout(again);
         };
-    }, [opening, target, refetched, queryClient, userId, groupId]);
+    }, [opening, target, refetched, attempt, queryClient, userId, groupId]);
     // Settled once the row has opened its dialog (it can be let in now), or nobody of that id
     // waits on the list just read: then the notification's ask is forgotten. A family still
     // waiting for a plan (or whose plan is still loading) keeps it until Let them in can be offered.
@@ -362,25 +371,47 @@ function PendingRow({
     const [confirmingDecline, setConfirmingDecline] = useState(false);
     const offered = !person.inFamily && !waitingForPlan;
     const [asking, setAsking] = useState(false);
+    /* Each opening of the dialog asks for itself: nothing an earlier one was told is shown or sent. */
+    const [opening, setOpening] = useState(0);
+    function ask() {
+        setAsking(true);
+        setOpening((n) => n + 1);
+    }
     // A notification asked for this person: the dialog opens once Let them in can be offered,
     // once (set while rendering, as React adjusts state to a prop that changed).
     const [askedFor, setAskedFor] = useState(false);
     if (openAtFirst && offered && !askedFor) {
         setAskedFor(true);
-        setAsking(true);
+        ask();
     }
-    // What their invitation gives, as this device checks it: said in the dialog before Let them in.
+    // What their invitation gives, as this device checks it: said in the dialog before Let them in,
+    // on the member list as it is for this opening, since whoever asked for it may manage no more.
+    // An admission kept from before may land in that check: they are in, and the row goes.
     const invited = useQuery({
         queryKey: [
             ...familyKeys.pending(userId, groupId),
             'invited',
             person.userId,
             person.invitation?.id ?? null,
+            opening,
         ],
-        queryFn: () => invitedRolesFor(ctx, groupId, person),
+        queryFn: async () => {
+            const given = await invitedRolesFor(ctx, groupId, person);
+            const waiting = await queryClient.fetchQuery({
+                ...pendingQueryOptions(userId, groupId),
+                staleTime: 0,
+                networkMode: 'always',
+            });
+            if (!waiting.some((at) => at.userId === person.userId))
+                void afterMembershipChange(queryClient, userId);
+            return given;
+        },
         enabled: asking,
         staleTime: Infinity,
+        gcTime: 0,
         retry: false,
+        // Offline it fails, and says so with Try again, rather than wait without a word.
+        networkMode: 'always',
     });
     const roles =
         useQuery(familiesQueryOptions(userId)).data?.find((at) => at.id === groupId)?.roles ?? [];
@@ -419,7 +450,6 @@ function PendingRow({
                 }
                 const { staged } = result;
                 if (staged.status === 'roles-changed') {
-                    void invited.refetch();
                     throw new Error(
                         `What ${first}’s invitation gives has changed. Open Let them in again.`,
                     );
@@ -540,7 +570,8 @@ function PendingRow({
         }
     }
 
-    const willManage = invited.data?.roles.includes('members') ?? false;
+    const willManage =
+        invited.isSuccess && !invited.isFetching && invited.data.roles.includes('members');
     return (
         <>
             <Row
@@ -627,7 +658,7 @@ function PendingRow({
                             // A departure to finish first: the server would refuse the admission.
                             disabled={busy !== null || Boolean(blocked) || Boolean(keptOther)}
                             title={blocked ?? undefined}
-                            onClick={() => setAsking(true)}
+                            onClick={ask}
                         >
                             <PendingLabel
                                 pending={busy === 'send'}

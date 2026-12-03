@@ -46,6 +46,21 @@ import Testing
         #expect(FamilySync.verdict([judged(.seen, by: sam, note: rekey)], names: names, groupId: group).seen == nil)
     }
 
+    /* A member's name is whatever they called themselves: one short line wherever it is said, and their address whole. */
+    @Test func aMembersNameIsOneShortLineInWhatIsSaidOfThem() {
+        let address = String(repeating: "a", count: 80) + "@example.com"
+        let names = FamilyNames(userId: me, checked: [:], family: "Lindqvist family",
+                                members: [sam: .init(name: "Sam\n\n\u{202E}" + String(repeating: "x", count: 200), email: "sam@example.com"),
+                                          maya: .init(name: "\u{202E}\n", email: address)])
+        let shown = "Sam " + String(repeating: "x", count: 59) + "…"
+        func said(_ who: String) -> String? {
+            FamilySync.verdict([judged(.seen, by: who)], names: names, groupId: group).seen.map { SeenWriter(name: $0.name, id: $0.userId, email: $0.email, groupId: group).shown }
+        }
+        #expect(said(sam) == "\(shown) (sam@example.com)")
+        #expect(FamilySync.verdict([judged(.formerMember, by: sam)], names: names, groupId: group).mark?.lines.joined().contains("\(shown) (sam@example.com)") == true)
+        #expect(said(maya) == address)
+    }
+
     /* A removed member's file: Unverified, said as the mark says it, never "Verified by" the family. */
     @Test func aFormerMembersFileIsUnverifiedAndNamedAsTheServerNamesThem() {
         let verdict = FamilySync.verdict([judged(.formerMember, by: sam), judged(.formerMember, by: sam, .version)], names: names, groupId: group)

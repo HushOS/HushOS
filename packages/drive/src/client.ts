@@ -23,7 +23,12 @@ import {
     type CarryReason,
 } from '@hushos/crypto/family-shares';
 import { LINK_KDF_VERSION } from '@hushos/crypto/links';
-import { KEY_CHANGE_PENDING, NOT_CARRIED, SHARED_IN_FAMILY } from '@hushos/crypto/protocol';
+import {
+    ITEM_CHANGED,
+    KEY_CHANGE_PENDING,
+    NOT_CARRIED,
+    SHARED_IN_FAMILY,
+} from '@hushos/crypto/protocol';
 import { Catalogue, collapseRecent, parentsBefore, parentsFirst, type NodeKind } from './catalogue';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
 import type { TreeMirror } from './mirror';
@@ -572,6 +577,14 @@ export class GrantUnrecordedError<T = unknown> extends Error {
 }
 /* What a new node's metadata is signed as: each rename or tag after it is one more. */
 const CREATED_METADATA_VERSION = 1;
+/* Whether a seal or its write was refused for what a fresh look at the item may settle: its key moved. */
+function keyMoved(error: unknown) {
+    if (error instanceof DriveApiError) return error.code === 'stale';
+    return (
+        error instanceof Error &&
+        (error.message === ITEM_CHANGED || error.message === KEY_CHANGE_PENDING)
+    );
+}
 /*
  * Whether a share or link whose request went out was definitely not made: the server answered that it
  * refused it. Anything else (no answer, a server error, a timeout, an answer that can't be read) may
@@ -850,6 +863,14 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * past it, and this catalogue would never hear of it from the mirror's cursor alone.
      */
     let catalogueCursor = 0;
+    /*
+     * Rows the mirror held that the catalogue could not place when it was last filed from it: what
+     * was inside a folder deleted forever, or what waits for a folder on a later page, where
+     * another tab's pull had got only partway. When one of them, or the folder it waits for, comes
+     * through the feed, what is below it did not change and does not come with it: the catalogue
+     * is filed again from the mirror, which kept it.
+     */
+    let heldBack = new Set<string>();
     let rebuiltOnce = false;
     /* Bumped by close(): work started before a lock must not touch the catalogue after it. */
     let generation = 0;
@@ -895,72 +916,42 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             // From nothing, a pull names no deletion: a catalogue that stood anywhere refiles.
             if (cursor === 0 && from) refile = true;
             let first = true;
-            // What was inside a folder deleted forever leaves with it (TreeMirror.dropBelow), for
-            // every page applied, even when a later one fails: no later pull names that deletion
-            // again. A tab closed or locked mid-pull leaves the rows until the server's fan-out
-            // tombstones them, or the next build finds them without a parent and starts over:
-            // only the tab whose page took the folder off sweeps, and the others skip a
-            // tombstone the mirror already holds.
-            // Only where something can be below: a folder the mirror took off, or a tombstoned
-            // node that rows of this pull name as their parent (a pull from nothing gets a
-            // purged folder's contents, and the folder only as its tombstone).
-            const foldersDropped: string[] = [];
-            const tombstoned = new Set<string>();
-            const parents = new Set<string>();
-            let failed = true;
-            try {
-                for (;;) {
-                    const page = await api.changes(workspaceId, cursor, FEED_PAGE);
-                    if (generation !== startedIn) break;
-                    if (first && page.resync && cursor > 0) {
-                        refile = true;
-                        arrived.length = 0;
-                        if (cursor < mirrored) cursor = mirrored;
-                        else {
-                            await mirror.clear(workspaceId);
-                            cursor = mirrored = 0;
-                        }
-                        continue;
+            for (;;) {
+                const page = await api.changes(workspaceId, cursor, FEED_PAGE);
+                if (generation !== startedIn) break;
+                if (first && page.resync && cursor > 0) {
+                    refile = true;
+                    arrived.length = 0;
+                    if (cursor < mirrored) cursor = mirrored;
+                    else {
+                        await mirror.clear(workspaceId);
+                        cursor = mirrored = 0;
                     }
-                    first = false;
-                    for (const change of page.changes)
-                        if (change.kind === 'node') remember([change.node]);
-                    const dropped = await mirror.apply(
-                        workspaceId,
-                        cursor,
-                        page.changes,
-                        page.nextCursor,
-                    );
-                    if (dropped === null) {
-                        cursor = Math.min(cursor, await mirror.cursor(workspaceId));
-                        if (cursor === 0 && from) refile = true;
-                        continue;
-                    }
-                    arrived.push(...page.changes);
-                    foldersDropped.push(...dropped);
-                    for (const change of page.changes)
-                        if (change.kind === 'tombstone') tombstoned.add(change.nodeId);
-                        else if (change.kind === 'node' && change.node.parentId)
-                            parents.add(change.node.parentId);
-                    cursor = page.nextCursor;
-                    // A poll that brought nothing redraws nothing.
-                    if (page.changes.length)
-                        setCatalogueState({ pulled: catalogueState.pulled + page.changes.length });
-                    if (!page.hasMore) break;
+                    continue;
                 }
-                failed = false;
-            } finally {
-                const below = new Set(foldersDropped);
-                for (const id of tombstoned) if (parents.has(id)) below.add(id);
-                if (generation === startedIn && below.size) {
-                    const sweep = mirror.dropBelow(workspaceId, [...below]);
-                    await (failed ? sweep.catch(() => {}) : sweep);
+                first = false;
+                for (const change of page.changes)
+                    if (change.kind === 'node') remember([change.node]);
+                if (!(await mirror.apply(workspaceId, cursor, page.changes, page.nextCursor))) {
+                    cursor = Math.min(cursor, await mirror.cursor(workspaceId));
+                    if (cursor === 0 && from) refile = true;
+                    continue;
                 }
+                arrived.push(...page.changes);
+                cursor = page.nextCursor;
+                // A poll that brought nothing redraws nothing.
+                if (page.changes.length)
+                    setCatalogueState({ pulled: catalogueState.pulled + page.changes.length });
+                if (!page.hasMore) break;
             }
             return { arrived, cursor, refile };
         });
         feedChain = work.catch(() => {});
         return work;
+    }
+
+    function holdBack(rows: NodeView[]) {
+        heldBack = new Set(rows.flatMap((row) => (row.parentId ? [row.id, row.parentId] : row.id)));
     }
 
     /* Opens rows in batches, parents first, and files them; keys stay in the worker. */
@@ -986,6 +977,9 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 // One workspace per device: another account's tree is not kept beside this one.
                 for (const other of await mirror.workspaces())
                     if (other !== workspaceId) await mirror.clear(other);
+                await mirror.clearOld(workspaceId);
+                // Closed meanwhile: a pull started now would be the next session's, and write.
+                if (generation !== startedIn) return;
                 if (catalogueWorkspace !== workspaceId) catalogue.clearNodes();
                 catalogueWorkspace = workspaceId;
                 setCatalogueState({ phase: 'pulling', pulled: 0, opened: 0, error: null });
@@ -994,15 +988,17 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 setCatalogueState({ phase: 'opening' });
                 const snapshot = await mirror.snapshot(workspaceId);
                 catalogueCursor = snapshot.cursor;
-                const { ordered, orphans } = parentsFirst(snapshot.rows);
+                const { ordered, hidden, orphans } = parentsFirst(snapshot.rows, snapshot.purged);
                 if (orphans.length && !rebuiltOnce) {
                     // A row without its parent is a page this device missed: start over once.
                     rebuiltOnce = true;
                     await mirror.clear(workspaceId);
+                    if (generation !== startedIn) return;
                     building = undefined;
                     return buildCatalogue(workspaceId);
                 }
                 catalogue.clearNodes();
+                holdBack([...hidden, ...orphans]);
                 await fileRows(ordered, startedIn);
                 if (generation !== startedIn) return;
                 setCatalogueState({ phase: 'ready' });
@@ -1042,17 +1038,21 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         for (let attempt = 0; ; attempt++) {
             const { arrived, cursor, refile } = await pullFeed(workspaceId, catalogueCursor);
             if (generation !== startedIn) return;
-            if (!refile) return fileArrived(arrived, cursor, startedIn);
-            // Deletions went by that no change names: the mirror's rows say what is left. Only
-            // rows that stand at least where the pull ended: a mirror another tab cleared since
-            // holds a part, and what is missing from a part is not gone.
+            const cameBack = arrived.some(
+                (change) => change.kind === 'node' && heldBack.has(change.node.id),
+            );
+            if (!refile && !cameBack) return fileArrived(arrived, cursor, startedIn);
+            // Deletions went by that no change names, or something held back has a place now: the
+            // mirror's rows say what is left, and where. Only rows that stand at least where the
+            // pull ended: a mirror another tab cleared since holds a part, and what is missing
+            // from a part is not gone.
             const snapshot = await options.mirror.snapshot(workspaceId);
             if (generation !== startedIn) return;
             if (snapshot.cursor < cursor) {
                 if (attempt < 2) continue;
                 return;
             }
-            const { ordered } = parentsFirst(snapshot.rows);
+            const { ordered, hidden, orphans } = parentsFirst(snapshot.rows, snapshot.purged);
             // What changed is filed over what was held, so answers stay whole meanwhile; so is
             // what would not open before, which may have been for want of its folder's key.
             const left = new Set(ordered.map((row) => row.id));
@@ -1069,6 +1069,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             if (generation !== startedIn) return;
             // The rows filed stand where the snapshot does, which may be past the pull.
             catalogueCursor = snapshot.cursor;
+            holdBack([...hidden, ...orphans]);
             // What was filed was heard as it opened; a removal alone is heard here.
             if (removed) setCatalogueState({});
             return;
@@ -1086,6 +1087,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         await fileRows(parentsBefore(changed), startedIn);
         if (generation !== startedIn) return;
         // What was inside a purged folder goes with it: its own tombstones come minutes later.
+        // The mirror keeps it until then (TreeMirror.apply); here the whole pull is in hand, and
+        // the server lets nothing out of a folder once it is purged.
         // After the changes are filed, so a child changed before its folder went goes too.
         let removed = 0;
         for (const id of purged) removed += catalogue.removeTree(id);
@@ -1497,18 +1500,34 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     /*
      * Seals a node's record again with `change` applied: the path a rename and a colour
      * share. A record that did not open starts from no type, size or date, which is how a
-     * rename repairs it.
+     * rename repairs it. Sealed only under the key epoch the write names: when the worker holds
+     * another, reached the item only through a replaced key, or the server has it under another,
+     * the item is looked up and sealed once more from what is there now. A record someone else
+     * wrote meanwhile is never written over, nor one this client read when the edit began and can't
+     * read now: its type, size, date and attributes would go.
      */
     async function reseal(
         node: DriveNode,
         change: (metadata: Omit<NodeMetadata, 'name'> & { name?: string }) => NodeMetadata,
     ) {
+        try {
+            return await resealOnce(node, change);
+        } catch (error) {
+            if (!keyMoved(error)) throw error;
+            const now = await lookAgain(node).catch(() => undefined);
+            if (now?.metadataVersion !== node.metadataVersion) throw error;
+            if (node.metadata && !now.metadata) throw error;
+            return resealOnce(now, change);
+        }
+    }
+    async function resealOnce(node: DriveNode, change: Parameters<typeof reseal>[1]) {
         const ws = node.workspaceId;
         const checked = (await verify([node])).get(node.id);
         const { metadataEnvelope, metadataSignature } = await rpc('driveSealMetadata', {
             workspaceId: ws,
             nodeId: node.id,
             kind: node.kind,
+            keyEpoch: node.keyEpoch,
             metadataVersion: node.metadataVersion + 1,
             metadata: change(node.metadata ?? { mime: null, size: null, modified: null }),
             signAs: signatureFormFor(checked?.metadata),
@@ -1520,6 +1539,16 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             metadataSignature,
         });
         return (await decorate([result.node]))[0]!;
+    }
+    /* One item as the server has it now, its key opened again; undefined when it isn't there. */
+    async function lookAgain(node: DriveNode): Promise<DriveNode | undefined> {
+        // A file shared on its own has no folder here to list: its share says what it is now.
+        if (!options.view && workspace && node.workspaceId !== workspace.workspaceId) {
+            const mount = (await mountShares(true)).find((each) => each.node.id === node.id);
+            if (mount) return mount.node;
+        }
+        if (node.kind === 'folder') return (await listFolder(node.id)).folder;
+        return (await listFolder(node.parentId!)).children.find((child) => child.id === node.id);
     }
 
     /* Moves one node under `destination`, whose key must already be open. */
@@ -3250,6 +3279,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         generation++;
         building = undefined;
         catalogue.clear();
+        heldBack.clear();
         catalogueWorkspace = null;
         catalogueCursor = 0;
         registry = null;

@@ -1,5 +1,6 @@
+import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { describe, expect, test } from 'vitest';
-import type { DriveApi, NodeView, VersionView } from './api';
+import { DriveApiError, type DriveApi, type NodeView, type VersionView } from './api';
 import { createDriveClient, type Rpc } from './client';
 
 /*
@@ -367,5 +368,132 @@ describe('a new folder’s id', () => {
             }),
         ).rejects.toThrow('not recorded');
         expect(created).toHaveLength(1);
+    });
+});
+
+/*
+ * The server's row names one key epoch and the worker may hold another: an older listing that
+ * landed last, or a key change since. The worker here holds whatever it opened last, like the real
+ * one, and refuses a seal that names another.
+ */
+describe('a rename when the worker holds another key for the item', () => {
+    async function rekeyed() {
+        const h = harness();
+        const served = new Map(tree[ROOT]!.map((each) => [each.id, { ...each }]));
+        const held = new Map<string, number>();
+        const seals: number[] = [];
+        h.api.children = async (_ws, folderId) => ({
+            folder: served.get(folderId) ?? node(folderId, null),
+            ancestors: folderId === ROOT ? [] : [node(ROOT, null)],
+            children: folderId === ROOT ? [...served.values()] : [],
+            nextCursor: null,
+        });
+        const sent: unknown[] = [];
+        h.api.rename = async (_ws, nodeId, input) => {
+            // As the server: the write names the version and the key epoch it is over.
+            const at = served.get(nodeId)!;
+            if (at.keyEpoch !== input.keyEpoch || at.metadataVersion !== input.metadataVersion)
+                throw new DriveApiError('This item changed since you opened it.', 'stale', 409);
+            sent.push({ keyEpoch: input.keyEpoch, metadataVersion: input.metadataVersion });
+            return { node: { ...served.get(nodeId)!, metadataVersion: input.metadataVersion + 1 } };
+        };
+        /* Items the worker can't open, and those it reached only through a replaced key, until listed again. */
+        const shut = new Set<string>();
+        const pending = new Set<string>();
+        const rpc = (async (operation: string, input: never) => {
+            if (operation === 'driveOpenNodes') {
+                const { nodes } = input as { nodes: NodeView[] };
+                for (const each of nodes) {
+                    pending.delete(each.id);
+                    // One that doesn't open leaves the key held before.
+                    if (!shut.has(each.id)) held.set(each.id, each.keyEpoch);
+                }
+                const opened = (await (h.rpc as (o: string, i: never) => unknown)(
+                    operation,
+                    input,
+                )) as { nodes: { id: string }[] };
+                return {
+                    nodes: opened.nodes.map((each) =>
+                        shut.has(each.id) ? { id: each.id, error: 'Couldn’t be opened.' } : each,
+                    ),
+                };
+            }
+            if (operation === 'driveSealMetadata') {
+                const { nodeId, keyEpoch } = input as { nodeId: string; keyEpoch: number };
+                if (pending.has(nodeId)) throw new Error(KEY_CHANGE_PENDING);
+                if (held.get(nodeId) !== keyEpoch) throw new Error(ITEM_CHANGED);
+                seals.push(keyEpoch);
+            }
+            return (h.rpc as (o: string, i: never) => unknown)(operation, input);
+        }) as unknown as Rpc;
+        const client = createDriveClient(rpc, h.api, { signers: async () => ({}) });
+        await client.open('owner');
+        const row = (await client.listFolder(ROOT)).children.find((each) => each.id === FOLDER)!;
+        return { client, row, served: served.get(FOLDER)!, held, shut, pending, seals, sent };
+    }
+
+    test('the item is looked up again and renamed under the key it has now', async () => {
+        const { client, row, served, held, seals, sent } = await rekeyed();
+        // Re-keyed on another device, and this worker has the new key; the row on screen is older.
+        served.keyEpoch = 7;
+        held.set(FOLDER, 7);
+        await client.rename(row, 'Plans');
+        expect(seals).toEqual([7]);
+        expect(sent).toEqual([{ keyEpoch: 7, metadataVersion: 1 }]);
+    });
+
+    test('the server’s refusal of a replaced key, and a replaced key held here, take the same second look', async () => {
+        const behind = await rekeyed();
+        // Re-keyed on another device, and neither this list nor this worker has heard.
+        behind.served.keyEpoch = 7;
+        await behind.client.recolour(behind.row, '#123456');
+        expect(behind.seals).toEqual([2, 7]);
+        expect(behind.sent).toEqual([{ keyEpoch: 7, metadataVersion: 1 }]);
+        // A family folder’s item a delayed listing opened through its folder’s previous key.
+        const late = await rekeyed();
+        late.pending.add(FOLDER);
+        await late.client.rename(late.row, 'Plans');
+        expect(late.sent).toEqual([{ keyEpoch: 2, metadataVersion: 1 }]);
+        // Looked at once only: a key change still on its way is said.
+        const waiting = await rekeyed();
+        waiting.pending.add(FOLDER);
+        waiting.pending.delete = () => false;
+        await expect(waiting.client.rename(waiting.row, 'Plans')).rejects.toThrow(
+            KEY_CHANGE_PENDING,
+        );
+        expect(waiting.sent).toEqual([]);
+    });
+
+    test('a record that can’t be read on the second look is never written over by its name alone', async () => {
+        const { client, row, served, held, shut, seals, sent } = await rekeyed();
+        served.keyEpoch = 7;
+        held.set(FOLDER, 7);
+        // Its sharer was removed from Contacts, say: the worker still holds the key, the record won't open.
+        shut.add(FOLDER);
+        await expect(client.rename(row, 'Plans')).rejects.toThrow(ITEM_CHANGED);
+        expect(seals).toEqual([]);
+        expect(sent).toEqual([]);
+        // One that wasn't readable when the rename began is still repaired by it.
+        await client.rename({ ...row, metadata: null }, 'Recovered');
+        expect(sent).toEqual([{ keyEpoch: 7, metadataVersion: 1 }]);
+    });
+
+    test('a record someone else wrote meanwhile is not written over', async () => {
+        const { client, row, served, held, sent } = await rekeyed();
+        served.keyEpoch = 7;
+        served.metadataVersion = 2;
+        held.set(FOLDER, 7);
+        await expect(client.recolour(row, '#123456')).rejects.toThrow(ITEM_CHANGED);
+        expect(sent).toEqual([]);
+    });
+
+    test('a second mismatch is said, and nothing is sent', async () => {
+        const { client, row, held, sent } = await rekeyed();
+        const set = held.set.bind(held);
+        // Every listing is beaten by an older one that opens after it.
+        held.set = (id) => set(id, 1);
+        held.set(FOLDER, 1);
+        await expect(client.rename(row, 'Plans')).rejects.toThrow(ITEM_CHANGED);
+        expect(sent).toEqual([]);
     });
 });

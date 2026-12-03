@@ -259,26 +259,10 @@ struct ImageEditorScreen: View {
     }
 
     /*
-     * The verdict on the version read (the viewer's marks), on a line of its own under the bar: between the bar's buttons it
-     * was cut, and "Added… erified" reads as verified. It is of the row it was read from, moved on only by a save whose row
-     * lists the version it published: an Unverified or unchecked image stays marked while it is edited and signed again.
+     * The verdict on the version read. It is of the row it was read from, moved on only by a save whose row lists the version
+     * it published: an Unverified or unchecked image stays marked while it is edited and signed again.
      */
-    private var verdict: some View {
-        verdict(marked ?? shown).frame(maxWidth: .infinity).padding(.horizontal, Alpine.Space.s4).background(Alpine.ground)
-    }
-
-    @ViewBuilder private func verdict(_ row: Opened) -> some View {
-        if let provenance = store.provenance(of: row) {
-            UnverifiedMark(provenance: provenance).frame(minHeight: 16)
-        } else if let saved = store.savedCopy(of: row) {
-            Text(saved.line).font(.caption).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        } else if let seen = store.seenBy(of: row) {
-            // "Not verified" whole on one line, however long the name before it.
-            Text("Added by \(seen.shown) · Not\u{a0}verified").font(.caption).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
+    private var verdict: some View { FileVerdict(item: marked ?? shown) }
 
     /* The header's exact row, as the family verdicts know it. */
     private var heldKey: String {

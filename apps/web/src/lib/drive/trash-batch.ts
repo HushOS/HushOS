@@ -120,16 +120,24 @@ const firstError = (answers: Answer<Item>[]) =>
     answers.find((answer) => answer.error !== null)?.error ?? null;
 
 /*
+ * The folders above an item. Whether its workspace takes anything now is asked first: a family
+ * folder forgotten here has no client to look them up in, and its own refusal is what is said.
+ */
+function foldersAbove(node: DriveNode, parts: Pick<TrashParts, 'ancestorsOf' | 'refuse'>) {
+    return parts.refuse?.(node.workspaceId) ? [] : parts.ancestorsOf(node);
+}
+
+/*
  * A selection as this device knows it: `roots`, the items inside no other
  * selected item, which are all that is sent; and `wentWith`, every selected
  * item that went once these ids did, itself or inside one of them.
  */
-function nesting(nodes: DriveNode[], parts: Pick<TrashParts, 'ancestorsOf'>) {
+function nesting(nodes: DriveNode[], parts: Pick<TrashParts, 'ancestorsOf' | 'refuse'>) {
     const picked = new Set(nodes.map((node) => node.id));
     /* The selected folders each item sits in. */
     const within = new Map(
         nodes.map((node) => {
-            const chain = new Set(parts.ancestorsOf(node).map((ancestor) => ancestor.id));
+            const chain = new Set(foldersAbove(node, parts).map((ancestor) => ancestor.id));
             if (node.parentId) chain.add(node.parentId);
             return [node.id, [...chain].filter((id) => picked.has(id))];
         }),
@@ -222,7 +230,7 @@ export async function restoreBatch(
     const given = new Set(nodes.map((node) => node.id));
     const inside = (node: DriveNode) =>
         new Set(
-            [...parts.ancestorsOf(node).map((ancestor) => ancestor.id), node.parentId].filter(
+            [...foldersAbove(node, parts).map((ancestor) => ancestor.id), node.parentId].filter(
                 (id): id is string => id !== null && id !== undefined && given.has(id),
             ),
         ).size;

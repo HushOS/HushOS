@@ -53,7 +53,8 @@ const CATCH_UP_MS = 30_000;
 /* How often it asks whether this person is still in the family (FamilySpaceScope's route 2 poll). */
 const FAMILIES_POLL_MS = 30_000;
 
-export function useTagPlaces(userId: string): TagPlaces {
+/* `only`: one family folder's page (a tag's), which opens that folder and follows no other. */
+export function useTagPlaces(userId: string, only?: string): TagPlaces {
     const queryClient = useQueryClient();
     const capabilities = useQuery(capabilitiesQueryOptions);
     const groups = capabilities.data?.groups === true;
@@ -65,7 +66,7 @@ export function useTagPlaces(userId: string): TagPlaces {
         refetchInterval: FAMILIES_POLL_MS,
     });
     const family = groups ? activeFamily(families.data) : undefined;
-    const sync = useFamilySync(userId, family?.id ?? '', family);
+    const sync = useFamilySync(userId, family?.id ?? '', family, { index: only === undefined });
     const result = family ? sync.data?.result : undefined;
     const areas = useMemo(
         () =>
@@ -113,9 +114,10 @@ export function useTagPlaces(userId: string): TagPlaces {
         );
     }, [family, result, userId]);
 
+    const shown = only === undefined ? areas : areas.filter((state) => state.workspaceId === only);
     // Opened as a family folder's page opens it (the same query), catalogue and all.
     const opened = useQueries({
-        queries: areas.map((state) => ({
+        queries: shown.map((state) => ({
             queryKey: [...driveKeys.all, 'space', state.workspaceId, 'open'],
             queryFn: () => openArea(userId, family!.id, state),
             staleTime: Infinity,
@@ -125,7 +127,7 @@ export function useTagPlaces(userId: string): TagPlaces {
     // The open stays fresh, and no folder page is following the folder's feed here: what others
     // added or tagged since reaches the catalogue (counts, a tag's files) on entry and while shown.
     useQueries({
-        queries: areas.map((state, index) => ({
+        queries: shown.map((state, index) => ({
             queryKey: [...driveKeys.all, 'space', state.workspaceId, 'tag-catch-up'],
             queryFn: async () => {
                 try {
@@ -151,7 +153,7 @@ export function useTagPlaces(userId: string): TagPlaces {
 
     const places = [
         MY_FILES_PLACE,
-        ...areas.map((state, index): TagPlace => ({
+        ...shown.map((state, index): TagPlace => ({
             workspaceId: state.workspaceId,
             groupId: family!.id,
             label: `${family!.name} › ${state.name ?? 'Family folder'}`,

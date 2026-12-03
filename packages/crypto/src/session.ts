@@ -546,7 +546,9 @@ type BaseRequests = {
     /* Opens node keys and metadata, parents before children; keys stay cached. */
     driveOpenNodes: { workspaceId: string; nodes: DriveNodeEnvelopes[] };
     /*
-     * A rename: the metadata sealed at its next version, and signed. `signAs`
+     * A rename: the metadata sealed at its next version, and signed. `keyEpoch`
+     * is the node's the write names: refused (ITEM_CHANGED) when this session
+     * holds another, so it is never sealed under a key others don't read it with. `signAs`
      * is the statement (ordinary by default): `resealed` for a record whose
      * current metadata did not verify, since the rest of it (type, size, date)
      * is carried over from something this person cannot vouch for, and `saved`
@@ -556,6 +558,7 @@ type BaseRequests = {
         workspaceId: string;
         nodeId: string;
         kind: NodeKind;
+        keyEpoch: number;
         metadataVersion: number;
         metadata: NodeMetadata;
         signAs?: SignatureForm;
@@ -3029,6 +3032,7 @@ export function createCryptoSession() {
                 requireWritable(workspaceId);
                 const entry = writableNodeKey(workspaceId, nodeId);
                 if (!entry) throw new CryptoError('Open the containing folder first.');
+                if (entry.epoch !== message.input.keyEpoch) throw new CryptoError(ITEM_CHANGED);
                 if (!identityKey) throw new CryptoError('Open your identity first.');
                 const metadataEnvelope = await sealMetadata(message.input.metadata, entry.key, {
                     workspaceId,

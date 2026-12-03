@@ -26,21 +26,27 @@ export function swipeAxis(dx: number, dy: number): SwipeAxis | null {
 /*
  * Where a finished swipe goes: -1 to the previous file (the finger moved right), 1 to the next,
  * 0 to stay. `velocity` is the finger's speed across at the end, in pixels per millisecond.
+ * `from`: how far the file is from its place, which is further than the finger went when it caught
+ * one still sliding: how far is measured by it, a flick by this touch's own movement.
  */
 export function swipeStep({
     dx,
+    from = dx,
     dy,
     velocity,
     width,
 }: {
     dx: number;
+    from?: number;
     dy: number;
     velocity: number;
     width: number;
 }): -1 | 0 | 1 {
     // Ended up more down than across: a scroll that wandered, not a swipe.
     if (Math.abs(dy) >= Math.abs(dx)) return 0;
-    const far = width > 0 && Math.abs(dx) >= width * SWIPE_DISTANCE;
+    // Never against the finger: a file caught far out and brought nearer its place stays.
+    const far =
+        width > 0 && Math.abs(from) >= width * SWIPE_DISTANCE && Math.sign(from) === Math.sign(dx);
     // A flick counts only in the direction the finger went.
     const flick =
         Math.abs(dx) >= SWIPE_FLICK_MIN &&
@@ -73,6 +79,15 @@ export function swipeAllowed({
 export function swipeOffset(dx: number, hasPrevious: boolean, hasNext: boolean): number {
     const towards = dx > 0 ? hasPrevious : hasNext;
     return towards ? dx : dx / 4;
+}
+
+/*
+ * The move that would have put the content at `offset` (swipeOffset the other way round): what a
+ * finger landing on content still sliding has already moved, so it goes on from there.
+ */
+export function swipeFrom(offset: number, hasPrevious: boolean, hasNext: boolean): number {
+    const towards = offset > 0 ? hasPrevious : hasNext;
+    return towards ? offset : offset * 4;
 }
 
 /* A finger that rests this long (milliseconds) before it lifts has stopped: no flick, as Android's VelocityTracker reads it. */

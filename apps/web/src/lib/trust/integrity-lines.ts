@@ -5,6 +5,8 @@ import {
     type NodeIntegrity,
     type RekeyNote,
 } from '@hushos/drive/trust';
+import { pinName } from '@/lib/families/family-pin';
+import { shownAddress, shownName } from '@/lib/trust/shown-name';
 
 /*
  * The words behind an Unverified or Couldn't check mark, one verdict at a
@@ -48,15 +50,30 @@ type Named =
     | { kind: 'member'; name: string; email: string | null }
     | { kind: 'unknown' };
 
+/* Their own words are cleaned here, for every line that names them (shown-name.ts). */
 export function nameSigner(signer: Signer | null, names: SignerNames): Named {
     if (!signer) return { kind: 'unknown' };
     const id = signer.id.toLowerCase();
     if (names.userId && id === names.userId.toLowerCase()) return { kind: 'you' };
     const name = names.checked[id];
-    const vouched = names.vouched?.[id];
-    if (name) return vouched ? { kind: 'contact', name, vouched } : { kind: 'contact', name };
+    const pin = names.vouched?.[id];
+    if (name && pin) {
+        const vouched = {
+            name: shownName(pin.name) ?? 'Someone',
+            email: shownAddress(pin.email) ?? '',
+            family: pin.family,
+        };
+        // The label as `checked` has it, of what is shown.
+        const label = pinName({ ...vouched, trustedVia: id, trustedViaFamily: pin.family });
+        return { kind: 'contact', name: label, vouched };
+    }
+    if (name) return { kind: 'contact', name: shownName(name) ?? 'Someone' };
     const member = names.family?.members[id];
-    return member ? { kind: 'member', ...member } : { kind: 'unknown' };
+    if (!member) return { kind: 'unknown' };
+    const shown = shownName(member.name);
+    const email = member.email && shownAddress(member.email);
+    // By their address where nothing of the name can be shown.
+    return { kind: 'member', name: shown ?? (email || 'Someone'), email: shown ? email : null };
 }
 
 /*

@@ -100,7 +100,10 @@ export function SavedFromLinkLine({
     const text = saved ? savedLine(node, names) : null;
     if (!text) return null;
     return (
-        <p data-integrity-saved className={cn('text-[13px] text-muted-foreground', className)}>
+        <p
+            data-integrity-saved
+            className={cn('text-[13px] wrap-anywhere text-muted-foreground', className)}
+        >
             {text}
         </p>
     );
@@ -300,7 +303,7 @@ function IssuesMark({
                 >
                     <p className="text-sm font-semibold">{label}</p>
                     {lines.map((entry) => (
-                        <p key={entry.text} className="text-[13px] leading-snug">
+                        <p key={entry.text} className="text-[13px] leading-snug wrap-anywhere">
                             {entry.text}
                         </p>
                     ))}

@@ -717,7 +717,7 @@ struct InfoSheet: View {
         }
     }
 
-    private func addedBy(_ seen: DriveStore.SeenWriter) -> some View {
+    private func addedBy(_ seen: SeenWriter) -> some View {
         // A family's member is checked as the family's page checks them; anyone else by their own words.
         let family = seen.groupId.flatMap { store.memberCheck(groupId: $0, userId: seen.id) }
         let pin = store.pins[seen.id.lowercased()]
@@ -728,7 +728,7 @@ struct InfoSheet: View {
             VStack(alignment: .trailing, spacing: 2) {
                 Text(seen.shown).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.trailing)
                 HStack(spacing: 4) {
-                    Text("Not verified")
+                    Text(SeenWriter.notVerified)
                     if family != nil || email?.isEmpty == false {
                         Text("·")
                         Button("Check it’s \(firstName(seen.name))") {

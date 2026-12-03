@@ -7,6 +7,7 @@ import {
 import type { DriveNode } from '@hushos/drive/client';
 import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
 import { describe, expect, test } from 'vitest';
+import { createSpaceRegistry, FOLDER_GONE } from '@/lib/drive/space-registry';
 import {
     PURGE_RETRY_MS,
     purgeBatch,
@@ -597,5 +598,32 @@ describe('a workspace this device may no longer change', () => {
         expect(sent.restore.length).toBe(before);
         expect(undo.back).toEqual([]);
         expect(inTrash('x')).toBe(true);
+    });
+
+    test('a family folder forgotten since: Undo puts the others back and says why that one stays', async () => {
+        const { parts, sent, inTrash } = server();
+        const spaces = createSpaceRegistry(() => ({ close() {}, knows: () => false }));
+        spaces.register('family', {
+            groupId: 'group',
+            client: { close() {}, knows: () => false },
+            refuseWrite: () => null,
+        });
+        // As lib/drive/drive.ts asks them: a forgotten folder has no client, and looking for one throws.
+        parts.refuse = (ws) => spaces.refuseChange(ws) ?? null;
+        parts.ancestorsOf = (at) => {
+            spaces.clientFor(at.workspaceId);
+            return [];
+        };
+        const { moved } = await trashBatch([node('a', 'family'), node('b')], parts);
+        spaces.prune('group', []);
+        const undo = await restoreBatch(moved, parts);
+        expect(undo.back.map(({ id }) => id)).toEqual(['b']);
+        expect(undo.failed).toMatchObject([{ node: { id: 'a' }, error: { message: FOLDER_GONE } }]);
+        expect(sent.restore).toEqual([['b']]);
+        expect(inTrash('a')).toBe(true);
+        // Moving something there to the trash says the same, and the rest still go.
+        const again = await trashBatch([node('a', 'family'), node('x')], parts);
+        expect(again.gone).toEqual(['x']);
+        expect(again.error).toMatchObject({ message: FOLDER_GONE });
     });
 });

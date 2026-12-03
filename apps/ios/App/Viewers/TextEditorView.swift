@@ -169,6 +169,7 @@ struct TextEditorScreen: View {
         NavigationStack {
             content
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+                .safeAreaInset(edge: .top, spacing: 0) { FileVerdict(item: marked ?? shown, contentKnown: !contentUnknown) }
                 .navigationTitle((marked ?? shown).name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbar }
@@ -317,21 +318,9 @@ struct TextEditorScreen: View {
         return store.isFamily(row) && store.familyVerdict(of: row) == nil
     }
 
-    /* The name and, under it, the verdict on the version the text is, as the viewer's title marks a file. */
     private var header: some View {
-        let row = marked ?? shown
-        return VStack(spacing: 1) {
-            Text(row.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
-            if let provenance = TextEditing.headerProvenance(store.provenance(of: row), contentKnown: !contentUnknown) {
-                UnverifiedMark(provenance: provenance).frame(minHeight: 16)
-            } else if let saved = store.savedCopy(of: row) {
-                Text(saved.line).font(.caption).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let seen = store.seenBy(of: row) {
-                Text("Added by \(seen.shown) · Not verified").font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1).truncationMode(.middle)
-            }
-        }
-        .padding(.horizontal, Alpine.Space.s2)
+        Text((marked ?? shown).name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
+            .padding(.horizontal, Alpine.Space.s2)
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {

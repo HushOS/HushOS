@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { swipeAxis, swipeOffset, swipeStep, swipeVelocity } from '@/lib/viewers/swipe';
+import { swipeAxis, swipeFrom, swipeOffset, swipeStep, swipeVelocity } from '@/lib/viewers/swipe';
 
 /*
  * A finger swiped across the viewer's body goes to the previous or next file; the content follows
@@ -38,6 +38,8 @@ type Gesture = {
     y: number;
     target: EventTarget | null;
     axis: 'across' | 'along' | null;
+    // Where the content was as the finger came down, still sliding from the last swipe; 0 at rest.
+    caught: number;
     dx: number;
     dy: number;
     // The last moves, for the speed at the end.
@@ -72,16 +74,28 @@ export function useSwipe({
         const touches = new Set<number>();
         let gesture: Gesture | null = null;
         // The surface stays put and takes the touches; what it holds moves. A swipe started while the
-        // last one's file is still sliding in lands on the root, wherever the content is by then.
+        // last one's file is still sliding in lands on the root, wherever the content is by then, and
+        // holds it there (`caught`).
         const place = (x: number, transition: string) => {
             const content = root.firstElementChild;
             if (!(content instanceof HTMLElement)) return;
             content.style.transition = transition;
             content.style.transform = x === 0 ? '' : `translateX(${x}px)`;
         };
+        /* Where the content is on screen now, part way through a slide included. */
+        const shownAt = () => {
+            const content = root.firstElementChild;
+            return content ? new DOMMatrixReadOnly(getComputedStyle(content).transform).m41 : 0;
+        };
         const settle = () => place(0, reducedMotion() ? 'none' : SETTLE);
+        /* How far the file is from its place: the finger's move, on from where it caught it. */
+        const movedOf = ({ caught, dx }: Gesture) =>
+            swipeFrom(caught, latest.current.hasPrevious, latest.current.hasNext) + dx;
+        /* Where that puts the content. */
+        const offsetOf = (at: Gesture) =>
+            swipeOffset(movedOf(at), latest.current.hasPrevious, latest.current.hasNext);
         const drop = () => {
-            if (gesture?.axis === 'across') settle();
+            if (gesture && (gesture.axis === 'across' || gesture.caught)) settle();
             gesture = null;
             hold(null);
         };
@@ -128,17 +142,18 @@ export function useSwipe({
                 !latest.current.allowed(window.visualViewport?.scale ?? 1) ||
                 selecting ||
                 (target instanceof Element && target.closest(KEEPS_DRAGS))
-            ) {
-                gesture = null;
-                return;
-            }
+            )
+                return drop();
             hold(target);
+            const caught = shownAt();
+            if (caught) place(caught, 'none');
             gesture = {
                 id: event.pointerId,
                 x: event.clientX,
                 y: event.clientY,
                 target,
                 axis: null,
+                caught,
                 dx: 0,
                 dy: 0,
                 samples: [{ x: event.clientX, t: event.timeStamp }],
@@ -156,12 +171,13 @@ export function useSwipe({
                     axis === 'across' && scrollsSideways(gesture.target, root, gesture.dx)
                         ? 'along'
                         : axis;
+                // A scroll after all: what it caught slides on home.
+                if (gesture.axis === 'along' && gesture.caught) settle();
             }
             if (gesture.axis !== 'across') return;
             gesture.samples.push({ x: event.clientX, t: event.timeStamp });
             if (gesture.samples.length > 6) gesture.samples.shift();
-            const { hasPrevious, hasNext } = latest.current;
-            place(swipeOffset(gesture.dx, hasPrevious, hasNext), 'none');
+            place(offsetOf(gesture), 'none');
         }
 
         function up(event: PointerEvent) {
@@ -170,16 +186,27 @@ export function useSwipe({
             const done = gesture;
             gesture = null;
             hold(null);
-            if (done.axis !== 'across') return;
+            if (done.axis !== 'across') {
+                // A tap on it: it goes on where it was going.
+                if (done.axis === null && done.caught) settle();
+                return;
+            }
             const velocity = swipeVelocity(done.samples, event.timeStamp);
             const width = root.clientWidth;
-            const by = swipeStep({ dx: done.dx, dy: done.dy, velocity, width });
+            const by = swipeStep({
+                dx: done.dx,
+                from: movedOf(done),
+                dy: done.dy,
+                velocity,
+                width,
+            });
             const { hasPrevious, hasNext } = latest.current;
             if (by === 0 || (by === 1 ? !hasNext : !hasPrevious)) return settle();
+            const left = offsetOf(done);
             latest.current.onStep(by);
             if (reducedMotion()) return place(0, 'none');
             // The next file comes in from where the finger left this one: from the right after a swipe left.
-            place(done.dx + by * width, 'none');
+            place(left + by * width, 'none');
             // Laid out there before it moves, or it would start from where it is.
             root.getBoundingClientRect();
             place(0, SETTLE);

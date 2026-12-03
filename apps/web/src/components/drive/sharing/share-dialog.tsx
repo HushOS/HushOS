@@ -70,6 +70,7 @@ import {
 } from '@/lib/trust/contacts';
 import { familyWord, pinOf, vouchLine } from '@/lib/families/family-pin';
 import { MAY_NOT_SHARE, NOT_LISTED, NOT_UNLISTED } from '@/lib/families/family-share-words';
+import { sessionNow } from '@/lib/account/device-session';
 import { afterContactAdded } from '@/lib/trust/integrity';
 import {
     clientFor,
@@ -85,8 +86,7 @@ import {
     groupOfSpace,
     mayShareNow,
 } from '@/lib/drive/drive';
-import { useAccessIndex } from '@/components/drive/sharing/access';
-import { answerSince, ASK_AGAIN } from '@/components/drive/sharing/fresh';
+import { answerSince, ASK_AGAIN, dataSince } from '@/components/drive/sharing/fresh';
 import { useFamilyGrants } from '@/components/drive/family-access';
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { currentNode, rotateAfterRevoke } from '@/lib/drive/rotation';
@@ -100,10 +100,11 @@ import {
     COPY_CHANGED,
     COPY_LEFT,
     COPY_UNKNOWN,
+    CopyKept,
     type CleanMode,
 } from '@/lib/images/clean-plan';
 import type { Cleaned } from '@/lib/images/clean-copy';
-import { mergeAccess } from '@/lib/images/who-can-open';
+import { accessIndex, mergeAccess } from '@/lib/images/who-can-open';
 import { ToolCancelled } from '@/lib/tools/run';
 
 const ROLES: { value: ShareRole; label: string }[] = [
@@ -277,9 +278,12 @@ function ShareForm({
      * as it always has: its stop is never pulled.
      */
     const operations = useRef(new Set<AbortController>());
+    const closed = useRef(false);
     useEffect(() => {
         const running = operations.current;
+        closed.current = false;
         return () => {
+            closed.current = true;
             for (const operation of running) operation.abort(new ToolCancelled());
         };
     }, []);
@@ -288,6 +292,8 @@ function ShareForm({
         if (choice !== 'off') operations.current.add(operation);
         return {
             signal: operation.signal,
+            // Signed out or locked since: nothing of what came of it is said to whoever is here.
+            stands: sessionNow(),
             // Asked after every wait: a sheet closed meanwhile ends the act there.
             check: () => {
                 if (operation.signal.aborted) throw new ToolCancelled();
@@ -449,16 +455,16 @@ function ShareForm({
             if (choice === 'replace') throw cause;
             if (sent && !grantRefused(cause)) {
                 await queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) });
-                throw new Error(COPY_UNKNOWN(cleaned.node.name));
+                throw new CopyKept(COPY_UNKNOWN(cleaned.node.name));
             }
             const removed = await cleaned.remove();
             await queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) });
+            if (removed === 'gone') throw cause;
             // A copy that is still there is said, with why, never left unmentioned.
-            if (removed !== 'gone' && !(cause instanceof ToolCancelled))
-                throw new Error(
-                    `${driveError(cause)} ${(removed === 'changed' ? COPY_CHANGED : COPY_LEFT)(cleaned.node.name)}`,
-                );
-            throw cause;
+            const words = (removed === 'changed' ? COPY_CHANGED : COPY_LEFT)(cleaned.node.name);
+            throw new CopyKept(
+                cause instanceof ToolCancelled ? words : `${driveError(cause)} ${words}`,
+            );
         }
         // Done once: the next share from this sheet is of the item as it is now, unless asked again.
         setClean(false);
@@ -471,6 +477,19 @@ function ShareForm({
     }
     /* A clean stopped by the sheet closing says nothing; any other failure is the sheet's error. */
     const quiet = (cause: unknown) => cause instanceof ToolCancelled;
+    /*
+     * Why a share wasn't made, in the sheet. Once it is closed, only that a copy was left behind is
+     * said (a link's too), as a notice that stays until it is read (the phones' too).
+     */
+    function shareFailed(cause: unknown, operation: Operation) {
+        if (!closed.current) {
+            cue('error');
+            setError(driveError(cause));
+        } else if (cause instanceof CopyKept && operation.stands()) {
+            cue('error');
+            toast.add({ type: 'warning', title: cause.message, timeout: 0 });
+        }
+    }
     /*
      * A grant the server made counts as made, also when noting it in the settings failed after: what
      * it went to (a cleaned copy) is kept, and the failure is said once the share is.
@@ -535,8 +554,7 @@ function ShareForm({
         } catch (cause) {
             if (reviewChange(cause, pin, { kind: 'share', pin, role: as, choice })) return;
             if (quiet(cause)) return;
-            cue('error');
-            setError(driveError(cause));
+            shareFailed(cause, operation);
         } finally {
             operation.end();
             setPending(null);
@@ -594,8 +612,7 @@ function ShareForm({
             )
                 return;
             if (quiet(cause)) return;
-            cue('error');
-            setError(driveError(cause));
+            shareFailed(cause, operation);
         } finally {
             operation.end();
             setPending(null);
@@ -712,7 +729,8 @@ function ShareForm({
             setMade((all) => ({ ...all, ...address }));
             await linksChanged();
         } catch (cause) {
-            if (quiet(cause)) return;
+            if (quiet(cause) || !operation.stands()) return;
+            if (closed.current && cause instanceof CopyKept) return shareFailed(cause, operation);
             cue('error');
             toast.add({
                 type: 'error',
@@ -1392,7 +1410,6 @@ function MyReplaceQuestion({
     // sheet, or the list behind it, last read who has it.
     const [asked] = useState(() => Date.now());
     const mine = useQuery({ ...mySharingQueryOptions, ...ASK_AGAIN });
-    const index = useAccessIndex(true);
     const shares = useQuery({
         queryKey: [...driveKeys.all, 'shares', node.id],
         queryFn: () => clientFor(node.workspaceId).nodeShares(node),
@@ -1411,13 +1428,16 @@ function MyReplaceQuestion({
     const answers = [mine, shares, links, listing].map((query) => answerSince(query, asked));
     const loading = answers.includes('loading');
     const unknown = answers.includes('missing');
-    const above = listing.data ? [listing.data.folder, ...listing.data.ancestors] : [];
+    // One that failed names nobody from an older answer: they may not have had it since.
+    const listed = dataSince(listing, asked);
+    const above = listed ? [listed.folder, ...listed.ancestors] : [];
+    const index = accessIndex(dataSince(mine, asked) ?? { shares: [], links: [] });
     // The file's own people and links, then every folder above's, once each (the image editor's
     // own merge, who-can-open.ts).
     const merged = mergeAccess([
         {
-            people: (shares.data ?? []).map((share) => share.grantee),
-            links: links.data?.length ?? 0,
+            people: (dataSince(shares, asked) ?? []).map((share) => share.grantee),
+            links: dataSince(links, asked)?.length ?? 0,
         },
         ...above.map((folder) => index.get(folder.id)),
     ]);

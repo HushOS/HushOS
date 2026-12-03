@@ -32,6 +32,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import { toast } from '@/components/ui/toast';
+import { sessionNow } from '@/lib/account/device-session';
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import {
     clientFor,
@@ -118,10 +119,15 @@ function VersionList({
             invalidateFolders(queryClient, node.parentId),
         ]);
     }
+    // Both are held to the session they begin in: once a sign-out starts, in any tab, or the device
+    // locks, nothing is sent and an answer still on its way says nothing.
     async function restore(versionId: string) {
+        const stands = sessionNow();
+        if (!stands()) return;
         setPending('restore');
         try {
             await writableClientFor(node.workspaceId).restoreVersion(node, versionId);
+            if (!stands()) return;
             cue('success');
             toast.add({
                 type: 'success',
@@ -130,6 +136,7 @@ function VersionList({
             });
             onOpenChange(false);
         } catch (error) {
+            if (!stands()) return;
             cue('error');
             toast.add({
                 type: 'error',
@@ -138,16 +145,20 @@ function VersionList({
             });
         } finally {
             setPending(null);
-            await refresh();
+            if (stands()) await refresh();
         }
     }
     async function discard(versionId: string) {
+        const stands = sessionNow();
+        if (!stands()) return;
         setPending('discard');
         try {
             await writableClientFor(node.workspaceId).discardVersion(node, versionId);
+            if (!stands()) return;
             cue('close');
             toast.add({ type: 'success', title: `Earlier version of “${node.name}” deleted` });
         } catch (error) {
+            if (!stands()) return;
             cue('error');
             toast.add({
                 type: 'error',
@@ -156,7 +167,7 @@ function VersionList({
             });
         } finally {
             setPending(null);
-            await refresh();
+            if (stands()) await refresh();
         }
     }
 

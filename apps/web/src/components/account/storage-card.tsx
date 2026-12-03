@@ -107,6 +107,8 @@ export function StorageCard({ userId }: { userId: string }) {
         setRemoving(true);
         try {
             const purged = await removeEarlierVersions(queryClient, userId);
+            // Signed out or locked meanwhile: nothing more is deleted, and nothing is said.
+            if (purged === null) return;
             cue('close');
             toast.add({
                 type: 'success',

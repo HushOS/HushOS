@@ -564,9 +564,10 @@ export type ProducedFile = {
     into?: DriveNode;
     /*
      * Hears the version the new file published, by the id it was minted with (null when the queue
-     * couldn't say), before the file is answered: a reply row may already show a newer one.
+     * couldn't say), and the name it was saved under (another than asked for where that one was
+     * taken), before the file is answered: a reply row may already show a newer one.
      */
-    onVersion?: (versionId: string | null) => void;
+    onVersion?: (versionId: string | null, name: string) => void;
     /* Hears its upload's id in the transfer manager once it is queued, for a run's row to show and pause it. */
     onQueued?: (transferId: string) => void;
 };
@@ -763,7 +764,7 @@ type Pending = {
     /* Whether it took one of the run's planned thumbnails: given back if it ends stale, never published. */
     thumbnail: boolean;
     /* A new file's caller, told the version it published (ProducedFile.onVersion). */
-    onVersion?: (versionId: string | null) => void;
+    onVersion?: ProducedFile['onVersion'];
     resolve: (value: unknown) => void;
     reject: (error: unknown) => void;
 };
@@ -988,7 +989,7 @@ function createRun(
         if (output.kind === 'version') keptVersions += 1;
         if (output.nodeId) mayBePublished.add(output.nodeId);
         void persist();
-        if (output.kind === 'file') output.onVersion?.(item.versionId ?? null);
+        if (output.kind === 'file') output.onVersion?.(item.versionId ?? null, item.name);
         output.resolve(
             output.kind === 'version'
                 ? ({
@@ -1009,7 +1010,7 @@ function createRun(
             replaces?: DriveNode;
             startedFrom?: string | null;
             editSession?: { id: string; amends: string | null };
-            onVersion?: (versionId: string | null) => void;
+            onVersion?: ProducedFile['onVersion'];
             onQueued?: (transferId: string) => void;
         },
     ) {

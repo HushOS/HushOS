@@ -1,3 +1,4 @@
+import { familyChecked } from '@/lib/families/family-index-state';
 import type { SyncResult } from '@/lib/groups/sync';
 
 /*
@@ -23,6 +24,7 @@ export function onFamilySynced(listener: Listener) {
     };
 }
 export function familySynced(...checked: Parameters<Listener>) {
+    familyChecked(checked[0], checked[1].status);
     for (const listener of listeners) listener(...checked);
 }
 /*

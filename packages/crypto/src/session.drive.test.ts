@@ -254,6 +254,7 @@ describe('drive session operations', () => {
             workspaceId: WS,
             nodeId: D,
             kind: 'folder',
+            keyEpoch: 4,
             metadataVersion: 2,
             metadata: meta('renamed'),
         })) as { metadataEnvelope: string };
@@ -496,6 +497,7 @@ describe('drive session operations', () => {
                 workspaceId: WS,
                 nodeId: copyId,
                 kind: 'folder',
+                keyEpoch: 4,
                 metadataVersion: 2,
                 metadata: meta('renamed'),
             }),
@@ -595,6 +597,26 @@ describe('drive session operations', () => {
             );
         // Looked up again, it opens under the key everyone else holds.
         expect((await opens(await prepare())).plaintextSize).toBe(9);
+        // The same for a rename or a colour: never sealed under a key nobody else reads the file with.
+        const rename = () =>
+            call('driveSealMetadata', {
+                workspaceId: WS,
+                nodeId: B,
+                kind: 'file',
+                keyEpoch: 5,
+                metadataVersion: 2,
+                metadata: meta('renamed.txt'),
+            });
+        await list(before);
+        await expect(rename()).rejects.toThrow(ITEM_CHANGED);
+        await list(now);
+        const renamed = (await rename()) as { metadataEnvelope: string };
+        const opened = await openMetadata(decode(renamed.metadataEnvelope), key, {
+            workspaceId: WS,
+            nodeId: B,
+            metadataVersion: 2,
+        });
+        expect(opened.name).toBe('renamed.txt');
         // The same for an upload's content key wrapped again for the file as it is.
         await list(before);
         await expect(call('driveUploadRewrap', upload)).rejects.toThrow(ITEM_CHANGED);
@@ -624,6 +646,7 @@ describe('drive session operations', () => {
                 workspaceId: WS,
                 nodeId: A,
                 kind: 'folder',
+                keyEpoch: 1,
                 metadataVersion: 2,
                 metadata: meta('x'),
             }),
@@ -1996,6 +2019,7 @@ describe('writer signatures', () => {
             workspaceId: WS,
             nodeId: B,
             kind: 'file',
+            keyEpoch: 2,
             metadataVersion: 2,
             metadata: meta('b.txt'),
         })) as { metadataEnvelope: string; metadataSignature: string };
@@ -2014,6 +2038,7 @@ describe('writer signatures', () => {
             workspaceId: WS,
             nodeId: B,
             kind: 'file',
+            keyEpoch: 2,
             metadataVersion: 3,
             metadata: meta('c.txt'),
             signAs: 'resealed',
@@ -2078,6 +2103,7 @@ describe('writer signatures', () => {
             workspaceId: WS,
             nodeId: B,
             kind: 'file',
+            keyEpoch: 2,
             metadataVersion: 4,
             metadata: meta('d.txt'),
             signAs: 'saved',
