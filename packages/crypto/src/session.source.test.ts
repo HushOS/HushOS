@@ -61,6 +61,7 @@ async function preparedUpload(size: number) {
     await call('driveUploadPrepare', {
         workspaceId: WS,
         nodeId: B,
+        keyEpoch: 2,
         versionId: C,
         objectId: D,
         plaintextSize: size,

@@ -2791,10 +2791,11 @@ describe('the write version (F9)', () => {
         );
         const OBJECT = 'cbcbcbcb-0000-4000-8000-00000000000b';
         const VERSION = 'cccccccc-0000-4000-8000-00000000000c';
-        await both((nodeId) =>
+        await both((nodeId, keyEpoch) =>
             bob.call('driveUploadPrepare', {
                 workspaceId: ws,
                 nodeId,
+                keyEpoch,
                 versionId: VERSION,
                 objectId: OBJECT,
                 plaintextSize: 5,
@@ -2804,15 +2805,17 @@ describe('the write version (F9)', () => {
         await bob.call('driveUploadPrepare', {
             workspaceId: ws,
             nodeId: ROOTED,
+            keyEpoch: 9,
             versionId: VERSION,
             objectId: OBJECT,
             plaintextSize: 5,
         });
-        await both((nodeId) =>
+        await both((nodeId, keyEpoch) =>
             bob.call('driveUploadRewrap', {
                 workspaceId: ws,
                 objectId: OBJECT,
                 nodeId,
+                keyEpoch,
                 versionId: VERSION,
             }),
         );
@@ -4593,6 +4596,7 @@ describe('copying in a family folder (1c step 7)', () => {
         const prepared = await f.bob.call('driveUploadPrepare', {
             workspaceId: f.ws,
             nodeId: FILE,
+            keyEpoch: 3,
             versionId: VERSION,
             objectId: OBJECT,
             plaintextSize: 100,

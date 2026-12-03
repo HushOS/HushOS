@@ -2861,6 +2861,11 @@ async function attachUploadOnce(
             parent.node.kind !== 'folder'
         )
             return { status: 'not-found' as const };
+        // A new file in the folder: an editor's there, as at begin. Whoever may write the file this
+        // upload was to replace (a share of the file alone) may have no say, or less, in its folder.
+        const access = await accessFor(tx, input.userId, parent);
+        if (!access) return { status: 'not-found' as const };
+        if (!atLeast(access.role, 'editor')) return { status: 'forbidden' as const };
         if (parent.trashed) return { status: 'parent-trashed' as const };
         if (await underUnrotatedParent(tx, workspaceId, parent))
             return { status: 'rotating' as const };

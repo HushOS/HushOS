@@ -1995,6 +1995,8 @@ export async function attachUpload(
         case 'rotating':
             // A family folder's key change has not reached the folder yet: the client waits.
             throw rotating();
+        case 'forbidden':
+            throw forbidden();
         case 'parent-trashed':
             throw parentTrashed();
         case 'too-deep':

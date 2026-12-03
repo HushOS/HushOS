@@ -50,6 +50,7 @@ vi.mock('@/lib/drive/drive', () => ({
     }),
     driveOpenQueryOptions: () => ({}),
     folderQueryOptions: () => ({}),
+    inShare: ({ workspaceId }: DriveNode) => workspaceId === 'someone-elses',
     invalidateFolders: async () => {},
     moveRefusal: () => world.refusal,
     nextName: (name: string) => name,
@@ -77,6 +78,7 @@ vi.mock('@/lib/families/families-shell', () => ({
 vi.mock('@/lib/families/spaces', () => ({ openArea: async () => ({}) }));
 
 const { moveAcross } = await import('./move-across');
+const { SHARE_STAYS } = await import('./shared-folder');
 const queryClient = { fetchQuery: async () => ({ children: [] }) } as unknown as QueryClient;
 const destination = { id: 'family-root', name: 'Family', workspaceId: 'family' } as DriveNode;
 
@@ -86,6 +88,18 @@ describe('a move across spaces', () => {
         expect(world.made).toEqual([{ name: 'Plans', attributes: folderAttributes }]);
         expect(world.queued).toHaveLength(1);
         expect(world.queued[0]).toMatchObject({ name: 'payroll.xlsx', attributes: fileAttributes });
+    });
+
+    test('never takes anything out of someone else’s drive, nor into it, whatever was picked', async () => {
+        world.made.length = 0;
+        world.queued.length = 0;
+        // An empty folder has no file whose move the server would refuse: made here, and the original
+        // would go to its owner's Trash.
+        const theirs = { ...folder, id: 'empty', workspaceId: 'someone-elses' } as DriveNode;
+        await expect(moveAcross(queryClient, [theirs], destination)).rejects.toThrow(SHARE_STAYS);
+        await expect(moveAcross(queryClient, [folder], theirs)).rejects.toThrow(SHARE_STAYS);
+        expect(world.made).toEqual([]);
+        expect(world.queued).toEqual([]);
     });
 
     test('a folder made read-only after the move began sends nothing more into it', async () => {

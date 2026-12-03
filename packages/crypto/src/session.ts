@@ -159,6 +159,7 @@ import { encode, decode, wrappingKey, checkProfile } from './primitives/keys';
 import {
     accountKeyContext,
     ENVELOPE_VERSION,
+    ITEM_CHANGED,
     KEY_STRETCHING,
     OPAQUE_IDENTIFIERS,
     type AccountKeyEnvelope,
@@ -592,6 +593,8 @@ type BaseRequests = {
         nodeId: string;
         versionId: string;
         objectId: string;
+        /* The node's key epoch begin will name: refused (ITEM_CHANGED) when this session holds another. */
+        keyEpoch: number;
         plaintextSize: number;
         /* The rendered thumbnail, sealed here as the object's trailer; null or empty for none. */
         thumbnail?: Uint8Array | null;
@@ -628,6 +631,7 @@ type BaseRequests = {
         nodeId: string;
         versionId: string;
         /* As for prepare. */
+        keyEpoch: number;
         signAs?: SignatureForm;
     };
     /* The plaintext digest of one chunk, to prove a re-read file is the one that was journaled. */
@@ -3166,6 +3170,7 @@ export function createCryptoSession() {
                 requireWritable(workspaceId);
                 const node = writableNodeKey(workspaceId, nodeId);
                 if (!node) throw new CryptoError('Open the containing folder first.');
+                if (node.epoch !== message.input.keyEpoch) throw new CryptoError(ITEM_CHANGED);
                 if (!identityKey) throw new CryptoError('Open your identity first.');
                 forgetUpload(objectId, arrival);
                 const contentKey = generateKey();
@@ -3295,6 +3300,7 @@ export function createCryptoSession() {
                 if (!upload) throw new CryptoError('This upload is not open here.');
                 const node = writableNodeKey(workspaceId, nodeId);
                 if (!node) throw new CryptoError('Open the destination folder first.');
+                if (node.epoch !== message.input.keyEpoch) throw new CryptoError(ITEM_CHANGED);
                 if (!identityKey) throw new CryptoError('Open your identity first.');
                 const envelope = await sealVersion(
                     {

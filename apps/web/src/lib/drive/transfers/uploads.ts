@@ -4,6 +4,7 @@ import { askCollision, type CollisionDecision } from '@/lib/drive/transfers/coll
 import {
     clientFor,
     folderQueryOptions,
+    inShare,
     invalidateFolders,
     nextName,
     refuseWrite,
@@ -11,7 +12,8 @@ import {
 } from '@/lib/drive/drive';
 import { deviceSession } from '@/lib/account/device-session';
 import type { Dropped } from '@/lib/drive/transfers/dropped-files';
-import { transfers } from '@/lib/drive/transfers/transfers';
+import { sharedFolderNow, transfers } from '@/lib/drive/transfers/transfers';
+import { makeSharedFolders } from '@/lib/drive/shared-folder';
 import { DESTINATION_CHANGED, type EnqueueInput } from '@hushos/drive/transfers';
 import { wellFormed } from '@hushos/crypto/drive';
 
@@ -45,17 +47,26 @@ export async function enqueueDropped(
     const needsFolders = droppedFolders.length > 0 || files.some((entry) => entry.path.length);
     if (needsFolders) folder = await untilWritable(queryClient, folder);
     else refuseUnlessWaiting(folder);
-    // What each destination already holds: the top folder's is known, a folder made by this
-    // drop is empty, and any other folder is listed once when first needed.
-    const listings = new Map<string, DriveNode[]>([[folder.id, knownChildren]]);
+    // What each destination already holds: a folder made by this drop is empty, and any other is
+    // listed once when first needed, by the server now: a folder of the dropped name on screen may
+    // have moved since, to somewhere shared with other people, and its files would follow it there.
+    // With no folder to find, the top folder's is known.
+    const listings = new Map<string, DriveNode[]>(needsFolders ? [] : [[folder.id, knownChildren]]);
     const madeHere = new Set<string>();
     const childrenOf = async (parent: DriveNode) => {
         if (madeHere.has(parent.id)) return [];
         let children = listings.get(parent.id);
         if (!children) {
-            children = (
-                await queryClient.fetchQuery(folderQueryOptions(parent.id, parent.workspaceId))
-            ).children;
+            const listing = await queryClient.fetchQuery({
+                ...folderQueryOptions(parent.id, parent.workspaceId),
+                staleTime: 0,
+            });
+            if (
+                listing.folder.id !== parent.id ||
+                listing.folder.workspaceId !== parent.workspaceId
+            )
+                throw new Error(DESTINATION_CHANGED);
+            children = listing.children.filter((child) => child.parentId === parent.id);
             listings.set(parent.id, children);
         }
         return children;
@@ -83,7 +94,7 @@ export async function enqueueDropped(
             if (!deeper) refuseUnlessWaiting(same);
             continue;
         }
-        const [created] = await clientFor(parent.workspaceId).createFolderPath(parent, [name]);
+        const [created] = await makeFolders(parent, [name]);
         madeHere.add(created!.id);
         parents.set(key, created!);
         createdAny = true;
@@ -130,19 +141,41 @@ export async function enqueueDropped(
         free.push({ ...input, name });
     }
     const ids = transfers.enqueue(free, from);
-    let standing: CollisionDecision | null = null;
+    // A file in someone else's drive may be this person's only to view, in a folder they may add to.
+    const viewOnly = new Set<DriveNode>();
+    for (const parent of new Set(collisions.map(({ input }) => input.parent))) {
+        if (!inShare(parent)) continue;
+        const { roles } = await sharedFolderNow({
+            workspaceId: parent.workspaceId,
+            folderId: parent.id,
+        });
+        for (const { input, replaces } of collisions)
+            if (input.parent === parent && !roles.editor(replaces)) viewOnly.add(replaces);
+    }
+    // "Do the same for the others": Replace leaves out those that can't be, which are asked about.
+    let standing = null as CollisionDecision | null;
+    let besideStanding = null as CollisionDecision | null;
     for (const [index, { input, replaces }] of collisions.entries()) {
         const taken = takenIn(input.parent);
+        const replaceable = !viewOnly.has(replaces);
+        const settled: CollisionDecision | null =
+            replaceable || standing?.action !== 'replace' ? standing : besideStanding;
         const decision: CollisionDecision =
-            standing ??
+            settled ??
             (await askCollision({
                 fileName: input.name,
                 folderName: input.parent.name,
                 suggested: nextName(input.name, taken),
                 taken,
-                remaining: collisions.length - index - 1,
+                remaining: collisions
+                    .slice(index + 1)
+                    .filter((other) => !standing || viewOnly.has(other.replaces)).length,
+                replaceable,
             }));
-        if (decision.all && !standing) standing = decision;
+        if (decision.all && !settled) {
+            if (standing) besideStanding = decision;
+            else standing = decision;
+        }
         if (decision.action === 'skip') continue;
         if (decision.action === 'replace') {
             // A new version goes under the file's own key: one a key change has not reached
@@ -152,7 +185,7 @@ export async function enqueueDropped(
             continue;
         }
         // A standing "keep both" names each later file itself; a chosen name applies once.
-        const name = standing === decision ? nextName(input.name, taken) : decision.name;
+        const name = decision.all ? nextName(input.name, taken) : decision.name;
         taken.add(name);
         ids.push(...transfers.enqueue([{ ...input, name }], from));
     }
@@ -168,12 +201,26 @@ function refuseUnlessWaiting(target: DriveNode) {
 const KEY_CHANGE_RECHECK_MS = 5_000;
 /* How long a drop's new folders wait for a key change before the drop gives up and says so. */
 const KEY_CHANGE_GIVE_UP_MS = 10 * 60_000;
+/* Folders made in one that may be written (untilWritable): in someone else's drive, by its own rules. */
+export function makeFolders(parent: DriveNode, names: string[]) {
+    const make = (into: DriveNode) => clientFor(into.workspaceId).createFolderPath(into, names);
+    return inShare(parent)
+        ? makeSharedFolders(parent, make, async () => (await lookAgain(parent)).parent)
+        : make(parent);
+}
+const lookAgain = (folder: DriveNode) =>
+    sharedFolderNow({ workspaceId: folder.workspaceId, folderId: folder.id }, { fresh: true });
+
 /*
  * `folder` once a family folder's key change has reached it (its key epoch at
  * the walk's target, read afresh) or the walk is over: what a new folder needs
- * before it is wrapped under its key. Any other refusal stops at once.
+ * before it is wrapped under its key. Any other refusal stops at once. One in someone else's drive
+ * is looked up as it is now, and refused there when this person may no longer add to it.
  */
 export async function untilWritable(queryClient: QueryClient, folder: DriveNode) {
+    if (inShare(folder))
+        return (await sharedFolderNow({ workspaceId: folder.workspaceId, folderId: folder.id }))
+            .parent;
     let current = folder;
     const giveUpAt = Date.now() + KEY_CHANGE_GIVE_UP_MS;
     for (;;) {
