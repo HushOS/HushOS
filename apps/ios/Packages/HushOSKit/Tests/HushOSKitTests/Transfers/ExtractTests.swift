@@ -320,19 +320,24 @@ import Testing
         let (begun, begin) = AsyncStream.makeStream(of: Void.self)
         let (returned, leave) = AsyncStream.makeStream(of: Void.self)
         let task = Task {
-            // A run that fails before its step begins ends the wait too, and its error is the test's.
+            // A run that ends before its step begins ends the wait for it too.
             defer { begin.finish() }
             return try await runs.run("Extracting", watchdog: .seconds(30)) { control in
                 defer { leave.finish() }
                 try Extract.waiting(control) {
-                    begin.finish()
+                    begin.yield()
                     do { try await Task.sleep(for: .seconds(60)) } catch { step.add("cancelled"); throw error }
                     step.add("slept on")
                 }
                 return true
             }
         }
-        for await _ in begun {}
+        guard await begun.first(where: { _ in true }) != nil else {
+            // Its error is the test's: no step to cancel, and perhaps no thread to wait for.
+            _ = try await task.value
+            Issue.record("the run ended before its step began")
+            return
+        }
         task.cancel()
         await #expect(throws: ToolCancelled.self) { try await task.value }
         // The run's thread has returned, so the next run can start.

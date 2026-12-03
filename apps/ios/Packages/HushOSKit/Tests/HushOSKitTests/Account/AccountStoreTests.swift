@@ -108,16 +108,18 @@ extension OfflineStore {
      * fetched after; an archive still opening is refused. The app's store holds the process's own tools and the app's
      * archives, where every screen's are: with a set of its own, as a test's has, a sign-out would leave them going.
      */
-    @Test(.timeLimit(.minutes(10))) func signingOutEndsTheFileToolsAtWork() async throws {
+    @Test(.timeLimit(.minutes(5))) func signingOutEndsTheFileToolsAtWork() async throws {
         let tools = store.tools
         let (run, held) = await atWork(store)
         #expect(tools.budget.waiting() == 1000)
         let born = tools.drains.generation
         let opening = ArchiveSessions.$account.withValue(store.archives) { ArchiveSessions.generation }
         store.wipe()
-        // The sign-out has ended the run already, its thread still held: let go now, its work succeeds, too late to count.
+        // Whoever waits on the run is let go at once, its thread still held. Only the test's time limit, a failure, frees it before.
+        await withTaskCancellationHandler {
+            await #expect(throws: ToolCancelled.self) { try await run.value }
+        } onCancel: { held.signal() }
         held.signal()
-        await #expect(throws: ToolCancelled.self) { try await run.value }
         #expect(tools.budget.waiting() == 0)
         #expect(tools.drains.generation != born, "padding owed from before the sign-out would still be fetched")
 
