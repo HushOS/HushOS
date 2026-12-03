@@ -1,0 +1,29 @@
+apps/web/src/components/drive/viewers/image-stage.tsx
+  s_c60e24772e04af::t_d7c7f9413d2ace 91,277-283
+e2e/README.md
+  s_c60e24772e04af::t_b7ddfdb27c21e0 20
+e2e/durations.json
+  s_c60e24772e04af::t_bdccfe313ad9de 96-97,106,108-110,130,140
+e2e/editing-image-marks.spec.ts
+  s_c60e24772e04af::t_19a0fb4f72c4f7 15,47,178-179,195-210
+e2e/editing-image.ts
+  s_c60e24772e04af::t_c5e0b12a862520 26-35,38-39,41
+e2e/editing-images.spec.ts
+  s_c60e24772e04af::t_286a8b577128b3 406-407
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0177f8ec36684ba2cde473d3c01e9631e2235564",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
