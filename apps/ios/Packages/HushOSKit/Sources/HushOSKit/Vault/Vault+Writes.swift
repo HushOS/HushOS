@@ -190,6 +190,7 @@ extension Vault {
             nodeId: nodeId, workspaceId: item.node.workspaceId, metadataVersion: item.node.metadataVersion,
             keyEpoch: item.node.keyEpoch, metadataEnvelope: base64urlEncode(bytes: sealed), metadataSignature: signature
         )
+        guard node.id.lowercased() == nodeId.lowercased() else { throw DriveAPIError.server(500, "HushOS answered for a different item.") }
         return try adopt(node, nodeKey: key, metadata: metadata, in: item.node.workspaceId)
     }
 
