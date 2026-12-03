@@ -155,7 +155,7 @@ export async function loadEdge(
         await helpers.closeDatabase();
     }
     async function resetDatabase() {
-        // A notice or push still being written would deadlock with the truncate.
+        // A notice or push still being written could deadlock with the reset.
         await afterReplySettled();
         await helpers.resetDatabase();
         if (fromDatabase) await serverSetup();

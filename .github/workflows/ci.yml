@@ -250,11 +250,10 @@ jobs:
 
     # The Vitest suites, in five jobs beside each other rather than one after the checks above: on
     # one runner they took nine and a half minutes, seven packages contending for four cores.
-    # Grouped by measured time. The web app's database project runs its files one after another
-    # (they share one database), about four and a half minutes, so it has a job of its own.
+    # Grouped by measured time. The web app's database project has a job of its own.
     # `rest`, and the web job's `!db`, name what the others leave out, so a new package's or
-    # project's tests run without being listed. Each job has its own Postgres, and each package
-    # its own test database within it, as before.
+    # project's tests run without being listed. Each job has its own Postgres, and each
+    # test worker its own database within it.
     test:
         name: Unit tests (${{ matrix.name }})
         needs: changes
@@ -302,8 +301,8 @@ jobs:
             - name: bsdtar for the archive fixtures
               if: matrix.name == 'web'
               run: command -v bsdtar || (sudo apt-get update -qq && sudo apt-get install -y -qq libarchive-tools)
-            # Not cached through Turborepo across runs: a package's test hash leaves out the
-            # workspace packages it imports, so a cached pass would survive a change to them.
+            # Not cached through Turborepo across runs: a file a test reads that turbo.json leaves
+            # out of its inputs is served the old pass on a developer's machine, and caught here.
             - name: Test
               env:
                   FILTER: ${{ matrix.filter }}

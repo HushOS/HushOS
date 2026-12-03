@@ -1,6 +1,6 @@
 {
     "$schema": "https://turborepo.dev/schema.json",
-    "globalDependencies": ["tsconfig.base.json", "packages/config/**"],
+    "globalDependencies": ["tsconfig.base.json", "packages/config/**", "patches/**"],
     "tasks": {
         "dev": {
             "cache": false,
@@ -158,12 +158,66 @@
             "dependsOn": ["^typecheck"],
             "outputs": []
         },
+        // No package has a script by this name. It puts the workspace packages a package uses, and
+        // those they use, into its test's hash: without it a change to @hushos/drive left the web
+        // app's tests cached as passed.
+        "transit": {
+            "dependsOn": ["^transit"]
+        },
         "test": {
+            "dependsOn": ["transit"],
+            "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL"],
+            "outputs": []
+        },
+        // What a package's tests read outside it and the packages it uses. A file missing here is a
+        // pass served from the cache after the file changed; CI starts without a cache, so it runs them.
+        "@hushos/billing#test": {
+            "dependsOn": ["transit"],
+            "inputs": [
+                "$TURBO_DEFAULT$",
+                "$TURBO_ROOT$/packages/jobs/src/**",
+                "$TURBO_ROOT$/packages/jobs/tsconfig.json"
+            ],
+            "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL"],
+            "outputs": []
+        },
+        "@hushos/crypto#test": {
+            "dependsOn": ["transit"],
+            "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/crates/*/fixtures/**"],
+            "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL"],
+            "outputs": []
+        },
+        "@hushos/db#test": {
+            "dependsOn": ["transit"],
+            "inputs": [
+                "$TURBO_DEFAULT$",
+                "$TURBO_ROOT$/crates/*/fixtures/**",
+                "$TURBO_ROOT$/crates/hushos-core/src/bip39-english.txt"
+            ],
             "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL"],
             "outputs": []
         },
         "@hushos/drive#test": {
+            "dependsOn": ["transit"],
             "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/crates/*/fixtures/**"],
+            "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL"],
+            "outputs": []
+        },
+        "@hushos/groups#test": {
+            "dependsOn": ["transit"],
+            "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/crates/*/fixtures/**"],
+            "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL"],
+            "outputs": []
+        },
+        "@hushos/web#test": {
+            "dependsOn": ["transit"],
+            "inputs": [
+                "$TURBO_DEFAULT$",
+                "$TURBO_ROOT$/crates/*/fixtures/**",
+                "$TURBO_ROOT$/docs/**",
+                "$TURBO_ROOT$/e2e/fixtures/**",
+                "$TURBO_ROOT$/package.json"
+            ],
             "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL"],
             "outputs": []
         },

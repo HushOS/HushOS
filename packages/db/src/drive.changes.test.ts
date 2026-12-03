@@ -405,6 +405,10 @@ describe('a feed whose newest change was a deletion the server has dropped', () 
                                 await tx.execute<{ pid: number }>(sql`
                                     select pid from pg_locks
                                     where relation = 'drive_nodes'::regclass and not granted
+                                        and database = (
+                                            select oid from pg_database
+                                            where datname = current_database()
+                                        )
                                 `)
                             ).rows.length,
                     )
