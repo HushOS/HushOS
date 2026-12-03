@@ -6,11 +6,18 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
 import android.provider.Settings
+import androidx.work.Configuration
+import androidx.work.testing.SynchronousExecutor
+import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.TransferQueue
+import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.drive.DriveApi
+import com.hushos.app.data.drive.FamilyKeeps
 import com.hushos.app.data.drive.PhotoDetails
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.drive.photoInfo
 import com.hushos.app.data.drive.photoMark
 import com.hushos.app.data.drive.photoRefusal
@@ -150,6 +157,52 @@ class PhotoDetailsTest {
         server.pinGrace()
         endsWith(phone.vault.mountShares().single().root!!) { accept() }
         endsWith(phone.vault.listChildren(family.rootId).single { it.id == photoId }) { phone.vault.forgetWorkspaces(listOf(family.workspaceId)) }
+    }
+
+    /*
+     * A family's photo kept on this phone, with no server: read from the family's own copy. Once what was kept from the family,
+     * or from its folder, went, as another part of the app finds, it is refused under the mark it was asked for with, whether
+     * it was read before or not. Fails if a kept copy isn't found as its family's, or its details outlive it.
+     */
+    @Test
+    fun aKeptFamilyPhotoIsReadOfflineAndGoesWithTheFamily() = keptFamilyPhoto(FamilyWords.NOT_IN_FAMILY) { family ->
+        family.notMember = true
+        family.listed = false
+        assertEquals(listOf(FamilyState.Wiped), vault().families.listReconciling().second.map { it.state })
+    }
+
+    @Test
+    fun aKeptFamilyPhotoIsReadOfflineAndGoesWithItsFolder() = keptFamilyPhoto(FamilyWords.OPEN_AGAIN) { family ->
+        family.areaListed = false
+        assertTrue(vault().families.sync(family.summary) is FamilyState.Accepted)
+    }
+
+    /* A vault as another part of the app makes one: the session's, with a ledger of its own. */
+    private fun vault(): Vault = Vault.fromShared(context)!!
+
+    private fun keptFamilyPhoto(words: String, end: (FamilyFixture) -> Unit) {
+        WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build())
+        AccountStore.of(context).adopt(Shared.session(context)!!.userId)
+        val family = FamilyFixture(server)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val photoId = server.file(family.rootId, "camera.jpg", File(images, "edit/details/camera.jpg").readBytes())
+        FamilyKeeps.run(vault(), TransferQueue.Family(family.groupId, family.workspaceId), photoId, false) { _, _, _ -> }
+        val phone = vault()
+        assertTrue(phone.families.sync(family.summary) is FamilyState.Accepted)
+        val item = phone.listChildren(family.rootId).single { it.id == photoId }
+        val mark = phone.photoMark(item)
+        synchronized(server.requests) { server.requests.clear() }
+        // No answer to anything: only the copy can say it.
+        server.dropReply = { _, _ -> true }
+        assertEquals(PhotoPlace.At(51_507_361, -127_500), phone.photoInfo(item, control(), mark).place)
+        assertEquals(emptyList<String>(), fetched())
+        server.dropReply = null
+
+        assertNull(phone.photoRefusal(mark))
+        end(family)
+        assertNull("the copy outlived what it was kept from", phone.keptCopy(item))
+        assertEquals(words, (runCatching { phone.photoInfo(item, control(), mark) }.exceptionOrNull() as? FamilyFailure)?.message)
+        assertEquals(words, phone.photoRefusal(mark)?.message)
     }
 
     @Test

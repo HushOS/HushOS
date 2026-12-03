@@ -80,8 +80,9 @@ public enum PhotoDetails {
 
 /*
  * What one photo's details are read and shown under, taken before they are, as an open archive is held (ArchiveSessions): its
- * session, and its family's folder or a share's. The folder let go of, or proven a family's, stops the read and is told
- * through `ArchiveSessions.familyClosed` by `identity`: the screen that holds this drops what it shows.
+ * session, its family's folder or a share's, and, read from a copy kept as a family's, what was kept from that family. The
+ * folder let go of, or proven a family's, or the copy removed, stops the read and is told through
+ * `ArchiveSessions.familyClosed` by `identity`: the screen that holds this drops what it shows.
  */
 public final class PhotoHold: Sendable {
     public let identity = UUID()
@@ -89,13 +90,18 @@ public final class PhotoHold: Sendable {
     private let scope: ArchiveSessions.Scope
     /* Its folder went, as `familyClosed` tells. */
     private let closed = OSAllocatedUnfairLock(initialState: false)
+    /* The copy on this phone, open since this was made, for the one read: never held open past it, as its file may be deleted. */
+    private let kept: OSAllocatedUnfairLock<KeptCopy?>
 
     public init(_ item: Opened, vault: Vault) async throws {
         let born = ArchiveSessions.generation
         let workspace = item.node.workspaceId
         let family = await vault.isFamilyWorkspace(workspace)
-        scope = ArchiveSessions.Scope(gate: vault.copyGate(familyWorkspace: family ? workspace : nil), workspace: workspace.lowercased(),
-                                      node: item.id.lowercased(), family: family)
+        let gate = vault.copyGate(familyWorkspace: family ? workspace : nil)
+        let group = family ? await vault.familyGroup(of: workspace) : nil
+        let copy = Offline.localCopy(of: item, family: group).flatMap { try? ArchiveSessions.keptCopy($0, family: group, workspace: workspace) }
+        kept = OSAllocatedUnfairLock(initialState: copy?.0)
+        scope = ArchiveSessions.Scope(gate: gate, workspace: workspace.lowercased(), node: item.id.lowercased(), family: family, kept: copy?.1)
         guard ArchiveSessions.track(archive: identity, born: born, close: { [control, closed] in
             closed.withLock { $0 = true }
             control.cancel()
@@ -104,6 +110,13 @@ public final class PhotoHold: Sendable {
     }
 
     deinit { ArchiveSessions.untrack(archive: identity) }
+
+    func takeCopy() -> KeptCopy? {
+        kept.withLock { copy in
+            defer { copy = nil }
+            return copy
+        }
+    }
 
     /* Throws once what was read under it may not be shown: the family's words, or a cancel where the session ended. */
     public func stands() throws {
@@ -123,15 +136,16 @@ extension Vault {
      */
     public func photoInfo(of item: Opened, under hold: PhotoHold) async throws -> PhotoInfo {
         let read: Result<PhotoInfo, Error>
-        do { read = .success(try await readPhotoInfo(of: item, control: hold.control)) } catch { read = .failure(error) }
+        do { read = .success(try await readPhotoInfo(of: item, under: hold)) } catch { read = .failure(error) }
         try hold.stands()
         return try read.get()
     }
 
-    private func readPhotoInfo(of item: Opened, control: RunControl) async throws -> PhotoInfo {
+    private func readPhotoInfo(of item: Opened, under hold: PhotoHold) async throws -> PhotoInfo {
+        let control = hold.control
         defer { control.finish() }
-        // A family folder's file is read only through the family's ledger (openVersion asks it), never from a copy kept before.
-        if !isFamilyWorkspace(item.node.workspaceId), let url = Offline.localCopy(of: item), let copy = try? KeptCopy(url: url) {
+        // Offline too: a family's only from what was kept as that family's, under its mark (`hold`).
+        if let copy = hold.takeCopy() {
             return try await Self.reading(control) { try photoInfoLocal(source: copy, control: control) }
         }
         let refusals = SessionRefusals()
