@@ -202,8 +202,11 @@ fun personalCheck(userId: String, standing: com.hushos.app.data.families.MemberS
 enum class RoleKind { MANAGE, STOP, ORGANIZER, FINISH }
 data class RoleAsk(val groupId: String, val member: com.hushos.app.data.families.FamilyMemberRef, val kind: RoleKind)
 
-/* One waiting person's row: Let them in or Not now under way, its words, and an earlier Let them in kept for other keys. */
-data class WaitingRow(val busy: String? = null, val error: String? = null, val keptOther: Boolean = false)
+/*
+ * One waiting person's row: Let them in or Not now under way, its words, and an earlier Let them in kept for other keys, with
+ * the roles the dialog showed for the one it held back (`shown`), which Drop it and let them in is held to.
+ */
+data class WaitingRow(val busy: String? = null, val error: String? = null, val keptOther: Boolean = false, val shown: List<com.hushos.core.GroupRole>? = null)
 
 /*
  * The leave dialog's state, kept by the model so a rotation or a fold redraws it as it was: whose family, a request under
@@ -532,11 +535,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 is com.hushos.app.data.families.LetIn.Pending -> model.notice("Saved on this device. ${outcome.reason}", untilRead = false)
                 is com.hushos.app.data.families.LetIn.Refused -> waitingRows[key] = WaitingRow(error = outcome.words)
                 is com.hushos.app.data.families.LetIn.Changed -> model.accountChangedFor(outcome.change)
-                com.hushos.app.data.families.LetIn.KeptOther -> waitingRows[key] = WaitingRow(keptOther = true)
+                com.hushos.app.data.families.LetIn.KeptOther -> waitingRows[key] = WaitingRow(keptOther = true, shown = shown)
                 com.hushos.app.data.families.LetIn.Wiped -> refreshFamilies(force = true, session = s)
             }
         }
     }
+
+    /* Drop it and let them in: the kept one for their old keys goes, and they are let in with what the dialog showed, or not at all. */
+    fun dropAndLetIn(groupId: String, person: com.hushos.app.data.families.PendingPerson) =
+        letIn(groupId, person, dropKept = true, shown = waitingRow(groupId, person.userId).shown)
 
     /* A role change confirming, and the row whose change is under way. */
     var roleAsk by mutableStateOf<RoleAsk?>(null)
@@ -938,9 +945,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /*
      * A tapped "waiting to join" notice: Let them in opens for whoever it names once the family's waiting list is read (the
-     * page asks for it when it opens; one on screen already reads it again here).
+     * page asks for it when it opens; one on screen already reads it again here). Each notice starts afresh: what an earlier
+     * one asked for or opened goes with it, so it never answers for another person, or later.
      */
     fun openLetIn(groupId: String, waiting: String?) {
+        letInOpening = null
+        lettingIn = null
         // Never for a family this account isn't in (as route 2 lists it): nothing kept to open later.
         if (!noticeLanding(list, groupId).letIn) return
         letInOpening = LetInOpening(groupId.lowercase(), waiting?.lowercase())
@@ -949,7 +959,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         model.familyScope.launch { loadManaged(groupId, s) }
     }
 
-    /* The family's page found this account doesn't manage it: a notice's ask for it is let go of, never opened later. */
+    /* The family's page was left, or found this account doesn't manage it: a notice's ask for it is let go of, never opened later. */
     fun dropOpening(groupId: String) { if (letInOpening?.groupId == groupId.lowercase()) letInOpening = null }
 
     /* The waiting list just read answers a notice's ask once: their Let them in, or (gone meanwhile) the page as it is. */
@@ -1209,13 +1219,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /*
      * Whether the key change route 25 names in this family folder hasn't reached `folder` yet (the web's waitsForKeyChange):
      * nothing new is wrapped under its key until it has (FolderCapabilities' `waiting`). A folder the walk already re-keyed
-     * waits for nothing, though the walk goes on elsewhere in the family folder.
+     * waits for nothing, though the walk goes on elsewhere in the family folder. Judged on the row as this phone holds it
+     * now: a screen keeps the folder as it was opened, from before the walk reached it.
      */
     fun waiting(folder: Opened): Boolean {
         val groupId = folders.groupOfWorkspace(folder.node.workspaceId) ?: return false
+        val now = model.currentVault?.item(folder.node.workspaceId, folder.id) ?: folder
         val view = (states[groupId] as? FamilyState.Accepted)?.view ?: return false
         val rotation = view.areas.firstOrNull { it.workspaceId.equals(folder.node.workspaceId, ignoreCase = true) }?.rotation
-        return com.hushos.app.ui.drive.waitsForKeyChange(rotation?.targetEpoch, folder.node)
+        return com.hushos.app.ui.drive.waitsForKeyChange(rotation?.targetEpoch, now.node)
     }
 
     /* Whether `workspaceId` is a family folder this session knows of: a place a move may cross to from one's own files. */
@@ -1528,6 +1540,19 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     fun stillShown(rows: List<Opened>, own: String?): List<Opened> {
         val admitted = indexable().keys.map { it.lowercase() }.toSet()
         return rows.filter { row -> row.node.workspaceId.equals(own, ignoreCase = true) || row.node.workspaceId.lowercase() in admitted }
+    }
+
+    /*
+     * Recent as read, shown (`stillShown`, checked where it lands), and the family folders' rows in it judged: they carry
+     * their family's marks, as in the family folder itself, whichever read brought them (a load, or a redraw after a sync).
+     * Only while `from`, the vault they were read with, is the one in use: an answer that lands after a sign-out shows
+     * nothing of that account, to nobody or to the next one.
+     */
+    fun showRecents(loaded: com.hushos.app.data.vault.Recents, from: Vault) {
+        if (model.currentVault !== from) return
+        val own = from.ownWorkspaceId
+        model.updateState { it.copy(latest = stillShown(loaded.latest, own), recents = stillShown(loaded.rows, own)) }
+        judge(loaded.rows)
     }
 
     /*

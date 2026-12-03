@@ -250,8 +250,8 @@ extension OnFakeDrive {
             defer { phone.done() }
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
 
-            let mine = try await phone.vault.saveTags { registry in _ = try registry.add(name: "Beach") }
-            let theirs = try await phone.vault.saveTags(in: family.workspaceId) { registry in _ = try registry.add(name: "Beach") }
+            let mine = try await phone.vault.saveTags { registry in _ = try registry.add(name: "Beach") }.registry
+            let theirs = try await phone.vault.saveTags(in: family.workspaceId) { registry in _ = try registry.add(name: "Beach") }.registry
             #expect(mine.tags.count == 1 && theirs.tags.count == 1)
             #expect(mine.tags.first?.id != theirs.tags.first?.id)
             #expect(try await phone.vault.tags().registry.tags.map(\.id) == mine.tags.map(\.id))

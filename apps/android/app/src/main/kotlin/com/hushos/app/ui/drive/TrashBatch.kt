@@ -146,7 +146,7 @@ suspend fun trashMany(items: List<Opened>, steps: TrashSteps): TrashResult {
  * out. Every row that came back leaves the Trash list, which may be open under the notice.
  */
 fun afterUndo(folders: Map<String, List<Opened>>, trash: List<TrashItem>, back: List<Opened>): Pair<Map<String, List<Opened>>, List<TrashItem>> {
-    val byName = compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+    val byName = com.hushos.app.data.drive.NameOrder.rows
     val backIds = back.map { it.id }.toSet()
     val rows = folders.mapValues { (id, rows) ->
         val returning = back.filter { item -> item.node.parentId == id && rows.none { it.id == item.id } }

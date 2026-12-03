@@ -131,6 +131,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.hushos.app.data.drive.NameOrder
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.trust.SharedByMe
 import kotlinx.coroutines.launch
@@ -553,13 +554,16 @@ fun sortLabel(key: String) = when (key) { "modified" -> "Changed"; "size" -> "Si
  * Orders a folder's items by `key`; folders come first whichever key is chosen, as every drive does it.
  * Kind groups files by the core's kind order (fileKindRank: alphabetical by kind, Other last), then by name.
  * Reversed, the kinds go the other way and the names within each stay A to Z, as on the web; folders are one
- * kind, so a folder named "Shots.zip" stays with the folders. Each name is asked of the core once.
+ * kind, so a folder named "Shots.zip" stays with the folders. The core is asked once per type of file, not per file.
  */
 fun sortItems(items: List<Opened>, key: String, ascending: Boolean): List<Opened> {
-    val byName = compareBy(String.CASE_INSENSITIVE_ORDER) { it: Opened -> it.name }.thenBy { it.id }
+    val byName = NameOrder.byName
     if (key == "kind") {
         val byRank = compareBy<Pair<Opened, Int>> { it.second }
-        return items.map { it to if (it.isFolder) 0 else fileKindRank(it.name).toInt() }
+        // A file's kind goes by what follows the last dot of its name (fileKindRank), nothing for a name that starts with it.
+        val ranks = HashMap<String, Int>()
+        fun rank(name: String) = ranks.getOrPut(if (name.lastIndexOf('.') > 0) name.substringAfterLast('.') else "") { fileKindRank(name).toInt() }
+        return items.map { it to if (it.isFolder) 0 else rank(it.name) }
             .sortedWith(compareBy<Pair<Opened, Int>> { !it.first.isFolder }.then(if (ascending) byRank else byRank.reversed()).then(compareBy(byName) { it.first }))
             .map { it.first }
     }

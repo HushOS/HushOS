@@ -308,6 +308,7 @@ extension Auth {
             throw AuthError.message(AuthError.unreachable)
         }
         let parsed = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        SessionVerdicts.heard((response as? HTTPURLResponse)?.statusCode ?? 0, data, session)
         return SessionReply(status: (response as? HTTPURLResponse)?.statusCode ?? 0, text: String(data: data, encoding: .utf8) ?? "", body: parsed, session: session)
     }
 

@@ -440,4 +440,47 @@ class FamiliesModelRacesTest {
         assertFalse("the fork's rows came back", host.state.value.folders.containsKey(family.rootId))
         assertEquals("the fork's words were cleared", FamilyProblem.Words(FamilyWords.OPEN_AGAIN), model.problems[family.rootId])
     }
+
+    /*
+     * A redraw after a sync shows a family file in Recent that no listing ever judged: it gets its family's verdict, as from
+     * Recent's own load. Fails if rows put in Recent wait for some later check of the family for their mark.
+     */
+    @Test
+    fun rowsShownInRecentAreJudged() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        freshMirror()
+        val host = Host(vault())
+        val model = FamiliesModel(host)
+        runBlocking { model.refreshFamilies() }
+        val vault = host.vault!!
+        vault.buildCatalogue()
+        vault.indexAreas(mapOf(family.workspaceId to family.groupId))
+        val added = server.file(family.rootId, "Lease.pdf", "lease".toByteArray())
+        vault.indexAreas(mapOf(family.workspaceId to family.groupId))
+        model.showRecents(vault.recents(families = true), vault)
+        val row = host.state.value.recents.single { it.id == added }
+        eventually("Recent's family row was never judged") { model.verdict(row) != null }
+    }
+
+    /*
+     * Sam's key change reaches the subfolder this person has open: its row on screen is the one from when it was opened, the
+     * vault's is the re-keyed one its refresh read. New folder and the file tools are offered again. Fails if the folder is
+     * judged by the row it was opened with, and waits until it is left.
+     */
+    @Test
+    fun aFolderTheKeyChangeReachedStopsWaitingWhileItIsOpen() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val trips = server.folder(family.rootId, "Trips")
+        val host = Host(vault())
+        val model = FamiliesModel(host)
+        runBlocking { model.refreshFamilies() }
+        val open = host.vault!!.listChildren(family.rootId, family.workspaceId).single { it.id == trips }
+        assertFalse(model.waiting(open))
+        family.replaceKeys()
+        runBlocking { model.refreshFamilies(force = true) }
+        assertTrue("the change hasn't reached it", model.waiting(open))
+        server.rekeyedElsewhere(family.rootId, trips)
+        host.vault!!.listChildren(trips, family.workspaceId)
+        assertFalse("judged by the row it was opened with", model.waiting(open))
+    }
 }

@@ -38,7 +38,7 @@ public struct AccountStore: Sendable {
      * device does, the cost the web accepted too (docs/integrity-design.md, "Rollback marks"). */
     static let accountFiles = [
         "offline", "transfers", "share-staging", "state", "local/files-parents.json", "local/groups", "local/marks", "local/guard",
-        "local/drafts", "local/settings-marks.json", "local/settings-marks.json.lock", "local/identity-marks.json", "local/identity-marks.json.lock",
+        "local/drafts", SessionVerdicts.path, "local/settings-marks.json", "local/settings-marks.json.lock", "local/identity-marks.json", "local/identity-marks.json.lock",
     ]
 
     private var ownerFile: URL { root.appendingPathComponent("local/account-owner") }

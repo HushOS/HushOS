@@ -153,7 +153,8 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
     - The item's own parent still lists it, and the owner's feed never reaches this device.
 - In tabletop, `Sheet` bounds its content to the space below the fold, less what Material lays out around it (handle, bottom inset; `sheetContentMax`).
     - Never bound the sheet's own modifier: it sits ahead of Material's anchors and would open a full sheet at the top of the window.
-    - With the keyboard up the limit lifts (`sheetLimit`).
+    - Everywhere else `Sheet` bounds its content to the space below the status bar, and takes no top inset: Material's grows the sheet as it rises under the bar, its anchor moves with it, and no press lands. Device test: `SheetDeviceTest`.
+    - With the keyboard up the limit is the status bar again (`sheetLimit`).
 - Continuity across a configuration change:
     - sheet and dialog targets, typed passwords and links, and upload questions are `retain`ed (Compose runtime-retain: kept in memory, never written to the saved-state bundle);
     - ids and choices without names are `rememberSaveable`.
@@ -170,6 +171,8 @@ The same four tabs as iOS: Home, Files, Shared and Account.
     - Home's tags row and the tag manager group the lists by place ("My files", "<family> › <folder>"); same-named tags in two places stay two tags. Tests: `FamilyTagsTest`.
 - There are no type chips. Search's kind words (`data/drive/ItemKind.kt`, the web's split) find "photos", "videos", "documents" and "folders".
 - Files has search, tag filters and a floating add menu.
+- Names are listed as the phone's language sorts them, numbers by their value (`data/drive/NameOrder.kt`, ICU's numeric collation, as the web's), the one order every list of rows uses. Lists sort as they are drawn, so a row's collation key is made once, where the row is opened (`Opened.nameKey`), and `sortItems` asks the core for a kind once per type of file. 20,000 names in a debug build on a busy emulator: 100 to 500 ms for the keys, then about 5 ms for a list already in order and 20 to 55 ms by kind.
+- A selection is the picked rows the list shows, search hits included, each judged by its own place. What takes a folder whole (Copy, Move, Trash, Compress, Save a copy) leaves out what is picked inside it (`withoutInside`), and the Move picker keeps the rows it was opened for (`standing`), closing once none is left.
 - Long press opens the item sheet, whose first row is Select. The FAB also offers "Select items".
 - Selection shows a contextual bar for copy, cut, move and trash.
 - A paste bar shows while the clipboard holds items. It refuses a cross-drive paste.
@@ -187,7 +190,7 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 - A kept copy of this drive or a share goes only by `Vault.keptGone` (a trashed row, a tombstone, the server's 404) or once its whole kept folder lists without it (`leftFolder`); a family's by `forgetByFeed`. The workspace asked is the copy's own: an entry without one recorded is never judged by this drive's answer to a request.
 - A key change opens its item and the folders above it (`openChain`), never what is beside it, and goes past what it can't seal below (`rotateSubtree`, `walkFamilyFolder`): the rest get their keys and it ends as not finished.
 - Copies and moves of a folder do the rest and say what was left (`CopiedInPart`, `folderStayed`).
-- A move takes only the row its folder serves now, opened (`servedNow`, `list(served = true)`), never an older one held here: the server deletes the source. A source folder goes to the Trash only when every folder the last look finds was made at the destination (`onlyFolders`).
+- A move takes only the row its folder serves now, opened (`servedNow`, `list(served = true)`), never an older one held here: the server deletes the source. `moveOf` names that row's `changeSeq` too, so a file renamed or moved since is refused `stale` (`data.move`) and stays. Only an answer with `data.move` is about that file (`true`: it changed; `busy`: another upload of it runs); any other `stale` is the destination's key, looked up again once (`movingInto`). A source folder goes to the Trash only when every folder the last look finds was made at the destination (`onlyFolders`).
 - Tests: `DamagedItemTest`.
 
 ### Scan document
@@ -370,7 +373,7 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - Every read is held to its folder's family lifecycle (`Vault.viewerMark`, `viewerStands`, taken before the read): a read a forget or a route 25 proof overtook is refused in the family's words, and whenever any vault of the session records a proof or a forget (the app's, the Files app's, a job's: `FamilySessionState.revocations`, which the viewer listens to) `recheckViewer` closes the viewer if a page it read was (content a share opened never outlives the proof). Marks belong to one viewer (`Viewing.token`). A local copy is read only while `keptAdmits` admits it, and a page opened from On this phone only from its own admitted copy (`ViewerRead`). A navigation (a link, a notification, a shortcut) ends the viewer. A family's clear closes it by workspace (`ViewerPages.inWorkspaces`). Tests: `ViewerMarksTest`.
 - On this phone opens kept images and PDFs in the viewer too (`showKeptViewer`), paging the loose kept files from their copies, with or without a row of the tree. Open with and Send a copy hand on the kept copy under the name and type it was kept with (`KeptCopy`), offline too; More only for a tree row of that same version.
 - Images decode to at most 4096 pixels on their longest side, pinch and double-tap to zoom (up to five times) and pan while zoomed, never past the fitted picture's edge (`ViewerPages.panLimit`); the pager doesn't move while the picture on screen is zoomed in. An animated GIF or WebP plays (`AnimatedImageDrawable`, no zoom). PDFs are `ArchiveScreen`'s `PdfView` over a memfd (no zoom).
-- The bar: Send a copy, Open with (the decrypted copy as before; the viewer closes first) and More, the file's item sheet (`ItemActions`, Info as a sheet), its targets retained. Notices show over the viewer. A file trashed or moved (a loaded listing that showed it no longer does) leaves the pages; a listing older than the row it was opened from removes nothing, a listing's row replaces a page only when it isn't older (`freshest`), and the pager stays on its file by workspace and node, across a rotation or an unfold too (`ViewerPages.reconcile`, the anchor retained). Tests: `ViewerPagesTest`.
+- The bar: Send a copy, Open with (the decrypted copy as before; the viewer closes first) and More, the file's item sheet (`ItemActions`, Info as a sheet), its targets retained. Notices show over the viewer. A file trashed or moved (a loaded listing that showed it no longer does) leaves the pages; a listing older than the row it was opened from removes nothing, a listing's row replaces a page only when it isn't older (`freshest`) and, for a page from On this phone, only while it is the version kept; a page whose file the server said is gone (`isGone`) leaves without any listing; and the pager stays on its file by workspace and node, across a rotation or an unfold too (`ViewerPages.reconcile`, the anchor retained). Tests: `ViewerPagesTest`.
 
 ### Markdown viewer
 
@@ -463,7 +466,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - Family folders are in search and Home's Recent through `data/drive/AreaIndex.kt`, one index per family folder:
     - built from the folder's whole change feed, every row opened through the family's ledger (`Vault.open`), after the own catalogue is ready and the families pass ran (`DriveViewModel.indexFamilies`), and pulled again after every own sync;
     - in memory only: the mirror keeps one workspace (a build clears any other);
-    - a row that doesn't open yet (its folder not held) waits in `pending` and is tried again, parents first, with every pull;
+    - a row that doesn't open yet (its folder not held) waits in `pending` and is tried again, parents first, with every pull; one that opens counts as a change on a feed that brought nothing, and a row already shown whose newer copy waits is left out until it opens;
     - a `resync` rebuilds it, and a row the old index held that the whole feed no longer names (changed at or before its cursor) is marked gone;
     - search leaves an indexed folder's cached listings out (`searchableRows`' `indexed`), and `FamiliesModel.rejudge` judges Recent's rows and Search's hits (`showing`) again too;
     - only the openable folders of families accepted now, or still shown after no answer (`FamiliesModel.indexable`);
@@ -509,7 +512,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 ### Telling Files about changes
 
 - Files keeps a folder's listing until that folder's children URI is notified.
-- Every `Vault` write, and every `Vault.sync` that touched something, notifies the folders it changed through `FilesRoots.foldersChanged`.
+- Every `Vault` write, and every `Vault.sync` that touched something, notifies the folders it changed through `FilesRoots.foldersChanged`. A folder deleted for good is told with every folder inside it: the feed names those only later.
     - The top folder is notified by both `root` and its node id.
 - A new write path that bypasses `Vault` must do the same.
 
@@ -690,7 +693,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
 - Writing it: a write is moved over the old ledger whole. A refused move fails the write and leaves the old one as it was.
 - A reservation has a record from the moment `begin` returns until it is definitely settled. Settled means:
     - a completion that succeeded;
-    - an abort answered as releasing it (200) or as completed (409 "already finished");
+    - an abort answered as releasing it (200) or as completed (409 "already finished"), asked for at once when a part or the completion is refused, a 403 or 404 for access that ended included (the room is the folder owner's), never for a family manager's pause (`held`): the parts stay, and a queued job or a move asks again every 30 s for 20 minutes (`UploadFinish`);
     - a 404 or 403, once the record's expiry and a 2-hour grace have passed.
 - `DriveApi.abortUpload` maps the server's answers (`packages/drive/src/server.ts` over `packages/db/src/drive.ts` `abortUpload`):
     - A 404 or 403 is `GONE`, not released: `requireUploadAccess` answers them before the upload is looked at when this account lost the workspace.
@@ -1209,7 +1212,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - Not offered: Save a copy, Report.
     - A copy pasted across a family folder's edge says `COPY_STAYS` in the paste bar; only Move crosses.
     - Shared keeps Android's answers: Versions for an editor only.
-    - Move starts at the family's top folder. All places lists Files and every family folder that takes the items (`FamiliesModel.writableTops`, then `FolderCapabilities`: files where it takes uploads, folders where it takes a new folder); a share is offered only to items already in it, and items in a share never leave it.
+    - Move starts at the family's top folder, and asks the folder chosen itself (`takesMoved`). All places lists Files and every family folder that takes the items (`FamiliesModel.writableTops`, then `FolderCapabilities`: files where it takes uploads, folders where it takes a new folder); a share is offered only to items already in it, and items in a share never leave it.
 - The lists outside the folder screen read the same: Home and search through `ItemActions` (a family file there offers what its folder does, written through the family's gate), the Trash's Restore and Delete forever by `restore` (below), and Shared's received sheet by `ListCapabilities.of(place, top = true)` (an editor's top item is renamed, coloured and has its versions; never moved, copied or trashed from there). Renaming or colouring a share's top refreshes Shared, not its owner's folder (`DriveViewModel.isShareTop`).
 - The Trash is one screen for My files and the family folders (`TrashScreen`, `TrashPlace` in `ui/drive/TrashPlace.kt`, as iOS's and the web's); a segmented control picks, only for someone in a family.
     - `DriveState.trashes` holds each place's rows and what is under way in it. The family's goes with the family (`FamiliesModel.clear`), and the state with the session.
@@ -1396,7 +1399,7 @@ Follows the web's `walks.ts` and runRotation's family case. Code: `data/families
 - The core does not check `expectedRevision` against its chain, so the head check is the only guard.
 - The core lets in over a first-seen pin (see `crates/hushos-core/AGENTS.md`).
 - Route 16 rows whose served identity or invitation doesn't read whole fail the list. Route 3 without a head refuses staging.
-- `letIn(shown =)`: the roles the dialog said. A newly staged admission is read back before the outbox's first write (`stageCall(vet =)`, `stagedRoles`: the body's `roster.statement` through `rosterParse`, the newcomer's entry); other roles than shown are never written (so no stop or resume can send them) and say "What {first}’s invitation gives has changed. Open Let them in again." (`invitationChanged`). A kept entry sent again goes as signed.
+- `letIn(shown =)`: the roles the dialog said. A newly staged admission is read back before the outbox's first write (`stageCall(vet =)`, `stagedRoles`: the body's `roster.statement` through `rosterParse`, the newcomer's entry); other roles than shown are never written (so no stop or resume can send them) and say "What {first}’s invitation gives has changed. Open Let them in again." (`invitationChanged`). A kept entry goes again as signed, unless the very body gives other roles than `shown`: then it is withheld, on disk before anything is asked of the server (`FamilyOutbox.withhold`), never sent by anyone, a resume included, and dropped once the server says it never landed (`settleWithheld`); one is signed for what was shown. Drop it and let them in is held to the roles the dialog showed (`WaitingRow.shown`).
 - What the invitation gives, for the dialog: `FamilySync.invitedRoles` (the core's `invited_roles` over route 6's inviter key). A statement served that doesn't verify is logged (`Log.w`, `HushOSFamilies`) and gives none; the person is never alarmed.
 - Tests: `FamilyManageTest.aSignedInvitationToManageAdmitsAManagerWithTheFamilysKey`, `anInvitationThatDoesntCheckOutAdmitsAPlainMember`, `anInvitationAdmittedAtItsExpiryAdmitsAPlainMember` (`FamilyFixture.phone(now =)` sets the clock), `anAdmissionGivingOtherRolesThanShownIsNeverSent`, `theClockIsReadWhenTheAdmissionIsStaged`.
 - A kept admission for keys the account has since replaced is `OtherKeys`: held, never sent. Let them in offers to drop it (`dropKeptAdmission`).

@@ -172,6 +172,31 @@ fun placeOf(model: DriveViewModel, state: DriveState, item: Opened, inside: Bool
     return FolderPlace.Shared(receivedVia(model, state, item)?.share?.role == "editor", besideIt)
 }
 
+/*
+ * Whether Move may put items into the folder `place` is: where files may be added, and, for folders from another drive (made
+ * anew there, under its key), where a new folder may be. Asked of the very folder chosen, which may wait for a key change or
+ * be a viewer's where its top folder doesn't or isn't.
+ */
+fun takesMoved(place: FolderPlace, across: Boolean, folders: Boolean): Boolean =
+    FolderCapabilities.of(place).let { if (across && folders) it.newFolder else it.add }
+
+/*
+ * What a selection is for an action that takes a folder with all it holds (Copy, Move, Move to Trash, Compress, Save a copy):
+ * something inside a folder that is picked too goes with it, never a second time or out of it. A search shows both.
+ */
+fun withoutInside(items: List<Opened>, parentOf: (Opened) -> Opened?): List<Opened> {
+    fun key(item: Opened) = item.node.workspaceId.lowercase() to item.id
+    val folders = items.filter { it.isFolder }.mapTo(HashSet(), ::key)
+    if (folders.isEmpty() || items.size == 1) return items
+    return items.filter { item -> generateSequence(parentOf(item), parentOf).take(256).none { key(it) in folders } }
+}
+
+/*
+ * What an action on `asked` (the rows a sheet was opened for) takes now: each row as this phone holds it since, without the
+ * ones that went. A list redrawn behind the sheet changes neither: a hit renamed elsewhere is still the one picked.
+ */
+fun standing(asked: List<Opened>, gone: (Opened) -> Boolean, now: (Opened) -> Opened?): List<Opened> = asked.filterNot(gone).map { now(it) ?: it }
+
 /* What the folder screen offers for `item`. */
 fun capabilitiesOf(model: DriveViewModel, state: DriveState, item: Opened, inside: Boolean = false): FolderCapabilities =
     FolderCapabilities.of(placeOf(model, state, item, inside))

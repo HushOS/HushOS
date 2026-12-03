@@ -20,7 +20,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
      */
     private let gate = FilesGate<Vault>(
         owner: { FilesDomainOwner.shared.read() },
-        session: { SharedKeychain.session },
+        session: { SharedKeychain.sessionInUse },
         changed: { owner in
             TemporaryCopies.claim(owner)
             // Someone is signed in again (from the Files sheet or the app): the next refusal may ask again.
@@ -42,7 +42,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     private lazy var familyGate: FilesGate<FamilyFilesSource>? = family.map { groupId in
         FilesGate<FamilyFilesSource>(
             owner: { (try? FamilyDomainRecords.shared.read())?[groupId]?.owner },
-            session: { SharedKeychain.session },
+            session: { SharedKeychain.sessionInUse },
             changed: { owner in
                 TemporaryCopies.claim(owner)
                 if owner != nil { SignInPrompt.reset() }

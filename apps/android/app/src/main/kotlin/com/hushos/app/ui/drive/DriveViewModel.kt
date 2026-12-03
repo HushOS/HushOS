@@ -1503,9 +1503,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val plain = families.relist(folderIds)
         val fresh = withContext(Dispatchers.IO) { plain.mapNotNull { id -> runCatching { id to vault.list(id) }.getOrNull() } }
         val loaded = withContext(Dispatchers.IO) { runCatching { vault.recents(families = true) }.getOrNull() }
-        val own = vault.ownWorkspaceId
-        _state.update { s -> fresh.fold(s) { now, (id, listed) -> now.with(id, listed) }.copy(
-            recents = loaded?.rows?.let { families.stillShown(it, own) } ?: s.recents, latest = loaded?.latest?.let { families.stillShown(it, own) } ?: s.latest) }
+        // Signed out meanwhile: nothing of that account's folders is drawn any more.
+        if (this.vault !== vault) return
+        _state.update { s -> fresh.fold(s) { now, (id, listed) -> now.with(id, listed) } }
+        loaded?.let { families.showRecents(it, vault) }
     }
 
     fun refresh(folderId: String, pulled: Boolean = false) = viewModelScope.launch {
@@ -1518,12 +1519,16 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             return@launch
         }
         _state.update { it.copy(loading = it.loading + folderId, failedFolders = it.failedFolders - folderId) }
+        val from = vault
         sync()
         // A pull also looks at kept folders now, shared ones included, rather than at the next tick.
         if (pulled) refreshKeptFolders(withShares = true)
         // A failure is the folder's own state (Try again), not an alert; offline has its own line.
         var failed: String? = null
-        io({ failed = it }) { it.list(folderId) }?.let { listed -> _state.update { it.with(folderId, listed) } }
+        val listed = io({ failed = it }) { it.list(folderId) }
+        // Signed out meanwhile: nothing of that account's folder is drawn any more.
+        if (vault !== from) return@launch
+        if (listed != null) _state.update { it.with(folderId, listed) }
         _state.update {
             val shown = it.folders.containsKey(folderId)
             it.copy(
@@ -2039,12 +2044,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Home's Recent, a recent folder standing in for what it holds (`collapseRecents`), and the newest changes for search. */
     private suspend fun loadRecents() {
-        io { vault -> vault.recents(families = true) to vault.ownWorkspaceId }?.let { (loaded, own) ->
-            // Read off the main thread: a family cleared meanwhile keeps its rows out (`stillShown`, checked where they land).
-            _state.update { it.copy(latest = families.stillShown(loaded.latest, own), recents = families.stillShown(loaded.rows, own)) }
-            // A family folder's rows carry its family's marks, as in the family folder itself.
-            families.judge(loaded.rows)
-        }
+        val from = vault ?: return
+        // Read off the main thread: a family cleared or an account signed out meanwhile keeps its rows out (FamiliesModel.showRecents).
+        ioOn(from) { it.recents(families = true) }?.let { families.showRecents(it, from) }
     }
 
     private fun updateTrash(place: TrashPlace, change: (TrashState) -> TrashState) =
@@ -2135,7 +2137,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
             found.values.toList()
         }.orEmpty().takeIf { vault === began && began.familyEpoch(ws) == epoch }.orEmpty()
-            .sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+            .sortedWith(com.hushos.app.data.drive.NameOrder.rows)
     }
 
     /* The items a tag names, as far as this session can name them. */
@@ -2143,7 +2145,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val ids = state.value.tags.nodesWith(tagId)
         val known = state.value.everything.associateBy { it.id }
         return io { vault -> ids.mapNotNull { id -> known[id] ?: runCatching { vault.resolve(id) }.getOrNull() } }.orEmpty()
-            .sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+            .sortedWith(com.hushos.app.data.drive.NameOrder.rows)
     }
 
     fun refreshShares() = viewModelScope.launch {
@@ -2839,7 +2841,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     private suspend fun settle(folders: Set<String>, restored: Boolean = false) {
         sync(quiet = true, restored = restored)
-        for (folder in families.relist(folders)) quietly { it.list(folder) }?.let { listed -> _state.update { it.with(folder, listed) } }
+        val from = vault
+        for (folder in families.relist(folders)) quietly { it.list(folder) }?.let { listed -> if (vault === from) _state.update { it.with(folder, listed) } }
         context.contentResolver.notifyChange(android.provider.DocumentsContract.buildRootsUri("${context.packageName}.documents"), null)
         if (Offline.folders(context).any { it.shareRoot != null }) refreshKeptFolders(withShares = true)
     }
@@ -2927,15 +2930,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun showKeptViewer(entry: Offline.Entry, among: List<Offline.Entry>): Boolean {
         val vault = vault ?: return false
         // The tree's row only when it is the version kept; otherwise the record's own name and type, as the copy is.
-        fun row(e: Offline.Entry): Opened = e.workspaceId?.let { vault.item(it, e.id) }?.takeIf { it.node.currentVersion?.id == e.versionId }
+        fun row(e: Offline.Entry): Opened = e.workspaceId?.let { vault.item(it, e.id) }?.takeIf { it.node.currentVersion?.id == e.versionId && !isGone(it) }
             ?: com.hushos.app.ui.viewers.ViewerPages.keptRow(e.id, e.workspaceId, e.name, e.mime, e.size)
-        val rows = among.map { it to row(it) }
-        val opened = rows.firstOrNull { it.first.id == entry.id }?.second ?: row(entry)
+        val opened = row(entry)
+        if (com.hushos.app.ui.viewers.ViewerPages.kindOf(opened) == null) return false
+        val rows = among.map { if (it == entry) it to opened else it to row(it) }
         val viewing = com.hushos.app.ui.viewers.ViewerPages.of(opened, rows.map { it.second }) ?: return false
-        val keys = rows.map { (_, r) -> com.hushos.app.ui.viewers.ViewerPages.key(r) }.toSet() + com.hushos.app.ui.viewers.ViewerPages.key(opened)
-        // Only what is still kept and still admitted here; the rest of the pages are refused before anything is read.
-        val kept = (rows + (entry to opened)).filter { (e, _) -> vault.keptAdmits(e.workspaceId, e.id) }
-            .associate { (e, r) -> com.hushos.app.ui.viewers.ViewerPages.key(r) to com.hushos.app.ui.viewers.KeptCopy(Offline.file(context, e), e.name, e.mime) }
+        val keys = viewing.pages.map(com.hushos.app.ui.viewers.ViewerPages::key).toSet()
+        // The pages still admitted here; the rest are refused before anything is read. A page looks for its copy on disk when
+        // it needs it, never all of them at the tap.
+        val kept = (rows + (entry to opened)).filter { (e, r) -> com.hushos.app.ui.viewers.ViewerPages.key(r) in keys && vault.keptAdmits(e.workspaceId, e.id) }
+            .associate { (e, r) -> com.hushos.app.ui.viewers.ViewerPages.key(r) to com.hushos.app.ui.viewers.KeptCopy(e.name, e.mime) { Offline.file(context, e) } }
         _state.update { it.copy(viewing = viewing.copy(fromKept = keys, kept = kept)) }
         return true
     }
@@ -3981,7 +3986,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Who a report lets look: the HushOS team on hushos.com, or the people who run a self-hosted server. */
     fun reportsGoTo(state: DriveState): String = if (state.origin.removePrefix("https://").removePrefix("www.").startsWith("hushos.com")) "the HushOS team" else "the people who run this server"
 
-    suspend fun versions(item: Opened): List<VersionListView> = io { it.versions(item.id) } ?: emptyList()
+    suspend fun versions(item: Opened): List<VersionListView> = io { it.versions(item) } ?: emptyList()
 
     /* Each version's size, from its sealed envelope; a version that will not open here is left out. */
     suspend fun versionSizes(item: Opened, versions: List<VersionListView>): Map<String, Long> = quietly { vault ->
@@ -4310,6 +4315,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Whether the server said this workspace's node `id` is gone since this device last held it. */
     fun removed(workspaceId: String, id: String): Boolean = vault?.removed(workspaceId, id) == true
+
+    /* Whether this file or folder is in the Trash or gone, or a folder above it is: as the server said, or as its row stands here since. */
+    fun isGone(item: Opened): Boolean = item.node.workspaceId.let { ws -> removed(ws, item.id) || (holds(item.id, ws) && liveItem(item.id, ws) == null) }
 
     /*
      * Whether a row of `workspaceId` can no longer be reached: not this account's own workspace, and not among the

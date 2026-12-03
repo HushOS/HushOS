@@ -122,6 +122,26 @@ class FilesChangesTest {
     }
 
     /*
+     * Files has A › Sub › Deep open when A is deleted for good elsewhere: the feed names A alone until the server's purge job
+     * names the rest, so the sync tells the folders inside it too. Fails if only A and the folder it was in are told, and Files
+     * goes on showing what was in Sub.
+     */
+    @Test
+    fun aFolderDeletedForGoodTellsTheFoldersInsideIt() {
+        val sub = server.folder(a, "Sub")
+        val deep = server.folder(sub, "Deep")
+        server.file(deep, "d.txt", ByteArray(8))
+        val provider = vault()
+        provider.buildCatalogue()
+        server.bury(a)
+        val told = notified { provider.sync() }
+        assertTrue("the folder it was in", children(FilesRoots.ROOT_DOCUMENT) in told)
+        assertTrue("a folder in it", children(sub) in told)
+        assertTrue("a folder further in", children(deep) in told)
+        assertFalse("a folder elsewhere", children(b) in told)
+    }
+
+    /*
      * The provider fell behind and the server has dropped tombstones since: its pull starts over, clearing the shared
      * mirror, and the connection drops after the first page. The app was current; its next sync must not move the
      * mirror's cursor past rows the refill never restored, or every later cold build leaves those files out for good.

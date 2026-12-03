@@ -55,6 +55,128 @@ extension OfflineStore {
         Offline.forgetAll()
     }
 
+    /* A file with a version, in a drive whose id is one as a server gives them. */
+    private func file(_ id: String, _ version: String, drive: String, name: String) -> Opened {
+        let node = NodeView(id: id, workspaceId: drive, parentId: "p", kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "", metadataVersion: 1, metadataEnvelope: "",
+                            currentVersion: VersionView(id: version, objectId: "o", contentKeyEnvelope: "", status: "ready", contentSuite: 1, chunkCount: 1, contentNonce: "",
+                                                        plaintextSize: "3", ciphertextSize: "3", readyAt: nil), trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+        return Opened(node: node, metadata: NodeMetadata(name: name, mime: nil, size: 3, modified: nil, attributes: [:]), nodeKey: nil)
+    }
+
+    /* Kept as a finished download is: moved into place, then recorded. */
+    private func keep(_ item: Opened, _ words: String) throws {
+        let partial = try #require(Offline.home).appendingPathComponent("partial-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(words.utf8).write(to: partial)
+        try Offline.place(partial, at: try #require(Offline.file(for: item)))
+        #expect(Offline.remember(item))
+    }
+
+    private func kept(_ item: Opened) throws -> String? { try Offline.localCopy(of: item).map { try String(contentsOf: $0, encoding: .utf8) } }
+
+    /*
+     * An own file and a share's file the server gave the same id, both kept: two copies, each its own, and one removed leaves
+     * the other. Fails if they are kept in one folder by id alone: keeping the share's deleted the own file's copy, as
+     * an older version of it.
+     */
+    @Test func anOwnFileAndAShareOfTheSameIdAreKeptBesideEachOther() throws {
+        try Offline.$home.withValue(FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)) {
+            let id = UUID().uuidString.lowercased()
+            let mine = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Tax.pdf")
+            let theirs = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Trip.pdf")
+            try keep(mine, "mine")
+            try keep(theirs, "theirs")
+            #expect(try kept(mine) == "mine" && kept(theirs) == "theirs")
+            Offline.forget(Offline.KeptID(theirs, family: nil))
+            #expect(try kept(mine) == "mine" && kept(theirs) == nil)
+            Offline.forget(Offline.KeptID(mine, family: nil))
+            #expect(try kept(mine) == nil && Offline.entries().isEmpty)
+        }
+    }
+
+    /*
+     * A copy an earlier version kept, in the folder named by its id alone, still opens where it is, and its next version goes
+     * there too; a share's file of that id is kept beside it, and once removed nothing of it is left. Fails if an update
+     * looks for it elsewhere (On this phone empty until it is all fetched again, and the old plaintext left for good).
+     */
+    @Test func whatAnEarlierVersionKeptStaysWhereItIs() throws {
+        try Offline.$home.withValue(FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)) {
+            let (id, drive) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+            let first = file(id, UUID().uuidString.lowercased(), drive: drive, name: "Tax.pdf")
+            let version = try #require(first.node.currentVersion?.id)
+            let before = Offline.root().appendingPathComponent(id, isDirectory: true)
+            let old = before.appendingPathComponent(version, isDirectory: true).appendingPathComponent("Tax.pdf")
+            try FileManager.default.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("old".utf8).write(to: old)
+            // As that version wrote its list: no mark of where.
+            try Offline.write([JSONDecoder().decode(Offline.Entry.self, from: Data(#"{"id":"\#(id)","name":"Tax.pdf","versionId":"\#(version)","keptAt":"2026-12-01T00:00:00Z","workspaceId":"\#(drive)"}"#.utf8))])
+            #expect(try kept(first) == "old")
+            #expect(Offline.entries().map { Offline.file(for: $0).standardizedFileURL } == [old.standardizedFileURL])
+
+            let next = file(id, UUID().uuidString.lowercased(), drive: drive, name: "Tax.pdf")
+            try keep(next, "new")
+            #expect(try kept(next) == "new" && Offline.file(for: next)?.path.hasPrefix(before.path) == true)
+            let theirs = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Trip.pdf")
+            try keep(theirs, "theirs")
+            #expect(try kept(next) == "new" && kept(theirs) == "theirs")
+            Offline.forget(Offline.KeptID(next, family: nil))
+            #expect(!FileManager.default.fileExists(atPath: before.path))
+            #expect(try kept(theirs) == "theirs")
+        }
+    }
+
+    /*
+     * Two files an earlier version kept in one folder by one id: separated before anything is put there, each into its own drive's
+     * folder, so bringing one up to date leaves the other, and the copy the other had already replaced is missing, to be
+     * fetched again. Nothing else that was kept moves. Fails if they go on sharing the folder (each refresh deleted the other's).
+     */
+    @Test(arguments: [true, false]) func twoOldCopiesOfOneIdAreSeparatedAndNothingElseMoves(bothHere: Bool) throws {
+        try Offline.$home.withValue(FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)) {
+            let id = UUID().uuidString.lowercased()
+            let mine = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Tax.pdf")
+            let theirs = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Trip.pdf")
+            let alone = file(UUID().uuidString.lowercased(), UUID().uuidString.lowercased(), drive: mine.node.workspaceId, name: "Plan.pdf")
+            // As that version left them.
+            for (item, here) in [(mine, true), (theirs, bothHere), (alone, true)] {
+                let place = try #require(Offline.file(for: item, byDrive: false))
+                #expect(Offline.remember(item, byDrive: false))
+                guard here else { continue }
+                try FileManager.default.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(item.name.utf8).write(to: place)
+            }
+            Offline.separate()
+            #expect(try kept(mine) == "Tax.pdf" && kept(theirs) == (bothHere ? "Trip.pdf" : nil))
+            #expect(Offline.localCopy(of: alone) == Offline.file(for: alone, byDrive: false))
+            #expect(!FileManager.default.fileExists(atPath: Offline.root().appendingPathComponent(id).path))
+            #expect(Offline.entries().count == 3)
+            // Each brought up to date by itself.
+            let next = file(id, UUID().uuidString.lowercased(), drive: theirs.node.workspaceId, name: "Trip.pdf")
+            try keep(next, "newer")
+            #expect(try kept(next) == "newer" && kept(mine) == "Tax.pdf")
+        }
+    }
+
+    /*
+     * An own file and a share's of one id, both kept and both open here: On this phone has a row for each, and each opens its own.
+     * Fails if a kept file is looked up by its id alone (both rows showed, opened and acted on the own one).
+     */
+    @Test func eachKeptFileIsItsOwnDrivesRow() async throws {
+        let session = SharedKeychain.Session(origin: "https://drive.test", token: "t", userId: UUID().uuidString.lowercased())
+        let vault = Vault(api: DriveAPI(session: session), session: session)
+        let id = UUID().uuidString.lowercased()
+        let mine = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Tax.pdf")
+        let theirs = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Trip.pdf")
+        for item in [mine, theirs] { _ = try await vault.adopt(item.node, nodeKey: try randomBytes(length: 32), metadata: item.metadata, in: item.node.workspaceId) }
+        let (first, second) = (Offline.KeptID(mine, family: nil), Offline.KeptID(theirs, family: nil))
+        #expect(first != second)
+        #expect(await vault.row(of: first)?.name == "Tax.pdf")
+        #expect(await vault.row(of: second)?.name == "Trip.pdf")
+        // Not open here: its own copy is all there is, never the other's row.
+        #expect(await vault.row(of: Offline.KeptID(id: id, workspaceId: UUID().uuidString)) == nil)
+        // Nor a family's, for something kept from a share.
+        #expect(await vault.row(of: Offline.KeptID(id: id, workspaceId: mine.node.workspaceId, family: UUID().uuidString)) == nil)
+    }
+
     @Test func removingTheFolderForgetsItsFailures() {
         Offline.forgetAll()
         Offline.rememberFolder(opened("k", folder: true))

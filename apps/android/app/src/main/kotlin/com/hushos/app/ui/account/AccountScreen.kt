@@ -168,7 +168,7 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
                 val families = model.families
                 if (families.list == null) families.refreshFamilies()
                 val landing = com.hushos.app.ui.families.noticeLanding(families.list, opening.groupId)
-                if (landing.letIn) families.openLetIn(opening.groupId, opening.waiting)
+                families.openLetIn(opening.groupId, opening.waiting)
                 page = Page.MAIN
                 landing.groupId?.let { group -> familyRoute = FamilyRoute.Page(group).save() }
             }
@@ -210,7 +210,12 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
         Page.MAIN -> {}
     }
     when (val route = FamilyRoute.of(familyRoute)) {
-        is FamilyRoute.Page -> { FamilyPage(model, route.groupId, openFolder = { familyRoute = FamilyRoute.Folder(route.groupId, it.id, it.workspaceId).save() }) { familyRoute = null }; return }
+        is FamilyRoute.Page -> {
+            // Left before a notice's Let them in could open (its list not read): it doesn't open on a later visit.
+            val leave = { to: String? -> model.families.dropOpening(route.groupId); familyRoute = to }
+            FamilyPage(model, route.groupId, openFolder = { leave(FamilyRoute.Folder(route.groupId, it.id, it.workspaceId).save()) }) { leave(null) }
+            return
+        }
         is FamilyRoute.Folder -> { FamilyFolderScreen(model, state, route.groupId, route.rootId, route.workspaceId) { familyRoute = FamilyRoute.Page(route.groupId).save() }; return }
         null -> {}
     }

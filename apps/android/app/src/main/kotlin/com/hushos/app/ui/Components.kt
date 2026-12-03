@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -295,15 +297,18 @@ fun Sheet(onDismissRequest: () -> Unit, full: Boolean = false, secure: Boolean =
     // Standing half open on a horizontal hinge, the whole sheet (handle, content and the navigation bar's
     // inset) keeps below the fold and opens there at once; with the keyboard up it may rise above it.
     val belowFold = LocalFrame.current.sheetMaxDp
-    val limit = sheetLimit(belowFold, keyboard.value)
+    // No sheet goes under the status bar. Material would let it, and pads its top by as much of the bar as it covers: a sheet
+    // that reaches in there then grows as it rises, its resting place moves up with it, and it never comes to rest, so every
+    // press only catches it and no row does anything.
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val limit = sheetLimit(belowFold, keyboard.value, windowDp().second - with(density) { WindowInsets.safeDrawing.getTop(this).toDp().value })
     // The sheet's own height and its content's, as laid out: what Material adds around the content (the drag
     // handle, the navigation bar's or the keyboard's inset) is the difference, whatever it is on this device.
     // Only measured: a height limit on the sheet itself would reach Material's anchors, which then place a
     // sheet that fills it at the top of the window, above the fold.
-    val density = androidx.compose.ui.platform.LocalDensity.current
     var sheetPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var contentPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    val contentMax = limit?.let { sheetContentMax(it, with(density) { sheetPx.toDp().value }, with(density) { contentPx.toDp().value }) }
+    val contentMax = sheetContentMax(limit, with(density) { sheetPx.toDp().value }, with(density) { contentPx.toDp().value })
     // `full`: a sheet with its own header and long content opens at full height, not half way.
     val holding = androidx.compose.runtime.rememberUpdatedState(stayOpen)
     val sheetState = androidx.compose.material3.rememberModalBottomSheetState(
@@ -315,6 +320,7 @@ fun Sheet(onDismissRequest: () -> Unit, full: Boolean = false, secure: Boolean =
         // Dark: a deeper backdrop, so a field behind the sheet's top never reads as a second sheet (owner, 2026-11-01).
         scrimColor = if (alpine.dark) androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.6f) else androidx.compose.material3.BottomSheetDefaults.ScrimColor,
         modifier = Modifier.onSizeChanged { sheetPx = it.height },
+        contentWindowInsets = { androidx.compose.material3.BottomSheetDefaults.modalWindowInsets.only(androidx.compose.foundation.layout.WindowInsetsSides.Bottom) },
         // `secure`: a sheet is a window of its own, which `SecureWindow` on the page behind does not reach. One that
         // shows or takes a secret keeps itself out of screenshots, recordings and the recents preview.
         properties = if (secure) androidx.compose.material3.ModalBottomSheetProperties(securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn)
@@ -323,8 +329,8 @@ fun Sheet(onDismissRequest: () -> Unit, full: Boolean = false, secure: Boolean =
         val open = WindowInsets.isImeVisible
         androidx.compose.runtime.SideEffect { keyboard.value = open }
         val notice = LocalNotice.current
-        // Bounded, the content takes what is left below the fold and scrolls in its own list, as every long sheet does.
-        Box((if (contentMax != null) Modifier.heightIn(max = contentMax.dp) else Modifier).onSizeChanged { contentPx = it.height }) {
+        // Bounded, the content takes what is left below the fold (or the status bar) and scrolls in its own list, as every long sheet does.
+        Box(Modifier.heightIn(max = contentMax.dp).onSizeChanged { contentPx = it.height }) {
             MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(surface = alpine.surface)) {
                 Column { content() }
             }

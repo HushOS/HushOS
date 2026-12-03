@@ -374,7 +374,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
     // A removal of them kept unanswered (a lock, a kill, no answer) goes first: never a second one signed beside it.
     for (kept in outbox.list(this.userId, groupId)) {
         when (val end = sendKept(summary, kept, only = ChainRoute.Remove(userId, emptyList()), names = named)) {
-            CallEnd.Other, CallEnd.Stale -> {}
+            CallEnd.Other, CallEnd.Withheld, CallEnd.Stale -> {}
             // Their kept removal landed (its intent retired as it did): done, whatever the family became since.
             CallEnd.Landed -> {
                 val (view, stop) = syncedView(summary)
@@ -521,7 +521,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
             CallEnd.Landed -> return RemovalEnd.Removed
             is CallEnd.Pending -> return RemovalEnd.Pending(keptForLater(family))
             CallEnd.Wiped -> return RemovalEnd.Wiped
-            CallEnd.OtherKeys, CallEnd.Other -> return RemovalEnd.Failed("Nothing was changed.")
+            CallEnd.OtherKeys, CallEnd.Other, CallEnd.Withheld -> return RemovalEnd.Failed("Nothing was changed.")
             // Another manager's change landed first: built again over it.
             CallEnd.Stale -> {}
             is CallEnd.Refused -> when (call.code) {
@@ -682,7 +682,7 @@ private fun folderEnd(end: CallEnd, family: String): FolderEnd? = when (end) {
     is CallEnd.Refused -> FolderEnd.Refused(end.words)
     CallEnd.Wiped -> FolderEnd.Wiped
     CallEnd.Stale -> FolderEnd.Refused("$family changed while you were working on it. Try again.")
-    CallEnd.OtherKeys, CallEnd.Other -> FolderEnd.Refused("Nothing was changed.")
+    CallEnd.OtherKeys, CallEnd.Other, CallEnd.Withheld -> FolderEnd.Refused("Nothing was changed.")
 }
 
 /*

@@ -447,7 +447,7 @@ private fun Waiting(model: DriveViewModel, groupId: String, family: String) {
                 verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 Text("An earlier Let them in for $first hasn’t reached the server, and it was made before $first’s account changed. Drop it and let $first in again.",
                     style = MaterialTheme.typography.bodyMedium, color = alpine.ink)
-                androidx.compose.material3.OutlinedButton(onClick = { families.letIn(groupId, person, dropKept = true) }, enabled = row.busy == null, modifier = Modifier.heightIn(min = 44.dp)) {
+                androidx.compose.material3.OutlinedButton(onClick = { families.dropAndLetIn(groupId, person) }, enabled = row.busy == null, modifier = Modifier.heightIn(min = 44.dp)) {
                     Text("Drop it and let them in")
                 }
             }

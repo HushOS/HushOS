@@ -22,10 +22,14 @@ import Testing
                         signer: Signer(id: "maya"), signature: signature)
     }
 
+    private func list(_ group: String, _ file: NodeView, _ versions: [VersionListView]) -> FamilyVersionBook.Shown {
+        .init(ref: NodeRef(workspaceId: file.workspaceId, nodeId: file.id), groupId: group, node: file, versions: versions)
+    }
+
     private func judged(_ book: inout FamilyVersionBook, _ group: String, _ file: NodeView, _ versions: [VersionListView]) {
-        let ref = NodeRef(workspaceId: file.workspaceId, nodeId: file.id)
-        book.show(.init(ref: ref, groupId: group, node: file, versions: versions))
-        book.publish(group, trust: book.capture(group), ref: ref, node: file, versions.map { ($0, Self.warning) })
+        let shown = list(group, file, versions)
+        book.show(shown)
+        book.publish(shown, trust: book.capture(group), versions.map { _ in Self.warning })
     }
 
     /* A rename or a re-signed version on screen never borrows the verdict of the records judged before. */
@@ -58,16 +62,40 @@ import Testing
         #expect(Set(all.map(\.ref.nodeId)) == ["photo", "note"])
     }
 
+    /*
+     * A warned version while its family is checked again: being rechecked until the new judgement lands, then whatever that says.
+     * One that carried none is never said to be. Fails if a version that can't be verified reads as a clean one meanwhile.
+     */
+    @Test func aWarnedVersionIsRecheckedNotCleanWhileItsFamilySyncs() {
+        var book = FamilyVersionBook()
+        let file = node("photo", in: "family-a")
+        let clean = FamilyVerdict(mark: nil, changedBy: nil, writtenBy: nil, replacedBy: [], verifiedBy: nil)
+        let shown = list("a", file, [version("bad"), version("good")])
+        book.show(shown)
+        book.publish(shown, trust: book.capture("a"), [Self.warning, clean])
+        #expect(!book.isRechecking(shown.ref, "bad"))
+        // Published, then moved again by the recheck that follows it: still not clean.
+        book.moved("a")
+        book.moved("a")
+        #expect(book.isRechecking(shown.ref, "bad") && !book.isRechecking(shown.ref, "good"))
+        book.publish(shown, trust: book.capture("a"), [Self.warning, clean])
+        #expect(!book.isRechecking(shown.ref, "bad") && book.verdict(of: shown.ref, node: file, version: version("bad")) != nil)
+        book.moved("a")
+        book.cleared("a")
+        #expect(!book.isRechecking(shown.ref, "bad"))
+    }
+
     /* A judgement begun before the family's trust moved never lands over what is judged after it. */
     @Test func aJudgementBegunBeforeAMoveNeverLands() {
         var book = FamilyVersionBook()
         let file = node("photo", in: "family-a")
-        let ref = NodeRef(workspaceId: "family-a", nodeId: "photo")
+        let shown = list("a", file, [version("v1")])
+        book.show(shown)
         let before = book.capture("a")
         book.moved("a")
-        let landed = book.publish("a", trust: before, ref: ref, node: file, [(version("v1"), Self.warning)])
+        let landed = book.publish(shown, trust: before, [Self.warning])
         #expect(!landed)
-        #expect(book.verdict(of: ref, node: file, version: version("v1")) == nil)
+        #expect(book.verdict(of: shown.ref, node: file, version: version("v1")) == nil)
     }
 
     /* A family cleared (removed, forked) takes its lists off the screen: nothing of it is judged again. */
@@ -77,5 +105,36 @@ import Testing
         book.cleared("a")
         let again = book.moved("a")
         #expect(again.isEmpty)
+    }
+
+    /*
+     * Lists handed back to judge again, one at a time: the family is cleared before this one's turn. It is no longer on
+     * screen, nothing is published for it and it doesn't come back with the family's next move. Fails if a recheck
+     * puts a list back that was cleared under it.
+     */
+    @Test func aListClearedDuringARecheckIsNotPutBack() throws {
+        var book = FamilyVersionBook()
+        let file = node("photo", in: "family-a")
+        judged(&book, "A", file, [version("v1")])
+        let again = try #require(book.moved("a").first)
+        #expect(book.shows(again))
+        book.cleared("a")
+        #expect(!book.shows(again))
+        let landed = book.publish(again, trust: book.capture("a"), [Self.warning])
+        #expect(!landed && book.verdict(of: again.ref, node: file, version: version("v1")) == nil)
+        let next = book.moved("a")
+        #expect(next.isEmpty)
+    }
+
+    /* The file's versions listed afresh while the list from before is judged again: the older one's verdicts never replace the newer one's. */
+    @Test func anOlderListNeverReplacesTheOneOnScreen() throws {
+        var book = FamilyVersionBook()
+        let file = node("photo", in: "family-a")
+        judged(&book, "a", file, [version("v1")])
+        let again = try #require(book.moved("a").first)
+        judged(&book, "a", file, [version("v2"), version("v1")])
+        let landed = book.publish(again, trust: book.capture("a"), [Self.warning])
+        #expect(!landed)
+        #expect(book.verdict(of: again.ref, node: file, version: version("v2")) != nil)
     }
 }

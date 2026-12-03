@@ -455,7 +455,14 @@ public enum Auth {
         let (data, response) = try await URLSession(configuration: transport ?? testTransport ?? .ephemeral).data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard http.statusCode == 200 else { throw SessionUnavailable(status: http.statusCode) }
-        return try SessionCheck(body: data)
+        let check = try SessionCheck(body: data)
+        // Said of this very session, whoever asked: the app and every extension go by it from here.
+        switch check {
+        case .signedIn: SessionVerdicts.record(.good, session)
+        case .ended: SessionVerdicts.record(.ended, session)
+        case .removed: SessionVerdicts.record(.removed, session)
+        }
+        return check
     }
 
     /* Who the stored session belongs to, or nil when it is gone. */

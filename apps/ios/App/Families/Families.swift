@@ -115,7 +115,7 @@ extension DriveStore {
         familyVersions.reset()
         familyShown = [:]
         // Each family folder's tag list is the ended session's family's, and so is the family's Trash.
-        familyTags = [:]
+        tagLists.dropFamilies()
         trashes = trashes.filter { $0.key == .mine }
         familyDetails = [:]
         familyNames = [:]
@@ -270,15 +270,24 @@ extension DriveStore {
      * an earlier version's preview: dropped when the session changed meanwhile, the family judged again or cleared.
      */
     func judgeFamilyVersions(_ versions: [VersionListView], of item: Opened) async {
-        await judgeFamilyVersions(versions, ref: item.ref, node: item.node, session: nil)
+        guard !versions.isEmpty, let groupId = familyAreaGroups[item.ref.workspaceId.lowercased()], let session = beginSession() else { return }
+        let list = FamilyVersionBook.Shown(ref: item.ref, groupId: groupId, node: item.node, versions: versions)
+        familyVersions.show(list)
+        await judge(list, session: session)
     }
 
-    private func judgeFamilyVersions(_ versions: [VersionListView], ref: NodeRef, node: NodeView, session: Session?) async {
-        guard !versions.isEmpty, let groupId = familyAreaGroups[ref.workspaceId.lowercased()], let session = session ?? beginSession() else { return }
-        familyVersions.show(.init(ref: ref, groupId: groupId, node: node, versions: versions))
-        let trust = familyVersions.capture(groupId)
-        guard let verdicts = try? await inFamily(session, { await $0.verdicts(of: versions, in: node, groupId: groupId) }), current(session) else { return }
-        familyVersions.publish(groupId, trust: trust, ref: ref, node: node, Array(zip(versions, verdicts)))
+    /* A list on screen judged under the family's trust as it is now; one that went from the screen meanwhile is left out. */
+    private func judge(_ list: FamilyVersionBook.Shown, session: Session) async {
+        guard current(session), familyVersions.shows(list) else { return }
+        let trust = familyVersions.capture(list.groupId)
+        guard let verdicts = try? await inFamily(session, { await $0.verdicts(of: list.versions, in: list.node, groupId: list.groupId) }), current(session) else { return }
+        familyVersions.publish(list, trust: trust, verdicts)
+    }
+
+    /* A family's trust moved (a state published, pins or identities changed): nothing judged before stands, its rows' or its files' versions'. */
+    private func familyTrustMoved(_ groupId: String) {
+        familyBook.moved(groupId)
+        familyVersions.moved(groupId)
     }
 
     /* Every family mark judged again (a sync accepted, pins or identities changed): what is on screen now, under a new trust generation. */
@@ -289,9 +298,7 @@ extension DriveStore {
         let lists = familyVersions.moved(groupId)
         let shown = (folders.values.flatMap { $0 } + recents + searchShown).filter { isFamily($0) }
         await judgeFamilyItems(shown, session: session)
-        for list in lists where current(session) {
-            await judgeFamilyVersions(list.versions, ref: list.ref, node: list.node, session: session)
-        }
+        for list in lists { await judge(list, session: session) }
     }
 
     /*
@@ -369,7 +376,7 @@ extension DriveStore {
         }
         guard current(session) else { return }
         guard let summary = familyList?.first(where: { $0.id == groupId }) else {
-            if publishFamily(state, of: groupId, revision: revision) { familyBook.moved(groupId) }
+            if publishFamily(state, of: groupId, revision: revision) { familyTrustMoved(groupId) }
             return
         }
         await show(state, of: summary, previous: familyStates[groupId], revision: revision, session: session)
@@ -415,7 +422,7 @@ extension DriveStore {
         defer { familyRefreshed[summary.id, default: 0] += 1 }
         // Every family sync that found something moves its trust generation: a judgement from before it never publishes
         // after it. No answer says nothing new, so the marks already judged stay (the rows are still shown, read only).
-        if FamilyVerdictBook.moves(after: state) { familyBook.moved(summary.id) }
+        if FamilyVerdictBook.moves(after: state) { familyTrustMoved(summary.id) }
         guard let areas = try? await inFamily(session, { await $0.familyAreas() }) else { return }
         // Rows a proof or a forget let go of with their workspace (a share's, kept or opened before): off the screens, with
         // their pictures.
@@ -554,7 +561,7 @@ extension DriveStore {
         familyBook.moved(groupId)
         familyShown[groupId] = nil
         // Its folders' tag lists go with the rest of what this phone opened of them.
-        for area in areas { familyTags[area] = nil }
+        for area in areas { tagLists.drop(area) }
         trashes[.family(groupId)] = nil
         if details { familyDetails[groupId] = nil }
         // Off search and Recent too: nothing of a family that isn't accepted is found or listed.
@@ -563,6 +570,7 @@ extension DriveStore {
 
     /* The family folders' rows in these workspaces, off search and Recent. */
     func dropFamilyIndexed(_ workspaces: Set<String>) {
+        familyIndexedAreas = nil
         guard !workspaces.isEmpty else { return }
         func gone(_ item: Opened) -> Bool { workspaces.contains(item.node.workspaceId.lowercased()) }
         familyIndexed = familyIndexed.filter { !gone($0.value) }
@@ -574,7 +582,8 @@ extension DriveStore {
     /*
      * The family folders in search and Recent (Vault+FamilyIndex): every accepted family's folders that opened are
      * indexed from their feeds, after the own catalogue, so Home's first rows never wait on families; then Recent is read
-     * again over both and the family rows it shows are judged. One at a time: a call while one runs asks for another pass.
+     * again over both and the family rows it shows are judged. A poll that changed nothing leaves what is shown as it is.
+     * One at a time: a call while one runs asks for another pass.
      */
     func indexFamilies(_ session: Session? = nil) async {
         guard catalogueReady, let session = session ?? beginSession(), current(session) else { return }
@@ -584,15 +593,23 @@ extension DriveStore {
         repeat {
             familyIndexAgain = false
             let areas = familyShown.values.flatMap(\.areas).filter(\.openable).map(\.workspaceId)
-            guard (try? await inSession(session, { await $0.indexFamilyAreas(areas) })) != nil, current(session),
-                  let all = try? await inSession(session, { await $0.familyIndexed() }), current(session) else { return }
-            // Only families still shown: one cleared while the pull was out stays off.
-            let shown = Set(familyShown.values.flatMap(\.areas).map { $0.workspaceId.lowercased() })
-            familyIndexed = Dictionary(all.filter { shown.contains($0.node.workspaceId.lowercased()) }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            try? await loadRecents(session)
-            guard current(session) else { return }
-            recents.removeAll { isFamily($0) && !shown.contains($0.node.workspaceId.lowercased()) }
-            catalogueVersion += 1
+            guard let touched = try? await inSession(session, { await $0.indexFamilyAreas(areas) }), current(session) else { return }
+            let over = Set(areas.map { $0.lowercased() })
+            if !touched.isEmpty || familyIndexedAreas != over {
+                // Built over these once it is done, and only if nothing was dropped meanwhile.
+                familyIndexedAreas = over
+                guard let all = try? await inSession(session, { await $0.familyIndexed() }), current(session) else {
+                    familyIndexedAreas = nil
+                    return
+                }
+                // Only families still shown: one cleared while the pull was out stays off.
+                let shown = Set(familyShown.values.flatMap(\.areas).map { $0.workspaceId.lowercased() })
+                familyIndexed = Dictionary(all.filter { shown.contains($0.node.workspaceId.lowercased()) }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                try? await loadRecents(session)
+                guard current(session) else { return }
+                recents.removeAll { isFamily($0) && !shown.contains($0.node.workspaceId.lowercased()) }
+                catalogueVersion += 1
+            }
             await judgeFamilyItems(recents, session: session)
             // What is kept from each family follows the feeds just read.
             for groupId in familyShown.keys.sorted() { await followFamilyKept(groupId, session: session) }
