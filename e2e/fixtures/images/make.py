@@ -366,6 +366,17 @@ def main():
         parts = [(chunk(i, len(chunks), body), False) for i, body in enumerate(chunks, 1)]
         ok(name, from_libjpeg(encode(photo), parts), note="a profile with bytes after its declared end: the profile, without them")
 
+    # A marker that names a profile and is too short to number a chunk, beside a whole one: passed by, and cut.
+    stubs = [(seg(0xE2, b"ICC_PROFILE\x00"), False), (chunk(1, 1, srgb), False), (seg(0xE2, b"ICC_PROFILE\x00\x01"), False)]
+    ok("icc-short-marker.jpg", from_libjpeg(encode(photo), stubs), picture=encode(photo), note="short ICC markers beside a profile: the profile")
+
+    # The same chunk twice, and one that counts them otherwise: no profile, whatever comes after.
+    for name, chunks in (
+        ("icc-duplicate.jpg", [chunk(1, 1, srgb), chunk(1, 1, srgb + CANARY_ICC)]),
+        ("icc-other-count.jpg", [chunk(1, 2, srgb[:half]), chunk(2, 3, srgb[half:] + CANARY_ICC), chunk(2, 2, srgb[half:])]),
+    ):
+        ok(name, from_libjpeg(encode(photo), [(part, False) for part in chunks]), picture=encode(photo), note="ICC chunks that don't add up: the device space instead")
+
     # A declared length that cuts its last tag: no profile, and nothing of it.
     short = struct.pack(">I", len(srgb) - 8) + srgb[4:] + CANARY_ICC
     ok("icc-cut-tag.jpg", from_libjpeg(encode(photo), [(chunk(1, 1, short), False)]), note="a profile that ends inside a tag: the device space instead")
@@ -396,6 +407,16 @@ def main():
         else:
             padded.add(seg(segment[1], segment[4:] + CANARY_TABLE), segment)
     padded.add(scan[2 + struct.unpack(">H", scan[2:4])[0] :], True)
+    # After the real Huffman tables, what is laid out as one and can't be: more symbols than there are bytes, and more
+    # codes of a length than it has.
+    for name, lengths in (("huffman-too-many.jpg", [0] * 8 + [34] * 8), ("huffman-too-full.jpg", [3] + [0] * 14 + [40])):
+        fake = b"\x00" + bytes(lengths) + (CANARY_TABLE * 20)[: sum(lengths)]
+        tables = Fixture().add(b"\xff\xd8", True)
+        for segment in split(encode(photo))[0]:
+            tables.add(seg(0xC4, segment[4:] + fake) if segment[1] == 0xC4 else segment, segment)
+        tables.add(scan, True)
+        ok(name, tables, picture=encode(photo), note="a Huffman table there can't be after the real ones: cut")
+
     ok("padded-segments.jpg", padded, picture=encode(photo), note="bytes after a frame's, a table's and a scan's own: cut")
 
     cmyk = encode(upright(200, 120, "CMYK"))
@@ -554,6 +575,8 @@ def main():
 
     empty_table = base.replace(split(base)[0][1], seg(split(base)[0][1][1], b""), 1)
     refused("empty-table.jpg", empty_table, "damaged", "a table segment with nothing in it")
+    first = next(s for s in split(base)[0] if s[1] == 0xC4)
+    refused("huffman-impossible.jpg", base.replace(first, seg(0xC4, b"\x00" + bytes([3] + [0] * 15) + b"abc"), 1), "damaged", "three one-bit codes")
     refused("arithmetic.jpg", cjpeg(photo, "-arithmetic"), "unsupported", "arithmetic coding (SOF9)")
     refused("empty.jpg", b"", "damaged", "no bytes")
     refused("soi-eoi.jpg", b"\xff\xd8\xff\xd9", "damaged", "no picture")

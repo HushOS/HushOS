@@ -10,7 +10,8 @@
 //!   is in, and a reader asks it, not the JPEG. Every other application segment (EXIF, XMP, IPTC, MPF, makers' own) and every comment is cut, and so is
 //!   anything after the end of the image (a second picture, as MPF files carry). The scans are
 //!   copied unchanged, so the picture is the same to the bit. Its twin is
-//!   `apps/web/src/lib/images-pdf/jpeg.ts`; both are held to `e2e/fixtures/images/expected.json`.
+//!   `apps/web/src/lib/images-pdf/jpeg.ts`; both are held to `e2e/fixtures/images/expected.json` and fuzzed
+//!   against each other (the `jpeg_cut` target).
 //! - **The orientation** a JPEG's EXIF names is read before the EXIF is cut, and applied by the
 //!   page's drawing matrix (rotating or flipping on the page), never by re-encoding.
 //! - **The writer** is a writer only, no parser: each image goes in as a DCTDecode stream (a cut
@@ -209,6 +210,17 @@ fn exif_orientation(tiff: &[u8]) -> Option<u8> {
     None
 }
 
+/// How many codes a Huffman table has, by how many it has of each length, 1 to 16 bits; None for a table there
+/// can't be: more codes than symbols a byte names, or more of a length than it has left.
+fn codes_of(lengths: &[u8]) -> Option<usize> {
+    let (mut codes, mut left) = (0, 1usize);
+    for &count in lengths {
+        left = (left * 2).checked_sub(usize::from(count))?;
+        codes += usize::from(count);
+    }
+    (codes <= 256).then_some(codes)
+}
+
 /// How much of a picture's own segment is what it holds, by its marker: a frame's and a scan's components, the
 /// restart interval, whole tables one after another. Less than it says where something was put after them;
 /// None when it doesn't hold even one.
@@ -228,7 +240,10 @@ fn held(marker: u8, payload: &[u8]) -> Option<usize> {
             break;
         }
         let size = match marker {
-            0xC4 => 17 + (at + 1..at + 17).map(byte).sum::<usize>(),
+            0xC4 => match payload.get(at + 1..at + 17).and_then(codes_of) {
+                Some(codes) => 17 + codes,
+                None => break,
+            },
             _ => 1 + 64 * (kind + 1),
         };
         if at + size > payload.len() {
@@ -239,22 +254,25 @@ fn held(marker: u8, payload: &[u8]) -> Option<usize> {
     (at > 0).then_some(at)
 }
 
-/// The colour profile a JPEG's APP2 `ICC_PROFILE` segments hold before its first scan, when the PDF may use it
-/// as the image's colour space: every chunk there once and in sequence, the profile whole as its header declares
-/// it, and its colour space (`GRAY`, `RGB `, `CMYK`) matching the image's components. None otherwise, and the
-/// writer uses the device space. Held, as its twin in the web's `jpeg.ts`, to `expected.json`'s `icc`.
-fn icc_profile(parts: &[&[u8]], components: u8) -> Option<Vec<u8>> {
-    let total = usize::from(*parts.first()?.get(13)?);
-    let mut chunks: Vec<Option<&[u8]>> = vec![None; total];
-    for part in parts {
-        // Numbered 1 to its count, every chunk the same count, none twice: anything else is no profile.
-        let (seq, count) = (usize::from(*part.get(12)?), usize::from(*part.get(13)?));
-        let chunk = chunks.get_mut(seq.checked_sub(1)?)?;
-        if count != total || chunk.is_some() {
-            return None;
-        }
-        *chunk = Some(&part[14..]);
+type IccChunks<'a> = Vec<Option<&'a [u8]>>;
+
+/// One ICC chunk with those before it; None for one that isn't numbered 1 to the same count, or comes twice.
+fn with_chunk<'a>(mut chunks: IccChunks<'a>, payload: &'a [u8]) -> Option<IccChunks<'a>> {
+    let (seq, total) = (usize::from(payload[12]), usize::from(payload[13]));
+    if chunks.is_empty() {
+        chunks.resize(total, None);
     }
+    let count = chunks.len();
+    let slot = chunks.get_mut(seq.checked_sub(1)?).filter(|slot| total == count && slot.is_none())?;
+    *slot = Some(&payload[14..]);
+    Some(chunks)
+}
+
+/// The colour profile a JPEG's APP2 `ICC_PROFILE` segments hold before its first scan, when the PDF may use it
+/// as the image's colour space: every chunk there, the profile whole as its header declares it, and its colour
+/// space (`GRAY`, `RGB `, `CMYK`) matching the image's components. None otherwise, and the writer uses the
+/// device space. Held, as its twin in the web's `jpeg.ts`, to `expected.json`'s `icc`.
+fn icc_profile(chunks: IccChunks, components: u8) -> Option<Vec<u8>> {
     let mut profile = chunks.into_iter().collect::<Option<Vec<_>>>()?.concat();
     profile.truncate(declared_length(&profile)?);
     let n = match &profile[16..20] {
@@ -285,7 +303,7 @@ fn ended(
     frame: Option<(u32, u32, u8)>,
     orientation: Option<Option<u8>>,
     adobe: bool,
-    icc: &[&[u8]],
+    icc: Option<IccChunks>,
 ) -> Result<CutJpeg, ImageRefusal> {
     out.extend_from_slice(&[0xFF, 0xD9]);
     let (width, height, components) = frame.ok_or(ImageRefusal::Damaged)?;
@@ -296,7 +314,7 @@ fn ended(
         components,
         orientation: orientation.flatten().unwrap_or(1),
         adobe,
-        icc: icc_profile(icc, components),
+        icc: icc.and_then(|chunks| icc_profile(chunks, components)),
     })
 }
 
@@ -317,13 +335,14 @@ pub fn cut_jpeg(input: &[u8]) -> Result<CutJpeg, ImageRefusal> {
     let mut frame: Option<(u32, u32, u8)> = None;
     let mut orientation: Option<Option<u8>> = None;
     let mut adobe = false;
-    let mut icc: Vec<&[u8]> = Vec::new();
+    // The profile's chunks by number, as many as the first says; None once they can't add up to one.
+    let mut icc: Option<IccChunks> = Some(Vec::new());
     let mut scanned = false;
     loop {
         // Between segments: a marker, after any number of fill bytes.
         if pos >= input.len() {
             // The file stops between segments, after a scan: what is there is kept, ended.
-            return if scanned { ended(out, frame, orientation, adobe, &icc) } else { Err(Damaged) };
+            return if scanned { ended(out, frame, orientation, adobe, icc) } else { Err(Damaged) };
         }
         if input[pos] != 0xFF {
             return Err(Damaged);
@@ -332,14 +351,14 @@ pub fn cut_jpeg(input: &[u8]) -> Result<CutJpeg, ImageRefusal> {
             pos += 1;
         }
         if pos >= input.len() {
-            return if scanned { ended(out, frame, orientation, adobe, &icc) } else { Err(Damaged) };
+            return if scanned { ended(out, frame, orientation, adobe, icc) } else { Err(Damaged) };
         }
         let marker = input[pos];
         pos += 1;
         match marker {
             0xD9 => {
                 // The end of the image; anything after it (a second picture) is cut.
-                return if scanned { ended(out, frame, orientation, adobe, &icc) } else { Err(Damaged) };
+                return if scanned { ended(out, frame, orientation, adobe, icc) } else { Err(Damaged) };
             }
             0x00 | 0x01 | 0xD0..=0xD8 => return Err(Damaged),
             _ => {}
@@ -386,8 +405,10 @@ pub fn cut_jpeg(input: &[u8]) -> Result<CutJpeg, ImageRefusal> {
                     // The first EXIF block decides, as browsers decide; a broken one says upright.
                     orientation = Some(exif_orientation(&payload[6..]));
                 }
-                if marker == 0xE2 && !scanned && payload.starts_with(b"ICC_PROFILE\0") {
-                    icc.push(payload);
+                // One too short to number a chunk is passed by. Nothing is collected past a chunk that doesn't fit.
+                let chunk = marker == 0xE2 && !scanned && payload.len() >= 14;
+                if chunk && payload.starts_with(b"ICC_PROFILE\0") {
+                    icc = icc.and_then(|chunks| with_chunk(chunks, payload));
                 }
                 let keep = keeps(marker, payload);
                 if keep && marker == 0xEE {
@@ -430,12 +451,12 @@ pub fn cut_jpeg(input: &[u8]) -> Result<CutJpeg, ImageRefusal> {
         loop {
             let Some(found) = input[pos..].iter().position(|&byte| byte == 0xFF) else {
                 out.extend_from_slice(&input[pos..]);
-                return ended(out, frame, orientation, adobe, &icc);
+                return ended(out, frame, orientation, adobe, icc);
             };
             out.extend_from_slice(&input[pos..pos + found]);
             pos += found;
             match input.get(pos + 1) {
-                None => return ended(out, frame, orientation, adobe, &icc),
+                None => return ended(out, frame, orientation, adobe, icc),
                 Some(0x00) | Some(0xD0..=0xD7) => {
                     out.extend_from_slice(&input[pos..pos + 2]);
                     pos += 2;

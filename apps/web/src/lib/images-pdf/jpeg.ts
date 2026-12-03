@@ -18,8 +18,8 @@
  * picture instead of re-encoding it.
  *
  * Its twin is `cut_jpeg` in crates/hushos-core/src/tools/images_pdf.rs; both are held to
- * e2e/fixtures/images/expected.json, whose expected outputs make.py works out on its own. Pure
- * and dependency-free: it runs in the PDF tools worker.
+ * e2e/fixtures/images/expected.json, whose expected outputs make.py works out on its own, and fuzzed
+ * against each other (lib/images/differential.ts --target jpeg). Pure: it runs in the PDF tools worker.
  */
 
 import { declaredProfile } from '@/lib/images/icc';
@@ -62,6 +62,21 @@ function keeps(marker: number, payload: Uint8Array) {
 }
 
 /*
+ * How many codes a Huffman table has, by how many it has of each length, 1 to 16 bits; null for a table there
+ * can't be: more codes than symbols a byte names, or more of a length than it has left.
+ */
+function codesOf(lengths: Uint8Array): number | null {
+    let codes = 0;
+    let left = 1;
+    for (const count of lengths) {
+        left = left * 2 - count;
+        codes += count;
+        if (left < 0) return null;
+    }
+    return codes <= 256 ? codes : null;
+}
+
+/*
  * How much of a picture's own segment is what it holds, by its marker: a frame's and a scan's components, the
  * restart interval, whole tables one after another. Less than it says where something was put after them; null
  * when it doesn't hold even one.
@@ -77,8 +92,9 @@ function held(marker: number, payload: Uint8Array): number | null {
         if (kind > 1 || id > 3) break;
         let size = 1 + 64 * (kind + 1);
         if (marker === 0xc4) {
-            size = 17;
-            for (const count of payload.subarray(at + 1, at + 17)) size += count;
+            const codes = codesOf(payload.subarray(at + 1, at + 17));
+            if (codes === null) break;
+            size = 17 + codes;
         }
         if (at + size > payload.length) break;
         at += size;
@@ -142,7 +158,8 @@ export function cutJpeg(input: Uint8Array): CutJpeg {
     // undefined: no EXIF block met yet; null: the first one named no orientation.
     let orientation: number | null | undefined;
     let adobe = false;
-    const profile: Uint8Array[] = [];
+    // The profile's chunks by number, as many as the first says; null once they can't add up to one.
+    let profile: (Uint8Array | null)[] | null = [];
     let scanned = false;
     // The cut JPEG, ended with its end-of-image marker (one the file stopped short of is added).
     const ended = (): CutJpeg => {
@@ -155,7 +172,7 @@ export function cutJpeg(input: Uint8Array): CutJpeg {
             components: frame.components,
             orientation: orientation ?? 1,
             adobe,
-            icc: iccProfile(profile, frame.components),
+            icc: profile && iccProfile(profile, frame.components),
         };
     };
     for (;;) {
@@ -222,8 +239,10 @@ export function cutJpeg(input: Uint8Array): CutJpeg {
                 // The first EXIF block decides, as browsers decide; a broken one says upright.
                 orientation = exifOrientation(payload.subarray(6));
             }
-            if (marker === 0xe2 && !scanned && startsWith(payload, 'ICC_PROFILE\0'))
-                profile.push(payload);
+            // One too short to number a chunk is passed by. Nothing is collected past a chunk that doesn't fit.
+            const chunk = marker === 0xe2 && !scanned && payload.length >= 14;
+            if (chunk && profile && startsWith(payload, 'ICC_PROFILE\0') && !adds(profile, payload))
+                profile = null;
             keep = keeps(marker, payload);
             if (keep && marker === 0xee) {
                 // Adobe's marker, rewritten to its 12 bytes ("Adobe", version, two flags, the colour
@@ -279,26 +298,26 @@ export function cutJpeg(input: Uint8Array): CutJpeg {
     }
 }
 
+/* Puts one ICC chunk with those before it; false for one that isn't numbered 1 to the same count, or comes twice. */
+function adds(chunks: (Uint8Array | null)[], payload: Uint8Array) {
+    const [seq, total] = [payload[12]!, payload[13]!];
+    if (chunks.length === 0) for (let i = 0; i < total; i++) chunks.push(null);
+    if (total !== chunks.length || seq === 0 || seq > total || chunks[seq - 1]) return false;
+    chunks[seq - 1] = payload.subarray(14);
+    return true;
+}
+
 /*
  * The colour profile a JPEG's APP2 `ICC_PROFILE` segments hold before its first scan, when the PDF may use it as
- * the image's colour space: every chunk there once and in sequence, the profile whole as its header declares it
- * (icc.ts: without whatever comes after it), and its colour space (`GRAY`, `RGB `, `CMYK`) matching the image's
- * components. Null otherwise, and the writer uses the device space.
+ * the image's colour space: every chunk there, the profile whole as its header declares it (icc.ts: without
+ * whatever comes after it), and its colour space (`GRAY`, `RGB `, `CMYK`) matching the image's components. Null
+ * otherwise, and the writer uses the device space.
  */
-function iccProfile(parts: readonly Uint8Array[], components: number): Uint8Array | null {
-    const total = parts[0]?.[13] ?? 0;
-    const chunks: Uint8Array[] = [];
-    for (const part of parts) {
-        const seq = part[12] ?? 0;
-        // Numbered 1 to its count, every chunk the same count, none twice: anything else is no profile.
-        if (part.length < 14 || part[13] !== total || seq === 0 || seq > total || chunks[seq - 1])
-            return null;
-        chunks[seq - 1] = part.subarray(14);
-    }
-    if (total === 0 || parts.length !== total) return null;
-    const whole = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+function iccProfile(chunks: (Uint8Array | null)[], components: number): Uint8Array | null {
+    const whole = new Uint8Array(chunks.reduce((sum, chunk) => sum + (chunk?.length ?? 0), 0));
     let at = 0;
     for (const chunk of chunks) {
+        if (!chunk) return null;
         whole.set(chunk, at);
         at += chunk.length;
     }

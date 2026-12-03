@@ -64,6 +64,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "jpeg_cut"
+path = "fuzz_targets/jpeg_cut.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "canonical"
 path = "fuzz_targets/canonical.rs"
 test = false

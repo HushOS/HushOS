@@ -118,6 +118,48 @@
             "note": "a profile with bytes after its declared end: the profile, without them"
         },
         {
+            "file": "icc-short-marker.jpg",
+            "outcome": "ok",
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": {
+                "n": 3,
+                "sha256": "34efca496c838031330fdf805e0f2ae65234c79f88e126a6b5a26c2c0eae8d7b"
+            },
+            "note": "short ICC markers beside a profile: the profile"
+        },
+        {
+            "file": "icc-duplicate.jpg",
+            "outcome": "ok",
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": null,
+            "note": "ICC chunks that don't add up: the device space instead"
+        },
+        {
+            "file": "icc-other-count.jpg",
+            "outcome": "ok",
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": null,
+            "note": "ICC chunks that don't add up: the device space instead"
+        },
+        {
             "file": "icc-cut-tag.jpg",
             "outcome": "ok",
             "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
@@ -155,6 +197,32 @@
             "adobe": false,
             "icc": null,
             "note": "an RGB profile on one component: the device space instead"
+        },
+        {
+            "file": "huffman-too-many.jpg",
+            "outcome": "ok",
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": null,
+            "note": "a Huffman table there can't be after the real ones: cut"
+        },
+        {
+            "file": "huffman-too-full.jpg",
+            "outcome": "ok",
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": null,
+            "note": "a Huffman table there can't be after the real ones: cut"
         },
         {
             "file": "padded-segments.jpg",
@@ -464,6 +532,11 @@
             "file": "empty-table.jpg",
             "outcome": "damaged",
             "note": "a table segment with nothing in it"
+        },
+        {
+            "file": "huffman-impossible.jpg",
+            "outcome": "damaged",
+            "note": "three one-bit codes"
         },
         {
             "file": "arithmetic.jpg",

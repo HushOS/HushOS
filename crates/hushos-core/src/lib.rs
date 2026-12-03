@@ -81,9 +81,9 @@ pub use tools::image_edit::{
     IMAGE_EDIT_MAX_TEXT_SIZE,
 };
 pub use tools::images_pdf::{
-    cut_jpeg, images_pdf_limits, images_pdf_max_pixels, page_layout, CutJpeg, ImageRefusal,
-    ImagesPdfError, ImagesPdfLimits, ImagesPdfWriter, PageLayout, PageSize, IMAGES_PDF_CARD_BYTES,
-    IMAGES_PDF_MAX_IMAGES, IMAGES_PDF_MAX_INPUT_BYTES, IMAGES_PDF_MAX_OUTPUT_BYTES, IMAGES_PDF_MAX_PIXELS,
+    cut_jpeg, images_pdf_limits, images_pdf_max_pixels, page_layout, CutJpeg, ImageRefusal, ImagesPdfError,
+    ImagesPdfLimits, ImagesPdfWriter, PageLayout, PageSize, IMAGES_PDF_CARD_BYTES, IMAGES_PDF_MAX_IMAGES,
+    IMAGES_PDF_MAX_INPUT_BYTES, IMAGES_PDF_MAX_OUTPUT_BYTES, IMAGES_PDF_MAX_PIXELS,
 };
 pub use tools::pdf_tools::{
     pdf_image_size, pdf_inspect, pdf_tools_limits, rotation_of, PdfInspection, PdfPage, PdfPagePlan,
