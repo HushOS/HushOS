@@ -67,6 +67,30 @@ enum UnverifiedText {
 }
 
 /*
+ * What is said of who wrote the file on screen, in the viewer and both editors: its mark, "Saved from a link", or who added
+ * it when nobody checked them (Info has the way to check). On a line of its own under the bar, and whole, however long the
+ * name: between the bar's buttons it was cut, and "Added… erified" reads as verified. Nothing for a file with nothing to say.
+ */
+struct FileVerdict: View {
+    var provenance: Provenance?
+    var saved: SavedCopy?
+    var seen: DriveStore.SeenWriter?
+
+    var body: some View {
+        Group {
+            if let provenance {
+                UnverifiedMark(provenance: provenance).frame(minHeight: 16)
+            } else if let line = saved?.line ?? seen.map({ "Added by \($0.shown) · Not\u{a0}verified" }) {
+                Text(line).font(.caption).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, Alpine.Space.s4)
+        .background(Alpine.ground)
+    }
+}
+
+/*
  * The mark as a button: "Unverified" with a small shield, which explains itself in a
  * popover and, where there is one, offers the way out: checking someone's words, or
  * trying again when the check couldn't run.
