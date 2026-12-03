@@ -140,8 +140,7 @@ DOWNLOAD=https://github.com/$GH_REPO/releases/download/$TAG
 cat > "$WORK/section.md" << EOF
 ## iOS
 
-App Store link to come.
-
+- **App Store:** [HushOS on the App Store](https://apps.apple.com/app/hushos-encrypted-cloud-drive/id6831238356), for iOS 26 and later.
 - **Unsigned IPA**, for sideloading tools only (AltStore, SideStore, iloader): [$NAME]($DOWNLOAD/$NAME), version $VERSION (build $BUILD). It can't be installed as it is: the tool signs it with your Apple account.
     - SHA-256: \`$DIGEST\` ([$NAME.sha256]($DOWNLOAD/$NAME.sha256))
 
