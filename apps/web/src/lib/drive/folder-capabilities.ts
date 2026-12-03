@@ -17,8 +17,12 @@ export type FolderPlace =
      * (docs/family-sharing-design.md 1).
      */
     | { kind: 'family'; writable: boolean; waiting: boolean; mayShare: boolean }
-    /* Shared with this person by someone else; `editor`: the share nearest it is an editor's. */
-    | { kind: 'shared'; editor: boolean };
+    /*
+     * Shared with this person by someone else. `editor`: the share nearest it is an editor's.
+     * `besideIt`: they may also add beside it, in its folder, which needs an editor's share on a
+     * folder above it: a file shared on its own has none. For a folder on screen, in it.
+     */
+    | { kind: 'shared'; editor: boolean; besideIt: boolean };
 
 export type FolderCapabilities = {
     versions: boolean;
@@ -102,11 +106,11 @@ export function folderCapabilities(place: FolderPlace): FolderCapabilities {
                 copy: true,
                 change: place.editor,
                 edit: place.editor,
-                // The web adds nothing to a folder shared with this person yet (the phones do,
-                // for an editor): docs/folder-capabilities.md names the gap.
-                add: false,
-                makeFolder: false,
-                tools: false,
+                // Into the owner's drive, and of their storage.
+                add: place.editor,
+                makeFolder: place.editor,
+                // Their results land beside the source.
+                tools: place.editor && place.besideIt,
                 tags: false,
                 share: false,
                 whoCanOpen: false,
@@ -135,15 +139,19 @@ export function placeOf<T extends { workspaceId: string }>(
     view: {
         family: { writable: boolean; waiting: boolean; mayShare: boolean } | null;
         workspaceId: string;
-        /* For an item shared with this person: whether the share nearest it is an editor's. */
+        /*
+         * For an item shared with this person: whether the share nearest it is an editor's, and
+         * whether the one over the folder on screen is too (lib/drive/shared-folder.ts).
+         */
         editor: (item: T) => boolean;
+        besideIt: (item: T) => boolean;
     },
     item: T,
 ): FolderPlace {
     if (view.family) return { kind: 'family', ...view.family };
     return item.workspaceId === view.workspaceId
         ? { kind: 'mine' }
-        : { kind: 'shared', editor: view.editor(item) };
+        : { kind: 'shared', editor: view.editor(item), besideIt: view.besideIt(item) };
 }
 
 /*
@@ -166,9 +174,11 @@ export function listedPlaceOf<T extends { workspaceId: string }>(
 ): FolderPlace {
     const family = view.family(item);
     if (family) return { kind: 'family', ...family, mayShare: family.mayShare ?? false };
+    // Someone else's item away from its folder is the top of a share (Shared with me): nothing of
+    // its owner's above it here to put a tool's result in.
     return item.workspaceId === view.workspaceId
         ? { kind: 'mine' }
-        : { kind: 'shared', editor: view.editor(item) };
+        : { kind: 'shared', editor: view.editor(item), besideIt: false };
 }
 
 export type ListCapabilities = FolderCapabilities & {

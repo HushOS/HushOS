@@ -10,13 +10,17 @@ import {
     CONTENT_SUITE,
     decryptChunk,
     decryptThumbnail,
-    paddedLength,
+    generateKey,
     openMetadata,
     openNodeKey,
     openVersion,
+    paddedLength,
+    sealMetadata,
     thumbnailRange,
+    wrapNodeKey,
 } from './drive/drive';
 import { decode, encode } from './primitives/keys';
+import { ITEM_CHANGED } from './protocol';
 import sodium from 'libsodium-wrappers';
 import {
     metadataResealedStatement,
@@ -347,6 +351,7 @@ describe('drive session operations', () => {
         const prepared = (await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: C,
+            keyEpoch: 3,
             versionId: sourceVersion,
             objectId,
             plaintextSize: 100,
@@ -513,6 +518,90 @@ describe('drive session operations', () => {
         ).rejects.toThrow(/containing folder/);
     });
 
+    test('a version is sealed only under the key epoch it is for, not one a late listing put back', async () => {
+        const { call, grant } = await unlockedSession();
+        await call('driveOpenWorkspace', { userId: USER, grant });
+        const file = { id: B, parentId: A, parentKeyEpoch: 1 };
+        const made = (await call('driveCreateNodes', {
+            workspaceId: WS,
+            nodes: [
+                {
+                    id: A,
+                    kind: 'folder',
+                    parentId: WS,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 1,
+                    metadata: meta('Drive'),
+                },
+                { ...file, kind: 'file', keyEpoch: 2, metadata: meta('plan.txt') },
+            ],
+        })) as { nodes: { keyEnvelope: string; metadataEnvelope: string }[] };
+        const { nodeKey: folderKey } = (await call('driveExportKeys', {
+            workspaceId: WS,
+            nodeId: A,
+            version: null,
+        })) as { nodeKey: string };
+        // The file re-keyed elsewhere to epoch 5, as its folder lists it now, and as it listed it before.
+        const key = generateKey();
+        const now = {
+            ...file,
+            keyEpoch: 5,
+            keyEnvelope: encode(
+                await wrapNodeKey(key, decode(folderKey, 32), {
+                    workspaceId: WS,
+                    nodeId: B,
+                    parentId: A,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 5,
+                }),
+            ),
+            metadataVersion: 1,
+            metadataEnvelope: encode(
+                await sealMetadata(meta('plan.txt'), key, {
+                    workspaceId: WS,
+                    nodeId: B,
+                    metadataVersion: 1,
+                }),
+            ),
+        };
+        const before = { ...file, keyEpoch: 2, metadataVersion: 1, ...made.nodes[1]! };
+        const list = async (node: typeof now) => {
+            const { nodes } = (await call('driveOpenNodes', {
+                workspaceId: WS,
+                nodes: [node],
+            })) as {
+                nodes: { error?: string }[];
+            };
+            expect(nodes[0]!.error).toBeUndefined();
+        };
+        await list(now);
+        // An older listing that lands last puts the file's old key back.
+        await list(before);
+        const upload = { workspaceId: WS, nodeId: B, versionId: C, objectId: D, keyEpoch: 5 };
+        const prepare = () => call('driveUploadPrepare', { ...upload, plaintextSize: 9 });
+        await expect(prepare()).rejects.toThrow(ITEM_CHANGED);
+        await list(now);
+        const opens = async (sealed: unknown) =>
+            openVersion(
+                decode((sealed as { contentKeyEnvelope: string }).contentKeyEnvelope),
+                key,
+                {
+                    workspaceId: WS,
+                    nodeId: B,
+                    versionId: C,
+                    objectId: D,
+                    suite: CONTENT_SUITE,
+                },
+            );
+        // Looked up again, it opens under the key everyone else holds.
+        expect((await opens(await prepare())).plaintextSize).toBe(9);
+        // The same for an upload's content key wrapped again for the file as it is.
+        await list(before);
+        await expect(call('driveUploadRewrap', upload)).rejects.toThrow(ITEM_CHANGED);
+        await list(now);
+        expect((await opens(await call('driveUploadRewrap', upload))).plaintextSize).toBe(9);
+    });
+
     test('a lock forgets every drive key', async () => {
         const { session, call, grant } = await unlockedSession();
         await call('driveOpenWorkspace', { userId: USER, grant });
@@ -607,6 +696,7 @@ describe('the thumbnail trailer', () => {
         const prepared = (await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: size,
@@ -785,6 +875,7 @@ describe('the thumbnail trailer', () => {
         const bare = (await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: 5,
@@ -870,6 +961,7 @@ describe('a lock that begins while uploads wait', () => {
         const prepared = (await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: size,
@@ -1020,6 +1112,7 @@ describe('a cancel while a part is sending on a slow line', () => {
         await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: size,
@@ -1126,6 +1219,7 @@ describe('a cancel that overtakes a queued prepare', () => {
         const prepare = {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: size,
@@ -1240,6 +1334,7 @@ describe('a part on its way to the store', () => {
         await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: size,
@@ -1343,6 +1438,7 @@ describe('a part that cannot go out as asked', () => {
         await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: size,
@@ -1480,6 +1576,7 @@ describe('a part on a line that is slow or silent', () => {
         await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: size,
@@ -1608,6 +1705,7 @@ describe('a suite 3 object end to end', () => {
         const prepared = (await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: size,
@@ -1941,6 +2039,7 @@ describe('writer signatures', () => {
         const prepared = (await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: 10,
@@ -1962,6 +2061,7 @@ describe('writer signatures', () => {
             workspaceId: WS,
             objectId: D,
             nodeId: B,
+            keyEpoch: 2,
             versionId: E,
         })) as { contentKeyEnvelope: string; versionSignature: string };
         expect(
@@ -1999,6 +2099,7 @@ describe('writer signatures', () => {
             workspaceId: WS,
             objectId: D,
             nodeId: B,
+            keyEpoch: 2,
             versionId: F,
             signAs: 'saved',
         })) as { contentKeyEnvelope: string; versionSignature: string };
@@ -2081,6 +2182,7 @@ describe('writer signatures', () => {
         const prepared = (await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: 10,
@@ -2260,6 +2362,7 @@ describe('writer signatures', () => {
         const prepared = (await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: 10,
@@ -2426,6 +2529,7 @@ describe('exporting keys', () => {
         const prepared = (await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: B,
+            keyEpoch: 2,
             versionId: C,
             objectId: D,
             plaintextSize: 10,
