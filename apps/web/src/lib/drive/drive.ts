@@ -26,6 +26,7 @@ import {
 import { sessionNow } from '@/lib/account/device-session';
 import { driveApi, linkApi, reportApi } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
+import { asSaved } from '@/lib/drive/saved-here';
 import { restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
 import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
@@ -322,6 +323,10 @@ export function nextName(name: string, taken: Set<string>) {
     }
 }
 
+/* A row's file as it is now, where the row may be from before a save made here (lib/drive/saved-here.ts). */
+export const fileNow = (node: DriveNode) =>
+    asSaved(node, (asked) => clientFor(asked.workspaceId).nodeNow(asked));
+
 /*
  * Copies `nodes` into `destination`, each under a name free in that folder, and
  * refreshes the folders that changed. Reports items made so far.
@@ -345,10 +350,15 @@ export async function copyInto(
             const name = copyName(node.name, taken);
             taken.add(name);
             const before = done;
-            await clientFor(destination.workspaceId).copyTree(node, destination, name, (made) => {
-                done = before + made;
-                onProgress?.(done);
-            });
+            await clientFor(destination.workspaceId).copyTree(
+                await fileNow(node),
+                destination,
+                name,
+                (made) => {
+                    done = before + made;
+                    onProgress?.(done);
+                },
+            );
         }
     } catch (error) {
         // In someone else's drive a refusal is about the share, or its owner's room.

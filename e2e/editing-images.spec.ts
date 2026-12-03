@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { appModule, sha256 } from './helpers';
-import { earlierVersions } from './editing';
+import { earlierVersions, slowListings } from './editing';
 import {
     CANARY,
     closeEditor,
@@ -218,10 +218,14 @@ test('the checkbox alone is a change: off until ticked, saved without its detail
     await openEditor(page, 'camera.jpg');
     await expect(stage(page)).toBeVisible({ timeout: 60_000 });
     await removeDetails(page, false, true);
+    // However late the list is after the save, the download is of what was saved: the version before
+    // it still says where the photo was taken.
+    const restore = await slowListings(page, 3_000);
     await save(page).click();
     await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
     await closeEditor(page);
     const removed = await download(page, 'camera.jpg');
+    await restore();
     for (const field of ['exif-data', 'xmp-data', 'iptc-data'])
         expect(read(vips, removed).has(field)).toBe(false);
     expect(Buffer.from(removed).includes(CANARY)).toBe(false);

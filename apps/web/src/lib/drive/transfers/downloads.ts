@@ -8,7 +8,8 @@ import {
     openSink,
     serviceWorkerUnavailable,
 } from '@/lib/drive/transfers/download-sinks';
-import { clientFor, clientOfNode } from '@/lib/drive/drive';
+import { clientFor, clientOfNode, fileNow } from '@/lib/drive/drive';
+import { maybeBeforeSave } from '@/lib/drive/saved-here';
 import { driveApi } from '@/lib/drive/drive-api';
 
 /*
@@ -52,12 +53,21 @@ export const downloads = createDownloadManager({
     openSinkEarly: serviceWorkerUnavailable,
     listFolder: (folderId) => clientOfNode(folderId).listFolder(folderId),
     ensureOpen,
+    current: (node) => (maybeBeforeSave(node) ? fileNow(node) : node),
     zip,
 });
 
 /* Warm the service worker so the first download does not wait on registration. */
 export function prepareDownloads() {
     void downloadWorker();
+}
+
+/*
+ * Downloads what `node` names, whatever its file's newest version is: one picked in Versions, what a
+ * link shows, what a report holds.
+ */
+export function downloadAsShown(node: DriveNode) {
+    return downloads.download([node], undefined, { asPicked: true });
 }
 
 /* Downloads a selection: one file as itself, otherwise a zip named after the folder it came from. */

@@ -83,6 +83,7 @@ object Shared {
     }
 
     fun clearSession(context: Context) {
+        com.hushos.app.data.vault.SavedHere.forget()
         prefs(context).edit().remove(SESSION).apply()
         FilesRoots.changed(context)
     }

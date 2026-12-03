@@ -110,6 +110,8 @@ function harness(options: {
     offline?: () => boolean;
     /* What a suite 3 version's envelope would say, by object id. */
     sealed?: Record<string, { plaintextSize: number; thumbnailBytes: number }>;
+    /* The files picked as they are now, as an app that knows a row to be behind answers. */
+    current?: (node: DriveNode) => DriveNode | Promise<DriveNode>;
     /* Opening a file's folder, which a test can hold. */
     ensureOpen?: () => Promise<void>;
     /* How the store answers a ciphertext-only fetch (a tool's padding), by version and chunk; null for the default. */
@@ -260,6 +262,7 @@ function harness(options: {
             };
         },
         ensureOpen: options.ensureOpen ?? (async () => {}),
+        current: options.current,
         zip: options.zip ? zip : undefined,
         lookahead: options.lookahead,
         maxAttempts: 3,
@@ -468,6 +471,55 @@ describe('download manager', () => {
         expect(h.closed.sort()).toEqual(['o-a.jpg', 'o-b.dng', 'o-empty']);
         // Each folder is listed once, not once for sizes and again for entries.
         expect(h.listed).toEqual(['photos', 'raw']);
+    });
+
+    /* A row from before a save, and the file as it is: another version, of another size. */
+    const before = file('photo', 100);
+    const after = {
+        ...file('photo', 40),
+        currentVersion: {
+            ...file('photo', 40).currentVersion!,
+            id: 'v-after',
+            objectId: 'o-after',
+        },
+    };
+    const current = async (node: DriveNode) => (node.id === 'photo' ? after : node);
+
+    test('a row behind its file downloads the file as it is, alone and in a zip', async () => {
+        const alone = harness({ current });
+        alone.manager.download([before]);
+        await settle(1_000);
+        expect(alone.manager.getState().downloads[0]).toMatchObject({ status: 'done', size: 40 });
+        expect(alone.sinks[0]!.size).toBe(40);
+        expect(alone.closed).toEqual(['o-after']);
+
+        const zipped = harness({ current, zip: true });
+        zipped.manager.download([before, file('other', 10)]);
+        await settle(1_000);
+        expect(zipped.closed.sort()).toEqual(['o-after', 'o-other']);
+        expect(zipped.zipped.sizes).toEqual([
+            { name: 'photo', size: 40 },
+            { name: 'other', size: 10 },
+        ]);
+    });
+
+    test('a version picked as it is downloads, though its file has a newer one', async () => {
+        const h = harness({ current });
+        h.manager.download([before], undefined, { asPicked: true });
+        await settle(1_000);
+        expect(h.closed).toEqual(['o-photo']);
+    });
+
+    test('when the file can’t be looked up the download fails, and nothing of the row’s goes out', async () => {
+        const h = harness({ current: () => Promise.reject(new Error('No connection.')) });
+        h.manager.download([before]);
+        await settle(1_000);
+        expect(h.manager.getState().downloads[0]).toMatchObject({
+            status: 'failed',
+            error: 'No connection.',
+        });
+        expect(h.sinks).toEqual([]);
+        expect(h.urlsIssued).toBe(0);
     });
 
     test('several files picked together zip under a name from the caller', async () => {

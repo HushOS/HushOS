@@ -479,7 +479,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             // The row is looked up again after the landing is read: a read that refreshed for it and cleared it meanwhile
             // left the fresh row here, so a row taken before that is never served.
             val landing = WriteBacks.landing(context!!, slot)
-            val item = if (landing == null) vault.resolve(id) else {
+            val item = if (landing == null) vault.asSaved(vault.resolve(id)) else {
                 runCatching { currentVersion(vault, id) }.getOrNull()?.also { WriteBacks.caughtUp(context!!, slot, landing.id, vault.ledgerGeneration) } ?: run {
                     val landed = landing.version?.let { cacheFile(id, it) }?.takeIf { it.isFile }
                         ?: throw FileNotFoundException(com.hushos.app.data.families.GroupsApiError.NO_ANSWER)

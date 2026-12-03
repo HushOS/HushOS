@@ -79,6 +79,7 @@ async function clearDrive() {
             import('@/lib/drive/transfers/transfers').then(({ transfers }) =>
                 transfers.invalidate(),
             ),
+            import('@/lib/drive/saved-here').then(({ forgetSaved }) => forgetSaved()),
             // The sealed stash and the key for it, whatever the uploads left.
             import('@/lib/drive/transfers/stash').then(({ forgetStash }) => forgetStash()),
             // Families: the sealed chain records, outbox and joins, and every family folder's

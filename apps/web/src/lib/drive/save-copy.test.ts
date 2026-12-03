@@ -45,6 +45,7 @@ const enqueue = vi.hoisted(() =>
 vi.mock('@/lib/drive/transfers/transfers', () => ({ transfers: { enqueue } }));
 vi.mock('@/lib/drive/drive', () => ({
     driveClient: {},
+    fileNow: async (node: DriveNode) => node,
     folderQueryOptions: () => ({}),
     invalidateFolders: async () => {},
     nextName: (name: string) => name,

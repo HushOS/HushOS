@@ -3061,7 +3061,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // A family file as it is now (another member may have replaced it): read again before the
         // session opens, and the screen then names and sends that row, never the stale one tapped.
         return showArchive(ArchiveSubject.of(item)) { resolved ->
-            val current = currentOpened(item)
+            val vault = currentVault
+            val current = currentOpened(if (vault == null) item else withContext(Dispatchers.IO) { vault.asSaved(item) })
             resolved(ArchiveSubject.of(current))
             openArchive(current)
         }
@@ -3290,7 +3291,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
                 val (folder, _) = writer.editTarget(images.first())
                 val saved = com.hushos.app.data.transfers.ImageConvert.make(writer, opening, com.hushos.app.data.transfers.SaveRunJournal.of(context),
-                    images, folder, format, longest, strip, memory, heap, progress, stopped = { stopped = it })
+                    images.map(opening::asSaved), folder, format, longest, strip, memory, heap, progress, stopped = { stopped = it })
                 folder to saved
             }
         }
@@ -3512,7 +3513,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     val (folder, _) = writer.editTarget(items.first())
                     val taken = opening.listChildren(folder.id, folder.node.workspaceId).map { it.name.lowercase() }.toSet()
                     val name = com.hushos.app.data.transfers.UploadNames.freeName(com.hushos.app.data.transfers.Compress.zipName(items, folder), taken)
-                    Triple(folder, name, com.hushos.app.data.transfers.Compress.walk(opening, items))
+                    Triple(folder, name, com.hushos.app.data.transfers.Compress.walk(opening, items.map(opening::asSaved)))
                 }
             }
             if (session != compressSession) return@launch
@@ -4365,7 +4366,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * A family file as it is now: its folder listed again first (a family folder has no change feed), then the newer of
-     * the tapped row and the vault's row of the same workspace. Any other file opens as tapped.
+     * the tapped row and the vault's row of the same workspace. Any other file opens as given.
      */
     private suspend fun currentOpened(asked: Opened): Opened {
         val vault = currentVault ?: return asked
@@ -4381,7 +4382,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * The copy and the row it was made from, which may be newer than the one tapped (a family file another member
      * replaced): its name and type are the ones an app is handed, never the tapped row's.
      */
-    suspend fun downloadOpened(asked: Opened, version: VersionListView? = null, quiet: Boolean = false): Pair<Uri, Opened>? {
+    suspend fun downloadOpened(tapped: Opened, version: VersionListView? = null, quiet: Boolean = false): Pair<Uri, Opened>? {
+        // Never the version before one saved here, though a list still shows it.
+        var lost: String? = null
+        val asked = if (version != null) tapped else io({ lost = it }) { it.asSaved(tapped) } ?: run {
+            if (!quiet && currentVault != null) notify("Couldn’t open “${tapped.name}”. ${lost ?: "Try again."}")
+            return null
+        }
         if (version == null) currentVault?.keptCopy(asked)?.let { return FileProvider.getUriForFile(context, "${context.packageName}.shared", it) to asked }
         // The file as it is now, not as the row that was tapped last drew it: a family folder has no change feed, so its
         // folder is listed again first (another member may have replaced it); then whichever is newer, the row or what the

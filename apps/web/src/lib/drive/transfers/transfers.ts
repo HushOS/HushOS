@@ -23,6 +23,7 @@ import {
     refuseWrite,
     waitsForKeyChange,
 } from '@/lib/drive/drive';
+import { noteSaved } from '@/lib/drive/saved-here';
 import { driveApi } from '@/lib/drive/drive-api';
 import { lostAccess, openForWriting, sharedRefusal } from '@/lib/drive/shared-folder';
 import { askCollision } from '@/lib/drive/transfers/collisions';
@@ -242,6 +243,10 @@ export const transfers = createTransferManager({
         void queryClient.invalidateQueries({ queryKey: driveKeys.versions(node.id) });
     },
     onEvent: (event) => {
+        // Every new version made here ends in this: the editors' and the tools' saves, a replaced file.
+        // One found done on a retry may have landed long ago, with newer saves since: looked up.
+        if (event.type === 'done' && event.item.nodeId)
+            noteSaved(event.item.nodeId, event.item.node ? (event.item.versionId ?? null) : null);
         if (event.type === 'done' && event.item.move) void settleMove();
         // The share ended, or became a viewer's, while the bytes were on their way.
         if (event.type === 'failed' && event.item.shared && lostAccess(event.item.error))
@@ -284,6 +289,8 @@ function refreshFolderSoon(client: QueryClient, parentId: string | null) {
         setTimeout(() => {
             refreshes.delete(parentId);
             void invalidateFolders(client, parentId);
+            // Shared's By me lists files too, and would wait for the feed.
+            void client.invalidateQueries({ queryKey: driveKeys.mine });
         }, REFRESH_AFTER_MS),
     );
 }

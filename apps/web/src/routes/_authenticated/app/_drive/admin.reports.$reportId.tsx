@@ -12,7 +12,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/components/ui/toast';
 import { GUIDANCE } from '@/lib/admin/authorities';
 import { openIdentity } from '@/lib/trust/contacts';
-import { downloadNodes } from '@/lib/drive/transfers/downloads';
+import { downloadAsShown } from '@/lib/drive/transfers/downloads';
 import {
     driveClient,
     driveError,
@@ -321,7 +321,7 @@ function Contents({ report, events }: { report: ReportView; events: ReportEventV
                     <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => void downloadNodes([opened.node])}
+                        onClick={() => void downloadAsShown(opened.node)}
                     >
                         <DownloadIcon />
                         Download
@@ -350,7 +350,7 @@ function Contents({ report, events }: { report: ReportView; events: ReportEventV
                         <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => void downloadNodes([opened.node])}
+                            onClick={() => void downloadAsShown(opened.node)}
                         >
                             <DownloadIcon />
                             Download all
@@ -406,7 +406,7 @@ function Contents({ report, events }: { report: ReportView; events: ReportEventV
                     files={opened.node.kind === 'file' ? [opened.node] : files}
                     current={previewing}
                     onChange={setPreviewing}
-                    onDownload={(node) => void downloadNodes([node])}
+                    onDownload={(node) => void downloadAsShown(node)}
                 />
             )}
         </section>
