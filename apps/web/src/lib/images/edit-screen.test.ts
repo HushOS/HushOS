@@ -19,8 +19,8 @@ function painted(source: { width: number; height: number }, copy: number, ops: E
     };
     const canvas = { width: 0, height: 0, getContext: () => context };
     const bitmap = {
-        width: Math.round(source.width * copy),
-        height: Math.round(source.height * copy),
+        width: Math.max(1, Math.round(source.width * copy)),
+        height: Math.max(1, Math.round(source.height * copy)),
     };
     screenPainter(bitmap as ImageBitmap, source).draw(canvas as unknown as HTMLCanvasElement, ops);
     return { canvas, filled };
@@ -51,5 +51,19 @@ test.each([
         expect([left, top]).toEqual([0, 0]);
         expect(across).toBeCloseTo(canvas.width, 6);
         expect(down).toBeCloseTo(canvas.height, 6);
+    }
+});
+
+test.each([
+    [1, 40_000],
+    [40_000, 1],
+    [3, 20_000],
+])('a %i by %i picture is drawn no larger than its copy', (width, height) => {
+    const source = { width, height };
+    const copy = 2048 / Math.max(width, height);
+    const turned: EditOp = { op: 'rotate', turns: 1 };
+    for (const ops of [[], [turned]]) {
+        const { canvas } = painted(source, copy, ops);
+        expect(Math.max(canvas.width, canvas.height)).toBe(2048);
     }
 });

@@ -418,37 +418,6 @@ public enum ImageEditing {
 
     // MARK: Defaults
 
-    /*
-     * A crop ratio in the image's current orientation: width over height, a portrait image's 4:3 being 3
-     * wide by 4 tall. Nil for Free.
-     */
-    public static func ratio(_ ratio: CropRatio, width: UInt32, height: UInt32) -> Double? {
-        let portrait = height > width
-        switch ratio {
-        case .free: return nil
-        case .square: return 1
-        case .fourThree: return portrait ? 3.0 / 4.0 : 4.0 / 3.0
-        case .threeTwo: return portrait ? 2.0 / 3.0 : 3.0 / 2.0
-        case .sixteenNine: return portrait ? 9.0 / 16.0 : 16.0 / 9.0
-        }
-    }
-
-    public enum CropRatio: String, CaseIterable, Sendable, Identifiable {
-        case free = "Free", square = "Square", fourThree = "4:3", threeTwo = "3:2", sixteenNine = "16:9"
-        public var id: String { rawValue }
-    }
-
-    /*
-     * The largest box of `ratio` (width over height) centred in a `width` by `height` image, in whole pixels:
-     * what a ratio picked starts from.
-     */
-    public static func fitted(ratio: Double, width: UInt32, height: UInt32) -> (left: UInt32, top: UInt32, width: UInt32, height: UInt32) {
-        let w = Double(width), h = Double(height)
-        let (fw, fh) = w / h > ratio ? (h * ratio, h) : (w, w / ratio)
-        let bw = max(1, min(width, UInt32(fw.rounded()))), bh = max(1, min(height, UInt32(fh.rounded())))
-        return ((width - bw) / 2, (height - bh) / 2, bw, bh)
-    }
-
     /* A resize's other side, proportions kept, never larger than the image and never under one pixel. */
     public static func keptHeight(width: UInt32, of size: (width: UInt32, height: UInt32)) -> UInt32 {
         let width = min(width, size.width)
@@ -610,7 +579,7 @@ public struct ImageSaveState: Equatable, Sendable {
     private var known: [String: ImageShown]
     /* The file written is the HEIC opened: a save makes a new JPEG beside it. */
     public private(set) var writingHeic: Bool
-    /* The file written has a video beside its picture, which a save without its details would lose: a new file never has. */
+    /* The file written has a video beside its picture, which a save without its details would lose: nothing saved here has. */
     public private(set) var motion: Bool
 
     /* The source's upright size at full resolution, which the operations start from. */
@@ -673,12 +642,13 @@ public struct ImageSaveState: Equatable, Sendable {
     /* A save of `edit` landed as `versionId` (nil when it can't be told: never known then), and the editor writes its result from here. */
     public mutating func landed(_ edit: ImageEdit, as versionId: String?, _ how: Landed) {
         saved = edit
+        // What was written is a still, a version over the photo as much as a new file.
+        motion = false
         switch how {
         case .version: break
         case .newFile:
             known = [:]
             writingHeic = false
-            motion = false
         case .replaced(let purge): owesPurgeNotice = purge == .notAll || purge == .unsupported
         }
         if let versionId { known[versionId] = ImageShown(operations: edit.operations, location: hasLocation && !edit.removeDetails) }

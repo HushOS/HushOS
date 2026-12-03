@@ -30,6 +30,7 @@ import {
     sameOps,
     type Mark,
     type MarkGrab,
+    type MarkHandle,
     type MarkMap,
     type MarkReach,
     type Spot,
@@ -81,7 +82,7 @@ const DOUBLE = 450;
 type Press =
     | { kind: 'grab'; grab: MarkGrab; from: Spot }
     | { kind: 'draw'; tool: 'redact' | 'arrow' | 'box' | 'highlight' | 'text'; from: Spot }
-    | { kind: 'crop'; handle: string; start: Rect; from: Spot }
+    | { kind: 'crop' }
     /* Nothing under it: a click there lets go of the selection. */
     | { kind: 'empty'; from: Spot };
 
@@ -103,8 +104,7 @@ export function ImageStage({
     look,
     selected,
     typing,
-    cropBox,
-    cropRatio,
+    crop,
     disabled,
     menu,
     unitRef,
@@ -119,7 +119,9 @@ export function ImageStage({
     onText,
     onFinishText,
     onComposing,
-    onCropBox,
+    onCropGrab,
+    onCropDrag,
+    onCropEnd,
 }: {
     /* The image's upright full-resolution size, and its smaller copy for the screen. */
     source: Size;
@@ -135,8 +137,8 @@ export function ImageStage({
     selected: number | null;
     /* The text being typed and its way to the finished picture. */
     typing: { op: Extract<EditOp, { op: 'text' }>; all: MarkMap; label: string } | null;
-    cropBox: Rect | null;
-    cropRatio: number | null;
+    /* The crop box, while one is chosen. */
+    crop: Rect | null;
     disabled: boolean;
     /* What a right-click on the selected mark offers; null with none. */
     menu: ReactNode;
@@ -155,7 +157,10 @@ export function ImageStage({
     onText: (text: string) => void;
     onFinishText: () => void;
     onComposing: (composing: boolean) => void;
-    onCropBox: (box: Rect) => void;
+    /* A drag of the crop box: what of it was taken and where, then where the pointer is. */
+    onCropGrab: (handle: MarkHandle, at: Spot, shift: boolean) => void;
+    onCropDrag: (at: Spot, shift: boolean) => void;
+    onCropEnd: () => void;
 }) {
     const box = useRef<HTMLDivElement>(null);
     const svg = useRef<SVGSVGElement>(null);
@@ -237,6 +242,7 @@ export function ImageStage({
     const clear = () => {
         cancelAnimationFrame(frame.current);
         frame.current = 0;
+        if (press.current?.kind === 'crop') onCropEnd();
         liveNow.current = null;
         press.current = null;
         line.current = [];
@@ -244,7 +250,7 @@ export function ImageStage({
     };
     useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
-    const down = (event: ReactPointerEvent<SVGSVGElement>, crop?: string) => {
+    const down = (event: ReactPointerEvent<SVGSVGElement>, part?: MarkHandle) => {
         if (disabled || event.button !== 0 || press.current) return;
         // Keeps the focus where it is: the press says itself where it goes.
         event.preventDefault();
@@ -257,8 +263,9 @@ export function ImageStage({
             svg.current?.setPointerCapture(event.pointerId);
         };
         if (tool === 'crop') {
-            if (cropBox && crop) hold({ kind: 'crop', handle: crop, start: cropBox, from });
-            return;
+            if (!crop || !part) return;
+            onCropGrab(part, from, event.shiftKey);
+            return hold({ kind: 'crop' });
         }
         const grab = pressAt(from, finger);
         // A press on the picture takes the keyboard there, from whatever button had it.
@@ -287,8 +294,7 @@ export function ImageStage({
             return;
         }
         if (held.pointer !== event.pointerId) return;
-        if (held.kind === 'crop')
-            return onCropBox(dragCrop(held.start, held.handle, held.from, at, size, cropRatio));
+        if (held.kind === 'crop') return onCropDrag(at, event.shiftKey);
         if (held.kind === 'empty') return;
         if (!held.moved && Math.hypot(at.x - held.from.x, at.y - held.from.y) < CLICK * unit)
             return;
@@ -505,8 +511,8 @@ export function ImageStage({
                                     outlined={!/^(arrow|box)$/.test(listed[selected!]!.op)}
                                 />
                             )}
-                            {tool === 'crop' && cropBox && (
-                                <CropBox box={cropBox} size={size} unit={unit} onDown={down} />
+                            {tool === 'crop' && crop && (
+                                <CropBox box={crop} size={size} unit={unit} onDown={down} />
                             )}
                         </svg>
                         <MarkButtons
@@ -557,17 +563,17 @@ function CropBox({
     box: Rect;
     size: Size;
     unit: number;
-    onDown: (event: ReactPointerEvent<SVGSVGElement>, handle: string) => void;
+    onDown: (event: ReactPointerEvent<SVGSVGElement>, handle: MarkHandle) => void;
 }) {
     const handles = [
-        ['nw', box.left, box.top],
-        ['n', box.left + box.width / 2, box.top],
-        ['ne', box.left + box.width, box.top],
-        ['e', box.left + box.width, box.top + box.height / 2],
-        ['se', box.left + box.width, box.top + box.height],
-        ['s', box.left + box.width / 2, box.top + box.height],
-        ['sw', box.left, box.top + box.height],
-        ['w', box.left, box.top + box.height / 2],
+        ['nw', 'north-west', box.left, box.top],
+        ['n', 'north', box.left + box.width / 2, box.top],
+        ['ne', 'north-east', box.left + box.width, box.top],
+        ['e', 'east', box.left + box.width, box.top + box.height / 2],
+        ['se', 'south-east', box.left + box.width, box.top + box.height],
+        ['s', 'south', box.left + box.width / 2, box.top + box.height],
+        ['sw', 'south-west', box.left, box.top + box.height],
+        ['w', 'west', box.left, box.top + box.height / 2],
     ] as const;
     return (
         <>
@@ -588,7 +594,7 @@ function CropBox({
                 className="cursor-move"
                 data-crop-box
             />
-            {handles.map(([name, x, y]) => (
+            {handles.map(([name, handle, x, y]) => (
                 <rect
                     key={name}
                     data-crop-handle={name}
@@ -602,68 +608,10 @@ function CropBox({
                     style={{ cursor: `${name}-resize` }}
                     onPointerDown={(event) => {
                         event.stopPropagation();
-                        onDown(event as unknown as ReactPointerEvent<SVGSVGElement>, name);
+                        onDown(event as unknown as ReactPointerEvent<SVGSVGElement>, handle);
                     }}
                 />
             ))}
         </>
     );
-}
-
-/* The crop box after a drag of its body or one of its handles, inside the image and at its ratio. */
-function dragCrop(
-    s: Rect,
-    handle: string,
-    from: Spot,
-    at: Spot,
-    size: Size,
-    ratio: number | null,
-): Rect {
-    const dx = at.x - from.x;
-    const dy = at.y - from.y;
-    if (handle === 'move') {
-        return {
-            ...s,
-            left: Math.round(clamp(s.left + dx, 0, size.width - s.width)),
-            top: Math.round(clamp(s.top + dy, 0, size.height - s.height)),
-        };
-    }
-    let left = s.left;
-    let top = s.top;
-    let right = s.left + s.width;
-    let bottom = s.top + s.height;
-    if (handle.includes('w')) left = clamp(s.left + dx, 0, right - 1);
-    if (handle.includes('e')) right = clamp(right + dx, left + 1, size.width);
-    if (handle.includes('n')) top = clamp(s.top + dy, 0, bottom - 1);
-    if (handle.includes('s')) bottom = clamp(bottom + dy, top + 1, size.height);
-    if (ratio !== null) {
-        // The side dragged leads; the other follows, held inside the image.
-        let width = right - left;
-        let height = bottom - top;
-        if (handle === 'n' || handle === 's') width = height * ratio;
-        else height = width / ratio;
-        const maxWidth = handle.includes('w') ? right : size.width - left;
-        const maxHeight = handle.includes('n') ? bottom : size.height - top;
-        if (width > maxWidth) {
-            width = maxWidth;
-            height = width / ratio;
-        }
-        if (height > maxHeight) {
-            height = maxHeight;
-            width = height * ratio;
-        }
-        if (handle.includes('w')) left = right - width;
-        else right = left + width;
-        if (handle.includes('n')) top = bottom - height;
-        else bottom = top + height;
-    }
-    const rect = {
-        left: Math.round(left),
-        top: Math.round(top),
-        width: Math.max(1, Math.round(right - left)),
-        height: Math.max(1, Math.round(bottom - top)),
-    };
-    rect.width = Math.min(rect.width, size.width - rect.left);
-    rect.height = Math.min(rect.height, size.height - rect.top);
-    return rect;
 }

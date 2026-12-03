@@ -1,0 +1,203 @@
+{
+ "numbers": [
+  {"text": "4", "out": 400},
+  {"text": "2.39", "out": 239},
+  {"text": "2,39", "out": 239},
+  {"text": "1.5", "out": 150},
+  {"text": ".5", "out": 50},
+  {"text": "2.", "out": 200},
+  {"text": " 3 ", "out": 300},
+  {"text": "007", "out": 700},
+  {"text": "0.01", "out": 1},
+  {"text": "10000", "out": 1000000},
+  {"text": "10000.00", "out": 1000000},
+  {"text": "10000.01", "out": null},
+  {"text": "10001", "out": null},
+  {"text": "99999999999999999999", "out": null},
+  {"text": "0", "out": null},
+  {"text": "0.00", "out": null},
+  {"text": "", "out": null},
+  {"text": ".", "out": null},
+  {"text": "1.234", "out": null},
+  {"text": "1.2.3", "out": null},
+  {"text": "1 000", "out": null},
+  {"text": "-1", "out": null},
+  {"text": "+1", "out": null},
+  {"text": "1e3", "out": null},
+  {"text": "٣", "out": null},
+  {"text": "four", "out": null}
+ ],
+ "drags": [
+  {"name": "free", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": null, "handle": "south-east", "by": [10, -20], "out": [100, 100, 130, 60]},
+  {"name": "free, from the other corner", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": null, "handle": "north-west", "by": [-30, -10], "out": [70, 90, 150, 90]},
+  {"name": "free, between pixels", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": null, "handle": "south-east", "by": [10.4, 10.5], "out": [100, 100, 130, 91]},
+  {"name": "free, past the opposite corner: a pixel is left", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": null, "handle": "north-west", "by": [500, 500], "out": [219, 179, 1, 1]},
+  {"name": "free, out of the image", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": null, "handle": "south-east", "by": [900, 900], "out": [100, 100, 300, 200]},
+  {"name": "free, an edge", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": null, "handle": "west", "by": [-20, 50], "out": [80, 100, 140, 80]},
+  {"name": "free, the bottom edge", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": null, "handle": "south", "by": [50, 5], "out": [100, 100, 120, 85]},
+  {"name": "moved, stopped at the left", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": null, "handle": "move", "by": [-150, 30], "out": [0, 130, 120, 80]},
+  {"name": "moved, stopped in the corner, a shape or none", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "move", "by": [400, 400], "out": [280, 220, 120, 80]},
+  {"name": "3:2 along its diagonal", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "south-east", "by": [30, 20], "out": [100, 100, 150, 100]},
+  {"name": "3:2 north-west", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "north-west", "by": [-30, -20], "out": [70, 80, 150, 100]},
+  {"name": "3:2 north-east", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "north-east", "by": [30, -20], "out": [100, 80, 150, 100]},
+  {"name": "3:2 south-west", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "south-west", "by": [-30, 20], "out": [70, 100, 150, 100]},
+  {"name": "3:2 pulled only across", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "south-east", "by": [26, 0], "out": [100, 100, 138, 92]},
+  {"name": "3:2 pulled only down", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "south-east", "by": [0, 39], "out": [100, 100, 138, 92]},
+  {"name": "3:2 into the corner of the image", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "south-east", "by": [900, 900], "out": [100, 100, 300, 200]},
+  {"name": "3:2 stopped by the top", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "north-east", "by": [900, -900], "out": [100, 0, 270, 180]},
+  {"name": "3:2 stopped by the left", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "south-west", "by": [-900, 900], "out": [0, 100, 220, 147]},
+  {"name": "3:2 as small as it goes", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "south-east", "by": [-500, -500], "out": [100, 100, 2, 1]},
+  {"name": "3:2 by an edge, the other side from it", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "east", "by": [30, 99], "out": [100, 100, 150, 100]},
+  {"name": "3:2 by the top edge", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "north", "by": [70, -20], "out": [100, 80, 150, 100]},
+  {"name": "3:2 by the top edge, stopped by the top", "width": 400, "height": 300, "box": [100, 100, 120, 80], "shape": [3, 2], "handle": "north", "by": [0, -900], "out": [100, 0, 270, 180]},
+  {"name": "2:3", "width": 400, "height": 300, "box": [100, 100, 80, 120], "shape": [2, 3], "handle": "south-east", "by": [20, 30], "out": [100, 100, 100, 150]},
+  {"name": "2:3 stopped by the bottom", "width": 400, "height": 300, "box": [100, 100, 80, 120], "shape": [2, 3], "handle": "south-east", "by": [900, 900], "out": [100, 100, 133, 200]},
+  {"name": "2.39:1", "width": 1000, "height": 667, "box": [0, 124, 1000, 418], "shape": [239, 100], "handle": "north-west", "by": [100, 0], "out": [85, 159, 915, 383]},
+  {"name": "100:1 as small as it goes", "width": 400, "height": 300, "box": [0, 10, 200, 2], "shape": [100, 1], "handle": "south-east", "by": [-500, 0], "out": [0, 10, 100, 1]},
+  {"name": "1:100 as small as it goes", "width": 400, "height": 300, "box": [10, 0, 2, 200], "shape": [1, 100], "handle": "south-east", "by": [0, -500], "out": [10, 0, 1, 100]},
+  {"name": "101:67", "width": 101, "height": 67, "box": [0, 0, 101, 67], "shape": [101, 67], "handle": "south-east", "by": [-50, -33], "out": [0, 0, 51, 34]}
+ ],
+ "runs": [
+  {"name": "Shift down before a drag keeps the box's shape, drag after drag", "width": 400, "height": 300, "steps": [
+   {"do": "grab", "handle": "south-east", "at": [400, 300], "box": null},
+   {"do": "drag", "to": [200, 250], "box": [0, 0, 200, 250]},
+   {"do": "release", "box": [0, 0, 200, 250]},
+   {"do": "shift", "down": true, "box": [0, 0, 200, 250]},
+   {"do": "grab", "handle": "south-east", "at": [200, 250], "box": null},
+   {"do": "drag", "to": [100, 125], "box": [0, 0, 100, 125]},
+   {"do": "release", "box": [0, 0, 100, 125]},
+   {"do": "grab", "handle": "south-east", "at": [100, 125], "box": null},
+   {"do": "drag", "to": [300, 125], "box": [0, 0, 178, 223]},
+   {"do": "release", "box": [0, 0, 178, 223]},
+   {"do": "shift", "down": false, "box": [0, 0, 178, 223]},
+   {"do": "grab", "handle": "south-east", "at": [178, 223], "box": null},
+   {"do": "drag", "to": [300, 223], "box": [0, 0, 300, 223]},
+   {"do": "release", "box": [0, 0, 300, 223]}
+  ]},
+  {"name": "Shift in the middle of a drag counts at once, and so does letting go", "width": 400, "height": 300, "steps": [
+   {"do": "grab", "handle": "south-east", "at": [400, 300], "box": [0, 0, 400, 300]},
+   {"do": "drag", "to": [200, 150], "box": [0, 0, 200, 150]},
+   {"do": "shift", "down": true, "box": [0, 0, 200, 150]},
+   {"do": "drag", "to": [300, 150], "box": [0, 0, 264, 198]},
+   {"do": "shift", "down": false, "box": [0, 0, 300, 150]},
+   {"do": "shift", "down": true, "box": [0, 0, 300, 150]},
+   {"do": "drag", "to": [400, 200], "box": [0, 0, 400, 200]},
+   {"do": "release", "box": [0, 0, 400, 200]},
+   {"do": "shift", "down": false, "box": [0, 0, 400, 200]}
+  ]},
+  {"name": "With a ratio picked Shift changes nothing", "width": 400, "height": 300, "steps": [
+   {"do": "pick", "pick": "16:9", "box": [0, 37, 400, 225]},
+   {"do": "shift", "down": true, "box": [0, 37, 400, 225]},
+   {"do": "grab", "handle": "south-east", "at": [400, 262], "box": null},
+   {"do": "drag", "to": [240, 172], "box": [0, 37, 240, 135]},
+   {"do": "release", "box": [0, 37, 240, 135]},
+   {"do": "shift", "down": false, "box": [0, 37, 240, 135]},
+   {"do": "pick", "pick": "free", "box": [0, 37, 240, 135]},
+   {"do": "grab", "handle": "south-east", "at": [240, 172], "box": null},
+   {"do": "drag", "to": [300, 172], "box": [0, 37, 300, 135]},
+   {"do": "release", "box": [0, 37, 300, 135]}
+  ]},
+  {"name": "The fixed ratios follow a portrait image", "width": 300, "height": 400, "steps": [
+   {"do": "pick", "pick": "4:3", "box": [0, 0, 300, 400]},
+   {"do": "pick", "pick": "3:2", "box": [16, 0, 267, 400]},
+   {"do": "pick", "pick": "16:9", "box": [37, 0, 225, 400]},
+   {"do": "pick", "pick": "square", "box": [0, 50, 300, 300]},
+   {"do": "pick", "pick": "free", "box": [0, 50, 300, 300]}
+  ]},
+  {"name": "Custom starts as the box's own shape, and keeps it", "width": 400, "height": 300, "steps": [
+   {"do": "grab", "handle": "south-east", "at": [400, 300], "box": null},
+   {"do": "drag", "to": [200, 250], "box": [0, 0, 200, 250]},
+   {"do": "release", "box": [0, 0, 200, 250]},
+   {"do": "pick", "pick": "custom", "box": [0, 0, 200, 250], "fields": ["4", "5"]},
+   {"do": "grab", "handle": "south-east", "at": [200, 250], "box": null},
+   {"do": "drag", "to": [100, 125], "box": [0, 0, 100, 125]},
+   {"do": "release", "box": [0, 0, 100, 125]},
+   {"do": "pick", "pick": "custom", "box": [0, 0, 100, 125], "fields": ["4", "5"]},
+   {"do": "swap", "fields": ["5", "4"], "box": [12, 0, 375, 300], "wrong": [false, false]},
+   {"do": "swap", "fields": ["4", "5"], "box": [80, 0, 240, 300], "wrong": [false, false]}
+  ]},
+  {"name": "Custom shows it rounded, and keeps it exactly until a number is typed", "width": 400, "height": 300, "steps": [
+   {"do": "grab", "handle": "south-east", "at": [400, 300], "box": null},
+   {"do": "drag", "to": [301, 200], "box": [0, 0, 301, 200]},
+   {"do": "release", "box": [0, 0, 301, 200]},
+   {"do": "pick", "pick": "custom", "box": [0, 0, 301, 200], "fields": ["1.51", "1"]},
+   {"do": "grab", "handle": "south-east", "at": [301, 200], "box": null},
+   {"do": "drag", "to": [150, 100], "box": [0, 0, 150, 100]},
+   {"do": "release", "box": [0, 0, 150, 100]},
+   {"do": "type", "fields": ["1.51", "1.0"], "box": [0, 17, 400, 265], "wrong": [false, false]}
+  ]},
+  {"name": "Small whole numbers only where they say something: 276 by 273 is no 92:91", "width": 400, "height": 300, "steps": [
+   {"do": "grab", "handle": "south-east", "at": [400, 300], "box": null},
+   {"do": "drag", "to": [276, 273], "box": [0, 0, 276, 273]},
+   {"do": "release", "box": [0, 0, 276, 273]},
+   {"do": "pick", "pick": "custom", "box": [0, 0, 276, 273], "fields": ["1.01", "1"]},
+   {"do": "pick", "pick": "free", "box": [0, 0, 276, 273]},
+   {"do": "grab", "handle": "south-east", "at": [276, 273], "box": null},
+   {"do": "drag", "to": [320, 180], "box": [0, 0, 320, 180]},
+   {"do": "release", "box": [0, 0, 320, 180]},
+   {"do": "pick", "pick": "custom", "box": [0, 0, 320, 180], "fields": ["16", "9"]}
+  ]},
+  {"name": "A portrait box is so many to 1 the other way", "width": 400, "height": 300, "steps": [
+   {"do": "grab", "handle": "south-east", "at": [400, 300], "box": null},
+   {"do": "drag", "to": [200, 299], "box": [0, 0, 200, 299]},
+   {"do": "release", "box": [0, 0, 200, 299]},
+   {"do": "pick", "pick": "custom", "box": [0, 0, 200, 299], "fields": ["1", "1.5"]}
+  ]},
+  {"name": "A typed ratio is as typed on any photo: 4:5 on a landscape one", "width": 400, "height": 300, "steps": [
+   {"do": "pick", "pick": "custom", "box": [0, 0, 400, 300], "fields": ["4", "3"]},
+   {"do": "type", "fields": ["4", "5"], "box": [80, 0, 240, 300], "wrong": [false, false]},
+   {"do": "swap", "fields": ["5", "4"], "box": [12, 0, 375, 300], "wrong": [false, false]},
+   {"do": "pick", "pick": "4:3", "box": [0, 0, 400, 300]},
+   {"do": "pick", "pick": "custom", "box": [0, 0, 400, 300], "fields": ["4", "3"]}
+  ]},
+  {"name": "and on a portrait one", "width": 300, "height": 400, "steps": [
+   {"do": "pick", "pick": "custom", "box": [0, 0, 300, 400], "fields": ["3", "4"]},
+   {"do": "type", "fields": ["4", "5"], "box": [0, 12, 300, 375], "wrong": [false, false]},
+   {"do": "type", "fields": ["16", "9"], "box": [0, 115, 300, 169], "wrong": [false, false]}
+  ]},
+  {"name": "Two decimals, with a comma as with a full stop", "width": 1000, "height": 667, "steps": [
+   {"do": "pick", "pick": "custom", "box": [0, 0, 1000, 667], "fields": ["1.5", "1"]},
+   {"do": "type", "fields": ["2,39", "1"], "box": [0, 124, 1000, 418], "wrong": [false, false]},
+   {"do": "swap", "fields": ["1", "2,39"], "box": [360, 0, 279, 667], "wrong": [false, false]},
+   {"do": "type", "fields": ["1", "2.39"], "box": [360, 0, 279, 667], "wrong": [false, false]}
+  ]},
+  {"name": "What isn't a number leaves the box and marks its field", "width": 400, "height": 300, "steps": [
+   {"do": "pick", "pick": "custom", "box": [0, 0, 400, 300], "fields": ["4", "3"]},
+   {"do": "type", "fields": ["1", "1"], "box": [50, 0, 300, 300], "wrong": [false, false]},
+   {"do": "type", "fields": ["", "1"], "box": [50, 0, 300, 300], "wrong": [true, false]},
+   {"do": "type", "fields": ["0", "1"], "box": [50, 0, 300, 300], "wrong": [true, false]},
+   {"do": "type", "fields": ["4", "1.234"], "box": [50, 0, 300, 300], "wrong": [false, true]},
+   {"do": "type", "fields": ["x", "y"], "box": [50, 0, 300, 300], "wrong": [true, true]},
+   {"do": "grab", "handle": "south-east", "at": [350, 300], "box": null},
+   {"do": "drag", "to": [250, 200], "box": [50, 0, 200, 200]},
+   {"do": "release", "box": [50, 0, 200, 200]},
+   {"do": "type", "fields": ["", "4"], "box": [50, 0, 200, 200], "wrong": [true, false]},
+   {"do": "swap", "fields": ["4", ""], "box": [50, 0, 200, 200], "wrong": [false, true]},
+   {"do": "type", "fields": ["4", "3"], "box": [0, 0, 400, 300], "wrong": [false, false]}
+  ]},
+  {"name": "A ratio the image has no box of is marked whole", "width": 400, "height": 300, "steps": [
+   {"do": "pick", "pick": "custom", "box": [0, 0, 400, 300], "fields": ["4", "3"]},
+   {"do": "type", "fields": ["400", "1"], "box": [0, 149, 400, 1], "wrong": [false, false]},
+   {"do": "type", "fields": ["401", "1"], "box": [0, 149, 400, 1], "wrong": [true, true]},
+   {"do": "type", "fields": ["10000", "1"], "box": [0, 149, 400, 1], "wrong": [true, true]},
+   {"do": "swap", "fields": ["1", "10000"], "box": [0, 149, 400, 1], "wrong": [true, true]},
+   {"do": "type", "fields": ["1", "300"], "box": [199, 0, 1, 300], "wrong": [false, false]},
+   {"do": "type", "fields": ["1", "301"], "box": [199, 0, 1, 300], "wrong": [true, true]},
+   {"do": "pick", "pick": "free", "box": [199, 0, 1, 300]},
+   {"do": "pick", "pick": "custom", "box": [199, 0, 1, 300], "fields": ["1", "300"]},
+   {"do": "swap", "fields": ["300", "1"], "box": [0, 149, 400, 1], "wrong": [false, false]}
+  ]},
+  {"name": "and the shape the box had goes on holding", "width": 400, "height": 300, "steps": [
+   {"do": "pick", "pick": "custom", "box": [0, 0, 400, 300], "fields": ["4", "3"]},
+   {"do": "type", "fields": ["1", "1"], "box": [50, 0, 300, 300], "wrong": [false, false]},
+   {"do": "type", "fields": ["401", "1"], "box": [50, 0, 300, 300], "wrong": [true, true]},
+   {"do": "grab", "handle": "south-east", "at": [350, 300], "box": null},
+   {"do": "drag", "to": [250, 200], "box": [50, 0, 200, 200]},
+   {"do": "release", "box": [50, 0, 200, 200]}
+  ]},
+  {"name": "10,000:1 where there is room for it", "width": 10000, "height": 100, "steps": [
+   {"do": "pick", "pick": "custom", "box": [0, 0, 10000, 100], "fields": ["100", "1"]},
+   {"do": "type", "fields": ["10000", "1"], "box": [0, 49, 10000, 1], "wrong": [false, false]}
+  ]}
+ ]
+}
