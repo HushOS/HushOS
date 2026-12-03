@@ -271,34 +271,24 @@ import Testing
         #expect(try await archive.unlock("correct horse battery"))
         let zeros = try #require(archive.entries.first)
         let pieces = Counter()
-        let writing = DispatchSemaphore(value: 0)
-        let forgot = DispatchSemaphore(value: 0)
-        let atForget = Counter()
-        // The family is let go of (a removal, a fork) from another thread once the first piece is written. A thread of its own:
-        // beside the other suites the global queue gave it none for over two seconds, when the download had already ended.
-        Thread.detachNewThread {
-            writing.wait()
-            TemporaryCopies.forgetFamily([workspace])
-            for _ in 0 ..< pieces.value { _ = atForget.next() }
-            forgot.signal()
-        }
+        let forgotInTime = Counter()
         await #expect(throws: ArchiveFailure(code: nil, message: FamilyWords.openAgain)) {
             try await archive.download(zeros, into: ArchiveSink { _ in
-                // The second piece waits for the forget to finish (it can't while a piece is written under the lock):
-                // a check made before the forget, with the write after it, would write this piece past the forget.
-                if pieces.value == 1 { _ = forgot.wait(timeout: .now() + .milliseconds(300)) }
-                if pieces.next() == 1 { writing.signal() }
+                guard pieces.next() == 1 else { return }
+                // The family is let go of (a removal, a fork) from another thread while the first piece is being written.
+                // A thread of its own, and the piece waits for it: in a full run the download could end before a queue ran it.
+                let forgot = DispatchSemaphore(value: 0)
+                Thread.detachNewThread {
+                    TemporaryCopies.forgetFamily([workspace])
+                    forgot.signal()
+                }
+                // It waits behind no piece: a write to a slow provider holds up no forget. Bounded only so a broken one fails.
+                if forgot.wait(timeout: .now() + .seconds(20)) == .success { _ = forgotInTime.next() }
             })
         }
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global().async {
-                _ = forgot.wait(timeout: .now() + .seconds(5))
-                done.resume()
-            }
-        }
-        // Nothing written after the forget returned.
-        #expect(pieces.value == atForget.value)
-        #expect(pieces.value >= 1)
+        #expect(forgotInTime.value == 1, "the forget waited for a piece being written")
+        // The piece already being written when the family went was the last: each one asks before it is written.
+        #expect(pieces.value == 1)
         // The archive closed with it: its password gone, and every later call refused before it reads.
         ArchiveSessions.closeQueue.sync(flags: .barrier) {}
         #expect(!archive.unlocked)

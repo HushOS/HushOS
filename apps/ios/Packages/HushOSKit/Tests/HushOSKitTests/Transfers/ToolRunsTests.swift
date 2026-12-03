@@ -297,19 +297,24 @@ import Testing
         let object = tail + Data(count: Int(layout.ciphertextSize) - tail.count)
         let api = Self.stubbedAPI(object)
         let control = RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil)
-        let reader = try await ToolReaders.reader(api: api, opened: OpenedVersion(content: content, versionId: "v1"), workspaceId: "ws", control: control)
+        // Drains of its own: another suite's sign-out drops what the process's owe, and another's drain may be ahead.
+        let reader = try await ToolReaders.reader(
+            api: api, opened: OpenedVersion(content: content, versionId: "v1"), workspaceId: "ws", control: control, drains: PaddingDrains()
+        )
         StoreStub.state.stallAt = 0
         StoreStub.state.stall = true
-        let reading = Task.detached { () -> Bool in
-            do { _ = try reader.readAt(offset: size - 10, length: 10); return true } catch { return false }
+        // When it returned, taken on its own thread: this test may be woken seconds later.
+        let reading = Task.detached { () -> (read: Bool, at: ContinuousClock.Instant) in
+            do { _ = try reader.readAt(offset: size - 10, length: 10); return (true, .now) } catch { return (false, .now) }
         }
         // The tail is on its way when the run is cancelled.
         try await eventually { StoreStub.state.stalled == 1 }
         let cancelled = ContinuousClock.now
         control.cancel()
         // The read returns at once (the run's thread, and its slot, go free)...
-        #expect(await reading.value == false)
-        #expect(ContinuousClock.now - cancelled < .seconds(2))
+        let ended = await reading.value
+        #expect(!ended.read)
+        #expect(ended.at - cancelled < .seconds(2))
         // ...and the padding is still asked for, in the background, to the object's end.
         try await eventually { StoreStub.state.asked.contains("bytes=\(tail.count)-\(layout.ciphertextSize - 1)") }
     }

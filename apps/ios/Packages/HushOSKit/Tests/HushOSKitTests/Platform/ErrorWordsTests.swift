@@ -20,9 +20,7 @@ struct ErrorWordsTests {
 
     @Test func aRequestCancelledMidFlightIsACancellationAndSaysNothing() async throws {
         let api = api(HangingProtocol.self)
-        let request = Task { try await api.workspace() }
-        try await Task.sleep(for: .milliseconds(200))
-        request.cancel()
+        let request = HangingProtocol.cancelled { try await api.workspace() }
         let result = await request.result
         guard case .failure(let error) = result else { Issue.record("a hanging request answered"); return }
         #expect(error is CancellationError, "a cancelled request came back as \(type(of: error)), which the screens show as no network")
@@ -96,9 +94,7 @@ struct ErrorWordsTests {
 
     @Test func aFamilyReadIsCancelledOnlyWhenItsTaskIs() async throws {
         let hanging = GroupsAPI(drive: api(HangingProtocol.self))
-        let request = Task { try await hanging.listGroups() }
-        try await Task.sleep(for: .milliseconds(200))
-        request.cancel()
+        let request = HangingProtocol.cancelled { try await hanging.listGroups() }
         guard case .failure(let error) = await request.result else { Issue.record("a hanging read answered"); return }
         #expect(error is CancellationError, "a cancelled family read came back as \(type(of: error))")
         do {
@@ -151,9 +147,39 @@ struct ErrorWordsTests {
 
 /* Never answers: the request waits until it is cancelled. */
 final class HangingProtocol: URLProtocol {
+    /* One request and the task that waits for it, the task cancelled once the request is on its way. One at a time: the suite is serialized. */
+    private final class Flight: @unchecked Sendable {
+        private let lock = NSLock()
+        private var started = false
+        private var cancel: (@Sendable () -> Void)?
+
+        func expect() { lock.withLock { started = false; cancel = nil } }
+
+        func start() {
+            lock.withLock { () -> (@Sendable () -> Void)? in started = true; return cancel }?()
+        }
+
+        func cancelling(_ cancel: @escaping @Sendable () -> Void) {
+            if lock.withLock({ () -> Bool in self.cancel = cancel; return started }) { cancel() }
+        }
+    }
+
+    private static let flight = Flight()
+
+    /*
+     * `work`'s task, cancelled on the loading system's thread as its request starts: never after a
+     * sleep, which in a full run woke more than 30 seconds late, when the request had timed out.
+     */
+    static func cancelled<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) -> Task<T, Error> {
+        flight.expect()
+        let task = Task { try await work() }
+        flight.cancelling { task.cancel() }
+        return task
+    }
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {}
+    override func startLoading() { Self.flight.start() }
     override func stopLoading() {}
 }
 
