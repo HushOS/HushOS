@@ -1,0 +1,29 @@
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/PhotoDetailsTest.kt
+  s_c60e24772e04af::t_d03a45b05b3b6c 9-11,14-15,17,20,162-207
+apps/ios/AGENTS.md
+  s_c60e24772e04af::t_ad99550cbeaebb 369
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/PhotoDetails.swift
+  s_c60e24772e04af::t_7e7792d42f0c3c 83-85,93-94,100-104,114-120,139,144-145,147-148
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyKeepTests.swift
+  s_c60e24772e04af::t_dc1090f9a4a2ca 3,614-672
+apps/web/src/content/security.mdx
+  s_c60e24772e04af::t_24eb61a45bb6d7 417,675
+docs/editing-design.md
+  s_c60e24772e04af::t_d4b8bd0299a7b5 342
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e7a836f5c74c6f7dc0f00b7e9d96c583d48fbfd7",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
