@@ -74,7 +74,7 @@ export function useMyTrash(
                 (purged) => onGone(Math.min(purged, going.length)),
                 run.stands,
             );
-            return going.length;
+            return { gone: going.length, error: null };
         },
         words: myTrashWords(tabs),
     };

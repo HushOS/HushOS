@@ -73,7 +73,7 @@ export function TagView({ tagId, workspaceId }: { tagId: string; workspaceId: st
 
 function FamilyTagView({ tagId, workspaceId }: { tagId: string; workspaceId: string }) {
     const { userId } = useDrive();
-    const { places, checking, error, retry } = useTagPlaces(userId);
+    const { places, checking, error, retry } = useTagPlaces(userId, workspaceId);
     const place = places.find((at) => at.workspaceId === workspaceId);
     // A folder that did not open, or a lookup that failed: said, with a retry, never "gone".
     const failed = place?.error ?? (place ? null : error);
@@ -177,6 +177,16 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
         }
     }
 
+    // A list that can't be read says nothing about the tag: never "No such tag".
+    if (!tag && registry.isError)
+        return (
+            <EmptyState title="Your tags couldn’t be opened" body={driveError(registry.error)}>
+                <Button variant="outline" onClick={() => void registry.refetch()}>
+                    <RotateCcwIcon />
+                    Try again
+                </Button>
+            </EmptyState>
+        );
     return (
         // Columns by the list's own width, as in a folder without Who can open (LIST_COLUMN).
         <div className="@container/list flex flex-col">

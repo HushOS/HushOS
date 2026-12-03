@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { swipeAllowed, swipeAxis, swipeOffset, swipeStep, swipeVelocity } from './swipe';
+import { swipeAllowed, swipeAxis, swipeFrom, swipeOffset, swipeStep, swipeVelocity } from './swipe';
 
 /*
  * A phone 390 pixels wide. A swipe that should change the file and doesn't strands the person on
@@ -30,6 +30,19 @@ describe('swipe', () => {
         expect(swipeStep({ dx: -(width / 4 - 1), dy: 0, velocity: 0, width })).toBe(0);
     });
 
+    test('how far is from the file’s own place, however far the finger went; a flick is the finger’s', () => {
+        // Caught 200 right of its place and brought slowly to it: that file stays.
+        expect(swipeStep({ dx: -200, from: 0, dy: 2, velocity: -0.1, width })).toBe(0);
+        // On past it by a quarter: the next one.
+        expect(swipeStep({ dx: -300, from: -100, dy: 2, velocity: -0.1, width })).toBe(1);
+        // Caught near its place and dragged a little further out than a quarter: back to the previous.
+        expect(swipeStep({ dx: 40, from: 110, dy: 2, velocity: 0.1, width })).toBe(-1);
+        // Brought nearer its place, though still far out: never the other way than the finger.
+        expect(swipeStep({ dx: -60, from: 140, dy: 2, velocity: -0.1, width })).toBe(0);
+        // A second quick flick on the first one’s slide goes on at once.
+        expect(swipeStep({ dx: -60, from: 140, dy: 2, velocity: -0.9, width })).toBe(1);
+    });
+
     test('a move that ended more down than across does not step, however far it went', () => {
         expect(swipeStep({ dx: -200, dy: 260, velocity: -1, width })).toBe(0);
     });
@@ -56,6 +69,19 @@ describe('swipe', () => {
         expect(swipeOffset(80, true, true)).toBe(80);
         expect(swipeOffset(80, false, true)).toBe(20);
         expect(swipeOffset(-80, true, false)).toBe(-20);
+    });
+
+    test('a finger that lands on content still sliding goes on from where it is', () => {
+        // The next file, 300 from its place, and one springing back from past the first file.
+        for (const [at, previous, next] of [
+            [300, true, false],
+            [20, false, true],
+            [-20, true, false],
+        ] as const)
+            expect(swipeOffset(swipeFrom(at, previous, next), previous, next)).toBe(at);
+        // Followed all the way to its place, and giving only a little past it.
+        expect(swipeOffset(swipeFrom(300, true, false) - 300, true, false)).toBeCloseTo(0);
+        expect(swipeOffset(swipeFrom(300, true, false) - 380, true, false)).toBe(-20);
     });
 
     test('the speed is the end of the move: a slow drag that ends in a flick reads as a flick', () => {

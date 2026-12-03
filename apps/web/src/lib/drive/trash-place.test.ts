@@ -14,6 +14,7 @@ import {
     restoreRequests,
     RUN_OVER,
     staysLine,
+    trashKey,
     trashRun,
     type TrashRefused,
 } from './trash-place';
@@ -33,6 +34,8 @@ const node = (id: string, over: Partial<DriveNode> = {}) =>
         trashedAt: '2026-12-01T10:00:00.000Z',
         ...over,
     }) as DriveNode;
+/* A row as a run names it: its folder and its id. */
+const key = (id: string, workspaceId = FAMILY) => trashKey({ workspaceId, id });
 /* A trashed row; `inside`: folders above it that are in the Trash too. */
 const row = (id: string, over: Partial<DriveNode> = {}, inside: string[] = []): TrashItem => {
     const at = node(id, over);
@@ -161,7 +164,7 @@ describe('which client a Trash row’s request goes through', () => {
         const { sent, run } = setup(GROUP);
         const { gone } = await run.purge([row('a'), row('b', { workspaceId: PHOTOS })]);
         await run.restoreMany([row('c'), row('d', { workspaceId: PHOTOS })]);
-        expect(gone).toEqual(['a', 'b']);
+        expect(gone).toEqual([key('a'), key('b', PHOTOS)]);
         expect(sent).toEqual([
             `family purgeMany ${FAMILY} a`,
             `photos purgeMany ${PHOTOS} b`,
@@ -219,9 +222,9 @@ describe('which client a Trash row’s request goes through', () => {
             [row('a'), row('b', { workspaceId: PHOTOS })],
             (ids) => seen.push(...ids),
         );
-        expect(gone).toEqual(['a']);
+        expect(gone).toEqual([key('a')]);
         // The rows that leave the list are only those the server said are gone.
-        expect(seen).toEqual(['a']);
+        expect(seen).toEqual([key('a')]);
         expect((error as Error).message).toBe('Keys changed.');
         expect(sent).toEqual([`family purgeMany ${FAMILY} a`]);
     });
@@ -336,7 +339,7 @@ describe('a run and the family it was confirmed for', () => {
             state.after = () => spaces.checked(GROUP, 'unanswered');
             const { gone, error } = await run.purge([row('a'), row('b', { workspaceId: PHOTOS })]);
             expect(sent).toEqual([`family purgeMany ${FAMILY} a`]);
-            expect(gone).toEqual(['a']);
+            expect(gone).toEqual([key('a')]);
             expect((error as Error).message).toBe(FAMILY_NOT_ACCEPTED);
             // The family is still the one on screen: what went is said, and the rows are still listed.
             expect(run.stands()).toBe(true);
@@ -344,7 +347,9 @@ describe('a run and the family it was confirmed for', () => {
             // Answered again, the same run may go on.
             state.after = () => {};
             spaces.checked(GROUP, 'accepted');
-            expect((await run.purge([row('b', { workspaceId: PHOTOS })])).gone).toEqual(['b']);
+            expect((await run.purge([row('b', { workspaceId: PHOTOS })])).gone).toEqual([
+                key('b', PHOTOS),
+            ]);
         },
         LIMIT,
     );
@@ -411,7 +416,9 @@ describe('a run and the family it was confirmed for', () => {
                 () => true,
                 async () => {},
             );
-            expect((await mine.purge([row('m', { workspaceId: MINE })])).gone).toEqual(['m']);
+            expect((await mine.purge([row('m', { workspaceId: MINE })])).gone).toEqual([
+                key('m', MINE),
+            ]);
             // One begun now is for the family as it is now.
             const now = trashRun(
                 spaces as never,
@@ -419,7 +426,9 @@ describe('a run and the family it was confirmed for', () => {
                 () => true,
                 async () => {},
             );
-            expect((await now.purge([row('b', { workspaceId: PHOTOS })])).gone).toEqual(['b']);
+            expect((await now.purge([row('b', { workspaceId: PHOTOS })])).gone).toEqual([
+                key('b', PHOTOS),
+            ]);
         },
         LIMIT,
     );
@@ -444,6 +453,40 @@ test('a run’s requests are counted per folder, as they are sent', async () => 
     const { sent, run } = setup(GROUP);
     await run.purge(picked);
     expect(sent).toHaveLength(2);
+});
+
+/*
+ * An id is unique only within a folder: a server listing the same one in two family folders must not
+ * have the person delete a row they didn't pick, or see one leave the list that is still there.
+ */
+describe('two family folders’ rows with the same id', () => {
+    const trips = row('same', { kind: 'folder' });
+    const photo = row('same', { workspaceId: PHOTOS, name: 'other' });
+    const inTrips = row('beach', { parentId: 'same' }, ['same']);
+    const elsewhere = row('tree', { workspaceId: PHOTOS, parentId: 'same' }, ['same']);
+
+    test('each is deleted on its own, and only what went leaves the list', async () => {
+        const { sent, state, run } = setup(GROUP);
+        state.after = () => (state.refusal[PHOTOS] = 'Keys changed.');
+        const seen: string[] = [];
+        // In Photos, `tree` is inside a folder of that id that isn't picked: it isn't covered by Trips.
+        const { gone } = await run.purge([trips, inTrips, elsewhere], (keys) => seen.push(...keys));
+        expect(sent).toEqual([`family purgeMany ${FAMILY} same`]);
+        expect(gone).toEqual([trashKey(trips.node), trashKey(inTrips.node)]);
+        expect(seen).toEqual(gone);
+        expect(purgeRequests([trips, inTrips, elsewhere])).toBe(2);
+    });
+
+    test('a failure is told of the row it happened to', async () => {
+        const { state, place, run } = setup(GROUP);
+        state.refusal[PHOTOS] = 'Keys changed.';
+        const back: string[] = [];
+        const { failed } = await restoreAll([trips, photo], place, run, {
+            back: (keys) => back.push(...keys),
+        });
+        expect(failed.map(({ item }) => item)).toEqual([photo]);
+        expect(back).toEqual([trashKey(trips.node)]);
+    });
 });
 
 describe('putting several back', () => {
@@ -510,7 +553,7 @@ describe('putting several back', () => {
         const { failed, moved } = await restoreAll([stray, home], place, run, {
             back: (ids) => back.push(...ids),
         });
-        expect(back).toEqual(['list']);
+        expect(back).toEqual([key('list')]);
         expect(moved).toEqual([]);
         expect(failed.map(({ item }) => item)).toEqual([stray]);
         expect(failed[0]!.error).not.toBeInstanceOf(DriveApiError);
@@ -549,7 +592,7 @@ describe('emptying the family folders’ Trash', () => {
         const again = 'If a folder’s keys changed, use Check again on that folder.';
         expect(words.emptyText(plan)).toContain(again);
         expect(staysLine(plan)).toContain(again);
-        expect(emptyResult({ ...plan, asked: 1, gone: 1 }).description).toBe(
+        expect(emptyResult({ ...plan, asked: 1, gone: 1, why: '' }).description).toBe(
             `1 item in folders this device can’t change is still there. ${again}`,
         );
     });
@@ -578,10 +621,12 @@ describe('emptying the family folders’ Trash', () => {
         const { state, run } = setup(GROUP);
         state.refusePurge = new Set(['Trips']);
         const { gone } = await run.purge(plan.going);
-        expect(gone).toEqual(['loose']);
-        expect(emptyResult({ ...plan, asked: 3, gone: gone.length })).toMatchObject({
+        expect(gone).toEqual([key('loose')]);
+        expect(
+            emptyResult({ ...plan, asked: 3, gone: gone.length, why: 'It isn’t in the Trash.' }),
+        ).toMatchObject({
             type: 'error',
-            description: '2 of 3 items couldn’t be deleted. Try again.',
+            description: '2 of 3 items couldn’t be deleted. It isn’t in the Trash.',
         });
     });
 
@@ -595,7 +640,7 @@ describe('emptying the family folders’ Trash', () => {
         expect(staysLine(emptyPlan([], () => null, true))).toBe(
             'Some family folders couldn’t be opened on this device, so their Trash isn’t shown here.',
         );
-        expect(emptyResult({ ...plan, asked: 2, gone: 2 })).toMatchObject({
+        expect(emptyResult({ ...plan, asked: 2, gone: 2, why: '' })).toMatchObject({
             type: 'warning',
             description:
                 'Some family folders couldn’t be opened on this device; anything in their Trash is still there.',
@@ -604,11 +649,11 @@ describe('emptying the family folders’ Trash', () => {
 
     test('“Trash emptied” only when nothing is left, and a failure still says what stays', () => {
         const plan = { stays: 0, keysChanged: false, unopened: false };
-        expect(emptyResult({ ...plan, asked: 2, gone: 2 }).title).toBe('Trash emptied');
-        expect(emptyResult({ ...plan, stays: 2, asked: 3, gone: 2 })).toMatchObject({
+        expect(emptyResult({ ...plan, asked: 2, gone: 2, why: '' }).title).toBe('Trash emptied');
+        expect(emptyResult({ ...plan, stays: 2, asked: 3, gone: 2, why: 'Why.' })).toMatchObject({
             type: 'error',
             description:
-                '1 of 3 items couldn’t be deleted. Try again. 2 items in folders this device can’t change are still there.',
+                '1 of 3 items couldn’t be deleted. Why. 2 items in folders this device can’t change are still there.',
         });
     });
 });

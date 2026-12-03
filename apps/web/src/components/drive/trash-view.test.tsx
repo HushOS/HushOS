@@ -1,0 +1,134 @@
+import type { DriveNode, TrashItem } from '@hushos/drive/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, expect, test, vi } from 'vitest';
+import { createSpaceRegistry, FAMILY_NOT_ACCEPTED } from '@/lib/drive/space-registry';
+import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
+
+/*
+ * The family folders' Trash on screen, over the app's own registry and runs: only the server is a
+ * stand-in, which records what it was asked to delete and where.
+ */
+const toasts = vi.hoisted(() => [] as { title: string; description?: string }[]);
+vi.mock('@/components/ui/toast', () => ({
+    toast: { add: (said: { title: string }) => toasts.push(said) },
+}));
+vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
+vi.mock('@/lib/viewers/thumbnails', () => ({ useThumbnail: () => null }));
+vi.mock('@/lib/drive/open-node', () => ({ useOpenNode: () => ({ folderLink: () => ({}) }) }));
+vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
+vi.mock('@/lib/drive/drive', () => ({
+    driveKeys: { trash: ['trash'] },
+    driveError: (error: Error) => error.message,
+    formatBytes: String,
+    formatWhen: String,
+    nodeSize: () => 1,
+    invalidateFolders: async () => {},
+    refreshSharing: async () => {},
+}));
+vi.mock('@tanstack/react-router', () => ({
+    Link: ({ children }: { children: unknown }) => children,
+}));
+window.matchMedia ??= () =>
+    ({ matches: false, addEventListener() {}, removeEventListener() {} }) as never;
+
+globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+} as unknown as typeof ResizeObserver;
+
+const GROUP = 'group';
+const row = (id: string, workspaceId: string, name: string): TrashItem => {
+    const node = (over: object) => ({ id, workspaceId, name, kind: 'file', ...over }) as DriveNode;
+    const root = node({ id: `root-${workspaceId}`, parentId: null, kind: 'folder' });
+    return {
+        node: node({ parentId: root.id, trashedAt: '2026-12-01T00:00:00Z' }),
+        ancestors: [root],
+        parentTrashed: false,
+    };
+};
+
+let sent: string[];
+let spaces: ReturnType<typeof createSpaceRegistry<never>>;
+let after: () => void;
+beforeEach(() => {
+    toasts.length = 0;
+    sent = [];
+    after = () => {};
+    spaces = createSpaceRegistry<never>(() => {
+        throw new Error('never this account’s own client');
+    });
+    for (const workspaceId of ['house', 'photos'])
+        spaces.register(workspaceId, {
+            groupId: GROUP,
+            refuseWrite: () => null,
+            client: {
+                close() {},
+                knows: () => false,
+                purgeMany: async (at: string, ids: string[]) => {
+                    sent.push(`${at} ${ids.join(',')}`);
+                    after();
+                    return { results: ids.map((id) => ({ id, status: 'purged' })) };
+                },
+            } as never,
+        });
+});
+
+async function show(items: TrashItem[]) {
+    const { familyTrash } = await import('@/lib/families/trash-place');
+    const { TrashView } = await import('./trash-view');
+    const areas = ['house', 'photos'].map((workspaceId) => ({
+        workspaceId,
+        write: 'writable',
+        name: workspaceId,
+        view: { root: { id: `root-${workspaceId}` } },
+    }));
+    const place: TrashPlace = {
+        ...familyTrash({ userId: 'me', groupId: GROUP, areas } as never),
+        query: {
+            queryKey: ['trash'],
+            queryFn: async () => ({ items, unopened: false }),
+            staleTime: Infinity,
+            retry: 0,
+        },
+        begin: () => trashRun(spaces as never, { groupId: GROUP }, () => true),
+    };
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <TrashView place={place} />
+        </QueryClientProvider>,
+    );
+    await screen.findByText(items[0]!.node.name);
+    return userEvent.setup();
+}
+vi.mock('@/lib/families/spaces', () => ({ openArea: async () => {}, useFamilySpace: () => null }));
+
+test('a row of one folder never takes along another folder’s with the same id', async () => {
+    const user = await show([
+        row('same', 'house', 'Lease.pdf'),
+        row('same', 'photos', 'Beach.jpg'),
+    ]);
+    await user.click(screen.getByRole('checkbox', { name: /Beach\.jpg/ }));
+    const picked = screen.getAllByRole('row', { selected: true });
+    expect(picked.map((at) => at.textContent)).toEqual([expect.stringContaining('Beach.jpg')]);
+    await user.keyboard('{Delete}');
+    await user.click(await screen.findByRole('button', { name: 'Delete forever' }));
+    await vi.waitFor(() => expect(screen.queryByText('Beach.jpg')).toBeNull());
+    expect(sent).toEqual(['photos same']);
+    expect(screen.getByText('Lease.pdf')).toBeInTheDocument();
+});
+
+test('Empty Trash stopped by a family check with no answer says so, not only how many stayed', async () => {
+    const user = await show([row('a', 'house', 'Lease.pdf'), row('b', 'photos', 'Beach.jpg')]);
+    after = () => spaces.checked(GROUP, 'unanswered');
+    await user.click(screen.getByRole('button', { name: 'Empty Trash' }));
+    await user.click(screen.getAllByRole('button', { name: 'Empty Trash' }).at(-1)!);
+    await vi.waitFor(() => expect(toasts).toHaveLength(1));
+    expect(sent).toEqual(['house a']);
+    expect(toasts[0]).toMatchObject({
+        title: 'The Trash couldn’t be emptied',
+        description: `1 of 2 items couldn’t be deleted. ${FAMILY_NOT_ACCEPTED}`,
+    });
+});

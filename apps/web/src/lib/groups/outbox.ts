@@ -9,6 +9,7 @@ import {
     type GroupWriter,
     type RosterCallBody,
 } from '@hushos/crypto';
+import { parseRoster } from '@hushos/crypto/groups';
 import { keyCommitment, type PinKeys } from '@hushos/crypto/pins';
 import { MAX_GRANTS_PER_CALL } from '@hushos/groups/protocol';
 import { GroupApiError, isNotMember, isRefusal, type ChainHead } from './api';
@@ -852,7 +853,7 @@ async function stageLocked(
     if (
         op.kind === 'admit' &&
         options.expectRoles &&
-        [...staged.invited].sort().join() !== [...options.expectRoles].sort().join()
+        !sameRoles(staged.invited, options.expectRoles)
     ) {
         await ctx.rpc('groupDrop', { outboxId: staged.outboxId });
         return { status: 'roles-changed', roles: staged.invited };
@@ -884,12 +885,31 @@ async function stageLocked(
     };
 }
 
+export function fromBase64url(value: string) {
+    return Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/')), (char) =>
+        char.charCodeAt(0),
+    );
+}
+/* The roles a kept admission's own signed member list gives them; null when it can't be read. */
+function admittedRoles(entry: OutboxEntry, userId: string): readonly GroupRole[] | null {
+    try {
+        const roster = parseRoster(fromBase64url((entry.body as RosterCallBody).roster.statement));
+        return roster.members.find((at) => at.userId === userId)?.roles ?? null;
+    } catch {
+        return null;
+    }
+}
+const sameRoles = (a: readonly GroupRole[], b: readonly GroupRole[]) =>
+    [...a].sort().join() === [...b].sort().join();
+
 /*
  * "Let them in", over the manager's contact pin of the newcomer: an
  * admission this device already keeps for them (sent before, with no answer
  * yet) goes again as it was signed, as every kept call does; otherwise one is
  * staged on the committed chain and sent, unless it was sealed to other keys
- * than the admin's pin of them names now (`kept-other-keys`). An earlier
+ * than the admin's pin of them names now (`kept-other-keys`). One signed with other roles than
+ * the person is shown now is settled first: dropped while they still wait, since it never landed,
+ * else sent again only to hear that it did. An earlier
  * version's held-back admission for them is dropped first, never sent. A `stale` answer has
  * dropped the call and synced: the caller lets them in again, over the new
  * head.
@@ -900,7 +920,7 @@ export function letIn(
     op: Extract<GroupStageOp, { kind: 'admit' }>,
     /* The admin's contact pin of them now, to tell a kept admission's keys by their commitment. */
     pin: PinKeys,
-    /* The roles the person was shown: a newly staged admission giving others is never sent. */
+    /* The roles the person was shown: an admission giving others is never sent. */
     expectRoles?: readonly GroupRole[],
 ): Promise<StageOutcome> {
     return ctx.lock(groupId, async () => {
@@ -917,6 +937,15 @@ export function letIn(
             // family's folders to them. The admin drops it first, knowingly.
             if (keys === null || admittedKeys(entry.admits) !== keys)
                 return { status: 'kept-other-keys' as const, entry };
+            const signed = admittedRoles(entry, op.userId);
+            if (
+                expectRoles &&
+                !(signed && sameRoles(signed, expectRoles)) &&
+                (await ctx.api.pending(groupId)).pending.some((at) => at.userId === op.userId)
+            ) {
+                await discard(ctx, entry);
+                continue;
+            }
             return {
                 status: 'sent' as const,
                 entry,

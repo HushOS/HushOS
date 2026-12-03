@@ -8,7 +8,7 @@ import {
     type RunPlan,
     type SaveRun,
 } from '@hushos/drive/save-runs';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { saveCopy, saveVersion } from '@/lib/editor/text-save';
 import type { TextInk } from './edit-marks';
 import { editedName, type EditOp } from './edit-ops';
@@ -482,7 +482,7 @@ function bench() {
                         },
                     ],
                 });
-                result.onVersion?.(minted);
+                result.onVersion?.(minted, name);
                 return view(id);
             },
             version: async (result: ProducedVersion) => {
@@ -597,6 +597,9 @@ describe('saving a redacted image', () => {
     });
 });
 
+/* The session the save began in, still the one here. */
+const here = () => true;
+
 describe('Replace and delete the original', () => {
     test('deletes every earlier version once the saved one is current, and nothing else', async () => {
         const b = bench();
@@ -613,7 +616,7 @@ describe('Replace and delete the original', () => {
             bytes: Uint8Array.from([0]),
         });
         if (saved.status !== 'saved' || !saved.versionId) throw new Error('saved');
-        const purged = await purgeEarlierVersions(b.versions, file, saved.versionId);
+        const purged = await purgeEarlierVersions(b.versions, file, saved.versionId, here);
         expect(purged).toEqual({ status: 'purged', deleted: 2 });
         expect(b.files.get(id)!.versions.map((version) => version.bytes)).toEqual([[0]]);
     });
@@ -633,7 +636,7 @@ describe('Replace and delete the original', () => {
         b.files
             .get(id)!
             .versions.push({ id: 'theirs', bytes: [8], thumbnail: null, mime: 'image/jpeg' });
-        expect(await purgeEarlierVersions(b.versions, file, saved.versionId)).toEqual({
+        expect(await purgeEarlierVersions(b.versions, file, saved.versionId, here)).toEqual({
             status: 'not-current',
         });
         expect(b.deleted).toEqual([]);
@@ -651,7 +654,7 @@ describe('Replace and delete the original', () => {
             .get(id)!
             .versions.push({ id: 'v-new', bytes: [3], thumbnail: null, mime: 'image/jpeg' });
         b.versions.refuse.add('v-stuck');
-        expect(await purgeEarlierVersions(b.versions, file, 'v-new')).toEqual({
+        expect(await purgeEarlierVersions(b.versions, file, 'v-new', here)).toEqual({
             status: 'partial',
             deleted: 1,
             left: 1,
@@ -689,7 +692,7 @@ describe('Replace and delete the original', () => {
                 }),
             );
         };
-        const purged = await purgeEarlierVersions(b.versions, file, 'v-saved');
+        const purged = await purgeEarlierVersions(b.versions, file, 'v-saved', here);
         expect(purged).toEqual({ status: 'partial', deleted: 1, left: 0, moved: true });
         // One earlier version went before their save; the other two stay, under their version.
         expect(b.deleted).toHaveLength(1);
@@ -724,7 +727,7 @@ describe('Replace and delete against what the server does', () => {
         async (answer) => {
             const { b, id, file } = threeVersions();
             b.versions.fromBefore = answer;
-            expect(await purgeEarlierVersions(b.versions, file, 'v-saved')).toEqual({
+            expect(await purgeEarlierVersions(b.versions, file, 'v-saved', here)).toEqual({
                 status: 'unsupported',
             });
             expect(b.versions.asked).toHaveLength(1);
@@ -733,10 +736,28 @@ describe('Replace and delete against what the server does', () => {
         },
     );
 
+    test('a sign-out part way ends it: no other version is deleted, and the history isn’t read again', async () => {
+        const { b, id, file } = threeVersions();
+        let signedIn = true;
+        b.versions.onDelete = () => (signedIn = false);
+        // Its answer lost too, which otherwise has the history read again.
+        b.versions.loseAnswer.add(file.currentVersion!.id).add('v-a');
+        const read = vi.spyOn(b.versions, 'versions');
+        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', () => signedIn)).toEqual({
+            status: 'over',
+        });
+        expect(b.versions.asked).toHaveLength(1);
+        expect(b.files.get(id)!.versions).toHaveLength(2);
+        expect(read).toHaveBeenCalledTimes(1);
+        // Over before it begins (the save landed as the sign-out started): nothing is asked at all.
+        await purgeEarlierVersions(b.versions, file, 'v-saved', () => false);
+        expect(read).toHaveBeenCalledTimes(1);
+    });
+
     test('a delete that landed but lost its answer counts, once the history shows it gone', async () => {
         const { b, id, file } = threeVersions();
         b.versions.loseAnswer.add('v-a');
-        expect(await purgeEarlierVersions(b.versions, file, 'v-saved')).toEqual({
+        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', here)).toEqual({
             status: 'purged',
             deleted: 2,
         });

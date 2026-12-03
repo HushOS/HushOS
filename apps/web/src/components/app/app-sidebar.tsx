@@ -2,7 +2,7 @@ import { cn } from 'cn';
 import { Brand } from '@/components/marks/brand';
 import { Spinner } from '@/components/shared/motion';
 import { PersonAvatar } from '@/components/shared/person-avatar';
-import { formatDay, useCatalogueState } from '@/lib/drive/drive';
+import { driveClient, folderQueryOptions, formatDay, useCatalogueState } from '@/lib/drive/drive';
 import { familyTierName } from '@/lib/billing/plans';
 import { Progress, ProgressValue } from '@/components/ui/progress';
 import {
@@ -355,11 +355,14 @@ const item =
 const group = 'p-0';
 
 function NavItems({ items, pathname }: { items: NavItem[]; pathname: string }) {
+    // One answer for the tint and for aria-current: the router's own would mark every place whose
+    // path the page's begins with (Home on every page, My files on a shared folder's).
     return items.map((entry) => (
         <SidebarMenuItem key={entry.to}>
             <SidebarMenuButton
-                render={<Link to={entry.to} />}
+                render={<Link to={entry.to} activeOptions={{ exact: true }} />}
                 isActive={entry.active(pathname)}
+                aria-current={entry.active(pathname) ? 'page' : undefined}
                 tooltip={entry.label}
                 className={cn(item, collapsed)}
             >
@@ -451,12 +454,32 @@ function FamilyPlace({ userId, pathname }: { userId: string; pathname: string })
     );
 }
 
+/*
+ * The page whose place is marked: a folder's page is My files', and Shared's while the folder is in
+ * someone else's drive, told as its page tells it: by the workspace it is listed in, which is this
+ * person's own or isn't (a family they left can still share with them). That comes from the page's
+ * own listing, which this only reads, or from where this tab has seen the folder before (the Shared
+ * page, the folder above it).
+ */
+const FOLDER_PAGE = '/app/drive/f/';
+function usePlace(pathname: string) {
+    const folderId = pathname.startsWith(FOLDER_PAGE) ? pathname.slice(FOLDER_PAGE.length) : '';
+    const { data } = useQuery({
+        ...folderQueryOptions(folderId),
+        placeholderData: undefined,
+        enabled: false,
+    });
+    if (!folderId || !driveClient.workspace) return pathname;
+    const workspaceId = data?.folder.workspaceId ?? driveClient.workspaceFor(folderId);
+    return workspaceId === driveClient.workspace.workspaceId ? pathname : '/app/shared';
+}
+
 export function AppSidebar({
     user,
 }: {
     user: { id: string; name: string; email: string; role?: 'member' | 'admin' };
 }) {
-    const pathname = useLocation({ select: (location) => location.pathname });
+    const pathname = usePlace(useLocation({ select: (location) => location.pathname }));
     const { state, isMobile, setOpenMobile } = useSidebar();
     const rail = state === 'collapsed' && !isMobile;
     const router = useRouter();

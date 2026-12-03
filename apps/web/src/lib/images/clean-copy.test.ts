@@ -16,7 +16,10 @@ import { convertedName } from './limits';
 const run = vi.hoisted(() => ({
     // Hears the version it minted, as the real save path does, unless a test says it couldn't tell.
     file: vi.fn(async (result: Record<string, unknown>) => {
-        (result.onVersion as ((id: string | null) => void) | undefined)?.(minted.copy);
+        (result.onVersion as ((id: string | null, name: string) => void) | undefined)?.(
+            minted.copy,
+            minted.name ?? (result.name as string),
+        );
         return { id: 'copy-1' } as unknown;
     }),
     version: vi.fn(
@@ -26,9 +29,15 @@ const run = vi.hoisted(() => ({
     cancel: vi.fn(async () => ({ message: 'Cancelled.', cleanup: 'deleted' })),
 }));
 const ended = vi.hoisted(() => vi.fn(async () => true));
-const minted = vi.hoisted(() => ({ copy: 'v-copy' as string | null }));
+const minted = vi.hoisted(() => ({
+    copy: 'v-copy' as string | null,
+    // The name the copy took, where the one asked for was taken.
+    name: null as string | null,
+}));
 vi.mock('@/lib/drive/runs/save-runs', () => ({ startSaveRun: async () => run }));
 vi.mock('@hushos/drive/save-runs', () => ({ endRun: ended }));
+const session = vi.hoisted(() => ({ signedIn: true }));
+vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => session.signedIn }));
 vi.mock('./vips-module', () => ({ vipsModule: async () => ({}) }));
 vi.mock('./convert', () => ({ imagesWorker: () => null, convertRefusals: () => ({}) }));
 vi.mock('@/lib/tools/sources', () => ({ driveSource: (node: { id: string }) => node.id }));
@@ -196,6 +205,7 @@ const job = (node: DriveNode, mode: 'copy' | 'replace', signal = new AbortContro
 const versions = (...ids: string[]) => ids.map((id, i) => ({ id, current: i === 0 }));
 
 beforeEach(() => {
+    session.signedIn = true;
     run.file.mockClear();
     run.version.mockReset();
     // Publishing the cleaned version makes it the file's current one, in the listing and the list.
@@ -210,6 +220,7 @@ beforeEach(() => {
     run.cancel.mockClear();
     ended.mockClear();
     minted.copy = 'v-copy';
+    minted.name = null;
     workers.length = 0;
     gate.hold = false;
     server.children = [photo('IMG.jpg')];
@@ -361,6 +372,52 @@ describe('a cleaned copy', () => {
             cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'copy')),
         ).rejects.toThrow(COPY_LEFT('IMG (cleaned).jpg'));
         expect(server.removed).toHaveLength(1);
+    });
+
+    test('that a closed sheet stops as it lands, and can’t be taken back, is said without a reason', async () => {
+        for (const removal of ['left', 'gone'] as const) {
+            server.children = [photo('IMG.jpg'), copyRow('IMG (cleaned).jpg')];
+            server.removal = removal;
+            const stop = new AbortController();
+            ended.mockImplementationOnce(async () => {
+                stop.abort();
+                return true;
+            });
+            const stopped = await cleanForSharing(
+                new QueryClient(),
+                job(photo('IMG.jpg'), 'copy', stop.signal),
+            ).catch((error: Error) => error);
+            if (removal === 'gone') expect(stopped).toBeInstanceOf(ToolCancelled);
+            else expect(stopped).toMatchObject({ message: COPY_LEFT('IMG (cleaned).jpg') });
+        }
+    });
+
+    test('left behind beside a file that had its name already is said by the name it took', async () => {
+        server.children = [photo('IMG.jpg'), { ...copyRow('IMG (cleaned).jpg'), id: 'older' }];
+        server.removal = 'left';
+        minted.name = 'IMG (cleaned) (2).jpg';
+        await expect(
+            cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'copy')),
+        ).rejects.toThrow(COPY_LEFT('IMG (cleaned) (2).jpg'));
+    });
+
+    test('stopped by a closed sheet as it lands, with a clean-up that couldn’t finish, is said', async () => {
+        const left =
+            'Cancelled. Some of what was made may still be there. You’ll be asked about it next time.';
+        for (const cleanup of ['left', 'deleted']) {
+            const stop = new AbortController();
+            run.file.mockImplementationOnce(async () => {
+                stop.abort();
+                throw new Error('Cancelled.');
+            });
+            run.cancel.mockResolvedValue({ message: left, cleanup });
+            const stopped = await cleanForSharing(
+                new QueryClient(),
+                job(photo('IMG.jpg'), 'copy', stop.signal),
+            ).catch((error: Error) => error);
+            if (cleanup === 'left') expect(stopped).toMatchObject({ message: left });
+            else expect(stopped).toBeInstanceOf(ToolCancelled);
+        }
     });
 
     test('a photo nothing says is one any more is refused, never shared as it is', async () => {
@@ -559,6 +616,18 @@ describe('replace and delete the original', () => {
             expect(server.versions).toHaveLength(3);
         },
     );
+
+    test('a sign-out while it deletes stops before the next deletion, and asks nothing after it', async () => {
+        server.versions = versions('v-original', 'v-older');
+        server.onDiscard = () => (session.signedIn = false);
+        const asked = vi.spyOn(QueryClient.prototype, 'fetchQuery');
+        await expect(
+            cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
+        ).rejects.toBeInstanceOf(ToolCancelled);
+        expect(server.discarded).toHaveLength(1);
+        // Only the folder it began from: not listed again for whoever is here next.
+        expect(asked).toHaveBeenCalledTimes(1);
+    });
 
     test('a sheet closed while it deletes stops before the next deletion, and nothing is shared', async () => {
         const stop = new AbortController();

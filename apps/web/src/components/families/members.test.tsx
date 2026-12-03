@@ -1,4 +1,10 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+    onlineManager,
+    QueryClient,
+    QueryClientProvider,
+    skipToken,
+    useQuery,
+} from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { GroupView } from '@hushos/crypto';
@@ -565,6 +571,93 @@ describe('Let them in', () => {
         expect(pendingReads.mock.invocationCallOrder[0]!).toBeLessThan(
             onOpened.mock.invocationCallOrder[0]!,
         );
+    });
+
+    test('a read of who waits that fails keeps the notification’s ask, and one that answers opens it', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            const onOpened = vi.fn();
+            const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+            pendingReads.mockImplementationOnce(() => {
+                throw new Error('offline');
+            });
+            waitingPeople = [sam];
+            // As the page has it: the list comes from the same query the ask reads again.
+            function Page() {
+                const { data } = useQuery({
+                    queryKey: ['pending', ALICE, 'g'],
+                    queryFn: skipToken,
+                    initialData: [] as (typeof sam)[],
+                });
+                return (
+                    <PendingList
+                        userId={ALICE}
+                        groupId="g"
+                        family="Holm family"
+                        pending={data as never}
+                        names={{ [SAM]: 'Sam' }}
+                        opening={SAM}
+                        onOpened={onOpened}
+                    />
+                );
+            }
+            pendingReads.mockClear();
+            render(
+                <QueryClientProvider client={client}>
+                    <Page />
+                </QueryClientProvider>,
+            );
+            await waitFor(() => expect(pendingReads).toHaveBeenCalledTimes(1));
+            await vi.advanceTimersByTimeAsync(100);
+            expect(onOpened).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(await screen.findByRole('alertdialog', { name: 'Let Sam in?' })).toBeTruthy();
+            expect(onOpened).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    test('opened again, what the invitation gives is checked again before anything is said or sent', async () => {
+        const user = userEvent.setup();
+        invitedRoles = { roles: ['members'], refused: false };
+        waiting([sam]);
+        await user.click(await screen.findByRole('button', { name: 'Let them in' }));
+        let dialog = await screen.findByRole('alertdialog', { name: 'Let Sam in?' });
+        await within(dialog).findByText('Sam will manage the family.');
+        await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+        // Whoever signed the invitation stopped managing the family meanwhile.
+        invitedRoles = { roles: [], refused: true };
+        await user.click(await screen.findByRole('button', { name: 'Let them in' }));
+        dialog = await screen.findByRole('alertdialog', { name: 'Let Sam in?' });
+        await waitFor(() =>
+            expect(within(dialog).getByRole('button', { name: 'Let them in' })).toBeEnabled(),
+        );
+        expect(within(dialog).queryByText('Sam will manage the family.')).toBeNull();
+        await user.click(within(dialog).getByRole('button', { name: 'Let them in' }));
+        await waitFor(() => expect(letInWithoutWords).toHaveBeenCalledTimes(1));
+        expect(letInWithoutWords.mock.calls[0]![4]).toMatchObject({ expectRoles: [] });
+    });
+
+    test('opened again with no connection, nothing the last opening was told is shown or sent', async () => {
+        const user = userEvent.setup();
+        invitedRoles = { roles: ['members'], refused: false };
+        waiting([sam]);
+        await user.click(await screen.findByRole('button', { name: 'Let them in' }));
+        let dialog = await screen.findByRole('alertdialog', { name: 'Let Sam in?' });
+        await within(dialog).findByText('Sam will manage the family.');
+        await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+        onlineManager.setOnline(false);
+        invitedRolesFor.mockRejectedValueOnce(new Error('offline'));
+        try {
+            await user.click(await screen.findByRole('button', { name: 'Let them in' }));
+            dialog = await screen.findByRole('alertdialog', { name: 'Let Sam in?' });
+            await within(dialog).findByText('HushOS couldn’t check this invitation right now.');
+            expect(within(dialog).queryByText('Sam will manage the family.')).toBeNull();
+            expect(within(dialog).getByRole('button', { name: 'Let them in' })).toBeDisabled();
+        } finally {
+            onlineManager.setOnline(true);
+        }
     });
 
     test('a notification about another family opens nothing here; one naming no family is this one’s', () => {

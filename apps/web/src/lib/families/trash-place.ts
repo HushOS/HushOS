@@ -83,8 +83,8 @@ export function familyTrash(space: FamilySpace): TrashPlace {
         begin: () => beginTrash(space.groupId),
         empty: async (run, going, onGone) => {
             let gone = 0;
-            const result = await run.purge(going, (ids) => onGone((gone += ids.length)));
-            return result.gone.length;
+            const result = await run.purge(going, (keys) => onGone((gone += keys.length)));
+            return { gone: result.gone.length, error: result.error };
         },
         words: FAMILY_TRASH_WORDS,
     };

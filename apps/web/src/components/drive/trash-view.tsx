@@ -57,6 +57,7 @@ import {
     restoreAll,
     restoreRequests,
     staysLine,
+    trashKey,
     type TrashListing,
     type TrashPlace,
 } from '@/lib/drive/trash-place';
@@ -136,13 +137,16 @@ function PartialBanner({
                 Restored {partial.restored} of {partial.total}
             </span>
             {shown.map(({ item, reason }) => (
-                <span key={item.node.id} className="text-sm wrap-anywhere">
+                <span key={trashKey(item.node)} className="text-sm wrap-anywhere">
                     “{item.node.name}” couldn’t be restored. {reason}
                 </span>
             ))}
             {more > 0 && <span className="text-sm">{more} more couldn’t be restored either.</span>}
             {partial.moved.map((item) => (
-                <span key={item.node.id} className="text-sm text-muted-foreground wrap-anywhere">
+                <span
+                    key={trashKey(item.node)}
+                    className="text-sm text-muted-foreground wrap-anywhere"
+                >
                     “{item.node.name}” went back to {place.top(item).name}, because its folder “
                     {folderOf(place, item)}” is still in the Trash.
                 </span>
@@ -172,7 +176,7 @@ export function TrashView({
     const { folderLink } = useOpenNode();
     const trash = useQuery(place.query);
     /* The row a request is working on, so it can say so in place. */
-    const [active, setActive] = useState<{ id: string; verb: 'restoring' | 'deleting' } | null>(
+    const [active, setActive] = useState<{ key: string; verb: 'restoring' | 'deleting' } | null>(
         null,
     );
     const [confirm, setConfirm] = useState<Confirm>(null);
@@ -196,7 +200,7 @@ export function TrashView({
     const plan = emptyPlan(rows, place.refused, trash.data?.unopened);
     const stays = staysLine(plan);
     // Only what may be acted on is selected, so Select all and the keys skip the rest.
-    const ids = plan.going.map((item) => item.node.id);
+    const ids = plan.going.map((item) => trashKey(item.node));
     const listRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();
     const {
@@ -212,11 +216,11 @@ export function TrashView({
         focusShown,
     } = useListSelection(ids, listRef);
     // Only rows still in the trash count: one restored or deleted elsewhere drops out of the selection.
-    const picked = plan.going.filter((item) => selected.has(item.node.id));
+    const picked = plan.going.filter((item) => selected.has(trashKey(item.node)));
     const allPicked = picked.length > 0 && picked.length === plan.going.length;
     const working = batch !== null || active !== null || emptying !== null;
-    const failedIds = useMemo(
-        () => new Set(partial?.failed.map((entry) => entry.item.node.id)),
+    const failedKeys = useMemo(
+        () => new Set(partial?.failed.map((entry) => trashKey(entry.item.node))),
         [partial],
     );
 
@@ -247,16 +251,16 @@ export function TrashView({
 
     /* Takes finished rows off the list at once, before the refetch confirms it. */
     function drop(gone: string[]) {
-        const ids = new Set(gone);
+        const keys = new Set(gone);
         queryClient.setQueryData<TrashListing>(
             place.query.queryKey,
             (current) =>
                 current && {
                     ...current,
-                    items: current.items.filter((item) => !ids.has(item.node.id)),
+                    items: current.items.filter((item) => !keys.has(trashKey(item.node))),
                 },
         );
-        setSelected((current) => new Set([...current].filter((id) => !ids.has(id))));
+        setSelected((current) => new Set([...current].filter((key) => !keys.has(key))));
     }
     /* What a run changed is stale, in the background: the rows have already gone. */
     function refresh(items: TrashItem[]) {
@@ -280,7 +284,7 @@ export function TrashView({
         setBatch({ verb: 'Restoring', done, total, requests });
         const { failed, moved } = await restoreAll(items, place, run, {
             back: drop,
-            toTop: (item) => setActive({ id: item.node.id, verb: 'restoring' }),
+            toTop: (item) => setActive({ key: trashKey(item.node), verb: 'restoring' }),
             done: (settled) => {
                 done += settled;
                 setBatch({ verb: 'Restoring', done, total, requests });
@@ -331,9 +335,9 @@ export function TrashView({
         let done = 0;
         const requests = purgeRequests(items);
         setBatch({ verb: 'Deleting', done, total, requests });
-        const { gone, error } = await run.purge(items, (ids) => {
-            drop(ids);
-            done += ids.length;
+        const { gone, error } = await run.purge(items, (keys) => {
+            drop(keys);
+            done += keys.length;
             setBatch({ verb: 'Deleting', done, total, requests });
         });
         setBatch(null);
@@ -364,11 +368,11 @@ export function TrashView({
         const total = plan.going.length;
         setEmptying({ gone: 0, total });
         try {
-            const gone = await place.empty(run, plan.going, (done) =>
+            const { gone, error } = await place.empty(run, plan.going, (done) =>
                 setEmptying({ gone: done, total }),
             );
             if (!run.stands()) return;
-            const result = emptyResult({ ...plan, asked: total, gone });
+            const result = emptyResult({ ...plan, asked: total, gone, why: trashError(error) });
             cue(result.type === 'error' ? 'error' : 'close');
             toast.add(result);
         } catch (error) {
@@ -387,7 +391,7 @@ export function TrashView({
 
     async function restore(item: TrashItem) {
         if (working) return;
-        setActive({ id: item.node.id, verb: 'restoring' });
+        setActive({ key: trashKey(item.node), verb: 'restoring' });
         const run = place.begin();
         const top = place.top(item);
         try {
@@ -395,7 +399,7 @@ export function TrashView({
                 await run.restoreTo(item, await run.top(item.node.workspaceId, top.id));
             else await run.restore(item);
             if (!run.stands()) return;
-            drop([item.node.id]);
+            drop([trashKey(item.node)]);
             cue('success');
             toast.add({
                 type: 'success',
@@ -422,7 +426,7 @@ export function TrashView({
     /* Delete forever: the server purges the node now; anything inside follows in the background. */
     async function purge(item: TrashItem) {
         if (working) return;
-        setActive({ id: item.node.id, verb: 'deleting' });
+        setActive({ key: trashKey(item.node), verb: 'deleting' });
         const run = place.begin();
         const { gone, error } = await run.purge([item], drop);
         setActive(null);
@@ -567,8 +571,9 @@ export function TrashView({
                     </thead>
                     <tbody>
                         {rows.map((item) => {
+                            const key = trashKey(item.node);
                             const changeable = mayChange(item);
-                            const isSelected = changeable && selected.has(item.node.id);
+                            const isSelected = changeable && selected.has(key);
                             const parent = item.ancestors.at(-1);
                             const parentName = folderOf(place, item);
                             const topName = place.top(item).name;
@@ -587,31 +592,31 @@ export function TrashView({
                                         {parentName}
                                     </Link>
                                 );
-                            const rowBusy = active?.id === item.node.id ? active.verb : null;
-                            const rowFailed = failedIds.has(item.node.id);
+                            const rowBusy = active?.key === key ? active.verb : null;
+                            const rowFailed = failedKeys.has(key);
                             const mark = (
                                 <FileMark node={item.node} size={mobile ? 'row' : 'list'} />
                             );
                             return (
                                 <ContextMenu
-                                    key={item.node.id}
+                                    key={key}
                                     disabled={!changeable}
                                     onOpenChange={(open) => {
                                         // A right-click on a row outside the selection acts on that row alone.
-                                        if (open && !isSelected) select(item.node.id);
+                                        if (open && !isSelected) select(key);
                                     }}
                                 >
                                     <ContextMenuTrigger
                                         render={
                                             <tr
                                                 aria-selected={changeable ? isSelected : undefined}
-                                                data-node-id={item.node.id}
+                                                data-node-id={key}
                                             />
                                         }
                                         className={cn(
                                             'group/row h-14 cursor-default border-b border-rule select-none',
                                             isSelected ? 'bg-accent' : 'hover:bg-hover',
-                                            focusShown(item.node.id) && ROW_FOCUS,
+                                            focusShown(key) && ROW_FOCUS,
                                         )}
                                     >
                                         <td className="min-w-0 p-0">
@@ -628,7 +633,7 @@ export function TrashView({
                                                             name={item.node.name}
                                                             checked={isSelected}
                                                             revealed={coarse && picked.length > 0}
-                                                            onToggle={() => toggle(item.node.id)}
+                                                            onToggle={() => toggle(key)}
                                                         >
                                                             {mark}
                                                         </SelectableMark>

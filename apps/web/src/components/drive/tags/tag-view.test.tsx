@@ -1,0 +1,130 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, expect, test, vi } from 'vitest';
+
+/*
+ * A family tag's page, in a family with two folders, over the query layer the app has. The folders'
+ * clients are stand-ins that record what was opened, and hand out a tag list or fail to.
+ */
+const world = vi.hoisted(() => ({
+    opened: [] as string[],
+    caughtUp: [] as string[],
+    tags: [] as object[],
+    fails: false,
+}));
+const client = (workspaceId: string) => ({
+    catalogueState: { phase: 'ready' },
+    byTags: () => [],
+    catchUp: async () => void world.caughtUp.push(workspaceId),
+});
+vi.mock('@/lib/drive/drive', () => ({
+    clientFor: client,
+    driveClient: {},
+    driveError: (error: Error) => error.message,
+    driveKeys: { all: ['drive'] },
+    useCatalogueState: () => ({ phase: 'ready' }),
+}));
+vi.mock('@/lib/drive/tags', () => {
+    const tagKeys = { registry: (workspaceId: string) => ['drive', 'tags', workspaceId] };
+    return {
+        tagKeys,
+        placeTagsQueryOptions: (workspaceId: string) => ({
+            queryKey: tagKeys.registry(workspaceId),
+            queryFn: async () => {
+                if (world.fails) throw new Error('Couldn’t reach HushOS.');
+                return { tags: world.tags, nodes: {} };
+            },
+            retry: false,
+        }),
+    };
+});
+vi.mock('@/lib/families/families', () => ({
+    activeFamily: (families: object[]) => families?.[0],
+    capabilitiesQueryOptions: {
+        queryKey: ['capabilities'],
+        queryFn: async () => ({ groups: true }),
+    },
+    familiesQueryOptions: () => ({
+        queryKey: ['families'],
+        queryFn: async () => [{ id: 'holm', name: 'Holm' }],
+    }),
+    useFamilySync: () => sync,
+}));
+const area = (workspaceId: string) => ({
+    workspaceId,
+    name: workspaceId,
+    opened: {},
+    view: { root: {} },
+    write: 'writable',
+});
+const sync = {
+    isPending: false,
+    error: null,
+    data: { result: { status: 'accepted', areas: [area('house'), area('photos')] } },
+};
+vi.mock('@/lib/families/spaces', () => ({
+    areaClient: () => {},
+    pruneAreas: () => {},
+    openArea: async (_user: string, _group: string, state: { workspaceId: string }) => {
+        world.opened.push(state.workspaceId);
+        return { client: client(state.workspaceId) };
+    },
+}));
+vi.mock('@/lib/groups/copy', () => ({ errorCopy: String }));
+vi.mock('@/lib/drive/open-node', () => ({ useOpenNode: () => ({ folderLink: () => ({}) }) }));
+vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
+vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'me' }) }));
+vi.mock('@/components/drive/file-mark', () => ({ FileMark: () => null }));
+vi.mock('@/components/drive/sharing/unverified-mark', () => ({ UnverifiedMark: () => null }));
+vi.mock('@/components/drive/tags/tag-dialog', () => ({ TagDialog: () => null }));
+vi.mock('@/components/drive/tags/tag-stamp', () => ({
+    TagStamp: () => null,
+    TagStamps: () => null,
+}));
+vi.mock('@/components/drive/tags/tag-colour', () => ({
+    Swatch: () => null,
+    TagColourPicker: () => null,
+}));
+vi.mock('@tanstack/react-router', () => ({ Link: () => null, useNavigate: () => () => {} }));
+window.matchMedia ??= () =>
+    ({ matches: false, addEventListener() {}, removeEventListener() {} }) as never;
+
+const { TagView } = await import('./tag-view');
+const show = () =>
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <TagView tagId="trip" workspaceId="photos" />
+        </QueryClientProvider>,
+    );
+beforeEach(() =>
+    Object.assign(world, {
+        opened: [],
+        caughtUp: [],
+        tags: [{ id: 'trip', name: 'Trip', colour: '#123456' }],
+        fails: false,
+    }),
+);
+
+test('opens and follows the tag’s own folder, and no other of the family’s', async () => {
+    show();
+    await screen.findByRole('heading', { name: 'Trip' });
+    await vi.waitFor(() => expect(world.caughtUp).toEqual(['photos']));
+    expect(world.opened).toEqual(['photos']);
+});
+
+test('a tag list that can’t be read is said, with a retry, never as a deleted tag', async () => {
+    world.fails = true;
+    show();
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    expect(screen.getByText('Couldn’t reach HushOS.')).toBeInTheDocument();
+    expect(screen.queryByText('No such tag')).toBeNull();
+    world.fails = false;
+    await userEvent.setup().click(retry);
+    await screen.findByRole('heading', { name: 'Trip' });
+    // A list that was read and doesn't have it: gone.
+    world.tags = [];
+    document.body.replaceChildren();
+    show();
+    await screen.findByText('No such tag');
+});

@@ -2,7 +2,7 @@ import type { LinkView, ShareView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { answerSince, ASK_AGAIN } from '@/components/drive/sharing/fresh';
+import { answerSince, ASK_AGAIN, dataSince } from '@/components/drive/sharing/fresh';
 import { Button } from '@/components/ui/button';
 import { clientFor, driveKeys, folderQueryOptions } from '@/lib/drive/drive';
 
@@ -11,7 +11,8 @@ import { clientFor, driveKeys, folderQueryOptions } from '@/lib/drive/drive';
  * above it, from the folder's data, which every member sees (docs/family-sharing-design.md 5). Each
  * query that has no answer, failed or offline, is in `missing`: what it would have said is unknown,
  * never nobody. `loading` while one is still on its way. `since`: only answers from then on count,
- * asked for again however recent the kept ones are (answerSince).
+ * asked for again however recent the kept ones are (answerSince), and one that fails names nobody
+ * from before.
  */
 export function useFamilyGrants(node: DriveNode, since = 0) {
     const client = clientFor(node.workspaceId);
@@ -21,9 +22,11 @@ export function useFamilyGrants(node: DriveNode, since = 0) {
         ...fresh,
         enabled: node.parentId !== null,
     });
+    const kept = <T,>(query: Parameters<typeof answerSince>[0] & { data: T | undefined }) =>
+        since > 0 ? dataSince(query, since) : query.data;
     // Top folder first, the item last. Until its folder is listed, the item alone.
     const path =
-        node.parentId !== null && listing.data
+        node.parentId !== null && listing.data && kept(listing)
             ? [...listing.data.ancestors, listing.data.folder, node]
             : [node];
     const shares = useQueries({
@@ -47,8 +50,8 @@ export function useFamilyGrants(node: DriveNode, since = 0) {
     return {
         path: path.map((at, index) => ({
             node: at,
-            shares: shares[index]?.data ?? [],
-            links: links[index]?.data ?? [],
+            shares: (shares[index] && kept(shares[index])) ?? [],
+            links: (links[index] && kept(links[index])) ?? [],
         })),
         loading: asked.some((query) => answerSince(query, since) === 'loading'),
         missing: missing.length > 0,

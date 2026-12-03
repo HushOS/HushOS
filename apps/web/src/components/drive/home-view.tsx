@@ -53,6 +53,7 @@ import {
 import { nodeTarget } from '@/lib/drive/everywhere';
 import { usePaletteOpen } from '@/lib/drive/palette';
 import { placeTagsQueryOptions, tagsQueryOptions } from '@/lib/drive/tags';
+import { useFamilyIndex } from '@/lib/families/family-index';
 
 /*
  * Home: where the app opens. What changed lately across every folder, My files'
@@ -85,12 +86,13 @@ function ancestorsOf(node: DriveNode) {
 const inFamily = (node: DriveNode) => groupOfSpace(node.workspaceId) !== null;
 
 export function HomeView() {
-    const { rootId } = useDrive();
+    const { rootId, userId } = useDrive();
     const navigate = useNavigate();
     const router = useRouter();
     const catalogue = useCatalogueState();
     // Family folders' catalogues too: their rows merge in as each is built.
     const catalogues = useCataloguesVersion();
+    const familyIndex = useFamilyIndex(userId);
     const top = useQuery(folderQueryOptions(rootId));
     const registry = useQuery(tagsQueryOptions).data ?? null;
     const tags = registry?.tags ?? [];
@@ -272,12 +274,15 @@ export function HomeView() {
         gone.size === 0 &&
         // Unfiltered: a tag that matches nothing keeps its pills and says so (FilterEmpty).
         tag === null &&
-        // A family folder's files show here too.
-        rows.length === 0;
+        // A family folder's files show here too: no rows says so only once every folder is in.
+        rows.length === 0 &&
+        (familyIndex === 'none' || familyIndex === 'whole');
     const building =
         catalogue.phase === 'idle' ||
         catalogue.phase === 'pulling' ||
-        catalogue.phase === 'opening';
+        catalogue.phase === 'opening' ||
+        // The tags are My files', so a tag's rows never wait for the family's.
+        (tag === null && familyIndex === 'pending');
     const heading = tag ? tag.name : 'Recent';
 
     return (

@@ -17,7 +17,7 @@ import { pinOf } from '@/lib/families/family-pin';
 import type { GroupContext } from '@/lib/groups/context';
 import { memberJoinCode } from '@/lib/groups/join';
 import type { PendingPerson } from '@/lib/families/families';
-import { letIn } from '@/lib/groups/outbox';
+import { fromBase64url, letIn } from '@/lib/groups/outbox';
 import { continueFoldIn } from '@/lib/groups/removal';
 import { fetchIdentities, fetchServed, syncGroup } from '@/lib/groups/sync';
 
@@ -100,12 +100,6 @@ export async function familyCheckCode(
         ...code,
         ...(at ? { rosterDigest: await rosterDigest(fromBase64url(at.statement)) } : {}),
     };
-}
-
-function fromBase64url(value: string) {
-    return Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/')), (char) =>
-        char.charCodeAt(0),
-    );
 }
 
 /*
@@ -197,8 +191,8 @@ export async function admitInvitationOf(
 
 /*
  * What Let them in will give `person` (6.8): the roles their invitation's
- * statement gives on the member list this device committed, the worker's
- * check, which the admission makes again. `refused` for a statement that does
+ * statement gives on the family's member list, synced for this question (whoever
+ * signed it may manage no more), the worker's check, which the admission makes again. `refused` for a statement that does
  * not hold (signed by no manager, for another family, invitation or address,
  * or changed after signing): they go in as a plain member, nothing alarming is
  * said, and it is reported as the integrity failure it is.
@@ -208,6 +202,9 @@ export async function invitedRolesFor(
     groupId: string,
     person: Pick<PendingPerson, 'email' | 'invitation'>,
 ): Promise<{ roles: GroupRole[]; refused: boolean }> {
+    // An admission confirmed here before and kept is settled by this sync too.
+    const synced = await syncGroup(ctx, groupId);
+    if (synced.status !== 'accepted') throw new Error('HushOS couldn’t check this right now.');
     const invitation = await admitInvitationOf(ctx, groupId, person);
     if (!invitation) {
         // Signed, but by someone route 6 doesn't serve (their account is gone, or they are no
@@ -219,16 +216,7 @@ export async function invitedRolesFor(
         );
         return { roles: [], refused: true };
     }
-    // Checked on the member list this device committed: a page opened straight from a
-    // notification may not have synced the family yet, so it is synced first then.
-    const { roles } = await ctx
-        .rpc('groupInvitedRoles', { groupId, invitation })
-        .catch(async () => {
-            const synced = await syncGroup(ctx, groupId);
-            if (synced.status !== 'accepted')
-                throw new Error('HushOS couldn’t check this right now.');
-            return ctx.rpc('groupInvitedRoles', { groupId, invitation });
-        });
+    const { roles } = await ctx.rpc('groupInvitedRoles', { groupId, invitation });
     if (roles === null)
         console.warn(
             'An invitation’s statement did not check out on this device: let in as a plain member.',

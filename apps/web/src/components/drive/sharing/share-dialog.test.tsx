@@ -122,6 +122,9 @@ const LINK = {
     useCount: 0,
 };
 
+/* This browser is still signed in to the account the sheet was opened by. */
+const session = vi.hoisted(() => ({ signedIn: true }));
+vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => session.signedIn }));
 vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'me' }) }));
 vi.mock('@/lib/trust/contacts', () => {
     class AccountChangedError extends Error {
@@ -926,6 +929,137 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
         await vi.waitFor(() => expect(share.mock.results[0]!.type).toBe('return'));
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(cleaned.remove).not.toHaveBeenCalled();
+    });
+
+    describe('with the sheet closed meanwhile', () => {
+        async function noticed() {
+            const { toast } = await import('@/components/ui/toast');
+            return vi.spyOn(toast, 'add');
+        }
+        const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+        test('an answer that never came is said as a notice that stays, unless they signed out', async () => {
+            const said = await noticed();
+            for (const signedIn of [true, false]) {
+                said.mockClear();
+                share.mockClear();
+                session.signedIn = true;
+                let lose!: () => void;
+                answer(
+                    () =>
+                        new Promise((_, reject) => {
+                            lose = () => reject(new TypeError('Failed to fetch'));
+                        }),
+                );
+                const view = await shareCleaned();
+                await vi.waitFor(() => expect(lose).toBeDefined());
+                view.unmount();
+                session.signedIn = signedIn;
+                lose();
+                await settled();
+                expect(said.mock.calls.map(([notice]) => notice)).toEqual(
+                    signedIn
+                        ? [
+                              {
+                                  type: 'warning',
+                                  title: 'HushOS couldn’t tell whether “IMG_0001 (cleaned).jpg” was shared, so it was kept. Check who can open it.',
+                                  timeout: 0,
+                              },
+                          ]
+                        : [],
+                );
+            }
+            session.signedIn = true;
+            said.mockRestore();
+        });
+
+        test('a link’s copy left behind is said in the same notice', async () => {
+            const said = await noticed();
+            let lose!: () => void;
+            createLink.mockImplementationOnce(async (_node, _input, bound) => {
+                bound!.onSend!();
+                await new Promise((_, reject) => {
+                    lose = () => reject(new TypeError('Failed to fetch'));
+                });
+                throw new Error('unreachable');
+            });
+            const view = open(photo);
+            fireEvent.click(await screen.findByRole('checkbox', option));
+            fireEvent.click(await screen.findByRole('button', { name: /New link/ }));
+            await vi.waitFor(() => expect(lose).toBeDefined());
+            view.unmount();
+            lose();
+            await settled();
+            expect(said.mock.calls.map(([notice]) => notice)).toEqual([
+                {
+                    type: 'warning',
+                    title: 'HushOS couldn’t tell whether “IMG_0001 (cleaned).jpg” was shared, so it was kept. Check who can open it.',
+                    timeout: 0,
+                },
+            ]);
+            said.mockRestore();
+        });
+
+        test('a copy that couldn’t be taken back is said; one that went says nothing', async () => {
+            const said = await noticed();
+            for (const left of [true, false]) {
+                said.mockClear();
+                let sending!: () => void;
+                share.mockImplementationOnce(async (...args: unknown[]) => {
+                    await new Promise<void>((resolve) => (sending = resolve));
+                    (args[3] as Bound).signal!.throwIfAborted();
+                    return { listed: true };
+                });
+                cleaned.remove.mockResolvedValueOnce(left ? 'left' : 'gone');
+                const view = await shareCleaned();
+                await vi.waitFor(() => expect(sending).toBeDefined());
+                view.unmount();
+                sending();
+                await settled();
+                expect(said.mock.calls.map(([notice]) => notice.title)).toEqual(
+                    left
+                        ? [
+                              '“IMG_0001 (cleaned).jpg” is still in the folder. Delete it if you don’t need it.',
+                          ]
+                        : [],
+                );
+            }
+            said.mockRestore();
+        });
+    });
+
+    test.each([
+        ['in My files', photo, /couldn’t check who else could already have it\.$/],
+        [
+            'in a family folder',
+            familyPhoto,
+            /couldn’t check who else could already have it\. Everyone in Okafor family could already have opened or kept it\.$/,
+        ],
+    ])('%s, a lookup that fails names nobody from an older answer', async (_where, node, words) => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        // Read by Info a while ago. Priya has been taken off since, and now nothing answers.
+        const priya = { id: 's', role: 'viewer', grantee: { id: 'p2', name: 'Priya Nair' } };
+        client.setQueryData(['drive', 'shares', photo.id], [priya]);
+        client.setQueryData(['drive', 'links', photo.id], [LINK]);
+        client.setQueryData(['drive', 'mine'], {
+            shares: [{ node: { id: 'holiday' }, grantee: { id: 'p3', name: 'Noor Haddad' } }],
+            links: [],
+        });
+        const down = new Error('No network.');
+        nodeShares.mockRejectedValue(down);
+        links.mockRejectedValue(down);
+        mine.mockRejectedValue(down);
+        render(
+            <QueryClientProvider client={client}>
+                <ShareDialog node={node} open onOpenChange={vi.fn()} />
+            </QueryClientProvider>,
+        );
+        fireEvent.click(await screen.findByRole('checkbox', option));
+        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        const question = await screen.findByText(/deleted for good/);
+        await vi.waitFor(() => expect(question).toHaveTextContent(words));
     });
 
     test('an answer that never says whether it was shared keeps the copy, and says so', async () => {

@@ -103,7 +103,7 @@ function bench(room = Infinity, finishFailures = 0) {
                         },
                     ],
                 });
-                result.onVersion?.(minted);
+                result.onVersion?.(minted, name);
                 return view(id);
             },
             version: async (result) => {

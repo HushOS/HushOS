@@ -148,14 +148,11 @@ export function StorageFullDialog() {
     }
 
     async function discardVersions() {
+        const stands = sessionNow();
         setWorking('versions');
         try {
-            let purged = 0;
-            for (;;) {
-                const step = await driveClient.discardSupersededVersions();
-                purged += step.purged;
-                if (step.remaining === 0 || step.purged === 0) break;
-            }
+            const purged = await drainTrash(() => driveClient.discardSupersededVersions(), stands);
+            if (purged === null) return;
             cue('close');
             toast.add({
                 type: 'success',
@@ -163,9 +160,11 @@ export function StorageFullDialog() {
                 description: again,
             });
             await invalidateFolders(queryClient);
+            if (!stands()) return;
             setOpen(false);
             await retryRefused();
         } catch (error) {
+            if (!stands()) return;
             cue('error');
             toast.add({
                 type: 'error',
