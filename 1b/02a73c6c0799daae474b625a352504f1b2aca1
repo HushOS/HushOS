@@ -1,0 +1,61 @@
+apps/web/src/components/drive/dialogs/create-folder-dialog.tsx
+  s_566b8e0c4467a4::t_8be622941076be 15-16,74-76
+apps/web/src/components/drive/dialogs/move-dialog.tsx
+  s_566b8e0c4467a4::t_0ecb5cfd34e1d1 23,37,92-94,148-152,379-380
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_566b8e0c4467a4::t_4cae8a3e023fe6 57-61,80
+apps/web/src/components/drive/drive-shell.tsx
+  s_566b8e0c4467a4::t_bfdddbc9454985 41,111
+apps/web/src/components/drive/folder-view.tsx
+  s_566b8e0c4467a4::t_fc175fc79d7930 114,889-894,900-901,941-943,1059-1060,1148-1149,1151,1160-1161,2059,2065
+apps/web/src/components/drive/transfers-panel.tsx
+  s_566b8e0c4467a4::t_1f83c4289a07ee 118,320,322-325,332-333,633-636
+apps/web/src/lib/drive/drive.ts
+  s_566b8e0c4467a4::t_571826d6025a05 31,95-96,98-101,112-116,352-355
+apps/web/src/lib/drive/folder-capabilities.test.ts
+  s_566b8e0c4467a4::t_dc91efb5bc6f13 9,37-39,129-132,147,150,161-191,196-201,203-207,215,239-241,344-360,365,368-370
+apps/web/src/lib/drive/folder-capabilities.ts
+  s_566b8e0c4467a4::t_78d9c60841403e 20-25,109-113,142-145,147,154,177-178,181
+apps/web/src/lib/drive/in-share.test.ts
+  s_566b8e0c4467a4::t_7dc76132413952 1-34
+apps/web/src/lib/drive/shared-folder.test.ts
+  s_566b8e0c4467a4::t_eae09363ef34fd 1-242
+apps/web/src/lib/drive/shared-folder.ts
+  s_566b8e0c4467a4::t_ca2542dc50ee11 1-136
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_566b8e0c4467a4::t_aab59e36b86015 17,19,26,56-60,63,75-114,116-117,119-127,129-130,134-136,185-188,202-204,265-277
+apps/web/src/lib/drive/transfers/uploads.ts
+  s_566b8e0c4467a4::t_8dd08aa43f2130 7,15-16,88,173-182,186-187,190-192
+docs/folder-capabilities.md
+  s_566b8e0c4467a4::t_a1c78e2ebb9997 14-32,35-38,42-47
+e2e/sharing.spec.ts
+  s_566b8e0c4467a4::t_eafe283f7dd864 21-23,139-217
+packages/drive/src/client.shares.test.ts
+  s_566b8e0c4467a4::t_c9d2a17c9e6ff1 1-130
+packages/drive/src/client.ts
+  s_566b8e0c4467a4::t_7a7919ecf182e1 1298-1310
+packages/drive/src/journal.ts
+  s_566b8e0c4467a4::t_dbed64f2c773f9 82-83,110-111
+packages/drive/src/transfers.harness.ts
+  s_566b8e0c4467a4::t_32f1681576921c 136-137,554-555
+packages/drive/src/transfers.shared.test.ts
+  s_566b8e0c4467a4::t_49b6d9088a392a 1-248
+packages/drive/src/transfers.ts
+  s_566b8e0c4467a4::t_a9b4a6a77810a5 106-107,285-286,290,292-301,806-812,1043,1075,1424-1427,1432,1438-1443,1450-1454,1456,1459-1462,1464,1654-1665,1712,1805,1910,1928,2032-2037,2117,2135,2153,2252,2281,2500,2563,2604,2734-2736,2738,2740-2745,2797,2852
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1b02a73c6c0799daae474b625a352504f1b2aca1",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
