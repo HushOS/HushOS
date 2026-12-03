@@ -143,8 +143,8 @@ ios() {
     shot 01 home "Home, scrolled to the top, no prompt or notice on screen." "hushos://app"
     shot 02 folder "Lisbon 2026 as a grid of photos." "hushos://app/drive?folder=$LISBON_FOLDER" -files.view grid
     shot 09 colours "Files, at the top, as a list: Holidays, Finances and Recipes in their colours." "hushos://app/drive" -files.view list
-    # The family's folders and members, nothing about the plan above them (store-listing.md).
-    shot 10 family "Account > Lindqvist family: its folders (Family, Household) and members, scrolled to the top." ""
+    # The family's folders, nothing about the plan (store-listing.md).
+    shot 10 family "Files > Lindqvist family: its folders (Family, Household)." ""
     shot 03 share "Files > Holidays, tap Manage on the banner, so the sheet is titled Holidays and shows Maya, Jonas and one link." ""
     shot 07 words "Shared > Contacts > Your twelve words, so no plan shows behind the sheet." ""
     shot 05 phone "Home > On this phone." "hushos://app"
@@ -227,8 +227,8 @@ android() {
     shot 07 words "Shared > Contacts > Your twelve words, so no plan shows behind the sheet." ""
     shot 08 files "Android's Files app: the menu > HushOS > Holidays > Lisbon 2026, as a grid." ""
     shot 09 colours "Files, at the top, as a list: Holidays, Finances and Recipes in their colours." "hushos://app/drive"
-    # The family's folders, nothing about the plan behind them (store-listing.md).
-    shot 10 family "Account > Lindqvist family: its folders (Family, Household) and members, scrolled to the top." ""
+    # The family's folders, nothing about the plan (store-listing.md).
+    shot 10 family "Files > Lindqvist family: its folders (Family, Household)." ""
     demo exit
     if [[ "$physical" != 1080x1920 ]]; then
         $a shell wm size reset

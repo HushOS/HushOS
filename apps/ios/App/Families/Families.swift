@@ -961,6 +961,23 @@ private struct FamilyRow: View {
     }
 }
 
+/* The family's row as the first card of Files' list. */
+struct FamilyPlacesSection<Header: View>: View {
+    let families: [GroupSummary]
+    let disabled: Bool
+    @ViewBuilder let header: () -> Header
+
+    var body: some View {
+        Section {
+            ForEach(families) { family in
+                NavigationLink(value: FamilyRoute.folders(family.id)) { FamilyPlaceRow(family: family) }
+                    .itemRow()
+                    .disabled(disabled)
+            }
+        } header: { header() }
+    }
+}
+
 /* What this phone's check of a family found, when it is out of the ordinary. */
 private struct FamilyStateBadge: View {
     @Environment(DriveStore.self) private var store

@@ -15,7 +15,7 @@ struct BrowseView: View {
      * folders the way a tap does, so a folder opened from a link looks exactly like one opened by hand.
      */
     @State private var shown = false
-    /* The stack is on screen, whether or not the top folder could be read: a family opens over either. */
+    /* The stack has been on screen, whether or not the top folder could be read: a family opens over either. */
     @State private var ready = false
     /* The family of the folder a link opened, whose pages aren't in the path to notice a leave (FamilyPage's do); nil at the top. */
     @State private var linkedFamily: String?
@@ -26,6 +26,18 @@ struct BrowseView: View {
                 if let rootId {
                     FolderView(folderId: rootId, title: "Files", isRoot: true)
                         .onFinishedAppearing { shown = true; ready = true }
+                } else if let families = store.familyList, !families.isEmpty {
+                    // This person's own files aren't here (yet, or they couldn't be read): their family opens all the same.
+                    List {
+                        FamilyPlacesSection(families: families, disabled: false) { EmptyView() }
+                        Section { ProgressView().frame(maxWidth: .infinity).bareRow(top: Alpine.Space.s12) }
+                    }
+                    .listStyle(.insetGrouped)
+                    .environment(\.defaultMinListRowHeight, 1)
+                    .listSectionSpacing(Alpine.Space.s4)
+                    .alpineGrouped()
+                    .screenChrome(title: "Files", root: true)
+                    .onFinishedAppearing { ready = true }
                 } else {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Alpine.ground)
                         .onFinishedAppearing { ready = true }
@@ -83,7 +95,7 @@ struct BrowseView: View {
         path = NavigationPath()
         if let target {
             path = NavigationPath(await store.trail(to: target) + [target])
-            linkedFamily = store.family(of: target)?.id
+            linkedFamily = store.familyAreaGroups[target.node.workspaceId.lowercased()]
         }
         guard let preview else { return }
         guard let file = await store.lookUp(preview), !file.isFolder else { return gone() }
@@ -212,13 +224,7 @@ struct FolderView: View {
             } else {
                 List {
                     if !places.isEmpty {
-                        Section {
-                            ForEach(places) { family in
-                                NavigationLink(value: FamilyRoute.folders(family.id)) { FamilyPlaceRow(family: family) }
-                                    .itemRow()
-                                    .disabled(selecting)
-                            }
-                        } header: { listHeader }
+                        FamilyPlacesSection(families: places, disabled: selecting) { listHeader }
                     }
                     Section {
                         content
@@ -245,7 +251,10 @@ struct FolderView: View {
         }
         .refreshable {
             await store.refresh(folder: folderId)
-            if isRoot { await store.refreshFamilies(force: true) }
+            if isRoot {
+                await store.refreshFamilies(force: true)
+                for family in places where store.manages(family.id) { await store.countWaiting(family.id) }
+            }
             // A family folder's tag list is the family's: what others tagged in it comes with the rows.
             if let workspace = store.tagWorkspace(ofFolder: folderId) { await store.refreshTags(in: workspace) }
             await store.refreshSharing()

@@ -455,7 +455,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
             // The spinner follows the refresh, not every write: an upload waiting out a dead network must not look like a stuck pull.
             PullToRefreshBox(
                 isRefreshing = loaded && folderId in state.loading,
-                onRefresh = { folderId?.let { model.refresh(it, pulled = true) }; model.refreshAccess(); if (isTop) { model.refreshStorage(); if (openFamily != null) scope.launch { model.families.refreshFamilies(force = true) } } },
+                onRefresh = { folderId?.let { model.refresh(it, pulled = true) }; model.refreshAccess(); if (isTop) { model.refreshStorage(); if (openFamily != null) scope.launch { model.families.refreshFamilies(force = true); managed.forEach { model.families.countWaiting(it) } } } },
                 modifier = Modifier.fillMaxSize(),
             ) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
