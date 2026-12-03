@@ -79,10 +79,11 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - The session cookie, the remembered device (account key sealed under a device key) and the origin live in the shared keychain.
     - Access group: the app group. Service: `com.hushos.files`.
     - The extensions read the same session the app signed in with.
-- What the server last said of a session is in `local/sessions`, by its tag (`SessionVerdicts`), shared by the app and its extensions. A refusal any of them hears ends it for good.
+- What is known of a session is in `local/sessions`, by its tag (`SessionVerdicts`), shared by the app and its extensions. Only the session route (`Auth.checkSession`) ends one. A 401 to any other request suspends it: nothing opens, goes out or is written under it, in any process, until that route is asked, and its "signed in" lifts it.
     - `SharedKeychain.sessionInUse`, `Vault.fromKeychain` and the Files gate go by it. `SharedKeychain.session` is only what is stored.
     - A launch opens the drive at once on a session last said to be good, and asks behind it (`AppModel.start`, `SessionWatch`). The first answer is acted on; without one it is asked again on reconnecting and when the app comes to the front.
-    - A session refused by a 401 stays stored, with nothing opening under it, until the server says whether this phone was removed (then the account's data goes).
+    - A launch on a suspended session asks first, for `SessionLaunch.patience`. Without an answer it shows sign-in, deletes nothing, and opens the drive if a later answer says the session stands.
+    - After every wait, read the keychain's session and its verdict again before adopting an owner, wiping or showing the drive.
 - Keychain items are replaced with `SecItemUpdate` (added only when missing), never deleted and added again. The app and both extensions read them, and a read between the two found no session.
 - Signing out deletes the session, removes the Files domain and wipes everything of the account on the phone, the remembered device included. The next sign-in starts from the password.
 

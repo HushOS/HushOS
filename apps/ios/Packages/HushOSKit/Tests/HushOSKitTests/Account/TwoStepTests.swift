@@ -887,6 +887,8 @@ extension OnFakeDrive {
             configuration.protocolClasses = [StepServerProtocol.self]
             Auth.testTransport = configuration
             Auth.testSession = SharedKeychain.Session(origin: origin, token: "session-token", userId: "u")
+            // One token for every test here: what an earlier one's 401 said of it is over.
+            if let session = Auth.testSession { SessionVerdicts.lift(SessionVerdicts.suspensions(session), session) }
         }
 
         func done() { Auth.testSession = nil; Auth.testTransport = nil; StepServer.current = nil }

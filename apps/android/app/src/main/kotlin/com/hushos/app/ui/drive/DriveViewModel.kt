@@ -1096,7 +1096,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         contactStep = null
         signup = null
         val ended = Shared.session(context)
-        Shared.clearSession(context)
+        // Another sign-in stored since (a file picker's): this one's end is none of its, so it stays and is opened below.
+        val another = ended != null && vault?.api?.session?.let { !Auth.stillSignedIn(ended, it) } == true
+        if (!another) Shared.clearSession(context)
         endFamilyCleanups()
         vault?.close()
         vault?.areaLedger?.clear()
@@ -1107,7 +1109,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         link = null
         endArchive()
         endTextEdit()
-        _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin, signedOutNotice = true)
+        _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin, signedOutNotice = !another)
+        if (another) { checkSession(); return }
         // Ended because this phone was removed from the account: everything of the account goes too,
         // unless someone has signed in since (the generation moved), and a sign-in started after the
         // answer waits for the wipe (signIn joins `wiping`).
@@ -1141,17 +1144,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* The account's devices, for Account › Devices. A failure is a message to show; a lost session signs out. */
     fun loadDevices(done: (List<com.hushos.app.data.account.AccountDevice>?, String?) -> Unit) = viewModelScope.launch {
+        val asked = Shared.session(context)
         val result = withContext(Dispatchers.IO) { runCatching { Auth.devices(context) } }
         result.onSuccess { done(it, null) }.onFailure { failure ->
-            if (failure is NotAuthenticated) sessionLost() else done(null, com.hushos.app.data.platform.Problems.say(failure, com.hushos.app.data.platform.Problems.SERVER))
+            if (failure is NotAuthenticated) sessionEnded(asked) else done(null, com.hushos.app.data.platform.Problems.say(failure, com.hushos.app.data.platform.Problems.SERVER))
         }
     }
 
     /* Rename, remove one or remove every other device; `done` gets null on success or the reason. */
     fun changeDevices(action: (Context) -> Unit, done: (String?) -> Unit) = viewModelScope.launch {
+        val asked = Shared.session(context)
         val result = withContext(Dispatchers.IO) { runCatching { action(context) } }
         result.onSuccess { done(null) }.onFailure { failure ->
-            if (failure is NotAuthenticated) sessionLost() else done(com.hushos.app.data.platform.Problems.say(failure, com.hushos.app.data.platform.Problems.SERVER))
+            if (failure is NotAuthenticated) sessionEnded(asked) else done(com.hushos.app.data.platform.Problems.say(failure, com.hushos.app.data.platform.Problems.SERVER))
         }
     }
 
@@ -1197,18 +1202,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Takes a row off the panel: a failure dismissed, or a kept copy that only failed for being offline. */
     private fun drop(id: String) = removeTransfers { it.id == id }
 
+    /* Nothing, whatever it came to, once another session is in use: what one account's vault was asked says nothing of the next. */
     private suspend fun <T> quietly(block: (Vault) -> T): T? {
         val vault = vault ?: return null
         return try {
-            withContext(Dispatchers.IO) { block(vault) }
-        } catch (error: NotAuthenticated) {
-            sessionLost(); null
-        } catch (error: Unreachable) {
-            _state.update { it.copy(unreachable = true) }; null
+            withContext(Dispatchers.IO) { block(vault) }.takeIf { this.vault === vault }
         } catch (error: Exception) {
             // The screen that asked went away: not a failure, and the coroutine ends as asked.
             error.rethrowIfCancelled()
-            if (com.hushos.app.data.platform.Problems.offline(error)) _state.update { it.copy(unreachable = true) }
+            if (this.vault !== vault) return null
+            if (error is NotAuthenticated) sessionLost()
+            else if (error is Unreachable || com.hushos.app.data.platform.Problems.offline(error)) _state.update { it.copy(unreachable = true) }
             null
         }
     }
@@ -2151,7 +2155,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun refreshShares() = viewModelScope.launch {
         _state.update { it.copy(loading = it.loading + "shares", sharesFailed = false) }
         var failed = false
-        io({ failed = true }) { it.mountShares() }?.let { shares -> _state.update { it.copy(shares = shares) }; dropUnshared(shares) }
+        val from = vault
+        val mounts = io({ failed = true }) { it.mountShares() }
+        // Signed out meanwhile: that account's shares are neither shown to the next one nor what its kept folders are judged by.
+        if (vault !== from) return@launch
+        mounts?.let { shares -> _state.update { it.copy(shares = shares) }; dropUnshared(shares) }
         _state.update { it.copy(loading = it.loading - "shares", sharesFailed = failed && it.shares == null) }
         // Opening shares may have followed a granter's succession: their new keys count from now.
         refreshTrust()
@@ -2235,9 +2243,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Account actions run off the main thread and report a message back; a lost session sends the person to sign in. */
     private fun account(block: () -> String?, done: (String?) -> Unit) = viewModelScope.launch {
+        val asked = Shared.session(context)
         val result = withContext(Dispatchers.IO) { runCatching(block) }
         result.onSuccess { done(it) }.onFailure { failure ->
-            if (failure is NotAuthenticated) sessionLost() else done(com.hushos.app.data.platform.Problems.say(failure, com.hushos.app.data.platform.Problems.SERVER))
+            if (failure is NotAuthenticated) sessionEnded(asked) else done(com.hushos.app.data.platform.Problems.say(failure, com.hushos.app.data.platform.Problems.SERVER))
         }
     }
 
@@ -2299,6 +2308,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val result = withContext(Dispatchers.IO) { runCatching { block(vault) } }
         result.exceptionOrNull()?.let { error ->
             error.rethrowIfCancelled()
+            if (this.vault !== vault) return result
             if (error is NotAuthenticated) sessionLost()
             if (error is Unreachable) _state.update { it.copy(unreachable = true) }
         }
@@ -2466,9 +2476,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Before the request, not after its answer: the rotation ends this session, and another request's 401 (the
         // feed's, every ten seconds) can arrive first and would take the app to "You've been signed out".
         ownChange = ownChange.begin()
+        val asked = Shared.session(context)
         val keys = change { Auth.rotateKeysKit(context, user.email, password, twoStep) }.getOrElse { failure ->
             ownChange = ownChange.ended()
-            if (failure is NotAuthenticated) sessionLost() else done(false, failure)
+            if (failure is NotAuthenticated) sessionEnded(asked) else done(false, failure)
             return@launch
         }
         val signedInAs = keys.user
@@ -2583,10 +2594,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val origin = state.value.origin
         // As a rotation: the change ends this session, and its end is this phone's own doing until the sign-in after it has answered.
         ownChange = ownChange.begin()
+        val asked = Shared.session(context)
         val changed = change { Auth.changePassword(context, current, new, twoStep) }
         changed.exceptionOrNull()?.let { failure ->
             ownChange = ownChange.ended()
-            if (failure is NotAuthenticated) sessionLost() else done(failure)
+            if (failure is NotAuthenticated) sessionEnded(asked) else done(failure)
             return@launch
         }
         ownChange = ownChange.signInNext()
@@ -2606,8 +2618,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     fun deleteAccount(password: String, twoStep: com.hushos.app.data.account.StepAnswer? = null, done: (Throwable?) -> Unit) = viewModelScope.launch {
         // Off the main thread, as before: closing the vault waits for the family copies' lock.
+        val asked = Shared.session(context)
         val result = change { Auth.deleteAccount(context, password, twoStep); accountDeleted() }
-        result.exceptionOrNull()?.let { failure -> if (failure is NotAuthenticated) sessionLost() else done(failure) } ?: done(null)
+        result.exceptionOrNull()?.let { failure -> if (failure is NotAuthenticated) sessionEnded(asked) else done(failure) } ?: done(null)
     }
 
     private fun accountDeleted() {
@@ -2648,8 +2661,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     suspend fun recoveryKit(): RecoveryKit? {
         val phrase = recoveryPhrase() ?: return null
+        val asked = Shared.session(context)
         val backup = withContext(Dispatchers.IO) { runCatching { Auth.recoveryBackup(context) } }
-        if (backup.exceptionOrNull() is NotAuthenticated) { sessionLost(); return null }
+        if (backup.exceptionOrNull() is NotAuthenticated) { sessionEnded(asked); return null }
         val (recovery, confirmed) = backup.getOrNull() ?: return null
         return RecoveryKit(phrase, recovery, confirmed)
     }
@@ -2661,8 +2675,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * else would notice, and every retry would fail the same way.
      */
     suspend fun confirmRecovery(kit: RecoveryKit): Boolean? {
+        val asked = Shared.session(context)
         val result = withContext(Dispatchers.IO) { runCatching { Auth.confirmRecovery(context, kit.recovery.getLong("recoveryVersion")) } }
-        if (result.exceptionOrNull() is NotAuthenticated) { sessionLost(); return null }
+        if (result.exceptionOrNull() is NotAuthenticated) { sessionEnded(asked); return null }
         return result.isSuccess
     }
 
@@ -2814,19 +2829,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     } else withContext(Dispatchers.IO) { vault.trashMany(batch.map { it.id }) { ids -> moved(ids.mapNotNull { byId[it] }) } }
                 },
                 drop = { items -> dropRows(items.map { it.id }.toSet()) },
-                announce = { text, undo -> notify(text, undo = undo) },
+                announce = { text, undo -> if (this.vault === vault) notify(text, undo = undo) },
                 restore = { moved -> viewModelScope.launch {
                     if (unread == null) undoTrash(moved)
                     // Back in its folder as it was, by its id: there is no key to open what an Undo restores.
                     else if (write(unread.parentId, restored = true) { it.restoreUnread(unread) }) unread.parentId?.let { refresh(it) }
                 } },
-                settle = { folders -> viewModelScope.launch { settle(folders) } },
+                settle = { folders -> if (this.vault === vault) viewModelScope.launch { settle(folders) } },
             ))
         } finally {
             // Only this batch's ids: another batch still under way keeps its own pending.
             _state.update { it.copy(busy = false, trashing = it.trashing - ids) }
         }
-        reportFailures(result.failed.map { it.second }, single = items.size == 1)
+        // Signed out meanwhile: what that account's requests came to, a 401 too, is nothing to the next one.
+        if (this.vault === vault) reportFailures(result.failed.map { it.second }, single = items.size == 1)
     }
 
     /* Rows the server agreed are gone: off every folder on screen and off Recent, without a listing. */
@@ -2840,9 +2856,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * raises nothing and leaves the lists as the write left them.
      */
     private suspend fun settle(folders: Set<String>, restored: Boolean = false) {
-        sync(quiet = true, restored = restored)
         val from = vault
-        for (folder in families.relist(folders)) quietly { it.list(folder) }?.let { listed -> if (vault === from) _state.update { it.with(folder, listed) } }
+        sync(quiet = true, restored = restored)
+        for (folder in families.relist(folders)) {
+            // The folders of the account they were changed in: none is asked of the next one.
+            if (vault !== from) return
+            quietly { it.list(folder) }?.let { listed -> _state.update { it.with(folder, listed) } }
+        }
         context.contentResolver.notifyChange(android.provider.DocumentsContract.buildRootsUri("${context.packageName}.documents"), null)
         if (Offline.folders(context).any { it.shareRoot != null }) refreshKeptFolders(withShares = true)
     }
@@ -2872,6 +2892,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         } finally {
             _state.update { it.copy(busy = false) }
         }
+        if (this.vault !== vault) return
         val back = outcomes.mapNotNull { it.getOrNull() }
         _state.update { s ->
             val ids = back.map { it.id }.toSet()
@@ -3735,7 +3756,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * the one in use (a late answer after a sign-out and a sign-in ends nothing), as twoStep does.
      */
     fun archiveRefused(session: Shared.Session?) {
-        if (session == null || com.hushos.app.data.account.Auth.stillSignedIn(Shared.session(context), session)) sessionLost()
+        val now = Shared.session(context)
+        if (if (session == null) now == null else com.hushos.app.data.account.Auth.stillSignedIn(now, session)) sessionLost()
     }
 
     /* The archive's directory, read under this session's vault; the caller closes it when its screen goes. */

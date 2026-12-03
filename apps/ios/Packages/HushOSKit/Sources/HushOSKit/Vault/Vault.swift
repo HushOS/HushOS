@@ -10,6 +10,9 @@ public struct Opened: Sendable, Identifiable, Hashable {
     public var recentAt: Date?
     public var id: String { node.id }
     public var name: String { metadata.name }
+    /* What a page, and a fetch for one, is keyed by: its drive as well as its id. A server picks ids, and two drives' files may have one. */
+    public var pageKey: String { "\(ref.workspaceId)/\(ref.nodeId)" }
+    public func page(in items: [Opened]) -> Int? { items.firstIndex { $0.pageKey == pageKey } }
     public var isFolder: Bool { node.isFolder }
 
     init(node: NodeView, metadata: NodeMetadata, nodeKey: Data?) {
@@ -283,7 +286,7 @@ public actor Vault {
      * ledgers and, through `FamilySync.shared(for:)`, two family syncs, so a join, a sync and a
      * queued family upload would no longer take turns per family.
      */
-    /* None under a session the server said is over, whichever process heard it. */
+    /* None under a session that is over or suspended, whichever process heard so. */
     public static func fromKeychain() -> Vault? {
         guard let session = SharedKeychain.sessionInUse else { return nil }
         return current.vault(for: session)
@@ -291,7 +294,9 @@ public actor Vault {
 
     /* A copy of an item, kept to this vault's session (and a family folder's forget generation): FamilyCopyGate. */
     public nonisolated func copyGate(familyWorkspace: String?) -> FamilyCopyGate {
-        TemporaryCopies.copyGate(familyWorkspace: familyWorkspace, session: copySession)
+        var gate = TemporaryCopies.copyGate(familyWorkspace: familyWorkspace, session: copySession)
+        gate.session = api.session
+        return gate
     }
 
     private static let made = Counter()

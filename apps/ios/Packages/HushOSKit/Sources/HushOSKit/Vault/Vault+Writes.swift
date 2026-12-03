@@ -314,12 +314,15 @@ extension Vault {
     }
 
     /*
-     * `row`, just listed, as it opened here: nil when it didn't, or when what is held is an older row of it that a listing
-     * keeps on screen (openFromPage). A move deletes its source, so only what the server serves now may be copied.
+     * `row`, just listed, as it opened here: nil when it didn't, or when what is held is any other row of it. An older one is
+     * only kept on screen (openFromPage). A newer one says it changed since the listing, maybe moved out of the folder the
+     * person is moving: taken with its own change number, the server would delete it from where it was just put.
      */
-    private func asServed(_ row: NodeView) -> Opened? {
-        guard let held = opened[row.ref], held.node == row || row.isOlder(than: held.node) else { return nil }
-        return held
+    private func asServed(_ row: NodeView) -> Opened? { opened[row.ref].flatMap { $0.node == row ? $0 : nil } }
+
+    /* Whether `folder`, listed as it is now, is still where and what it was when its move began. */
+    private func unmoved(_ folder: Opened, _ now: NodeView) -> Bool {
+        now.parentId == folder.node.parentId && now.metadataVersion == folder.node.metadataVersion && now.trashedAt == nil
     }
 
     private func moveAcross(_ source: Opened, into parentId: String, name: String? = nil, moved: MovedFolders, progress: @Sendable (Double) -> Void) async throws -> Opened? {
@@ -334,10 +337,12 @@ extension Vault {
             metadata = .copy(try await familyPrior(FamilySync.metadataRecord(of: source.node), in: source.node.workspaceId, copying: true))
         }
         if source.isFolder {
+            // What the server lists in it now, never the catalogue, which may not have a file another device added yet.
+            let page = try await listChildren(of: source.id, in: source.node.workspaceId)
+            guard unmoved(source, page.folder) else { throw DriveAPIError.notMoved(Self.movedMeanwhile(source.name), changed: true) }
+            let listed = page.children
             let made = try await createFolder(in: parentId, name: name ?? source.name, signing: metadata, attributes: source.metadata.attributes)
             moved.refs.insert(source.ref)
-            // What the server lists in it now, never the catalogue, which may not have a file another device added yet.
-            let listed = try await listChildren(of: source.id, in: source.node.workspaceId).children
             // Every item is tried, as the web does: one that fails stays, with the folder, and the rest still move. Only no
             // answer, a signed-out session or a cancel stops the walk: every other item would fail the same way.
             var failures: [Error] = []
@@ -358,7 +363,8 @@ extension Vault {
             guard try await onlyFolders(source, moved) else { throw DriveAPIError.server(409, Self.folderStayed(source.name, count: 1)) }
             // Everything moved: the emptied folder goes to the Trash. Refused now (no answer, a key change), it only stays
             // empty where it was; the move itself happened, and is never reported as failed.
-            try? await trash(source.id)
+            // Moved somewhere else meanwhile, it stays there, empty.
+            if let now = try? await listChildren(of: source.id, in: source.node.workspaceId).folder, unmoved(source, now) { try? await trash(source.id) }
             return made
         }
         // A file without a version has nothing to move; one whose version changes from here on fails the move `stale`.

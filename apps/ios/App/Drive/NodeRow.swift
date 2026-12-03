@@ -54,7 +54,7 @@ struct NodeRow: View {
             }
             if working {
                 ProgressView().controlSize(.small)
-            } else if let fraction = store.opening[item.id] {
+            } else if let fraction = store.opening[item.ref] {
                 // Fetching to open: a small ring on the row, as the drives do, not a banner.
                 ProgressView(value: fraction).progressViewStyle(.circular).controlSize(.small)
             }
@@ -218,7 +218,7 @@ struct NodeTile: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if let fraction = store.opening[item.id] {
+                if let fraction = store.opening[item.ref] {
                     ProgressView(value: fraction).progressViewStyle(.circular).controlSize(.small)
                 }
             }

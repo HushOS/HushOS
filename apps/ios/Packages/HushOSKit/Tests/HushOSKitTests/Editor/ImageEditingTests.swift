@@ -1053,7 +1053,7 @@ final class VersionDeleteProtocol: URLProtocol {
     @Test func theDeleteSendsWhileCurrentAndReadsStale() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [VersionDeleteProtocol.self]
-        let api = DriveAPI(session: SharedKeychain.Session(origin: "https://drive.test", token: "t", userId: "u"), configuration: configuration)
+        let api = DriveAPI(session: SharedKeychain.Session(origin: "https://drive.test", token: UUID().uuidString, userId: "u"), configuration: configuration)
         VersionDeleteProtocol.lock.withLock {
             VersionDeleteProtocol.bodies = []
             VersionDeleteProtocol.status = 200

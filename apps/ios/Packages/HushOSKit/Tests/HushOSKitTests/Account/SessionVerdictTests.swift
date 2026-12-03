@@ -18,42 +18,182 @@ extension OnFakeDrive {
         }
 
         /*
-         * The app last heard the session is good; then one of its extensions asks for a folder and is refused. The session is over
-         * for every process from there: nothing opens under it, network or not, and an older "good" landing late changes
-         * nothing. Another session of the same account is another matter. Fails if the refusal stays with whoever heard it
-         * (the app opened its cached drive on a session Files had been told was over).
+         * The app last heard the session is good; then one of its extensions asks for a folder and gets a 401. The session is
+         * suspended for every process: nothing opens under it, and the app's own vault, already made, sends nothing more.
+         * Another session of the same account is another matter. Fails if the 401 stays with whoever heard it.
          */
-        @Test func aRefusalAnExtensionHearsEndsTheSessionForTheAppToo() async throws {
+        @Test func aRefusalAnExtensionHearsSuspendsTheSessionForTheAppToo() async throws {
             try await shared {
                 let server = try FakeDrive()
                 let vault = try await AttributesTests().readyVault(server)
                 SessionVerdicts.record(.good, server.session)
                 #expect(SharedKeychain.inUse(server.session) == server.session)
+                var asked = 0
+                server.onRequest = { _ in asked += 1 }
                 server.intercept = { _, _, _ in (401, ["message": "Sign in to HushOS to see your files."]) }
                 await #expect(throws: DriveAPIError.self) { _ = try await vault.listChildren(of: server.a) }
-                #expect(SessionVerdicts.of(server.session) == .refused && SharedKeychain.inUse(server.session) == nil)
-                SessionVerdicts.record(.good, server.session)
-                #expect(SharedKeychain.inUse(server.session) == nil)
+                #expect(SessionVerdicts.of(server.session) == .suspended && SharedKeychain.inUse(server.session) == nil)
+                server.intercept = nil
+                await #expect(throws: DriveAPIError.self) { _ = try await vault.createFolder(in: server.a, name: "New") }
+                #expect(asked == 1, "a request went out under a suspended session")
                 #expect(SharedKeychain.inUse(Self.session("next")) != nil)
             }
         }
 
-        /* The same for a batch's and a family's requests, which read their own replies. A 401 that isn't the server's own (a proxy's page) ends nothing for good. */
-        @Test func onlyTheServersOwnRefusalCounts() async throws {
-            try await shared {
-                let session = Self.session()
-                SessionVerdicts.record(.good, session)
-                SessionVerdicts.heard(401, Data("<html>Sign in to the network</html>".utf8), session)
-                SessionVerdicts.heard(401, Data("{}".utf8), session)
-                SessionVerdicts.heard(403, Data(#"{"message":"You can’t change this."}"#.utf8), session)
-                #expect(SessionVerdicts.of(session) == .good)
-                SessionVerdicts.heard(401, Data(#"{"message":"Sign in again."}"#.utf8), session)
-                #expect(SessionVerdicts.of(session) == .refused)
-                // Then the server says why, and that stands whoever hears less later.
-                SessionVerdicts.record(.removed, session)
-                SessionVerdicts.record(.refused, session)
-                #expect(SessionVerdicts.of(session) == .removed)
+        /* The session route as a server (or what is in front of it) answers: the host names what it says. */
+        final class Route: URLProtocol {
+            nonisolated(unsafe) static var meanwhile: (() -> Void)?
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                Self.meanwhile?()
+                let host = request.url?.host() ?? ""
+                if host.hasPrefix("silent") { return }
+                let body = host.hasPrefix("good") ? #"{"user":{"id":"u1","name":"Maya","email":"maya@example.com"}}"# : host.hasPrefix("removed") ? #"{"user":null,"removed":true}"# : #"{"user":null}"#
+                client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
             }
+            override func stopLoading() {}
+        }
+
+        private func ask(_ host: String, within: TimeInterval = 20) async -> (SharedKeychain.Session, Auth.SessionCheck?) {
+            let session = SharedKeychain.Session(origin: "https://\(host).test", token: "t", userId: "u1")
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [Route.self]
+            return (session, try? await Auth.checkSession(session, within: within, transport: configuration))
+        }
+
+        /*
+         * An access gateway in front of the server answered a request with a 401: the session route then says the session is fine,
+         * and it is in use again. The route's "ended" and "removed" are final, whatever is heard after. Without an
+         * answer it stays suspended. Fails if any 401 is final (a gateway's signed people out for good), or if the route's word isn't.
+         */
+        @Test func onlyTheSessionRouteDecidesAndItsGoodAnswerLiftsA401() async throws {
+            await shared {
+                for (host, verdict) in [("good", SessionVerdict.good), ("ended", .ended), ("removed", .removed), ("silent", .suspended)] {
+                    let session = SharedKeychain.Session(origin: "https://\(host).test", token: "t", userId: "u1")
+                    SessionVerdicts.heard(403, session)
+                    #expect(SessionVerdicts.of(session) == nil)
+                    SessionVerdicts.heard(401, session)
+                    SessionVerdicts.heard(401, session)
+                    #expect(SessionVerdicts.of(session) == .suspended)
+                    _ = await ask(host, within: host == "silent" ? 0.3 : 20)
+                    #expect(SessionVerdicts.of(session) == verdict, "after \(host)")
+                    if verdict == .ended || verdict == .removed {
+                        SessionVerdicts.record(.good, session)
+                        SessionVerdicts.suspend(session)
+                        #expect(SessionVerdicts.of(session) == verdict)
+                    }
+                }
+            }
+        }
+
+        /* A 401 that comes while the route's answer is on its way is newer than it: the session stays suspended until it is asked again. */
+        @Test func a401HeardWhileTheAnswerIsOnItsWayStands() async throws {
+            await shared {
+                let session = SharedKeychain.Session(origin: "https://good.test", token: "t", userId: "u1")
+                SessionVerdicts.suspend(session)
+                // The stub runs outside this test's folder: noted into it by hand.
+                let home = SessionVerdicts.home
+                Route.meanwhile = { SessionVerdicts.$home.withValue(home) { SessionVerdicts.suspend(session) } }
+                _ = await ask("good")
+                Route.meanwhile = nil
+                #expect(SessionVerdicts.of(session) == .suspended)
+                _ = await ask("good")
+                #expect(SessionVerdicts.of(session) == .good)
+            }
+        }
+
+        /*
+         * A file kept on this phone has come down, and the session is suspended before it is decrypted: no plaintext is written and
+         * nothing is recorded, though this process's vault was made while it was good and no request is left to make. Lifted, it
+         * lands. Fails if only the keychain's token is compared (Files heard the refusal, the queue kept the file all the same).
+         */
+        @Test func aKeepThatCameDownIsNotWrittenUnderASuspendedSession() async throws {
+            try await shared {
+                let home = FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)
+                try await Offline.$home.withValue(home) {
+                    let server = try FakeDrive()
+                    let vault = try await AttributesTests().readyVault(server)
+                    let item = try #require(await vault.item(server.f))
+                    let plan = KeepPlan(nodeId: item.id, versionId: try #require(item.node.currentVersion?.id), name: item.name, chunkCount: 0, ranges: [:], url: "")
+                    SessionVerdicts.suspend(server.session)
+                    await #expect(throws: DriveAPIError.self) { try await vault.assembleKeep(plan, from: home) }
+                    #expect(Offline.entries().isEmpty && !FileManager.default.fileExists(atPath: Offline.root().path))
+                    SessionVerdicts.lift(SessionVerdicts.suspensions(server.session), server.session)
+                    try await vault.assembleKeep(plan, from: home)
+                    #expect(Offline.entries().map(\.id) == [item.id])
+                }
+            }
+        }
+
+        // MARK: A launch
+
+        private static let anna = SessionUser(id: "a", name: "Anna", email: "anna@example.com", credentialVersion: 1, role: "member")
+
+        /*
+         * The app starts asking about Anna's session; Ben signs in from Files before the answer comes. What was asked of Anna decides
+         * nothing: Ben's session is looked at, and opened as Ben's. Fails if Anna's answer is acted on (Ben's files and keys were
+         * wiped as another account's).
+         */
+        @Test @MainActor func anAnswerAboutTheLastSessionNeverDecidesForTheOneStoredSince() async {
+            let (a, b) = (SharedKeychain.Session(origin: "https://h.test", token: "a", userId: "a"), SharedKeychain.Session(origin: "https://h.test", token: "b", userId: "b"))
+            let ben = SessionUser(id: "b", name: "Ben", email: "ben@example.com", credentialVersion: 1, role: "member")
+            for (answer, recorded) in [(Auth.SessionCheck.signedIn(Self.anna, nil), SessionVerdict.good), (.removed, .removed), (.ended, .ended), (nil, nil), (nil, .suspended)] as [(Auth.SessionCheck?, SessionVerdict?)] {
+                var stored = a
+                var verdicts: [String: SessionVerdict] = [:]
+                let next = await SessionLaunch.decide(stored: { stored }, verdict: { verdicts[$0.token] }) { session, _ in
+                    if session == a {
+                        stored = b
+                        verdicts["a"] = recorded
+                        guard let answer else { throw URLError(.timedOut) }
+                        return answer
+                    }
+                    verdicts["b"] = .good
+                    return .signedIn(ben, nil)
+                }
+                #expect(next == .open(b, ben, nil))
+            }
+        }
+
+        /*
+         * Nothing is known of the session; while it is asked about, Files hears a 401, and then there is no network. Nothing opens:
+         * sign-in, with the session and the phone's files left as they are. With nothing heard it opens as offline. Fails if a
+         * launch without an answer always opens the drive (there is no vault under a suspended session: it stayed on its spinner).
+         */
+        @Test @MainActor func aLaunchWithoutAnAnswerGoesByWhatWasHeardMeanwhile() async {
+            let session = Self.session()
+            for heard in [true, false] {
+                var verdict: SessionVerdict?
+                let next = await SessionLaunch.decide(stored: { session }, verdict: { _ in verdict }) { _, _ in
+                    if heard { verdict = .suspended }
+                    throw URLError(.notConnectedToInternet)
+                }
+                #expect(next == (heard ? .signIn(session) : .open(session, nil, nil)))
+            }
+        }
+
+        /*
+         * A suspended session is asked about first, for a few seconds: good again, it opens; ended or removed, it doesn't; no answer,
+         * sign-in. One last said to be good isn't waited for. Fails if a suspended session opens unasked, or is waited on for the usual wait.
+         */
+        @Test @MainActor func aSuspendedSessionIsAskedAboutBeforeAnythingShows() async {
+            let session = Self.session()
+            for (after, expected) in [(SessionVerdict.good, SessionLaunch.open(session, Self.anna, nil)), (.ended, .signIn(session)), (.removed, .wipe(session)), (.suspended, .signIn(session))] {
+                var verdict = SessionVerdict.suspended
+                var waits: [TimeInterval] = []
+                let next = await SessionLaunch.decide(stored: { session }, verdict: { _ in verdict }) { _, limit in
+                    waits.append(limit)
+                    if after == .suspended { throw URLError(.timedOut) }
+                    verdict = after
+                    return after == .good ? .signedIn(Self.anna, nil) : after == .ended ? .ended : .removed
+                }
+                #expect(next == expected)
+                #expect(waits == [SessionLaunch.patience] && SessionLaunch.patience <= 5)
+            }
+            let good = await SessionLaunch.decide(stored: { session }, verdict: { _ in .good }) { _, _ in Issue.record("asked first"); return .ended }
+            #expect(good == .open(session, nil, nil))
         }
 
         // MARK: The question
@@ -63,6 +203,7 @@ extension OnFakeDrive {
             var answers: [Auth.SessionCheck?]
             var asked = 0
             var signIns = 0
+            var verdict: SessionVerdict?
             var editorOpen = false
             var done: [String] = []
             /* Runs while the question is out. */
@@ -82,7 +223,7 @@ extension OnFakeDrive {
                         guard !self.answers.isEmpty, let answer = self.answers.removeFirst() else { throw URLError(.timedOut) }
                         return answer
                     },
-                    stored: { [unowned self] in stored }, signIns: { [unowned self] in signIns }, editorOpen: { [unowned self] in editorOpen },
+                    stored: { [unowned self] in stored }, verdict: { [unowned self] _ in verdict }, signIns: { [unowned self] in signIns }, editorOpen: { [unowned self] in editorOpen },
                     stands: { [unowned self] _, user, _ in done.append("stands \(user.name)") },
                     ended: { [unowned self] _ in done.append("ended") },
                     removed: { [unowned self] _ in done.append("removed") }
@@ -153,6 +294,29 @@ extension OnFakeDrive {
             // The second request is the first's own afterthought: nothing else asks.
             for _ in 0 ..< 100 where phone.done.isEmpty { await Task.yield() }
             #expect(phone.done == ["ended"] && phone.asked == 2)
+        }
+
+        /*
+         * The drive is to close once the editor over it leaves, for want of an answer; then the server says the session stands: the
+         * editor leaves and the files stay. Refused again while that answer came, it isn't believed and is asked once more.
+         * Fails if a lifted session still closes the drive, or if an answer older than the last 401 opens one.
+         */
+        @Test @MainActor func aGoodAnswerTakesBackWhatWasWaitingForTheEditorUnlessRefusedSince() async {
+            let phone = Phone([nil, Self.maya, Self.maya])
+            phone.editorOpen = true
+            phone.verdict = .suspended
+            await phone.watch.ask(Self.session())
+            phone.watch.end(Self.session())
+            // Still suspended as the answer lands: the first good one is older than a 401; the next is asked for with none since.
+            phone.meanwhile = { [weak phone] in
+                guard let phone else { return }
+                phone.verdict = phone.asked >= 3 ? .good : .suspended
+            }
+            await phone.watch.again()
+            #expect(phone.asked == 3 && phone.done == ["stands Maya"])
+            phone.editorOpen = false
+            phone.watch.editorLeft()
+            #expect(phone.done == ["stands Maya"])
         }
 
         /* A sign-in begun while the question was out: whatever it answers is about nobody any more. */

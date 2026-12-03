@@ -286,6 +286,7 @@ extension Auth {
     /* Sends under the session and returns whatever came back, any status; throws only when nothing did. */
     static func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, as owner: SharedKeychain.Session? = nil) async throws -> SessionReply {
         let session = try testSession ?? owner ?? session()
+        guard !SessionVerdicts.isOut(session) else { throw AuthError.sessionEnded(session: session.tag) }
         guard let url = URL(string: session.origin + path) else { throw AuthError.message("Bad HushOS address.") }
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -308,8 +309,11 @@ extension Auth {
             throw AuthError.message(AuthError.unreachable)
         }
         let parsed = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        SessionVerdicts.heard((response as? HTTPURLResponse)?.statusCode ?? 0, data, session)
-        return SessionReply(status: (response as? HTTPURLResponse)?.statusCode ?? 0, text: String(data: data, encoding: .utf8) ?? "", body: parsed, session: session)
+        let reply = SessionReply(status: (response as? HTTPURLResponse)?.statusCode ?? 0, text: String(data: data, encoding: .utf8) ?? "", body: parsed, session: session)
+        // A second step's own refusal says nothing of the session (`refusal`'s rule).
+        if case .refused(let refusal, _) = stepChangeReplyRead(status: UInt16(clamping: reply.status), body: reply.text), StepError.named(refusal) { return reply }
+        SessionVerdicts.heard(reply.status, session)
+        return reply
     }
 
     /*

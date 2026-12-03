@@ -11,11 +11,17 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.account.SessionUser
+import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.Vault
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -72,7 +78,8 @@ class DriveViewModelTest {
 
     /* A private suspending read of the model begun on the main thread, its answer left waiting for that thread. */
     private fun begin(name: String, vararg args: Any) {
-        val method = DriveViewModel::class.java.declaredMethods.single { it.name == name }.apply { isAccessible = true }
+        // One that answers a Result has a hash after its name.
+        val method = DriveViewModel::class.java.declaredMethods.single { it.name.substringBefore('-') == name }.apply { isAccessible = true }
         model.viewModelScope.launch { suspendCoroutineUninterceptedOrReturn<Any?> { next -> method.invoke(model, *args, next) } }
         Thread.sleep(700)
     }
@@ -90,6 +97,56 @@ class DriveViewModelTest {
         repeat(20) { main(); Thread.sleep(20) }
         val after = model.state.value
         assertEquals(emptyList<String>(), (after.recents + after.latest + after.folders.values.flatten()).map { it.name })
+    }
+
+    /*
+     * Requests of the first account are out when it signs out and another sign-in takes its place; each is answered 401 then.
+     * The new session stays, signed in: the refresh after a trash, a quiet read, a contact act and an account request alike.
+     * And while the first account is still the one open, a sign-in stored by a file picker isn't cleared by that account's end.
+     * Fails if a refusal ends whatever session is there when it lands.
+     */
+    @Test
+    fun aRefusalOfAnEarlierAccountsRequestLeavesTheNextOneSignedIn() {
+        val app = RuntimeEnvironment.getApplication()
+        val first = Shared.session(app)!!
+        fun signInAgain(): Shared.Session {
+            val next = first.copy(token = "next-" + java.util.UUID.randomUUID())
+            server.renewed.add(next.token)
+            Shared.writeSession(app, next)
+            DriveViewModel::class.java.getDeclaredMethod("signedIn", SessionUser::class.java).apply { isAccessible = true }.invoke(model, SessionUser(first.userId, "", "", 0uL))
+            main()
+            return next
+        }
+        fun refusedLate(what: String, ask: () -> Unit) {
+            val asked = signInAgain()
+            val vault = model.currentVault
+            ask()
+            val now = signInAgain()
+            assertNotEquals(asked.token, now.token)
+            assertNotSame(vault, model.currentVault)
+            repeat(100) { main(); Thread.sleep(20) }
+            assertEquals("$what ended the next session", now, Shared.session(app))
+            assertEquals("$what ended the next session", Gate.SIGNED_IN, model.state.value.gate)
+        }
+        val late = { throw NotAuthenticated() }
+        refusedLate("a quiet read") { begin("quietly", { _: Vault -> late() }) }
+        refusedLate("a contact act") { begin("act", { _: Vault -> late() }) }
+        refusedLate("an account request") { model.changeDevices({ late() }) {}; Thread.sleep(400) }
+// As it happens: the refresh after a trash is out when the account signs out, and is refused for that.
+        refusedLate("the refresh after a trash") {
+            val token = Shared.session(app)!!.token
+            server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) { server.beforeAnswer = null; Thread.sleep(1500); server.renewed.remove(token) } }
+            begin("settle", setOf(trips), false)
+        }
+
+        // The app is still on the first account; a file picker's sign-in has stored the next.
+        signInAgain()
+        val picked = first.copy(token = "picked")
+        server.renewed.add(picked.token)
+        Shared.writeSession(app, picked)
+        model.lostSession()
+        eventually("the picker's session is opened") { model.currentVault?.api?.session?.token == "picked" }
+        assertEquals(picked, Shared.session(app))
     }
 
     /*

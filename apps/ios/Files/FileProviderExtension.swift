@@ -450,7 +450,19 @@ enum SignInPrompt {
     static func ask(_ domain: NSFileProviderDomainIdentifier = FilesDomain.identifier) {
         guard SignInAsks.shared.first(domain.rawValue),
               let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: domain, displayName: "HushOS")) else { return }
-        manager.signalEnumerator(for: .workingSet) { _ in }
+        Task {
+            // Only suspended: the server is asked whether it stands first, as something in front of it may have answered the 401.
+            if let session = SharedKeychain.session, SessionVerdicts.of(session) == .suspended {
+                guard let wait = SignInAsks.shared.wait(domain.rawValue) else { return }
+                try? await Task.sleep(for: .seconds(wait))
+                if await Auth.settled(session) {
+                    reset()
+                    try? await manager.signalErrorResolved(NSFileProviderError(.notAuthenticated))
+                    return
+                }
+            }
+            try? await manager.signalEnumerator(for: .workingSet)
+        }
     }
 
     static func reset() { SignInAsks.shared.reset() }

@@ -443,7 +443,8 @@ public enum Auth {
         return try await checkSession(session)
     }
 
-    public static func checkSession(_ session: SharedKeychain.Session, transport: URLSessionConfiguration? = nil) async throws -> SessionCheck {
+    /* The one answer that decides a session, and is kept for every process (SessionVerdicts). `within`: the whole wait, however slowly something answers. */
+    public static func checkSession(_ session: SharedKeychain.Session, within limit: TimeInterval = 20, transport: URLSessionConfiguration? = nil) async throws -> SessionCheck {
         guard let url = URL(string: session.origin + "/api/auth/session") else { return .ended }
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
@@ -451,18 +452,29 @@ public enum Auth {
         request.setValue("\(cookieName)=\(session.token)", forHTTPHeaderField: "Cookie")
         request.setValue(session.origin, forHTTPHeaderField: "Origin")
         request.setValue(DriveAPI.clientHeader, forHTTPHeaderField: "HushOS-Client")
-        request.timeoutInterval = 20
-        let (data, response) = try await URLSession(configuration: transport ?? testTransport ?? .ephemeral).data(for: request)
+        request.timeoutInterval = limit
+        let configuration = (transport ?? testTransport ?? .ephemeral).copy() as! URLSessionConfiguration
+        configuration.timeoutIntervalForResource = limit
+        let heard = SessionVerdicts.suspensions(session)
+        let (data, response) = try await URLSession(configuration: configuration).data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard http.statusCode == 200 else { throw SessionUnavailable(status: http.statusCode) }
         let check = try SessionCheck(body: data)
-        // Said of this very session, whoever asked: the app and every extension go by it from here.
         switch check {
-        case .signedIn: SessionVerdicts.record(.good, session)
+        case .signedIn:
+            // What was heard before it was asked is answered; a 401 since stands until it is asked again.
+            SessionVerdicts.record(.good, session)
+            SessionVerdicts.lift(heard, session)
         case .ended: SessionVerdicts.record(.ended, session)
         case .removed: SessionVerdicts.record(.removed, session)
         }
         return check
+    }
+
+    /* Whether `session` is in use, the server asked first (for a few seconds) when a 401 has suspended it. */
+    public static func settled(_ session: SharedKeychain.Session) async -> Bool {
+        if SessionVerdicts.of(session) == .suspended { _ = try? await checkSession(session, within: SessionLaunch.patience) }
+        return SharedKeychain.inUse(session) != nil
     }
 
     /* Who the stored session belongs to, or nil when it is gone. */

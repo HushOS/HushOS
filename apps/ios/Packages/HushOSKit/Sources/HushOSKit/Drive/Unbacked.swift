@@ -495,6 +495,8 @@ public struct FamilyCopyGate: Sendable {
     let generation: UInt64
     let account: CopyEpoch
     let epoch: UInt64
+    /* The session it is made under (Vault.copyGate): out, or suspended, nothing more of it is written, whoever heard so. */
+    var session: SharedKeychain.Session? = nil
 
     /* `body` under the copies' lock, while the session and the family stand; refused when either ended since. */
     public func perform<T>(_ body: () throws -> T) throws -> T {
@@ -507,6 +509,7 @@ public struct FamilyCopyGate: Sendable {
     /* `check()` for a caller holding the copies' lock already (ArchiveSessions' registry): NSLock doesn't nest. */
     func checkLocked() throws {
         guard account.value == epoch else { throw CancellationError() }
+        if let session, SessionVerdicts.isOut(session) { throw DriveAPIError.notAuthenticated(session: session.tag) }
         if let workspace, TemporaryCopies.forgotten[workspace, default: 0] != generation { throw FamilyFailure(message: FamilyWords.openAgain) }
     }
 

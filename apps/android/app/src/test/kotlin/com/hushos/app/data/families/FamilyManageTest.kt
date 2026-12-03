@@ -3,6 +3,7 @@ package com.hushos.app.data.families
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.drive.sync
+import com.hushos.app.data.trust.remove
 import com.hushos.app.data.trust.Added
 import com.hushos.app.data.trust.addContact
 import com.hushos.app.data.trust.continueWith
@@ -449,7 +450,7 @@ class FamilyManageTest {
             val sends = family.callBodies.size
             server.dropReply = { _, path -> path.endsWith(silent) }
             runCatching { phone.sync.letIn(summary, drawn, shown = emptyList()) }
-            assertTrue("$silent: not withheld", kept(phone).single().withheld)
+            assertEquals("$silent: not on disk", emptySet<String>(), kept(phone).single().confirmed)
             // While nobody answers, it stays, unsent.
             val next = phone(phone.folder)
             next.sync.resumeOutbox(summary)
@@ -461,6 +462,33 @@ class FamilyManageTest {
             assertTrue(kept(next).isEmpty())
             assertTrue("Grace was let in by it", (next.sync.sync(summary) as FamilyState.Accepted).view.members.none { it.userId.equals(server.grace.id, ignoreCase = true) })
         }
+    }
+
+    /*
+     * The same with Grace's contact removed meanwhile: the kept admission is held, being sealed to keys this account doesn't
+     * hold, until Let them in adds her back, which makes it sendable. The app stops right there, with plain membership
+     * confirmed: the next open doesn't send it. Fails if what was confirmed is written against entries that could go then only.
+     */
+    @Test
+    fun aHeldAdmissionMadeSendableAgainIsHeldToWhatWasConfirmed() {
+        val phone = phone()
+        family.accepted(server.grace, family.served(inviteGrace(phone, manages = true)))
+        val drawn = grace
+        answer(3, 503)
+        assertTrue(phone.sync.letIn(summary, drawn, shown = listOf(com.hushos.core.GroupRole.MEMBERS)) is LetIn.Pending)
+        val sends = family.callBodies.size
+        phone.vault.remove(server.grace.id)
+        assertEquals("it isn't held", listOf<CallEnd>(CallEnd.OtherKeys), phone.sync.resumeOutbox(summary).values.toList())
+
+        // The contact is added back, and nothing of the family answers after that.
+        server.dropReply = { _, path -> path.startsWith("groups/") }
+        runCatching { phone.sync.letIn(summary, drawn, shown = emptyList()) }
+        server.dropReply = null
+        val next = phone(phone.folder)
+        assertTrue("she wasn't added back", next.vault.contacts().any { it.userId.equals(server.grace.id, ignoreCase = true) })
+        assertEquals(listOf<CallEnd>(CallEnd.Stale), next.sync.resumeOutbox(summary).values.toList())
+        assertEquals("the manager admission went out", sends, family.callBodies.size)
+        assertTrue((next.sync.sync(summary) as FamilyState.Accepted).view.members.none { it.userId.equals(server.grace.id, ignoreCase = true) })
     }
 
     /*

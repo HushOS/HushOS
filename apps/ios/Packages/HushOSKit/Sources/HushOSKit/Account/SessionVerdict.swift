@@ -1,17 +1,14 @@
 import Foundation
 
 /*
- * What the server has said of one session, kept in the app group for the app and its extensions alike, by the session's tag
- * (never its token). `good` lets a launch show what is on the phone before it asks (AppModel.start). Any refusal, heard by
- * any of them, is the end of that session: it outranks `good`, nothing takes it back, and an extension, or a launch without a
- * network, goes by it.
+ * What is known of one session, kept in the app group for the app and its extensions alike, by the session's tag (never its
+ * token). Only the server's session route (Auth.checkSession) says `good`, `ended` or `removed`, and the last two are the end
+ * of it. A 401 to any other request only suspends it: the server may have ended it, or something in front of the server (an
+ * access gateway) may have answered for it. Until the route is asked nothing opens and nothing is written under it, in any
+ * process, and nothing of it is let go of either.
  */
-public enum SessionVerdict: String, CaseIterable, Sendable {
-    case good
-    /* A 401: over, and whether this phone was removed from the account isn't known. */
-    case refused
-    /* The session route's own answers: over, and this phone wasn't removed; or it was, and what it keeps goes. */
-    case ended, removed
+public enum SessionVerdict: String, Sendable {
+    case good, suspended, ended, removed
 }
 
 public enum SessionVerdicts {
@@ -22,46 +19,99 @@ public enum SessionVerdicts {
     static let path = "local/sessions"
     private static var folder: URL { home ?? Unbacked.group.appendingPathComponent(path, isDirectory: true) }
 
-    /* One empty file for each thing said, never one rewritten: two processes' answers can't undo each other. */
-    private static func file(_ verdict: SessionVerdict, _ tag: String) -> URL { folder.appendingPathComponent("\(tag).\(verdict.rawValue)") }
-
-    public static func record(_ verdict: SessionVerdict, _ session: SharedKeychain.Session) { record(verdict, tag: session.tag) }
-
-    static func record(_ verdict: SessionVerdict, tag: String) {
+    /* One empty file for each thing heard, never one rewritten, so two processes' answers can't undo each other. Each 401 is a file of its own. */
+    private static func note(_ name: String, _ session: SharedKeychain.Session) {
         Unbacked.folder(folder)
-        try? Data().write(to: file(verdict, tag))
+        try? Data().write(to: folder.appendingPathComponent("\(session.tag).\(name)"))
     }
 
-    /* The last word on it: the gravest thing said. */
+    private static func notes(_ session: SharedKeychain.Session) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix(session.tag + ".") }.map { String($0.dropFirst(session.tag.count + 1)) }
+    }
+
+    /* The session route's answer. */
+    public static func record(_ verdict: SessionVerdict, _ session: SharedKeychain.Session) { note(verdict.rawValue, session) }
+
+    /* Any other request's 401. */
+    public static func suspend(_ session: SharedKeychain.Session) { note("\(SessionVerdict.suspended.rawValue)-\(UUID().uuidString)", session) }
+
+    /* The 401s heard so far: what an answer asked for now can lift. One heard while it is on its way is newer than the answer. */
+    static func suspensions(_ session: SharedKeychain.Session) -> [String] { notes(session).filter { $0.hasPrefix(SessionVerdict.suspended.rawValue) } }
+
+    static func lift(_ heard: [String], _ session: SharedKeychain.Session) {
+        for name in heard { try? FileManager.default.removeItem(at: folder.appendingPathComponent("\(session.tag).\(name)")) }
+    }
+
     public static func of(_ session: SharedKeychain.Session) -> SessionVerdict? {
-        SessionVerdict.allCases.last { FileManager.default.fileExists(atPath: file($0, session.tag).path) }
+        let notes = notes(session)
+        for final in [SessionVerdict.removed, .ended] where notes.contains(final.rawValue) { return final }
+        if notes.contains(where: { $0.hasPrefix(SessionVerdict.suspended.rawValue) }) { return .suspended }
+        return notes.contains(SessionVerdict.good.rawValue) ? .good : nil
     }
 
-    public static func isOver(_ session: SharedKeychain.Session) -> Bool { of(session).map { $0 != .good } ?? false }
+    /* Over, or suspended: nothing opens and nothing is written under it. */
+    public static func isOut(_ session: SharedKeychain.Session) -> Bool { of(session).map { $0 != .good } ?? false }
 
-    /* A reply to a request sent under `session`. Only the server's own 401 ends it, its refusal in words: a page or an empty body came from something in the way. */
-    static func heard(_ status: Int, _ body: Data, _ session: SharedKeychain.Session) {
-        guard status == 401, (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["message"] is String else { return }
-        record(.refused, session)
-    }
+    static func heard(_ status: Int, _ session: SharedKeychain.Session) { if status == 401 { suspend(session) } }
 }
 
 extension SharedKeychain {
-    /* The stored session while nothing said it is over: what opens the drive, in the app and in its extensions. */
+    /* The stored session while it is neither over nor suspended: what opens the drive, in the app and in its extensions. */
     public static var sessionInUse: Session? { session.flatMap(inUse) }
-    static func inUse(_ session: Session) -> Session? { SessionVerdicts.isOver(session) ? nil : session }
+    static func inUse(_ session: Session) -> Session? { SessionVerdicts.isOut(session) ? nil : session }
+}
+
+/*
+ * What a launch shows. Every wait may have seen another session stored (a sign-in from Files) or this one spoken of by another
+ * process, so after each the session and its verdict are read again, and what stands then decides. A suspended session, and
+ * one nothing is known of, are asked about first.
+ */
+public enum SessionLaunch: Equatable, Sendable {
+    /* Nobody stored, or a session that is over, or that nothing answered for: whatever is on the phone stays. */
+    case signIn(SharedKeychain.Session?)
+    /* `user`: as the server just said; nil when it is still to be asked. */
+    case open(SharedKeychain.Session, SessionUser?, SessionDevice?)
+    case wipe(SharedKeychain.Session)
+
+    /* How long a launch waits on a suspended session. One nothing is known of opens what is on the phone without an answer, after the usual wait. */
+    public static let patience: TimeInterval = 4
+
+    @MainActor public static func decide(stored: () -> SharedKeychain.Session?, verdict: (SharedKeychain.Session) -> SessionVerdict? = SessionVerdicts.of,
+                                         check: @MainActor (SharedKeychain.Session, TimeInterval) async throws -> Auth.SessionCheck) async -> SessionLaunch {
+        for _ in 0 ..< 5 {
+            guard let session = stored() else { return .signIn(nil) }
+            let before = verdict(session)
+            switch before {
+            case .removed: return .wipe(session)
+            case .ended: return .signIn(session)
+            case .good: return .open(session, nil, nil)
+            case .suspended, nil: break
+            }
+            let answer = try? await check(session, before == .suspended ? patience : 20)
+            guard stored() == session else { continue }
+            switch (verdict(session), answer) {
+            case (.good, .signedIn(let user, let device)?): return .open(session, user, device)
+            // Nothing heard of it at all, the server not reached: as offline.
+            case (nil, nil): return .open(session, nil, nil)
+            case (.suspended, nil): return .signIn(session)
+            default: continue
+            }
+        }
+        return .signIn(stored())
+    }
 }
 
 /*
  * The app's question to the server whether a session still stands, asked behind a drive already open, or at sign-in about one
- * that was refused (was this phone removed?). It stays open until the server answers: again when the network is back, and when
- * the app comes to the front. The first answer is the one that counts, and is acted on at once, unless someone signed in
- * since. A session that ended under an open editor closes the drive as the editor leaves (its draft kept, as ever).
+ * that is suspended. It stays open until the server answers: again when the network is back, and when the app comes to the
+ * front. The first answer is the one that counts, and is acted on at once, unless someone signed in since or a 401 came
+ * while it was on its way. A session that is out under an open editor closes the drive as the editor leaves (its draft kept, as ever).
  */
 @MainActor public final class SessionWatch {
     @MainActor public struct Acts {
         let check: @MainActor (SharedKeychain.Session) async throws -> Auth.SessionCheck
         let stored: () -> SharedKeychain.Session?
+        let verdict: (SharedKeychain.Session) -> SessionVerdict?
         /* Counts sign-ins begun: an answer asked for before one is about nobody. */
         let signIns: () -> Int
         let editorOpen: () -> Bool
@@ -70,9 +120,9 @@ extension SharedKeychain {
         let removed: @MainActor (SharedKeychain.Session) async -> Void
 
         public init(check: @escaping @MainActor (SharedKeychain.Session) async throws -> Auth.SessionCheck, stored: @escaping () -> SharedKeychain.Session?,
-                    signIns: @escaping () -> Int, editorOpen: @escaping () -> Bool, stands: @escaping (SharedKeychain.Session, SessionUser, SessionDevice?) -> Void,
+                    verdict: @escaping (SharedKeychain.Session) -> SessionVerdict? = SessionVerdicts.of, signIns: @escaping () -> Int, editorOpen: @escaping () -> Bool, stands: @escaping (SharedKeychain.Session, SessionUser, SessionDevice?) -> Void,
                     ended: @escaping (SharedKeychain.Session) -> Void, removed: @escaping @MainActor (SharedKeychain.Session) async -> Void) {
-            (self.check, self.stored, self.signIns, self.editorOpen) = (check, stored, signIns, editorOpen)
+            (self.check, self.stored, self.verdict, self.signIns, self.editorOpen) = (check, stored, verdict, signIns, editorOpen)
             (self.stands, self.ended, self.removed) = (stands, ended, removed)
         }
     }
@@ -109,6 +159,7 @@ extension SharedKeychain {
 
     private func run() async {
         defer { running = nil }
+        var again = false
         repeat {
             askAgain = false
             guard let session = open else { return }
@@ -118,14 +169,23 @@ extension SharedKeychain {
             open = nil
             guard signIns == acts.signIns(), acts.stored().map({ $0 == session }) ?? true else { continue }
             switch answer {
-            case let .signedIn(user, device): acts.stands(session, user, device)
+            case let .signedIn(user, device):
+                if acts.verdict(session) == .suspended {
+                    // Refused again while the answer was on its way: asked once more now, then when there is reason to.
+                    open = session
+                    askAgain = askAgain || !again
+                    again = true
+                    continue
+                }
+                leaving = nil
+                acts.stands(session, user, device)
             case .ended: end(session)
             case .removed: await acts.removed(session)
             }
         } while askAgain
     }
 
-    /* Known to be over: closed now, or as the editor over it leaves. */
+    /* Known to be over, or suspended with no answer to be had: closed now, or as the editor over it leaves. */
     public func end(_ session: SharedKeychain.Session) {
         if acts.editorOpen() { leaving = session } else { acts.ended(session) }
     }

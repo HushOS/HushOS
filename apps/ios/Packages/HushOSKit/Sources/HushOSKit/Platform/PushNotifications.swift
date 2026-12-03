@@ -201,7 +201,7 @@ final class PushRegistrar: @unchecked Sendable {
             throw AuthError.message(AuthError.unreachable)
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        SessionVerdicts.heard(status, data, session)
+        SessionVerdicts.heard(status, session)
         if status == 401 { throw AuthError.sessionEnded(session: session.tag) }
         return (status, (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:], data)
     }

@@ -427,7 +427,7 @@ extension DriveStore {
         // Rows a proof or a forget let go of with their workspace (a share's, kept or opened before): off the screens, with
         // their pictures.
         if let gone = try? await inSession(session, { await $0.takeEvicted() }), !gone.isEmpty {
-            for id in gone { thumbnails[id] = nil }
+            thumbnails = thumbnails.filter { !gone.contains($0.key.nodeId) }
             dropRows(gone)
             offlineVersion += 1
         }
@@ -551,7 +551,7 @@ extension DriveStore {
             // Said in the folder's place, never as an empty folder.
             folderProblems[id] = problem
             names[id] = nil
-            thumbnails[id] = nil
+            thumbnails = thumbnails.filter { $0.key.nodeId != id.lowercased() }
             try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("opened/own/\(id)", isDirectory: true))
         }
         // Every opened copy of the family's folders, those this session never listed included: never once this session ended.

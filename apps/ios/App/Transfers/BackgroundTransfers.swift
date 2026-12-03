@@ -832,8 +832,9 @@ final class BackgroundTransfers {
 
     private func fail(_ id: UUID, _ error: Error) {
         // No network yet: stays where it was, for the next pass. So does a late 401 of a session no longer in use (the
-        // same account signed in again): the transfer is this account's, and the next pass runs it under the new session.
-        if Resumable.retryable(error) || (endsSession(error) && !endsSession(error, current: SharedKeychain.session)) {
+        // same account signed in again), and a 401 that only suspended the session: the transfer is this account's, and the
+        // next pass that has a session in use runs it.
+        if Resumable.retryable(error) || (endsSession(error) && (SharedKeychain.sessionInUse.map { !endsSession(error, current: $0) } ?? true)) {
             update(id) { $0.failures += 1 }
             return
         }
@@ -918,7 +919,7 @@ final class BackgroundTransfers {
     /* The signed-in account's vault: one held for an account that is no longer signed in is let go. */
     private func currentVault() -> Vault? {
         // And one whose session ended (signed out or in since): what it would copy or clean up is the next session's.
-        if let held = vault, held.api.session != SharedKeychain.session || !held.copySession.stands { vault = nil }
+        if let held = vault, held.api.session != SharedKeychain.sessionInUse || !held.copySession.stands { vault = nil }
         if vault == nil { vault = Vault.fromKeychain() }
         return vault
     }

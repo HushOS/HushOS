@@ -308,7 +308,7 @@ struct SendCopySheet: View {
                     Text("Preparing a copy…").font(Theme.Text.headline).foregroundStyle(Alpine.ink)
                     Text("Whoever you send it to can open it without HushOS.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                         .multilineTextAlignment(.center)
-                    ProgressView(value: store.opening[item.id] ?? 0).tint(Alpine.primary)
+                    ProgressView(value: store.opening[item.ref] ?? 0).tint(Alpine.primary)
                     Button { dismiss() } label: { Text("Cancel").frame(maxWidth: .infinity) }.buttonStyle(SecondaryCapsuleStyle())
                 }
                 .padding(.horizontal, Alpine.Space.s6).padding(.vertical, Alpine.Space.s4)
