@@ -358,14 +358,8 @@ private struct Decoded {
         }
     }
 
-    /* Crop ratios follow the image as it stands: a portrait image's 4:3 is 3 wide by 4 tall. */
-    @Test func cropRatiosFollowTheImagesOrientation() {
-        #expect(ImageEditing.ratio(.fourThree, width: 3000, height: 4000) == 0.75)
-        #expect(ImageEditing.ratio(.fourThree, width: 4000, height: 3000) == 4.0 / 3.0)
-        let box = ImageEditing.fitted(ratio: 0.75, width: 3000, height: 4000)
-        #expect((box.width, box.height) == (3000, 4000))
-        let wide = ImageEditing.fitted(ratio: 16.0 / 9.0, width: 4000, height: 3000)
-        #expect((wide.left, wide.top, wide.width, wide.height) == (0, 375, 4000, 2250))
+    /* A resize's other side keeps the proportions, never past the image. */
+    @Test func aResizeKeepsItsProportions() {
         #expect(ImageEditing.keptHeight(width: 2000, of: (4000, 3000)) == 1500)
         #expect(ImageEditing.keptHeight(width: 9000, of: (4000, 3000)) == 3000)
     }
@@ -877,6 +871,15 @@ extension ImageSaveState {
         #expect(session.plan(ImageEdit([Self.box, .rotate(turns: 1)]), shared: false, over: ["jpeg"]) == .version)
         #expect(session.plan(ImageEdit([Self.box, Self.redactA]), shared: false, over: ["jpeg"]) == .ask(.redaction))
         // The JPEG has no video, whatever the photo had: its details can go.
+        #expect(!session.motion)
+    }
+
+    /* A motion photo saved over, or replaced, is a still: its details can go from then on. */
+    @Test(arguments: [ImageSaveState.Landed.version, .replaced(nil)])
+    func aMotionPhotoSavedOverIsAStill(how: ImageSaveState.Landed) {
+        var session = ImageSaveState.on(motion: true)
+        #expect(session.motion)
+        session.landed(ImageEdit([Self.box]), as: "still", how)
         #expect(!session.motion)
     }
 

@@ -40,9 +40,10 @@ import zlib
 from PIL import Image, ImageDraw, PngImagePlugin
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# Run isolated (-I), Python leaves this folder off its path: marks.py is loaded from beside this file.
+# Run isolated (-I), Python leaves this folder off its path: crop.py and marks.py are loaded from beside this file.
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
+import crop as crop_table  # noqa: E402
 import marks as marks_table  # noqa: E402
 
 CONVERT = os.path.join(HERE, "..", "convert")
@@ -730,6 +731,7 @@ def main():
         file.write("\n")
     # The repository's own layout, so a change shows as what changed: bunx oxfmt e2e/fixtures/images/edit/edit.json
     marks_table.write(os.path.join(HERE, "marks.json"))
+    crop_table.write(os.path.join(HERE, "crop.json"))
 
 
 main()

@@ -145,7 +145,7 @@ pub struct ImageEditSize {
     pub height: u32,
 }
 
-fn inside(left: u32, top: u32, width: u32, height: u32, image: (u32, u32)) -> bool {
+pub(crate) fn inside(left: u32, top: u32, width: u32, height: u32, image: (u32, u32)) -> bool {
     width >= 1
         && height >= 1
         && u64::from(left) + u64::from(width) <= u64::from(image.0)
