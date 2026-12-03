@@ -1,0 +1,160 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_fae533fd7639dd::t_1623e8bbbfc48d 1941-1946,1948,2641
+  s_fae533fd7639dd::t_f7359d974b5fa5 2642
+crates/hushos-client/src/feed.rs
+  s_fae533fd7639dd::t_f4a5cd3d147dcc 29,53,61,84,104,116,127
+apps/ios/AGENTS.md
+  s_fae533fd7639dd::t_5b1763fe453828 17-18,27,1502-1503,1506-1511
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/DeviceModelTests.swift
+  s_fae533fd7639dd::t_2f5192e71600ef 61-64,68
+  s_fae533fd7639dd::t_891c51f4c316cd 60
+CONTRIBUTING.md
+  s_fae533fd7639dd::t_2bc7ff9082d396 98,759
+crates/hushos-client/uniffi.toml
+  s_fae533fd7639dd::t_ee7a299b6ce045 1-9
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_fae533fd7639dd::t_f47a8fedf16375 321
+crates/hushos-client/Cargo.toml
+  s_fae533fd7639dd::t_4356c76811fe57 8-11,17-20
+crates/hushos-core/uniffi.toml
+  s_fae533fd7639dd::t_eaa66de9040582 8-9
+crates/hushos-client/src/mirror.rs
+  s_fae533fd7639dd::t_80b79c08e1f6b2 7,25,38,54,63
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImagesPdfTests.swift
+  s_fae533fd7639dd::t_8fabcdf4186e10 48
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/PhotoDetailsTests.swift
+  s_fae533fd7639dd::t_b61c8716ab3138 61,68-69,84
+apps/android/scripts/build-core.sh
+  s_fae533fd7639dd::t_894879b567287d 2-4,32,46,48
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ShareHandoff.swift
+  s_fae533fd7639dd::t_66e45ffef8d69f 59-60
+crates/hushos-native/Cargo.toml
+  s_fae533fd7639dd::t_9e445fa2d0c120 1-16
+crates/hushos-native/src/lib.rs
+  s_fae533fd7639dd::t_d83723198ba33d 1-11
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_fae533fd7639dd::t_1f6f8ee019de70 272
+Cargo.lock
+  s_fae533fd7639dd::t_e9170cd275b25c 1399,1440-1447
+apps/android/app/src/test/kotlin/com/hushos/app/data/platform/ClientLibraryTest.kt
+  s_fae533fd7639dd::t_2c732e0b665bf2 1-58
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ArchiveSessionsTests.swift
+  s_fae533fd7639dd::t_6e6627b7600517 385-386,593-594
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_fae533fd7639dd::t_1c7924a06a9a5b 378,1781
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/TrashPlaceTests.swift
+  s_fae533fd7639dd::t_a223ad882ae156 59
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWriteTests.swift
+  s_fae533fd7639dd::t_1fba6d8c41da68 799
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/TransferActivity.swift
+  s_fae533fd7639dd::t_32c21debb583e4 2-3
+crates/hushos-client/src/lib.rs
+  s_fae533fd7639dd::t_9cf7a05b9c1b17 13-14,23-25
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Auth.swift
+  s_c56e31c87cddde::t_f5600e21000b76 391
+  s_fae533fd7639dd::t_d13e7219df595a 392,394,396
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageMarks.swift
+  s_fae533fd7639dd::t_769517045bf450 90-92
+apps/ios/scripts/release-ipa.sh
+  s_fae533fd7639dd::t_3424008e63a902 65-66
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ToolRunsTests.swift
+  s_fae533fd7639dd::t_eafd736be41850 52,54
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountStore.swift
+  s_fae533fd7639dd::t_4a73d2a666b4f0 158-160
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_fae533fd7639dd::t_70ff7dc7801d92 241,300
+apps/android/AGENTS.md
+  s_fae533fd7639dd::t_9485baac508a1f 6,13,44
+apps/ios/Packages/HushOSCore/.gitignore
+  s_fae533fd7639dd::t_1b560c5c0419a8 1-2
+apps/ios/Packages/HushOSCore/Package.swift
+  s_fae533fd7639dd::t_9968aa3b98c456 4-8,12-15,17-19
+README.md
+  s_fae533fd7639dd::t_2bb0cf1f2ae019 125
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/SessionForgetTests.swift
+  s_fae533fd7639dd::t_1acd762b38e3f5 115
+apps/ios/scripts/build-core.sh
+  s_fae533fd7639dd::t_305e48d0f0f92d 2-7,12-13,15-24,26-27,30-43,45
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyKeepTests.swift
+  s_fae533fd7639dd::t_c0df479d9d025c 664
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Unbacked.swift
+  s_fae533fd7639dd::t_fd76a19734d95e 16,209,265,286,302,319,348,435
+apps/android/app/proguard-rules.pro
+  s_fae533fd7639dd::t_a29b2fcc63e3ec 4
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/DamagedItemTests.swift
+  s_fae533fd7639dd::t_2f3194edc2dfda 444,472
+crates/hushos-core/AGENTS.md
+  s_fae533fd7639dd::t_bdaac67d83ef2f 15,40
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Keychain.swift
+  s_fae533fd7639dd::t_5f5fdf5d7e9d89 82-87,93-96
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/SharingRefreshTests.swift
+  s_fae533fd7639dd::t_862dc6e0157b61 14-15
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/MacKeychainTests.swift
+  s_fae533fd7639dd::t_ae449f2b46de0b 1-24
+crates/hushos-client/src/bindings.rs
+  s_fae533fd7639dd::t_c1e9dfcd9ecd23 1-57
+.gitignore
+  s_fae533fd7639dd::t_c4016d8348b0b6 59,67
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyFiles.swift
+  s_fae533fd7639dd::t_6e56f2b1d874e8 218,765
+docs/client-design.md
+  s_fae533fd7639dd::t_f713d1965e912c 17,205,207-213,215,227,239-240,263,275
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageDecisionsTests.swift
+  s_fae533fd7639dd::t_ec3e8b65cd01e4 12
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_fae533fd7639dd::t_cacb8bc05974e9 194
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/MacFolderTests.swift
+  s_fae533fd7639dd::t_7c3b400a9b0211 1-46
+  s_fae533fd7639dd::t_f4752d6c3d3a59 47-63
+.github/workflows/ios-release.yml
+  s_fae533fd7639dd::t_3b7bfee99972e9 190
+apps/android/core/build.gradle.kts
+  s_fae533fd7639dd::t_fc3b3381ef48da 5-8
+crates/hushos-client/AGENTS.md
+  s_fae533fd7639dd::t_5076eada8e856a 5,17-19,50
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/ClientLibraryTests.swift
+  s_fae533fd7639dd::t_702f5799ac4415 1-51
+apps/ios/scripts/archive.sh
+  s_fae533fd7639dd::t_396a7f2c29ba10 37-38
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/AppGroup.swift
+  s_fae533fd7639dd::t_705914cc26c817 2-4,26-98
+  s_fae533fd7639dd::t_32df2855387b9a 99-101
+crates/hushos-client/src/tree.rs
+  s_fae533fd7639dd::t_a6339844733693 11,35
+apps/ios/Packages/HushOSKit/Package.swift
+  s_fae533fd7639dd::t_1ad66e9641166a 21-22
+apps/android/app/build.gradle.kts
+  s_fae533fd7639dd::t_a8c59846e31eae 240,254
+.github/workflows/ci.yml
+  s_fae533fd7639dd::t_6f86d8d3a82257 62,67,78,80-104,116-125,132,179-181,186-187,226,430-433,443-476,1072,1105,1111
+.github/actions/ios-toolchain/action.yml
+  s_fae533fd7639dd::t_23df171712b08e 10-14,24,52
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyFilesTests.swift
+  s_fae533fd7639dd::t_421b8bab90940f 318-319
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/KitFoldersTests.swift
+  s_fae533fd7639dd::t_0fa2fe7f014c31 1-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "95e76b9a91f5cd733f251735e14ecc3e9a9ecabe",
+  "prompts": {},
+  "sessions": {
+    "s_c56e31c87cddde": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3254715f-8393-40fe-bbc6-4e1b86d2829d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
